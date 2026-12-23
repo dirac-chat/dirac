@@ -1,10 +1,10 @@
 import { style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
+import { GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
 import { faint, hairline } from '../preferences/tints';
 import { wide } from '../preferences/width.css';
 
-/** The least distance between a line and what stands above and below it. */
-const measure = toRem(12);
+const measure = toRem(LINE_DISTANCE);
 /** How far a row's highlight reaches beyond the column. */
 const beyond = toRem(10);
 const line = `1px solid ${hairline}`;
@@ -23,7 +23,7 @@ export const Heading = style({
   display: 'flex',
   alignItems: 'center',
   gap: toRem(8),
-  height: toRem(57),
+  height: toRem(GROUP_HEADING + LINE),
   borderBottom: line,
 });
 export const HeadingName = style({

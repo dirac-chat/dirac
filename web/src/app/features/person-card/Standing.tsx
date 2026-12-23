@@ -2,7 +2,7 @@ import React, { FormEvent, ReactNode, useState } from 'react';
 import { Input, Text } from 'folds';
 import type { Member } from '../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../backend/hooks';
-import { HistoryShareNotice } from '../../components/invite-user-prompt/HistoryShareNotice';
+import { HistoryShareNotice } from '../invite-people/HistoryShareNotice';
 import { useKeptRead } from '../../hooks/useKeptRead';
 import { useMember } from '../../hooks/useMembers';
 import { useSendInvite } from '../../state/hooks/historyShare';

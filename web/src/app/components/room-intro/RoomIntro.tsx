@@ -15,7 +15,7 @@ import { StateEvent } from '../../../types/matrix/room';
 import { timeDateAndTime } from '../../utils/time';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import { InviteUserPrompt } from '../invite-user-prompt';
+import { InvitePeople } from '../../features/invite-people';
 
 export type RoomIntroProps = {
   room: RoomSummary;
@@ -94,7 +94,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
             <Text size="B300">Invite Member</Text>
           </Button>
           {invitePrompt && (
-            <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
+            <InvitePeople roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
           )}
           {typeof prevRoomId === 'string' &&
             (prevRoom?.membership === 'joined' ? (

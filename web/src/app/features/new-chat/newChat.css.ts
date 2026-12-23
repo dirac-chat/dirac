@@ -1,5 +1,6 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { config, toRem } from 'folds';
+import { LINE_DISTANCE } from '../../styles/listMeasure';
 import { faint, hairline } from '../preferences/tints';
 import { narrow, wide } from '../preferences/width.css';
 
@@ -50,7 +51,7 @@ export const Own = style({
   alignItems: 'center',
   gap: config.space.S300,
   marginTop: toRem(28),
-  paddingTop: toRem(12),
+  paddingTop: toRem(LINE_DISTANCE),
   borderTop: `1px solid ${hairline}`,
 });
 export const OwnWords = style({ flex: '1 1 0', minWidth: 0 });

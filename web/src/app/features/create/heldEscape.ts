@@ -1,4 +1,5 @@
 import { RefObject, useEffect, useRef } from 'react';
+import { stopPropagation } from '../../utils/keyboard';
 
 const holders = new WeakMap<Element, () => void>();
 
@@ -24,8 +25,12 @@ export const useHeldEscape = (
 };
 
 /** Gives an Escape to the field it was pressed in: whether it took it. */
-export const takeEscape = (evt: Event): boolean => {
+const takeEscape = (evt: Event): boolean => {
   const clear = evt.target instanceof Element ? holders.get(evt.target) : undefined;
   clear?.();
   return clear !== undefined;
 };
+
+/** Whether an Escape is for the box, not for the field it was pressed in. */
+export const escapeCloses = (evt: KeyboardEvent): boolean =>
+  !takeEscape(evt) && stopPropagation(evt);

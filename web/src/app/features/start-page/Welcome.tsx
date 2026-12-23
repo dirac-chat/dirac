@@ -1,23 +1,22 @@
-import React, { useLayoutEffect, useState } from 'react';
+import React, { useLayoutEffect } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { Icon, IconSrc, Icons, Text } from 'folds';
 import { useNavigate } from 'react-router-dom';
 import { useAccount } from '../../../backend/hooks';
 import { DiracMark } from '../../components/dirac-mark';
-import { SettingsModal } from '../../components/SettingsModal';
 import {
   getExplorePath,
-  getHomeCreatePath,
   getHomeInvitesPath,
   getHomeNewChatPath,
   getHomeRoomPath,
 } from '../../pages/pathUtils';
+import { useOpenCreateBox } from '../../state/createBox';
 import { allInvitesAtom } from '../../state/room-list/inviteList';
 import { waysToBeginAtom } from '../../state/waysToBegin';
 import { WinterLogo } from '../../styles/christmas.css';
 import { useCopyUserLink } from '../new-chat/useCopyUserLink';
+import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { useJoinAddressPrompt } from '../room-nav';
-import { Settings, SettingsPages } from '../settings';
 import * as css from './start.css';
 
 function Way({
@@ -60,7 +59,8 @@ export function Welcome() {
   const navigate = useNavigate();
   const invites = useAtomValue(allInvitesAtom).length;
   const [join, joinPrompt] = useJoinAddressPrompt(getHomeRoomPath);
-  const [account, setAccount] = useState(false);
+  const create = useOpenCreateBox();
+  const openSettings = useOpenSettings();
   const [copied, copy] = useCopyUserLink();
 
   const tell = useSetAtom(waysToBeginAtom);
@@ -98,13 +98,13 @@ export function Welcome() {
           title="Explore Rooms"
           onClick={() => navigate(getExplorePath())}
         />
-        <Way
-          icon={Icons.Plus}
-          title="Create a room"
-          onClick={() => navigate(getHomeCreatePath())}
-        />
+        <Way icon={Icons.Plus} title="Create a room" onClick={() => create({ kind: 'room' })} />
         <Way icon={Icons.Link} title="Join with an address" onClick={join} />
-        <Way icon={Icons.User} title="Set your name and picture" onClick={() => setAccount(true)} />
+        <Way
+          icon={Icons.User}
+          title="Set your name and picture"
+          onClick={() => openSettings({ page: 'account' })}
+        />
         <Way
           icon={copied ? Icons.Check : Icons.Send}
           title={copied ? 'Copied' : 'Copy user link'}
@@ -114,14 +114,6 @@ export function Welcome() {
         />
       </ul>
       {joinPrompt}
-      {account && (
-        <SettingsModal requestClose={() => setAccount(false)}>
-          <Settings
-            initialPage={SettingsPages.AccountPage}
-            requestClose={() => setAccount(false)}
-          />
-        </SettingsModal>
-      )}
     </>
   );
 }

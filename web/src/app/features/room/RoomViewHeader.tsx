@@ -41,7 +41,7 @@ import { copyToClipboard } from '../../utils/dom';
 import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
 import { usePushNotice } from '../../hooks/useNotice';
 import { LeavePrompt } from '../../components/leave-prompt';
-import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { InvitePeople } from '../invite-people';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import {
   getRoomNotificationMode,
@@ -803,7 +803,7 @@ export function RoomViewHeader({
             </Box>
           )}
           {dialog === 'invite' && (
-            <InviteUserPrompt roomId={room.roomId} requestClose={() => setDialog(undefined)} />
+            <InvitePeople roomId={room.roomId} requestClose={() => setDialog(undefined)} />
           )}
           {dialog === 'jump' && (
             <JumpToTime

@@ -93,7 +93,7 @@ import { aliasOrRoomId } from '../../../state/rooms';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
-import { InviteUserPrompt } from '../../../components/invite-user-prompt';
+import { InvitePeople } from '../../../features/invite-people';
 
 type SpaceMenuProps = {
   spaceId: string;
@@ -145,7 +145,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
     <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
         {invitePrompt && (
-          <InviteUserPrompt roomId={spaceId} requestClose={() => setInvitePrompt(false)} />
+          <InvitePeople roomId={spaceId} requestClose={() => setInvitePrompt(false)} />
         )}
         <MarkAsReadMenuItem
           roomIds={allChild}

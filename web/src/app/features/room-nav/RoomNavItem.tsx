@@ -70,7 +70,7 @@ import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
 import { useEncryptedSearchAvailability } from '../message-search/searchIndex';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
-import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { InvitePeople } from '../invite-people';
 import { StackedAvatar } from '../../components/stacked-avatar';
 import { UserAvatar } from '../../components/user-avatar';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
@@ -168,7 +168,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
     return (
       <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
         {invitePrompt && (
-          <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
+          <InvitePeople roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
         )}
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
           <MenuItem

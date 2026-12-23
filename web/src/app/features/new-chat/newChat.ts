@@ -1,6 +1,8 @@
 import { BackendError } from '../../../backend/client';
 import type { JsonValue, RoomSummary } from '../../../backend/protocol.gen';
 import { ErrorCode } from '../../cs-errorcode';
+import { waitInWords } from '../../utils/common';
+import { encryptionState } from '../create/draft';
 
 /**
  * The chat there is with someone: a room one is in that is marked as a direct
@@ -28,22 +30,13 @@ export const newChatRequest = (userId: string, encrypted: boolean): JsonValue =>
   invite: [userId],
   visibility: 'private',
   preset: 'trusted_private_chat',
-  initial_state: encrypted
-    ? [
-        {
-          type: 'm.room.encryption',
-          state_key: '',
-          content: { algorithm: 'm.megolm.v1.aes-sha2' },
-        },
-      ]
-    : [],
+  initial_state: encrypted ? [encryptionState()] : [],
 });
 
 /** Why the chat was not made: the server's words, or how long to wait. */
 export const newChatProblem = (error: unknown): string => {
   if (error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED) {
-    const minutes = Math.max(1, Math.ceil((error.matrix?.retryAfterMs ?? 0) / 60_000));
-    return `Too many requests. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`;
+    return `Too many requests. Try again in ${waitInWords(error.matrix?.retryAfterMs)}.`;
   }
   return error instanceof Error ? error.message : String(error);
 };

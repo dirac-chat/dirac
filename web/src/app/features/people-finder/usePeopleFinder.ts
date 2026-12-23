@@ -4,7 +4,7 @@ import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { useKeptRead } from '../../hooks/useKeptRead';
 import { useRoomList } from '../../hooks/useRooms';
 import { getMxIdServer } from '../../utils/matrix';
-import { reasonOf } from '../preferences/useAct';
+import { reasonOf } from '../../utils/reasonOf';
 import {
   MOST_PEOPLE,
   Person,

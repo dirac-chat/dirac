@@ -55,7 +55,7 @@ import {
 } from '../../../hooks/useSidebarItems';
 import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
 import { spaceInviteAtom } from '../../../state/spaceInvite';
-import { InviteUserPrompt } from '../../../components/invite-user-prompt';
+import { InvitePeople } from '../../../features/invite-people';
 import { HomeTab } from './HomeTab';
 import { SpaceTabs } from './SpaceTabs';
 import { CreateTab } from './CreateTab';
@@ -335,7 +335,7 @@ type OpenGroupProps = ListedGroupProps & {
 function PendingSpaceInvite() {
   const [request, setRequest] = useAtom(spaceInviteAtom);
   if (!request) return null;
-  return <InviteUserPrompt roomId={request.roomId} requestClose={() => setRequest(undefined)} />;
+  return <InvitePeople roomId={request.roomId} requestClose={() => setRequest(undefined)} />;
 }
 
 /** The open account: today's tiles, ordering, folders, drag and menus. */

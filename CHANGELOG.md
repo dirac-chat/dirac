@@ -24,6 +24,16 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The add menu on the rail is shorter: each entry is its name, without a second line that says the same.
 - Leaving a room or space asks in one small question with its name, and says when you would need a new invitation to come back.
 
+### New chats, invitations and the start page
+
+- New chat finds people by their name: those you write with show at once, and one press looks for others on your homeserver. A whole address or a link to a person works as before.
+- Choosing someone you already have a chat with opens that chat instead of making a second one.
+- A new chat says before it starts whether its messages are encrypted. Encryption is on unless you turn it off.
+- You can copy the link to your own address on the New chat page, to send it to someone.
+- Invite people says which room or space it invites to, finds people by name, and invites several at once. It shows who is already there, invited or banned, and who could not be invited and why.
+- While no room is open, Home shows your unread rooms from all spaces and the ones active last, each with its last message.
+- With a new account, Home offers what to do first: write to someone, find or create a room, join one by its address, or set your name and picture.
+
 ### Explore Rooms
 
 - Explore Rooms replaces Explore Community. It opens from your Home list, which stays beside it, and starts with your own server.
@@ -169,16 +179,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A link in a message that names no website or mail address, only a place such as `/settings`, is no longer a link. It led into Dirac itself.
 - A message whose formatting cannot be read shows its plain text instead of nothing.
 - Editing a message keeps the indentation of a code block's first line, and the numbers of a list.
-
-### New chats, invitations and the start page
-
-- New chat finds people by their name: those you write with show at once, and one press looks for others on your homeserver. A whole address or a link to a person works as before.
-- Choosing someone you already have a chat with opens that chat instead of making a second one.
-- A new chat says before it starts whether its messages are encrypted. Encryption is on unless you turn it off.
-- You can copy the link to your own address on the New chat page, to send it to someone.
-- Invite people says which room or space it invites to, finds people by name, and invites several at once. It shows who is already there, invited or banned, and who could not be invited and why.
-- While no room is open, Home shows your unread rooms from all spaces and the ones active last, each with its last message.
-- With a new account, Home offers what to do first: write to someone, find or create a room, join one by its address, or set your name and picture.
 
 ### Everything else
 

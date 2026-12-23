@@ -1,24 +1,22 @@
-import React, { FormEvent, ReactNode, useMemo, useRef, useState } from 'react';
+import React, { FormEvent, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
-import { FocusTrap } from 'focus-trap-react';
-import { Icon, IconButton, Icons, Overlay, OverlayBackdrop, Text } from 'folds';
+import { Icon, IconButton, Icons, Text } from 'folds';
 import { useCommand } from '../../../backend/hooks';
 import type { Membership } from '../../../backend/protocol.gen';
+import { Act } from '../../components/act';
 import { FullScreenView } from '../../components/FullScreenView';
-import { OverlayCenter } from '../../components/OverlayCenter';
-import { HistoryShareNotice } from '../../components/invite-user-prompt/HistoryShareNotice';
+import { WhosePage } from '../../components/whose-page';
+import { HistoryShareNotice } from './HistoryShareNotice';
 import { useAlive } from '../../hooks/useAlive';
 import { useMembers } from '../../hooks/useMembers';
-import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSendInvite } from '../../state/hooks/historyShare';
 import { touchFocusUi } from '../../utils/touchFocusGuard';
+import { BoxWindow } from '../create/BoxWindow';
 import * as box from '../create/create.css';
-import { takeEscape, useHeldEscape } from '../create/heldEscape';
+import { escapeCloses, useHeldEscape } from '../create/heldEscape';
 import { Person, PeopleFinder, Standing, usePeopleFinder } from '../people-finder';
-import { Act } from '../preferences/controls';
-import { WhosePage } from '../space-rooms/WhosePage';
 import { Reach } from '../space-rooms/page.css';
 import { Outcome, inviteAll } from './inviteAll';
 import * as css from './invite.css';
@@ -37,60 +35,6 @@ const pause = (ms: number): Promise<void> =>
   new Promise((resolve) => {
     window.setTimeout(resolve, ms);
   });
-
-/** The box over the page. With someone picked, a press beside it does not close it. */
-function Window({
-  held,
-  onClose,
-  children,
-}: {
-  held: boolean;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const frame = useRef<HTMLDivElement>(null);
-  // The trap keeps the options it is made with.
-  const latest = useRef({ held, onClose });
-  latest.current = { held, onClose };
-  useModalHistoryClose(SCOPE, onClose);
-  return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: () =>
-              (!touchFocusUi() && frame.current?.querySelector('input')) || frame.current || false,
-            fallbackFocus: () => frame.current ?? document.body,
-            clickOutsideDeactivates: () => {
-              if (!latest.current.held) latest.current.onClose();
-              return false;
-            },
-            // Closing is the box's own to do: a window made narrow shows it as
-            // a page.
-            escapeDeactivates: (evt) => {
-              if (!takeEscape(evt)) {
-                evt.stopPropagation();
-                latest.current.onClose();
-              }
-              return false;
-            },
-          }}
-        >
-          <div
-            ref={frame}
-            className={classNames(box.Frame, css.Frame)}
-            role="dialog"
-            aria-modal
-            aria-label={TITLE}
-            tabIndex={-1}
-          >
-            {children}
-          </div>
-        </FocusTrap>
-      </OverlayCenter>
-    </Overlay>
-  );
-}
 
 /** What became of the invitations sent: who is invited, and who is not and why. */
 function Outcomes({
@@ -273,9 +217,16 @@ export function InvitePeople({
 
   if (!phone) {
     return (
-      <Window held={chosen.length > 0} onClose={requestClose}>
+      // With someone picked, a press beside it does not close it.
+      <BoxWindow
+        label={TITLE}
+        scope={SCOPE}
+        className={css.Frame}
+        closesBeside={chosen.length === 0}
+        onClose={requestClose}
+      >
         {content}
-      </Window>
+      </BoxWindow>
     );
   }
   return (
@@ -284,7 +235,7 @@ export function InvitePeople({
       scope={SCOPE}
       requestClose={requestClose}
       variant="Surface"
-      focusTrapOptions={{ escapeDeactivates: (evt) => !takeEscape(evt) }}
+      escapeCloses={escapeCloses}
     >
       {content}
     </FullScreenView>

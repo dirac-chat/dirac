@@ -103,7 +103,7 @@ import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
 import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
 import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
-import { InviteUserPrompt } from '../../../components/invite-user-prompt';
+import { InvitePeople } from '../../../features/invite-people';
 import { PinMenuItem, RemoveFromSidebarMenuItem } from './OtherAccountTiles';
 import { RailSlot, useRailGroup } from './RailSlot';
 import * as railCss from './AccountRail.css';
@@ -169,7 +169,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
         onTouchStart={stopMenuPropagation}
       >
         {invitePrompt && (
-          <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
+          <InvitePeople roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
         )}
         <Box
           direction="Column"

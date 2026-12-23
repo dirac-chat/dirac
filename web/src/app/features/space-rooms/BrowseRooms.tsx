@@ -18,7 +18,7 @@ import { PanelErrorBoundary } from '../../components/error-boundary';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { WhosePage } from '../../components/whose-page';
-import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { InvitePeople } from '../invite-people';
 import { LeavePrompt } from '../../components/leave-prompt';
 import { AddExistingModal } from '../add-existing';
 import { MembersDrawer } from '../room/MembersDrawer';
@@ -481,7 +481,7 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
         </DrawerOrModal>
       )}
       {prompt === 'invite' && (
-        <InviteUserPrompt roomId={spaceId} requestClose={() => setPrompt(undefined)} />
+        <InvitePeople roomId={spaceId} requestClose={() => setPrompt(undefined)} />
       )}
       {prompt === 'leave' && (
         <LeavePrompt

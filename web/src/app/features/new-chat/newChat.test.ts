@@ -48,7 +48,7 @@ test('the request makes a private chat, encrypted when asked for', () => {
   assert.deepEqual((newChatRequest(FINN, false) as { initial_state: [] }).initial_state, []);
 });
 
-test('a limit says how many minutes to wait, never none', () => {
+test('a limit says how long to wait', () => {
   const limited = (retryAfterMs?: number) =>
     newChatProblem(
       new BackendError({
@@ -57,8 +57,8 @@ test('a limit says how many minutes to wait, never none', () => {
         matrix: { errcode: 'M_LIMIT_EXCEEDED', status: 429, retryAfterMs },
       })
     );
-  assert.equal(limited(61_000), 'Too many requests. Try again in 2 minutes.');
-  assert.equal(limited(200), 'Too many requests. Try again in 1 minute.');
-  assert.equal(limited(), 'Too many requests. Try again in 1 minute.');
+  assert.equal(limited(180_000), 'Too many requests. Try again in 3 minutes.');
+  assert.equal(limited(20_000), 'Too many requests. Try again in 20 seconds.');
+  assert.equal(limited(), 'Too many requests. Try again in a moment.');
   assert.equal(newChatProblem(new Error('Not allowed')), 'Not allowed');
 });

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Icons } from 'folds';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
-import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { InvitePeople } from '../invite-people';
 import { LeavePrompt } from '../../components/leave-prompt';
 import type { Doing } from '../preferences/useAct';
 import { useOpenSettings } from '../preferences/useSettingsPlace';
@@ -116,7 +116,7 @@ export function EntryMenu({
           </>
         )}
       </OptionsButton>
-      {prompt === 'invite' && <InviteUserPrompt roomId={roomId} requestClose={closePrompt} />}
+      {prompt === 'invite' && <InvitePeople roomId={roomId} requestClose={closePrompt} />}
       {prompt === 'leave' && (
         <LeavePrompt roomId={roomId} onDone={closePrompt} onCancel={closePrompt} />
       )}

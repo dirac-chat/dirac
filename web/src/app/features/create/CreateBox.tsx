@@ -1,62 +1,21 @@
-import React, { ReactNode, useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useAtom } from 'jotai';
 import { useLocation } from 'react-router-dom';
-import { Overlay, OverlayBackdrop } from 'folds';
 import { useAccount } from '../../../backend/hooks';
-import { DialogTrap } from '../../components/DialogTrap';
 import { FullScreenView } from '../../components/FullScreenView';
-import { OverlayCenter } from '../../components/OverlayCenter';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { CreateBoxRequest, createBoxAtom } from '../../state/createBox';
-import { stopPropagation } from '../../utils/keyboard';
+import { BoxWindow } from './BoxWindow';
 import { CreateForm } from './CreateForm';
 import { Draft, newDraft } from './draft';
-import { takeEscape } from './heldEscape';
+import { escapeCloses } from './heldEscape';
 import { useCreating } from './useCreating';
 import { useNewPicture } from './useNewPicture';
-import * as css from './create.css';
 
 const SCOPE = 'create-box';
-
-/** Whether an Escape is for the box, not for the field it was pressed in. */
-const escapeCloses = (evt: KeyboardEvent): boolean => !takeEscape(evt) && stopPropagation(evt);
-
-/** The box over the page; what is beside it is out of reach, and does not close it. */
-function Window({
-  label,
-  onClose,
-  children,
-}: {
-  label: string;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  useModalHistoryClose(SCOPE, onClose);
-  return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <DialogTrap
-          focusTrapOptions={{
-            clickOutsideDeactivates: false,
-            // Closing is the box's own to do: it also goes away when a window
-            // made narrow shows it as a page.
-            escapeDeactivates: (evt) => {
-              if (escapeCloses(evt)) onClose();
-              return false;
-            },
-          }}
-        >
-          <div className={css.Frame} role="dialog" aria-modal aria-label={label}>
-            {children}
-          </div>
-        </DialogTrap>
-      </OverlayCenter>
-    </Overlay>
-  );
-}
 
 function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: () => void }) {
   const { kind, spaceId, voice } = request;
@@ -112,9 +71,9 @@ function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: ()
   const label = kind === 'space' ? 'Create a space' : 'Create a room';
   if (!phone) {
     return (
-      <Window label={label} onClose={onClose}>
+      <BoxWindow label={label} scope={SCOPE} onClose={onClose}>
         {form}
-      </Window>
+      </BoxWindow>
     );
   }
   return (
