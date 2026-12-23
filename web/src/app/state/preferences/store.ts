@@ -1,100 +1,246 @@
-import { OLD_STORE_KEY, changeOldStore, readOldStore } from './oldStore';
+import { chooseEncUrlPreview, readEncUrlPreview, subscribeEncUrlPreview } from '../encUrlPreview';
+import { DeviceStore } from './deviceStore';
+import { AccountsLayer, type OldSettings, isLayerKey } from './layer';
+import { OLD_STORE_KEY, pageStorage } from './oldStore';
 import { sameValue } from './same';
-import { OldStore, SETTING_NAMES, definitionOf } from './table';
+import {
+  type LayerState,
+  type SetInfo,
+  type SettingInfo,
+  accountSetIn,
+  infoIn,
+  shownIn,
+  yourSetIn,
+} from './shown';
+import { definitionOf, isDeviceSetting } from './table';
 import type { SettingName, SettingValue } from './values';
 
-type Listener = () => void;
 export type Update<T> = T | ((value: T) => T);
 
+/** What the user can do about a set of settings. */
+export type SetActs = {
+  /** Goes by the account's from now on; gives it this device's where it has none. */
+  join: () => void;
+  /** Keeps this device's own from now on. */
+  keepApart: () => void;
+  /** For the user's settings: keeps them in another account from now on. */
+  follow: (account: string) => void;
+  /** The notice about another account's set was seen. */
+  sawOther: (account: string) => void;
+  /** Writes this device's over a set that cannot be read here (`locked`). */
+  overwrite: () => void;
+  /** The note was seen. */
+  noted: () => void;
+};
+
+const nothing = () => undefined;
+const NO_ACTS: SetActs = {
+  join: nothing,
+  keepApart: nothing,
+  follow: nothing,
+  sawOther: nothing,
+  overwrite: nothing,
+  noted: nothing,
+};
+
+const infoHere = (chosen: boolean): SettingInfo => ({
+  kept: 'device',
+  chosen,
+  waiting: false,
+  careful: false,
+});
+const [CHOSEN_HERE, DEFAULT_HERE] = [infoHere(true), infoHere(false)];
+
+/** What says nothing of where a set is kept: this build keeps all on the device. */
+const OFF: SetInfo = { state: 'off', differs: [], lessCareful: [], others: [] };
+
+const oldSettings = (device: DeviceStore): OldSettings => ({
+  said: (name) => (device.says(name) ? device.get(name) : undefined),
+  put: (values) =>
+    device.setAll(
+      Object.fromEntries(
+        Object.entries(values).map(([name, value]) => [
+          name,
+          value ?? definitionOf(name as SettingName).fallback(),
+        ])
+      )
+    ),
+  previews: (account) => {
+    const { decided, show } = readEncUrlPreview(account);
+    return decided ? show : undefined;
+  },
+  putPreviews: chooseEncUrlPreview,
+});
+
 /**
- * Every setting, whichever place it is kept in. A value is there from the
- * first read on: the last one this device knew, or the default, never
- * nothing. One that arrives equal keeps its identity, so what shows it does
- * not render again.
+ * Every setting, wherever it is kept: on this device, or once accounts keep
+ * them in one of those (`layer`). An account's own setting is that of the
+ * account named; without one, of the account the user's settings follow.
  */
-export class SettingsStore {
-  private old: OldStore;
-
-  private readonly values = new Map<SettingName, unknown>();
-
-  private readonly listeners = new Map<SettingName, Set<Listener>>();
-
-  /** Changes the storage refused: they hold in this page, and go with the next. */
-  private readonly unstored = new Map<SettingName, unknown>();
-
+export class Settings {
   private hears = false;
 
+  private layerChanges = 0;
+
+  /** What was worked out of the layer's state, until that changes. */
+  private readonly answers = new Map<string, { of: LayerState; value: unknown }>();
+
+  readonly layer: AccountsLayer | undefined;
+
+  constructor(readonly device: DeviceStore, synced: boolean) {
+    if (!synced) return;
+    this.layer = new AccountsLayer(oldSettings(device), pageStorage());
+    // Before everything else that listens.
+    this.layer.subscribe(() => {
+      this.layerChanges += 1;
+    });
+    // An older version may have run since.
+    this.layer.oldChanged();
+  }
+
   /** Counts what changed, for `../settings`. */
-  changes = 0;
-
-  /** What rooms had set in the old store when the page was loaded. */
-  private oldRooms: unknown;
-
-  constructor() {
-    this.old = readOldStore().old;
-    const notifications = this.old.notificationSettings as { roomOverrides?: unknown } | undefined;
-    this.oldRooms = notifications?.roomOverrides;
+  get changes(): number {
+    return this.device.changes + this.layerChanges;
   }
 
-  get<K extends SettingName>(name: K): SettingValue<K> {
-    if (!this.values.has(name)) this.values.set(name, this.read(name));
-    return this.values.get(name) as SettingValue<K>;
+  get<K extends SettingName>(name: K, account?: string): SettingValue<K> {
+    const state = this.stateFor(name);
+    if (state) {
+      const value = this.worked(
+        state,
+        `value ${name} ${account ?? ''}`,
+        () => shownIn(state, name, account).value
+      );
+      return value as SettingValue<K>;
+    }
+    if (name === 'encryptedPreviews' && account !== undefined) {
+      return readEncUrlPreview(account).show as SettingValue<K>;
+    }
+    return this.device.get(name);
   }
 
-  /** Whether the old store has a value for it that this version knows. */
-  says(name: SettingName): boolean {
-    const definition = definitionOf(name);
-    return definition.check(definition.fromOld(this.old)) !== undefined;
+  /** Whether someone chose it; otherwise it is the default. */
+  says(name: SettingName, account?: string): boolean {
+    const state = this.stateFor(name);
+    if (state) return shownIn(state, name, account).chosen;
+    if (name === 'encryptedPreviews') {
+      return account !== undefined && readEncUrlPreview(account).decided;
+    }
+    return this.device.says(name);
   }
 
-  set<K extends SettingName>(name: K, update: Update<SettingValue<K>>): void {
-    this.setAll({ [name]: update } as unknown as { [N in K]: Update<SettingValue<N>> });
+  set<K extends SettingName>(name: K, update: Update<SettingValue<K>>, account?: string): void {
+    const value =
+      typeof update === 'function'
+        ? (update as (value: SettingValue<K>) => SettingValue<K>)(this.get(name, account))
+        : update;
+    const checked = definitionOf(name).check(value);
+    if (checked === undefined) return;
+    if (this.stateFor(name)) this.layer?.set(name, checked, account);
+    else if (name !== 'encryptedPreviews') this.device.set(name, checked);
+    else if (account !== undefined) chooseEncUrlPreview(account, checked === true);
   }
 
   /** Changes several settings in one step. */
   setAll(updates: { [K in SettingName]?: Update<SettingValue<K>> }): void {
-    const next = new Map(this.unstored);
-    const put = <K extends SettingName>(name: K, update: Update<SettingValue<K>>) => {
-      const value =
-        typeof update === 'function'
-          ? (update as (value: SettingValue<K>) => SettingValue<K>)(this.get(name))
-          : update;
-      const checked = definitionOf(name).check(value);
-      if (checked !== undefined) next.set(name, checked);
-    };
-    (Object.keys(updates) as SettingName[]).forEach((name) => put(name, updates[name] as never));
-    this.write(next);
+    const names = Object.keys(updates) as SettingName[];
+    const elsewhere = names.filter((name) => this.stateFor(name));
+    if (elsewhere.length === 0 || elsewhere.length < names.length) {
+      const here = { ...updates };
+      elsewhere.forEach((name) => delete here[name]);
+      this.device.setAll(here);
+    }
+    elsewhere.forEach((name) => this.set(name, updates[name] as never));
   }
 
   /** Back to the defaults. */
   reset(names: SettingName[]): void {
-    const back = <K extends SettingName>(name: K) => ({ [name]: definitionOf(name).fallback() });
-    this.setAll(Object.assign({}, ...names.map(back)));
+    this.setAll(Object.fromEntries(names.map((name) => [name, definitionOf(name).fallback()])));
   }
 
-  subscribe(name: SettingName, listener: Listener): () => void {
+  info(name: SettingName, account?: string): SettingInfo {
+    const state = this.stateFor(name);
+    if (!state) return this.says(name, account) ? CHOSEN_HERE : DEFAULT_HERE;
+    return this.worked(state, `info ${name} ${account ?? ''}`, () => infoIn(state, name, account));
+  }
+
+  /** The user's settings as a whole (`you`), or those of one account, by its ID. */
+  setInfo(of: 'you' | (string & {})): SetInfo {
+    const state = this.layer?.state;
+    if (!state) return OFF;
+    return this.worked(state, `set ${of}`, () =>
+      of === 'you' ? yourSetIn(state) : accountSetIn(state, of)
+    );
+  }
+
+  actsOf(of: 'you' | (string & {})): SetActs {
+    const { layer } = this;
+    if (!layer) return NO_ACTS;
+    const { follow, sawOther } = layer;
+    if (of === 'you') {
+      const { join, keepApart, overwrite, noted } = layer;
+      return { join, keepApart, follow, sawOther, overwrite, noted };
+    }
+    return {
+      join: () => layer.chooseFor(of, 'together'),
+      keepApart: () => layer.chooseFor(of, 'apart'),
+      follow: nothing,
+      sawOther: nothing,
+      overwrite: () => layer.chooseFor(of, 'overwrite'),
+      noted: () => layer.chooseFor(of, 'noted'),
+    };
+  }
+
+  subscribe(name: SettingName, listener: () => void): () => void {
     this.hearOtherTabs();
-    const own = this.listeners.get(name) ?? new Set();
-    this.listeners.set(name, own);
-    own.add(listener);
-    return () => own.delete(listener);
+    const stops = [this.device.subscribe(name, listener)];
+    if (this.layer && !isDeviceSetting(name)) stops.push(this.layer.subscribe(listener));
+    if (name === 'encryptedPreviews') stops.push(subscribeEncUrlPreview(listener));
+    return () => stops.forEach((stop) => stop());
   }
 
-  /** Reads the page's storage again: another tab changed it, or it was cleared. */
+  /** Reads the page's storage again. */
   reload(): void {
-    this.unstored.clear();
-    this.take(readOldStore().old);
+    this.device.reload();
+    this.layer?.reload();
+    this.layer?.oldChanged();
+  }
+
+  /**
+   * The page's storage was emptied after the last sign-out: nothing of an
+   * account's settings comes back with the next change. Once accounts keep
+   * settings, the look of the device stays, and is nobody's.
+   */
+  emptied(): void {
+    if (this.layer?.state) {
+      this.device.keepOwn();
+      this.layer.begin();
+    } else this.device.reload();
   }
 
   /** What rooms had set in the old store, for the first account that takes it over. */
   oldRoomOverrides(): unknown {
-    return this.oldRooms;
+    return this.device.oldRoomOverrides();
   }
 
   /** They have a place of their own now. */
   dropOldRoomOverrides(): void {
-    this.oldRooms = undefined;
-    this.write(new Map(this.unstored));
+    this.device.dropOldRoomOverrides();
+  }
+
+  /** What is known of the accounts' settings, for one that an account keeps. */
+  private stateFor(name: SettingName): LayerState | undefined {
+    return isDeviceSetting(name) ? undefined : this.layer?.state;
+  }
+
+  /** `work`, done once until something changes; what is equal stays the same object. */
+  private worked<T>(of: LayerState, key: string, work: () => T): T {
+    const last = this.answers.get(key);
+    if (last?.of === of) return last.value as T;
+    const now = work();
+    const value = last && sameValue(last.value, now) ? (last.value as T) : now;
+    this.answers.set(key, { of, value });
+    return value;
   }
 
   /** From the first that wants to know on. */
@@ -105,46 +251,27 @@ export class SettingsStore {
     globalThis.addEventListener?.('storage', (event) => {
       const { key } = event as StorageEvent;
       // No key: another tab emptied the storage.
-      if (key === OLD_STORE_KEY || key === null) this.reload();
+      if (key === null) this.reload();
+      else if (key === OLD_STORE_KEY) {
+        this.device.reload();
+        this.layer?.oldChanged();
+      } else if (isLayerKey(key)) this.layer?.reload();
     });
-  }
-
-  private write(changes: Map<SettingName, unknown>): void {
-    const { old, stored } = changeOldStore(
-      (before) =>
-        Array.from(changes).reduce(
-          (soFar, [name, value]) => definitionOf(name).toOld(value as never, soFar),
-          before
-        ),
-      this.old
-    );
-    this.unstored.clear();
-    if (!stored) changes.forEach((value, name) => this.unstored.set(name, value));
-    this.take(old);
-  }
-
-  /** The value the old store has, or the default. */
-  private read<K extends SettingName>(name: K): SettingValue<K> {
-    const definition = definitionOf(name);
-    return definition.check(definition.fromOld(this.old)) ?? definition.fallback();
-  }
-
-  private take(old: OldStore): void {
-    this.old = old;
-    const changed = SETTING_NAMES.filter((name) => {
-      if (!this.values.has(name)) return false;
-      const next = this.read(name);
-      if (sameValue(next, this.values.get(name))) return false;
-      this.values.set(name, next);
-      return true;
-    });
-    if (changed.length > 0) this.changes += 1;
-    // All are in place before the first is told.
-    changed.forEach((name) =>
-      Array.from(this.listeners.get(name) ?? []).forEach((listener) => listener())
-    );
   }
 }
 
+/**
+ * Whether accounts keep settings. Off in every build people get until the
+ * pages that show it are there; a suite turns it on for its page.
+ */
+const settingsSync = (): boolean => {
+  if (import.meta.env?.DEV !== true) return false;
+  try {
+    return pageStorage()?.getItem('settingsSync') === 'on';
+  } catch {
+    return false;
+  }
+};
+
 /** The page's settings. */
-export const settings = new SettingsStore();
+export const settings = new Settings(new DeviceStore(), settingsSync());

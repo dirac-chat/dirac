@@ -6,6 +6,7 @@ import {
   type SpecialLevel,
 } from '../../../backend/protocol.gen';
 import { isAndroid } from '../../utils/user-agent';
+import { sameValue } from './same';
 import { mibOf, sizeOf } from './sizes';
 import type {
   CompressKind,
@@ -391,11 +392,28 @@ export const definitionOf = <K extends SettingName>(name: K): Definition<Setting
 
 export const SETTING_NAMES = Object.keys(definitions) as SettingName[];
 
+export const isSettingName = (name: string): name is SettingName => name in definitions;
+
 /** The part of an account a setting is kept in; undefined for this device's own. */
 export const partOf = (name: SettingName): SettingsPart | undefined => {
   if (name === 'keywords') return 'accountPrivate';
   return name in SETTINGS ? SETTINGS[name as SettingKey].part : undefined;
 };
+
+/** The side a private setting is on while nobody can say what the user chose. */
+export const carefulOf = (name: SettingName): boolean | undefined => {
+  const entry: { part: SettingsPart; careful?: boolean } | undefined =
+    name in SETTINGS ? SETTINGS[name as SettingKey] : undefined;
+  return entry?.careful;
+};
+
+/**
+ * `value` as an account keeps it: null for the default. A "No" to previews in
+ * encrypted rooms is an answer, though it is the default: without it the
+ * account is asked again.
+ */
+export const keptValue = (name: SettingName, value: unknown): unknown =>
+  name !== 'encryptedPreviews' && sameValue(value, definitionOf(name).fallback()) ? null : value;
 
 export const isDeviceSetting = (name: SettingName): name is DeviceSettingKey =>
   partOf(name) === undefined;

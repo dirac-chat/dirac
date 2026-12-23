@@ -29,7 +29,7 @@ const parse = (text: string | null): OldStoreRead => {
 };
 
 /** The page's storage, or undefined where it cannot even be touched. */
-const pageStorage = (): Storage | undefined => {
+export const pageStorage = (): Storage | undefined => {
   try {
     return globalThis.localStorage;
   } catch {

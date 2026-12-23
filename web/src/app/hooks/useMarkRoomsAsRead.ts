@@ -1,5 +1,5 @@
 import { useCallback, useContext } from 'react';
-import { useCommand } from '../../backend/hooks';
+import { useAccount, useCommand } from '../../backend/hooks';
 import { ReadFailuresContext } from '../features/room/NoticeToasts';
 import { settings } from '../state/preferences';
 import { wasCancelled } from '../utils/quietRetry';
@@ -10,6 +10,7 @@ import { markAsReadFailure, roomSetKey } from '../utils/markRoomsRead';
  * the user asks for it again.
  */
 export const useMarkRoomsAsRead = () => {
+  const account = useAccount();
   const command = useCommand();
   const reportFailure = useContext(ReadFailuresContext);
 
@@ -23,7 +24,7 @@ export const useMarkRoomsAsRead = () => {
         reportFailure(key);
         const failed = await command('rooms.markRead', {
           roomIds: attempt,
-          private: !settings.get('activity'),
+          private: !settings.get('activity', account),
         }).catch((error) => (wasCancelled(error) ? [] : attempt));
         if (failed.length > 0) {
           reportFailure(key, {
@@ -35,6 +36,6 @@ export const useMarkRoomsAsRead = () => {
 
       return run(ids);
     },
-    [command, reportFailure]
+    [account, command, reportFailure]
   );
 };

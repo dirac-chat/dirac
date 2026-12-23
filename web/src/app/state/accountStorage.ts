@@ -34,6 +34,8 @@ export const accountStorageKeys = (account: string): string[] =>
     'hiddenMedia',
     'roomNotificationOverrides',
     'spaceRooms',
+    // The settings it keeps, as the page last knew them (`preferences/layer`).
+    'settingsOf',
   ]
     .map((prefix) => `${prefix}${account}`)
     .concat([

@@ -1,8 +1,12 @@
 import { useAtomValue } from 'jotai';
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { selectAtom } from 'jotai/utils';
+import { useShownAccount } from '../../backend/hooks';
 import { useSetSetting } from '../state/hooks/settings';
-import { Settings, settingsAtom } from '../state/settings';
+import { settings, type SettingName } from '../state/preferences';
+import { sameValue } from '../state/preferences/same';
+import { SETTING_NAMES, definitionOf, type OldStore } from '../state/preferences/table';
+import { settingsAtom } from '../state/settings';
 import {
   useRoomNotificationOverrides,
   useRoomNotificationOverridesAtom,
@@ -18,15 +22,39 @@ import {
   SpecialNotificationLevel,
 } from '../notifications/types';
 
-const notificationSettingsSelector = (settings: Settings) => settings.notificationSettings;
+const NAMES = SETTING_NAMES.filter(
+  (name) => name.startsWith('levels.') || name === 'keywords' || name === 'keywordMatch'
+);
 
-export const useGlobalNotificationSettings = (): GlobalNotificationSettings =>
-  useAtomValue(selectAtom(settingsAtom, notificationSettingsSelector));
+const lastOf = new Map<string, GlobalNotificationSettings>();
+
+/** The levels and keywords of one account, in the shape the policy engine works with. */
+export const globalNotificationSettingsOf = (account: string): GlobalNotificationSettings => {
+  const put = <K extends SettingName>(old: OldStore, name: K) =>
+    definitionOf(name).toOld(settings.get(name, account), old);
+  const now = NAMES.reduce<OldStore>(put, {}).notificationSettings as GlobalNotificationSettings;
+  const last = lastOf.get(account);
+  if (last && sameValue(last, now)) return last;
+  lastOf.set(account, now);
+  return now;
+};
+
+export const subscribeToNotificationSettings = (listener: () => void): (() => void) => {
+  const stops = NAMES.map((name) => settings.subscribe(name, listener));
+  return () => stops.forEach((stop) => stop());
+};
+
+export const useGlobalNotificationSettings = (): GlobalNotificationSettings => {
+  const account = useShownAccount() ?? '';
+  return useSyncExternalStore(subscribeToNotificationSettings, () =>
+    globalNotificationSettingsOf(account)
+  );
+};
 
 /**
  * The full settings the policy engine works with, assembled from its two
- * homes: the global levels and keywords from the device-wide `settings` blob,
- * and the per-room overrides from this account's own atom.
+ * homes: the levels and keywords from the settings (`state/preferences`), and
+ * the per-room overrides from this account's own atom.
  */
 export const useNotificationSettings = (): NotificationSettings => {
   const globalSettings = useGlobalNotificationSettings();
@@ -49,25 +77,25 @@ export const useNotificationSettings = (): NotificationSettings => {
 export const useSetNotificationSettings = () => useSetSetting(settingsAtom, 'notificationSettings');
 
 export const updateNotificationDefault = (
-  settings: GlobalNotificationSettings,
+  global: GlobalNotificationSettings,
   target: NotificationTarget,
   value: RegularNotificationLevel
 ): GlobalNotificationSettings => ({
-  ...settings,
+  ...global,
   defaults: {
-    ...settings.defaults,
+    ...global.defaults,
     [target]: value,
   },
 });
 
 export const updateSpecialNotificationDefault = (
-  settings: GlobalNotificationSettings,
+  global: GlobalNotificationSettings,
   kind: SpecialNotificationKind,
   value: SpecialNotificationLevel
 ): GlobalNotificationSettings => ({
-  ...settings,
+  ...global,
   specials: {
-    ...settings.specials,
+    ...global.specials,
     [kind]: value,
   },
 });

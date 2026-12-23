@@ -150,7 +150,7 @@ export const sweepRetired = (backend: SweepBackend): Promise<void> => {
     if (now && now.listedUsers.length === 0) {
       window.localStorage.clear();
       // The page forgets them too, and never writes them back.
-      settings.reload();
+      settings.emptied();
       // Which sign-ins ended stays known to every tab, so none writes back
       // what it kept of one.
       keepEndedSignIns();

@@ -2,27 +2,18 @@ import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { useAccount } from '../../../backend/hooks';
 import {
   EncUrlPreviewAnswer,
-  chooseEncUrlPreview,
   dismissEncUrlPreviewPrompt,
   encUrlPreviewPromptDismissed,
-  encUrlPreviewSnapshot,
   linkPreviewsShown,
-  parseEncUrlPreview,
   subscribeEncUrlPreview,
 } from '../encUrlPreview';
-import { useSetting } from '../preferences';
+import { useSetting, useSettingInfo } from '../preferences';
 
-/**
- * The current account's answer about link previews in encrypted rooms, read
- * from the storage at every render.
- */
+/** The current account's answer about link previews in encrypted rooms. */
 export const useEncUrlPreview = (): [EncUrlPreviewAnswer, (show: boolean) => void] => {
-  const account = useAccount();
-  const snapshot = useCallback(() => encUrlPreviewSnapshot(account), [account]);
-  const stored = useSyncExternalStore(subscribeEncUrlPreview, snapshot, snapshot);
-  const answer = useMemo(() => parseEncUrlPreview(stored), [stored]);
-  const choose = useCallback((show: boolean) => chooseEncUrlPreview(account, show), [account]);
-  return [answer, choose];
+  const [show, choose] = useSetting('encryptedPreviews');
+  const { chosen: decided } = useSettingInfo('encryptedPreviews');
+  return [useMemo(() => ({ decided, show }), [decided, show]), choose];
 };
 
 /** Whether the current account sent the question away unanswered in this tab. */

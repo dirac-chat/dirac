@@ -1,7 +1,8 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useAccount, useBackend, useCommand, useStreamItems } from '../../../backend/hooks';
 import {
-  useGlobalNotificationSettings,
+  globalNotificationSettingsOf,
+  subscribeToNotificationSettings,
   useNotificationSettings,
 } from '../../hooks/useNotificationSettings';
 import { unreadRulesOf } from '../../notifications/unreadRules';
@@ -17,9 +18,9 @@ const warn = (error: unknown) => {
  * change, and once when the account comes up. The backend keeps the last ones
  * for its next start, so the room list is right before this runs.
  *
- * The device-wide settings apply to every account signed in here, so the
- * other accounts get them too, each with its own room settings as stored on
- * this device: their totals in the account list follow a change at once.
+ * The other accounts signed in here get theirs too, each with its own room
+ * settings as stored on this device: their totals in the account list follow a
+ * change at once.
  */
 export const useUnreadRules = () => {
   const command = useCommand();
@@ -42,17 +43,20 @@ export const useUnreadRules = () => {
         .join('\n'),
     [accounts, account]
   );
-  const global = useGlobalNotificationSettings();
+  const levels = useSyncExternalStore(subscribeToNotificationSettings, () =>
+    JSON.stringify(others.split('\n').filter(Boolean).map(globalNotificationSettingsOf))
+  );
   useEffect(() => {
+    const globals = JSON.parse(levels) as ReturnType<typeof globalNotificationSettingsOf>[];
     others
       .split('\n')
       .filter(Boolean)
-      .forEach((other) => {
+      .forEach((other, index) => {
         const theirs = unreadRulesOf({
-          ...global,
+          ...globals[index],
           roomOverrides: storedRoomNotificationOverrides(other),
         });
         backend.request('notifications.setRules', theirs, other).catch(warn);
       });
-  }, [backend, global, others]);
+  }, [backend, levels, others]);
 };
