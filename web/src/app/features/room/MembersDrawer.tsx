@@ -52,7 +52,7 @@ import { PopOut } from '../../components/popout';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
 import { useAccount } from '../../../backend/hooks';
 import { Member, RoomDetails } from '../../../backend/protocol.gen';
-import { memberName, useMembers } from '../../hooks/useMembers';
+import { memberName, useMembers, useMembersKnown } from '../../hooks/useMembers';
 import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
@@ -218,7 +218,8 @@ function MemberList({
   const creators = usePrivilegedCreators(details);
   const getPowerTag = useGetPowerTag(roomId, creators, powerLevels);
 
-  const fetchingMembers = !details?.membersLoaded;
+  const membersKnown = useMembersKnown(roomId);
+  const fetchingMembers = !details?.membersLoaded || !membersKnown;
   const openUserRoomProfile = useOpenUserRoomProfile();
   const spaceId = useSpaceIdOptionally();
   const openProfileUserId = useUserRoomProfileState()?.userId;

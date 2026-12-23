@@ -12,12 +12,18 @@ const EDDA = '@edda:example.org';
 const ROBIN = '@robin:example.org';
 const HARBOR = '!harbor:example.org';
 const at = `/home/${HARBOR}`;
+const PIER = 'See you at the pier';
 const STAFF = ['Admin — 1', 'Ada Quill', 'Moderator — 1', 'Robin Vale'];
 const REST = ['Member — 3', 'Bram Tenfold', 'Cleo Marsh', 'Dov Ashby'];
 
 /** Waits until the list beside the messages reads exactly this. */
 const reads = (view, lines, what = 'the member list') =>
   eventually(() => view.beside(), lines, what);
+
+const members = (view) => view.page.getByTestId('members-drawer');
+
+/** Somebody's row in the list. */
+const row = (view, name) => members(view).getByRole('button', { name, exact: true });
 
 /** Takes the pointer off the list: it regroups nobody under it. */
 const away = (view) => view.page.mouse.move(700, 5);
@@ -48,6 +54,34 @@ await mainViewSuite((check) => {
       'Edda Finch',
       'Marsh',
     ]);
+  });
+
+  check('nobody is said to be missing before the members are known', {}, async (view) => {
+    const { page } = view;
+    await view.world('interruptMembers', HARBOR);
+    await view.openRoom('Harbor Plans');
+    await view.message(PIER).waitFor();
+    // Whatever is said of an empty list has had the time to.
+    await page.waitForTimeout(300);
+    await reads(view, ['5 Members', 'Joined', 'A to Z']);
+    await view.world('resumeMembers', HARBOR);
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    // Asked for again, and sent in another order, they stay as they are.
+    const rows = await members(view).locator('[data-user-id]').elementHandles();
+    await view.world('interruptMembers', HARBOR);
+    await view.world('change', HARBOR, {}, { membersLoaded: false });
+    await page.waitForTimeout(300);
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST], 'while they load');
+    await view.world('resumeMembers', HARBOR);
+    await view.world('resendMembers', HARBOR);
+    await view.world('change', HARBOR, {}, { membersLoaded: true });
+    await page.waitForTimeout(300);
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST], 'once they are back');
+    const stayed = await Promise.all(rows.map((one) => one.evaluate((had) => had.isConnected)));
+    assert.deepEqual(stayed, [true, true, true, true, true], 'the same rows');
+    await view.button('Joined').click();
+    await view.choose('Banned');
+    await page.getByText('No "Banned" Members').waitFor();
   });
 
   check('a member is found by a part of their name', { at }, async (view) => {

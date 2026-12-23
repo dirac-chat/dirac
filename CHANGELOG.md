@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### The room's header, its members and its threads
+
+- The member list no longer says that nobody is there while a room's members are still being read.
+
 ### Recent mentions and pinned messages
 
 - Recent mentions and pinned messages open beside the room, where the members and the search results are, instead of over the messages. The list stays while you go from one message to the next, and the one you opened is marked. The buttons above the room open and close it, and open search results come back as they were.

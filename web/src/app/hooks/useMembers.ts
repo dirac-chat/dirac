@@ -5,6 +5,7 @@ import {
   useStreamItems,
   useStreamItemsByKey,
   useStreamLookup,
+  useStreamStatus,
 } from '../../backend/hooks';
 import { Member, UserRef } from '../../backend/protocol.gen';
 import { getMxIdLocalPart } from '../utils/matrix';
@@ -34,6 +35,13 @@ export const useMember = (roomId: string, userId: string): Member | undefined =>
 /** Every member of a room. Re-renders on every membership or profile change. */
 export const useMembers = (roomId: string): ReadonlyArray<Member> =>
   useStreamItems('members', { roomId }, useAccount());
+
+/**
+ * Whether the members this device has of a room are here. Before that nobody
+ * can be told from someone who is not in the room.
+ */
+export const useMembersKnown = (roomId: string): boolean =>
+  useStreamStatus('members', { roomId }, useAccount()) !== 'loading';
 
 /**
  * Looks members of a room up by user ID. The function keeps its identity and
