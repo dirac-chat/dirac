@@ -89,6 +89,14 @@ await mainViewSuite((check) => {
     await view.sees(page.getByText('Page not found'));
     await page.goBack();
     await view.sees(view.message('Boxes are upstairs'));
+    // It looks like the rest of Dirac, and one gets out also without Back.
+    await page.goForward();
+    await view.sees(page.getByRole('img', { name: 'Dirac logo' }));
+    await view.button('Go to Home').click();
+    await view.sees(view.link('Attic'));
+    assert.equal(address(page), '/home');
+    await page.goBack();
+    await view.sees(view.message('Boxes are upstairs'));
   });
 
   check('Back and Forward go from room to room', FILE, async (view) => {

@@ -80,6 +80,7 @@ import { AuthRouteThemeManager, UnAuthRouteThemeManager } from './ThemeManager';
 import { ClientRoomsNotificationPreferences } from './client/ClientRoomsNotificationPreferences';
 import { AppBackend, loggedInAccounts, pickActiveAccount } from '../state/backend';
 import { Room } from '../features/room';
+import { PageNotFound } from './PageNotFound';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
 import { AddAccount } from './auth/AddAccount';
 import { captureSsoReturn } from './auth/ssoReturn';
@@ -407,7 +408,7 @@ export const createRouter = (
         </Route>
         <Route path={CREATE_PATH} loader={createLoader('space')} element={null} />
       </Route>
-      <Route path="/*" element={<p>Page not found</p>} />
+      <Route path="/*" element={<PageNotFound />} />
     </Route>
   );
 
