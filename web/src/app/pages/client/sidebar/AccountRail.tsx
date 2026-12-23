@@ -63,6 +63,7 @@ import { AccountShieldMark, UnverifiedTab } from './UnverifiedTab';
 import { AccountOverview, accountOverview, keptSpacesOf } from './accountOverview';
 import { RailGroupProvider, RailSlot } from './RailSlot';
 import { useRailPins } from '../../../hooks/useRailPins';
+import { nameWithUnread } from '../../../components/unread-badge';
 import {
   OtherFolder,
   OtherSpaceTile,
@@ -508,6 +509,8 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
     );
   };
 
+  const homeUnread = collapsed ? overview.allBut(kept) : overview.home;
+
   return (
     <AccountGroup
       {...props}
@@ -525,7 +528,7 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
             onContextMenu={homeMenu.onContextMenu}
             data-touch-menu
             data-testid="account-home"
-            aria-label={`${name}: Home`}
+            aria-label={nameWithUnread(`${name}: Home`, homeUnread)}
           >
             <SidebarItemTooltip tooltip={name}>
               {(triggerRef) => (
@@ -534,7 +537,7 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
                 </SidebarAvatar>
               )}
             </SidebarItemTooltip>
-            <UnreadMark unread={collapsed ? overview.allBut(kept) : overview.home} />
+            <UnreadMark unread={homeUnread} />
           </SidebarItem>
           {/* Beside the avatar, not in it: a click in the menu must not open
               the account. */}

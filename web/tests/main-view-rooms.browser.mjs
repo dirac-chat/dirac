@@ -94,7 +94,7 @@ await mainViewSuite((check) => {
     await eventually(() => view.title.innerText(), 'Attic');
 
     // An unread room is read by being opened, and its count goes.
-    await view.openRoom('Garden Club 2');
+    await view.openRoom('Garden Club 2 unread messages');
     await view.message('Rain is due tonight').waitFor();
     const read = HOME.map((row) => (row === 'Garden Club 2' ? 'Garden Club' : row));
     await lists(view, [...read, 'THREADS IN THIS ROOM'], 'the count is gone');
@@ -120,7 +120,7 @@ await mainViewSuite((check) => {
     // They are still closed when the app is opened again.
     await page.reload();
     await lists(view, [...PAGES, 'PEOPLE', 'ROOMS', 'Garden Club 2', 'Ledger 4']);
-    await view.openRoom('Ledger 4');
+    await view.openRoom('Ledger 4 unread messages, 1 mention');
     await view.message('The audit is done').waitFor();
     const opened = [...PAGES, 'PEOPLE', 'ROOMS', 'Garden Club 2', 'Ledger', 'THREADS IN THIS ROOM'];
     await lists(view, opened, 'read, it stays while it is open');
@@ -357,7 +357,7 @@ await mainViewSuite((check) => {
     });
     const invited = HOME.map((row) => (row === 'Invites' ? 'Invites 1' : row));
     await lists(view, invited);
-    await view.link('Invites 1').click();
+    await view.link('Invites 1 invite').click();
     await page.getByText('Night Watch').first().waitFor();
 
     await view.button('Direct Message').click();
@@ -387,7 +387,7 @@ await mainViewSuite((check) => {
     await invite('museum', 'Torture Museum', wren);
     await invite('tour', 'Torture Tour', wren);
     await invite('tales', 'Torture Tales', odd);
-    await view.link('Invites 4').click();
+    await view.link('Invites 4 invites').click();
     await view.button('Spam 3').click();
     await page.getByText('3 Spam Invites', { exact: true }).waitFor();
 

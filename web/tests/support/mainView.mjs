@@ -89,7 +89,8 @@ class MainView {
 
   /** A room's row in the list, whatever count it shows. */
   row(name) {
-    return this.page.getByRole('link', { name: new RegExp(`(^|\\s)${name}( \\d+)?$`) });
+    const count = '( unread| \\d+ (unread message|mention|invite).*)?';
+    return this.page.getByRole('link', { name: new RegExp(`(^|\\s)${name}${count}$`) });
   }
 
   /** Presses an item of the menu that a right click on a room's row opens. */

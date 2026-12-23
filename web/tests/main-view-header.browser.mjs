@@ -151,7 +151,7 @@ await mainViewSuite((check) => {
     await view.choose('Close');
     await over.getByText('Recent Mentions').waitFor({ state: 'detached' });
 
-    await view.openRoom('Ledger 4');
+    await view.openRoom('Ledger 4 unread messages, 1 mention');
     await view.message('The audit is done').waitFor();
     await view.button('Recent mentions').click();
     await over.getByText('please sign').waitFor();

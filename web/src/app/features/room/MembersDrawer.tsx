@@ -428,7 +428,9 @@ function MemberList({
                               variant={result.items.length > 0 ? 'Success' : 'Critical'}
                               size="400"
                               radii="Pill"
-                              aria-pressed
+                              className={
+                                css.MembersFound[result.items.length > 0 ? 'Success' : 'Critical']
+                              }
                               onClick={() => {
                                 if (searchInputRef.current) {
                                   searchInputRef.current.value = '';

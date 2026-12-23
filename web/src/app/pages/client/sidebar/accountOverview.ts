@@ -58,6 +58,7 @@ const withInvites = (unread: Unread | undefined, invites: number): Unread | unde
   return {
     total: (unread?.total ?? 0) + invites,
     highlight: (unread?.highlight ?? 0) + invites,
+    invites,
     from: unread?.from ?? null,
   };
 };
