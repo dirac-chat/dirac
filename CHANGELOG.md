@@ -16,6 +16,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### On a bad network
 
 - Large files go out over a slow network. Dirac gave a file five minutes, then started over, so that one too large for that never went out and held up the messages after it. A file now takes as long as it needs while it gets on, and goes on where it was when the network is gone for less than a minute. If it does have to start over, its progress starts over too.
+- Emoji, stickers, profile pictures and pictures from websites have as long as they need over a slow network too, instead of being given up in the middle and started over. On Android, so do large videos and files you open.
 
 ### Messages and pictures
 

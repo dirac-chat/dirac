@@ -130,8 +130,12 @@ export const isNativeMediaSrc = (src: string): boolean => {
   return !!base && src.startsWith(base);
 };
 
-/** How long the page keeps asking for a file the backend is still fetching. */
-const NATIVE_PATIENCE_MS = 10 * 60_000;
+/**
+ * How long the page keeps asking for a file the backend is still fetching: as
+ * long as the largest one put together here takes over a plane's network. The
+ * backend itself ends a fetch in which nothing comes.
+ */
+const NATIVE_PATIENCE_MS = 90 * 60_000;
 
 /**
  * The status with which the apps' backend refuses to answer a large file
