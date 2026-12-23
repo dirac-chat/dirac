@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a room you may not write in, a message no longer offers Reply and Reply in Thread, which did nothing there.
 - Invite Member at the beginning of a room is disabled when you may not invite, as in the room's menu.
 - The line of an event Dirac has no words for says "sent an" before a vowel.
+- A link to a room that you undo and redo in the message box still says which servers can find the room.
 
 ### Dialogs
 
