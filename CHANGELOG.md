@@ -105,6 +105,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Copy All" of a file or a source, and the ID of an event with the developer tools, say so when nothing was copied. They said "Copied".
 - A report that your homeserver refuses keeps the reason you typed. It was gone, and had to be typed again.
 - After midnight, the messages of the day before and the line above them say "Yesterday" by themselves. They stayed as if they were of today.
+- "Copy Text" and "Select Text" give the text of a message as it shows: lists with their numbers and marks, quotes, code, tables column by column, and no empty line at the end.
 
 ### Everything else
 

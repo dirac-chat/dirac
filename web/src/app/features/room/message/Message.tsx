@@ -43,6 +43,7 @@ import {
   UsernameBold,
 } from '../../../components/message';
 import { trimReplyFromBody } from '../../../utils/room';
+import { shownTextOf } from '../../../utils/copyChatLog';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { useTimeZone, type SettingValue } from '../../../state/preferences';
 import * as css from './styles.css';
@@ -312,11 +313,18 @@ export const MessageCopyLinkItem = as<'button', ItemProps>(
   }
 );
 
-const getMessageTextForCopy = (item: EventItem): string | undefined => {
+/** Whether a message says anything: words of its own, or the name of its file. */
+const hasTextToCopy = (item: EventItem): boolean => {
+  const { body, formatted_body: formatted } = messageContent(item) ?? {};
+  return typeof body === 'string' && !!(trimReplyFromBody(body).trim() || formatted);
+};
+
+/** The text its row shows; the name of a file, which may show only as a picture, else. */
+const textToCopy = (item: EventItem): string => {
+  const shown = shownTextOf(item.id);
+  if (shown !== undefined) return shown;
   const body = messageContent(item)?.body;
-  if (typeof body !== 'string') return undefined;
-  const text = trimReplyFromBody(body);
-  return text.length > 0 ? text : undefined;
+  return typeof body === 'string' ? trimReplyFromBody(body).trimEnd() : '';
 };
 
 type MessageImageAttachment = {
@@ -442,11 +450,10 @@ export function MessageHideUserMediaItem({ item, onClose }: MessageItemProps) {
 
 export function MessageCopyTextItem({ item, onClose }: MessageItemProps) {
   const pushNotice = usePushNotice();
-  const text = getMessageTextForCopy(item);
-  if (!text) return null;
+  if (!hasTextToCopy(item)) return null;
 
   const handleCopy = () => {
-    copyToClipboard(text).then((copied) => {
+    copyToClipboard(textToCopy(item)).then((copied) => {
       if (!copied) pushNotice('Could not copy the text of the message.', 'error');
     });
     onClose?.();
@@ -472,8 +479,7 @@ export function MessageCopyTextItem({ item, onClose }: MessageItemProps) {
 // MessageViewerRenderer outside the menu — same pattern as the reactions viewer.
 export function MessageSelectTextItem({ item, onClose }: MessageItemProps) {
   const setViewer = useSetAtom(useMessageViewerAtom());
-  const text = getMessageTextForCopy(item);
-  if (!text) return null;
+  if (!hasTextToCopy(item)) return null;
 
   return (
     <MenuItem
@@ -481,6 +487,7 @@ export function MessageSelectTextItem({ item, onClose }: MessageItemProps) {
       after={<Icon size="100" src={Icons.Text} />}
       radii="300"
       onClick={() => {
+        const text = textToCopy(item);
         onClose?.();
         // See MessageAllReactionItem: let the menu's history.back() settle
         // before opening, so the viewer isn't auto-dismissed.

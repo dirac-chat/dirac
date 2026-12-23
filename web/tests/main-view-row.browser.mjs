@@ -150,6 +150,62 @@ await mainViewSuite((check) => {
     await view.button('Copy Text').waitFor({ state: 'detached' });
   });
 
+  check('the text of a message is copied as it shows', { at }, async (view) => {
+    const cases = [
+      ['two lines', 'One line\nand the next\n\n', undefined, 'One line\nand the next'],
+      [
+        'paragraphs and lists',
+        'Said otherwise',
+        '<p>Bring   <b>both</b>:</p>\n<ol start="9"><li>rope</li><li>oars<ul><li>long</li><li>short</li></ul></li></ol><p>and<br>water</p>\n',
+        'Bring both:\n\n9. rope\n10. oars\n    - long\n    - short\n\nand\nwater',
+      ],
+      [
+        'code and a quote',
+        'Said otherwise',
+        '<blockquote><p>It leaks</p></blockquote><pre><code>if wet:\n    bail()\n</code></pre>Use <code>bail</code>',
+        '> It leaks\n\nif wet:\n    bail()\n\nUse bail',
+      ],
+      [
+        'links, a name and an emoji',
+        'Said otherwise',
+        '<a href="https://example.org/tides">the tides</a>, <a href="https://matrix.to/#/@bram:example.org">someone</a> <img data-mx-emoticon src="mxc://example.org/wave" alt=":wave:">!',
+        'the tides, @Bram Tenfold :wave:!',
+      ],
+      [
+        'a table',
+        'Said otherwise',
+        '<table><tr><th></th><th>High</th></tr><tr><td>Noon</td><td>4 m</td></tr></table>',
+        '\tHigh\nNoon\t4 m',
+      ],
+      [
+        'a spoiler and a closed section',
+        'Said otherwise',
+        'It is <span data-mx-spoiler="the end">sunk</span><details><summary>More</summary>much more</details>',
+        'It is [Spoiler: the end]\nMore',
+      ],
+      ['nothing that can be shown', 'Said plainly', '<script>1</script>', 'Said plainly'],
+    ];
+    for (const [index, [what, body, formatted, copied]] of cases.entries()) {
+      const id = `$copy${index}`;
+      const html = formatted && { format: 'org.matrix.custom.html', formatted_body: formatted };
+      await view.world('push', HARBOR, { id, sender: ADA, body: words(body, html) });
+      // Beside its text: a link in it has a menu of its own.
+      await rowOf(view, id).click({ button: 'right', position: { x: 6, y: 6 } });
+      await view.choose('Copy Text');
+      await view.copies(copied, what);
+    }
+
+    // It says who does something, whom the copy leaves out as it does the sender.
+    await view.world('push', HARBOR, {
+      id: '$waves',
+      sender: ADA,
+      body: words('waves', { msgtype: 'm.emote' }),
+    });
+    await rowOf(view, '$waves').getByText('waves').click({ button: 'right' });
+    await view.choose('Copy Text');
+    await view.copies('waves');
+  });
+
   check('a message sent while its menu is open moves nothing in it', { at }, async (view) => {
     const since = await view.page.evaluate(() => Date.now());
     await view.world('push', HARBOR, {
