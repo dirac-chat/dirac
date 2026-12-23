@@ -96,13 +96,20 @@ const transformSpanTag: Transformer = (tagName, attribs) => ({
   },
 });
 
-const transformATag: Transformer = (tagName, attribs) => ({
+/**
+ * The attributes of a link to an address on the web or the like. An address
+ * without a scheme would lead into the app itself; which schemes are taken
+ * is for `allowedSchemes`.
+ */
+const linkAttributes = (href: string | undefined): Record<string, string> => ({
+  ...(href && /^[a-z][a-z0-9+.-]*:/i.test(href.trim()) ? { href } : {}),
+  rel: 'noreferrer noopener',
+  target: '_blank',
+});
+
+const transformATag: Transformer = (tagName, { href, ...attribs }) => ({
   tagName,
-  attribs: {
-    ...attribs,
-    rel: 'noreferrer noopener',
-    target: '_blank',
-  },
+  attribs: { ...attribs, ...linkAttributes(href) },
 });
 
 const transformImgTag: Transformer = (tagName, attribs) => {
@@ -112,11 +119,7 @@ const transformImgTag: Transformer = (tagName, attribs) => {
   if (src.startsWith('mxc://') === false) {
     return {
       tagName: 'a',
-      attribs: {
-        href: src,
-        rel: 'noreferrer noopener',
-        target: '_blank',
-      },
+      attribs: linkAttributes(src),
       text: attribs.alt || src,
     };
   }

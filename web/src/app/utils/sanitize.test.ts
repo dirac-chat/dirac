@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { getMatrixToRoom, getMatrixToRoomEvent, getMatrixToUser } from '../plugins/matrix-to';
 import { sanitizeCustomHtml } from './sanitize';
 
 test('formatting stays, also a lot of it', () => {
@@ -14,6 +15,25 @@ test('formatting stays, also a lot of it', () => {
 test('formatting left open over a very long message is taken off, the rest stays', () => {
   const html = `${'<b>'.repeat(50)}${'<p>word <sub>1</sub></p>'.repeat(1000)}`;
   assert.equal(sanitizeCustomHtml(html), '<p>word <sub>1</sub></p>'.repeat(1000));
+});
+
+test('a link keeps an address with a scheme that may be opened, and no other', () => {
+  const href = (address: string) =>
+    /href="([^"]*)"/.exec(sanitizeCustomHtml(`<a href="${address}">a</a>`))?.[1];
+  [
+    'https://example.org/a?b=c#d',
+    'HTTPS://example.org/',
+    'mailto:ann@example.org',
+    'magnet:?xt=a',
+    // The links Dirac makes for people, rooms and messages.
+    getMatrixToUser('@ann:example.org'),
+    getMatrixToRoom('#harbor:example.org'),
+    getMatrixToRoom('!harbor:example.org', ['example.org']),
+    getMatrixToRoomEvent('!harbor:example.org', '$message'),
+  ].forEach((address) => assert.equal(href(address), address));
+  ['/public/a.html', '#/home/', 'a.html', '//example.org', 'file:///a', ''].forEach((address) =>
+    assert.equal(href(address), undefined, address)
+  );
 });
 
 test('a picture without an address leaves its text', () => {
