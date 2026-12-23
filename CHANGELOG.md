@@ -20,6 +20,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Everything else
 
+- The first five links of a message have a preview.
 - Where Dirac cannot read a room's own names for its power levels, it uses the usual ones.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
