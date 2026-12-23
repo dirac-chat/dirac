@@ -126,6 +126,7 @@ const BLOCKS = [
   ['### Third', '<h3>Third</h3>'],
   ['> quoted\n> twice', '<blockquote>quoted\ntwice</blockquote>'],
   ['* one\n* two', '<ul><li>one</li><li>two</li></ul>'],
+  ['- one\n- two', '<ul><li>one</li><li>two</li></ul>'],
   ['3. three\n4. four', '<ol start="3"><li>three</li><li>four</li></ol>'],
   [
     '```js\n  if (a < b) {\n    c **d**;\n  }\n```',

@@ -257,6 +257,15 @@ const parseCodeBlockNode = (node: Element): CodeBlockElement[] | ParagraphElemen
     },
   ];
 };
+/** What stands before an item of a list that was typed with this first marker. */
+const listMarker = (first: string, index: number): string => {
+  if (/^[*-]$/.test(first)) return first;
+  if (/^\d$/.test(first)) return `${Math.min(Number(first) + index, 9)}.`;
+  // Roman numerals are typed as the one they start with, and letters end at z.
+  if (/^i$/i.test(first)) return `${first}.`;
+  const last = first < 'a' ? 'Z' : 'z';
+  return `${String.fromCharCode(Math.min(first.charCodeAt(0) + index, last.charCodeAt(0)))}.`;
+};
 const parseListNode = (
   node: Element,
   processText: ProcessTextCallback
@@ -297,15 +306,10 @@ const parseListNode = (
   const mdSequence = node.attribs['data-md'];
   if (mdSequence !== undefined) {
     const prefix = mdSequence || '-';
-    // Numbers go on from the first; a list is typed with single digits.
-    const start = /^\d$/.test(prefix) ? Number(prefix) : undefined;
-    return listLines.map((lineChildren, index) => {
-      const number = start === undefined ? prefix : Math.min(start + index, 9);
-      return {
-        type: BlockType.Paragraph,
-        children: [{ text: /^[*-]$/.test(prefix) ? `${prefix} ` : `${number}. ` }, ...lineChildren],
-      };
-    });
+    return listLines.map((lineChildren, index) => ({
+      type: BlockType.Paragraph,
+      children: [{ text: `${listMarker(prefix, index)} ` }, ...lineChildren],
+    }));
   }
 
   if (node.name === 'ol') {
