@@ -70,6 +70,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a private window of Safari, files are sent, and so is every message written after one. Before, a file there held back itself and all that followed.
 - In a private window of Safari, images can be added to an emoji or sticker pack. Their upload never came to an end.
 
+### Rooms and search
+
+- In Safari, in the Mac app and on an iPad, a room, pin or space can be dragged again right after one was let go outside its list. That next drag did nothing.
+
 ## [v2.0.0-alpha.18] - 2026-12-23
 
 ### Phones and tablets
