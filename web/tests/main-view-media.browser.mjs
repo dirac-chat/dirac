@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { crc32 } from 'node:zlib';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import {
   mediaServer,
@@ -323,6 +324,116 @@ await mainViewSuite((check) => {
       assert.deepEqual(await heights(view, names), before);
     }
   );
+
+  check(
+    'loading by itself, turned off while the app is open',
+    { at, screen: tall },
+    async (view) => {
+      const { page } = view;
+      const server = await mediaServer(page);
+      await view.message(TIDES).waitFor();
+      const names = ['asked', 'came', 'short'];
+      const button = (name, label) =>
+        rowOf(view, name).getByRole('button', { name: label, exact: true });
+      /** Sets it as another window of the app does. */
+      const loads = (mediaAutoLoad) =>
+        page.evaluate(
+          (next) => {
+            const newValue = JSON.stringify({
+              ...JSON.parse(localStorage.getItem('settings')),
+              ...next,
+            });
+            localStorage.setItem('settings', newValue);
+            window.dispatchEvent(new StorageEvent('storage', { key: 'settings', newValue }));
+          },
+          { mediaAutoLoad }
+        );
+      server.has('asked', picture(400, 300));
+      server.has('came', picture(400, 300));
+      server.has('short', recordedFilm(), 'video/webm');
+      await loads('never');
+      await say(
+        view,
+        message('asked', pictureContent('asked', { w: 400, h: 300 })),
+        message('says', { msgtype: 'm.text', body: 'And' }),
+        message('came', pictureContent('came', { w: 400, h: 300 })),
+        message('short', film('short', { duration: 1000 }))
+      );
+      await button('asked', 'View').click();
+      await showsPictures(view, 'asked.png');
+      const before = await heights(view, names);
+      await loads('always');
+      await showsPictures(view, 'asked.png', 'came.png');
+      await rowOf(view, 'short').locator('video').waitFor();
+      await loads('never');
+      // What was asked for stays; the rest waits again.
+      await button('came', 'View').waitFor();
+      await button('short', 'Watch').waitFor();
+      await showsPictures(view, 'asked.png');
+      assert.deepEqual(await heights(view, names), before);
+    }
+  );
+
+  check('what is too large for the app says so', { at, screen: tall }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    // One with too many bytes, and one that says it has too many pixels.
+    const heavy = Buffer.alloc(64 * 1024 * 1024 + 1);
+    picture(400, 300).copy(heavy);
+    server.has('heavy', heavy);
+    const vast = picture(400, 300);
+    vast.writeUInt32BE(20_000, 16);
+    vast.writeUInt32BE(20_000, 20);
+    vast.writeUInt32BE(crc32(vast.subarray(12, 29)), 29);
+    server.has('vast', vast);
+    const names = ['heavy', 'vast'];
+    await say(
+      view,
+      ...names.flatMap((name) => [
+        message(`says-${name}`, { msgtype: 'm.text', body: `The one that is ${name}` }),
+        message(name, pictureContent(name, { w: 400, h: 300 })),
+      ])
+    );
+    const before = await heights(view, names);
+    for (const name of names) {
+      const row = rowOf(view, name);
+      await row.getByText('Too large to preview').waitFor();
+      assert.equal(await row.getByRole('button', { name: 'Retry', exact: true }).count(), 0);
+    }
+    assert.deepEqual(await heights(view, names), before);
+  });
+
+  check('a message that makes no sense stands for itself alone', { at }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    server.has('fine', picture(400, 300));
+    const odd = {
+      address: pictureContent('odd', {}, { url: undefined }),
+      elsewhere: pictureContent('odd', {}, { url: 'https://example.org/odd.png' }),
+      key: pictureContent('odd', {}, { url: undefined, file: 'mxc://example.org/odd' }),
+      name: pictureContent('odd', {}, { body: { a: 1 } }),
+      type: { ...film('odd'), info: { mimetype: 5 } },
+      sound: { msgtype: 'm.audio', body: ['a'], url: mxc('odd') },
+      file: { msgtype: 'm.file', body: 'odd', filename: 7, url: mxc('odd') },
+      place: { msgtype: 'm.location', body: 'The pier', geo_uri: 'geo:north,south' },
+      words: { msgtype: 'm.text', body: 5 },
+    };
+    await say(
+      view,
+      ...Object.entries(odd).map(([name, content]) => message(name, content)),
+      message('says', { msgtype: 'm.text', body: 'Seen all the same' }),
+      // What it says of itself may be odd too, and the picture still shows.
+      message('fine', { ...pictureContent('fine'), info: 'large' })
+    );
+    await view.message('Seen all the same').waitFor();
+    await showsPictures(view, 'fine.png');
+    for (const name of Object.keys(odd))
+      assert.match(await rowOf(view, name).innerText(), /Broken message/, name);
+    assert.deepEqual(
+      server.asked.filter((one) => one.startsWith('odd')),
+      []
+    );
+  });
 
   check('covered pictures: spoilers and what one hides oneself', { at }, async (view) => {
     const { page } = view;

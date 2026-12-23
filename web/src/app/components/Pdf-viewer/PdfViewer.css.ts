@@ -1,5 +1,5 @@
-import { style } from '@vanilla-extract/css';
-import { DefaultReset, color, config } from 'folds';
+import { globalStyle, style } from '@vanilla-extract/css';
+import { DefaultReset, color, config, toRem } from 'folds';
 
 export const PdfViewer = style([
   DefaultReset,
@@ -18,20 +18,44 @@ export const PdfViewerHeader = style([
     gap: config.space.S200,
   },
 ]);
+
 export const PdfViewerFooter = style([
   PdfViewerHeader,
   {
-    borderTopWidth: config.borderWidth.B300,
     borderBottomWidth: 0,
+    borderTopWidth: config.borderWidth.B300,
   },
 ]);
 
 export const PdfViewerContent = style([
   DefaultReset,
   {
-    margin: 'auto',
-    display: 'inline-block',
-    backgroundColor: color.Surface.Container,
-    color: color.Surface.OnContainer,
+    minHeight: 0,
+    backgroundColor: color.Background.Container,
+    color: color.Background.OnContainer,
+    overflow: 'hidden',
   },
 ]);
+
+/** The page, in the middle while it is smaller than the window and scrolled when larger. */
+export const PdfViewerSheet = style([
+  DefaultReset,
+  {
+    display: 'flex',
+    width: 'fit-content',
+    minWidth: '100%',
+    minHeight: '100%',
+    padding: config.space.S400,
+  },
+]);
+
+globalStyle(`${PdfViewerSheet} > canvas`, {
+  display: 'block',
+  flexShrink: 0,
+  margin: 'auto',
+  boxShadow: config.shadow.E200,
+});
+
+export const PdfPageField = style({
+  width: toRem(120),
+});

@@ -1,70 +1,36 @@
-import { Badge, Box, Icon, IconButton, Icons, Text, as, toRem } from 'folds';
 import React, { ReactNode } from 'react';
-import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import { mimeTypeToExt } from '../../utils/mimeTypes';
-import { useMediaClient } from '../../hooks/useMediaClient';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { mxcUrlToHttp } from '../../utils/matrix';
-import { mediaStableId, shownFileName } from '../../utils/downloadName';
-import { useMediaDownload } from '../../hooks/useMediaDownload';
+import { Badge, Box, Text } from 'folds';
+import { shownFileName } from '../../utils/downloadName';
+import { normalizeMimeType } from '../../utils/mimeTypes';
 
-const badgeStyles = { maxWidth: toRem(100) };
-
-type FileDownloadButtonProps = {
-  filename: string;
-  url: string;
-  mimeType: string;
-  encInfo?: EncryptedAttachmentInfo;
+/** What a type is called in short: "PNG", "MPEG", "FILE" where it says nothing. */
+const shortType = (mimeType: string | undefined): string => {
+  const kind = normalizeMimeType(mimeType)?.split('/').pop() ?? '';
+  return kind && kind !== 'octet-stream' ? kind.replace(/^x-/, '').toUpperCase() : 'FILE';
 };
-export function FileDownloadButton({ filename, url, mimeType, encInfo }: FileDownloadButtonProps) {
-  const mx = useMediaClient();
-  const useAuthentication = useMediaAuthentication();
-  const startDownload = useMediaDownload();
 
-  const handleDownload = () => {
-    startDownload({
-      src: mxcUrlToHttp(mx, url, useAuthentication),
-      encInfo,
-      mimeType,
-      filename,
-      stableId: mediaStableId(encInfo, url),
-      nameUrl: url,
-      kind: 'file',
-    });
-  };
-
-  return (
-    <IconButton
-      onClick={handleDownload}
-      variant="SurfaceVariant"
-      size="300"
-      radii="300"
-      aria-label="Download"
-    >
-      <Icon size="100" src={Icons.Download} />
-    </IconButton>
-  );
-}
-
-export type FileHeaderProps = {
+type FileHeaderProps = {
   body: string;
-  mimeType: string;
+  mimeType?: string;
   after?: ReactNode;
 };
-export const FileHeader = as<'div', FileHeaderProps>(({ body, mimeType, after, ...props }, ref) => (
-  <Box alignItems="Center" gap="200" grow="Yes" {...props} ref={ref}>
-    <Box data-copy="skip" shrink="No">
-      <Badge style={badgeStyles} variant="Secondary" radii="Pill">
+
+/** The type and the name of a file. */
+export function FileHeader({ body, mimeType, after }: FileHeaderProps) {
+  const name = shownFileName(body);
+  return (
+    <Box alignItems="Center" gap="200">
+      <Badge style={{ maxWidth: '100px' }} variant="Secondary" radii="Pill">
         <Text size="O400" truncate>
-          {mimeTypeToExt(mimeType)}
+          {shortType(mimeType)}
         </Text>
       </Badge>
+      <Box grow="Yes" style={{ minWidth: 0 }}>
+        <Text size="T300" truncate title={name}>
+          {name}
+        </Text>
+      </Box>
+      {after}
     </Box>
-    <Box grow="Yes">
-      <Text size="T300" truncate>
-        {shownFileName(body)}
-      </Text>
-    </Box>
-    {after}
-  </Box>
-));
+  );
+}

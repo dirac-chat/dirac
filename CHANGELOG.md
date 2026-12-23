@@ -83,6 +83,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the picture viewer, a pinch on a touchpad zooms smoothly and about the pointer in the app on macOS and in Safari. The app went in steps about the middle, and Safari zoomed the whole page.
 - What you select in the message box is what the next key acts on, however fast you press it. Ctrl+A and the right arrow followed by a letter could replace all you had written.
 - A GIF in an encrypted room stands still too when your system is set to reduce motion. It moves while your pointer is on it, and in the picture viewer.
+- In a browser, too, a picture over 64 MB says that it is too large to preview, as in the apps, and is not loaded into memory. It can still be downloaded.
 - A spoiler that goes over several paragraphs, list items, table cells or a block of code reads "Spoiler" in a notification from its start to its end.
 - A message whose formatted text is empty or cannot be shown keeps its line breaks. All of it stood in one line.
 - Words between two colons, such as `: note to self :`, are as large as any other text. They were taken for a custom emoji and shown larger.

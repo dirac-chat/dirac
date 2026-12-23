@@ -1,73 +1,56 @@
-import React, { CSSProperties, ReactNode, useMemo, useState } from 'react';
-import { Box, Chip, Icon, Icons, Text, toRem } from 'folds';
-import { JUMBO_EMOJI_REG } from '../../utils/regex';
-import { addressesOf, getSpoileredUrls } from '../../utils/spoilerUrls';
-import { plainBodyOf, trimReplyFromBody, trimReplyFromFormattedBody } from '../../utils/room';
-import { MessageTextBody } from './layout';
-import {
-  DownloadFile,
-  MessageBadEncryptedContent,
-  MessageBrokenContent,
-  MessageDeletedContent,
-  MessageEditedContent,
-  MessageUnsupportedContent,
-} from './content';
+// What a message shows, by its kind. All of its content comes from a stranger:
+// it is looked at here, once, and what does not make sense stands as a line in
+// the place of that one message.
+
+import React, { CSSProperties, ReactNode, useMemo } from 'react';
+import { Box, Chip, Icon, Icons, Text, config } from 'folds';
+import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import {
   IAudioContent,
   IAudioInfo,
-  IEncryptedFile,
   IFileContent,
   IFileInfo,
   IImageContent,
-  IImageInfo,
   IThumbnailContent,
   IVideoContent,
   IVideoInfo,
   MATRIX_SPOILER_PROPERTY_NAME,
   MATRIX_SPOILER_REASON_PROPERTY_NAME,
 } from '../../../types/matrix/common';
-import {
-  FALLBACK_MIMETYPE,
-  getBlobSafeMimeType,
-  isPictureDocumentMimeType,
-} from '../../utils/mimeTypes';
 import { parseGeoUri, shownHeight } from '../../utils/common';
-import { Attachment, AttachmentBox, AttachmentContent, AttachmentHeader } from './attachment';
-import { FileHeader, FileDownloadButton } from './FileHeader';
+import { JUMBO_EMOJI_REG } from '../../utils/regex';
+import { trimReplyFromBody, trimReplyFromFormattedBody } from '../../utils/room';
+import { addressesOf, getSpoileredUrls } from '../../utils/spoilerUrls';
+import { nameApart } from '../nameApart';
+import { AttachmentCard, AttachmentTile } from './attachment';
+import {
+  AudioContentProps,
+  DownloadIconButton,
+  ImageContentProps,
+  MessageBrokenContent,
+  MessageFile,
+  MessageNote,
+  MessageUnsupportedContent,
+  VideoContentProps,
+} from './content';
+import { FileHeader } from './FileHeader';
+import { MessageTextBody } from './layout';
 
-type MBadEncryptedProps = {
-  reason?: string | null;
-};
+const PICTURE_WIDTH = 300;
+const PICTURE_MAX_HEIGHT = 400;
+const STICKER_WIDTH = 152;
 
-export function MBadEncrypted({ reason }: MBadEncryptedProps) {
+type Unknown = Record<string, unknown>;
+
+const isObject = (value: unknown): value is Unknown =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** Says that a message makes no sense. */
+function Broken() {
   return (
     <Text>
-      <MessageBadEncryptedContent reason={reason} />
+      <MessageBrokenContent />
     </Text>
-  );
-}
-
-type RedactedContentProps = {
-  reason?: string;
-  cachedBody?: string;
-  cachedMsgtype?: string;
-};
-export function RedactedContent({ reason, cachedBody, cachedMsgtype }: RedactedContentProps) {
-  const label =
-    cachedMsgtype && cachedMsgtype !== 'm.text'
-      ? `[${cachedMsgtype.replace('m.', '')}] ${cachedBody ?? ''}`
-      : cachedBody;
-  return (
-    <Box direction="Column" gap="100">
-      {label && (
-        <Text style={{ color: '#e53935', textDecoration: 'line-through', opacity: 0.8 }}>
-          {label}
-        </Text>
-      )}
-      <Text>
-        <MessageDeletedContent reason={reason} />
-      </Text>
-    </Box>
   );
 }
 
@@ -79,394 +62,269 @@ export function UnsupportedContent() {
   );
 }
 
-export function BrokenContent() {
+export function MBadEncrypted({ reason }: { reason?: string | null }) {
   return (
     <Text>
-      <MessageBrokenContent />
+      <MessageNote icon={Icons.Lock}>
+        {reason
+          ? `This message could not be decrypted: ${reason}`
+          : 'This message could not be decrypted.'}
+      </MessageNote>
     </Text>
   );
 }
 
-type RenderBodyProps = {
-  body: string;
-  customBody?: string;
-};
+/** The mark of a message that was edited, after its words. */
+export function MessageEditedContent() {
+  return (
+    <Text as="span" size="T200" priority="300" data-copy="skip" style={{ unicodeBidi: 'isolate' }}>
+      {' (edited)'}
+    </Text>
+  );
+}
 
-/** URL → the spoiler reason (undefined when none given) for links inside spoiler spans. */
+/** The addresses within the spoilers of a text, each with the reason its sender gave. */
 export type SpoileredUrls = Map<string, string | undefined>;
 
-type TextBodyInfo = {
-  trimmedBody: string;
-  jumboEmoji: boolean;
-  urls?: string[];
-  spoileredUrls?: SpoileredUrls;
-};
-/**
- * Reply trimming, the jumbo-emoji test and the URL scan are regex passes over
- * the whole body; memoized on the body string so a re-render that does not
- * change the message content (receipts, echo status, reactions) skips them.
- * Returns `undefined` when the body is not a string.
- *
- * Only the formatted body knows which links sit inside spoiler spans; that
- * scan runs only when previews are wanted and the markup is present.
- */
-const useTextBodyInfo = (
-  body: unknown,
-  formattedBody: unknown,
-  withUrls: boolean
-): TextBodyInfo | undefined =>
-  useMemo(() => {
-    if (typeof body !== 'string') return undefined;
-    const trimmedBody = trimReplyFromBody(body);
-    const found = withUrls ? addressesOf(trimmedBody, formattedBody) : [];
-    const urls = found.length > 0 ? found : undefined;
-    // The quoted <mx-reply> is trimmed like the plain body, so a spoiler in
-    // the message being replied to never marks the reply's own links.
-    const spoileredUrls =
-      urls && typeof formattedBody === 'string'
-        ? getSpoileredUrls(trimReplyFromFormattedBody(formattedBody), urls)
-        : undefined;
-    return {
-      trimmedBody,
-      // Words between colons are an emoji only where the formatted body has its picture.
-      jumboEmoji:
-        JUMBO_EMOJI_REG.test(trimmedBody) &&
-        (!trimmedBody.includes(':') ||
-          (typeof formattedBody === 'string' && formattedBody.includes('data-mx-emoticon'))),
-      urls,
-      spoileredUrls: spoileredUrls && spoileredUrls.size > 0 ? spoileredUrls : undefined,
-    };
-  }, [body, formattedBody, withUrls]);
-
-type MTextProps = {
+type TextContentProps = {
+  /** What the message says of itself: `body`, and `formatted_body`. */
+  content: object;
   edited?: boolean;
-  content: Record<string, unknown>;
-  renderBody: (props: RenderBodyProps) => ReactNode;
-  renderUrlsPreview?: (urls: string[], spoileredUrls?: SpoileredUrls) => ReactNode;
   style?: CSSProperties;
+  renderBody: (props: { body: string; customBody?: string }) => ReactNode;
+  renderUrlsPreview?: (urls: string[], spoileredUrls?: SpoileredUrls) => ReactNode;
 };
-export function MText({ edited, content, renderBody, renderUrlsPreview, style }: MTextProps) {
-  const { body, formatted_body: customBody } = content;
-  const bodyInfo = useTextBodyInfo(body, customBody, !!renderUrlsPreview);
 
-  if (!bodyInfo) return <BrokenContent />;
-  const { trimmedBody, jumboEmoji, urls, spoileredUrls } = bodyInfo;
+/** The words of a message, as emoji alone or in their usual size, with what they link to. */
+function Words({
+  content,
+  edited,
+  style,
+  renderBody,
+  renderUrlsPreview,
+  notice,
+  teller,
+}: TextContentProps & { notice?: boolean; teller?: string }) {
+  const { body: said, formatted_body: formatted } = content as Unknown;
+  const body = typeof said === 'string' ? trimReplyFromBody(said) : undefined;
+  const customBody =
+    typeof formatted === 'string' && formatted ? trimReplyFromFormattedBody(formatted) : undefined;
+  const previewed = !!renderUrlsPreview;
+
+  const [urls, spoilered] = useMemo(() => {
+    const found = previewed && body ? addressesOf(body, customBody) : [];
+    return [found, found.length > 0 ? getSpoileredUrls(customBody, found) : undefined];
+  }, [previewed, body, customBody]);
+
+  if (body === undefined || (!body.trim() && !customBody?.trim())) return <Broken />;
+
+  const emojiAlone =
+    JUMBO_EMOJI_REG.test(body.trim()) &&
+    // Words between colons are an emoji only where the formatted text has it.
+    (!body.includes(':') || !!customBody?.includes('data-mx-emoticon'));
 
   return (
     <>
       <MessageTextBody
-        preWrap={typeof customBody !== 'string'}
-        jumboEmoji={jumboEmoji}
+        preWrap={customBody === undefined}
+        jumboEmoji={emojiAlone && teller === undefined}
+        emote={teller !== undefined}
+        notice={notice}
         style={style}
       >
-        {renderBody({
-          body: trimmedBody,
-          customBody: typeof customBody === 'string' ? customBody : undefined,
-        })}
+        {teller !== undefined && (
+          <b data-emote-name style={{ fontWeight: config.fontWeight.W500 }}>
+            {nameApart(teller)}{' '}
+          </b>
+        )}
+        {renderBody({ body, customBody })}
         {edited && <MessageEditedContent />}
       </MessageTextBody>
-      {renderUrlsPreview && urls && urls.length > 0 && renderUrlsPreview(urls, spoileredUrls)}
+      {urls.length > 0 && renderUrlsPreview?.(urls, spoilered)}
     </>
   );
 }
 
-type MEmoteProps = {
-  displayName: string;
-  edited?: boolean;
-  content: Record<string, unknown>;
-  renderBody: (props: RenderBodyProps) => ReactNode;
-  renderUrlsPreview?: (urls: string[], spoileredUrls?: SpoileredUrls) => ReactNode;
-};
-export function MEmote({
-  displayName,
-  edited,
-  content,
-  renderBody,
-  renderUrlsPreview,
-}: MEmoteProps) {
-  const { body, formatted_body: customBody } = content;
-  const bodyInfo = useTextBodyInfo(body, customBody, !!renderUrlsPreview);
-
-  if (!bodyInfo) return <BrokenContent />;
-  const { trimmedBody, jumboEmoji, urls, spoileredUrls } = bodyInfo;
-
-  return (
-    <>
-      <MessageTextBody emote preWrap={typeof customBody !== 'string'} jumboEmoji={jumboEmoji}>
-        <b data-emote-name>{`${displayName} `}</b>
-        {renderBody({
-          body: trimmedBody,
-          customBody: typeof customBody === 'string' ? customBody : undefined,
-        })}
-        {edited && <MessageEditedContent />}
-      </MessageTextBody>
-      {renderUrlsPreview && urls && urls.length > 0 && renderUrlsPreview(urls, spoileredUrls)}
-    </>
-  );
+export function MText(props: TextContentProps) {
+  return <Words {...props} />;
 }
 
-type MNoticeProps = {
-  edited?: boolean;
-  content: Record<string, unknown>;
-  renderBody: (props: RenderBodyProps) => ReactNode;
-  renderUrlsPreview?: (urls: string[], spoileredUrls?: SpoileredUrls) => ReactNode;
-};
-export function MNotice({ edited, content, renderBody, renderUrlsPreview }: MNoticeProps) {
-  const { body, formatted_body: customBody } = content;
-  const bodyInfo = useTextBodyInfo(body, customBody, !!renderUrlsPreview);
-
-  if (!bodyInfo) return <BrokenContent />;
-  const { trimmedBody, jumboEmoji, urls, spoileredUrls } = bodyInfo;
-
-  return (
-    <>
-      <MessageTextBody notice preWrap={typeof customBody !== 'string'} jumboEmoji={jumboEmoji}>
-        {renderBody({
-          body: trimmedBody,
-          customBody: typeof customBody === 'string' ? customBody : undefined,
-        })}
-        {edited && <MessageEditedContent />}
-      </MessageTextBody>
-      {renderUrlsPreview && urls && urls.length > 0 && renderUrlsPreview(urls, spoileredUrls)}
-    </>
-  );
+export function MNotice(props: TextContentProps) {
+  return <Words {...props} notice />;
 }
 
-type RenderImageContentProps = {
-  packMedia?: boolean;
-  body: string;
-  filename?: string;
-  info?: IImageInfo & IThumbnailContent;
-  mimeType?: string;
-  url: string;
-  encInfo?: IEncryptedFile;
-  markedAsSpoiler?: boolean;
-  spoilerReason?: string;
-  /** Called when the file turns out to be no picture. */
-  onNotAPicture?: () => void;
+export function MEmote({ displayName, ...props }: TextContentProps & { displayName: string }) {
+  return <Words {...props} teller={displayName} />;
+}
+
+type SentFile<Info> = {
+  file: MessageFile;
+  info: Info;
+  spoiler: { markedAsSpoiler: boolean; spoilerReason?: string };
 };
+
+const isText = (value: unknown) =>
+  value === undefined || value === null || typeof value === 'string';
+
+/** The file a message names, or nothing where it names none or does so in no sensible way. */
+const sentFile = <Info,>(content: unknown, unnamed: string): SentFile<Info> | undefined => {
+  if (!isObject(content)) return undefined;
+  const { body, filename, file } = content;
+  const info = isObject(content.info) ? content.info : {};
+  const url = isObject(file) ? file.url : content.url;
+  if (typeof url !== 'string' || !/^mxc:\/\/[^/]+\/[^/?#]/.test(url)) return undefined;
+  if (![body, filename, info.mimetype].every(isText)) return undefined;
+  const name = [filename, body].find((text) => typeof text === 'string' && text.trim());
+  const reason = content[MATRIX_SPOILER_REASON_PROPERTY_NAME];
+  return {
+    file: {
+      body: (name as string | undefined) ?? unnamed,
+      url,
+      mimeType: (info.mimetype as string | null | undefined) ?? undefined,
+      encInfo: isObject(file) ? (file as unknown as EncryptedAttachmentInfo) : undefined,
+    },
+    info: info as Info,
+    spoiler: {
+      markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
+      spoilerReason: typeof reason === 'string' && reason ? reason : undefined,
+    },
+  };
+};
+
+type PictureProps = Pick<
+  ImageContentProps,
+  | 'body'
+  | 'url'
+  | 'mimeType'
+  | 'info'
+  | 'encInfo'
+  | 'markedAsSpoiler'
+  | 'spoilerReason'
+  | 'stickerSize'
+>;
+
 type MImageProps = {
   content: IImageContent;
-  renderImageContent: (props: RenderImageContentProps) => ReactNode;
+  renderImageContent: (props: PictureProps) => ReactNode;
   outlined?: boolean;
 };
-export function MImage({ content, renderImageContent, outlined }: MImageProps) {
-  const imgInfo = content?.info;
-  const mxcUrl = content.file?.url ?? content.url;
-  // The file its bytes showed to be no picture, whatever the message says.
-  const [notAPicture, setNotAPicture] = useState<string>();
-  if (typeof mxcUrl !== 'string') {
-    return <BrokenContent />;
-  }
-  // An SVG is a document and not shown here: it is a file to download,
-  // unless it came with a small picture of itself.
-  const document =
-    isPictureDocumentMimeType(imgInfo?.mimetype) &&
-    !imgInfo?.thumbnail_file &&
-    !imgInfo?.thumbnail_url;
-  if (document || notAPicture === mxcUrl) {
-    return (
-      <MFile
-        content={{ ...content, msgtype: 'm.file' }}
-        renderFileContent={(props) => <DownloadFile {...props} />}
-        outlined={outlined}
-      />
-    );
-  }
 
+export function MImage({ content, renderImageContent, outlined }: MImageProps) {
+  const sent = sentFile<NonNullable<PictureProps['info']>>(content, 'Image');
+  if (!sent) return <Broken />;
+  const { file, info, spoiler } = sent;
   return (
-    <Attachment outlined={outlined}>
-      <AttachmentBox style={{ height: toRem(shownHeight(imgInfo, 300)) }}>
-        {renderImageContent({
-          onNotAPicture: () => setNotAPicture(mxcUrl),
-          body: plainBodyOf({ ...content }) || 'Image',
-          filename: typeof content.filename === 'string' ? content.filename : undefined,
-          info: imgInfo,
-          mimeType: imgInfo?.mimetype,
-          url: mxcUrl,
-          encInfo: content.file,
-          markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
-          spoilerReason: content[MATRIX_SPOILER_REASON_PROPERTY_NAME],
-        })}
-      </AttachmentBox>
-    </Attachment>
+    <AttachmentTile
+      outlined={outlined}
+      width={PICTURE_WIDTH}
+      height={Math.min(shownHeight(info, PICTURE_WIDTH), PICTURE_MAX_HEIGHT)}
+    >
+      {renderImageContent({ ...file, ...spoiler, info })}
+    </AttachmentTile>
   );
 }
 
-type RenderVideoContentProps = {
-  body: string;
-  info: IVideoInfo & IThumbnailContent;
-  mimeType: string;
-  url: string;
-  encInfo?: IEncryptedFile;
-  markedAsSpoiler?: boolean;
-  spoilerReason?: string;
-};
+export function MSticker({ content, renderImageContent }: Omit<MImageProps, 'outlined'>) {
+  const sent = sentFile<NonNullable<PictureProps['info']>>(content, 'Sticker');
+  if (!sent) return <Broken />;
+  const { file, info, spoiler } = sent;
+  return (
+    <AttachmentTile bare width={STICKER_WIDTH} height={shownHeight(info, STICKER_WIDTH)}>
+      {renderImageContent({ ...file, ...spoiler, info, stickerSize: STICKER_WIDTH })}
+    </AttachmentTile>
+  );
+}
+
+/** Whether a type is of this kind; one that says nothing may be. */
+const maybeOf = (kind: 'audio' | 'video', mimeType: string | undefined): boolean =>
+  !mimeType || mimeType.toLowerCase().startsWith(`${kind}/`) || /^application\/ogg/i.test(mimeType);
+
 type MVideoProps = {
   content: IVideoContent;
   renderAsFile: () => ReactNode;
-  renderVideoContent: (props: RenderVideoContentProps) => ReactNode;
+  renderVideoContent: (
+    props: Pick<
+      VideoContentProps,
+      'body' | 'url' | 'mimeType' | 'encInfo' | 'markedAsSpoiler' | 'spoilerReason'
+    > & { info: IVideoInfo & IThumbnailContent }
+  ) => ReactNode;
   outlined?: boolean;
 };
+
 export function MVideo({ content, renderAsFile, renderVideoContent, outlined }: MVideoProps) {
-  const videoInfo = content?.info;
-  const mxcUrl = content.file?.url ?? content.url;
-  const safeMimeType = getBlobSafeMimeType(videoInfo?.mimetype ?? '');
-
-  if (!videoInfo || !safeMimeType.startsWith('video') || typeof mxcUrl !== 'string') {
-    if (mxcUrl) {
-      return renderAsFile();
-    }
-    return <BrokenContent />;
-  }
-
-  const filename = content.filename ?? content.body ?? 'Video';
-
+  const sent = sentFile<IVideoInfo & IThumbnailContent>(content, 'Video');
+  if (!sent) return <Broken />;
+  const { file, info, spoiler } = sent;
+  if (!maybeOf('video', file.mimeType)) return renderAsFile();
   return (
-    <Attachment outlined={outlined}>
-      <AttachmentHeader>
-        <FileHeader
-          body={filename}
-          mimeType={safeMimeType}
-          after={
-            <FileDownloadButton
-              filename={filename}
-              url={mxcUrl}
-              mimeType={safeMimeType}
-              encInfo={content.file}
-            />
-          }
-        />
-      </AttachmentHeader>
-      <AttachmentBox style={{ height: toRem(shownHeight(videoInfo, 300)) }}>
-        {renderVideoContent({
-          body: plainBodyOf({ ...content }) || 'Video',
-          info: videoInfo,
-          mimeType: safeMimeType,
-          url: mxcUrl,
-          encInfo: content.file,
-          markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
-          spoilerReason: content[MATRIX_SPOILER_REASON_PROPERTY_NAME],
-        })}
-      </AttachmentBox>
-    </Attachment>
+    <AttachmentTile
+      outlined={outlined}
+      width={PICTURE_WIDTH}
+      height={Math.min(shownHeight(info, PICTURE_WIDTH), PICTURE_MAX_HEIGHT)}
+      header={<FileHeader {...file} after={<DownloadIconButton {...file} info={info} />} />}
+    >
+      {renderVideoContent({ ...file, ...spoiler, info })}
+    </AttachmentTile>
   );
 }
 
-type RenderAudioContentProps = {
-  info: IAudioInfo;
-  mimeType: string;
-  url: string;
-  encInfo?: IEncryptedFile;
-};
 type MAudioProps = {
   content: IAudioContent;
   renderAsFile: () => ReactNode;
-  renderAudioContent: (props: RenderAudioContentProps) => ReactNode;
+  renderAudioContent: (
+    props: Pick<AudioContentProps, 'url' | 'mimeType' | 'encInfo' | 'info'>
+  ) => ReactNode;
   outlined?: boolean;
 };
+
 export function MAudio({ content, renderAsFile, renderAudioContent, outlined }: MAudioProps) {
-  const audioInfo = content?.info;
-  const mxcUrl = content.file?.url ?? content.url;
-  const safeMimeType = getBlobSafeMimeType(audioInfo?.mimetype ?? '');
-
-  if (!audioInfo || !safeMimeType.startsWith('audio') || typeof mxcUrl !== 'string') {
-    if (mxcUrl) {
-      return renderAsFile();
-    }
-    return <BrokenContent />;
-  }
-
-  const filename = content.filename ?? content.body ?? 'Audio';
+  const sent = sentFile<IAudioInfo>(content, 'Audio');
+  if (!sent) return <Broken />;
+  const { file, info } = sent;
+  const { url, mimeType, encInfo } = file;
+  if (!maybeOf('audio', mimeType)) return renderAsFile();
   return (
-    <Attachment outlined={outlined}>
-      <AttachmentHeader>
-        <FileHeader
-          body={filename}
-          mimeType={safeMimeType}
-          after={
-            <FileDownloadButton
-              filename={filename}
-              url={mxcUrl}
-              mimeType={safeMimeType}
-              encInfo={content.file}
-            />
-          }
-        />
-      </AttachmentHeader>
-      <AttachmentBox>
-        <AttachmentContent>
-          {renderAudioContent({
-            info: audioInfo,
-            mimeType: safeMimeType,
-            url: mxcUrl,
-            encInfo: content.file,
-          })}
-        </AttachmentContent>
-      </AttachmentBox>
-    </Attachment>
+    <AttachmentCard
+      outlined={outlined}
+      header={<FileHeader {...file} after={<DownloadIconButton {...file} info={info} />} />}
+    >
+      {renderAudioContent({ url, mimeType, encInfo, info })}
+    </AttachmentCard>
   );
 }
 
-type RenderFileContentProps = {
-  body: string;
-  info: IFileInfo & IThumbnailContent;
-  mimeType: string;
-  url: string;
-  encInfo?: IEncryptedFile;
-};
 type MFileProps = {
   content: IFileContent;
-  renderFileContent: (props: RenderFileContentProps) => ReactNode;
+  renderFileContent: (props: MessageFile & { info: IFileInfo }) => ReactNode;
   outlined?: boolean;
 };
+
 export function MFile({ content, renderFileContent, outlined }: MFileProps) {
-  const fileInfo = content?.info;
-  const mxcUrl = content.file?.url ?? content.url;
-
-  if (typeof mxcUrl !== 'string') {
-    return <BrokenContent />;
-  }
-
+  const sent = sentFile<IFileInfo>(content, 'File');
+  if (!sent) return <Broken />;
+  const { file, info } = sent;
   return (
-    <Attachment outlined={outlined}>
-      <AttachmentHeader>
-        <FileHeader
-          body={content.filename ?? content.body ?? 'Unnamed File'}
-          mimeType={fileInfo?.mimetype ?? FALLBACK_MIMETYPE}
-        />
-      </AttachmentHeader>
-      <AttachmentBox>
-        <AttachmentContent>
-          {renderFileContent({
-            body: content.filename ?? content.body ?? 'File',
-            info: fileInfo ?? {},
-            mimeType: fileInfo?.mimetype ?? FALLBACK_MIMETYPE,
-            url: mxcUrl,
-            encInfo: content.file,
-          })}
-        </AttachmentContent>
-      </AttachmentBox>
-    </Attachment>
+    <AttachmentCard outlined={outlined} header={<FileHeader {...file} />}>
+      {renderFileContent({ ...file, info })}
+    </AttachmentCard>
   );
 }
 
-type MLocationProps = {
-  content: Record<string, unknown>;
-};
-export function MLocation({ content }: MLocationProps) {
-  const geoUri = content.geo_uri;
-  if (typeof geoUri !== 'string') return <BrokenContent />;
-  const location = parseGeoUri(geoUri);
-  if (!location) return <BrokenContent />;
-
+export function MLocation({ content }: { content: object }) {
+  const { body, geo_uri: uri } = content as Unknown;
+  const place = typeof uri === 'string' ? parseGeoUri(uri) : undefined;
+  const latitude = Number(place?.latitude);
+  const longitude = Number(place?.longitude);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return <Broken />;
+  const map = `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=16/${latitude}/${longitude}`;
   return (
     <Box direction="Column" alignItems="Start" gap="100">
-      <Text size="T400">{geoUri}</Text>
+      <MessageTextBody preWrap>
+        {typeof body === 'string' && body.trim() ? body : `Location ${latitude}, ${longitude}`}
+      </MessageTextBody>
       <Chip
         as="a"
-        size="400"
-        href={`https://www.openstreetmap.org/?mlat=${location.latitude}&mlon=${location.longitude}#map=16/${location.latitude}/${location.longitude}`}
+        href={map}
         target="_blank"
         rel="noreferrer noopener"
         variant="Primary"
@@ -476,32 +334,5 @@ export function MLocation({ content }: MLocationProps) {
         <Text size="B300">Open Location</Text>
       </Chip>
     </Box>
-  );
-}
-
-type MStickerProps = {
-  content: IImageContent;
-  renderImageContent: (props: RenderImageContentProps) => ReactNode;
-};
-export function MSticker({ content, renderImageContent }: MStickerProps) {
-  const imgInfo = content?.info;
-  const mxcUrl = content.file?.url ?? content.url;
-  if (typeof mxcUrl !== 'string') {
-    return <MessageBrokenContent />;
-  }
-
-  return (
-    <AttachmentBox style={{ height: toRem(shownHeight(imgInfo, 152)), width: toRem(152) }}>
-      {renderImageContent({
-        packMedia: true,
-        body: plainBodyOf({ ...content }) || 'Sticker',
-        info: imgInfo,
-        mimeType: imgInfo?.mimetype,
-        url: mxcUrl,
-        encInfo: content.file,
-        markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
-        spoilerReason: content[MATRIX_SPOILER_REASON_PROPERTY_NAME],
-      })}
-    </AttachmentBox>
   );
 }

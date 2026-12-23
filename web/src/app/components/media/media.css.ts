@@ -1,48 +1,40 @@
 import { style } from '@vanilla-extract/css';
 import { DefaultReset } from 'folds';
 
+/**
+ * A picture that fills its box: whole or cut to it, and the other way under the
+ * pointer, as the settings have it (`ImageHoverFitFeature`).
+ */
 export const Image = style([
   DefaultReset,
   {
-    objectFit: 'contain',
-    objectPosition: 'center',
     width: '100%',
     height: '100%',
+    objectFit: 'contain',
     selectors: {
-      'body[data-timeline-image-fit="cover"] &': {
-        objectFit: 'cover',
-        objectPosition: 'top',
-      },
-      'body[data-timeline-image-hover="true"][data-timeline-image-fit="cover"] &:hover': {
-        objectFit: 'contain',
-        objectPosition: 'center',
-      },
-      'body[data-timeline-image-hover="true"][data-timeline-image-fit="cover"] &:focus-visible': {
-        objectFit: 'contain',
-        objectPosition: 'center',
-      },
-      'body[data-timeline-image-hover="true"][data-timeline-image-fit="contain"] &:hover': {
-        objectFit: 'cover',
-        objectPosition: 'top',
-      },
-      'body[data-timeline-image-hover="true"][data-timeline-image-fit="contain"] &:focus-visible':
-        {
-          objectFit: 'cover',
-          objectPosition: 'top',
+      'body[data-timeline-image-fit=cover] &': { objectFit: 'cover' },
+    },
+    '@media': {
+      '(any-hover: hover)': {
+        selectors: {
+          'body[data-timeline-image-fit=contain][data-timeline-image-hover=true] &:hover': {
+            objectFit: 'cover',
+          },
+          'body[data-timeline-image-fit=cover][data-timeline-image-hover=true] &:hover': {
+            objectFit: 'contain',
+          },
         },
+      },
     },
   },
 ]);
 
-export const ClickableImage = style({
-  cursor: 'pointer',
-});
-
 export const Video = style([
   DefaultReset,
   {
-    objectFit: 'contain',
+    display: 'block',
     width: '100%',
     height: '100%',
+    objectFit: 'contain',
   },
 ]);

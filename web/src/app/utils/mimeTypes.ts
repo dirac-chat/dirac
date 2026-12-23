@@ -1,121 +1,104 @@
-import { withType } from '../../backend/hostFile';
-
-export const IMAGE_MIME_TYPES = [
-  'image/jpeg',
-  'image/gif',
-  'image/png',
-  'image/apng',
-  'image/webp',
-  'image/avif',
-];
-
-export const VIDEO_MIME_TYPES = ['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime'];
-
-export const AUDIO_MIME_TYPES = [
-  'audio/mp4',
-  'audio/webm',
-  'audio/aac',
-  'audio/mpeg',
-  'audio/ogg',
-  'audio/wave',
-  'audio/wav',
-  'audio/x-wav',
-  'audio/x-pn-wav',
-  'audio/flac',
-  'audio/x-flac',
-];
-
-export const APPLICATION_MIME_TYPES = [
-  'application/pdf',
-  'application/json',
-  'application/x-sh',
-  'application/ecmascript',
-  'application/javascript',
-  'application/xhtml+xml',
-  'application/xml',
-];
-
-export const TEXT_MIME_TYPE = [
-  'text/plain',
-  'text/html',
-  'text/css',
-  'text/javascript',
-  'text/x-c',
-  'text/csv',
-  'text/tab-separated-values',
-  'text/yaml',
-  'text/x-java-source,java',
-  'text/markdown',
-];
-
-export const READABLE_TEXT_MIME_TYPES = [
-  'application/json',
-  'application/x-sh',
-  'application/ecmascript',
-  'application/javascript',
-  'application/xhtml+xml',
-  'application/xml',
-
-  ...TEXT_MIME_TYPE,
-];
-
-export const ALLOWED_BLOB_MIME_TYPES = [
-  ...IMAGE_MIME_TYPES,
-  ...VIDEO_MIME_TYPES,
-  ...AUDIO_MIME_TYPES,
-  ...APPLICATION_MIME_TYPES,
-  ...TEXT_MIME_TYPE,
-];
-
+/** The type of a file of which nothing is known but that it is one. */
 export const FALLBACK_MIMETYPE = 'application/octet-stream';
 
-export const normalizeMimeType = (mimeType?: string) => mimeType?.split(';')[0]?.trim().toLowerCase();
+/** Text whose name does not say so, but whose type does. */
+export const READABLE_TEXT_MIME_TYPES = [
+  'text/plain',
+  'text/css',
+  'text/csv',
+  'text/html',
+  'text/javascript',
+  'text/markdown',
+  'text/xml',
+  'text/yaml',
+  'text/x-c',
+  'text/x-c++',
+  'text/x-csharp',
+  'text/x-diff',
+  'text/x-go',
+  'text/x-java',
+  'text/x-java-source,java',
+  'text/x-kotlin',
+  'text/x-lua',
+  'text/x-markdown',
+  'text/x-php',
+  'text/x-python',
+  'text/x-ruby',
+  'text/x-rust',
+  'text/x-scala',
+  'text/x-sh',
+  'text/x-sql',
+  'text/x-swift',
+  'text/x-toml',
+  'text/x-yaml',
+  'application/javascript',
+  'application/json',
+  'application/sql',
+  'application/toml',
+  'application/typescript',
+  'application/x-httpd-php',
+  'application/x-javascript',
+  'application/x-sh',
+  'application/x-yaml',
+  'application/xml',
+  'application/yaml',
+];
 
-/** Whether a type names an SVG: a document that draws a picture, not a picture. */
-export const isPictureDocumentMimeType = (mimeType?: unknown): boolean =>
-  typeof mimeType === 'string' && /^image\/svg\b/.test(normalizeMimeType(mimeType) ?? '');
+/** What a browser shows or plays by itself. */
+const SHOWN_MIME_TYPES = [
+  'application/ogg',
+  'application/pdf',
+  'audio/aac',
+  'audio/flac',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/ogg',
+  'audio/wav',
+  'audio/wave',
+  'audio/webm',
+  'audio/x-flac',
+  'audio/x-m4a',
+  'audio/x-pn-wav',
+  'audio/x-wav',
+  'image/apng',
+  'image/avif',
+  'image/bmp',
+  'image/gif',
+  'image/jpeg',
+  'image/png',
+  'image/svg+xml',
+  'image/webp',
+  'video/mp4',
+  'video/ogg',
+  'video/quicktime',
+  'video/webm',
+];
 
-export const isAnimatedImageSource = (name?: string, mimeType?: string) => {
-  const normalizedMimeType = normalizeMimeType(mimeType);
-  if (normalizedMimeType === 'image/gif' || normalizedMimeType === 'image/apng') return true;
-  if (typeof name !== 'string') return false;
-  const normalizedName = name.toLowerCase();
-  return normalizedName.endsWith('.gif') || normalizedName.endsWith('.apng');
+const KNOWN_MIME_TYPES = new Set([...SHOWN_MIME_TYPES, ...READABLE_TEXT_MIME_TYPES]);
+
+/** A type as it is compared: in small letters, without what follows a semicolon. */
+export const normalizeMimeType = (mimeType: unknown): string | undefined => {
+  if (typeof mimeType !== 'string') return undefined;
+  return mimeType.split(';', 1)[0].trim().toLowerCase() || undefined;
 };
 
-export const isDefinitelyStaticImageMimeType = (mimeType?: string) => {
-  const normalizedMimeType = normalizeMimeType(mimeType);
-  return normalizedMimeType === 'image/jpeg' || normalizedMimeType === 'image/png';
+/** A picked file under a type that every client knows, or as mere bytes. */
+export const safeFile = (file: File): File => {
+  const type = normalizeMimeType(file.type) ?? '';
+  const safe = KNOWN_MIME_TYPES.has(type) ? type : FALLBACK_MIMETYPE;
+  if (file.type === safe) return file;
+  return new File([file], file.name, { type: safe, lastModified: file.lastModified });
 };
 
-export const getBlobSafeMimeType = (mimeType: string) => {
-  if (typeof mimeType !== 'string') return FALLBACK_MIMETYPE;
+/** A file's name without its ending. One that is nothing but an ending is kept. */
+export const getFileNameWithoutExt = (name: string): string => {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(0, dot) : name;
+};
+
+/** Whether the name or type of a picture says that it moves. */
+export const isAnimatedImageSource = (name?: string, mimeType?: string): boolean => {
   const type = normalizeMimeType(mimeType);
-  if (!type) return FALLBACK_MIMETYPE;
-  if (!ALLOWED_BLOB_MIME_TYPES.includes(type)) {
-    return FALLBACK_MIMETYPE;
-  }
-  // Required for Chromium browsers
-  if (type === 'video/quicktime') {
-    return 'video/mp4';
-  }
-  return type;
-};
-
-export const safeFile = (f: File) => {
-  const safeType = getBlobSafeMimeType(f.type);
-  if (safeType !== f.type) {
-    return withType(f, safeType);
-  }
-  return f;
-};
-
-export const mimeTypeToExt = (mimeType: string): string => {
-  const extStart = mimeType.lastIndexOf('/') + 1;
-  return mimeType.slice(extStart);
-};
-export const getFileNameWithoutExt = (fileName: string): string => {
-  const extStart = fileName.lastIndexOf('.');
-  if (extStart === 0 || extStart === -1) return fileName;
-  return fileName.slice(0, extStart);
+  if (type === 'image/gif' || type === 'image/apng') return true;
+  return /\.(?:gif|apng)$/i.test(name?.trim() ?? '');
 };
