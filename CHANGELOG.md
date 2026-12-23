@@ -66,6 +66,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - `/kick` and `/ban` with the name of your own server leave you out.
 - `/delete` deletes only what people sent, such as messages, stickers, polls and reactions. The name, topic and permissions they set for the room stay, unless you name their type with `-t`.
 - Calls work through a Dirac server and in the desktop app's browser tabs also where a homeserver's call server is under a path of its address, such as `example.org/livekit/sfu`.
+### Fixed
+
+- Backspace at the start of a line in a list, a quote or a code block, and of a line right after one or after a heading, joins it to the line above. It deleted the words of that line.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
 

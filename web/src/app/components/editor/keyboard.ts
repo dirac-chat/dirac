@@ -1,6 +1,6 @@
 import { isKeyHotkey } from 'is-hotkey';
 import { KeyboardEvent } from 'react';
-import { Editor, Element as SlateElement, Range, Transforms } from 'slate';
+import { Editor, Range } from 'slate';
 import { isAnyMarkActive, isBlockActive, removeAllMark, toggleBlock, toggleMark } from './utils';
 import { BlockType, MarkType } from './types';
 
@@ -56,13 +56,7 @@ export const toggleKeyboardShortcut = (editor: Editor, event: KeyboardEvent<Elem
         return true;
       }
     }
-    // Unwrap paragraph children to put them
-    // in previous none paragraph element
-    if (SlateElement.isElement(previousNode) && previousNode.type !== BlockType.Paragraph) {
-      Transforms.unwrapNodes(editor, {
-        at: startPoint,
-      });
-    }
+    // Joins the line to the one above, whatever kind that is.
     Editor.deleteBackward(editor);
     return true;
   }

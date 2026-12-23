@@ -188,9 +188,18 @@ const open = (): Editor => {
 };
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
-/** A block in short: `p`, `h1`, `ol`, `ul`, `quote` or `code`, with its lines. */
+/**
+ * A block in short: `p`, `h1`, `ol`, `ul`, `quote` or `code`, with its lines.
+ * In a line, `[emoji 🌱]` and `[mention @ada:example.org]` are pieces.
+ */
 type Short = [string, ...string[]];
-const inline = (text: string) => [{ text }];
+const inline = (text: string) =>
+  text.split(/(\[(?:emoji|mention) [^\]]+\])/).map((part) => {
+    const [, kind, key] = part.match(/^\[(emoji|mention) ([^\]]+)\]$/) ?? [];
+    if (kind === 'emoji') return createEmoticonElement(key, 'emoji');
+    if (kind === 'mention') return createMentionElement(key, key, false);
+    return { text: part };
+  });
 const LINES = {
   ol: [BlockType.OrderedList, BlockType.ListItem],
   ul: [BlockType.UnorderedList, BlockType.ListItem],

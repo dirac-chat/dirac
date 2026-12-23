@@ -229,6 +229,49 @@ await textEditorSuite((check) => {
     await editor.has([['p', '']]);
   });
 
+  check(
+    'lines that are joined or cut lose no word, and one undo parts them',
+    {},
+    async (editor) => {
+      const undone = async (blocks, joined, how) => {
+        await editor.has(joined, how);
+        await editor.press('Control+z');
+        await editor.has(blocks, `${how}, taken back`);
+      };
+      for (const kind of ['ol', 'ul', 'quote', 'code']) {
+        const lines = [[kind, ...THREE]];
+        const joined = [[kind, 'onetwo', 'three']];
+        await editor.fill(lines, [0, 1, 0], 0);
+        await editor.press('Backspace');
+        assert.deepEqual(await editor.caret(), [0, 0, 0, 3]);
+        await undone(lines, joined, `Backspace in ${kind}`);
+        await editor.fill(lines, [0, 0, 0], 3);
+        await editor.press('Delete');
+        await undone(lines, joined, `Delete in ${kind}`);
+        for (const key of ['Backspace', 'Delete']) {
+          await editor.fill(lines);
+          const from = { path: [0, 0, 0], offset: 1 };
+          await editor.call('select', from, { path: [0, 2, 0], offset: 2 });
+          await editor.drawn();
+          await editor.press(key);
+          await undone(lines, [[kind, 'oree']], `${key} over the lines of ${kind}`);
+        }
+      }
+      for (const kind of ['h1', 'ol', 'ul', 'quote', 'code']) {
+        const lines = [
+          [kind, 'one'],
+          ['p', 'two'],
+        ];
+        await editor.fill(lines, [1, 0], 0);
+        await editor.press('Backspace');
+        await undone(lines, [[kind, 'onetwo']], `Backspace after ${kind}`);
+        await editor.fill(lines, kind === 'h1' ? [0, 0] : [0, 0, 0], 3);
+        await editor.press('Delete');
+        await undone(lines, [[kind, 'onetwo']], `Delete at the end of ${kind}`);
+      }
+    }
+  );
+
   check('one press deletes an emoji, and the caret stays beside it', {}, async (editor) => {
     for (const [key, shortcode] of [
       ['🌱', 'seedling'],

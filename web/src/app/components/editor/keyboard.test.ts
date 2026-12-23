@@ -175,6 +175,26 @@ test('Backspace at the start of a line joins it to the line above', () => {
   assert.deepEqual(outline(lines), ['paragraph: onetwo']);
 });
 
+test('Backspace joins lines whatever kind they are, and loses no word', () => {
+  const heading: Descendant = { type: BlockType.Heading, level: 1, children: [{ text: 'one' }] };
+  [BlockType.BlockQuote, BlockType.CodeBlock, BlockType.UnorderedList].forEach((type) => {
+    const kind = type as BlockType.BlockQuote;
+    const [first] = outline(editorWith(block(kind, 'one')));
+    const middle = editorWith(block(kind, 'one', 'two', 'three'));
+    caretAt(middle, [0, 1, 0], 0);
+    assert.equal(press(middle, 'Backspace').taken, true);
+    assert.deepEqual(outline(middle), [`${first}two`, first.replace('one', 'three')]);
+    const after = editorWith(block(kind, 'one'), line('two'));
+    caretAt(after, [1, 0], 0);
+    assert.equal(press(after, 'Backspace').taken, true);
+    assert.deepEqual(outline(after), [`${first}two`]);
+  });
+  const after = editorWith(heading, line('two'));
+  caretAt(after, [1, 0], 0);
+  assert.equal(press(after, 'Backspace').taken, true);
+  assert.deepEqual(outline(after), ['heading 1: onetwo']);
+});
+
 test('Backspace in an empty editor changes nothing', () => {
   const editor = editorWith();
   assert.equal(press(editor, 'Backspace').taken, true);
