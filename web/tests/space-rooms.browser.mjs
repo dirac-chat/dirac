@@ -55,7 +55,11 @@ const open = async (view, query = '', { stored, wait = true, ...options } = {}) 
     }, stored);
   }
   const problems = [];
-  page.on('pageerror', (error) => problems.push(String(error)));
+  page.on('pageerror', (error) => {
+    // WebKit reports so what it leaves for its next frame.
+    if (error.message !== 'ResizeObserver loop completed with undelivered notifications.')
+      problems.push(String(error));
+  });
   await page.goto(`${origin}/tests/space-rooms.html?${query}`);
   const main = page.getByTestId('browse-rooms');
   await main.waitFor();
