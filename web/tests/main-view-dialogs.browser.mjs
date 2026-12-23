@@ -356,19 +356,27 @@ await mainViewSuite((check) => {
 
   // The dialog that asks to verify another device opens by itself, while
   // somebody writes.
-  const ANDROID_TABLET =
-    'Mozilla/5.0 (Linux; Android 15; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+  // Each engine under a name of its own: the editor goes by it.
+  const apple = process.env.MAIN_VIEW_TEST_BROWSER === 'webkit';
+  const safari = (device) =>
+    `Mozilla/5.0 (${device} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1`;
+  const TABLET = apple
+    ? safari('iPad; CPU OS 18_0')
+    : 'Mozilla/5.0 (Linux; Android 15; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
   const SCREENS = {
     desktop: {},
     'narrow window': { screen: NARROW },
-    phone: { phone: true },
+    phone: {
+      phone: true,
+      screen: apple ? { userAgent: safari('iPhone; CPU iPhone OS 18_0') } : {},
+    },
     tablet: {
       phone: true,
-      screen: { viewport: { width: 820, height: 1180 }, userAgent: ANDROID_TABLET },
+      screen: { viewport: { width: 820, height: 1180 }, userAgent: TABLET },
     },
     'wide tablet': {
       phone: true,
-      screen: { viewport: { width: 1180, height: 820 }, userAgent: ANDROID_TABLET },
+      screen: { viewport: { width: 1180, height: 820 }, userAgent: TABLET },
     },
   };
   for (const [name, options] of Object.entries(SCREENS)) {
@@ -437,6 +445,25 @@ await mainViewSuite((check) => {
       }
     );
   }
+
+  check(
+    "a tablet's keyboard finds a room from the message box",
+    { at, ...SCREENS.tablet },
+    async (view) => {
+      const { page, over } = view;
+      await view.message(PIER).waitFor();
+      await view.composer.tap();
+      await page.keyboard.type(DRAFT);
+      await page.keyboard.press('ControlOrMeta+k');
+      await over.getByRole('textbox').waitFor();
+      await eventually(() => focused(view), 'field: Search in Room, DM, and Space names');
+      await page.keyboard.type('Attic');
+      await eventually(async () => (await view.offered())[0]?.startsWith('Attic'), true);
+      await page.keyboard.press('Enter');
+      await eventually(() => view.title.innerText(), 'Attic');
+      assert.deepEqual(await view.asked('timeline.send'), []);
+    }
+  );
 
   check('another field than the message box gets the focus back too', { at }, async (view) => {
     const { page } = view;
