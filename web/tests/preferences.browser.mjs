@@ -600,7 +600,14 @@ check('what the desktop app refuses is said, and stays as it was', async (view) 
 
 check('the desktop app’s window asks where to save, or does not', async (view) => {
   const at = await open(view, { at: 'settings=app', query: 'app=desktop' });
-  const { row, kept, done } = at;
+  const { page, row, kept, done } = at;
+  // A Mac's save dialog cannot be left out. WebKit says that it runs on one.
+  if (await page.evaluate(() => /Mac OS X/.test(navigator.userAgent))) {
+    await row('askWhere').getByText('Always').waitFor();
+    assert.equal(await row('askWhere').getByRole('switch').count(), 0);
+    await done();
+    return;
+  }
   await flip('askWhere')(at);
   await row('askWhere').getByText('They go to your downloads folder.').waitFor();
   assert.equal(await row('disconnect').count(), 0, 'there is no tab to disconnect');
