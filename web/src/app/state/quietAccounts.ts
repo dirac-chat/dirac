@@ -18,8 +18,12 @@ const subscribe = (listener: () => void): (() => void) => {
   };
 };
 
+/** Those the device could not keep: they stay quiet until the page goes. */
+const held = new Set<string>();
+
 /** Whether the account stays quiet on this device. */
 export const isQuietAccount = (account: string): boolean => {
+  if (held.has(account)) return true;
   try {
     return localStorage.getItem(storeKey(account)) === 'true';
   } catch {
@@ -27,12 +31,16 @@ export const isQuietAccount = (account: string): boolean => {
   }
 };
 
+/** Whether an account is quiet only until the page goes, as the device could not keep it. */
+export const isQuietForNow = (account: string): boolean => held.has(account);
+
 export const setQuietAccount = (account: string, quiet: boolean): void => {
+  held.delete(account);
   try {
     if (quiet) localStorage.setItem(storeKey(account), 'true');
     else localStorage.removeItem(storeKey(account));
   } catch {
-    // Storage unavailable: it goes on as it was.
+    if (quiet) held.add(account);
   }
   listeners.forEach((listener) => listener());
 };

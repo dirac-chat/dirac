@@ -92,6 +92,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With several accounts, what notifies you, your keywords and what others see of you say that they are the same for all your accounts on this device.
 - When your device has no room left to keep a setting you changed, the settings say that it counts only until you close Dirac.
 - Email notifications and the search index no longer show as off for a moment while Dirac still finds out whether they are on.
+- An account you turn off under "Accounts that notify here" stays quiet until you close Dirac, also when the device has no space to keep that, and Dirac says so.
 
 ### Messages and pictures
 

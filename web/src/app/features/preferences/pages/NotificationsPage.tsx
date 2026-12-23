@@ -5,11 +5,11 @@ import { useSendTest } from '../useSendTest';
 import { notifier } from '../../../host/ways';
 import { useBlockedMentionsKnown } from '../../../hooks/useBlockedMentions';
 import { NOT_KEPT_WORDS, notifierSettingsKeptAtom } from '../../../state/notifierSettingsKept';
-import { setQuietAccount, useQuietAccounts } from '../../../state/quietAccounts';
+import { isQuietForNow, setQuietAccount, useQuietAccounts } from '../../../state/quietAccounts';
 import { isMacOS } from '../../../utils/user-agent';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import type { PageProps } from '../SettingsPlace';
-import { useSharedNote } from '../Kept';
+import { NOT_KEPT_HERE, useSharedNote } from '../Kept';
 import { GridLine, LevelGrid } from '../LevelGrid';
 import { Act } from '../controls';
 import { AccountFace } from '../faces';
@@ -97,6 +97,10 @@ function QuietAccounts({ accounts }: Pick<PageProps, 'accounts'>) {
           before={<AccountFace who={one} size={32} />}
           value={!quiet.has(one.account)}
           onChange={(notifies) => setQuietAccount(one.account, !notifies)}
+          under={
+            quiet.has(one.account) &&
+            isQuietForNow(one.account) && <Problem>{NOT_KEPT_HERE}</Problem>
+          }
         />
       ))}
     </Spot>

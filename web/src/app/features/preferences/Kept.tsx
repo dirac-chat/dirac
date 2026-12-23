@@ -111,14 +111,12 @@ function NotTaken({ names, account }: { names: readonly SettingName[]; account?:
 }
 
 /** The storage of this device is full or closed to the app: what is chosen goes with the page. */
+export const NOT_KEPT_HERE =
+  'This device could not keep your last change. It counts until you close Dirac.';
+
 function NotKeptHere() {
   if (useDeviceKeepsAll()) return null;
-  return (
-    <Said
-      icon={Icons.Warning}
-      text="This device could not keep your last change. It counts until you close Dirac."
-    />
-  );
+  return <Said icon={Icons.Warning} text={NOT_KEPT_HERE} />;
 }
 
 const NOTES = {

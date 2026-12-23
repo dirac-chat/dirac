@@ -147,6 +147,31 @@ check('an account can stay quiet on this device', async (view) => {
   await done();
 });
 
+check('an account the device cannot keep quiet is so for now, and that is said', async (view) => {
+  const { page, row, done } = await open(view, {
+    at: 'settings=notifications',
+    query: 'host=desktop',
+  });
+  await page.evaluate(() => {
+    const { setItem } = Storage.prototype;
+    Storage.prototype.setItem = function keep(key, value) {
+      if (key.startsWith('quietAccount')) throw new DOMException('Full', 'QuotaExceededError');
+      setItem.call(this, key, value);
+    };
+  });
+  const accounts = row('notifyAccount');
+  const owl = accounts.getByRole('switch', { name: 'nightowl' });
+  await owl.click();
+  const said = accounts.getByText('This device could not keep your last change.', { exact: false });
+  await said.waitFor();
+  assert.equal(await said.count(), 1);
+  assert.equal(await owl.getAttribute('aria-checked'), 'false');
+  await owl.click();
+  await said.waitFor({ state: 'detached' });
+  assert.equal(await owl.getAttribute('aria-checked'), 'true');
+  await done();
+});
+
 check('a browser that has not allowed notifications is asked from here', async (view) => {
   const { page, settings, done } = await open(view, {
     at: 'settings=notifications',
