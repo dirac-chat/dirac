@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CallEmbed } from './CallEmbed';
+import { CallEmbed, relayUnreachable } from './CallEmbed';
 import { screenshareAvailable } from './CallControl';
 import { FrameJoins, joinMeaning } from './FrameJoins';
 import { ElementCallIntent } from './types';
@@ -34,6 +34,30 @@ test("the call's frame keeps the color scheme of Element Call's own root, so it 
   } finally {
     Object.defineProperty(globalThis, 'document', { configurable: true, value: previous });
   }
+});
+
+test("only the call's own frame says that the relay is out of reach", () => {
+  const origin = 'https://chat.example.org';
+  const frame = {} as Window;
+  const data = { type: 'dirac-call-relay-unreachable', port: 34_780 };
+  assert.deepEqual(relayUnreachable({ data, source: frame, origin }, frame, origin), {
+    port: 34_780,
+  });
+  // Another frame or window, the page itself, a frame that is gone, another origin.
+  assert.equal(relayUnreachable({ data, source: {} as Window, origin }, frame, origin), undefined);
+  assert.equal(relayUnreachable({ data, source: null, origin }, null, origin), undefined);
+  const elsewhere = { data, source: frame, origin: 'https://example.com' };
+  assert.equal(relayUnreachable(elsewhere, frame, origin), undefined);
+  // Anything else the frame says, and a port that is none.
+  [undefined, null, 'dirac-call-relay-unreachable', { api: 'fromWidget' }].forEach((other) =>
+    assert.equal(relayUnreachable({ data: other, source: frame, origin }, frame, origin), undefined)
+  );
+  ['34780', 0, 70_000, 1.5, undefined].forEach((port) =>
+    assert.deepEqual(
+      relayUnreachable({ data: { ...data, port }, source: frame, origin }, frame, origin),
+      {}
+    )
+  );
 });
 
 test("a join after the frame's first is a Reconnect, and none counts after the user's Hang Up", () => {

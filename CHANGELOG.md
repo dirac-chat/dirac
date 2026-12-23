@@ -137,6 +137,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - While your call to somebody has failed and its error still shows, you hear and see it when they call you back. That ring was hidden.
 - Dirac no longer says that your homeserver does not support calling while it has not answered yet or cannot be reached.
 - Updating Dirac in one browser tab no longer ends a call in another. That tab updates once the call is over.
+- In a browser, closing or reloading the tab during a call asks first. It ended the call at once.
+- A double click on a voice room in the list only opens it. It also joined the room's call, with your microphone on.
+- When a call ends because your Dirac server's call relay cannot be reached, Dirac says so on whatever page you are. Only the call's own room did.
 
 ### Writing messages
 

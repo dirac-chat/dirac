@@ -1,155 +1,36 @@
-import React, { RefObject, useRef } from 'react';
-import { Badge, Box, Button, color, Header, Scroll, Spinner, Text, toRem } from 'folds';
-import { useAtomValue, useSetAtom } from 'jotai';
-import {
-  useCallAttempt,
-  useCallEmbed,
-  useCallJoined,
-  useCallEmbedPlacementSync,
-  useCallErrorMessage,
-  useCallRetry,
-  reconnectParams,
-} from '../../hooks/useCallEmbed';
-import { callEmbedAtom, callRefusedAtom } from '../../state/callEmbed';
-import { Announced } from '../../components/Announced';
-import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { ContainerColor } from '../../styles/ContainerColor.css';
-import { PrescreenControls } from './PrescreenControls';
-import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import React, { useState } from 'react';
+import { useSetAtom } from 'jotai';
+import { Box, Text, color } from 'folds';
+import type { RoomDetails } from '../../../backend/protocol.gen';
 import { StateEvent } from '../../../types/matrix/room';
-import { useRoomCall } from '../../hooks/useCall';
-import { RoomDetails } from '../../../backend/protocol.gen';
-import { CallMemberRenderer } from './CallMemberCard';
-import * as css from './styles.css';
+import { Announced } from '../../components/Announced';
+import { useCallAttempt, useCallEmbed, useCallState } from '../../hooks/useCallEmbed';
+import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import { useRoomSummary } from '../../hooks/useRooms';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import type { CallEmbed } from '../../plugins/call';
+import { callPlaceAtom } from '../../state/callEmbed';
+import { isCallRoom } from '../../state/rooms';
+import { BeforeCall } from './BeforeCall';
 import { CallControls } from './CallControls';
-import type { CallEmbed } from '../../plugins/call/CallEmbed';
-import { useLivekitSupport } from '../../hooks/useLivekitSupport';
-import { useDesktopSettings } from '../../hooks/useDesktopSettings';
-import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
-import { ownerCallMode } from '../../../backend/serverHost';
-import { RelayUnreachableMessage } from './CallEndedNotice';
+import { CallWaysOut, useCallMessage } from './callButtons';
+import * as css from './call.css';
 
-// Warning, not a block: joining stays the user's choice, but the proxy setting
-// promises to hide their IP and WebRTC media does not go through an HTTP/SOCKS
-// proxy — the call servers (and possibly peers) see the real address. Users
-// who want a hard guarantee instead have the Disable Calls desktop setting.
-function ProxyCallWarning() {
-  const proxyUrl = useDesktopSettings()?.activeProxyUrl;
-  if (!proxyUrl) return null;
-
-  return (
-    <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
-      You are using a proxy, but calls use WebRTC, which connects directly and may reveal your IP
-      address to call servers and participants.
+/** What became of the call, over its buttons, where its own screen does not say it. */
+function CallMessage({ callEmbed }: { callEmbed: CallEmbed | undefined }) {
+  const { message, told } = useCallMessage(callEmbed);
+  // On a wider window the bar at the foot says it aloud.
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const text = message && !told && (
+    <Text size="T300" align="Center" style={{ color: color.Critical.Main }}>
+      {message}
     </Text>
   );
-}
-
-function CallsDisabledMessage() {
   return (
-    <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
-      Calls are disabled in Desktop settings to prevent WebRTC from revealing your IP address.
-    </Text>
-  );
-}
-
-function ServerCallsOffMessage() {
-  return (
-    <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
-      Calls are off on this Dirac server.
-    </Text>
-  );
-}
-
-function ServerDirectCallWarning() {
-  return (
-    <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
-      This call connects from this device directly: the call&#39;s server sees its IP address.
-    </Text>
-  );
-}
-
-/** What the call view says about calls and the device's address. */
-function AddressNotice() {
-  const desktopSettings = useDesktopSettings();
-  const server = ownerCallMode();
-  if (server === 'off') return <ServerCallsOffMessage />;
-  if (server === 'direct') return <ServerDirectCallWarning />;
-  return desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />;
-}
-
-function LivekitServerMissingMessage() {
-  return (
-    <Text style={{ margin: 'auto', color: color.Critical.Main }} size="L400" align="Center">
-      Your homeserver does not support calling. But you can still join call started by others.
-    </Text>
-  );
-}
-
-function JoinMessage({
-  hasParticipant,
-  livekitSupported,
-}: {
-  hasParticipant?: boolean;
-  livekitSupported?: boolean;
-}) {
-  if (hasParticipant) return null;
-
-  if (livekitSupported === false) {
-    return <LivekitServerMissingMessage />;
-  }
-  if (livekitSupported === undefined) {
-    return (
-      <Text style={{ margin: 'auto' }} size="L400" align="Center">
-        Asking your homeserver whether it supports calling…
-      </Text>
-    );
-  }
-
-  return (
-    <Text style={{ margin: 'auto' }} size="L400" align="Center">
-      Voice chat’s empty — Be the first to hop in!
-    </Text>
-  );
-}
-
-function NoPermissionMessage() {
-  return (
-    <Text style={{ margin: 'auto' }} size="L400" align="Center">
-      You don&#39;t have permission to join!
-    </Text>
-  );
-}
-
-function AlreadyInCallMessage() {
-  return (
-    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
-      Already in another call — End the current call to join!
-    </Text>
-  );
-}
-
-function NoWebrtcMessage() {
-  return (
-    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
-      This system&#39;s web engine cannot make calls: it was built without WebRTC.
-    </Text>
-  );
-}
-
-function CallEndedMessage() {
-  return (
-    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
-      This call has ended.
-    </Text>
-  );
-}
-
-function InOtherWindowMessage() {
-  return (
-    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
-      You are in a call in another window — End it there to join here!
-    </Text>
+    <>
+      {phone ? <Announced>{text}</Announced> : text}
+      {text && callEmbed && <CallWaysOut callEmbed={callEmbed} />}
+    </>
   );
 }
 
@@ -158,220 +39,52 @@ type CallViewProps = {
   direct: boolean;
 };
 
-function CallPrescreen({ details, direct }: CallViewProps) {
-  const { roomId } = details.summary;
-  const livekitSupported = useLivekitSupport();
-
-  // Joining writes the account's call membership, a state event.
-  const hasPermission = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
-
-  const call = useRoomCall(roomId);
-  const callMembers = call?.members ?? [];
-  const hasParticipant = callMembers.length > 0;
-
-  const callEmbed = useCallEmbed();
-  const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
-  const refusal = useAtomValue(callRefusedAtom);
-  const refused = refusal?.roomId === roomId && !callEmbed ? refusal.reason : undefined;
-  // This device is in the room's call from another window: a second join
-  // here would be refused.
-  const inOtherWindow = !callEmbed && call?.mine === true;
-
-  const desktopSettings = useDesktopSettings();
-  // Fail closed while the settings are still loading (areCallsDisabled treats
-  // "unknown" as disabled in the desktop shell) so the Join button is never
-  // briefly enabled on a calls-disabled build.
-  const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
-
-  const noWebrtc = webrtcMissing();
-  const canJoin =
-    !callsDisabled &&
-    !noWebrtc &&
-    hasPermission &&
-    !inOtherWindow &&
-    (livekitSupported || hasParticipant);
-
-  return (
-    <Scroll variant="Surface" hideTrack>
-      <Box className={css.CallViewContent} alignItems="Center" justifyContent="Center">
-        <Box style={{ maxWidth: toRem(382), width: '100%' }} direction="Column" gap="100">
-          {hasParticipant && (
-            <Header size="300">
-              <Box grow="Yes" alignItems="Center">
-                <Text size="L400">Participant</Text>
-              </Box>
-              <Badge variant="Critical" fill="Solid" size="400">
-                <Text as="span" size="L400" truncate>
-                  {callMembers.length} Live
-                </Text>
-              </Badge>
-            </Header>
-          )}
-          <CallMemberRenderer roomId={roomId} members={callMembers} />
-          <PrescreenControls
-            roomId={roomId}
-            direct={direct}
-            ongoing={hasParticipant}
-            canJoin={canJoin}
-          />
-          <AddressNotice />
-          <Box className={css.PrescreenMessage} alignItems="Center">
-            {noWebrtc && <NoWebrtcMessage />}
-            {!noWebrtc && (refused === 'elsewhere' || inOtherWindow) && <InOtherWindowMessage />}
-            {!noWebrtc && refused === 'ended' && !inOtherWindow && <CallEndedMessage />}
-            {!noWebrtc && refused === 'relay' && !inOtherWindow && (
-              <RelayUnreachableMessage port={refusal?.port} />
-            )}
-            {!inOtherCall &&
-              !refused &&
-              !inOtherWindow &&
-              !noWebrtc &&
-              (hasPermission ? (
-                <JoinMessage hasParticipant={hasParticipant} livekitSupported={livekitSupported} />
-              ) : (
-                <NoPermissionMessage />
-              ))}
-            {inOtherCall && <AlreadyInCallMessage />}
-          </Box>
-        </Box>
-      </Box>
-    </Scroll>
-  );
-}
-
-// EC shows the details (and Close / Reconnect) itself; this is a way out that works even
-// when EC is stuck, or the call status bar is hidden (mobile).
-function CallErrorBar({ message, canRetry }: { message: string; canRetry?: boolean }) {
-  const setCallEmbed = useSetAtom(callEmbedAtom);
-  const callEmbed = useCallEmbed();
-  const callRetry = useCallRetry();
-
-  return (
-    <Box className={css.CallControlContainer} justifyContent="Center" alignItems="Center" gap="300">
-      <Text style={{ color: color.Critical.Main }} size="L400" truncate>
-        {message}
-      </Text>
-      {canRetry && (
-        <Button
-          variant="Secondary"
-          fill="Soft"
-          size="300"
-          radii="Pill"
-          onClick={() => callRetry.retry(reconnectParams(callEmbed))}
-        >
-          <Text size="B300">Retry</Text>
-        </Button>
-      )}
-      <Button
-        variant="Critical"
-        fill="Soft"
-        size="300"
-        radii="Pill"
-        onClick={() => setCallEmbed(undefined)}
-      >
-        <Text size="B300">Close</Text>
-      </Button>
-    </Box>
-  );
-}
-
-// Shown instead of EC while a call that failed to connect is retried.
-function CallRetrying({ message }: { message: string }) {
-  const setCallEmbed = useSetAtom(callEmbedAtom);
-
-  return (
-    <Scroll variant="Surface" hideTrack>
-      <Box
-        className={css.CallViewContent}
-        direction="Column"
-        alignItems="Center"
-        justifyContent="Center"
-        gap="300"
-      >
-        <Spinner variant="Secondary" size="400" />
-        <Text size="L400" align="Center">
-          {message}
-        </Text>
-        <Button
-          variant="Secondary"
-          fill="Soft"
-          size="300"
-          radii="Pill"
-          onClick={() => setCallEmbed(undefined)}
-        >
-          <Text size="B300">Cancel</Text>
-        </Button>
-      </Box>
-    </Scroll>
-  );
-}
-
 /**
- * Whether the call's own screen announces what goes wrong: only on a phone.
- * Elsewhere the call bar below the page does (`CallStatusRenderer`).
+ * The call of a room: its screen, while this window is in it, over a strip of
+ * buttons. A voice room, which is nothing but its call, shows the way in
+ * until then.
  */
-const useCallAnnouncements = () =>
-  useScreenSizeContext() === ScreenSize.Mobile ? 'polite' : 'off';
-
-type CallJoinedProps = {
-  containerRef: RefObject<HTMLDivElement | null>;
-  joined: boolean;
-  errorMessage?: string;
-  canRetry?: boolean;
-};
-function CallJoined({ joined, containerRef, errorMessage, canRetry }: CallJoinedProps) {
-  const callEmbed = useCallEmbed();
-  const live = useCallAnnouncements();
-
-  return (
-    <Box grow="Yes" direction="Column">
-      <Box grow="Yes" ref={containerRef} />
-      <Announced aria-live={live}>
-        {errorMessage && <CallErrorBar message={errorMessage} canRetry={canRetry} />}
-      </Announced>
-      {callEmbed && joined && !errorMessage && <CallControls callEmbed={callEmbed} />}
-    </Box>
-  );
-}
-
-/** A room's call: the way in to it, or the call itself while the account is in it here. */
 export function CallView({ details, direct }: CallViewProps) {
   const { roomId } = details.summary;
-  const callContainerRef = useRef<HTMLDivElement>(null);
-  useCallEmbedPlacementSync(callContainerRef);
+  const room = useRoomSummary(roomId) ?? details.summary;
+  const canCall = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
+  const running = useCallEmbed();
+  const callEmbed = running?.roomId === roomId ? running : undefined;
+  const attempt = useCallAttempt(callEmbed?.roomId);
+  const came = useCallState(callEmbed, ({ joined, error }) => joined || error !== undefined);
 
-  const callEmbed = useCallEmbed();
-  const callJoined = useCallJoined(callEmbed);
-  const callErrorMessage = useCallErrorMessage(callEmbed);
-  const live = useCallAnnouncements();
+  // Once in the call it stays on screen until it is over, through a new try too.
+  const [entered, setEntered] = useState(false);
+  const enters = callEmbed !== undefined && (came || (attempt?.attempt ?? 1) > 1);
+  if (enters && !entered) setEntered(true);
+  if (!callEmbed && entered) setEntered(false);
 
-  const callAttempt = useCallAttempt(roomId);
+  const setPlace = useSetAtom(callPlaceAtom);
 
-  const currentCall = callEmbed?.roomId === roomId;
-  // While retrying EC stays hidden (EC reports the join before it has connected).
-  const retrying = currentCall && callAttempt?.phase === 'retrying';
-  const currentJoined = currentCall && callJoined && !retrying;
-  // A failed call shows EC's error page where the call would be.
-  const currentError = currentCall && !retrying ? callErrorMessage : undefined;
-
+  const shown = enters || entered || !isCallRoom(room) ? callEmbed : undefined;
   return (
-    <Box
-      className={ContainerColor({ variant: 'Surface' })}
-      style={{ minWidth: toRem(280) }}
-      grow="Yes"
-    >
-      <Announced aria-live={live}>
-        {retrying && callErrorMessage && <CallRetrying message={callErrorMessage} />}
-      </Announced>
-      {!retrying && !currentJoined && !currentError && (
-        <CallPrescreen details={details} direct={direct} />
+    <Box grow="Yes" direction="Column" style={{ minWidth: 0 }}>
+      {shown ? (
+        <div ref={setPlace} className={css.Place} />
+      ) : (
+        <BeforeCall
+          roomId={roomId}
+          direct={direct}
+          canCall={canCall}
+          joining={callEmbed !== undefined}
+        />
       )}
-      <CallJoined
-        joined={currentJoined}
-        errorMessage={currentError}
-        canRetry={callAttempt?.phase === 'failed'}
-        containerRef={callContainerRef}
-      />
+      <Box
+        className={shown && css.Foot}
+        shrink="No"
+        direction="Column"
+        alignItems="Center"
+        gap="200"
+      >
+        {/* There before there is a message, which is said as it appears. */}
+        <CallMessage callEmbed={shown} />
+        {shown && <CallControls callEmbed={shown} />}
+      </Box>
     </Box>
   );
 }

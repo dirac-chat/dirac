@@ -1,30 +1,14 @@
+/** What is on in a call: the same three a call can begin with. */
 export class CallControlState {
-  public readonly microphone: boolean;
+  readonly microphone: boolean;
 
-  public readonly video: boolean;
+  readonly video: boolean;
 
-  public readonly sound: boolean;
+  readonly sound: boolean;
 
-  public readonly screenshare: boolean;
-
-  public readonly spotlight: boolean;
-
-  /** Whether the call offers to share the screen: Share is shown only then. */
-  public readonly screenshareAvailable: boolean;
-
-  constructor(
-    microphone: boolean,
-    video: boolean,
-    sound: boolean,
-    screenshare = false,
-    spotlight = false,
-    screenshareAvailable = false
-  ) {
+  constructor(microphone: boolean, video: boolean, sound: boolean) {
     this.microphone = microphone;
     this.video = video;
     this.sound = sound;
-    this.screenshare = screenshare;
-    this.spotlight = spotlight;
-    this.screenshareAvailable = screenshareAvailable;
   }
 }

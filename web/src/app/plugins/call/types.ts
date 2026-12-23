@@ -1,3 +1,4 @@
+/** What Element Call is opened for; `voice` begins without the camera, `dm` rings. */
 export enum ElementCallIntent {
   StartCall = 'start_call',
   JoinExisting = 'join_existing',
@@ -9,19 +10,13 @@ export enum ElementCallIntent {
   JoinExistingDMVoice = 'join_existing_dm_voice',
 }
 
-export type ElementCallThemeKind = 'light' | 'dark';
-
+/** The microphone and the camera in `io.element.device_mute`; one left out is not meant. */
 export type ElementMediaStatePayload = {
   audio_enabled?: boolean;
   video_enabled?: boolean;
 };
-export type ElementMediaStateDetail = {
-  data?: ElementMediaStatePayload;
-};
 
-export enum ElementWidgetActions {
-  JoinCall = 'io.element.join',
-  HangupCall = 'im.vector.hangup',
-  Close = 'io.element.close',
-  DeviceMute = 'io.element.device_mute',
-}
+/** The request in which Element Call reports them. */
+export type ElementMediaStateDetail = {
+  data: ElementMediaStatePayload;
+};

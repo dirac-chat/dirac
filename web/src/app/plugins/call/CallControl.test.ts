@@ -124,6 +124,47 @@ test('a new frame starts with a device on only if the user still wants it on', a
   assert.deepEqual(control.mediaChoices(), { microphone: false, video: false, sound: true });
 });
 
+test('a key makes a device come on only for a while', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const { sent, report, press, shown } = setup(false, false);
+  report(false, false);
+
+  // Nothing came of the key: there is no microphone. One that is plugged in
+  // long after it, and that EC turns on, is not what the user asked for.
+  press('m');
+  t.mock.timers.tick(60_000);
+  report(true, false);
+  assert.deepEqual(sent, [{ audio_enabled: false }]);
+  assert.deepEqual(shown(), [false, false]);
+});
+
+test('a frame that never had a device on passes on what the user chose', async () => {
+  // EC says both are off before it has found any.
+  const { control, report } = setup(true, false);
+  report(false, false);
+  assert.deepEqual(control.mediaChoices(), { microphone: true, video: false, sound: true });
+  control.toggleSound();
+  assert.deepEqual(control.mediaChoices(), { microphone: false, video: false, sound: false });
+});
+
+test('who follows a call hears of every change once', () => {
+  const { control, report, press } = setup(true, false);
+  let heard = 0;
+  const stop = control.subscribe(() => {
+    heard += 1;
+  });
+  report(true, false);
+  assert.equal(heard, 0, 'nothing changed');
+  const before = control.getSnapshot();
+  press('v');
+  report(true, true);
+  assert.equal(heard, 1);
+  assert.notEqual(control.getSnapshot(), before);
+  stop();
+  report(false, true);
+  assert.equal(heard, 1);
+});
+
 test('host toggles only name their own device', async () => {
   const { control, sent, report, shown } = setup(true, false);
   report(true, false);
