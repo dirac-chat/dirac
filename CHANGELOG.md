@@ -4,39 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
-### Changed
+### Code
 
-- Enter compresses the picture when Dirac asks whether to, and brings you back to the message field: paste, Enter, Enter sends it.
-- Screen readers now say what a button does when it shows only an icon or a picture, such as Close, Back, Delete, the microphone, sound and camera buttons of a call, the groups of the emoji board and the pictures beside messages.
-- Screen readers now say what a button does when it shows only an icon or a picture, such as Close, Back, Delete, the microphone, sound and camera buttons of a call, the groups of the emoji board, the formatting toolbar and the pictures beside messages. They also say the names of switches, checkboxes, fields and drop-downs, in the settings and elsewhere, and in the settings the explanation beside them.
-### Fixed
-
-- On a phone and in a narrow window, you see the people in a call again. They were hidden behind the page.
-- On a phone and in a narrow window, Create Space and the page of a space you have not joined yet open in front, with your rooms behind them. They opened behind an empty list that could not be closed.
-### Security
-
-- File names show and are saved without invisible characters that change the order they are read in, so the ending you read is the one the file has.
-- Avatars and the icons of power levels come from your homeserver only. One that names another website shows as initials, or not at all.
-- Very large pictures from others are offered as a download instead of being opened: over 128 megapixels, or over 64 for HEIC. HEIC pictures are opened one at a time, and one that takes longer than half a minute is given up.
-
-### Everything else
-
-- Where Dirac cannot read all of a sidebar arrangement stored by another app, it uses what it can.
-- Loading the extra details of a picture in the viewer is faster and more reliable. Up to 8 MB of text is read.
-- Pictures within the text of a message follow Media Auto Load as well: with it off, their description shows, and loads them when pressed.
-- Long messages with many marked words show faster. The first 500 places of a message are marked.
-- The first five links of a message have a preview.
-- Where Dirac cannot read a room's own names for its power levels, it uses the usual ones.
-### Touch, mouse and keyboard on one device
-
-- On a tablet with a mouse or trackpad, a right click opens a menu beside the pointer instead of a sheet at the bottom, buttons and messages react to the pointer as on a computer, and text in a message can be selected by dragging over it.
-- On a laptop or tablet with a touch screen, nothing stays highlighted after a tap as if a mouse were still on it.
-- In Safari on an iPad or iPhone, a long press on a room or a space opens its menu, as on Android, instead of Safari's preview of a link. An iPad gets the menus and dialogs made for touch, and nothing of Dirac is under the bar at the bottom of the screen.
-- With a keyboard on a tablet, Escape closes the emoji board, and on an iPad shortcuts are named with ⌘.
-- On a tablet, a menu or dialog that opens from the bottom no longer stretches across the whole screen: it stands in the middle, with each entry's text and icon close together. Phones stay as they are.
-- The emoji board keeps its height after you turn a phone or tablet.
-- The small buttons of the room list, the member list and reactions are easier to hit with a finger.
-- Settings > About says where what you see comes from: "Messages, rooms and profiles come from the Matrix homeservers you connect to. They are run by others, and their rules apply."
 - Code shows with its colors from the first moment you see it, however long it is, in messages and in opened files, also on phones and in rooms with many code blocks. Long code blocks have their colors again.
 - More languages have colors, among them Vue, Svelte, Astro, Prisma, Thrift, Starlark, Blade and Typst, and all are found by the short names people write, such as `jsonc`, `console`, `ps1`, `bat`, `c++`, `golang`, `proto`, `tf` or `psql`.
 - Many more kinds of text files open in Dirac, among them `.toml`, `.yml`, `.patch`, `.ps1`, `.vue` and files without an ending such as `Dockerfile`, each with the colors of its language.
@@ -44,7 +13,37 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A code block names its language in full (`TypeScript` for `ts`), and a folded one says how many lines it has. Screen readers are told whether it is folded.
 - Tabs in code blocks are four characters wide instead of eight, so that more of the code fits on a phone.
 - Opened text files have line numbers, which are not copied with the text, and the Copy All button says when it has copied.
+
+### Phones and tablets
+
+- On a phone and in a narrow window, you see the people in a call again. They were hidden behind the page.
+- On a phone and in a narrow window, Create Space and the page of a space you have not joined yet open in front, with your rooms behind them. They opened behind an empty list that could not be closed.
+- On a tablet with a mouse or trackpad, a right click opens a menu beside the pointer instead of a sheet at the bottom, buttons and messages react to the pointer as on a computer, and text in a message can be selected by dragging over it.
+- On a laptop or tablet with a touch screen, nothing stays highlighted after a tap as if a mouse were still on it.
+- In Safari on an iPad or iPhone, a long press on a room or a space opens its menu, as on Android, instead of Safari's preview of a link. An iPad gets the menus and dialogs made for touch, and nothing of Dirac is under the bar at the bottom of the screen.
+- With a keyboard on a tablet, Escape closes the emoji board, and on an iPad shortcuts are named with ⌘.
+- On a tablet, a menu or dialog that opens from the bottom no longer stretches across the whole screen: it stands in the middle, with each entry's text and icon close together. Phones stay as they are.
+- The emoji board keeps its height after you turn a phone or tablet.
+- The small buttons of the room list, the member list and reactions are easier to hit with a finger.
+
+### Messages and pictures
+
+- Enter compresses the picture when Dirac asks whether to, and brings you back to the message field: paste, Enter, Enter sends it.
 - Long messages with your name or one of your keywords in them show faster.
+- Long messages with many marked words show faster. The first 500 places of a message are marked.
+- Pictures within the text of a message follow Media Auto Load as well: with it off, their description shows, and loads them when pressed.
+- Very large pictures from others are offered as a download instead of being opened: over 128 megapixels, or over 64 for HEIC. HEIC pictures are opened one at a time, and one that takes longer than half a minute is given up.
+- Loading the extra details of a picture in the viewer is faster and more reliable. Up to 8 MB of text is read.
+- The first five links of a message have a preview.
+- File names show and are saved without invisible characters that change the order they are read in, so the ending you read is the one the file has.
+- Avatars and the icons of power levels come from your homeserver only. One that names another website shows as initials, or not at all.
+
+### Everything else
+
+- Screen readers now say what a button does when it shows only an icon or a picture, such as Close, Back, Delete, the microphone, sound and camera buttons of a call, the groups of the emoji board, the formatting toolbar and the pictures beside messages. They also say the names of switches, checkboxes, fields and drop-downs, in the settings and elsewhere, and in the settings the explanation beside them.
+- Where Dirac cannot read all of a sidebar arrangement stored by another app, it uses what it can.
+- Where Dirac cannot read a room's own names for its power levels, it uses the usual ones.
+- Settings > About says where what you see comes from: "Messages, rooms and profiles come from the Matrix homeservers you connect to. They are run by others, and their rules apply."
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 
