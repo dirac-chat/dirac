@@ -54,6 +54,29 @@ await callSuite((check) => {
     await call.over();
   });
 
+  check('with the chat over the call, the bar says it goes on', inHarbor, async (view, call) => {
+    await call.start();
+    const mark = await call.mark();
+    await view.button('Open Chat').tap();
+    await view.sees(view.message(PIER));
+    await call.sees(false, 'the chat has its place');
+    const end = call.bar.getByRole('button', { name: 'End', exact: true });
+    await view.sees(end, 'the call can be ended');
+    await call.bar.getByRole('button', { name: 'Turn Off Microphone' }).tap();
+    await call.devicesAre(false, false, true, 'and muted');
+    // What is written stands above the bar.
+    const box = await view.composer.boundingBox();
+    assert.ok(box.y + box.height <= (await call.bar.boundingBox()).y);
+    await view.button('Close chat').tap();
+    await call.sees(true, 'the call is back');
+    await eventually(() => call.bar.count(), 0);
+    assert.equal(await call.mark(), mark);
+    await view.button('Open Chat').tap();
+    await end.tap();
+    await call.over();
+    await view.sees(view.message(PIER));
+  });
+
   check('a call rings on a phone', inHarbor, async (view, call) => {
     await call.calls('ring', ADA_CHAT, ADA);
     await view.sees(call.ring);
