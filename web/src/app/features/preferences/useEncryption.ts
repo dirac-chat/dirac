@@ -29,7 +29,8 @@ type Keys = {
 
 /** How the keys of older messages stand on a verified device. */
 const keysNote = ({ status, error, partial }: Keys): string | undefined => {
-  switch (status) {
+  // A restore someone asked for can leave keys unread on a device that needs none.
+  switch (status ?? (partial && 'failed')) {
     case 'waiting':
       return 'Waiting for the keys needed to read your messages.';
     case 'loading':

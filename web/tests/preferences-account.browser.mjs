@@ -594,8 +594,12 @@ check('Devices: how far the message keys are is said while they come', async (vi
   await inWorld(page, `world.keyBackup({ restore: { total: 400, done: 100 } })`);
   await backup.getByText('Restoring: 25%').waitFor();
   await backup.getByText('100 / 400').waitFor();
-  await inWorld(page, `world.keyBackup({ restore: undefined })`);
+  await inWorld(
+    page,
+    `world.keyBackup({ restore: undefined, restored: true, restorePartial: { failed: 2, total: 400 } })`
+  );
   await page.getByTestId('backup-restore-progress').waitFor({ state: 'detached' });
+  await row('verified').getByText('2 of 400 message keys could not be loaded.').waitFor();
   await done();
 });
 
