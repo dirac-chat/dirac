@@ -1669,16 +1669,41 @@ fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
 }
 
 fn load_settings_from_path(path: &Path) -> io::Result<DesktopSettings> {
-    match fs::read_to_string(path) {
-        Ok(contents) => match serde_json::from_str(&contents) {
-            Ok(settings) => Ok(settings),
-            Err(err) => {
-                eprintln!("failed to parse desktop settings, using defaults: {err}");
-                Ok(DesktopSettings::default())
-            }
-        },
+    match fs::read(path) {
+        Ok(contents) => {
+            let contents = String::from_utf8_lossy(&contents);
+            Ok(serde_json::from_str(&contents).unwrap_or_else(|err| {
+                eprintln!("the desktop settings are damaged, reading each by itself: {err}");
+                each_setting(&contents)
+            }))
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(DesktopSettings::default()),
         Err(err) => Err(err),
+    }
+}
+
+/// What can still be read of settings that do not read as a whole: each that
+/// is there in `contents`, and the default for the others. So a file that is
+/// cut off or was edited by hand does not take the proxy off.
+fn each_setting(contents: &str) -> DesktopSettings {
+    fn said<T: serde::de::DeserializeOwned>(contents: &str, name: &str) -> Option<T> {
+        let (_, after) = contents.split_once(&format!("\"{name}\""))?;
+        let value = after.trim_start().strip_prefix(':')?;
+        let read = |value: &str| {
+            let mut values = serde_json::Deserializer::from_str(value).into_iter::<T>();
+            values.next()?.ok()
+        };
+        // Text that the end of the file cut off goes on to that end.
+        read(value).or_else(|| read(&format!("{}\"", value.trim_end_matches('\0'))))
+    }
+    let default = DesktopSettings::default();
+    let or = |name, default| said(contents, name).unwrap_or(default);
+    DesktopSettings {
+        close_to_tray_enabled: or("closeToTrayEnabled", default.close_to_tray_enabled),
+        close_warning_seen: or("closeWarningSeen", default.close_warning_seen),
+        close_to_tray_toast_seen: or("closeToTrayToastSeen", default.close_to_tray_toast_seen),
+        proxy_url: said(contents, "proxyUrl"),
+        calls_disabled: or("callsDisabled", default.calls_disabled),
     }
 }
 
@@ -2399,6 +2424,60 @@ mod tests {
         assert!(matches!(keep_private(&link), Kept::NotAFile));
         assert_eq!(mode(&target), 0o644);
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_settings_keep_what_can_still_be_read() {
+        let dir = std::env::temp_dir().join(format!("dirac-settings-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DESKTOP_SETTINGS_FILE);
+        let read = |contents: &[u8]| {
+            fs::write(&path, contents).unwrap();
+            let settings = load_settings_from_path(&path).unwrap();
+            (
+                settings.close_to_tray_enabled,
+                settings.calls_disabled,
+                validated_proxy_url(&settings),
+            )
+        };
+        let proxy = || Some("socks5h://127.0.0.1:9050".to_owned());
+        let whole = serde_json::to_vec_pretty(&DesktopSettings {
+            close_to_tray_enabled: false,
+            proxy_url: proxy(),
+            calls_disabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(read(&whole), (false, true, proxy()));
+
+        // Cut off after the proxy, and within it.
+        let text = std::str::from_utf8(&whole).unwrap();
+        let end = text.find(":9050").unwrap() + ":9050".len();
+        for cut in [end, end + 1, end + 2] {
+            assert_eq!(read(&whole[..cut]), (false, false, proxy()), "{cut}");
+        }
+        // A setting that is not what it should be, one that is missing, a
+        // mark before the text, a comma too many, bytes that are no text.
+        for (contents, tray) in [
+            (r#"{"closeToTrayEnabled":"no","proxyUrl":"#, true),
+            (r#"{"proxyUrl":"#, true),
+            ("\u{feff}{\"closeToTrayEnabled\":false,\"proxyUrl\":", false),
+            (r#"{"closeToTrayEnabled":false,,"proxyUrl": "#, false),
+        ] {
+            let contents = format!(
+                r#"{contents}"socks5h://127.0.0.1:9050","callsDisabled":true}}"#
+            );
+            assert_eq!(read(contents.as_bytes()), (tray, true, proxy()), "{contents}");
+        }
+        let mut contents = whole.clone();
+        contents.extend([0xff, 0xfe]);
+        assert_eq!(read(&contents), (false, true, proxy()));
+
+        // No proxy, and nothing at all.
+        assert_eq!(read(br#"{"proxyUrl":null,"callsDisabled":true"#), (true, true, None));
+        assert_eq!(read(b""), (true, false, None));
         fs::remove_dir_all(&dir).unwrap();
     }
 
