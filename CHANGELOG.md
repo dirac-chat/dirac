@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Arrange rooms" puts rooms and groups in order, by dragging or with arrows, also on phones and with the keyboard. A room can be moved into another group.
 - A room of the space you cannot see is listed only for those who manage the space, who can remove it.
 - An empty space offers right there to create or add its first room.
+- When a space cannot be added to the sidebar or removed from it, the page says so.
 
 ### Creating rooms and spaces
 

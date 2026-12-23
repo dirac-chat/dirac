@@ -498,6 +498,25 @@ check(
   }
 );
 
+check('a sidebar that could not be changed is said, and stays as it was', async (view) => {
+  const at = await open(view);
+  const kept = () => at.world(() => window.spacePage.world.kept('in.cinny.spaces'));
+  const before = await kept();
+  await at.world(() => {
+    window.spacePage.world.failing['in.cinny.spaces'] = 'Not now.';
+  });
+  await choose(at, 'Local groups', 'Remove from sidebar');
+  await at.main.getByRole('alert').getByText('The sidebar could not be changed.').waitFor();
+  assert.deepEqual(await kept(), before);
+  await at.world(() => {
+    delete window.spacePage.world.failing['in.cinny.spaces'];
+  });
+  await choose(at, 'Local groups', 'Remove from sidebar');
+  await at.main.getByRole('alert').waitFor({ state: 'detached' });
+  await eventually(kept, { ...before, sidebar: [SPACE] });
+  await at.done();
+});
+
 check(
   'the field to find a room is high enough for a finger',
   async (view) => {

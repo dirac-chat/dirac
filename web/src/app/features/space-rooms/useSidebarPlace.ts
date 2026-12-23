@@ -29,7 +29,9 @@ export const useSidebarPlace = () => {
       // One in no other space always shows: behind the others.
       showItems(inside || orphans.includes(spaceId) ? [...without, spaceId] : without);
       const made = await arrange(spaceId, { t: inside ? 'on' : 'out' });
-      if (!made) showItems(items);
+      if (made) return;
+      showItems(items);
+      throw new Error('The sidebar could not be changed. Try again.');
     },
     [arrange, items, orphans, showItems]
   );
