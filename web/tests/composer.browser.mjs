@@ -1168,9 +1168,14 @@ const run = async (page) => {
         data.items.add(
           new File([new Uint8Array(bytes)], 'compression-pasted.png', { type: 'image/png' })
         );
-        document.activeElement.dispatchEvent(
-          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
-        );
+        const paste = new ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        });
+        // Firefox leaves out what a page gives it.
+        Object.defineProperty(paste, 'clipboardData', { value: data });
+        document.activeElement.dispatchEvent(paste);
       },
       [...png(32, [120, 90, 50])]
     );
@@ -1328,7 +1333,7 @@ const run = async (page) => {
   await openAsked();
   // In a thread the upload board's share is of the timeline below the
   // thread's header, as in v1.9.3.
-  const measured = await page.evaluate(() => {
+  const measure = () => {
     const view = document.querySelector('[style*="--room-timeline-height"]');
     const header = document.querySelector('[data-testid="thread-header"]');
     const input = document.querySelector('[data-editable-name="RoomInput"]');
@@ -1337,11 +1342,12 @@ const run = async (page) => {
       header: header.getBoundingClientRect(),
       inputTop: input.getBoundingClientRect().top,
     };
+  };
+  // It is published once the header has been laid out.
+  await eventually(async () => {
+    const { published, header, inputTop } = await page.evaluate(measure);
+    return published + header.height <= inputTop - header.top + 1;
   });
-  assert.ok(
-    measured.published + measured.header.height <= measured.inputTop - measured.header.top + 1,
-    `the measured timeline includes the thread's header: ${JSON.stringify(measured)}`
-  );
   await page.getByRole('button', { name: 'Poll', exact: true }).click();
   await writePoll(page, 'Which glue?', 'Hide', 'Epoxy');
   await page.getByRole('button', { name: 'Create poll', exact: true }).click();
@@ -1501,7 +1507,8 @@ const run = async (page) => {
     .getByText('Encrypted gallery', { exact: true })
     .waitFor(PATIENCE);
   await composer.waitFor(PATIENCE);
-  assert.equal(await pollButton.count(), 0, 'poll creation ignored the encrypted send level');
+  // The button is there until what the room allows is known.
+  await pollButton.waitFor({ state: 'detached', ...PATIENCE });
   await friend.put(encryptedLevelsPath, {
     ...encryptedLevels,
     events: { ...encryptedLevels.events, 'm.room.encrypted': 0, [POLL_TYPE]: 50 },
@@ -1604,7 +1611,7 @@ const run = async (page) => {
   // On a phone a message is edited in the composer itself.
   const phone = await openContext({
     viewport: { width: 390, height: 844 },
-    isMobile: true,
+    isMobile: browserName !== 'firefox',
     hasTouch: true,
     userAgent:
       'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
@@ -1663,8 +1670,20 @@ const run = async (page) => {
     await eventually(
       async () => {
         if (await row.count()) return true;
-        await mobileTimeline.hover();
-        await mobile.mouse.wheel(0, -600);
+        if (browserName === 'webkit') {
+          // Playwright has no wheel on a phone in WebKit.
+          await mobileTimeline.evaluate((shown) => {
+            const scroll = [shown, ...shown.querySelectorAll('*')].find(
+              (element) =>
+                element.scrollHeight > element.clientHeight &&
+                /auto|scroll/.test(getComputedStyle(element).overflowY)
+            );
+            scroll?.scrollBy(0, -600);
+          });
+        } else {
+          await mobileTimeline.hover();
+          await mobile.mouse.wheel(0, -600);
+        }
         return undefined;
       },
       { timeout: 60_000, every: 300 }
@@ -1966,10 +1985,15 @@ const run = async (page) => {
   const workshopItem = mobile
     .locator(`[data-room-id="${workshop}"]`)
     .getByText('Workshop', { exact: true });
+  // The address follows the click.
+  const addressOf = async (roomId) => {
+    await mobile.waitForURL((url) => decodeURIComponent(url.hash).includes(roomId), PATIENCE);
+    return mobile.url();
+  };
   await galleryItem.click(PATIENCE);
-  const precedingRoom = mobile.url();
+  const precedingRoom = await addressOf(gallery);
   await workshopItem.click(PATIENCE);
-  const mainRoom = mobile.url();
+  const mainRoom = await addressOf(workshop);
   await phoneMenu(mobileThreadRoot, 'Reply in Thread');
   await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
   const touchSticker = await nextSent(async () => {
