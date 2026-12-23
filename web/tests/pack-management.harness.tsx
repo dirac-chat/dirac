@@ -1,12 +1,13 @@
-// The pack pages of the settings on the mock backend: a room's packs, the
-// personal pack, the packs enabled everywhere and the pack editor. The
-// harness plays a homeserver behind it: state and account data that the
+// The pages of the settings that hold packs, on the mock backend: a room's
+// packs and each of them, the account's own pack, and the packs it takes along
+// from its rooms. The harness plays a homeserver behind it: state and account data that the
 // streams carry once they are "synced", and that `raw.request` reads as the
 // homeserver's current copy.
 
-import React, { ReactNode, useState } from 'react';
+import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider, createStore } from 'jotai';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
 import '@fontsource/inter/variable.css';
@@ -16,18 +17,23 @@ import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSiz
 import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
-import { ImagePackView } from '../src/app/components/image-pack-view/ImagePackView';
-import { RoomPacks } from '../src/app/features/common-settings/emojis-stickers/RoomPacks';
-import { SettingsRoomProvider } from '../src/app/features/common-settings/settingsRoom';
-import { GlobalPacks } from '../src/app/features/settings/emojis-stickers/GlobalPacks';
-import { UserPack } from '../src/app/features/settings/emojis-stickers/UserPack';
+import { EmojisPage } from '../src/app/features/preferences/pages/EmojisPage';
+import { OwnPackPage } from '../src/app/features/preferences/pages/OwnPackPage';
+import { RoomEmojisPage } from '../src/app/features/preferences/room/pages/RoomEmojisPage';
+import { RoomProvider, useRoomAt } from '../src/app/features/preferences/room/room';
+import { useSettingsAddress } from '../src/app/features/preferences/useSettingsPlace';
 import { useRelevantPacks } from '../src/app/hooks/usePacks';
-import { ImagePack, ImageUsage, PackAddress } from '../src/app/plugins/custom-emoji';
+import { ImageUsage } from '../src/app/plugins/custom-emoji';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
 import { StateEvent } from '../src/types/matrix/room';
 import { AccountDataEvent } from '../src/types/matrix/accountData';
 import { useAccount, useStreamItem, useStreamValue } from '../src/backend/hooks';
-import type { JsonValue, RoomStateEvent, RoomSummary } from '../src/backend/protocol.gen';
+import type {
+  AccountSummary,
+  JsonValue,
+  RoomStateEvent,
+  RoomSummary,
+} from '../src/backend/protocol.gen';
 import {
   exposeMockBackend,
   type Call,
@@ -157,6 +163,7 @@ class World {
         if (content === undefined) throw this.notFound();
         return content;
       }
+      if (path === '/_matrix/client/v1/media/config') return {};
       throw backend.unsupported(`raw.request ${method} ${path.replace(CLIENT_API, '')}`);
     });
     backend.handle('room.setState', async ({ roomId: room, type, stateKey, content }) => {
@@ -172,14 +179,17 @@ class World {
       this.setAccount(type, content);
       return null;
     });
-    backend.handle('room.getState', async ({ roomId: room, type }) =>
+    const eventsAsSent = (type: string, room: string) =>
       Array.from(this.eventsOf(type, room).values()).map((event) => ({
         type,
         state_key: event.stateKey,
         event_id: event.eventId,
         sender: event.sender,
         content: event.content,
-      }))
+      }));
+    backend.handle('room.getState', async ({ roomId: room, type }) => eventsAsSent(type, room));
+    backend.handle('room.getStates', async ({ roomIds, type }) =>
+      roomIds.map((room) => ({ roomId: room, events: eventsAsSent(type, room) }))
     );
     backend.handle('media.upload', async ({ file, mimeType }) => {
       const staged = backend.staged.get(file.id);
@@ -260,56 +270,51 @@ function PowerProbe() {
   return <output data-testid="power">{users?.[account] ?? 'none'}</output>;
 }
 
-/** The room's settings context, from the `room` stream as its settings get it. */
-function SettingsRoom({ children }: { children: ReactNode }) {
-  const account = useAccount();
-  const details = useStreamValue('room', { roomId }, account);
-  const summary = useStreamItem('rooms', {}, account, roomId);
-  if (!details || !summary) return null;
+const WHO: AccountSummary = {
+  account: userId,
+  slot: 'slot-0',
+  phase: 'ready',
+  order: 0,
+  sync: 'running',
+  unread: { notifications: 0, mentions: 0 },
+};
+
+function RoomPage({ summary }: { summary: RoomSummary }) {
+  const here = useRoomAt(WHO, summary, false);
+  if (!here.details) return null;
   return (
-    <SettingsRoomProvider value={{ roomId, summary, details }}>{children}</SettingsRoomProvider>
+    <RoomProvider value={here}>
+      <RoomEmojisPage />
+    </RoomProvider>
   );
 }
 
-function App({ mode }: { mode: string }) {
-  const [selected, setSelected] = useState<PackAddress | null | undefined>(() => {
-    if (mode === 'room') return new PackAddress(roomId, '');
-    if (mode === 'personal') return null;
-    if (mode === 'unavailable') return new PackAddress('!missing:example.org', '');
-    return undefined;
-  });
-  const [closed, setClosed] = useState(false);
-  const close = () => {
-    setSelected(undefined);
-    setClosed(true);
-  };
-  const view = (pack: ImagePack) => {
-    setSelected(pack.address ?? null);
-    setClosed(false);
-  };
-  let content: ReactNode;
-  if (selected !== undefined) {
-    content = <ImagePackView address={selected ?? undefined} requestClose={close} />;
-  } else if (mode === 'favorites') {
-    content = <GlobalPacks onViewPack={view} />;
-  } else if (mode === 'personal') {
-    content = <UserPack onViewPack={view} />;
-  } else {
-    content = (
-      <SettingsRoom>
-        <RoomPacks onViewPack={view} />
-      </SettingsRoom>
-    );
-  }
+/** The page the address names, as the frame of the settings shows it. */
+function App() {
+  const account = useAccount();
+  const { room, page } = useSettingsAddress() ?? {};
+  const summary = useStreamItem('rooms', {}, account, roomId);
   return (
     <div style={{ maxWidth: '100%', minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-      {closed && <output data-testid="closed">Returned to packs</output>}
-      {content}
+      {room && summary && <RoomPage summary={summary} />}
+      {!room && (page === 'ownPack' ? <OwnPackPage /> : <EmojisPage />)}
       <RelevantPacks />
       <PowerProbe />
     </div>
   );
 }
+
+const inRoom = `/?settings=emojis&settingsRoom=${encodeURIComponent(roomId)}`;
+/** Where each page is; the room's own packs by their state keys. */
+const PLACES: Record<string, string> = {
+  list: inRoom,
+  room: `${inRoom}&settingsPack=`,
+  unavailable: `${inRoom}&settingsPack=nowhere`,
+  personal: '/?settings=ownPack',
+  favorites: '/?settings=emojis',
+};
+
+let router: ReturnType<typeof createMemoryRouter> | undefined;
 
 const content = (name: string): PackContent => ({
   pack: { display_name: name },
@@ -352,13 +357,16 @@ const api = {
     const store = createStore();
     store.set(allRoomsAtom, { type: 'INITIALIZE', rooms });
     instance += 1;
+    router = createMemoryRouter([{ path: '*', element: <App /> }], {
+      initialEntries: [PLACES[mode]],
+    });
     root.render(
       <Provider store={store} key={instance}>
         <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
           <MockBackendProvider backend={made.backend} media={fixtureMediaClient(userId)}>
             <MediaConfigProvider value={{}}>
               <HiddenMediaProvider value={makeHiddenMediaAtom(userId)}>
-                <App mode={mode} />
+                <RouterProvider router={router} />
               </HiddenMediaProvider>
             </MediaConfigProvider>
           </MockBackendProvider>
@@ -366,6 +374,8 @@ const api = {
       </Provider>
     );
   },
+  /** Goes to another page, as the way back does. */
+  go: (mode: string) => router?.navigate(PLACES[mode]),
   writes: () => current().writes,
   uploads: () => current().uploads,
   /** Everything the page asked of the backend, in order. */

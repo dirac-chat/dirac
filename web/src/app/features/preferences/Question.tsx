@@ -6,7 +6,8 @@ import { Doing, Problem } from './useAct';
 
 /**
  * Asks before something that cannot be taken back: what it does, and one
- * button that does it. A failure is said in it, and it stays.
+ * button that does it. A failure is said in it, and it stays; while it is
+ * being done there is nothing left to cancel.
  */
 export function Question({
   title,
@@ -29,13 +30,20 @@ export function Question({
   children: ReactNode;
 }) {
   return (
-    <RecoveryDialog title={title} onClose={onClose} testId="settings-question" tone={tone}>
+    <RecoveryDialog
+      title={title}
+      onClose={doing.busy ? undefined : onClose}
+      testId="settings-question"
+      tone={tone}
+    >
       <Text as="div" size="T300">
         {children}
       </Text>
       <Problem>{doing.problem}</Problem>
       <Box gap="200" justifyContent="End" wrap="Wrap">
-        <Act onClick={onClose}>Cancel</Act>
+        <Act disabled={doing.busy} onClick={onClose}>
+          Cancel
+        </Act>
         <Act tone={tone} busy={doing.busy} disabled={disabled} onClick={onAct}>
           {act}
         </Act>

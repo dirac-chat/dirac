@@ -57,6 +57,20 @@ test('a picture renamed twice has the last name and no other', () => {
   assert.equal(isChanged(named('cat')(draft)), false);
 });
 
+test('spaces around what is typed go, those that were there stay', () => {
+  const spaced = { ...pack, pack: { display_name: ' Pets ', attribution: ' Me ' } } as PackContent;
+  const draft = draftOf(spaced);
+  assert.equal(isChanged(draft), false);
+  const typed = withPicture(
+    { ...draft, meta: { ...draft.meta, attribution: '  You ' } },
+    'cat',
+    (one) => ({ ...one, image: { ...one.image, body: ' ' } })
+  );
+  const { pack: meta, images } = contentOf(typed);
+  assert.deepEqual(meta, { display_name: ' Pets ', attribution: 'You' });
+  assert.deepEqual(images?.cat, { url: cat.url, extra: 1 });
+});
+
 test('names that do not do are said, and only among those that stay', () => {
   const draft = withPicture(draftOf(pack), 'cat', (one) => ({ ...one, name: 'dog' }));
   assert.match(nameProblem(draft, draft.pictures[0]) ?? '', /Two pictures/);

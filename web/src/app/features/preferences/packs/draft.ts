@@ -47,9 +47,15 @@ export const draftOf = (content: PackContent): PackDraft => ({
   ),
 });
 
-const withoutBlank = <T extends Record<string, unknown>>(fields: T): T =>
+/** Without empty fields, and without the spaces around what was typed anew. */
+const tidy = <T extends Record<string, unknown>>(fields: T, before: unknown): T =>
   Object.fromEntries(
-    Object.entries(fields).filter(([, value]) => value !== undefined && value !== '')
+    Object.entries(fields)
+      .map(([key, value]) => [
+        key,
+        typeof value === 'string' && value !== record(before)[key] ? value.trim() : value,
+      ])
+      .filter(([, value]) => value !== undefined && value !== '')
   ) as T;
 
 /** What is saved: everything of the pack this version does not know stays in it. */
@@ -57,10 +63,10 @@ export const contentOf = ({ base, meta, pictures }: PackDraft): PackContent => {
   const others = Object.entries(record(base.images)).filter(([, image]) => !isPicture(image));
   const kept = pictures
     .filter((picture) => !picture.removed)
-    .map(({ name, image }) => [name, withoutBlank(image)]);
+    .map(({ id, name, image }) => [name, tidy(image, record(base.images)[id])]);
   return {
     ...base,
-    pack: withoutBlank(meta),
+    pack: tidy(meta, base.pack),
     images: Object.fromEntries([...others, ...kept]) as PackImages,
   };
 };
