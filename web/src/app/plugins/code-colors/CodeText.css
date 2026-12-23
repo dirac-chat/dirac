@@ -33,17 +33,28 @@
   display: inline-block;
 }
 
+/* Where long lines wrap nothing sticks out of a block, so a change in one
+   leaves the others alone in every step up to the painting. */
+.code-wraps .code-block-lines {
+  contain: layout style;
+}
+
 /* Where long lines wrap they go on as one text. */
 .code-wraps .code-line-part {
   display: inline;
 }
 
-/* The number of a line, beside the text in the room `--code-gutter` leaves for
-   it. It takes no place in the line, is not selected and not read aloud. */
+.code-numbered {
+  display: block;
+}
+
+/* The number of a line, left of the text in the room the padding leaves for it.
+   It takes no place in the line, is not selected and not read aloud. */
 .code-line-number {
-  position: absolute;
-  left: 0;
+  float: left;
   width: var(--code-gutter);
+  margin-left: calc(-16px - var(--code-gutter));
+  margin-right: 16px;
   text-align: right;
   user-select: none;
   pointer-events: none;

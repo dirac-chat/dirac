@@ -18,6 +18,7 @@ import React, {
   useState,
 } from 'react';
 import { flushSync } from 'react-dom';
+import classNames from 'classnames';
 import { useTextMarks } from '../../components/NotificationText';
 import { TextMark, markedText, marksWithin } from '../../components/textMarks';
 import { Block, ColoredCode, Kind, Part, colorCode } from './colored';
@@ -258,6 +259,7 @@ export function CodeText({
   firstLines = 24,
   numbered = false,
   highlightRegex,
+  className,
   ...props
 }: CodeTextProps) {
   const colored = useMemo(() => colorCode(code, language), [code, language]);
@@ -381,7 +383,7 @@ export function CodeText({
   }, [blocks, colored, left]);
 
   return (
-    <code {...props} ref={codeRef}>
+    <code {...props} className={classNames(className, numbered && 'code-numbered')} ref={codeRef}>
       {blocks.length === 1 && blocks[0].parts.length === 1 ? (
         <PartText
           colored={colored}

@@ -41,6 +41,5 @@ export const TextViewerPre = style([
 
 /** With room at the left for the numbers of the lines. */
 export const TextViewerNumbered = style({
-  position: 'relative',
   padding: `${config.space.S400} ${config.space.S400} ${config.space.S600} calc(var(--code-gutter) + ${config.space.S400})`,
 });
