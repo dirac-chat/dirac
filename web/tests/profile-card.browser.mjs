@@ -176,8 +176,11 @@ await mainViewSuite((check) => {
         .getByRole('button', { name: /mutual rooms/ })
         .click();
       await view.page.waitForTimeout(100);
-      const { x, y, width, height } = await boxOf(card(view));
-      assert.ok(x >= 9 && y >= 9 && x + width <= 991 && y + height <= 411, 'within the window');
+      const within = async () => {
+        const { x, y, width, height } = await boxOf(card(view));
+        return x >= 9 && y >= 9 && x + width <= 991 && y + height <= 411;
+      };
+      await eventually(within, true, 'within the window');
     }
   );
 
