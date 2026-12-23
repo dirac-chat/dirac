@@ -17,6 +17,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Bold text from some other apps and bridges is as bold as Dirac's own. It could hardly be told from normal text.
 - Lines that start with `-` make a bulleted list. They went out as a numbered one.
 - A numbered list you type goes on after 9, and keeps its numbers when you edit it.
+- Editing a message keeps what another app wrote a spoiler is about.
 
 ### Dialogs
 

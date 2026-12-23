@@ -71,3 +71,18 @@ test('a year at the start of a line, or an escaped number, is text', () => {
     '10. as it is'
   );
 });
+
+test('a spoiler from another app keeps its reason when it is edited', () => {
+  const again = (html: string) =>
+    trimCustomHtml(
+      toMatrixCustomHTML(htmlToEditorInput(html, true), {
+        allowTextFormatting: true,
+        allowBlockMarkdown: true,
+        allowInlineMarkdown: true,
+      })
+    );
+  const reasoned = 'so <span data-mx-spoiler="the &quot;end&quot; &amp; more">he leaves</span>';
+  assert.equal(again(reasoned), reasoned);
+  const plain = '<span data-mx-spoiler>he leaves</span>';
+  assert.equal(again(plain), plain);
+});

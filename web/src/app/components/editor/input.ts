@@ -89,6 +89,8 @@ const getInlineMarkElement = (
   children.forEach((child) => {
     if (Text.isText(child)) {
       child[markType] = true;
+      const reason = node.attribs['data-mx-spoiler'];
+      if (markType === MarkType.Spoiler && reason) child.spoilerReason = reason;
     }
   });
   return children;
