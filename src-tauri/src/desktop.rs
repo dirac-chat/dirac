@@ -23,6 +23,7 @@ use tauri::{
 use crate::linux_notifications::LinuxNotifications as ShellNotifications;
 #[cfg(target_os = "macos")]
 use crate::mac_notifications::MacNotifications as ShellNotifications;
+use crate::shell_notifications::{Clicked, Clicks};
 use crate::updates;
 #[cfg(windows)]
 use crate::windows_notifications::WindowsNotifications as ShellNotifications;
@@ -82,6 +83,8 @@ pub fn let_go_as_the_app_ends(app: &AppHandle) {
     crate::windows_notifications::clear(app);
     #[cfg(target_os = "linux")]
     crate::linux_notifications::clear(app);
+    #[cfg(target_os = "macos")]
+    crate::mac_notifications::clear();
 }
 const TRAY_DISABLE_PROXY_ID: &str = "tray-disable-proxy";
 const TRAY_OPEN_IN_BROWSER_ID: &str = "tray-open-in-browser";
@@ -512,6 +515,17 @@ pub async fn hide_call_notification(
     Ok(())
 }
 
+/// The page listens for clicks on notifications (`CLICKED_EVENT`) from now
+/// on. Answers with one that came before it did.
+#[tauri::command]
+pub fn notification_clicks_followed(
+    webview: tauri::Webview,
+    clicks: State<'_, Clicks>,
+) -> Result<Option<Clicked>, String> {
+    from_main_window(&webview)?;
+    Ok(clicks.listens())
+}
+
 /// Whether the system lets the app show its own notifications, named as the
 /// web's Permissions API does. macOS asks the user, Windows has a switch for
 /// each app, and Linux has neither.
@@ -738,6 +752,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         reload_when_page_ends(&main);
     }
 
+    app.manage(Clicks::default());
     #[cfg(target_os = "linux")]
     crate::linux_notifications::start(&app_handle);
     #[cfg(target_os = "macos")]
@@ -788,7 +803,7 @@ fn reload_when_page_ends(window: &tauri::WebviewWindow) {
                 if reason == WebProcessTerminationReason::TerminatedByApi {
                     return;
                 }
-                sends_gone(&page);
+                forget_page(&page);
                 let pause = ends.borrow_mut().pause(Instant::now());
                 eprintln!("the page's process ended ({reason:?}); loading the page again");
                 let view = view.clone();
@@ -1072,7 +1087,7 @@ pub fn page_load<R: tauri::Runtime>(
 ) {
     if payload.event() == tauri::webview::PageLoadEvent::Started {
         crate::media_permission::page_started(webview.label());
-        sends_gone(webview);
+        forget_page(webview);
         #[cfg(target_os = "macos")]
         page_gone(webview);
     }
@@ -1100,14 +1115,17 @@ pub fn page_load<R: tauri::Runtime>(
 }
 
 /// The main window's page went, and with it what it was preparing to send:
-/// quitting loses nothing more, and asks nothing. The next page tells of its
-/// own.
-fn sends_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+/// quitting loses nothing more, and asks nothing. Nor does it hear of clicks
+/// on notifications any more. The next page tells of its own.
+fn forget_page<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     if webview.label() != MAIN_WINDOW_LABEL {
         return;
     }
     if let Some(state) = webview.try_state::<DesktopState>() {
         state.sends_in_hand.store(false, Ordering::SeqCst);
+    }
+    if let Some(clicks) = webview.try_state::<Clicks>() {
+        clicks.page_gone();
     }
 }
 
@@ -1132,7 +1150,7 @@ fn page_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
 pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     static ENDS: Mutex<PageEnds> = Mutex::new(PageEnds(Vec::new()));
     crate::media_permission::page_started(webview.label());
-    sends_gone(webview);
+    forget_page(webview);
     #[cfg(target_os = "macos")]
     page_gone(webview);
     let pause = ENDS

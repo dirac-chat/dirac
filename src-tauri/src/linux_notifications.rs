@@ -28,9 +28,9 @@ use dirac_host_tauri::notifier::{
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
-use crate::shell_notifications::{Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT};
+use crate::shell_notifications::{Clicked, Clicks, LaidBy, Picture, Pictures, Said};
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
@@ -738,10 +738,7 @@ async fn listen(app: AppHandle, mut signals: zbus::MessageStream) {
                 bring_forward(&app, token);
                 let said = this.said.lock().unwrap().get(&key).cloned();
                 let said = said.filter(|(shown, _)| *shown == id).map(|(_, said)| said);
-                let clicked = Clicked::new(&key, said.as_ref());
-                if let Err(error) = app.emit_to("main", CLICKED_EVENT, clicked) {
-                    eprintln!("failed to tell the page about a notification click: {error}");
-                }
+                Clicks::tell(&app, Clicked::new(&key, said.as_ref()));
             }
             "NotificationClosed" => {
                 if let Ok((id, _reason)) = message.body().deserialize::<(u32, u32)>() {

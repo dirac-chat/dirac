@@ -2562,6 +2562,16 @@ const run = async () => {
     });
     await waitFor(`[data-room-id="${talk}"]`);
 
+    // A click while the page is loaded again waits until it listens.
+    before = daemon.notifications.length;
+    const whileLoading = await mentionMe('while the page is loaded again');
+    const early = await newNotification(before);
+    await js('location.reload()');
+    daemon.click(early.id);
+    await openAt(whileLoading, 'the message clicked before the page was there');
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+
     // What the app shows goes as it quits: nothing would answer a click on
     // it.
     before = daemon.notifications.length;

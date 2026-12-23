@@ -740,22 +740,30 @@ export const showShellCallNotification = (
 export const hideShellCallNotification = (account: string, ring: RingRef): Promise<void> =>
   invoke('hide_call_notification', { account, ring });
 
-/** Calls `handler` when a notification the app showed is clicked. */
+/**
+ * Calls `handler` when a notification the app showed is clicked, also for
+ * the click that came before the page listened: one that started the app, or
+ * one while the page was loaded again.
+ */
 export const onShellNotificationClick = (
   handler: (click: ShellNotificationClick) => void
 ): (() => void) => {
   let stop: (() => void) | undefined;
   let stopped = false;
-  listen<ShellNotificationClick>('notification-clicked', (event) => handler(event.payload)).then(
-    (unlisten) => {
-      if (stopped) unlisten();
-      else stop = unlisten;
-    },
-    (error) => {
+  listen<ShellNotificationClick>('notification-clicked', (event) => handler(event.payload))
+    .then(async (unlisten) => {
+      if (stopped) {
+        unlisten();
+        return;
+      }
+      stop = unlisten;
+      const before = await invoke<ShellNotificationClick | null>('notification_clicks_followed');
+      if (before) handler(before);
+    })
+    .catch((error) => {
       // eslint-disable-next-line no-console
       console.error('failed to listen for notification clicks:', error);
-    }
-  );
+    });
   return () => {
     stopped = true;
     stop?.();

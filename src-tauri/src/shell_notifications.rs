@@ -14,9 +14,10 @@ use dirac_host_tauri::{
     protocol::notifications::Notification,
 };
 use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
 
 /// The event that tells the page of a click.
-pub const CLICKED_EVENT: &str = "notification-clicked";
+const CLICKED_EVENT: &str = "notification-clicked";
 
 /// What the page is told about a click.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -46,6 +47,56 @@ impl Clicked {
             event_id: said.and_then(|said| said.event_id.clone()),
             room_id,
         }
+    }
+}
+
+/// The clicks, on their way to the page. One that comes while no page
+/// listens waits for the next that does: the app was only just started (on
+/// macOS by that very click), or the page is loaded again.
+#[derive(Default)]
+pub struct Clicks(Mutex<Listener>);
+
+#[derive(Default)]
+struct Listener {
+    listens: bool,
+    waiting: Option<Clicked>,
+}
+
+impl Clicks {
+    /// Tells the page of `clicked`, now or once it listens; of two that wait
+    /// the later one is meant.
+    pub fn tell(app: &AppHandle, clicked: Clicked) {
+        let now = match app.try_state::<Clicks>() {
+            Some(clicks) => clicks.pass(clicked),
+            None => Some(clicked),
+        };
+        if let Some(clicked) = now {
+            if let Err(error) = app.emit_to("main", CLICKED_EVENT, clicked) {
+                eprintln!("failed to tell the page about a notification click: {error}");
+            }
+        }
+    }
+
+    /// What to tell the page now.
+    fn pass(&self, clicked: Clicked) -> Option<Clicked> {
+        let mut listener = self.0.lock().unwrap();
+        if listener.listens {
+            return Some(clicked);
+        }
+        listener.waiting = Some(clicked);
+        None
+    }
+
+    /// The page listens from now on: the click that waited for it.
+    pub fn listens(&self) -> Option<Clicked> {
+        let mut listener = self.0.lock().unwrap();
+        listener.listens = true;
+        listener.waiting.take()
+    }
+
+    /// The page that listened is gone.
+    pub fn page_gone(&self) {
+        self.0.lock().unwrap().listens = false;
     }
 }
 
@@ -276,6 +327,27 @@ mod tests {
         assert!(Picture::try_from(sent(0, 3, 0)).is_err());
         assert!(Picture::try_from(sent(4096, 4096, 4)).is_err());
         assert!(Picture::try_from(sent(u32::MAX, u32::MAX, 4)).is_err());
+    }
+
+    #[test]
+    fn a_click_waits_for_a_page_that_listens() {
+        let click = |room_id: &str| {
+            let key = Key::Room {
+                account: "@ana:example.org".to_owned(),
+                room_id: room_id.to_owned(),
+            };
+            Clicked::new(&key, None)
+        };
+        let clicks = Clicks::default();
+        assert_eq!(clicks.pass(click("!a")), None);
+        assert_eq!(clicks.pass(click("!b")), None);
+        assert_eq!(clicks.listens(), Some(click("!b")));
+        // Told once, and from then on at once.
+        assert_eq!(clicks.listens(), None);
+        assert_eq!(clicks.pass(click("!c")), Some(click("!c")));
+        clicks.page_gone();
+        assert_eq!(clicks.pass(click("!d")), None);
+        assert_eq!(clicks.listens(), Some(click("!d")));
     }
 
     fn told(text: &str, direct: bool) -> Shown {

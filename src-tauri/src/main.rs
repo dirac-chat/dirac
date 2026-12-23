@@ -144,6 +144,7 @@ fn main() {
             desktop::show_sign_in_notification,
             desktop::show_call_notification,
             desktop::hide_call_notification,
+            desktop::notification_clicks_followed,
             desktop::set_sends_in_hand,
             desktop::update_install_blocked,
             desktop::set_proxy_url,
