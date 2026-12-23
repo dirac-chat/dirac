@@ -1,0 +1,460 @@
+// Searching in the whole app, on the mock backend: the bar in a room's header
+// and its filters, the results beside the room and as a page on a phone, in
+// encrypted rooms and others. Above all that results on the screen never
+// disappear, empty or change places by themselves, whatever the searches do,
+// and that what was typed is never lost.
+
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+
+const TRAIL = '!trail:example.org';
+const HARBOR = '!harbor:example.org';
+const GARDEN = '!garden:example.org';
+const ADA = '@ada:example.org';
+const BRAM = '@bram:example.org';
+const at = `/home/${TRAIL}`;
+
+const words = (body) => ({
+  t: 'message',
+  eventType: 'm.room.message',
+  content: { msgtype: 'm.text', body },
+});
+
+const field = (view) => view.page.getByRole('textbox', { name: 'Search messages', exact: true });
+const column = (view) => view.page.getByTestId('search-column');
+const pageField = (view) => view.page.getByPlaceholder('Search for keyword');
+const rows = (view) => view.page.getByTestId('search-result');
+const row = (view, id) => view.page.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+
+/** Searches from the bar in the room's header; `where` names a scope of its menu. */
+const search = async (view, text, where) => {
+  await field(view).click();
+  await field(view).fill(text);
+  if (where) await view.choose(where);
+  await view.page.keyboard.press('Enter');
+};
+
+/** The results shown, from top to bottom, by the IDs of their messages. */
+const shown = (view) =>
+  rows(view).evaluateAll((all) => all.map((one) => one.getAttribute('data-event-id').slice(1)));
+
+const count = (view, text) => view.page.getByText(text, { exact: true }).waitFor();
+
+/** The IDs of the trail's notes from one number down to another. */
+const notes = (from, to) =>
+  Array.from({ length: from - to + 1 }, (_, index) => `note-${from - index}`);
+
+/** The searches the homeserver was asked for, by their words. */
+const askedServer = async (view) =>
+  (await view.asked('raw.request'))
+    .filter(({ path }) => path.endsWith('/v3/search'))
+    .map(({ body }) => body.search_categories.room_events);
+
+/** Makes a room encrypted, and lets this device's index hold it. */
+const encrypt = async (view, roomId) => {
+  await view.world('change', roomId, { encrypted: true });
+  await view.world('index', [roomId]);
+  // Asked once in the first encrypted room that is open.
+  if (roomId === TRAIL) await view.button('Keep off').click();
+};
+
+/** Watches every frame: whether a result shown goes, or the list is empty once it was not. */
+const watch = (view) =>
+  view.page.evaluate(() => {
+    window.searchSeen = { gone: [], empty: 0 };
+    const known = new Set();
+    const look = () => {
+      const now = new Set(
+        [...document.querySelectorAll('[data-testid="search-result"]')].map((one) =>
+          one.getAttribute('data-event-id')
+        )
+      );
+      if (known.size > 0 && now.size === 0) window.searchSeen.empty += 1;
+      known.forEach((id) => {
+        if (!now.has(id) && !window.searchSeen.gone.includes(id)) window.searchSeen.gone.push(id);
+      });
+      now.forEach((id) => known.add(id));
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+const watched = async (view) => {
+  // What else would come has had the time to.
+  await view.page.waitForTimeout(200);
+  const { gone, empty } = await view.page.evaluate(() => window.searchSeen);
+  return { gone, empty };
+};
+
+/** Turns the list to its end. */
+const toEnd = (view) => rows(view).last().scrollIntoViewIfNeeded();
+
+/** Whether anything of `selector` reaches over the window's edge. */
+const overEdge = (view, selector) =>
+  view.page.evaluate((within) => {
+    const wide = document.documentElement.clientWidth;
+    return [...document.querySelectorAll(`${within}, ${within} *`)]
+      .filter((one) => {
+        const { width, height, left, right } = one.getBoundingClientRect();
+        return width > 1 && height > 1 && (right > wide + 1 || left < -1);
+      })
+      .map((one) => `${one.tagName} ${one.textContent.slice(0, 30)}`);
+  }, selector);
+
+await mainViewSuite((check) => {
+  // --- Results beside the room ------------------------------------------------
+
+  check('by the keyboard: the newest first, more at the end, Escape', { at }, async (view) => {
+    const { page } = view;
+    await field(view).focus();
+    await page.keyboard.type('note');
+    await page.keyboard.press('Enter');
+    await page.getByText('Results for "note"').waitFor();
+    await rows(view).first().waitFor();
+    assert.deepEqual((await shown(view)).slice(0, 20), notes(260, 241));
+    await watch(view);
+    // Each end brings the next ones below, and the count only goes up.
+    await toEnd(view);
+    await row(view, '$note-200').waitFor();
+    const all = await shown(view);
+    assert.deepEqual(all, notes(260, 261 - all.length));
+    await count(view, `${all.length}+ results`);
+    assert.deepEqual(await watched(view), { gone: [], empty: 0 });
+
+    // Escape from the field closes its menu first, then the results.
+    await field(view).click();
+    await view.over.getByText('Search in', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await view.over.getByText('Search in', { exact: true }).waitFor({ state: 'detached' });
+    assert.equal(await column(view).count(), 1);
+    await page.keyboard.press('Escape');
+    await column(view).waitFor({ state: 'detached' });
+    await view.ready();
+  });
+
+  check('a late answer never takes the place of a later search', { at }, async (view) => {
+    await view.world('holdSearch', 'note 7');
+    await view.world('holdSearch', 'note 25');
+    await search(view, 'note 7');
+    await view.page.getByText('Searching…').waitFor();
+    await search(view, 'note 25');
+    await view.page.getByText('Results for "note 25"').waitFor();
+    await view.world('answerSearch', 'note 25');
+    await count(view, '11 results');
+    const later = [...notes(259, 250), 'note-25'];
+    assert.deepEqual(await shown(view), later);
+    await watch(view);
+    await view.world('answerSearch', 'note 7');
+    await view.page.waitForTimeout(400);
+    assert.deepEqual(await shown(view), later);
+    assert.deepEqual(await watched(view), { gone: [], empty: 0 });
+    assert.equal(await field(view).inputValue(), 'note 25');
+  });
+
+  check('results stay while the next search is under way', { at }, async (view) => {
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    await watch(view);
+    await view.world('holdSearch', 'note 25');
+    await search(view, 'note 25');
+    await view.page.waitForTimeout(400);
+    assert.equal((await shown(view)).length, 11);
+    assert.deepEqual(await watched(view), { gone: [], empty: 0 });
+    await view.page.locator('[data-testid="search-results"][aria-busy="true"]').waitFor();
+    await view.world('answerSearch', 'note 25');
+    await row(view, '$note-259').waitFor();
+    assert.equal(await row(view, '$note-79').count(), 0);
+  });
+
+  check('a deleted result goes, an edited one changes in place', { at }, async (view) => {
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    await view.world('patch', TRAIL, '$note-78', { body: { t: 'redacted' }, reactions: [] });
+    await count(view, '10 results');
+    const left = ['note-79', ...notes(77, 70), 'note-7'];
+    assert.deepEqual(await shown(view), left);
+    await watch(view);
+    await view.world('patch', TRAIL, '$note-76', { edited: true, body: words('Quite another') });
+    await row(view, '$note-76').getByText('Quite another').waitFor();
+    assert.deepEqual(await shown(view), left);
+    assert.deepEqual(await watched(view), { gone: [], empty: 0 });
+  });
+
+  check('what an old answer brings of a deleted message never shows', { at }, async (view) => {
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    await view.world('holdSearch', 'note 25');
+    await search(view, 'note 25');
+    await eventually(async () => (await askedServer(view)).length, 2);
+    // Found, and deleted before the homeserver has said so.
+    await view.world('patch', TRAIL, '$note-255', { body: { t: 'redacted' }, reactions: [] });
+    await view.world('answerSearch', 'note 25');
+    await count(view, '10 results');
+    assert.equal(await row(view, '$note-255').count(), 0);
+  });
+
+  check('a room that is left takes its results with it, no others', { at }, async (view) => {
+    await search(view, 'the', 'All of Home');
+    await row(view, '$seeds').waitFor();
+    const before = await shown(view);
+    await view.world('change', GARDEN, { membership: 'left' });
+    await row(view, '$seeds').waitFor({ state: 'detached' });
+    assert.deepEqual(
+      await shown(view),
+      before.filter((id) => id !== 'seeds')
+    );
+    // Only missing from the list of rooms, a room was not left.
+    await watch(view);
+    await view.world('forget', HARBOR);
+    await view.page.waitForTimeout(400);
+    assert.deepEqual((await watched(view)).gone, []);
+  });
+
+  check('encrypted rooms and others are one list, the newest first', { at }, async (view) => {
+    await encrypt(view, GARDEN);
+    await search(view, 'the', 'All of Home');
+    await row(view, '$seeds').waitFor();
+    await row(view, '$pier').waitFor();
+    const events = await Promise.all(
+      [HARBOR, GARDEN, '!ledger:example.org'].map((roomId) => view.world('eventsOf', roomId))
+    );
+    const times = new Map(events.flat().map(({ id, ts }) => [id.slice(1), ts]));
+    const list = await shown(view);
+    assert.deepEqual(
+      list,
+      [...list].sort((a, b) => times.get(b) - times.get(a))
+    );
+    // The homeserver is not asked about what it cannot read.
+    const [asked] = await askedServer(view);
+    assert.ok(asked.filter.rooms.includes(HARBOR));
+    assert.ok(!asked.filter.rooms.includes(GARDEN));
+    const [indexed] = await view.asked('search.messages');
+    assert.deepEqual(indexed.rooms, [GARDEN]);
+    // Rooms this device does not hold are said to be left out.
+    await view.world('index', []);
+    await view.page.getByText('1 encrypted room is not indexed on this device.').waitFor();
+  });
+
+  check('results of the index stay when it is read again, or cannot be', { at }, async (view) => {
+    await encrypt(view, TRAIL);
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    await watch(view);
+    await view.world('push', TRAIL, { id: '$late', sender: ADA, text: 'A late note 7' });
+    await view.world('indexMoved');
+    await count(view, '12 results');
+    assert.equal((await shown(view))[0], 'late');
+    await view.world('refuse', 'search.messages');
+    await view.world('indexMoved');
+    await view.page.getByText('Some results may be missing.').waitFor();
+    assert.equal((await shown(view)).length, 12);
+    await view.world('allow', 'search.messages');
+    await view.world('push', TRAIL, { id: '$later', sender: BRAM, text: 'A later note 7' });
+    await view.button('Retry').click();
+    await count(view, '13 results');
+    await view.page.getByText('Some results may be missing.').waitFor({ state: 'detached' });
+    assert.deepEqual(await watched(view), { gone: [], empty: 0 });
+  });
+
+  check('a result in another room and back: the same list, at its place', { at }, async (view) => {
+    const { page } = view;
+    await search(view, 'the', 'Every room');
+    await row(view, '$warp').waitFor();
+    const before = await shown(view);
+    await watch(view);
+    await row(view, '$warp').getByRole('button', { name: 'Open' }).click();
+    await view.sees(view.message('The warp is set'));
+    assert.deepEqual(await shown(view), before);
+    assert.equal(await field(view).inputValue(), 'the');
+    await page.goBack();
+    await view.message('Trail note 260').waitFor();
+    assert.deepEqual(await shown(view), before);
+    assert.equal(await field(view).inputValue(), 'the');
+    assert.deepEqual(await watched(view), { gone: [], empty: 0 });
+  });
+
+  check('a window too narrow for both keeps the search for later', { at }, async (view) => {
+    const { page } = view;
+    await search(view, 'note');
+    await row(view, '$note-241').waitFor();
+    await row(view, '$note-245').scrollIntoViewIfNeeded();
+    // The place is remembered once the wheel has rested.
+    await page.waitForTimeout(500);
+    const place = await row(view, '$note-245').boundingBox();
+    await page.setViewportSize({ width: 700, height: 800 });
+    await column(view).waitFor({ state: 'detached' });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await row(view, '$note-245').waitFor();
+    await eventually(
+      async () => Math.abs((await row(view, '$note-245').boundingBox()).y - place.y) < 3,
+      true
+    );
+  });
+
+  // --- What is asked ----------------------------------------------------------
+
+  check('odd words are asked for just as they were typed', { at }, async (view) => {
+    const odd = [
+      '"high tide" & <b>50%</b> #1+1=2?',
+      '東京 العربية עברית Ünïcödé',
+      '👩‍👩‍👧 (a|b)* \\d $& [x]',
+      'w'.repeat(500),
+    ];
+    for (const [index, text] of odd.entries()) {
+      await view.world('push', TRAIL, { id: `$odd-${index}`, sender: ADA, text: `So: ${text}.` });
+      await search(view, text);
+      await row(view, `$odd-${index}`).waitFor();
+      const [asked] = (await askedServer(view)).slice(-1);
+      assert.equal(asked.search_term, text);
+      assert.equal(await field(view).inputValue(), text);
+      assert.ok((await row(view, `$odd-${index}`).innerText()).includes(text));
+      // The address holds them too: the page opened again finds the same.
+      if (index === 0) {
+        const kept = new URLSearchParams(view.page.url().split('?')[1]).get('term');
+        assert.equal(kept, text);
+      }
+    }
+    assert.deepEqual(await overEdge(view, '[data-testid="search-column"]'), []);
+  });
+
+  check('a person and an order chosen in the menu, by the keyboard', { at }, async (view) => {
+    const { page, over } = view;
+    await field(view).focus();
+    await page.keyboard.type('note 7');
+    const from = over.getByRole('button', { name: 'From a person' });
+    await from.focus();
+    await page.keyboard.press('Enter');
+    await over.getByRole('textbox', { name: 'From a person' }).waitFor();
+    await page.keyboard.type('bram');
+    await over.getByRole('checkbox', { name: /Bram Tenfold/ }).waitFor();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await field(view).focus();
+    await page.keyboard.press('Enter');
+    await rows(view).first().waitFor();
+    await count(view, '3 results');
+    assert.deepEqual(await shown(view), ['note-77', 'note-74', 'note-71']);
+    const [asked] = await askedServer(view);
+    assert.deepEqual(asked.filter.senders, [BRAM]);
+    // Off again beside the results.
+    await column(view)
+      .getByRole('button', { name: /^Filters/ })
+      .click();
+    const filters = over.getByTestId('side-search-filters');
+    await filters.getByRole('button', { name: /Bram Tenfold/ }).click();
+    await filters.getByRole('button', { name: 'Done' }).click();
+    await count(view, '11 results');
+
+    await column(view).getByRole('button', { name: 'Newest' }).click();
+    await view.choose('Relevance');
+    await column(view).getByRole('button', { name: 'Relevance' }).waitFor();
+    await eventually(async () => (await askedServer(view)).at(-1).order_by, 'rank');
+  });
+
+  check('nothing found is said, with a way on', { at }, async (view) => {
+    await search(view, 'no such words');
+    await view.page.getByText('Nothing matched "no such words"').waitFor();
+    await count(view, 'No results');
+    await view.button('Change filters').click();
+    const filters = view.over.getByTestId('side-search-filters');
+    await filters.waitFor();
+    // The room it was held to is taken off, and other rooms are searched.
+    await filters.getByRole('button', { name: /Trail Notes/ }).click();
+    await filters.getByRole('button', { name: 'Done' }).click();
+    await eventually(
+      async () => (await askedServer(view)).at(-1).filter.rooms.includes(HARBOR),
+      true
+    );
+  });
+
+  check('someone ignored has no results', { at }, async (view) => {
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    await view.world('setAccountData', 'm.ignored_user_list', { ignored_users: { [BRAM]: {} } });
+    await count(view, '8 results');
+    assert.deepEqual((await askedServer(view)).at(-1).filter.not_senders, [BRAM]);
+    assert.ok(!(await column(view).innerText()).includes('Bram Tenfold'));
+  });
+
+  check('a screen reader hears the number of results once', { at }, async (view) => {
+    await view.hear('Trail note 260');
+    await search(view, 'note 7');
+    await view.saidOnce('11 results');
+    await search(view, 'nothing like it');
+    await view.saidOnce('No results');
+  });
+
+  // --- The page of a phone ----------------------------------------------------
+
+  check(
+    'on a phone: a search, a result, and back to its place',
+    { at: '/home/search', phone: true },
+    async (view) => {
+      const { page } = view;
+      await pageField(view).tap();
+      await pageField(view).fill('note');
+      await page.keyboard.press('Enter');
+      await row(view, '$note-245').waitFor();
+      // The keyboard goes, for the results to be seen.
+      assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+      await row(view, '$note-245').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(500);
+      const { y } = await row(view, '$note-245').boundingBox();
+      await row(view, '$note-245').getByRole('button', { name: 'Open' }).tap();
+      await view.sees(view.message('Trail note 245'));
+      await page.goBack();
+      await row(view, '$note-245').waitFor();
+      await eventually(
+        async () => Math.abs((await row(view, '$note-245').boundingBox()).y - y) < 3,
+        true
+      );
+      assert.equal(await pageField(view).inputValue(), 'note');
+      assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'BODY');
+
+      // New words are a search of their own; the one before is a step back.
+      await pageField(view).fill('note 7');
+      await page.keyboard.press('Enter');
+      await count(view, '11 results');
+      await page.goBack();
+      await row(view, '$note-245').waitFor();
+      assert.equal(await pageField(view).inputValue(), 'note');
+    }
+  );
+
+  // --- How it looks -----------------------------------------------------------
+
+  for (const theme of ['light', 'dark']) {
+    check(
+      `results stay within the window at every width, ${theme}`,
+      { at, settings: { useSystemTheme: false, themeId: `${theme}-theme` } },
+      async (view) => {
+        const { page } = view;
+        const long = 'Wickerwork'.repeat(30);
+        await view.world('push', TRAIL, {
+          id: '$wide',
+          sender: ADA,
+          text: `${long} https://example.org/${long} סוף note 7`,
+        });
+        await search(view, 'note 7');
+        await count(view, '12 results');
+        for (const width of [1920, 1440, 1280, 1100]) {
+          await page.setViewportSize({ width, height: 800 });
+          await page.waitForTimeout(150);
+          assert.deepEqual(await overEdge(view, '[data-testid="search-column"]'), [], `${width}`);
+          assert.deepEqual(await overEdge(view, '[data-testid="header-search-bar"]'), []);
+        }
+        // The same search as a page.
+        await column(view).getByRole('button', { name: 'Open the full search' }).click();
+        await pageField(view).waitFor();
+        assert.equal(await pageField(view).inputValue(), 'note 7');
+        for (const width of [1920, 1280, 768, 390, 320]) {
+          await page.setViewportSize({ width, height: 800 });
+          await row(view, '$wide').waitFor();
+          await page.waitForTimeout(150);
+          assert.deepEqual(await overEdge(view, '[data-testid="search-results"]'), [], `${width}`);
+          assert.deepEqual(await overEdge(view, '[data-testid="search-page-controls"]'), []);
+        }
+      }
+    );
+  }
+});

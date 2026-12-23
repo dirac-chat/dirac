@@ -40,6 +40,7 @@ const SUITES = {
   'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-row': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-search': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-refusals': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-polls': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-media': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

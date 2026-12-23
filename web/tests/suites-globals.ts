@@ -123,6 +123,8 @@ declare global {
     copied: any;
     /** What the rows were made of, for the main-view-row suite. */
     parts: Set<Element>;
+    /** What went of the results while they were watched, for the main-view-search suite. */
+    searchSeen: { gone: (string | null)[]; empty: number };
     composerCopy: any;
     deletionWaits: any;
     deleteMention: any;

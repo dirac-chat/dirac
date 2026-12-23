@@ -13,6 +13,7 @@ import type {
   ErrorCode,
   EventItem,
   EventSummary,
+  IndexedRoom,
   JsonValue,
   ListOp,
   MatrixErrorInfo,
@@ -253,6 +254,12 @@ export class World {
 
   /** Commands refused until the suite says otherwise, with the error. */
   private readonly refused = new Map<string, Refusal>();
+
+  /** Searches whose answers wait for the suite, by their words. */
+  private readonly heldSearches = new Map<string, Deferred<void>>();
+
+  /** Searches refused, by their words. */
+  private readonly refusedSearches = new Set<string>();
 
   /** What the homeserver says of the pages that links lead to, by address. */
   private readonly previews = new Map<string, Deferred<JsonValue>>();
@@ -815,28 +822,101 @@ export class World {
     };
   }
 
+  /** Waits while the suite holds the searches for these words, or refuses them. */
+  private async searchThrough(words: string) {
+    await this.heldSearches.get(words)?.promise;
+    if (this.refusedSearches.has(words)) {
+      throw backendError('matrix', 'Too busy to search', { errcode: 'M_UNKNOWN', status: 500 });
+    }
+  }
+
+  /** The messages of these rooms with these words, the newest first. */
+  private matching(rooms: string[], words: string): { roomId: string; event: EventItem }[] {
+    const wanted = words.toLowerCase();
+    return rooms
+      .flatMap((roomId) =>
+        this.room(roomId)
+          .events.filter(({ body: said }) => {
+            const { body: text = '' } =
+              said.t === 'message' ? (said.content as { body?: string }) : {};
+            return said.t === 'message' && text.toLowerCase().includes(wanted);
+          })
+          .map((event) => ({ roomId, event }))
+          .reverse()
+      )
+      .sort((a, b) => b.event.ts - a.event.ts);
+  }
+
   /** The homeserver's search for words in the rooms the filter names. */
-  private search(body: JsonValue | undefined): JsonValue {
+  private async search(
+    body: JsonValue | undefined,
+    query?: [string, string][]
+  ): Promise<JsonValue> {
     const { search_term: term, filter } = (
       body as {
-        search_categories: { room_events: { search_term: string; filter: { rooms: string[] } } };
+        search_categories: {
+          room_events: {
+            search_term: string;
+            filter: { rooms: string[]; limit: number; senders?: string[]; not_senders?: string[] };
+          };
+        };
       }
     ).search_categories.room_events;
-    const results = filter.rooms.flatMap((roomId) =>
-      this.room(roomId)
-        .events.filter(({ body: said }) => {
-          const { body: text = '' } =
-            said.t === 'message' ? (said.content as { body?: string }) : {};
-          return text.toLowerCase().includes(term.toLowerCase());
-        })
-        .reverse()
-        .map(({ id }) => ({ rank: 1, result: this.raw(roomId, id) }))
-    );
+    // As the homeserver finds them when it is asked, however long it takes to say so.
+    const found = this.matching(filter.rooms, term)
+      .filter(
+        ({ event: { sender } }) =>
+          (!filter.senders || filter.senders.includes(sender)) &&
+          !filter.not_senders?.includes(sender)
+      )
+      .map(({ roomId, event }) => ({
+        rank: 1,
+        result: this.raw(roomId, event.id),
+        context: { profile_info: { [event.sender]: { displayname: NAMES[event.sender] } } },
+      }));
+    await this.searchThrough(term);
+    const from = Number(query?.find(([name]) => name === 'next_batch')?.[1] ?? 0);
+    const to = from + filter.limit;
     return {
       search_categories: {
-        room_events: { count: results.length, results, highlights: [term] },
+        room_events: {
+          count: found.length,
+          results: found.slice(from, to),
+          highlights: [term],
+          ...(to < found.length ? { next_batch: String(to) } : {}),
+        },
       },
     };
+  }
+
+  /** What this device's index finds in the encrypted rooms it holds. */
+  private async searchIndexed(asked: Commands['search.messages']['params']) {
+    const { terms, rooms, senders, excludedSenders, order, limit, cursor, after, before } = asked;
+    const { stamp, rooms: held } = this.searchIndex?.get() ?? {
+      stamp: { revision: 1, session: 'index-1' },
+      rooms: [],
+    };
+    const known = rooms.filter((id) => held.some(({ roomId }) => roomId === id));
+    const found = this.matching(known, terms).filter(
+      ({ event: { sender, ts } }) =>
+        (!senders || senders.includes(sender)) &&
+        !excludedSenders?.includes(sender) &&
+        (after === undefined || ts >= after) &&
+        (before === undefined || ts <= before)
+    );
+    if (order === 'oldest') found.reverse();
+    const from = Number(cursor ?? 0);
+    const to = from + limit;
+    const results = found.slice(from, to).map(({ roomId, event }) => ({
+      event: this.raw(roomId, event.id),
+      reactions: event.reactions.map(({ key, senders: who }) => ({
+        key,
+        count: who.length,
+        latest: Math.max(...who.map(({ ts }) => ts)),
+      })),
+    }));
+    await this.searchThrough(terms);
+    return { results, stamp, ...(to < found.length ? { next: String(to) } : {}) };
   }
 
   /** Counts a vote of the account's in a poll, or ends the poll. */
@@ -1084,7 +1164,17 @@ export class World {
       this.nextId += 1;
       return { eventId };
     });
-    this.on('room.getState', ({ roomId, type }) => {
+    this.on('room.getState', ({ roomId, type, stateKey }) => {
+      if (type === 'm.room.member') {
+        return this.room(roomId)
+          .members.filter(({ userId }) => stateKey === undefined || userId === stateKey)
+          .map(({ userId, displayName }) => ({
+            type,
+            state_key: userId,
+            sender: userId,
+            content: { membership: 'join', ...(displayName ? { displayname: displayName } : {}) },
+          }));
+      }
       if (type !== 'm.room.create') return [];
       const { events } = this.room(roomId);
       return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
@@ -1171,6 +1261,27 @@ export class World {
     this.on('threads.more', () => ({ reachedEnd: true }));
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
+    this.on('search.messages', (asked) => this.searchIndexed(asked));
+    this.on('search.suggest', ({ kind, rooms, query }) => {
+      const words = query.toLowerCase();
+      const who = new Set(
+        kind === 'senders'
+          ? this.matching(rooms, '').map(({ event: { sender } }) => sender)
+          : undefined
+      );
+      const people = Array.from(who, (userId) => ({ userId, displayName: NAMES[userId] })).filter(
+        ({ userId, displayName = '' }) => `${userId} ${displayName}`.toLowerCase().includes(words)
+      );
+      return {
+        items: people.map(({ userId }) => userId),
+        ...(kind === 'domains' ? {} : { people }),
+        stamp: this.searchIndex?.get().stamp ?? { revision: 1, session: 'index-1' },
+      };
+    });
+    this.on('search.emoji', () => ({
+      items: [],
+      stamp: this.searchIndex?.get().stamp ?? { revision: 1, session: 'index-1' },
+    }));
     this.on('raw.request', async ({ method, path, body, query }) => {
       if (path === '/_matrix/client/v1/media/preview_url') {
         const url = query?.find(([name]) => name === 'url')?.[1] ?? '';
@@ -1178,7 +1289,9 @@ export class World {
         if (known !== undefined) return (await known.promise) ?? null;
       }
       if (method === 'POST' && path.includes('/report/')) return {};
-      if (method === 'POST' && path === '/_matrix/client/v3/search') return this.search(body);
+      if (method === 'POST' && path === '/_matrix/client/v3/search') {
+        return this.search(body, query);
+      }
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
       if (path === '/_matrix/client/v3/capabilities') return { capabilities: {} };
       if (path === '/_matrix/client/v1/media/config') {
@@ -1440,6 +1553,62 @@ export class World {
     index?.set({ ...index.get(), withheld: rooms });
   }
 
+  /**
+   * The encrypted rooms this device's index holds, and how far it is with the
+   * messages from before.
+   */
+  index(rooms: string[], history: IndexedRoom['history'] = 'complete') {
+    const index = this.searchIndex;
+    index?.set({
+      ...index.get(),
+      enabled: true,
+      rooms: rooms.map((roomId) => ({
+        roomId,
+        messages: this.room(roomId).events.length,
+        picked: true,
+        history,
+        waitingForKeys: 0,
+        missing: 0,
+        progress: {
+          headEvent: null,
+          headTs: null,
+          backToken: null,
+          failures: 0,
+          retryAt: null,
+          pendingGaps: 0,
+          nextGap: null,
+        },
+      })),
+    });
+  }
+
+  /** What was read of the index before is to be read again, as after a deletion. */
+  indexMoved() {
+    const index = this.searchIndex;
+    if (!index) return;
+    const { stamp } = index.get();
+    index.set({ ...index.get(), stamp: { ...stamp, revision: stamp.revision + 1 } });
+  }
+
+  /** Keeps the answers to a search for these words back until `answerSearch`. */
+  holdSearch(words: string) {
+    this.heldSearches.set(words, deferred<void>());
+  }
+
+  answerSearch(words: string) {
+    this.heldSearches.get(words)?.resolve();
+    this.heldSearches.delete(words);
+  }
+
+  /** Refuses the searches for these words until `allowSearch`. */
+  refuseSearch(words: string) {
+    this.refusedSearches.add(words);
+  }
+
+  allowSearch(words: string) {
+    this.refusedSearches.delete(words);
+  }
+
   /** Keeps back the details of a room not asked for yet, until `releaseRoom`. */
   holdRoom(roomId: string) {
     this.heldRooms.add(roomId);
@@ -1548,6 +1717,12 @@ export type WorldControl = Pick<
   | 'refuseThreads'
   | 'interrupt'
   | 'withhold'
+  | 'index'
+  | 'indexMoved'
+  | 'holdSearch'
+  | 'answerSearch'
+  | 'refuseSearch'
+  | 'allowSearch'
   | 'resume'
   | 'uploaded'
   | 'attachments'
@@ -1585,6 +1760,12 @@ export const controlOf = (world: World): WorldControl => ({
   refuseThreads: world.refuseThreads.bind(world),
   interrupt: world.interrupt.bind(world),
   withhold: world.withhold.bind(world),
+  index: world.index.bind(world),
+  indexMoved: world.indexMoved.bind(world),
+  holdSearch: world.holdSearch.bind(world),
+  answerSearch: world.answerSearch.bind(world),
+  refuseSearch: world.refuseSearch.bind(world),
+  allowSearch: world.allowSearch.bind(world),
   resume: world.resume.bind(world),
   uploaded: world.uploaded.bind(world),
   attachments: world.attachments.bind(world),
