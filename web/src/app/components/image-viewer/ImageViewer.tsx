@@ -30,6 +30,8 @@ import { ImageViewerMetadataPanelTab } from '../../state/settings';
 import type { GenerationMetadataSummary } from './generationMetadata';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+import { cardArchiveLimit, cardParts } from './cardParts';
+import { codeFences } from './codeFences';
 import { galleryItemBlurred, tilesToRelease } from './galleryThumbnails';
 import type {
   ImageViewerGalleryItem,
@@ -304,37 +306,31 @@ const renderInlineCodeText = ({ text, keyPrefix }: RenderInlineTextArgs): React.
 
 const renderMetadataValueText = (text: string, keyPrefix: string): React.ReactNode[] => {
   const nodes: React.ReactNode[] = [];
-  const blockRegex = /```([^\n`]*)\n?([\s\S]*?)```/g;
-
   let cursor = 0;
   let block = 0;
 
-  let match: RegExpExecArray | null = blockRegex.exec(text);
-  while (match) {
-    const [matchedText, languageRaw, codeBody] = match;
-    if (match.index > cursor) {
+  codeFences(text).forEach(({ start, end, language, code }) => {
+    if (start > cursor) {
       nodes.push(
         <span key={`${keyPrefix}-text-${block}`} className={css.ImageViewerMetaInlineContainer}>
           {renderInlineCodeText({
-            text: text.slice(cursor, match.index),
+            text: text.slice(cursor, start),
             keyPrefix: `${keyPrefix}-inline-${block}`,
           })}
         </span>
       );
     }
 
-    const language = languageRaw?.trim();
     nodes.push(
       <span key={`${keyPrefix}-block-${block}`} className={css.ImageViewerMetaCodeBlock}>
         {language && <span className={css.ImageViewerMetaCodeBlockLang}>{language}</span>}
-        <code className={css.ImageViewerMetaCodeBlockCode}>{codeBody}</code>
+        <code className={css.ImageViewerMetaCodeBlockCode}>{code}</code>
       </span>
     );
 
-    cursor = match.index + matchedText.length;
+    cursor = end;
     block += 1;
-    match = blockRegex.exec(text);
-  }
+  });
 
   if (cursor < text.length) {
     nodes.push(
@@ -897,8 +893,9 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       try {
         const { parseCardAsync } = await import('@character-foundry/character-foundry/loader');
-        const result = await parseCardAsync(fileData, {
+        const result = await parseCardAsync(cardParts(fileData), {
           extractAssets: false,
+          maxTotalSize: cardArchiveLimit(fileData),
         });
         if (characterCardLoadSeqRef.current !== currentSeq) return 'error';
         const summary = summarizeCharacterCard(result);

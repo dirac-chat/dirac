@@ -109,13 +109,46 @@ const escapeControlCharsInJsonString = (value: string): string => {
   return result;
 };
 
+/** How long a JSON text without blanks is with a line for each value, two blanks a level. */
+const prettyLength = (json: string): number => {
+  let { length } = json;
+  let depth = 0;
+  for (let at = 0; at < json.length; at += 1) {
+    const char = json[at];
+    if (char === '"') {
+      at += 1;
+      while (at < json.length && json[at] !== '"') at += json[at] === '\\' ? 2 : 1;
+    } else if (char === '{' || char === '[') {
+      depth += 1;
+      length += 1 + 2 * depth;
+    } else if (char === '}' || char === ']') {
+      depth -= 1;
+      length += 1 + 2 * depth;
+    } else if (char === ',') length += 1 + 2 * depth;
+  }
+  return length;
+};
+
+/** JSON a person can read, unless its blanks would be most of a very long text. */
 const toPrettyJson = (value: unknown): string => {
   if (typeof value === 'string') return value;
+  let json: string;
   try {
-    return JSON.stringify(value, null, 2);
+    json = JSON.stringify(value) ?? String(value);
   } catch {
-    return String(value);
+    return 'This is nested too deep to be shown.';
   }
+  const length = prettyLength(json);
+  return length > Math.max(64 * 1024, 8 * json.length) ? json : JSON.stringify(value, null, 2);
+};
+
+/** A picture has a few dozen details; what goes beyond these is kept in one. */
+const MOST_ROWS = 300;
+const withFewRows = (summary: GenerationMetadataSummary | null) => {
+  if (!summary || summary.rows.length <= MOST_ROWS) return summary;
+  const more = summary.rows.slice(MOST_ROWS).map(({ label, value }) => `${label}: ${value}`);
+  const rows = summary.rows.slice(0, MOST_ROWS);
+  return { ...summary, rows: [...rows, { key: 'more', label: 'More', value: more.join('\n') }] };
 };
 
 const getMapValues = (map: Map<string, string[]>, key: string): string[] => map.get(key) ?? [];
@@ -593,7 +626,7 @@ const parseA1111ParameterFields = (value: string): A1111ParameterField[] => {
 
     const label = item.slice(0, colonIndex).trim() || `Field ${index + 1}`;
     const rawValue = item.slice(colonIndex + 1).trim();
-    const parsedJson = safeJsonParse(rawValue);
+    const parsedJson = index < MOST_ROWS ? safeJsonParse(rawValue) : undefined;
     const formattedValue =
       parsedJson && typeof parsedJson === 'object' ? toPrettyJson(parsedJson) : rawValue;
     return {
@@ -1603,9 +1636,7 @@ const detectFromPng = async (bytes: Uint8Array): Promise<GenerationMetadataSumma
   return null;
 };
 
-export const extractGenerationMetadata = async (
-  imageBytes: Uint8Array
-): Promise<GenerationMetadataSummary | null> => {
+const metadataOf = async (imageBytes: Uint8Array): Promise<GenerationMetadataSummary | null> => {
   if (imageBytes.length < 16) return null;
 
   if (hasPngSignature(imageBytes)) {
@@ -1626,3 +1657,7 @@ export const extractGenerationMetadata = async (
 
   return null;
 };
+
+export const extractGenerationMetadata = async (
+  imageBytes: Uint8Array
+): Promise<GenerationMetadataSummary | null> => withFewRows(await metadataOf(imageBytes));

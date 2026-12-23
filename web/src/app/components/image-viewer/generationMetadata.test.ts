@@ -77,6 +77,27 @@ test('text beyond the limit is left out, and what came before it stays', async (
   assert.equal(await read(packed('other', half), packed('parameters', half)), null);
 });
 
+test('what is shown is in proportion to what is there', async () => {
+  const deep = `${'['.repeat(1000)}${']'.repeat(1000)}`;
+  const nested = await extractGenerationMetadata(
+    png(packed('parameters', `Steps: 1${`, a: ${deep}`.repeat(100)}`))
+  );
+  const length = nested?.rows.reduce((sum, { value }) => sum + value.length, 0) ?? 0;
+  assert.ok(length > 100_000 && length < 2 * MIB, `${length} letters`);
+
+  const many = await extractGenerationMetadata(
+    png(packed('parameters', `Steps: 1${', a: 1'.repeat(100_000)}, the last: one`))
+  );
+  const rows = many?.rows ?? [];
+  assert.ok(rows.length > 0 && rows.length < 400, `${rows.length} rows`);
+  assert.match(rows[rows.length - 1].value, /\nthe last: one$/);
+});
+
+test('values of a few levels have a line each', async () => {
+  const rows = await read(plain('parameters', 'Steps: 1, Extra: {"a": [1, "b, {"]}'));
+  assert.equal(rows?.Extra, '{\n  "a": [\n    1,\n    "b, {"\n  ]\n}');
+});
+
 test('reading a WebP ends, whatever size a part of it states', async () => {
   const bytes = new Uint8Array(40);
   bytes.set(Buffer.from('RIFF\0\0\0\0WEBPICCP', 'latin1'));
