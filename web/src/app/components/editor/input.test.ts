@@ -111,13 +111,13 @@ test('what was typed as Markdown comes back as it was typed', () => {
   );
 });
 
-test('a list typed as Markdown keeps its sign, or its number and counts on to 9', () => {
+test('a list typed as Markdown keeps its sign, or its number and counts on', () => {
   const items = (count: number) => '<li>a</li>'.repeat(count);
   assert.deepEqual(typed(`<ul data-md="*">${items(2)}</ul>`), ['* a', '* a']);
   assert.deepEqual(typed(`<ul data-md="-">${items(1)}</ul>`), ['- a']);
   assert.deepEqual(typed(`<ul data-md="">${items(1)}</ul>`), ['- a']);
   assert.deepEqual(typed(`<ol data-md="1">${items(3)}</ol>`), ['1. a', '2. a', '3. a']);
-  assert.deepEqual(typed(`<ol data-md="8">${items(3)}</ol>`), ['8. a', '9. a', '9. a']);
+  assert.deepEqual(typed(`<ol data-md="8">${items(3)}</ol>`), ['8. a', '9. a', '10. a']);
   assert.deepEqual(typed(`<ol data-md="a">${items(2)}</ol>`), ['a. a', 'a. a']);
 });
 
