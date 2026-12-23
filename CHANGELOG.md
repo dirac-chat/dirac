@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Search in Thai, Lao, Khmer, Burmese, Hindi and other languages of South and Southeast Asia tells words apart by their vowels. A search for "หมี" (bear) also found "หมา" (dog).
 - A custom emoji whose name has a capital letter outside of A to Z, such as "Äpfel", is found when you search for messages by reaction.
 - The message search works also when Dirac was started while the disk is full. It could not be opened then.
+- Messages in encrypted rooms that came while the disk was full are found once it has room again. They stayed missing from the search for good.
 
 ### Pictures and files
 

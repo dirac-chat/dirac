@@ -605,8 +605,11 @@ pub(crate) struct SearchIndex {
     unseal_sessions: Mutex<HashSet<String>>,
     /// Wakes `keys` for `unseal_sessions`.
     unseal_now: Notify,
-    /// A batch of the live feed could not be written.
-    missed: std::sync::atomic::AtomicBool,
+    /// The rooms of which something the sync brought, or skipped, could not
+    /// be written: they are read again from their newest event back to
+    /// their head, which does not move until that is recorded
+    /// (`fill_missed`).
+    missed: Mutex<HashSet<String>>,
     /// For tests: the event whose look-up in the SDK's event store fails
     /// (`Active::redacted_in_sdk`).
     #[cfg(test)]
@@ -741,7 +744,7 @@ impl SearchIndex {
             recent_keys: Mutex::default(),
             unseal_sessions: Mutex::default(),
             unseal_now: Notify::new(),
-            missed: std::sync::atomic::AtomicBool::new(false),
+            missed: Mutex::default(),
             #[cfg(test)]
             failing_lookup: Mutex::new(None),
             #[cfg(test)]
@@ -1290,7 +1293,12 @@ impl SearchIndex {
             })
             .collect();
         let reopens = !joined.is_empty();
-        let live = progress.is_none();
+        // What the sync brought comes with the heads of its rooms; what is
+        // read again (a page, a sealed event) is read once more by itself.
+        let live: Vec<String> = match progress {
+            None => heads.iter().map(|head| head.room_id.clone()).collect(),
+            Some(_) => Vec::new(),
+        };
         match self
             .change(Op::Apply {
                 changes,
@@ -1312,19 +1320,12 @@ impl SearchIndex {
             // There is no index to write to: what the sync brought is
             // fetched again once there is.
             Err(IndexError::Unavailable(_)) => {
-                if live {
-                    self.missed
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                }
+                self.missed.lock().unwrap().extend(live);
                 false
             }
             Err(IndexError::Failed(error)) => {
                 tracing::warn!(%error, "could not add to the search index");
-                // What was added is fetched again where it can be.
-                if live {
-                    self.missed
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                }
+                self.missed.lock().unwrap().extend(live);
                 false
             }
         }
@@ -1537,19 +1538,25 @@ impl SearchIndex {
     /// Has every picked room brought up to date, for when what the sync
     /// brought may have been missed.
     async fn fill_picked(&self) {
-        for room_id in self.picked_rooms() {
+        self.missed.lock().unwrap().extend(self.picked_rooms());
+        self.fill_missed().await;
+    }
+
+    /// Has the rooms something was missed of brought up to date.
+    async fn fill_missed(&self) {
+        let rooms: Vec<String> = self.missed.lock().unwrap().iter().cloned().collect();
+        for room_id in rooms {
             let added = self
                 .change(Op::AddGap {
-                    room_id,
+                    room_id: room_id.clone(),
                     token: None,
                     brought: Vec::new(),
                 })
                 .await;
             // Not recorded: tried again at the next turn, or the room would
             // show as complete without what was missed.
-            if added.is_err() {
-                self.missed
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            if added.is_ok() {
+                self.missed.lock().unwrap().remove(&room_id);
             }
         }
         self.wake.notify_one();
@@ -3453,6 +3460,8 @@ struct Feed {
     queue: Mutex<VecDeque<Received>>,
     /// Some updates were let go: the queue was full.
     lost: std::sync::atomic::AtomicBool,
+    /// The rooms they brought something of.
+    lost_rooms: Mutex<HashSet<String>>,
     /// The sync is over: nothing more comes.
     closed: std::sync::atomic::AtomicBool,
     ready: Notify,
@@ -3565,6 +3574,15 @@ async fn drain(
                     });
                 } else {
                     feed.lost.store(true, Ordering::Relaxed);
+                    feed.lost_rooms.lock().unwrap().extend(
+                        updates
+                            .joined
+                            .iter()
+                            .filter(|(_, update)| {
+                                update.timeline.limited || !update.timeline.events.is_empty()
+                            })
+                            .map(|(room_id, _)| room_id.to_string()),
+                    );
                     let left: Vec<String> = updates.left.keys().map(ToString::to_string).collect();
                     // One entry gathers them, in order: the queue stays the
                     // same length however long the index is slow.
@@ -3619,12 +3637,20 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
             }
             continue;
         }
-        // What was let go is fetched for the picked rooms; for the others it
-        // is lost, as it would be on a device that was off.
-        if feed.lost.swap(false, Ordering::Relaxed) | search.missed.swap(false, Ordering::Relaxed) {
+        // What was let go, or could not be written, is fetched again. Before
+        // the next batch, whose heads would move past it.
+        let lost = feed.lost.swap(false, Ordering::Relaxed);
+        if lost || !search.missed.lock().unwrap().is_empty() {
             tracing::warn!("the search index fell behind the sync, and missed some of it");
-            if search.indexing() {
+            let rooms = std::mem::take(&mut *feed.lost_rooms.lock().unwrap());
+            if !search.indexing() {
+                search.missed.lock().unwrap().clear();
+            } else if lost {
+                let rooms = rooms.into_iter().filter(|room_id| takes(active, room_id));
+                search.missed.lock().unwrap().extend(rooms);
                 search.fill_picked().await;
+            } else {
+                search.fill_missed().await;
             }
         }
         let batch = take_batch(&mut feed.queue.lock().unwrap());
@@ -3672,13 +3698,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
             for (room_id, update) in &updates.joined {
                 let room_id = room_id.as_str();
                 let picked = search.is_picked(room_id);
-                let taken = enabled
-                    && (picked
-                        || active
-                            .client
-                            .get_room(&update_room_id(room_id))
-                            .is_some_and(|room| room.encryption_state().is_encrypted()));
-                if !taken {
+                if !enabled || !takes(active, room_id) {
                     continue;
                 }
                 // A gap is recorded against the head before the events below
@@ -3688,8 +3708,9 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                 // there. A room not picked has its gaps too: a sync that
                 // brings only the newest of several messages (sliding sync
                 // often does) leaves the others to be fetched, back to the
-                // head or to when this device was made.
-                let mut moves_head = true;
+                // head or to when this device was made. The head of a room
+                // something was missed of waits for its gap, too.
+                let mut moves_head = !search.missed.lock().unwrap().contains(room_id);
                 if update.timeline.limited {
                     let brought = update
                         .timeline
@@ -3706,7 +3727,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                         .await;
                     if recorded.is_err() {
                         moves_head = false;
-                        search.missed.store(true, Ordering::Relaxed);
+                        search.missed.lock().unwrap().insert(room_id.to_owned());
                     }
                     gaps = true;
                 }
@@ -3743,6 +3764,16 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
             search.wake.notify_one();
         }
     }
+}
+
+/// Whether what is said in the room goes into the index as it comes: it is
+/// encrypted, or picked.
+fn takes(active: &Active, room_id: &str) -> bool {
+    active.search.is_picked(room_id)
+        || active
+            .client
+            .get_room(&update_room_id(room_id))
+            .is_some_and(|room| room.encryption_state().is_encrypted())
 }
 
 fn update_room_id(room_id: &str) -> matrix_sdk::ruma::OwnedRoomId {
@@ -8260,6 +8291,125 @@ mod tests {
         assert!(fetched() > 0, "the card was not read from the homeserver");
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A message that came while the index took no writes, as on a full disk,
+    /// is fetched once it does, also in a room not picked, and whatever came
+    /// in the meantime.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_full_disk_kept_out_goes_in_once_there_is_room() {
+        use matrix_sdk::config::SyncSettings;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let said = |id: &str| {
+            json!({
+                "type": "m.room.message", "event_id": format!("${id}"),
+                "sender": "@other:example.org", "origin_server_ts": now_ms(),
+                "content": { "msgtype": "m.text", "body": format!("zqx{id}") },
+            })
+        };
+        // What the homeserver has of the room, the newest last, and how
+        // much of it a sync brought.
+        let history = Arc::new(Mutex::new((Vec::<Value>::new(), 0)));
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in({
+            let history = history.clone();
+            move |received| {
+                if received.method != "GET" {
+                    return None;
+                }
+                let mut history = history.lock().unwrap();
+                if received.path.ends_with("/v3/sync") {
+                    let new = history.0[history.1..].to_vec();
+                    history.1 = history.0.len();
+                    return Some((
+                        200,
+                        json!({
+                            "next_batch": format!("s{}", history.1),
+                            "rooms": { "join": { HALL: {
+                                "state": { "events": [{
+                                    "type": "m.room.encryption", "state_key": "",
+                                    "event_id": "$sealed", "sender": "@other:example.org",
+                                    "origin_server_ts": 1,
+                                    "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                                }] },
+                                "timeline": { "events": new },
+                            } } },
+                        }),
+                    ));
+                }
+                let mut page = history.0.clone();
+                page.reverse();
+                (received.path.ends_with("/messages"))
+                    .then(|| (200, json!({ "start": "a", "end": "b", "chunk": page })))
+            }
+        })
+        .await;
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let Transport::Thread { path, .. } = &active.search.transport else {
+            panic!("an index of its own");
+        };
+        let disk = rusqlite::Connection::open(path).unwrap();
+        disk.busy_timeout(Duration::from_secs(5)).unwrap();
+        let refuse = |table: &str| {
+            disk.execute_batch(&format!(
+                "CREATE TRIGGER full_{table} BEFORE INSERT ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;"
+            ))
+            .unwrap();
+        };
+        let come = async |id: &str| {
+            history.lock().unwrap().0.push(said(id));
+            let settings = SyncSettings::default();
+            active.client.sync_once(settings).await.unwrap();
+        };
+        let found = async |id: &str| {
+            for _ in 0..200 {
+                if count_of(&active.search, &[HALL], &format!("zqx{id}")).await == 1 {
+                    return true;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            false
+        };
+        come("first").await;
+        assert!(found("first").await);
+        let pages = || {
+            let log = log.lock().unwrap();
+            log.iter().filter(|url| url.contains("/messages")).count()
+        };
+        let asked = pages();
+
+        refuse("messages");
+        refuse("gaps");
+        come("lost").await;
+        for _ in 0..200 {
+            if active.search.missed.lock().unwrap().contains(HALL) {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        // Room for the next message, not yet for the note of what is
+        // missing: the room's head stays before it.
+        disk.execute_batch("DROP TRIGGER full_messages").unwrap();
+        come("second").await;
+        assert!(found("second").await);
+        disk.execute_batch("DROP TRIGGER full_gaps").unwrap();
+        come("third").await;
+        assert!(found("third").await);
+        assert!(found("lost").await, "missing from the search for good");
+        // In one request.
+        assert_eq!(pages() - asked, 1);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A redaction the index missed but the SDK's own stores hold: the hit
