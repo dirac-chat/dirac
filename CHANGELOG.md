@@ -43,6 +43,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message with a picture that has no address shows its text instead of an error.
 - A link in a message that names no website or mail address, only a place such as `/settings`, is no longer a link. It led into Dirac itself.
 - A message whose formatting cannot be read shows its plain text instead of nothing.
+- Editing a message keeps the indentation of a code block's first line, and the numbers of a list.
 
 ### Everything else
 

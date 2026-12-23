@@ -219,7 +219,11 @@ const parseBlockquoteNode = (
   ];
 };
 const parseCodeBlockNode = (node: Element): CodeBlockElement[] | ParagraphElement[] => {
-  const codeLines = getText(node).trim().split('\n');
+  // Without the empty lines around it, but with its first line's indentation.
+  const codeLines = getText(node)
+    .replace(/^(?:[^\S\n]*\n)+/, '')
+    .trimEnd()
+    .split('\n');
 
   const mdSequence = node.attribs['data-md'];
   if (mdSequence !== undefined) {
@@ -293,14 +297,15 @@ const parseListNode = (
   const mdSequence = node.attribs['data-md'];
   if (mdSequence !== undefined) {
     const prefix = mdSequence || '-';
-    const [starOrHyphen] = prefix.match(/^\*|-$/) ?? [];
-    return listLines.map((lineChildren) => ({
-      type: BlockType.Paragraph,
-      children: [
-        { text: `${starOrHyphen ? `${starOrHyphen} ` : `${prefix}. `} ` },
-        ...lineChildren,
-      ],
-    }));
+    // Numbers go on from the first; a list is typed with single digits.
+    const start = /^\d$/.test(prefix) ? Number(prefix) : undefined;
+    return listLines.map((lineChildren, index) => {
+      const number = start === undefined ? prefix : Math.min(start + index, 9);
+      return {
+        type: BlockType.Paragraph,
+        children: [{ text: /^[*-]$/.test(prefix) ? `${prefix} ` : `${number}. ` }, ...lineChildren],
+      };
+    });
   }
 
   if (node.name === 'ol') {
