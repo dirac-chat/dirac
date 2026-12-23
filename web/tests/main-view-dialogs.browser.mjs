@@ -458,6 +458,20 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    "a tablet's keyboard finds whom to invite at once",
+    { at, ...SCREENS['wide tablet'] },
+    async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      await fromHeader(view, 'Invite')();
+      await page.getByRole('combobox', { name: 'Invite to Harbor Plans' }).waitFor();
+      await eventually(() => focused(view), 'field: Invite to Harbor Plans');
+      await page.keyboard.type('Cleo');
+      assert.equal(await page.getByRole('combobox').inputValue(), 'Cleo');
+    }
+  );
+
   check('another field than the message box gets the focus back too', { at }, async (view) => {
     const { page } = view;
     const verification = page.locator('[data-phase="requested"]');
