@@ -88,11 +88,7 @@ export class DeviceStore {
    */
   reload(): void {
     const { old, unreadable } = readOldStore();
-    if (unreadable) {
-      SETTING_NAMES.filter((name) => this.says(name)).forEach((name) =>
-        this.lost.set(name, this.get(name))
-      );
-    }
+    if (unreadable) this.holdOn();
     this.unstored.clear();
     this.take(old);
   }
@@ -124,7 +120,16 @@ export class DeviceStore {
     this.write(new Map(this.unstored));
   }
 
+  /** The storage lost what was chosen: it goes on showing. */
+  private holdOn(): void {
+    SETTING_NAMES.filter((name) => this.says(name)).forEach((name) =>
+      this.lost.set(name, this.get(name))
+    );
+  }
+
   private write(changes: Map<SettingName, unknown>): void {
+    // Nobody tells of a storage that was cleared by this page or the browser.
+    if (readOldStore().unreadable) this.holdOn();
     const { old, stored } = changeOldStore(
       (before) =>
         Array.from(changes).reduce(

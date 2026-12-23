@@ -423,6 +423,21 @@ test('a storage that is lost changes nothing that shows, and old values are not 
   });
 });
 
+test('a storage lost without a word changes nothing that shows with the next change', () => {
+  const { store, storage, kept } = open(CHOSEN);
+  const heard: string[] = [];
+  SETTING_NAMES.forEach((name) => {
+    store.get(name);
+    store.subscribe(name, () => heard.push(name));
+  });
+  storage.items.clear();
+  store.set('markdown', (on) => !on);
+  store.set('developerTools', (on) => !on);
+  assert.deepEqual(heard, ['markdown', 'developerTools']);
+  assert.equal(store.get('zoom'), 125);
+  assert.deepEqual(Object.keys(kept()).sort(), ['developerTools', 'isMarkdown']);
+});
+
 test('what the storage lost is gone once the page is to forget it', () => {
   const { store, storage, kept } = open(CHOSEN);
   assert.equal(store.get('zoom'), 125);
