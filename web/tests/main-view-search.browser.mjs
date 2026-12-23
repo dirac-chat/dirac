@@ -727,6 +727,12 @@ await mainViewSuite((check) => {
     await view.hear('Trail note 260');
     await search(view, 'note 7');
     await view.saidOnce('11 results');
+    // Each result's button tells whose message it opens, and from when.
+    const open = row(view, '$note-79').getByRole('button', { name: 'Open', exact: true });
+    const described = await open.evaluate(
+      (button) => document.getElementById(button.getAttribute('aria-describedby') ?? '')?.innerText
+    );
+    assert.match(described ?? '', /^Ada Quill\s+5 May 2031 10:00 PM$/);
     await search(view, 'nothing like it');
     await view.saidOnce('No results');
   });

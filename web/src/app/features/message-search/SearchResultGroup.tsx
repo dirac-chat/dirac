@@ -1,4 +1,12 @@
-import React, { MouseEventHandler, ReactNode, memo, useCallback, useMemo, useState } from 'react';
+import React, {
+  MouseEventHandler,
+  ReactNode,
+  memo,
+  useCallback,
+  useId,
+  useMemo,
+  useState,
+} from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import {
@@ -302,6 +310,7 @@ function SearchResultGroupView({
   // As the room's own timeline would: the encrypted rooms' answer for
   // messages that were encrypted.
   const urlPreview = useLinkPreviews(room);
+  const written = useId();
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [debugMenuAnchor, setDebugMenuAnchor] = useState<RectCords>();
   const [debugSelection, setDebugSelection] = useState<DebugSelection>();
@@ -590,7 +599,7 @@ function SearchResultGroupView({
                 }
               >
                 <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
-                  <Box gap="200" alignItems="Baseline">
+                  <Box id={`${written}${event.event_id}`} gap="200" alignItems="Baseline">
                     <ResultSender
                       roomId={room.roomId}
                       userId={event.sender}
@@ -635,6 +644,8 @@ function SearchResultGroupView({
                       }
                       variant="Secondary"
                       radii="400"
+                      // Whose message, and when: every result has such a button.
+                      aria-describedby={`${written}${event.event_id}`}
                       aria-label={narrow ? 'Open' : undefined}
                       title={narrow ? 'Open' : undefined}
                     >
