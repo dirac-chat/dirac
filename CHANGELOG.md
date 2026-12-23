@@ -5,6 +5,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - On Android, a notification the phone cannot show no longer delays those of your other rooms.
+- On Android, the list of recent apps no longer shows a Recovery Key that was on screen when you left Dirac.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

@@ -19,6 +19,7 @@
 //   window saved says it is the key in use;
 // - a backup whose key cannot be read is not offered for deletion, nor is
 //   one the dialog could not read again after a failed delete;
+// - the Android app is told while the Recovery Key can be read on screen;
 // - the Devices page offers the identity provider's device dashboard, and
 //   signs a device out at the provider, only when the backend gives the
 //   provider's pages; without them devices are signed out here.
@@ -242,6 +243,20 @@ try {
     key: { recoveryKey: 'EsTa bcde fghi jklm', change: 'staged-key' },
   });
   await finish.getByText('This key was shown before').waitFor(PATIENCE);
+  // The Android app hears when the key can be read on screen, and when no more.
+  await finish.evaluate(() => {
+    window.privateScreen = [];
+    window.diracPrivateScreen = { postMessage: (message) => window.privateScreen.push(message) };
+  });
+  const told = () => finish.evaluate(() => window.privateScreen);
+  for (const [name, heard] of [
+    ['Show', ['on']],
+    ['Hide', ['on', 'off']],
+    ['Show', ['on', 'off', 'on']],
+  ]) {
+    await finish.getByRole('button', { name, exact: true }).click(PATIENCE);
+    assert.deepEqual(await told(), heard);
+  }
   await finish.getByRole('button', { name: 'Discard the New Key' }).click();
   await finish.getByRole('button', { name: 'Discard the New Key' }).click(PATIENCE);
   await waitingFor(finish, 'crypto.dropRecoveryKey');
@@ -252,6 +267,7 @@ try {
   });
   await finish.getByTestId('recovery-key-kept-elsewhere').waitFor(PATIENCE);
   assert.equal(await finish.getByTestId('recovery-key-replaced').count(), 0);
+  assert.deepEqual(await told(), ['on', 'off', 'on', 'off']);
 
   // A read again that stalls can be closed while it waits.
   const stalled = await open('finish');

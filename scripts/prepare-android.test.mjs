@@ -84,6 +84,12 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     const chooser = activity.slice(activity.indexOf('override fun onShowFileChooser('), activity.indexOf('override fun onConsoleMessage('));
     assert.match(chooser, /val \(others, notOthers\) = OthersContent\.sort\(webView\.context, picked/);
     assert.deepEqual(chooser.match(/filePathCallback\S*/g), ['filePathCallback:', 'filePathCallback.onReceiveValue(others.toTypedArray().takeIf']);
+    // What the page says is private stays out of the picture of the recent
+    // apps, on each Android version, while the user can take a screenshot.
+    assert.match(activity, /addWebMessageListener\(webView, "diracPrivateScreen", insetOrigins\) \{ _, message, _, mainFrame, _ ->\n\s+if \(mainFrame\) \{\n\s+privateScreen = message\.data == "on"/);
+    assert.match(activity, /VERSION_CODES\.TIRAMISU\) \{\n\s+setRecentsScreenshotEnabled\(!privateScreen\)/);
+    assert.match(activity, /override fun onPause\(\) \{\n\s+super\.onPause\(\)\n\s+keepFromRecents\(leaving = true\)/);
+    assert.match(activity, /override fun onResume\(\) \{\n\s+super\.onResume\(\)\n.*\n\s+keepFromRecents\(leaving = false\)\n  \}/);
     // A capture request is asked of the app when it comes, and again with
     // that request's own token right before the WebView receives a grant.
     assert.match(activity, /class GatedChromeClient/);

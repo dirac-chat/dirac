@@ -297,6 +297,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
@@ -327,6 +328,8 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   private var insetsScript: ScriptHandler? = null
   private var insetsJs: String? = null
+  // The page shows something for the user's eyes alone (the Recovery Key).
+  private var privateScreen = false
   private val insetOrigins = setOf("http://tauri.localhost", "https://tauri.localhost", DIRAC_DEV_ORIGIN)
   private val insetTypes = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
 
@@ -459,6 +462,25 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     webView?.evaluateJavascript("window.dispatchEvent(new Event('dirac-resume'))", null)
+    keepFromRecents(leaving = false)
+  }
+
+  override fun onPause() {
+    super.onPause()
+    keepFromRecents(leaving = true)
+  }
+
+  // The list of recent apps shows a picture of the window as it was left:
+  // none of a private one. Before Android 13 the window is closed to every
+  // picture for that, so only while it is left: the user's own screenshot of
+  // the page works.
+  private fun keepFromRecents(leaving: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      setRecentsScreenshotEnabled(!privateScreen)
+    } else {
+      val secure = if (privateScreen && leaving) WindowManager.LayoutParams.FLAG_SECURE else 0
+      window.setFlags(secure, WindowManager.LayoutParams.FLAG_SECURE)
+    }
   }
 
   // The app decides a capture request before Android's own prompt, whose
@@ -476,6 +498,12 @@ class MainActivity : TauriActivity() {
     insetsJs = null
     showInsets(initialInsets())
     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+      WebViewCompat.addWebMessageListener(webView, "diracPrivateScreen", insetOrigins) { _, message, _, mainFrame, _ ->
+        if (mainFrame) {
+          privateScreen = message.data == "on"
+          keepFromRecents(leaving = false)
+        }
+      }
       WebViewCompat.addWebMessageListener(webView, "__diracCapturePermissions", insetOrigins) {
         _, message, _, mainFrame, reply ->
         if (!mainFrame) return@addWebMessageListener
