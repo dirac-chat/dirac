@@ -63,9 +63,7 @@ function PreviewSection({ who }: { who: AccountSummary }) {
         s="encryptedPreviews"
         value={previews}
         onChange={setPreviews}
-        note={['Your homeserver then learns the links.', fxTwitterAskerNote()]
-          .filter(Boolean)
-          .join(' ')}
+        note={`Your homeserver then learns the links. ${fxTwitterAskerNote()}`}
       />
       <LinkRow
         title="Previews in other rooms"

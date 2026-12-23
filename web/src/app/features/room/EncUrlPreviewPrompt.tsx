@@ -44,7 +44,6 @@ export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
 
   if (!open) return null;
 
-  const fxTwitterNote = fxTwitterAskerNote();
   return (
     <DrawerOrModal
       open
@@ -63,11 +62,9 @@ export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
           the link, which reveals that URL to the server. Previews stay off unless you turn them on.
           You can change this anytime in Settings → Privacy.
         </Text>
-        {fxTwitterNote && (
-          <Text size="T300" priority="300">
-            {fxTwitterNote}
-          </Text>
-        )}
+        <Text size="T300" priority="300">
+          {fxTwitterAskerNote()}
+        </Text>
         <Box gap="200" justifyContent="End">
           <Button variant="Secondary" fill="Soft" radii="300" onClick={() => choose(false)}>
             <Text size="B400">Keep off</Text>

@@ -205,11 +205,13 @@ export function getPreviewUrl(url: string): string {
 }
 
 /**
- * What a page of a Dirac server says of where a link to an X post goes,
- * beside what the homeserver does: null anywhere else.
+ * What Dirac says of where a link to an X post goes, beside what the
+ * homeserver does: who asks for the post there.
  */
-export function fxTwitterAskerNote(): string | null {
-  if (otherSitesFetchedBy() !== 'server') return null;
+export function fxTwitterAskerNote(): string {
+  if (otherSitesFetchedBy() !== 'server') {
+    return 'For links to X (Twitter), Dirac asks FxTwitter for the post instead, which then learns the link, your IP address and your language. Pictures and videos of the post come from X.';
+  }
   return `For links to X (Twitter), your Dirac server asks FxTwitter for the post and its pictures and video instead, and tells it your language for translations.`;
 }
 

@@ -46,12 +46,7 @@ export function MessagesPage({ who, accounts }: PageProps) {
       </Section>
 
       <Section title="Links">
-        <Toggle
-          s="previews"
-          value={previews}
-          onChange={setPreviews}
-          note={fxTwitterAskerNote() ?? undefined}
-        />
+        <Toggle s="previews" value={previews} onChange={setPreviews} note={fxTwitterAskerNote()} />
         {previews && (
           <LinkRow
             title="In encrypted rooms"

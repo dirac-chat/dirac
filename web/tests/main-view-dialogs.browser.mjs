@@ -336,6 +336,8 @@ await mainViewSuite((check) => {
     await page.keyboard.type('Dear a');
     await view.world('change', HARBOR, { encrypted: true });
     await over.getByText('Show link previews here?').waitFor();
+    // It says who else is asked than the homeserver.
+    await over.getByText('Dirac asks FxTwitter for the post', { exact: false }).waitFor();
     await eventually(() => focused(view), ITSELF);
     await page.keyboard.type('ll ');
     await page.keyboard.press('Enter');
