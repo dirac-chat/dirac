@@ -137,4 +137,21 @@ await mainViewSuite((check) => {
     await zoom(100);
     assert.deepEqual((await settled()).slice(0, 2), [x, y]);
   });
+
+  check('a picture that is broken says so, and the others go on', { at }, async (view) => {
+    const { page, over } = view;
+    const pictures = { one: [1200, 800], hurt: [0, 0], three: [900, 600] };
+    const { server, button, shows } = await viewerOn(view, pictures);
+    // It starts as a picture does and goes on as none.
+    const nonsense = Buffer.concat([picture(10, 10).subarray(0, 8), Buffer.alloc(400, 7)]);
+    server.has('hurt', nonsense);
+    await page.keyboard.press('ArrowRight');
+    const failure = over.getByText('The image could not be loaded.');
+    await failure.waitFor();
+    assert.equal(await over.locator('img[alt="hurt.png"]').count(), 0, 'no broken picture');
+    server.has('hurt', picture(700, 500));
+    await button('Next image').click();
+    await shows('three');
+    assert.equal(await failure.count(), 0);
+  });
 });

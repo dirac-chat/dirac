@@ -19,6 +19,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the picture viewer, an enlarged picture moves exactly as far as your pointer or finger. It moved further the more it was enlarged, and stuck to the pointer after a right click.
 - In the picture viewer, the next picture is shown whole and in the middle, instead of with the zoom and place of the one before.
 - In the picture viewer, zooming with a touchpad goes step by step instead of jumping to the end, and the zoom reaches 500% and comes back to exactly 100%.
+- In the picture viewer, a picture whose file is broken says that it could not be loaded, instead of showing an empty frame.
 - The pages of a PDF are sharp on phones and other fine screens, and very large pages no longer stay empty on some devices or take all memory.
 - A PDF that needs a password says so. It only said that it failed to load.
 - A page of a PDF that is damaged says so. The page before it stayed on the screen under the new number.
