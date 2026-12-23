@@ -86,6 +86,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - On Android, new messages are there when you open Dirac. After notifications, Dirac fetches what is new for a few seconds in the background, also from muted rooms, so it opens on the latest messages and shows them without a connection too. It does so at most once a minute for each account and never holds up a notification. Nobody sees you as online for it.
 
+### Messages and pictures
+
+- Notifications no longer give away what a message hides as a spoiler: the hidden part reads "Spoiler".
+
 ## [v2.0.0-alpha.18] - 2026-12-23
 
 ### Phones and tablets

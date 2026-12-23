@@ -5,11 +5,14 @@ use dirac_protocol::notifications::Notification;
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::matching::text_with_spoilers_hidden;
+
 /// How much of a message a notification shows at most.
 const MAX_CHARS: usize = 600;
 
 /// The line a notification shows for the message: its text, or what kind of
-/// message it is. Nothing of one whose sender the timeline would warn about.
+/// message it is. Nothing of one whose sender the timeline would warn about,
+/// and "Spoiler" for what the sender hid in it.
 pub(crate) fn message_text(notification: &Notification) -> String {
     if notification.shield.is_some() {
         return "New message".to_owned();
@@ -17,10 +20,11 @@ pub(crate) fn message_text(notification: &Notification) -> String {
     let content = &notification.content;
     // An edit shows what it changed the message to.
     let content = content.get("m.new_content").unwrap_or(content);
-    let body = content
-        .get("body")
-        .and_then(Value::as_str)
-        .map(without_reply_quote)
+    let body = text_with_spoilers_hidden(content)
+        .or_else(|| {
+            let body = content.get("body").and_then(Value::as_str)?;
+            Some(without_reply_quote(body))
+        })
         .filter(|body| !body.trim().is_empty());
     let text = match notification.event_type.as_str() {
         "m.room.encrypted" => "Encrypted message".to_owned(),
@@ -220,6 +224,106 @@ mod tests {
         assert_eq!(
             message_text(&message("m.room.message", quote)),
             "> just a quote"
+        );
+    }
+
+    /// A message with a formatted body, as clients send one.
+    fn formatted(msgtype: &str, body: &str, html: &str) -> Value {
+        json!({
+            "msgtype": msgtype, "body": body,
+            "format": "org.matrix.custom.html", "formatted_body": html,
+        })
+    }
+
+    #[test]
+    fn what_a_message_hides_reads_spoiler() {
+        let text = |content| message_text(&message("m.room.message", content));
+        for (body, html, shown) in [
+            // Dirac, typed between bars and marked in the editor.
+            (
+                "The end: ||Rosebud is a sled|| wow",
+                r#"The end: <span data-md="||" data-mx-spoiler>Rosebud is a sled</span> wow"#,
+                "The end: Spoiler wow",
+            ),
+            (
+                "The end: Rosebud is a sled",
+                "The end: <span data-mx-spoiler>Rosebud </span><strong>\
+                 <span data-mx-spoiler>is a sled</span></strong>",
+                "The end: Spoiler",
+            ),
+            // Element's `/spoiler`, and a spoiler with a reason.
+            (
+                "Rosebud is a sled",
+                "<span data-mx-spoiler>Rosebud is a sled</span>",
+                "Spoiler",
+            ),
+            (
+                "Rosebud is a sled, sorry",
+                r#"<span data-mx-spoiler="ending">Rosebud <em>is</em> a sled</span>, sorry"#,
+                "Spoiler, sorry",
+            ),
+            // Two in a message of several lines, one of them never closed.
+            (
+                "First: a\n\nSecond: b",
+                "<p>First: <SPAN DATA-MX-SPOILER>a</SPAN></p>\n<p>Second: <span data-mx-spoiler>b",
+                "First: Spoiler\nSecond: Spoiler",
+            ),
+        ] {
+            assert_eq!(text(formatted("m.text", body, html)), shown, "{html}");
+        }
+        let html = "is <span data-mx-spoiler>the sled</span>";
+        assert_eq!(
+            text(formatted("m.emote", "is the sled", html)),
+            "* is Spoiler"
+        );
+        // Without one, the plain body stays as it was written.
+        assert_eq!(
+            text(formatted(
+                "m.text",
+                "**No** spoiler",
+                "<strong>No</strong> spoiler"
+            )),
+            "**No** spoiler"
+        );
+    }
+
+    #[test]
+    fn a_spoiler_in_an_edit_or_a_reply_is_hidden() {
+        let text = |content| message_text(&message("m.room.message", content));
+        let new = formatted(
+            "m.text",
+            "It is the sled",
+            "It is <span data-mx-spoiler>the sled</span>",
+        );
+        let mut edit = formatted(
+            "m.text",
+            "* It is the sled",
+            "* It is <span data-mx-spoiler>the sled</span>",
+        );
+        edit["m.new_content"] = new;
+        assert_eq!(text(edit), "It is Spoiler");
+
+        let quote = "<mx-reply><blockquote><a href=\"https://matrix.to/#/!r:example.org/$e\">In \
+             reply to</a> @bo:example.org<br><span data-mx-spoiler>the sled</span></blockquote>\
+             </mx-reply>";
+        let body = "> <@bo:example.org> the sled\n\nWho told you?";
+        // In what it replies to only, and in its own text as well.
+        assert_eq!(
+            text(formatted("m.text", body, &format!("{quote}Who told you?"))),
+            "Who told you?"
+        );
+        assert_eq!(
+            text(formatted(
+                "m.text",
+                body,
+                &format!("{quote}Who <span data-mx-spoiler>told you</span>?")
+            )),
+            "Who Spoiler?"
+        );
+        // Nothing of its own: not what it quotes.
+        assert_eq!(
+            text(formatted("m.text", "> <@bo:example.org> the sled", quote)),
+            "New message"
         );
     }
 
