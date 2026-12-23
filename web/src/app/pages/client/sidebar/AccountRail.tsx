@@ -20,12 +20,7 @@ import {
 import { autoScrollForElements } from '@atlaskit/pragmatic-drag-and-drop-auto-scroll/element';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/utils/combine';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
-import {
-  AccountProvider,
-  useAccount,
-  useCommand,
-  useStreamItems,
-} from '../../../../backend/hooks';
+import { AccountProvider, useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
 import { accountOpening, loggedInAccounts } from '../../../state/backend';
 import {
   SidebarAvatar,
