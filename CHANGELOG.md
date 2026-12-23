@@ -186,6 +186,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a Mac with several users, each of them can have Dirac open at the same time.
 - `/acl` works in a room that has no server rules yet. Before, homeservers refused it, as it left no server allowed. It now changes only what you name, and says why when a change would let no server in or would shut out your own.
 - `/kick` and `/ban` say so, and for whom, when the homeserver refuses them. Before, nothing was said.
+### On a bad network
+
+- The Wi-Fi of a plane or a hotel answers everything with its sign-in page until you signed in there. Dirac no longer takes that page for your homeserver's answer: no message, reaction or deletion is given up for it, and no picture is replaced by it. If the homeserver's certificate is refused on such a Wi-Fi, Dirac says that its sign-in page may be why.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 

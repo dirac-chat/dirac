@@ -866,6 +866,9 @@ pub enum Verdict {
     Answer(u16, Value),
     /// Answers it itself, with a status, headers and a JSON body.
     AnswerWith(u16, Vec<(&'static str, String)>, Value),
+    /// Answers it itself, with a status, headers and a web page, as the
+    /// network of a plane or a hotel does until its user signed in there.
+    Page(u16, Vec<(&'static str, String)>, &'static str),
     /// Passes it on after holding it this long, as a slow link would.
     Hold(std::time::Duration),
     /// Passes it on, and changes the homeserver's JSON answer: the function
@@ -1065,6 +1068,7 @@ type Rule = dyn Fn(&Seen<'_>) -> Verdict + Send + Sync;
 pub struct Proxy {
     pub url: String,
     seen: Arc<std::sync::Mutex<Vec<(std::time::Instant, String)>>>,
+    plugged: tokio::sync::watch::Sender<bool>,
 }
 
 impl Proxy {
@@ -1083,24 +1087,53 @@ impl Proxy {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a port for the proxy");
+        let address = listener.local_addr().expect("the proxy's port");
         let proxy = Self {
-            url: format!(
-                "http://{}",
-                listener.local_addr().expect("the proxy's port")
-            ),
+            url: format!("http://{address}"),
             seen: Default::default(),
+            plugged: tokio::sync::watch::Sender::new(true),
         };
         let rule: Arc<Rule> = Arc::new(rule);
         let seen = proxy.seen.clone();
+        let mut plugged = proxy.plugged.subscribe();
         tokio::spawn(async move {
-            while let Ok((client, _)) = listener.accept().await {
-                let (upstream, rule, seen) = (upstream.clone(), rule.clone(), seen.clone());
-                tokio::spawn(async move {
-                    let _ = relay(client, &upstream, &*rule, &seen).await;
-                });
+            let mut listener = Some(listener);
+            loop {
+                let accepted = async {
+                    match &listener {
+                        Some(listener) => listener.accept().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    accepted = accepted => {
+                        let Ok((client, _)) = accepted else { return };
+                        let (upstream, rule, seen) = (upstream.clone(), rule.clone(), seen.clone());
+                        let mut plugged = plugged.clone();
+                        tokio::spawn(async move {
+                            tokio::select! {
+                                _ = relay(client, &upstream, &*rule, &seen) => {}
+                                Ok(_) = plugged.wait_for(|plugged| !plugged) => {}
+                            }
+                        });
+                    }
+                    Ok(()) = plugged.changed() => {
+                        listener = None;
+                        if *plugged.borrow_and_update() {
+                            let again = tokio::net::TcpListener::bind(address).await;
+                            listener = Some(again.expect("the proxy's port again"));
+                        }
+                    }
+                }
             }
         });
         proxy
+    }
+
+    /// Takes the device off the network, or puts it back: without one, every
+    /// connection there is ends and no new one is taken.
+    pub fn plug(&self, plugged: bool) {
+        self.plugged.send_replace(plugged);
     }
 
     /// How many requests passed whose request line (`POST /path?query`)
@@ -1232,6 +1265,18 @@ async fn relay(
             return client
                 .write_all(&response_with(status, &headers, &body))
                 .await;
+        }
+        Verdict::Page(status, headers, page) => {
+            let headers: String = headers
+                .iter()
+                .map(|(name, value)| format!("{name}: {value}\r\n"))
+                .collect();
+            let answer = format!(
+                "HTTP/1.1 {status} Portal\r\nContent-Type: text/html; charset=utf-8\r\n\
+                 {headers}Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+            return client.write_all(answer.as_bytes()).await;
         }
         Verdict::Forward => None,
         Verdict::Send(body) => {

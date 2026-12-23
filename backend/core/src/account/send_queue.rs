@@ -984,6 +984,64 @@ fn failure(error: &matrix_sdk::Error, recoverable: bool) -> Option<SendFailure> 
     })
 }
 
+/// Whether a send was refused with a web page, which the network may have
+/// answered instead of the homeserver.
+fn with_a_page(error: &matrix_sdk::Error) -> bool {
+    (error.as_client_api_error()).is_some_and(|answer| !crate::error::by_homeserver(answer))
+}
+
+/// Has what the network, and not the homeserver, refused with a web page of
+/// its own go again: `false` when it was the homeserver, or it is gone.
+async fn not_refused(active: &Active, room_id: &RoomId, message: &TransactionId) -> bool {
+    let Some(room) = active.client.get_room(room_id) else {
+        return false;
+    };
+    if super::web_page::homeserver_answers(&active.client).await {
+        return false;
+    }
+    let echoes = match active.client.send_queue().local_echoes().await {
+        Ok(mut echoes) => echoes.remove(room_id).unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(%error, "could not read what the network refused");
+            return false;
+        }
+    };
+    let Some(echo) = echoes.iter().find(|echo| echo.transaction_id == *message) else {
+        return false;
+    };
+    // Stopped first, as after any other failure of the network: it goes
+    // after a pause.
+    room.send_queue().set_enabled(false);
+    match send_handle(echo).unwedge().await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "could not try again what the network refused");
+            room.send_queue().set_enabled(true);
+            false
+        }
+    }
+}
+
+/// The queue's word, with a refusal that was the network's own taken for the
+/// failure of the network it is.
+async fn judged(
+    active: &Active,
+    room_id: &RoomId,
+    mut update: RoomSendQueueUpdate,
+) -> RoomSendQueueUpdate {
+    if let RoomSendQueueUpdate::SendError {
+        transaction_id,
+        error,
+        is_recoverable,
+    } = &mut update
+        && !*is_recoverable
+        && with_a_page(error)
+    {
+        *is_recoverable = Box::pin(not_refused(active, room_id, transaction_id)).await;
+    }
+    update
+}
+
 /// Why a message waits, from the error it was not sent with, as far as it
 /// tells.
 fn wait_reason(error: &matrix_sdk::Error) -> SendWaitReason {
@@ -1006,6 +1064,9 @@ fn wait_reason(error: &matrix_sdk::Error) -> SendWaitReason {
         error = inner;
     }
     if let Some(answer) = error.as_client_api_error() {
+        if answer.status_code.is_client_error() && !crate::error::by_homeserver(answer) {
+            return SendWaitReason::NoConnection;
+        }
         let code = answer.status_code.as_u16();
         return if matches!(code, 429 | 503) {
             SendWaitReason::Refused
@@ -1056,7 +1117,12 @@ pub(super) fn shown_state(
             error,
             is_recoverable,
         } => {
-            if let Some(reason) = failure(error, *is_recoverable) {
+            let held = message
+                .is_some_and(|message| queue.held_by.iter().any(|held| held.message == *message));
+            // Refused with a web page: failed once it is known that the
+            // homeserver meant it (`keep_going`).
+            let known = held || !with_a_page(error);
+            if let Some(reason) = failure(error, *is_recoverable).filter(|_| known) {
                 // A timeline opened since has the failure without its reason.
                 let known = queue
                     .held_by
@@ -1416,7 +1482,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 }
             }
             update = updates.recv() => match update {
-                Ok(update) => match update.update {
+                Ok(update) => match judged(&active, &update.room_id, update.update).await {
                     RoomSendQueueUpdate::NewLocalEvent(echo) => {
                         if let LocalEchoContent::Redaction { redacts, .. } = &echo.content {
                             let _ = active

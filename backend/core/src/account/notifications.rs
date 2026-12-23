@@ -651,9 +651,7 @@ pub(crate) async fn edited_deleted(
         // can say.
         Err(error)
             if indexed.is_some()
-                && error
-                    .as_client_api_error()
-                    .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404)) =>
+                && crate::error::refused_with(error.as_client_api_error(), &[403, 404]) =>
         {
             Ok(false)
         }

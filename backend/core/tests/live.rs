@@ -61,6 +61,9 @@ mod restarts;
 // What the homeserver did not take before Dirac was closed.
 #[path = "live/kept.rs"]
 mod kept;
+
+#[path = "live/offline.rs"]
+mod offline;
 // Deleting an account on its homeserver.
 #[path = "live/deactivate.rs"]
 mod deactivate;

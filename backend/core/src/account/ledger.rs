@@ -912,9 +912,7 @@ async fn read_in_record(room: &Room, event_id: &EventId) -> Judged {
             Err(error) => {
                 tracing::debug!(%error, "could not read the homeserver's record of notifications");
                 // Without a record (404) it never says more.
-                let none = error
-                    .as_client_api_error()
-                    .is_some_and(|error| error.status_code == 404);
+                let none = crate::error::refused_with(error.as_client_api_error(), &[404]);
                 if !none && error.may_pass() {
                     return Judged::Unknown;
                 }

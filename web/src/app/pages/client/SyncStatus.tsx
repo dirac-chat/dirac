@@ -160,7 +160,7 @@ function useSyncBanner(): ReactElement | null {
   }
   if (shown && lost) {
     return session.unreachable ? (
-      <TopBanner variant="Critical">{unreachableText(session.unreachable.message)}</TopBanner>
+      <TopBanner variant="Critical">{unreachableText(session.unreachable)}</TopBanner>
     ) : (
       <TopBanner variant="Warning">Connection Lost! Reconnecting...</TopBanner>
     );

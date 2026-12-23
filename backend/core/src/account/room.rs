@@ -782,9 +782,7 @@ impl Active {
         // A homeserver may not give the event whole, or not on its own.
         let withheld = match &loaded {
             Ok(read) => !read,
-            Err(error) => error
-                .as_client_api_error()
-                .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404)),
+            Err(error) => crate::error::refused_with(error.as_client_api_error(), &[403, 404]),
         };
         *last = Some(MembersFetched::since(started, loaded.is_err() && !withheld));
         if withheld {

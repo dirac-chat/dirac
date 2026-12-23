@@ -83,6 +83,7 @@ mod unread;
 mod verification;
 mod walks;
 mod warm;
+mod web_page;
 
 #[cfg(all(test, debug_assertions, target_arch = "x86_64", target_os = "linux"))]
 mod frames;

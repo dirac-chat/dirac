@@ -811,7 +811,9 @@ impl Verifications {
                 return;
             };
             let refused = error.as_client_api_error().is_some_and(|error| {
-                error.status_code.is_client_error() && error.status_code.as_u16() != 429
+                error.status_code.is_client_error()
+                    && error.status_code.as_u16() != 429
+                    && crate::error::by_homeserver(error)
             });
             if refused {
                 return;

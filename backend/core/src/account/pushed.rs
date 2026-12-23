@@ -971,9 +971,7 @@ impl Pushes {
 /// Whether the homeserver refused the pushed event for good: unknown to it
 /// (404) or not to be seen by the account (403). Anything else may pass.
 fn refused(error: &matrix_sdk::Error) -> bool {
-    error
-        .as_client_api_error()
-        .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404))
+    crate::error::refused_with(error.as_client_api_error(), &[403, 404])
 }
 
 fn failed(code: ErrorCode, what: &str) -> PushOutcome {
@@ -2485,11 +2483,7 @@ impl Active {
             .with_request_config(RequestConfig::short_retry())
             .await
         {
-            Err(error)
-                if error
-                    .as_client_api_error()
-                    .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404)) =>
-            {
+            Err(error) if crate::error::refused_with(error.as_client_api_error(), &[403, 404]) => {
                 Fresh::Refused
             }
             _ => Fresh::Failed(failed(ErrorCode::NotFound, "the room is not known")),

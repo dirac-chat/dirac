@@ -2365,6 +2365,7 @@ impl Inner {
     async fn client_on(&self, homeserver: &str, location: &str, exclusive: bool) -> Result<Client> {
         let builder = Client::builder()
             .homeserver_url(homeserver)
+            .media_fetcher(Arc::new(super::web_page::FilesOnly))
             // The backend requires simplified sliding sync; asking for it
             // outright keeps a restart from needing the network. Unstable
             // is the only version the SDK's sync loop speaks; see
