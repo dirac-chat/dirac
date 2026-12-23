@@ -6,10 +6,11 @@ use std::time::Duration;
 
 #[cfg(not(target_family = "wasm"))]
 use dirac_protocol::{BackendError, ErrorCode};
+use eyeball::SharedObservable;
 #[cfg(not(target_family = "wasm"))]
 use matrix_sdk::reqwest;
 use matrix_sdk::{
-    BoxFuture, Client, Error,
+    BoxFuture, Client, Error, TransmissionProgress,
     config::RequestConfig,
     media::{DefaultMediaFetcher, MediaFetcher, MediaRequestParameters},
     ruma::api::client::discovery::get_supported_versions,
@@ -78,9 +79,10 @@ impl MediaFetcher for FilesOnly {
         &'a self,
         client: &'a Client,
         request: &'a MediaRequestParameters,
+        progress: Option<SharedObservable<TransmissionProgress>>,
     ) -> BoxFuture<'a, Fetched> {
         Box::pin(async move {
-            let fetched = DefaultMediaFetcher.fetch_media_content(client, request);
+            let fetched = DefaultMediaFetcher.fetch_media_content(client, request, progress);
             Self::checked(client, fetched.await).await
         })
     }
@@ -90,10 +92,11 @@ impl MediaFetcher for FilesOnly {
         client: &'a Client,
         request: &'a MediaRequestParameters,
         config: RequestConfig,
+        progress: Option<SharedObservable<TransmissionProgress>>,
     ) -> BoxFuture<'a, Fetched> {
         Box::pin(async move {
-            let fetched =
-                DefaultMediaFetcher.fetch_media_content_with_config(client, request, config);
+            let fetched = DefaultMediaFetcher
+                .fetch_media_content_with_config(client, request, config, progress);
             Self::checked(client, fetched.await).await
         })
     }
