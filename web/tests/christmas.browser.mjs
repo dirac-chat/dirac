@@ -12,19 +12,14 @@ const on = 'html[data-christmas]';
 const tree = (view) => view.button('Christmas theme');
 const isOn = (view) => view.page.evaluate(() => 'christmas' in document.documentElement.dataset);
 const pressed = (view) => tree(view).getAttribute('aria-pressed');
-/** What moves now, the endless things of the app itself aside. */
+/** The names of the theme's animations that run now. */
 const moving = (view) =>
-  view.page.evaluate(
-    () =>
-      document
-        .getAnimations()
-        .filter(
-          ({ playState, effect }) =>
-            playState === 'running' &&
-            effect instanceof KeyframeEffect &&
-            (effect.target?.closest('[data-christmas-tab], [data-testid="christmas-flurry"]') ||
-              effect.pseudoElement)
-        ).length
+  view.page.evaluate(() =>
+    document
+      .getAnimations()
+      .filter(({ playState }) => playState === 'running')
+      .map((one) => (one instanceof CSSAnimation ? one.animationName : ''))
+      .filter((name) => /christmas/i.test(name))
   );
 
 /** Every element of the app with its place, and each list with how far it is scrolled. */
@@ -40,18 +35,26 @@ const layout = (view) =>
   );
 
 /**
- * The hats of the pictures in sight, and those of them that something cuts:
- * a box around them that hides what stands out of it.
+ * The hats of the pictures in sight, those of them that something cuts (a
+ * box around them that hides what stands out of it), and the text they cover.
  */
 const hats = (view) =>
   view.page.evaluate(() => {
     const all = [];
     const cut = [];
-    document.querySelectorAll('#root *, #portalContainer *').forEach((element) => {
+    const covered = [];
+    const lines = [];
+    const words = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (words.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(words.currentNode);
+      for (const box of range.getClientRects()) {
+        if (box.width > 0) lines.push({ box, node: words.currentNode });
+      }
+    }
+    document.querySelectorAll('body *').forEach((element) => {
       const hat = getComputedStyle(element, '::after');
-      // A message's hat, or a profile's: nothing else is drawn in these widths.
-      if (hat.width !== '31px' && hat.width !== '56px') return;
-      if (!hat.backgroundImage.startsWith('url("data:image/svg')) return;
+      if (hat.getPropertyValue('--christmas-hat') !== 'worn') return;
       const frame = element.getBoundingClientRect();
       const left = frame.left + parseFloat(hat.left);
       const top = frame.top + parseFloat(hat.top);
@@ -80,8 +83,21 @@ const hats = (view) =>
       ) {
         cut.push(name);
       }
+      // A profile lies over the messages itself.
+      const near = element.closest('[data-testid="timeline"]') ?? element.parentElement;
+      lines.forEach(({ box: line, node }) => {
+        if (element.contains(node) || !near?.contains(node)) return;
+        if (
+          line.left < box.right &&
+          line.right > box.left &&
+          line.top < box.bottom &&
+          line.bottom > box.top
+        ) {
+          covered.push(node.nodeValue);
+        }
+      });
     });
-    return { all, cut };
+    return { all, cut, covered };
   });
 
 await mainViewSuite((check) => {
@@ -141,9 +157,9 @@ await mainViewSuite((check) => {
     const { page } = view;
     const greeting = page.locator('[data-christmas-tab][data-hello=true]');
     await greeting.waitFor();
-    assert.ok((await moving(view)) > 0);
+    assert.ok((await moving(view)).length > 0);
     await greeting.waitFor({ state: 'detached' });
-    await eventually(() => moving(view), 0);
+    await eventually(() => moving(view), []);
     await view.openRoom('Harbor Plans');
     await page.waitForTimeout(1200);
     assert.equal(await greeting.count(), 0, 'not again');
@@ -152,7 +168,7 @@ await mainViewSuite((check) => {
     await page.mouse.move(700, 5);
     await page.evaluate(() => document.activeElement?.blur());
     await page.getByTestId('christmas-flurry').waitFor({ state: 'detached' });
-    await eventually(() => moving(view), 0, 'an idle window with the theme');
+    await eventually(() => moving(view), [], 'an idle window with the theme');
   });
 
   check(
@@ -181,7 +197,7 @@ await mainViewSuite((check) => {
       await tree(view).click();
       await page.locator(on).waitFor({ state: 'attached' });
       for (let look = 0; look < 12; look += 1) {
-        assert.equal(await moving(view), 0);
+        assert.deepEqual(await moving(view), []);
         assert.equal(await page.getByTestId('christmas-flurry').isVisible(), false);
         await page.waitForTimeout(100);
       }
@@ -228,8 +244,12 @@ await mainViewSuite((check) => {
     );
   }
 
-  for (const phone of [false, true]) {
-    check(`every hat is whole (${phone ? 'phone' : 'wide'})`, { now, phone }, async (view) => {
+  for (const [name, options] of [
+    ['wide', {}],
+    ['closest rows', { settings: { messageSpacing: '0' } }],
+    ['phone', { phone: true }],
+  ]) {
+    check(`every hat is whole, and over no text (${name})`, { now, ...options }, async (view) => {
       const { page } = view;
       await view.world('push', HARBOR, {
         id: '$oak',
@@ -239,9 +259,10 @@ await mainViewSuite((check) => {
       });
       await tree(view).evaluate((button) => button.click());
       const whole = async (kind, what) => {
-        const { all, cut } = await hats(view);
+        const { all, cut, covered } = await hats(view);
         assert.ok(all.includes(kind), `${what}: ${all}`);
         assert.deepEqual(cut, [], what);
+        assert.deepEqual(covered, [], `text under a hat ${what}`);
       };
       await view.row('Harbor Plans').click();
       await view.sees(view.message('See you at the pier'));
@@ -256,12 +277,12 @@ await mainViewSuite((check) => {
       await whole('message', 'at the start of the room');
 
       await view.timeline.getByRole('button', { name: 'Ada Quill' }).first().click();
-      await view.over.getByText('Mutual Rooms').first().waitFor();
+      await page.getByText('Mutual Rooms').first().waitFor();
       await page.waitForTimeout(400);
       await whole('profile', 'on a profile');
       await page.keyboard.press('Escape');
 
-      if (phone) return;
+      if (options.phone) return;
       // The first message of a thread stands right under the thread's name.
       await view.button('The dock survey is back Oak or pine?').click();
       await page.getByText('Oak or pine?', { exact: true }).last().waitFor();

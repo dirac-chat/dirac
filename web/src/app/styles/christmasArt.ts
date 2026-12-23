@@ -6,63 +6,108 @@ const svg = (width: number, height: number, inside: string, more = '') =>
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" ${more}>${inside}</svg>`
   );
 
-/**
- * A Santa hat for the upper left corner of a picture, its tip hanging over
- * the outer side. Its outline keeps the white fur apart from a white page or
- * a white picture.
- */
-export const HAT = svg(
-  72,
-  64,
-  `<defs>
-    <linearGradient id="r" x1="0.1" y1="0" x2="0.9" y2="1">
-      <stop offset="0" stop-color="#EE4A4C"/><stop offset="0.55" stop-color="#D32B33"/><stop offset="1" stop-color="#A81C27"/>
-    </linearGradient>
-    <linearGradient id="w" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF"/><stop offset="0.6" stop-color="#F6F8FA"/><stop offset="1" stop-color="#D3DCE4"/>
-    </linearGradient>
-    <radialGradient id="p" cx="0.38" cy="0.32" r="0.75">
-      <stop offset="0" stop-color="#FFFFFF"/><stop offset="0.6" stop-color="#F4F7F9"/><stop offset="1" stop-color="#CBD6DF"/>
-    </radialGradient>
-  </defs>
-  <g transform="rotate(-24 38 40)" stroke-linejoin="round">
-    <path d="M17 41C17 27 25 9 41 7.5C54 6.5 61 22 62 41Z" fill="url(#r)" stroke="#7E1620" stroke-width="1.4"/>
-    <path d="M41 7.5C27 4 13 12 9.5 28C13 30.5 16 30.5 19 28.5C22 21 29 17 38 17.5C44 17.5 46 10 41 7.5Z" fill="url(#r)" stroke="#7E1620" stroke-width="1.4"/>
-    <path d="M38 17.5C31 19.5 26 26 24.5 36" fill="none" stroke="#7E1620" stroke-width="1.5" stroke-linecap="round" opacity="0.55"/>
-    <path d="M49 14C53.5 20 55.5 27 56 34" fill="none" stroke="#FF8A86" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
-    <circle cx="13" cy="32" r="7.2" fill="url(#p)" stroke="#8D99A5" stroke-width="1.2"/>
-    <path d="M17 36.5C19.5 34.8 22 36.2 24 35.4C27 34 29.5 35.8 32 35.2C35 34.2 37 35.6 40 35.2C43 34.3 45.5 35.8 48 35.3C51 34.3 53.5 35.8 56 35.3C59 34.5 62 35 64 37C67.5 40.5 67 46 63.5 48.3C61 50 58.5 48.6 56 49.2C53 50.2 50.5 48.7 48 49.2C45 50.2 42.5 48.8 40 49.3C37 50.2 34.5 48.8 32 49.2C29 50.2 26.5 48.7 24 49.2C21.5 50 18.5 49.8 16 48C12.5 45.3 13 39 17 36.5Z" fill="url(#w)" stroke="#8D99A5" stroke-width="1.2"/>
-  </g>`
-);
+// --- Santa hats, in units of the picture that wears one: it is 0 to 100 in
+// both directions.
 
+const RED = '#D8343C';
+const FOLD = '#B3242F';
+const FUR = '#FFFFFF';
+const SHADE = '#DDE4EA';
+/** The band: straight with round ends, and a cool shade along its lower edge. */
+const band = (left: number, right: number, top: number, height: number) =>
+  `<rect x="${left}" y="${top}" width="${right - left}" height="${height}" rx="${
+    height / 2
+  }" fill="${SHADE}"/><rect x="${left}" y="${top}" width="${right - left}" height="${
+    height * 0.78
+  }" rx="${height * 0.39}" fill="${FUR}"/>`;
+const ball = (x: number, y: number) =>
+  `<circle cx="${x}" cy="${y}" r="10" fill="${SHADE}"/><circle cx="${x - 0.8}" cy="${
+    y - 1.2
+  }" r="8.6" fill="${FUR}"/>`;
+
+type Hat = {
+  /** What it takes of the space in and around the picture, its shadow too. */
+  box: { left: number; top: number; width: number; height: number };
+  turn: string;
+  cap: string;
+  fold: string;
+  fur: string;
+};
+const HATS = {
+  /** On the top edge, askew; the tip hangs beside the band. */
+  A: {
+    box: { left: -2, top: -57, width: 110, height: 78 },
+    turn: 'rotate(-8 50 0)',
+    cap: 'M10 0C15 -20 26 -44 48 -52C72 -60 93 -38 100 -8C96 -4 90 -3 86 -5C85 -9 84 -12 83 -14L82 0Z',
+    fold: 'M48 -52C72 -60 93 -38 100 -8C96 -4 90 -3 86 -5C82 -22 74 -33 60 -36C62 -43 57 -50 48 -52Z',
+    fur: band(2, 88, -9, 19) + ball(94, -1),
+  },
+  /** Over the whole top edge; the tip hangs down the right side. */
+  B: {
+    box: { left: -10, top: -54, width: 131, height: 84 },
+    turn: 'rotate(-4 50 0)',
+    cap: 'M3 0C8 -18 22 -42 46 -49C76 -57 101 -34 110 0C111 5 112 9 112 13C108 17 102 17 98 14C97 9 96 4 94 0Z',
+    fold: 'M46 -49C76 -57 101 -34 110 0C111 5 112 9 112 13C108 17 102 17 98 14C94 -8 82 -26 60 -31C62 -39 56 -47 46 -49Z',
+    fur: band(-7, 101, -8, 20) + ball(106, 18),
+  },
+  /** Over the left corner; the tip falls outside. */
+  C: {
+    box: { left: -29, top: -48, width: 120, height: 88 },
+    turn: 'rotate(-20 40 6)',
+    cap: 'M80 2C75 -18 62 -42 38 -49C8 -57 -16 -34 -24 -2C-20 2 -14 2 -10 0L-6 2Z',
+    fold: 'M38 -49C8 -57 -16 -34 -24 -2C-20 2 -14 2 -10 0C-6 -18 4 -29 24 -33C22 -40 28 -47 38 -49Z',
+    fur: band(-14, 90, -6, 20) + ball(-18, 4),
+  },
+} satisfies Record<string, Hat>;
+
+/** The hat that is worn. */
+const WORN: Hat = HATS.B;
+
+export const HAT_BOX = WORN.box;
+/** Its soft shadow is a few faint copies: a filter would slow scrolling. */
+export const HAT = (() => {
+  const { box, turn, cap, fold, fur } = WORN;
+  const shadow = [1, 3, 5]
+    .map(
+      (blur) =>
+        `<g transform="translate(0 1.6)" fill="#000" stroke="#000" stroke-width="${blur}" stroke-linejoin="round" opacity="0.1"><path d="${cap}"/>${fur.replace(
+          / fill="[^"]*"/g,
+          ''
+        )}</g>`
+    )
+    .join('');
+  return image(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box.left} ${box.top} ${box.width} ${box.height}" width="${box.width}" height="${box.height}"><g transform="${turn}">${shadow}<path d="${cap}" fill="${RED}"/><path d="${fold}" fill="${FOLD}"/>${fur}</g></svg>`
+  );
+})();
+
+// The bulbs end 9 px below the edge: the letters of a name with a topic under
+// it begin at 12.
 const LIGHTS = [
-  { x: 14, y: 0.8, color: '#E23C40', glow: '#FF6A62' },
-  { x: 40, y: 2.2, color: '#F2AE2E', glow: '#FFCB5C' },
-  { x: 66, y: 2.2, color: '#2FA468', glow: '#5FE0A0' },
-  { x: 92, y: 0.8, color: '#4C9BE0', glow: '#82C4FF' },
-  { x: 118, y: 0.8, color: '#F2AE2E', glow: '#FFCB5C' },
-  { x: 144, y: 2.2, color: '#E23C40', glow: '#FF6A62' },
-  { x: 170, y: 2.2, color: '#4C9BE0', glow: '#82C4FF' },
-  { x: 196, y: 0.8, color: '#2FA468', glow: '#5FE0A0' },
+  { x: 14, y: 0.6, color: '#E23C40', glow: '#FF6A62' },
+  { x: 40, y: 1.7, color: '#F2AE2E', glow: '#FFCB5C' },
+  { x: 66, y: 1.7, color: '#2FA468', glow: '#5FE0A0' },
+  { x: 92, y: 0.6, color: '#4C9BE0', glow: '#82C4FF' },
+  { x: 118, y: 0.6, color: '#F2AE2E', glow: '#FFCB5C' },
+  { x: 144, y: 1.7, color: '#E23C40', glow: '#FF6A62' },
+  { x: 170, y: 1.7, color: '#4C9BE0', glow: '#82C4FF' },
+  { x: 196, y: 0.6, color: '#2FA468', glow: '#5FE0A0' },
 ];
 export const GARLAND_WIDTH = 210;
-export const GARLAND_HEIGHT = 16;
+export const GARLAND_HEIGHT = 12;
 
-/** A string of small lights, one tile of it; small enough for the free strip above a header's title. */
+/** A string of small lights, one tile of it. */
 export const garland = (wire: string) =>
   svg(
     GARLAND_WIDTH,
     GARLAND_HEIGHT,
-    `<path d="M0 0C20 3.4 85 3.4 105 0C125 3.4 190 3.4 210 0" fill="none" stroke="${wire}" stroke-width="1.3"/>
+    `<path d="M0 0C20 2.6 85 2.6 105 0C125 2.6 190 2.6 210 0" fill="none" stroke="${wire}" stroke-width="1.1"/>
     ${LIGHTS.map(
       ({ x, y, color }) =>
-        `<rect x="${x - 1.6}" y="${y}" width="3.2" height="3" rx="0.8" fill="${wire}"/>
-        <path d="M${x - 2.5} ${y + 5}C${x - 2.5} ${y + 2.2} ${x + 2.5} ${y + 2.2} ${x + 2.5} ${
-          y + 5
-        }C${x + 2.5} ${y + 7.4} ${x + 1} ${y + 9} ${x} ${y + 9.4}C${x - 1} ${y + 9} ${x - 2.5} ${
-          y + 7.4
-        } ${x - 2.5} ${y + 5}Z" fill="${color}"/>
-        <ellipse cx="${x - 0.8}" cy="${y + 4.8}" rx="0.7" ry="1.2" fill="#fff" opacity="0.75"/>`
+        `<g transform="translate(${x} ${y}) scale(0.76)">
+          <rect x="-1.6" width="3.2" height="3" rx="0.8" fill="${wire}"/>
+          <path d="M-2.5 5C-2.5 2.2 2.5 2.2 2.5 5C2.5 7.4 1 9 0 9.4C-1 9 -2.5 7.4 -2.5 5Z" fill="${color}"/>
+        </g>`
     ).join('')}`,
     'preserveAspectRatio="none"'
   );
@@ -75,8 +120,8 @@ export const garlandShine = (from: 0 | 1, strength: number) =>
     LIGHTS.map(({ x, y, glow }, index) =>
       index % 2 === from
         ? `<radialGradient id="g${index}"><stop offset="0" stop-color="${glow}" stop-opacity="${strength}"/><stop offset="1" stop-color="${glow}" stop-opacity="0"/></radialGradient><circle cx="${x}" cy="${
-            y + 5.4
-          }" r="8" fill="url(#g${index})"/>`
+            y + 4.1
+          }" r="6" fill="url(#g${index})"/>`
         : ''
     ).join(''),
     'preserveAspectRatio="none"'
@@ -90,21 +135,20 @@ export const driftBehind = (snow: string) =>
     `<path d="M0 13C7 7.5 14 8.5 21 13C29 18 38 17.5 46 12.5C53 8 60 7.5 66 10.5V30H0Z" fill="${snow}"/>`,
     'preserveAspectRatio="none"'
   );
-export const driftBefore = (snow: string, edge: string) =>
+export const driftBefore = (snow: string) =>
   svg(
     66,
     16,
-    `<path d="M0 5C8 0.8 16 1.5 24 4.2C33 7.4 42 7 50 3.8C56 1.6 61 1.4 66 2.8V16H0Z" fill="${snow}"/>
-    <path d="M0 5C8 0.8 16 1.5 24 4.2C33 7.4 42 7 50 3.8C56 1.6 61 1.4 66 2.8" fill="none" stroke="${edge}" stroke-width="0.8"/>`,
+    `<path d="M0 5C8 0.8 16 1.5 24 4.2C33 7.4 42 7 50 3.8C56 1.6 61 1.4 66 2.8V16H0Z" fill="${snow}"/>`,
     'preserveAspectRatio="none"'
   );
 
+/** Two tiers, the upper one white with snow. */
 const pine = (x: number, y: number, size: number, tree: string, snow: string) =>
   `<g transform="translate(${x} ${y}) scale(${size})">
-    <rect x="-2" y="-6" width="4" height="8" fill="#5B4636"/>
-    <path d="M0 -46L9 -30H4.5L14 -17H7L18 -4H-18L-7 -17H-14L-4.5 -30H-9Z" fill="${tree}"/>
-    <path d="M0 -46L9 -30C6 -31.5 3.5 -28.5 0 -31C-3 -28.5 -6 -31.5 -9 -30Z" fill="${snow}"/>
-    <path d="M14 -17C10 -19 7.5 -16.5 4.5 -18.5L7.5 -26ZM-14 -17C-10 -19 -7.5 -16.5 -4.5 -18.5L-7.5 -26Z" fill="${snow}"/>
+    <rect x="-2" y="-6" width="4" height="8" fill="#7A5542"/>
+    <path d="M-1.8 -32Q0 -34.6 1.8 -32L15.4 -9Q17.2 -5 13.4 -5H-13.4Q-17.2 -5 -15.4 -9Z" fill="${tree}"/>
+    <path d="M-1.8 -45Q0 -47.6 1.8 -45L11.6 -25.4Q13 -21.8 9.6 -21.8H-9.6Q-13 -21.8 -11.6 -25.4Z" fill="${snow}"/>
   </g>`;
 
 type Scene = {
@@ -162,9 +206,9 @@ export const scene = ({ far, near, front, tree, farTree, snow, flake, wall, wind
       <path d="M758 157L795 130L832 157L826 160L795 138L764 160Z" fill="${snow}"/>
       <path d="M766 158L795 137L824 158Z" fill="${wall}"/>
       <path d="M804 126H816V123.5C813 121.5 807 121.5 804 123.5Z" fill="${snow}"/>
-      <rect x="773" y="163" width="13" height="12" rx="1.5" fill="${lit}"/><path d="M779.5 163V175M773 169H786" stroke="${wall}" stroke-width="1.4"/>
-      <rect x="804" y="163" width="13" height="12" rx="1.5" fill="${lit}"/><path d="M810.5 163V175M804 169H817" stroke="${wall}" stroke-width="1.4"/>
-      <path d="M791 188V170C791 166.5 799 166.5 799 170V188Z" fill="${lit}" opacity="0.35"/>
+      <rect x="773" y="163" width="13" height="12" rx="1.5" fill="${lit}"/>
+      <rect x="804" y="163" width="13" height="12" rx="1.5" fill="${lit}"/>
+      <path d="M791 188V170C791 166.5 799 166.5 799 170V188Z" fill="${snow}" opacity="0.35"/>
     </g>
     ${pine(706, 194, 1.35, tree, snow)}${pine(740, 190, 0.95, tree, snow)}${pine(
       868,

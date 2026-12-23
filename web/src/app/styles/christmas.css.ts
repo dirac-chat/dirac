@@ -6,6 +6,7 @@ import {
   GARLAND_HEIGHT,
   GARLAND_WIDTH,
   HAT,
+  HAT_BOX,
   driftBefore,
   driftBehind,
   garland,
@@ -47,29 +48,26 @@ globalStyle(dark, {
   },
 });
 
-// --- Santa hats, on the upper left corner: away from the name, the presence
-// dot and the face.
+// --- Santa hats, worn by the pictures of people: on the frame around the
+// picture, which cuts nothing off, and without the frame's size changing.
 
 const hat = { content: '', position: 'absolute', pointerEvents: 'none' } as const;
-const drawn = { backgroundImage: HAT, backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat' };
+/** The hat for a picture of `size` whose upper left corner is at `left`, `top` of its frame. */
+const worn = (size: number, left = 0, top = 0) => ({
+  ...hat,
+  // For the browser suite, which looks for what cuts a hat.
+  vars: { '--christmas-hat': 'worn' },
+  left: toRem(left + (HAT_BOX.left * size) / 100),
+  top: toRem(top + (HAT_BOX.top * size) / 100),
+  width: toRem((HAT_BOX.width * size) / 100),
+  height: toRem((HAT_BOX.height * size) / 100),
+  backgroundImage: HAT,
+  backgroundSize: '100% 100%',
+});
 
 globalStyle(`${on} ${AvatarBase}`, { position: 'relative' });
-globalStyle(`${on} ${AvatarBase}::after`, {
-  ...hat,
-  ...drawn,
-  top: toRem(-8),
-  left: toRem(-11),
-  width: toRem(31),
-  height: toRem(27.5),
-});
-globalStyle(`${on} ${UserAvatarContainer}::after`, {
-  ...hat,
-  ...drawn,
-  top: toRem(-21),
-  left: toRem(-15),
-  width: toRem(56),
-  height: toRem(49.8),
-});
+globalStyle(`${on} ${AvatarBase}::after`, worn(36, 0, 4));
+globalStyle(`${on} ${UserAvatarContainer}::after`, worn(58));
 
 // --- A string of lights along the top of the lists and pages, in the strip
 // their titles leave free: it lies over no message. Dialogs have none. It twinkles for a moment
@@ -122,9 +120,9 @@ export const Snowed = style({
     [`${on} &::before`]: snow(25),
     [`${on} &::after`]: snow(14),
     [`${light} &::before`]: { backgroundImage: driftBehind('#C3D6E1') },
-    [`${light} &::after`]: { backgroundImage: driftBefore('#FFFFFF', '#D5E3EB') },
+    [`${light} &::after`]: { backgroundImage: driftBefore('#FFFFFF') },
     [`${dark} &::before`]: { backgroundImage: driftBehind('#7F96A3') },
-    [`${dark} &::after`]: { backgroundImage: driftBefore('#DCE6EC', '#FFFFFF') },
+    [`${dark} &::after`]: { backgroundImage: driftBefore('#DCE6EC') },
   },
 });
 
@@ -171,13 +169,7 @@ export const WinterLogo = style({
   display: 'inline-flex',
   position: 'relative',
   selectors: {
-    [`${on} &::after`]: {
-      ...hat,
-      ...drawn,
-      top: toRem(4),
-      left: toRem(-9),
-      width: toRem(43),
-      height: toRem(38.2),
-    },
+    // Its ring wears it.
+    [`${on} &::after`]: worn(31, 28.5, 9),
   },
 });

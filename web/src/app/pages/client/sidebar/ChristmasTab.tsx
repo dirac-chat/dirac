@@ -51,36 +51,29 @@ const LIGHTS: [x: number, y: number, color: string][] = [
   [20, 15.6, '#FFD15C'],
 ];
 const STAR =
-  'M20 1.6L21.5 4.9L25.1 5.3L22.4 7.7L23.2 11.2L20 9.4L16.8 11.2L17.6 7.7L14.9 5.3L18.5 4.9Z';
+  'M20 0.8L21.8 4.5L25.9 5L22.9 7.8L23.7 11.8L20 9.8L16.3 11.8L17.1 7.8L14.1 5L18.2 4.5Z';
 
 function Tree() {
   return (
     <svg className={css.Tree} viewBox="0 0 40 40" aria-hidden focusable="false">
       <g className={css.Branches}>
-        <rect x="17.8" y="34" width="4.4" height="4.6" rx="1" fill="#8A5A3B" />
+        <rect x="18" y="33" width="4" height="5.6" rx="1" fill="#8A5A3B" />
+        <path d="M18.4 18.6Q20 16.6 21.6 18.6L33.2 32Q35 35 32 35H8Q5 35 6.8 32Z" fill="#1D7249" />
         <path
-          d="M20 18L33.6 33.2Q34.8 35.4 32.4 35.4H7.6Q5.2 35.4 6.4 33.2Z"
-          fill="#1F7A4C"
-          strokeLinejoin="round"
+          d="M18.4 12.2Q20 10.2 21.6 12.2L30.6 24Q32.2 26.8 29.4 26.8H10.6Q7.8 26.8 9.4 24Z"
+          fill="#25885A"
         />
         <path
-          d="M9 30.6Q20 35 31.3 30.6L33.6 33.2Q34.8 35.4 32.4 35.4H7.6Q5.2 35.4 6.4 33.2Z"
-          fill="#17613C"
+          d="M18.4 7.4Q20 5.4 21.6 7.4L27.6 16.2Q29 18.8 26.4 18.8H13.6Q11 18.8 12.4 16.2Z"
+          fill="#30A06C"
         />
-        <path d="M20 11.5L30.6 25Q31.6 27 29.6 27H10.4Q8.4 27 9.4 25Z" fill="#26895A" />
-        <path
-          d="M11.6 22.2Q20 26 28.4 22.2L30.6 25Q31.6 27 29.6 27H10.4Q8.4 27 9.4 25Z"
-          fill="#1B6E45"
-        />
-        <path d="M20 6L27.4 17Q28.2 18.8 26.4 18.8H13.6Q11.8 18.8 12.6 17Z" fill="#2F9A66" />
         {LIGHTS.map(([x, y, color]) => (
-          <circle key={`${x}`} cx={x} cy={y} r="1.7" fill={color} opacity="0.75" />
+          <circle key={`${x}`} cx={x} cy={y} r="1.8" fill={color} opacity="0.7" />
         ))}
         {LIGHTS.map(([x, y, color], index) => (
           <g key={`${x}`} className={css.Light} style={{ '--turn': index } as CSSProperties}>
             <circle cx={x} cy={y} r="3.6" fill={color} opacity="0.35" />
             <circle cx={x} cy={y} r="1.9" fill={color} />
-            <circle cx={x - 0.5} cy={y - 0.6} r="0.6" fill="#FFFFFF" opacity="0.9" />
           </g>
         ))}
         <radialGradient id="christmas-shine">
@@ -95,8 +88,8 @@ function Tree() {
           className={css.Star}
           d={STAR}
           fill="#FFC93C"
-          stroke="#D99A17"
-          strokeWidth="0.8"
+          stroke="#FFC93C"
+          strokeWidth="1"
           strokeLinejoin="round"
         />
       </g>
