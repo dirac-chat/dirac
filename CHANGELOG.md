@@ -9,6 +9,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A restart from the settings or the tray menu, for a new proxy or an update, keeps the last words of a draft and the window's place and size, and can no longer sign you out when it falls into the moment your session is renewed.
 - On Linux, the same holds when you log out or shut down while Dirac is open.
 - On macOS, Dirac loads its window again, in the room you had open, when the system ended the page in it, for example because memory was short. The window stayed blank until you restarted Dirac, and in the menu bar no notifications came any more.
+- On Linux desktops that start their notification program only when it is needed, as those with dunst, mako or Xfce do, Dirac starts it and shows its notifications. It showed none until another app had sent one.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

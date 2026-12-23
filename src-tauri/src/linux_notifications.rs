@@ -179,22 +179,45 @@ struct Daemon {
 }
 
 impl Daemon {
+    /// The server that runs now. Where none does, the bus is asked to start
+    /// the one that is installed, as a call to its name would: smaller
+    /// desktops (dunst, mako, Xfce's) run theirs only from the first
+    /// notification on.
     async fn lookup(connection: &zbus::Connection) -> Result<Self, zbus::Error> {
-        let owner = connection
-            .call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "GetNameOwner",
-                &(BUS_NAME,),
-            )
-            .await?
-            .body()
-            .deserialize()?;
+        let owner = match Self::owner(connection).await {
+            Err(zbus::Error::MethodError(..) | zbus::Error::FDO(_)) => {
+                Self::ask_bus(connection, "StartServiceByName", &(BUS_NAME, 0u32)).await?;
+                Self::owner(connection).await?
+            }
+            owner => owner?,
+        };
         Ok(Self {
             server: connection.server_guid().to_string(),
             owner,
         })
+    }
+
+    async fn owner(connection: &zbus::Connection) -> Result<String, zbus::Error> {
+        Self::ask_bus(connection, "GetNameOwner", &(BUS_NAME,))
+            .await?
+            .body()
+            .deserialize()
+    }
+
+    async fn ask_bus(
+        connection: &zbus::Connection,
+        method: &str,
+        body: &(impl serde::Serialize + zbus::DynamicType + Sync),
+    ) -> Result<zbus::Message, zbus::Error> {
+        connection
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                method,
+                body,
+            )
+            .await
     }
 
     async fn call(
@@ -730,6 +753,96 @@ mod tests {
             account: account.to_owned(),
             room_id: room.to_owned(),
         }
+    }
+
+    /// The server of the test below, which the bus starts.
+    #[test]
+    #[ignore = "a notification server, started by a bus"]
+    fn serves_once_the_bus_starts_it() {
+        tauri::async_runtime::block_on(async {
+            let _bus = zbus::connection::Builder::session()
+                .name(BUS_NAME)
+                .build()
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+    }
+
+    /// On a bus of its own, where there is a `dbus-daemon`.
+    #[test]
+    fn a_server_that_does_not_run_yet_is_started() {
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Command, Stdio},
+        };
+        let dir = std::env::temp_dir().join(format!("dirac-bus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<busconfig><type>session</type><listen>unix:dir={0}</listen>\
+                 <servicedir>{0}</servicedir><policy context=\"default\">\
+                 <allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let started = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address"])
+            .stdout(Stdio::piped())
+            .spawn();
+        let Ok(mut daemon) = started else {
+            println!("skipped: there is no dbus-daemon");
+            return;
+        };
+        // Kept to the end: the server it starts writes there too.
+        let mut said = BufReader::new(daemon.stdout.take().unwrap());
+        let mut address = String::new();
+        said.read_line(&mut address).unwrap();
+        let found = |address: &str| {
+            let address = address.trim().to_owned();
+            let look = async move {
+                let bus = zbus::connection::Builder::address(address.as_str())
+                    .build()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let daemon = Daemon::lookup(&bus).await;
+                daemon.map_err(|error| error.to_string())
+            };
+            tauri::async_runtime::block_on(async {
+                tokio::time::timeout(DEADLINE, look)
+                    .await
+                    .unwrap_or_else(|_| Err("the bus does not answer".to_owned()))
+            })
+        };
+        // None is installed.
+        let none = found(&address);
+        let service = format!(
+            "[D-BUS Service]\nName={BUS_NAME}\nExec=\"{}\" --ignored --exact {}\n",
+            std::env::current_exe().unwrap().display(),
+            "linux_notifications::tests::serves_once_the_bus_starts_it"
+        );
+        std::fs::write(dir.join("notifications.service"), service).unwrap();
+        let reread = Command::new("dbus-send")
+            .arg(format!("--bus={}", address.trim()))
+            .args(["--print-reply", "--dest=org.freedesktop.DBus", "/"])
+            .arg("org.freedesktop.DBus.ReloadConfig")
+            .output();
+        let one = found(&address);
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        let refused = none.unwrap_err();
+        assert!(refused.contains("ServiceUnknown"), "{refused}");
+        assert!(
+            reread.is_ok_and(|said| said.status.success()),
+            "the bus did not look for its services again"
+        );
+        assert!(one.unwrap().owner.starts_with(':'));
     }
 
     #[test]
