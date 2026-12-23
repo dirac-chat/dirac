@@ -23,13 +23,13 @@ function NameRow() {
   const { room, can, what } = useRoomHere();
   const change = useChangeState();
   const saving = useAct();
-  const name = textOf(useStateContent(StateEvent.RoomName), 'name');
+  const content = useStateContent(StateEvent.RoomName);
   return (
     <EditableProvider value={can.stateEvent(StateEvent.RoomName)}>
       <Row title="Name" below>
         <TextValue
           label={`Name of the ${what}`}
-          value={name}
+          value={content && textOf(content, 'name')}
           placeholder={room.name}
           problem={saving.problem}
           busy={saving.busy}
@@ -69,8 +69,8 @@ function TopicRow() {
       under={
         <TextValue
           label={`Topic of the ${what}`}
-          value={topic}
-          placeholder="What is it about?"
+          value={content && topic}
+          placeholder={content && 'What is it about?'}
           lines={4}
           problem={saving.problem}
           busy={saving.busy}

@@ -507,7 +507,7 @@ export function TextField({
  */
 export function TextValue({
   label,
-  value,
+  value: known,
   placeholder,
   save = 'Save',
   note,
@@ -518,8 +518,8 @@ export function TextValue({
   onChange,
 }: {
   label: string;
-  /** What is kept now. */
-  value: string;
+  /** What is kept now; undefined until that is known, and nothing can be typed before. */
+  value: string | undefined;
   placeholder?: string;
   save?: string;
   note?: ReactNode;
@@ -532,6 +532,7 @@ export function TextValue({
   onChange?: (value: string) => void;
 }) {
   const editable = useEditable();
+  const value = known ?? '';
   const [typed, setTyped] = useState<string>();
   const [before, setBefore] = useState(value);
   const noteId = useId();
@@ -580,7 +581,7 @@ export function TextValue({
     'aria-invalid': !!problem || undefined,
     placeholder,
     value: shown,
-    readOnly: busy,
+    readOnly: busy || known === undefined,
   } as const;
   return (
     <form
