@@ -124,7 +124,7 @@ const run = async (page) => {
   const replyName = () =>
     message('answering the sails').locator(`[data-event-id="${crimson}"] b`).first();
   const openGallery = async () => {
-    await page.getByRole('link', { name: 'Gallery', exact: true }).click();
+    await page.locator(`[data-room-id="${gallery}"]`).first().click();
     await message('answering the sails').waitFor(PATIENCE);
   };
   await openGallery();
