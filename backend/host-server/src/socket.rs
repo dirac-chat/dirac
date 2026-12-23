@@ -27,12 +27,9 @@ use axum::{
 };
 use dirac_core::protocol::{Down, Up};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
-use tokio::{
-    sync::{broadcast, mpsc},
-    time::Instant,
-};
+use tokio::{sync::mpsc, time::Instant};
 
-use crate::{Server, Session, auth::Auth};
+use crate::{Server, Session};
 
 /// How many messages at most go to a tab in one frame.
 const BATCH: usize = 512;
@@ -70,32 +67,9 @@ async fn run(server: Arc<Server>, session: String, socket: WebSocket, patience: 
         // Nobody to tell once the socket is gone.
         let _ = sink.send(Out::Down(down));
     }));
-    let mut closing = server.closing.subscribe();
-    let mut signed_out = server.signed_out.subscribe();
-    let key = Auth::session_key(&session);
+    let over = server.over(session);
     let heard = Mutex::new(Instant::now());
     tracing::debug!("a tab attached");
-
-    // The server stops, or the session was signed out.
-    let over = async {
-        loop {
-            tokio::select! {
-                _ = closing.wait_for(|closing| *closing) => return,
-                gone = signed_out.recv() => {
-                    let ours = match gone {
-                        Ok(gone) => gone == key,
-                        // Missed which: whether this one still stands says.
-                        Err(broadcast::error::RecvError::Lagged(_)) => !server.auth.check(&session),
-                        Err(broadcast::error::RecvError::Closed) => true,
-                    };
-                    tracing::debug!(ours, "a session was signed out");
-                    if ours {
-                        return;
-                    }
-                }
-            }
-        }
-    };
 
     let writer = async {
         let mut ping = tokio::time::interval(PING_EVERY);
@@ -163,7 +137,9 @@ async fn run(server: Arc<Server>, session: String, socket: WebSocket, patience: 
         }
     };
 
+    // In this order: nothing a tab sends is taken in once it is over.
     let told = tokio::select! {
+        biased;
         () = over => true,
         () = writer => false,
         () = reader => false,
@@ -206,6 +182,7 @@ async fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::Auth;
     use axum::{Router, routing::get};
     use dirac_core::{Backend, host::native::DirHost};
     use tokio_tungstenite::tungstenite;
@@ -215,19 +192,30 @@ mod tests {
     /// A tab on a server of its own, which gives up one that reads nothing
     /// after `patience`, and what hears when the server let go of the tab.
     async fn tab(patience: Duration) -> (Arc<Server>, Tab, mpsc::UnboundedReceiver<()>) {
+        tab_after(patience, |_, _| ()).await
+    }
+
+    /// [`tab`], whose socket opens once `first` was done with the server and
+    /// the tab's session.
+    async fn tab_after(
+        patience: Duration,
+        first: impl FnOnce(&Server, &str),
+    ) -> (Arc<Server>, Tab, mpsc::UnboundedReceiver<()>) {
         let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
         let host = Arc::new(DirHost::new(dir.join("data"), "Dirac test"));
         let backend = Backend::start(host.clone()).await.unwrap();
         let assets: crate::web::Assets =
             Arc::new(|path| (path == "index.html").then(|| b"<html><head></head></html>".to_vec()));
         let server = Server::for_tabs(backend, host, &dir.join("tabs"), 0, assets).unwrap();
+        let session = server.auth.new_session();
+        first(&server, &session);
         let (left, hears) = mpsc::unbounded_channel();
         let served = server.clone();
         let app = Router::new().route(
             "/",
             get(move |ws: WebSocketUpgrade| async move {
                 ws.on_upgrade(move |socket| async move {
-                    run(served, "session".to_owned(), socket, patience).await;
+                    run(served, session, socket, patience).await;
                     let _ = left.send(());
                 })
             }),
@@ -293,6 +281,20 @@ mod tests {
                 answered += batch.len();
             }
         }
+    }
+
+    /// A browser signs out in one tab while another of its tabs connects:
+    /// that one closes too, whichever came first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tab_that_connects_as_its_browser_signs_out_is_let_go_of() {
+        let sign_out = |server: &Server, session: &str| {
+            let _ = server.auth.sign_out(session);
+            let _ = server.signed_out.send(Auth::session_key(session));
+        };
+        let (_server, mut tab, mut hears) = tab_after(Duration::from_secs(600), sign_out).await;
+        assert!(let_go(&mut hears, Duration::from_secs(5)).await);
+        let closed = tab.next().await.unwrap().unwrap();
+        assert!(closed.is_close(), "{closed}");
     }
 
     /// The server stops, or the app's tabs are turned off: a tab that reads

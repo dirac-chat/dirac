@@ -506,6 +506,41 @@ impl Server {
             .find_map(|token| Some((token.to_owned(), self.auth.live(token)?)))
     }
 
+    /// Resolves once what a page of `session` holds open is over: the server
+    /// stops, or the session was signed out, also before this was asked.
+    pub(crate) fn over(
+        self: &Arc<Self>,
+        session: String,
+    ) -> impl Future<Output = ()> + Send + use<> {
+        let server = self.clone();
+        let mut closing = server.closing.subscribe();
+        let mut signed_out = server.signed_out.subscribe();
+        use tokio::sync::broadcast::error::RecvError;
+        async move {
+            let key = auth::Auth::session_key(&session);
+            // Heard of from the subscription on; before it, this says.
+            if !server.auth.check(&session) {
+                return;
+            }
+            loop {
+                tokio::select! {
+                    _ = closing.wait_for(|closing| *closing) => return,
+                    gone = signed_out.recv() => {
+                        let ours = match gone {
+                            Ok(gone) => gone == key,
+                            // Missed which: whether this one still stands says.
+                            Err(RecvError::Lagged(_)) => !server.auth.check(&session),
+                            Err(RecvError::Closed) => true,
+                        };
+                        if ours {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
         #[cfg(feature = "turn")]
