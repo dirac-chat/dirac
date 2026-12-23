@@ -178,6 +178,22 @@ await signInSuite((check) => {
     await view.inside();
   });
 
+  check('the focus comes back to where it was when a login is refused', {}, async (view) => {
+    const { keyboard } = view.page;
+    await view.username.fill('robin');
+    await view.password.fill('horse');
+    await keyboard.press('Enter');
+    await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+    await eventually(() => view.focused(), 'Password');
+    await view.button('Login').focus();
+    await keyboard.press('Enter');
+    await eventually(async () => (await view.asked('auth.loginPassword')).length, 2);
+    await eventually(() => view.focused(), 'Login');
+    await view.password.fill(PASSWORD);
+    await keyboard.press('Enter');
+    await view.inside();
+  });
+
   check(
     'a homeserver is chosen by typing, by Enter and from the list',
     { start: { servers } },

@@ -31,6 +31,7 @@ import {
 import { BackendError } from '../../../../backend/client';
 import { useAuthFlow } from '../authFlow';
 import { useKeptFields } from '../keptFields';
+import { useSentFrom } from '../useSentFrom';
 import { DIALOG_START } from '../../../utils/dialogFocus';
 
 export function ResetPasswordComplete({ email }: { email?: string }) {
@@ -120,6 +121,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
   const resetPending =
     resetState.status === AsyncStatus.Loading ||
     (resetState.status === AsyncStatus.Success && resetState.data);
+  const letGoOfFocus = useSentFrom(!!resetPending);
   // Synchronous guard for rapid double-taps or keyboard submits before
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
   const submittingRef = useRef(false);
@@ -153,9 +155,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
       return;
     }
     setEmail(address);
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
+    letGoOfFocus();
     submittingRef.current = true;
     reset(address, password).then(
       (completed) => {

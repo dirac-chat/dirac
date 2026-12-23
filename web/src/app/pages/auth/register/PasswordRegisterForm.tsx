@@ -45,6 +45,7 @@ import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerificationState';
 import { useKeptFields } from '../keptFields';
 import { useHandOver } from '../leftLogin';
+import { useSentFrom } from '../useSentFrom';
 import { useServerPending } from '../../../hooks/useAuthServer';
 
 const TOKEN = 'm.login.registration_token';
@@ -188,6 +189,7 @@ export function PasswordRegisterForm({
   const registerPending =
     registerState.status === AsyncStatus.Loading ||
     (registered !== undefined && (!registered.signedIn || !switchFailure));
+  const letGoOfFocus = useSentFrom(registerPending);
   // Synchronous guard for rapid double-taps or keyboard submits before
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
   const submittingRef = useRef(false);
@@ -237,9 +239,7 @@ export function PasswordRegisterForm({
       usernameInput.focus();
       return;
     }
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
+    letGoOfFocus();
     submittingRef.current = true;
     register({
       username,

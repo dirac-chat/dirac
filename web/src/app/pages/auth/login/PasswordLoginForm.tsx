@@ -56,6 +56,7 @@ import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
 import { useKeptFields } from '../keptFields';
 import { useHandOver } from '../leftLogin';
+import { useSentFrom } from '../useSentFrom';
 
 function UsernameHint({ server }: { server: string }) {
   const [anchor, setAnchor] = useState<RectCords>();
@@ -163,6 +164,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
     // Until the account opens; a switch that failed gives the form
     // back, with why.
     (loginState.status === AsyncStatus.Success && !switchFailure);
+  const letGoOfFocus = useSentFrom(loginPending);
 
   // Synchronous guard for rapid double-taps or keyboard submits before
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
@@ -200,9 +202,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
     const pickedServer = new URL(info.baseUrl).host;
     const otherServer =
       mxIdServer && mxIdServer !== server && mxIdServer !== pickedServer ? mxIdServer : undefined;
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
+    letGoOfFocus();
     submittingRef.current = true;
     startLogin({
       server: lookedUpServer,
