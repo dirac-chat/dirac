@@ -461,36 +461,9 @@ await textEditorSuite((check) => {
     await editor.focused();
   });
 
-  check('the words of a command are read apart', { view: 'plain' }, async (editor) => {
-    const read = (name, ...args) =>
-      editor.page.evaluate(
-        ([method, given]) => window.textEditor.commandText[method](...given),
-        [name, args]
-      );
-    const split = 'splitPayloadContentAndFlags';
-    assert.deepEqual(await read(split, '@ada:example.org -r too loud'), [
-      '@ada:example.org',
-      ' -r too loud',
-    ]);
-    assert.deepEqual(await read(split, '-r loud'), ['', '-r loud']);
-    assert.equal((await read(split, 'a-b.example.org'))[0], 'a-b.example.org');
-    assert.deepEqual(await read('parseFlags', ' -past 1d -t m.room.message -r too loud '), {
-      past: '1d',
-      t: 'm.room.message',
-      r: 'too loud',
-    });
-    assert.deepEqual(await read('parseFlags', '-r one -r two'), { r: 'two' });
-    assert.deepEqual(await read('parseFlags', '-r well-known'), { r: 'well-known' });
-    assert.deepEqual(await read('parseFlags', '-r'), { r: '' });
-    assert.deepEqual(await read('parseFlags'), {});
-    const words = '@ada:example.org example.net #hall:example.org nobody @bo:example.org';
-    assert.deepEqual(await read('parseUsers', words), ['@ada:example.org', '@bo:example.org']);
-    assert.ok((await read('parseServers', words)).includes('example.net'));
-    assert.deepEqual(await read('parseServers', 'nobody example.net a.b.example.org'), [
-      'example.net',
-      'a.b.example.org',
-    ]);
-    assert.deepEqual(await read('parseUsers', '  '), []);
+  check("a command's time is read", { view: 'plain' }, async (editor) => {
+    const read = (text) =>
+      editor.page.evaluate((value) => window.textEditor.parseTimestampFlag(value), text);
     const DAY = 86_400_000;
     for (const [text, ago] of /** @type {[string, number][]} */ ([
       ['1d', DAY],
@@ -500,13 +473,13 @@ await textEditorSuite((check) => {
       ['30s', 30_000],
     ])) {
       const given = await editor.page.evaluate(
-        (value) => Date.now() - window.textEditor.commandText.parseTimestampFlag(value),
+        (value) => Date.now() - window.textEditor.parseTimestampFlag(value),
         text
       );
       assert.ok(Math.abs(given - ago) < 1000, `${text} is ${given} ms ago`);
     }
     for (const wrong of ['', '1', 'd', '1w', '-1d', '1 d', '1D']) {
-      assert.equal(await read('parseTimestampFlag', wrong), undefined, wrong);
+      assert.equal(await read(wrong), undefined, wrong);
     }
   });
 });

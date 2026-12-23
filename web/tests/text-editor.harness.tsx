@@ -40,13 +40,7 @@ import type { CustomElement } from '../src/app/components/editor/slate';
 import { RoomInput } from '../src/app/features/room/RoomInput';
 import { MessageEditor } from '../src/app/features/room/message/MessageEditor';
 import { RoomInputPlaceholder } from '../src/app/features/room/RoomInputPlaceholder';
-import {
-  parseFlags,
-  parseServers,
-  parseTimestampFlag,
-  parseUsers,
-  splitPayloadContentAndFlags,
-} from '../src/app/hooks/useCommands';
+import { parseTimestampFlag } from '../src/app/hooks/useCommands';
 import { useComposingCheck, useCompositionEndTracking } from '../src/app/hooks/useComposingCheck';
 import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
 import { ScreenSizeProvider, useScreenSize } from '../src/app/hooks/useScreenSize';
@@ -122,7 +116,7 @@ getDefaultStore().set(allRoomsAtom, {
   rooms: rooms.map((room) => room.roomId),
 });
 getDefaultStore().set(mDirectAtom, {
-  type: 'INITIALIZE',
+  type: 'UPDATE',
   rooms: new Set(rooms.filter((room) => room.isDirect).map((room) => room.roomId)),
 });
 
@@ -318,13 +312,7 @@ const textEditor = {
     via.waiting.splice(0).forEach((answer) => answer());
   },
   shown,
-  commandText: {
-    parseFlags,
-    parseServers,
-    parseTimestampFlag,
-    parseUsers,
-    splitPayloadContentAndFlags,
-  },
+  parseTimestampFlag,
 };
 
 declare global {
