@@ -173,16 +173,16 @@ const run = async () => {
   await openSettings(page, 'Privacy');
   const people = settingRow(page, 'people');
   await people.getByRole('textbox').fill(noisy.userId);
-  await people.getByRole('button', { name: 'Add and block' }).click();
+  await people.getByRole('button', { name: 'Add as: Blocked', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Mentions quiet', exact: true }).click();
+  await people.getByRole('button', { name: 'Add', exact: true }).click();
   const flag = (what, on) =>
     settingsOf(page)
       .locator(`[data-row="${noisy.userId}"]`)
       .locator(`[aria-pressed="${on}"]`)
       .and(page.getByRole('button', { name: new RegExp(`: ${what}$`) }));
   // Only their mentions: what they write stays.
-  await flag('Mentions quiet', false).click(PATIENCE);
   await flag('Mentions quiet', true).waitFor(PATIENCE);
-  await flag('Blocked', true).click(PATIENCE);
   await flag('Blocked', false).waitFor(PATIENCE);
   await shot('desktop-settings-blocked');
   await page.keyboard.press('Escape');

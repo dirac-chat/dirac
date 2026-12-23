@@ -41,6 +41,8 @@ export type SettingsPlaceControl = {
   stepBack: () => void;
   /** Leaves the settings for the page under them, however many were opened. */
   close: () => void;
+  /** Leaves them the same way and then goes on: Back from there leads to that page. */
+  closeThen: (goOn: () => void) => void;
 };
 
 /**
@@ -74,12 +76,17 @@ export const useSettingsPlace = (): SettingsPlaceControl => {
       const { idx } = (window.history.state ?? {}) as { idx?: unknown };
       return typeof idx === 'number' && idx >= depth ? depth : 0;
     };
-    const leave = (steps: (own: number) => number) =>
+    const leave = (steps: (own: number) => number, goOn?: () => void) =>
       navigateAfterModalHistory(() => {
         const at = latest.current;
-        if (!settingsAddress(at.search)) return;
+        if (!settingsAddress(at.search)) {
+          goOn?.();
+          return;
+        }
         const own = ownEntries();
         if (own > 0) {
+          // Once the router has seen where the step led.
+          if (goOn) window.addEventListener('popstate', () => setTimeout(goOn), { once: true });
           navigate(-steps(own));
           return;
         }
@@ -87,6 +94,7 @@ export const useSettingsPlace = (): SettingsPlaceControl => {
           replace: true,
           state: { ...at.state, [ENTRY]: undefined },
         });
+        goOn?.();
       });
     return {
       open: (address = {}) => go(address),
@@ -107,6 +115,7 @@ export const useSettingsPlace = (): SettingsPlaceControl => {
       },
       stepBack: () => leave(() => 1),
       close: () => leave((own) => own),
+      closeThen: (goOn) => leave((own) => own, goOn),
     };
   }, [navigate]);
 };

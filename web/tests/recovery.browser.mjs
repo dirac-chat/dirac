@@ -120,7 +120,7 @@ const provider = await accountManagement();
 
 /** Signs devices of the account out over the homeserver's API, with the password. */
 const signOutOutside = async (deviceIds) => {
-  const { access_token: token, oneid: own } = await (
+  const { access_token: token, device_id: own } = await (
     await fetch(`${homeserver}/_matrix/client/v3/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -280,7 +280,8 @@ const run = async () => {
   await current.getByRole('button', { name: /^Name and details of / }).click();
   await current.getByRole('textbox', { name: /^Name of / }).fill('Harbor laptop');
   await current.getByRole('button', { name: 'Save', exact: true }).click();
-  await current.getByText('Harbor laptop', { exact: true }).waitFor(PATIENCE);
+  // Its row says beside the name which device this is.
+  await current.getByText(/^Harbor laptop\b/).waitFor(PATIENCE);
   const listed = await outside.get('/devices');
   assert.ok(listed.devices.some((entry) => entry.display_name === 'Harbor laptop'));
 
@@ -428,8 +429,8 @@ const run = async () => {
       // eslint-disable-next-line no-await-in-loop
       const removal = await opened(() => tile.getByRole('button', { name: /^Log out / }).click());
       assert.equal(removal.pathname, pageAt.pathname);
-      assert.equal(removal.searchParams.get('action'), 'org.matrix.onedelete');
-      assert.equal(removal.searchParams.get('oneid'), id);
+      assert.equal(removal.searchParams.get('action'), 'org.matrix.device_delete');
+      assert.equal(removal.searchParams.get('device_id'), id);
     }
     assert.equal(await settingsOf(second).getByText('Log out several devices').count(), 0);
     // The suite signs them out where the provider would.
@@ -556,7 +557,7 @@ const damaged = async () => {
     await context.route('**/_matrix/client/v3/keys/query', async (route) => {
       const response = await route.fetch();
       const body = await response.json();
-      if (serveBroken && route.request().postDataJSON()?.onekeys?.[userId]) {
+      if (serveBroken && route.request().postDataJSON()?.device_keys?.[userId]) {
         body.master_keys = { ...body.master_keys, [userId]: broken.master };
         body.self_signing_keys = { ...body.self_signing_keys, [userId]: broken.selfSigning };
         body.user_signing_keys = { ...body.user_signing_keys, [userId]: broken.userSigning };
@@ -607,7 +608,7 @@ const damaged = async () => {
 
   // Nothing was put on the homeserver: it still has no identity of the
   // account.
-  const served = await outside.post('/keys/query', { onekeys: { [userId]: [] } });
+  const served = await outside.post('/keys/query', { device_keys: { [userId]: [] } });
   assert.equal(served.master_keys?.[userId], undefined, 'an identity was uploaded');
   assert.deepEqual(errors, []);
 };
@@ -627,7 +628,7 @@ const firstSetupFromSidebar = async () => {
     await context.addInitScript(() => {
       delete window.SharedWorker;
     });
-    await context.route('**/_matrix/client/v3/keys/onesigning/upload', async (route) => {
+    await context.route('**/_matrix/client/v3/keys/device_signing/upload', async (route) => {
       if (refused > 0) {
         await route.continue();
         return;

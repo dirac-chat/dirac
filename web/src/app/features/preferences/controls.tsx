@@ -592,14 +592,20 @@ export function TextValue({
 }) {
   const editable = useEditable();
   const [typed, setTyped] = useState<string>();
+  const [before, setBefore] = useState(value);
   const noteId = useId();
   const typing = useRef<HTMLElement>(null);
+  if (before !== value) {
+    setBefore(value);
+    // What was saved from here follows what is kept, as an untouched field does.
+    if (typed !== undefined && [before, value].includes(typed.trim())) setTyped(undefined);
+  }
   const shown = typed ?? value;
   const changed = shown.trim() !== value;
-  // What is kept is nothing that Escape could lose.
+  // What is kept is nothing that Escape could lose, also what arrives later.
   useEffect(() => {
     if (!changed) markSaved(typing.current);
-  }, [changed]);
+  }, [changed, value]);
   if (!editable) return <PlainValue>{value || placeholder}</PlainValue>;
   const type = (next: string | undefined) => {
     setTyped(next);

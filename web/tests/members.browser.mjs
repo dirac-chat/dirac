@@ -254,7 +254,7 @@ const run = async (page) => {
   await settingsOf(page)
     .getByRole('button', { name: /^Who can join: / })
     .click(PATIENCE);
-  await page.getByRole('menuitemradio', { name: /^Members of / }).waitFor(PATIENCE);
+  await page.getByRole('menuitemradio', { name: 'Members of Keep', exact: true }).waitFor(PATIENCE);
   await page.keyboard.press('Escape');
   await page.getByRole('menu').waitFor({ state: 'detached', ...PATIENCE });
   await closeSettings(page, PATIENCE);

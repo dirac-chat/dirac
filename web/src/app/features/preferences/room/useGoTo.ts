@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
-import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
+import { useSettingsPlace } from '../useSettingsPlace';
 import { useRoomHere } from './room';
 
 /**
@@ -12,20 +12,21 @@ export const useGoTo = () => {
   const { who, foreign, what } = useRoomHere();
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const switchTo = useSwitchAccount();
+  const { closeThen } = useSettingsPlace();
   return useCallback(
     (roomId: string, eventId?: string) => {
-      if (foreign) {
-        switchTo(
-          who.account,
-          what === 'space' ? { kind: 'space', spaceId: roomId } : { kind: 'room', roomId, eventId }
-        ).catch(() => undefined);
-        return;
-      }
-      navigateAfterModalHistory(() => {
-        if (what === 'space') navigateSpace(roomId);
+      closeThen(() => {
+        if (foreign) {
+          switchTo(
+            who.account,
+            what === 'space'
+              ? { kind: 'space', spaceId: roomId }
+              : { kind: 'room', roomId, eventId }
+          ).catch(() => undefined);
+        } else if (what === 'space') navigateSpace(roomId);
         else navigateRoom(roomId, eventId);
       });
     },
-    [who, foreign, what, navigateRoom, navigateSpace, switchTo]
+    [who, foreign, what, navigateRoom, navigateSpace, switchTo, closeThen]
   );
 };

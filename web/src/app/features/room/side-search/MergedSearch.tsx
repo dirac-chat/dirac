@@ -1079,7 +1079,7 @@ export function MergedSearch({
             fill="Soft"
             onClick={() => openSettings({ page: 'storage', at: 'index' })}
           >
-            <Text size="B300">Open Search Settings</Text>
+            <Text size="B300">Open Storage Settings</Text>
           </Button>
         </Box>
       )}

@@ -294,7 +294,7 @@ const run = async (page) => {
     history.replaceState({ ...history.state, idx: backBy }, '');
     const { go } = history;
     history.go = function pastEvictedRoot(delta) {
-      if (delta === -backBy) return;
+      if (delta <= -backBy) return;
       go.call(this, delta);
     };
   });

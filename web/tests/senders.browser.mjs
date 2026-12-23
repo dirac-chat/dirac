@@ -210,12 +210,14 @@ const run = async (page) => {
 
   // The room's settings list its creator among the founders, apart from
   // the roles.
-  const openMembers = async () => {
+  const openMembers = async (group) => {
     const settings = await openRoomSettings(page, 'Members', PATIENCE);
-    await settings.getByText('Captain', { exact: true }).first().waitFor(PATIENCE);
+    await settings.getByText(me.userId, { exact: true }).waitFor(PATIENCE);
+    await settings.getByText(group, { exact: true }).waitFor(PATIENCE);
     return settings;
   };
-  await (await openMembers()).getByText('Founders', { exact: true }).waitFor(PATIENCE);
+  const inCrew = await openMembers('Founders');
+  assert.equal(await inCrew.getByText('Captain', { exact: true }).count(), 0);
   await closeSettings(page, PATIENCE);
 
   // In a room of version 11 the creator is an admin like any other: the
@@ -230,9 +232,9 @@ const run = async (page) => {
   const [oldRed, oldGreen, oldBlue] = rgb(oldColor);
   assert.ok(oldRed > oldGreen && oldRed > oldBlue, `the old room's creator's name is ${oldColor}`);
   // Nor do its settings make the creator a founder.
-  const listed = await openMembers();
+  const listed = await openMembers('Captain');
   assert.equal(await listed.getByText('Founders', { exact: true }).count(), 0);
-  await closeSettings();
+  await closeSettings(page, PATIENCE);
 
   // In a direct chat each name has a color of its own, from the user ID.
   await page.goto(`${base}/#/direct/`);

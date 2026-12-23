@@ -15,6 +15,7 @@ import {
   indexRoom,
   openRoomSettings,
   openSettings,
+  settingRow,
 } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -529,24 +530,25 @@ const run = async () => {
   await second.reload();
   await second
     .getByText(
-      /^Dirac could not read the search index for encrypted rooms\. Reload Dirac to try again\. If this message stays, reset the index under Settings > Search;/
+      /^Dirac could not read the search index for encrypted rooms\. Reload Dirac to try again\. If this message stays, delete the index and make it again in Settings → Storage;/
     )
     .waitFor(PATIENCE);
   assert.equal(await second.getByText(/Your index is kept/).count(), 0);
   // It stays so: longer than a worker may go without a word.
   await second.waitForTimeout(13_000);
   await second.getByText(/^Dirac could not read the search index for encrypted rooms\./).waitFor();
-  await second.getByRole('button', { name: 'Open Search Settings', exact: true }).click();
-  await second.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor(PATIENCE);
-  await second.getByRole('button', { name: 'Delete and Make Again', exact: true }).click();
+  await second.getByRole('button', { name: 'Open Storage Settings', exact: true }).click();
+  const unreadable = settingRow(second, 'index').getByText('The index could not be read.', {
+    exact: false,
+  });
+  await unreadable.waitFor(PATIENCE);
+  await settingRow(second, 'index').getByRole('button', { name: 'Delete…', exact: true }).click();
   await second
-    .getByText('The Search Index Cannot Be Opened', { exact: true })
-    .waitFor({ state: 'detached', ...PATIENCE });
-  await second.getByText('No rooms have been indexed on this device yet.').waitFor(PATIENCE);
-  await second.getByText('Index a Room', { exact: true }).click(PATIENCE);
-  const again = second.getByTestId('index-room-picker');
-  await again.locator(`[data-room-id="${vault}"]`).click(PATIENCE);
-  await again.waitFor({ state: 'detached', ...PATIENCE });
+    .getByTestId('settings-question')
+    .getByRole('button', { name: 'Delete', exact: true })
+    .click();
+  await unreadable.waitFor({ state: 'detached', ...PATIENCE });
+  await indexRoom(second, 'Vault', PATIENCE);
   await second.keyboard.press('Escape');
   await second.locator('input[name="searchInput"]').waitFor(PATIENCE);
   await eventuallyFinds(second, 2);

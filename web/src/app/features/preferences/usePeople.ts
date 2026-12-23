@@ -61,9 +61,8 @@ export const usePeople = () => {
     });
   }, [kept, added, blocked, quiet, media, names]);
 
-  const change = useCallback(
+  const set = useCallback(
     async (id: string, flag: PersonFlag, on: boolean) => {
-      setKept((now) => (now.includes(id) ? now : [...now, id]));
       if (flag === 'media') setMedia({ type: on ? 'HIDE' : 'SHOW', key: hiddenUserMediaKey(id) });
       else if (flag === 'mentions') {
         await command('notifications.setBlockedMention', { userId: id, blocked: on });
@@ -71,14 +70,21 @@ export const usePeople = () => {
     },
     [command, setMedia]
   );
-  /** Blocks someone not in the list yet, who then stands at its top. */
+  const change = useCallback(
+    async (id: string, flag: PersonFlag, on: boolean) => {
+      setKept((now) => (now.includes(id) ? now : [...now, id]));
+      await set(id, flag, on);
+    },
+    [set]
+  );
+  /** Keeps something from someone not in the list yet, who then stands at its top. */
   const add = useCallback(
-    async (id: string) => {
-      await command('user.ignore', { userIds: [id] });
+    async (id: string, flag: PersonFlag) => {
+      await set(id, flag, true);
       setKept((now) => (now.includes(id) ? now : [...now, id]));
       setAdded(id);
     },
-    [command]
+    [set]
   );
 
   return { people, known: blockedKnown && quiet !== undefined, change, add };

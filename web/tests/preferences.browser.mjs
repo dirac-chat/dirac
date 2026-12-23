@@ -716,6 +716,8 @@ check('Storage: an index that cannot be read is made again once asked', async (v
   await again.waitFor();
   await row('index').getByRole('button', { name: 'Delete…' }).click();
   const question = page.getByTestId('settings-question');
+  // The rooms chosen in it cannot be read either.
+  await question.getByText('until you choose rooms again', { exact: false }).waitFor();
   await question.getByRole('button', { name: 'Cancel' }).click();
   assert.deepEqual(await asked(page, 'search.reset'), []);
   await inWorld(page, `world.refuse('search.reset', 'the files could not be deleted')`);
