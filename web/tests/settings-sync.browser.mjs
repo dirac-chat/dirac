@@ -38,6 +38,8 @@ const WRITTEN = 5_000;
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = await launchBackendBrowser(browserName);
 const errors = [];
+/** Said when a check fails: a network that changes takes the page's files with it. */
+const unloaded = new Set();
 const open = [];
 const pause = (ms) =>
   new Promise((resolve) => {
@@ -83,6 +85,10 @@ const openDevice = async (name, { sync = true } = {}) => {
   const tab = async () => {
     const page = await context.newPage();
     page.on('pageerror', (error) => errors.push(`${name}: ${error.message}`));
+    page.on('requestfailed', (request) => {
+      if (!request.url().startsWith(base)) return;
+      unloaded.add(`${name}: a file of the page did not load: ${request.failure()?.errorText}`);
+    });
     await keepLinkPreviewsOff(page);
     await goOnUnverified(page);
     return page;
@@ -691,7 +697,7 @@ try {
       }).catch(() => undefined)
     )
   );
-  if (errors.length > 0) console.error(errors.join('\n'));
+  if (errors.length + unloaded.size > 0) console.error([...errors, ...unloaded].join('\n'));
   throw error;
 } finally {
   await browser.close();
