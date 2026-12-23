@@ -258,6 +258,6 @@ await mainViewSuite((check) => {
 
   check('the beginning of a room invites', { at: `/home/${HARBOR}` }, async (view) => {
     await view.button('Invite Member').click();
-    await view.over.getByPlaceholder('@username:server').waitFor();
+    await view.over.getByRole('combobox', { name: 'Invite to Harbor Plans' }).waitFor();
   });
 });
