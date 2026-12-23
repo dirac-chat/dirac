@@ -123,6 +123,49 @@ await mainViewSuite((check) => {
     await page.waitForTimeout(50);
   });
 
+  check('what is read stays in place while previews come and go', { at }, async (view) => {
+    const { page } = view;
+    await opened(view);
+    const pages = { goes: {}, grows: { ...PAGE, 'og:description': 'Planks '.repeat(60) } };
+    // Each link in turn stands above what is read, or at its lower end.
+    for (const place of ['above', 'below']) {
+      for (const name of Object.keys(pages)) {
+        const id = `${name}-${place}`;
+        const lines = (from) =>
+          Array.from({ length: 40 }, (_, index) =>
+            message(`${id}-${from}${index}`, { msgtype: 'm.text', body: `Line ${from}${index}` })
+          );
+        await view.world('preview', address(id));
+        await say(view, ...lines('a'), link(id), ...lines('b'));
+        const { y: top, height: tall } = await view.timeline.boundingBox();
+        const wanted = place === 'above' ? top - 160 : top + tall - 80;
+        // Up to the link, then as far as it takes for it to stand there.
+        await eventually(async () => {
+          const box = await rowOf(view, id)
+            .boundingBox({ timeout: 200 })
+            .catch(() => null);
+          if (box && Math.abs(box.y - wanted) < 12) return true;
+          await view.wheel(box ? box.y - wanted : -500);
+          await page.waitForTimeout(80);
+          return false;
+        }, true);
+        await rowOf(view, id).getByRole('button', { name: 'Collapse preview' }).waitFor();
+        const before = await view.settled('Line ');
+        const tallBefore = await height(view, id);
+        await view.world('preview', address(id), pages[name]);
+        await eventually(async () => (await height(view, id)) !== tallBefore, true, 'it changed');
+        const after = await view.settled('Line ');
+        const moved = before.flatMap(({ text, top: was }) => {
+          const now = after.find((one) => one.text === text);
+          return now && now.top !== was ? [now.top - was] : [];
+        });
+        assert.deepEqual(moved, [], `${name}, ${place}`);
+        await view.button('Jump to Latest').click();
+        await view.sees(view.message('Line b39').last());
+      }
+    }
+  });
+
   check('a preview is put away and taken out again', { at }, async (view) => {
     await opened(view);
     await view.world('preview', address('page'), PAGE);

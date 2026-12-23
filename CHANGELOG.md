@@ -16,6 +16,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Messages and pictures
 
+- What you select in the message box is what the next key acts on, however fast you press it. Ctrl+A and the right arrow followed by a letter could replace all you had written.
 - A message you send no longer changes its place for a moment when others write in the room at the same time.
 - In the app on macOS and in Safari, scrolling up through a room keeps its place when older messages join above. The view could jump past a whole page of messages, or stop short.
 - A vote in a poll that could not be sent says so, with the reason, above the message box. Your choice stays on the poll as not counted yet, and you can send it again. Nothing showed that it was lost.
@@ -24,9 +25,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A link or a quote that leads to a message that is gone says so, instead of only showing the newest messages.
 - A thread that cannot be opened says why while Dirac tries again.
 - A message's text or link that could not be copied says so.
+- "Copy All" above a text file says "Copied" only once the text is copied.
 - A picture or file whose message names no address says that it cannot be downloaded. The button did nothing.
 - A picture, video or sticker whose message gives a size that makes no sense is shown in a square. Some had no height at all and could not be seen.
 - When your system is set to reduce motion, GIFs and short videos in messages no longer start by themselves. A GIF moves in the picture viewer, and a video when you press Watch.
+- A GIF in an encrypted room stands still too when your system is set to reduce motion. It moves while your pointer is on it, and in the picture viewer.
 - The Download button of a file whose size is not known no longer says "0KB".
 - An audio message that cannot be loaded or played says so and offers Retry. Its Play button did nothing.
 - In the picture viewer, an enlarged picture moves exactly as far as your pointer or finger. It moved further the more it was enlarged, and stuck to the pointer after a right click.
@@ -138,6 +141,21 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a network that comes and goes, such as a plane's or a train's Wi-Fi, Dirac notices sooner that it is back while you look at the app. What you wrote meanwhile goes out right after messages come in again, where it could wait up to a minute longer.
 - The Wi-Fi of a plane or a hotel answers everything with its sign-in page until you signed in there. Dirac no longer takes that page for your homeserver's answer: no message, reaction or deletion is given up for it, and no picture is replaced by it. If the homeserver's certificate is refused on such a Wi-Fi, Dirac says that its sign-in page may be why.
 - A picture that cannot load without a connection says so and loads by itself once there is one, instead of asking you to press Retry.
+
+### Rooms and spaces
+
+- In a space with many pinned or muted rooms, every room is in the list. Some of them left an empty gap instead, wherever you scrolled.
+- In the list of a space, an open room menu stays with its room when other rooms come, go or change places. It went over to the next room, so that Leave Room or Copy Link meant a room you had not chosen.
+- The menu of a chat no longer closes because someone writes in it while the list is scrolled down, and a room keeps the keyboard's focus when it moves up in the list or is scrolled away.
+- Spaces you have never arranged, rooms with the same name and chats with the same time keep their order. They could change places when Dirac loaded its lists again.
+- Copy Link in the menu of a space says when the link could not be copied, and offers Retry. The menu of a room in the list now says it also while no room is open.
+- What you choose in the menu of a space or of your picture on the rail no longer opens that space or Home too.
+- A closed folder on the rail counts a room once that is in several of its spaces.
+- A room you read stays open when its space is left, on another device for example. A "Join" page for the space took its place.
+- When Dirac starts or you switch accounts, every room is in its place from the first moment. Home used to show the rooms of all spaces, with none pinned, until the rest had loaded.
+- Pinned rooms with something unread stay in sight when the Pinned section is closed, as in every other section.
+- After you leave a room with the keyboard, it goes on at the next one in the list, or at the page that takes the open room's place.
+- When a new order of your accounts made on the rail cannot be saved, a notice says so. The accounts only went back to where they were.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 

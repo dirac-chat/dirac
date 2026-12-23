@@ -85,6 +85,12 @@ const clientStores = (backend: AppBackend, summary: AccountSummary): StreamStore
   ];
 };
 
+/** What the client of an account waits for beside its rooms and spaces (`useListsKnown`). */
+const orderStores = ({ replica }: AppBackend, { account, signIn }: AccountSummary): StreamStore[] =>
+  [AccountDataEvent.CinnySpaces, AccountDataEvent.DiracPinnedRooms].map((type) =>
+    replica.store('accountData', { type }, account, signIn)
+  );
+
 type Wait = 'ready' | 'invalid' | 'timeout' | 'aborted';
 
 /**
@@ -302,7 +308,8 @@ export const useSwitchAccount = () => {
         const switching = open !== summary.account;
         const rail = railStores(backend, summary);
         const client = switching ? clientStores(backend, summary) : [];
-        held = [...rail.all, ...client];
+        const order = switching ? orderStores(backend, summary) : [];
+        held = [...rail.all, ...client, ...order];
         held.forEach((store) => backend.replica.retain(store));
         const { session, rooms, spaces } = rail;
         const ready = switching
@@ -312,6 +319,7 @@ export const useSwitchAccount = () => {
                 !!value?.homeserver &&
                 rooms.status === 'ready' &&
                 spaces.status !== 'loading' &&
+                order.every((store) => store.status !== 'loading') &&
                 (value.roomListLoaded || rooms.all().length > 0)
               );
             }

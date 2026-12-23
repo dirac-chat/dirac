@@ -112,6 +112,12 @@ class MainView {
     await this.over.getByRole('button', { name: 'Copy Text', exact: true }).waitFor();
   }
 
+  /** Goes to something with the pointer, from elsewhere also when it lies on it already. */
+  async pointAt(locator) {
+    await this.page.mouse.move(1, 1);
+    await locator.hover();
+  }
+
   /** The buttons of the menu, picker or dialog that is open, from top to bottom. */
   async offered() {
     const buttons = await this.over.getByRole('button').all();
@@ -429,7 +435,8 @@ export async function mainViewSuite(define) {
         continue;
       }
       const { at = '/home/', phone = false, settings = {}, screen = {}, now = NOW } = options;
-      const { start = {} } = options;
+      // `world`: calls of `window.world` made before the app starts: `['addRoom', …]`.
+      const { start = {}, world = [] } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
         // Firefox has no such mode, only the size and the touches.
@@ -455,6 +462,9 @@ export async function mainViewSuite(define) {
           localStorage.setItem('settings', JSON.stringify(stored));
         }
       }, settings);
+      await context.addInitScript((changes) => {
+        window.worldAtStart = changes;
+      }, world);
       const page = await context.newPage();
       const view = new MainView(context, page);
       const started = Date.now();

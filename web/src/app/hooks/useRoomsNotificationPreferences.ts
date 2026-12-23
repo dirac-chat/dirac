@@ -160,6 +160,15 @@ export const aggregateNotificationUnread = (
   return aggregate;
 };
 
+/** What is unread in several spaces together: a room in more than one of them counts once. */
+export const unreadOfSpaces = (
+  spaceIds: string[],
+  roomToUnread: RoomToUnread
+): Unread | undefined => {
+  const rooms = spaceIds.flatMap((spaceId) => [...(roomToUnread.get(spaceId)?.from ?? [])]);
+  return aggregateNotificationUnread([...new Set(rooms)], roomToUnread);
+};
+
 export const getRoomNotificationModeIcon = (mode?: RoomNotificationMode): IconSrc => {
   if (mode === RoomNotificationMode.Mute) return Icons.BellMute;
   if (mode === RoomNotificationMode.NotifyLoud) return Icons.BellRing;

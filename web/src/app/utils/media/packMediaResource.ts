@@ -10,6 +10,7 @@ import {
 import { packClientScope, PackMediaLoadError } from './packMediaTransfer';
 import { packIsAnimated } from './packMediaSource';
 import { isPathologicalResolution } from './animatedImage';
+import { firstFrame } from './firstFrame';
 import { packMediaGeneration, subscribePackMedia } from './packMediaRegistry';
 import {
   InvalidPackMediaError,
@@ -151,42 +152,8 @@ const pruneSoon = () => {
   });
 };
 
-// Prepare a small still frame once. The original animation is never re-encoded.
-const poster = async (blob: Blob, size: number): Promise<Blob> => {
-  const image = new Image();
-  const url = URL.createObjectURL(blob);
-  const canvas = document.createElement('canvas');
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      (async () => {
-        image.src = url;
-        await image.decode();
-        const scale = Math.min(1, size / Math.max(image.naturalWidth, image.naturalHeight));
-        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-        const context = canvas.getContext('2d');
-        if (!context) throw new Error('Poster canvas unavailable');
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        return new Promise<Blob>((resolve, reject) => {
-          canvas.toBlob(
-            (value) => (value ? resolve(value) : reject(new Error('Poster unavailable'))),
-            'image/png'
-          );
-        });
-      })(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Poster preparation timed out')), 10_000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-    image.removeAttribute('src');
-    URL.revokeObjectURL(url);
-    canvas.width = 0;
-    canvas.height = 0;
-  }
-};
+// A small still frame is prepared once (`firstFrame`). The original animation
+// is never re-encoded.
 // Retention keeps a display-sized still instead of a full-resolution decode.
 // The reduction is deferred and serialized so it never delays a first paint
 // or competes with other images' critical path; a stale result is dropped.
@@ -204,7 +171,7 @@ const reduce = (entry: Resource, blob: Blob, size: number, version: number) => {
       const stale = () => version !== entry.version || entry.blob !== blob || !entry.snapshot.src;
       if (stale()) return;
       try {
-        const still = await poster(blob, size);
+        const still = await firstFrame(blob, size);
         await validatePackMedia(still);
         if (stale()) return;
         const url = URL.createObjectURL(still);
@@ -259,7 +226,7 @@ const publish = async (entry: Resource, blob: Blob, size: number, version: numbe
   });
   if (animated && !oldPoster) {
     try {
-      const still = await poster(blob, size);
+      const still = await firstFrame(blob, size);
       await validatePackMedia(still);
       if (version !== entry.version) return;
       const stillUrl = URL.createObjectURL(still);

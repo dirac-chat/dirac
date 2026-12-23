@@ -35,6 +35,7 @@ declare global {
   interface Window {
     world: WorldControl;
     worldStart?: WorldStart;
+    worldAtStart?: [keyof Omit<WorldControl, 'now'>, ...unknown[]][];
   }
 }
 
@@ -46,6 +47,10 @@ const config: ClientConfig = {
 const world = new World(window.worldStart);
 exposeMockBackend(world.backend);
 window.world = controlOf(world);
+// What a suite changes before the app starts, on every load of the page.
+window.worldAtStart?.forEach(([method, ...given]) => {
+  (window.world[method] as (...all: unknown[]) => unknown)(...given);
+});
 
 function MainView() {
   const screenSize = useScreenSize();

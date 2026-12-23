@@ -37,6 +37,7 @@ import {
 } from '../../components/drawer/focusTrap';
 import { SplashLoading, SplashScreen } from '../../components/splash-screen';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { useListsKnown } from '../../hooks/useListsKnown';
 import { stopPropagation } from '../../utils/keyboard';
 import { sessionEndedReason } from '../../utils/sessionEndedReason';
 import { DroppedSendNotice, SyncStatus } from './SyncStatus';
@@ -637,9 +638,14 @@ function ClientSession({ children }: { children: ReactNode }) {
   const roomCount = useStreamSize('rooms', {}, account);
 
   // A room list from an earlier run is shown at once. On a first login there
-  // is nothing to show until the first sync response has been applied.
+  // is nothing to show until the first sync response has been applied. Where
+  // the rooms stand is read with them, so none moves once it is shown.
+  const listsKnown = useListsKnown(account);
   const loading =
-    !session || roomsStatus !== 'ready' || (!session.roomListLoaded && roomCount === 0);
+    !session ||
+    roomsStatus !== 'ready' ||
+    !listsKnown ||
+    (!session.roomListLoaded && roomCount === 0);
   // Once shown, the client stays mounted while the account starts again.
   const [ran, setRan] = useState(false);
   if (!ran && phase === 'ready' && !loading && mediaClient) setRan(true);

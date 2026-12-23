@@ -47,6 +47,8 @@ const SUITES = {
   'main-view-previews': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-pdf': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-rooms': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-lists': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-rail': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-switch': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-header': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-mentions': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

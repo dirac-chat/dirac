@@ -3,6 +3,7 @@ import React, {
   ReactNode,
   RefObject,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -20,12 +21,7 @@ import {
 import { autoScrollForElements } from '@atlaskit/pragmatic-drag-and-drop-auto-scroll/element';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/utils/combine';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
-import {
-  AccountProvider,
-  useAccount,
-  useCommand,
-  useStreamItems,
-} from '../../../../backend/hooks';
+import { AccountProvider, useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
 import { accountOpening, loggedInAccounts } from '../../../state/backend';
 import {
   SidebarAvatar,
@@ -56,6 +52,7 @@ import { CreateTab } from './CreateTab';
 import { AccountShieldMark, UnverifiedTab } from './UnverifiedTab';
 import { AccountOverview, accountOverview, keptSpacesOf } from './accountOverview';
 import { RailGroupProvider, RailSlot } from './RailSlot';
+import { useRailKnown } from '../../../hooks/useListsKnown';
 import { useRailPins } from '../../../hooks/useRailPins';
 import { nameWithUnread } from '../../../components/unread-badge';
 import {
@@ -78,7 +75,8 @@ import {
   useTouchDrag,
   useTouchReorder,
 } from './touchReorder';
-import { useAccountOrder } from './accountOrder';
+import { ReadFailuresContext } from '../../../features/room/NoticeToasts';
+import { ORDER_NOT_SAVED, useAccountOrder } from './accountOrder';
 import { ReorderAccounts } from './ReorderAccounts';
 import { isPhoneTouchScreen } from '../../../hooks/useScreenSize';
 import * as css from './AccountRail.css';
@@ -392,10 +390,12 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
   const switchTo = useSwitchAccount();
   const rooms = useStreamItems('rooms', {}, account);
   const spaces = useStreamItems('spaces', {}, account);
-  const { content, known } = useSpacesArrangement(account);
+  const { content } = useSpacesArrangement(account);
+  // Nothing of it shows before it is known where it stands.
+  const known = useRailKnown(account);
   const overview = useMemo(
-    () => accountOverview(rooms, spaces, content, known),
-    [rooms, spaces, content, known]
+    () => accountOverview(known ? rooms : [], spaces, content),
+    [known, rooms, spaces, content]
   );
   const byId = useMemo(() => new Map(rooms.map((room) => [room.roomId, room])), [rooms]);
   const { pins, togglePin } = useRailPins(account);
@@ -645,6 +645,16 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
   }, [accounts]);
   const [reordering, setReordering] = useState(false);
   const openReorder = useCallback(() => setReordering(true), []);
+  // A move on the rail that was refused went back. The sheet says so itself,
+  // and what it said is not said again as it closes.
+  const reportFailure = useContext(ReadFailuresContext);
+  const saidInSheet = useRef(false);
+  useEffect(() => {
+    if (!failed) saidInSheet.current = false;
+    else if (reordering) saidInSheet.current = true;
+    const told = failed && !saidInSheet.current;
+    reportFailure('account order', told ? { message: ORDER_NOT_SAVED } : undefined);
+  }, [failed, reordering, reportFailure]);
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return undefined;

@@ -113,7 +113,7 @@ export function PageNavContent({
         hideTrack
         visibility="Hover"
       >
-        <div className={css.PageNavContent} {...props}>
+        <div className={css.PageNavContent} data-room-list {...props}>
           {children}
         </div>
       </Scroll>

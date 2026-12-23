@@ -13,6 +13,7 @@ export const VirtualTile = as<'div', VirtualTileProps>(
       className={classNames(css.VirtualTile, className)}
       style={{ top: virtualItem.start, ...style }}
       data-index={virtualItem.index}
+      data-key={virtualItem.key}
       {...props}
       ref={ref}
     />

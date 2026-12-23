@@ -11,6 +11,7 @@ import { Avatar, Text } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { Drawer } from '../../../components/drawer/Drawer';
 import { getMxIdLocalPart } from '../../../utils/matrix';
+import { ORDER_NOT_SAVED } from './accountOrder';
 import * as css from './ReorderAccounts.css';
 
 /** How near an end of the list a dragged row scrolls it. */
@@ -259,7 +260,7 @@ export function ReorderAccounts({
         </span>
         {failed && (
           <Text className={css.Failure} size="T300" role="alert" data-testid="reorder-failure">
-            The new order could not be saved. Try again.
+            {ORDER_NOT_SAVED}
           </Text>
         )}
       </div>

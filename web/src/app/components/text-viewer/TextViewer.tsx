@@ -53,9 +53,8 @@ export type TextViewerProps = {
 export const TextViewer = as<'div', TextViewerProps>(
   ({ className, name, text, langName, requestClose, ...props }, ref) => {
     const [copied, setCopied] = useTimeoutToggle();
-    const handleCopy = () => {
-      copyToClipboard(text);
-      setCopied();
+    const handleCopy = async () => {
+      if (await copyToClipboard(text)) setCopied();
     };
     const digits = useMemo(() => Math.max(2, String(countLines(text)).length), [text]);
 

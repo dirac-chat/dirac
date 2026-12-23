@@ -23,8 +23,12 @@ const TIDES = 'High tide is at noon';
 /** A window that shows many messages at once. */
 const tall = { viewport: { width: 1280, height: 4200 } };
 
-/** A picture that moves, small enough to do so in a message. */
+/**
+ * A picture that moves, small enough to do so in a message. The file ends after
+ * 0.9 seconds; here it goes on, or a slow machine looks when it has stopped.
+ */
 const MOVING = readFileSync(new URL('./fixtures/pack-media/animation.gif', import.meta.url));
+MOVING.writeUInt16LE(0, MOVING.indexOf('NETSCAPE2.0') + 13);
 const MOVING_INFO = { w: 768, h: 512, size: MOVING.length };
 
 const film = (name, info = {}) => ({
@@ -142,6 +146,50 @@ await mainViewSuite((check) => {
       await eventually(playing, [[false, false]]);
       await view.timeline.getByTitle('moves.png').click();
       await eventually(() => server.asked.includes('moves'), true);
+    }
+  );
+
+  check(
+    'an encrypted picture that moves stands still for someone who asked for less motion',
+    { at, screen: { reducedMotion: 'reduce' } },
+    async (view) => {
+      const { page } = view;
+      const server = await mediaServer(page);
+      await view.message(TIDES).waitFor();
+      const { bytes, file } = sealed(MOVING, mxc('moves'));
+      server.has('moves', bytes, 'application/octet-stream');
+      const content = pictureContent('moves', { mimetype: 'image/gif', ...MOVING_INFO });
+      await say(view, message('moves', { ...content, url: undefined, file }));
+      await showsPictures(view, 'moves.png');
+      const tile = view.timeline.getByTitle('moves.png');
+      /** Whether what is seen there never stays the same for a second. */
+      const moves = async (seen) => {
+        let last = await seen.screenshot();
+        let same = 0;
+        for (let look = 0; look < 40; look += 1) {
+          await page.waitForTimeout(100);
+          const now = await seen.screenshot();
+          same = now.equals(last) ? same + 1 : 0;
+          if (same === 10) return false;
+          last = now;
+        }
+        return true;
+      };
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(300);
+      assert.equal(await moves(tile), false, 'in the message');
+      await tile.hover();
+      await page.waitForTimeout(300);
+      assert.equal(await moves(tile), true, 'under the pointer');
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(300);
+      assert.equal(await moves(tile), false, 'once the pointer has gone');
+      await tile.click();
+      const large = view.over.locator('img').first();
+      await large.waitFor();
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(300);
+      assert.equal(await moves(large), true, 'in the viewer');
     }
   );
 
@@ -354,10 +402,22 @@ await mainViewSuite((check) => {
     await open('notes').click();
     await over.getByText('Low tide at six.').waitFor();
     await over.getByText('<b>No picture</b>').waitFor();
+    await over.getByRole('button', { name: 'Copy All', exact: true }).click();
+    await view.copies('Low tide at six.\n<b>No picture</b>');
+    await over.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+    // Said for a moment, and not where the browser refuses to copy.
+    await over.getByRole('button', { name: 'Copy All', exact: true }).waitFor();
+    await view.page.evaluate(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error('Refused'));
+      document.execCommand = () => false;
+    });
+    await over.getByRole('button', { name: 'Copy All', exact: true }).click();
+    await view.page.waitForTimeout(200);
+    assert.equal(await over.getByRole('button', { name: 'Copied', exact: true }).count(), 0);
     await view.page.keyboard.press('Escape');
     await over.getByText('Low tide at six.').waitFor({ state: 'detached' });
     await open('lost').click();
-    await open('lost').hover();
+    await view.pointAt(open('lost'));
     await over.getByText('Failed to load file!').waitFor();
     server.has('lost', Buffer.from('Found again.'), 'text/plain');
     await open('lost').click();

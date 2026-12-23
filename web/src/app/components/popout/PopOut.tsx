@@ -2,6 +2,7 @@ import React, { ComponentProps, useEffect, useLayoutEffect, useState } from 'rea
 import { PopOut as FoldsPopOut } from 'folds';
 
 import { useMenuInDrawer } from '../../hooks/usePointerInput';
+import { focusInRow } from '../../utils/focusBack';
 import { MobileActionMenu } from '../mobile-action-menu';
 
 type PopOutProps = ComponentProps<typeof FoldsPopOut> & {
@@ -37,7 +38,11 @@ const useFocusBack = (open: boolean) => {
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('pointerdown', onPointer, true);
       if (!byKey) return;
+      // A room's row can be in another place by now, or gone.
+      const inRow = focusInRow(trail[0]);
       requestAnimationFrame(() => {
+        const nowhere = document.activeElement === document.body;
+        if (nowhere && !trail[0].isConnected && inRow()) return;
         trail.some((near) => {
           if (document.activeElement !== document.body) return true;
           const back = near.matches(FOCUSABLE) ? near : near.querySelector(FOCUSABLE);

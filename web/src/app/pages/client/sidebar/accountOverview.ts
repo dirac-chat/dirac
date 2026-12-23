@@ -13,7 +13,10 @@ import {
   roomToParentsOf,
   roomToUnreadOf,
 } from '../../../state/rooms';
-import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
+import {
+  aggregateNotificationUnread,
+  unreadOfSpaces,
+} from '../../../hooks/useRoomsNotificationPreferences';
 
 /**
  * What the rail shows of an account that is not the open one, worked out
@@ -102,17 +105,7 @@ export const accountOverview = (
     anyRoomUnread: !!roomsUnread,
     roomsIn: (spaceId) =>
       [...allParentsOfEach(roomToParents, chatRooms, spaceId)].filter((id) => chatIds.has(id)),
-    unreadOfAll: (spaceIds) => {
-      const parts = spaceIds
-        .map((id) => roomToUnread.get(id))
-        .filter((unread): unread is Unread => !!unread);
-      if (parts.length === 0) return undefined;
-      return {
-        total: parts.reduce((sum, unread) => sum + unread.total, 0),
-        highlight: parts.reduce((sum, unread) => sum + unread.highlight, 0),
-        from: null,
-      };
-    },
+    unreadOfAll: (spaceIds) => unreadOfSpaces(spaceIds, roomToUnread),
     items: known ? parseSidebarItems(lookup, orphanSpaces, content) : [],
     unreadOf: (roomId) => roomToUnread.get(roomId),
     isOrphan: (spaceId) => orphans.has(spaceId),
