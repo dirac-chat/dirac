@@ -675,6 +675,14 @@ async fn forget_once_held(
     }
 }
 
+/// How long after each time the queue could not be read at the start it is
+/// read again. The start waits for it.
+const READ_AGAIN: [Duration; 3] = [
+    Duration::from_millis(50),
+    Duration::from_millis(200),
+    Duration::from_millis(500),
+];
+
 /// The edits waiting in the queue for a message being sent when the last
 /// run ended: they go out once it is sent.
 async fn waiting_edits(client: &Client) -> Vec<(OwnedRoomId, EditTarget, Option<String>, Value)> {
@@ -721,11 +729,18 @@ pub(super) async fn prepare(client: &Client) -> Queued {
     // Read before the echoes: an edit the queue puts into its message
     // meanwhile is then in that message's echo.
     let waiting = waiting_edits(client).await;
-    let echoes = match queue.local_echoes().await {
-        Ok(echoes) => echoes,
-        Err(error) => {
-            tracing::warn!(%error, "could not read the send queue");
-            return Queued::default();
+    // Read again when that fails: unread, what is stale would be sent.
+    let mut again = READ_AGAIN.iter();
+    let echoes = loop {
+        match queue.local_echoes().await {
+            Ok(echoes) => break echoes,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the send queue");
+                match again.next() {
+                    Some(pause) => sleep(*pause).await,
+                    None => return Queued::default(),
+                }
+            }
         }
     };
     let now = MilliSecondsSinceUnixEpoch::now();
@@ -2549,6 +2564,47 @@ mod tests {
             log.lock().unwrap()
         );
         account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A queue that cannot be read at the first look of a start is read again,
+    /// so that what is in it from long ago is not taken for new.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_old_message_is_held_though_the_first_look_failed() {
+        use matrix_sdk::{
+            ruma::{RoomId, events::room::message::RoomMessageEventContent},
+            store::SerializableEventContent,
+        };
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            let joins = received.method == "POST" && received.path.contains("/join");
+            joins.then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        hold_queue(&active).await;
+        active.client.join_room_by_id(&hall).await.expect("joined");
+        account.shutdown().await;
+        let text = RoomMessageEventContent::text_plain("see you today").into();
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        active
+            .client
+            .state_store()
+            .save_send_queue_request(
+                &hall,
+                "old".into(),
+                at(now - 8 * 24 * 60 * 60 * 1000),
+                SerializableEventContent::new(&text).unwrap().into(),
+                0,
+            )
+            .await
+            .expect("queued");
+        active.client.send_queue().fail_next_reads(1);
+        let queued = prepare(&active.client).await;
+        assert_eq!(queued.held_by[&hall].len(), 1);
+        assert_eq!(queued.events.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
