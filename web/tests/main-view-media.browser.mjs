@@ -8,6 +8,7 @@ import { mainViewSuite } from './support/mainView.mjs';
 import {
   mediaServer,
   message,
+  mxc,
   picture,
   pictureContent,
   rowOf,
@@ -79,5 +80,24 @@ await mainViewSuite((check) => {
     release.forEach((go) => go());
     await showsPictures(view, ...names.map((name) => `${name}.png`));
     assert.deepEqual(await heights(view, names), expected, 'once they are there');
+  });
+
+  check('a file says how large it is, where that is known', { at }, async (view) => {
+    await view.message(TIDES).waitFor();
+    const sizes = { said: 1_500_000, unsaid: undefined, none: 0, words: 'large' };
+    const files = Object.entries(sizes).map(([name, size]) =>
+      message(name, {
+        msgtype: 'm.file',
+        body: `${name}.zip`,
+        url: mxc(name),
+        info: { mimetype: 'application/zip', size },
+      })
+    );
+    await say(view, ...files);
+    const offered = (name) => rowOf(view, name).getByRole('button').last().innerText();
+    assert.equal(await offered('said'), 'Download (1.5 MB)');
+    assert.equal(await offered('unsaid'), 'Download');
+    assert.equal(await offered('none'), 'Download');
+    assert.equal(await offered('words'), 'Download');
   });
 });

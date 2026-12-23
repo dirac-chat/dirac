@@ -32,6 +32,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message's text or link that could not be copied says so.
 - A picture or file whose message names no address says that it cannot be downloaded. The button did nothing.
 - A picture, video or sticker whose message gives a size that makes no sense is shown in a square. Some had no height at all and could not be seen.
+- The Download button of a file whose size is not known no longer says "0KB".
 - An audio message that cannot be loaded or played says so and offers Retry. Its Play button did nothing.
 - The pages of a PDF are sharp on phones and other fine screens, and very large pages no longer stay empty on some devices or take all memory.
 - A PDF that needs a password says so. It only said that it failed to load.
