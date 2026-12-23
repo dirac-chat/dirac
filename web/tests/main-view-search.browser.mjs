@@ -587,6 +587,12 @@ await mainViewSuite((check) => {
       }
     }
     assert.deepEqual(await overEdge(view, '[data-testid="search-column"]'), []);
+    // The title is cut before the buttons beside it.
+    const title = column(view).getByText(`Results for "${odd[3]}"`);
+    const runsOver = await title.evaluate(
+      (one) => one.scrollWidth > one.clientWidth && getComputedStyle(one).overflowX === 'visible'
+    );
+    assert.equal(runsOver, false, 'the title runs over the buttons');
   });
 
   check('a person and an order chosen in the menu, by the keyboard', { at }, async (view) => {
