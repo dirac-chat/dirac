@@ -33,6 +33,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A picture or file whose message names no address says that it cannot be downloaded. The button did nothing.
 - A picture, video or sticker whose message gives a size that makes no sense is shown in a square. Some had no height at all and could not be seen.
 - An audio message that cannot be loaded or played says so and offers Retry. Its Play button did nothing.
+- The pages of a PDF are sharp on phones and other fine screens, and very large pages no longer stay empty on some devices or take all memory.
 - A PDF that needs a password says so. It only said that it failed to load.
 - A page of a PDF that is damaged says so. The page before it stayed on the screen under the new number.
 - "Jump To Page" in a PDF without a number leaves the page as it is. It left an empty page "NaN".
