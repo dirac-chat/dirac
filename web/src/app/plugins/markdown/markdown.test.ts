@@ -149,6 +149,7 @@ const TEXTS = [
   'my_file_name',
   '2 * 3 * 4',
   '¯\\(ツ)/¯',
+  '\\# a\n\\\\> b\n\\- c',
 ];
 
 test('an escaped text reads as the text it was', () => {

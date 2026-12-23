@@ -75,6 +75,5 @@ export const escapeMarkdownBlockSequences = (
 
   if (!match) return processPart(text);
 
-  const [, g1] = match;
-  return replaceMatch(text, match, `\\${g1}`, (t) => [processPart(t)]).join('');
+  return replaceMatch(text, match, `\\${match[0]}`, (t) => [processPart(t)]).join('');
 };
