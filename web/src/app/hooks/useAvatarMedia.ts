@@ -87,12 +87,12 @@ export const useAvatarMedia = (
   const reduced = useReducedMotion();
   const generation = useSyncExternalStore(subscribeAvatarSession, avatarGeneration);
   const [element, setElement] = useState<Element | null>(null);
-  const ref = useCallback((node: Element | null) => setElement(node), []);
   const [visible, setVisible] = useState<boolean>();
   const [pixels, setPixels] = useState(0);
   const eager = options?.eager ?? false;
   const enabled = options?.enabled !== false;
   const explicitSize = options?.size;
+  const ref = useCallback((node: Element | null) => setElement(node), []);
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
   const fixedSize = explicitSize !== undefined ? avatarSize(explicitSize, dpr) : undefined;
   useLayoutEffect(() => {
@@ -187,6 +187,7 @@ export const useAvatarMedia = (
   // Retry when connectivity/session setup recovers. Shared failure TTL still
   // suppresses repeated unsupported-thumbnail requests from other instances.
   useEffect(() => {
+    if (!source) return undefined;
     const retry = () => setAttempt((value) => value + 1);
     window.addEventListener('online', retry);
     navigator.serviceWorker?.addEventListener('controllerchange', retry);
@@ -202,9 +203,10 @@ export const useAvatarMedia = (
       window.removeEventListener('online', retry);
       navigator.serviceWorker?.removeEventListener('controllerchange', retry);
     };
-  }, [failedKey, key]);
+  }, [source, failedKey, key]);
   return {
-    ref,
+    // Most people have no picture: nothing is measured or watched for them.
+    ref: source ? ref : undefined,
     src: shown?.image.src,
     error: failedKey === key,
     onError: () => setFailedKey(key),

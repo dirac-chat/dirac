@@ -102,6 +102,7 @@ const SUITES = {
       'tests/top-banner.html',
     ],
   },
+  'app-speed': { prefix: 'APP_SPEED', html: ['tests/app-speed.html'] },
   'device-settings': { prefix: 'DEVICE_SETTINGS', html: ['tests/device-settings.html'] },
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
   'explore-rooms': { prefix: 'EXPLORE_ROOMS', html: ['tests/explore-rooms.html'] },
