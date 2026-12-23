@@ -1,21 +1,31 @@
 import React, { useState } from 'react';
 import { Icon, Icons, Text } from 'folds';
 import {
-  COMPRESSION_CATEGORIES,
-  CategoryThresholdSetting,
-  CompressionCategory,
-} from '../../../utils/media/compression/types';
-import { DEFAULT_IMAGE_COMPRESSION_SETTINGS } from '../../../utils/media/compression/constants';
+  settings,
+  useSetting,
+  type CompressKind,
+  type SettingName,
+  type SettingValue,
+} from '../../../state/preferences';
+import { mibOf, sizeOf } from '../../../state/preferences/sizes';
+import { definitionOf } from '../../../state/preferences/table';
 import { Act, Option, Pick, Segments } from '../controls';
 import { Row, Section, Spot, Toggle } from '../rows';
-import { useSetting } from '../store';
 import * as css from './media.css';
 
-const KINDS: Record<CompressionCategory, string> = {
-  lossy: 'Photos',
-  lossless: 'Screenshots and drawings',
-  transparent: 'Pictures with see-through parts',
-  animated: 'Animations',
+const KIND_NAMES = [
+  'compress.lossy',
+  'compress.lossless',
+  'compress.transparent',
+  'compress.animated',
+] as const;
+type Kind = (typeof KIND_NAMES)[number];
+
+const KINDS: Record<Kind, string> = {
+  'compress.lossy': 'Photos',
+  'compress.lossless': 'Screenshots and drawings',
+  'compress.transparent': 'Pictures with see-through parts',
+  'compress.animated': 'Animations',
 };
 
 const NEVER = 'never';
@@ -34,63 +44,88 @@ const USUAL: Option[] = [
 
 /** What is chosen for a kind of picture; numbers set before are a choice of their own. */
 export const sizeChoice = ({
-  enabled,
-  askAboveMib,
-  autoAboveMib,
-}: CategoryThresholdSetting): { value: string; options: Option[] } => {
-  if (!enabled) return { value: NEVER, options: USUAL };
-  const value = sizeKey(askAboveMib, autoAboveMib);
+  on,
+  askAbove,
+  autoAbove,
+}: CompressKind): { value: string; options: Option[] } => {
+  if (!on) return { value: NEVER, options: USUAL };
+  const ask = mibOf(askAbove);
+  const auto = autoAbove === null ? null : mibOf(autoAbove);
+  const value = sizeKey(ask, auto);
   if (USUAL.some((option) => option.value === value)) return { value, options: USUAL };
-  const label =
-    autoAboveMib === null
-      ? `Ask from ${askAboveMib} MB`
-      : `Ask from ${askAboveMib} MB, always from ${autoAboveMib} MB`;
+  const label = auto === null ? `Ask from ${ask} MB` : `Ask from ${ask} MB, always from ${auto} MB`;
   return { value, options: [{ value, label }, ...USUAL] };
 };
 
-export const withSizeChoice = (
-  now: CategoryThresholdSetting,
-  choice: string
-): CategoryThresholdSetting => {
-  if (choice === NEVER) return { ...now, enabled: false };
+export const withSizeChoice = (now: CompressKind, choice: string): CompressKind => {
+  if (choice === NEVER) return { ...now, on: false };
   const [ask, auto] = choice.split(' ');
-  return { enabled: true, askAboveMib: Number(ask), autoAboveMib: auto ? Number(auto) : null };
+  return {
+    on: true,
+    askAbove: sizeOf(Number(ask)),
+    autoAbove: auto ? sizeOf(Number(auto)) : null,
+  };
 };
+
+function KindRow({ kind }: { kind: Kind }) {
+  const [now, set] = useSetting(kind);
+  return (
+    <Row title={KINDS[kind]}>
+      <Pick
+        label={KINDS[kind]}
+        {...sizeChoice(now)}
+        onChange={(choice) => set(withSizeChoice(now, choice))}
+      />
+    </Row>
+  );
+}
+
+const usualOf = <K extends SettingName>(name: K): SettingValue<K> => definitionOf(name).fallback();
+const differs = (kind: Kind, now: CompressKind): boolean =>
+  sizeChoice(now).value !== sizeChoice(usualOf(kind)).value;
+const RESET = ['compress.quality', 'compress.askHuge', ...KIND_NAMES] as const;
+
+/** Offers the usual quality and sizes once something else is chosen. */
+function ResetRow() {
+  const changed = [
+    useSetting('compress.quality')[0] !== usualOf('compress.quality'),
+    useSetting('compress.askHuge')[0] !== usualOf('compress.askHuge'),
+    differs('compress.lossy', useSetting('compress.lossy')[0]),
+    differs('compress.lossless', useSetting('compress.lossless')[0]),
+    differs('compress.transparent', useSetting('compress.transparent')[0]),
+    differs('compress.animated', useSetting('compress.animated')[0]),
+  ].includes(true);
+  if (!changed) return null;
+  return (
+    <Row title="Reset quality and sizes">
+      <Act onClick={() => settings.reset([...RESET])} label="Reset quality and sizes">
+        Reset
+      </Act>
+    </Row>
+  );
+}
 
 /** What Dirac does with large pictures before it sends them. */
 export function ShrinkSettings() {
-  const [compression, setCompression] = useSetting('imageCompression');
+  const [on, setOn] = useSetting('compress');
+  const [quality, setQuality] = useSetting('compress.quality');
+  const [huge, setHuge] = useSetting('compress.askHuge');
   const [open, setOpen] = useState(false);
-  const { categories } = compression;
-  const usual: typeof compression = {
-    ...DEFAULT_IMAGE_COMPRESSION_SETTINGS,
-    enabled: compression.enabled,
-  };
-  const changed =
-    compression.quality !== usual.quality ||
-    compression.resolutionRedFlag !== usual.resolutionRedFlag ||
-    COMPRESSION_CATEGORIES.some(
-      (kind) => sizeChoice(categories[kind]).value !== sizeChoice(usual.categories[kind]).value
-    );
   return (
     <Section title="Sending">
-      <Toggle
-        s="compress"
-        value={compression.enabled}
-        onChange={(enabled) => setCompression({ ...compression, enabled })}
-      />
-      {compression.enabled && (
+      <Toggle s="compress" value={on} onChange={setOn} />
+      {on && (
         <>
           <Row s="compressQuality" below>
             <Segments
               label="Quality"
-              value={compression.quality}
+              value={quality}
               options={[
                 { value: 'smaller', label: 'Smaller' },
                 { value: 'balanced', label: 'Balanced' },
                 { value: 'higher', label: 'Better' },
               ]}
-              onChange={(quality) => setCompression({ ...compression, quality })}
+              onChange={setQuality}
             />
           </Row>
           <Spot s="compressKinds">
@@ -108,37 +143,10 @@ export function ShrinkSettings() {
                 <Icon src={open ? Icons.ChevronTop : Icons.ChevronBottom} size="50" />
               </button>
             </Row>
-            {open &&
-              COMPRESSION_CATEGORIES.map((kind) => (
-                <Row key={kind} title={KINDS[kind]}>
-                  <Pick
-                    label={KINDS[kind]}
-                    {...sizeChoice(categories[kind])}
-                    onChange={(choice) =>
-                      setCompression({
-                        ...compression,
-                        categories: {
-                          ...categories,
-                          [kind]: withSizeChoice(categories[kind], choice),
-                        },
-                      })
-                    }
-                  />
-                </Row>
-              ))}
+            {open && KIND_NAMES.map((kind) => <KindRow key={kind} kind={kind} />)}
           </Spot>
-          <Toggle
-            s="compressHuge"
-            value={compression.resolutionRedFlag}
-            onChange={(resolutionRedFlag) => setCompression({ ...compression, resolutionRedFlag })}
-          />
-          {changed && (
-            <Row title="Reset quality and sizes">
-              <Act onClick={() => setCompression(usual)} label="Reset quality and sizes">
-                Reset
-              </Act>
-            </Row>
-          )}
+          <Toggle s="compressHuge" value={huge} onChange={setHuge} />
+          <ResetRow />
         </>
       )}
     </Section>

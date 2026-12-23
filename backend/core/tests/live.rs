@@ -64,6 +64,9 @@ mod deactivate;
 // Blocking someone from mentioning you.
 #[path = "live/blocked_mentions.rs"]
 mod blocked_mentions;
+// The settings an account keeps for all of its devices.
+#[path = "live/settings.rs"]
+mod settings;
 // The runtime of every `#[tokio::test]` here: the apps' (see the module).
 use support::tokio;
 

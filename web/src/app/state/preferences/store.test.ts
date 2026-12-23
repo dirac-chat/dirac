@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { after, beforeEach, test } from 'node:test';
+import type { AccountSettings, SettingsOf } from '../../../backend/protocol.gen';
+import { readEncUrlPreview } from '../encUrlPreview';
+import { DeviceStore } from './deviceStore';
+import { Settings } from './store';
+
+const ANN = '@ann:example.org';
+
+const items = new Map<string, string>();
+const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => items.set(key, value),
+    removeItem: (key: string) => items.delete(key),
+  },
+});
+after(() => {
+  if (before) Object.defineProperty(globalThis, 'localStorage', before);
+  else delete (globalThis as { localStorage?: unknown }).localStorage;
+});
+beforeEach(() => items.clear());
+
+const open = (synced = true) => new Settings(new DeviceStore(), synced);
+const old = () => JSON.parse(items.get('settings') ?? '{}') as Record<string, unknown>;
+
+const part = (values: Record<string, unknown> = {}): SettingsOf => ({
+  values: values as SettingsOf['values'],
+  kept: Object.keys(values).length > 0 ? 'something' : 'nothing',
+  state: 'together',
+  differs: [],
+  careful: false,
+  waiting: false,
+});
+const says = (you = {}, account = {}, accountPrivate = {}): AccountSettings => ({
+  you: part(you),
+  youPrivate: part(),
+  account: part(account),
+  accountPrivate: part(accountPrivate),
+  keywords: [],
+  exploreServers: [],
+});
+
+test('without accounts that keep them, all settings are the device s', () => {
+  const settings = open(false);
+  settings.set('theme', 'dark');
+  settings.set('activity', false, ANN);
+  settings.set('encryptedPreviews', true, ANN);
+  assert.equal(old().hideActivity, true);
+  assert.deepEqual(readEncUrlPreview(ANN), { decided: true, show: true });
+  assert.equal(settings.setInfo('you').state, 'off');
+  assert.deepEqual(settings.info('theme'), {
+    kept: 'device',
+    chosen: true,
+    waiting: false,
+    careful: false,
+  });
+  assert.deepEqual(Array.from(items.keys()).sort(), [`encUrlPreview${ANN}`, 'settings']);
+});
+
+test('a page shows what it knew last from its first render on', () => {
+  let settings = open();
+  assert.equal(settings.get('theme'), 'system');
+  settings.set('theme', 'dark');
+  assert.equal(settings.get('theme'), 'dark', 'also before the accounts are known');
+  settings.layer?.accountsAre([ANN]);
+  settings.layer?.heard(ANN, says({ clock24: true, theme: 'dark' }, { 'levels.dm': 'ignore' }));
+  settings = open();
+  assert.deepEqual(
+    [settings.get('theme'), settings.get('levels.dm', ANN), settings.get('levels.dm')],
+    ['dark', 'ignore', 'ignore']
+  );
+  const kind = settings.get('compress.lossy');
+  assert.equal(settings.get('compress.lossy'), kind, 'the same object each time');
+  settings.set('clock24', (on) => !on);
+  assert.equal(settings.get('compress.lossy'), kind);
+});
+
+test('the first paint and an older version find the theme that shows', () => {
+  let settings = open();
+  settings.layer?.accountsAre([ANN]);
+  settings.layer?.heard(ANN, says({ theme: 'dark' }, {}, { encryptedPreviews: true }));
+  assert.deepEqual([old().useSystemTheme, old().themeId], [false, 'dark-theme']);
+  assert.deepEqual(readEncUrlPreview(ANN), { decided: true, show: true });
+  // An older version ran in between, and the user turned the theme off there.
+  items.set('settings', JSON.stringify({ ...old(), useSystemTheme: true, isMarkdown: false }));
+  settings = open();
+  assert.deepEqual([settings.get('theme'), settings.get('markdown')], ['system', false]);
+  // A store that is gone or damaged is no change.
+  items.set('settings', '{');
+  settings = open();
+  assert.equal(settings.get('markdown'), false);
+});
+
+test('after the last sign-out the look and the device s own stay, and no more', () => {
+  const settings = open();
+  settings.set('zoom', 125);
+  settings.layer?.accountsAre([ANN]);
+  settings.layer?.heard(
+    ANN,
+    says({ theme: 'dark' }, { 'levels.dm': 'ignore' }, { activity: false })
+  );
+  settings.set('exploreServers', ['matrix.example.org']);
+  assert.deepEqual(old().exploreServers, ['matrix.example.org']);
+  settings.layer?.accountsAre([]);
+  items.clear();
+  settings.emptied();
+  assert.deepEqual([settings.get('theme'), settings.get('zoom')], ['dark', 125]);
+  assert.deepEqual(settings.get('exploreServers'), []);
+  const text = JSON.stringify(Array.from(items));
+  assert.ok(!text.includes('example.org'));
+  assert.deepEqual([old().themeId, old().hideActivity ?? false], ['dark-theme', false]);
+  assert.equal(old().pageZoom, 125);
+  const next = open();
+  assert.deepEqual([next.get('theme'), next.get('levels.dm')], ['dark', 'notifyLoud']);
+});

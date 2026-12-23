@@ -29,8 +29,7 @@ import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { VirtualTile } from '../../../components/virtualizer';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useRoomMentions } from '../../../hooks/useRoomMentions';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/preferences';
 import { useOpenSettings } from '../../preferences/useSettingsPlace';
 import { useInDrawer } from '../../../components/drawer/Drawer';
 import { formatDurationShort } from '../../../utils/time';
@@ -489,7 +488,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
   // on its own. The menu's fixed 90vh height can exceed the sheet, pushing the
   // footer controls below the visible area — so fill the drawer instead.
   const mobile = useInDrawer();
-  const [includeNames, setIncludeNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
+  const [includeNames, setIncludeNames] = useSetting('mentionNames');
   // The user's nickname in the room: none (`''`) once the member is known
   // without one, as after it was taken away.
   const me = useMember(props.room.roomId, useAccount());

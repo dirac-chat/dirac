@@ -89,8 +89,7 @@ import { useOpenSettings } from '../../../features/preferences/useSettingsPlace'
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { useJoinedSpaceHierarchy, useSpaceId } from '../../../hooks/useSpaceRooms';
 import { aliasOrRoomId } from '../../../state/rooms';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/preferences';
 import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
 import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 
@@ -102,7 +101,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
   const rooms = useRooms();
   const command = useCommand();
   const roomToParents = useAtomValue(roomToParentsAtom);
-  const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const [developerTools] = useSetting('developerTools');
   const permissions = useOwnPermissions(useRoomDetails(spaceId));
   const canInvite = permissions.action('invite');
   const { navigateRoom } = useRoomNavigate();

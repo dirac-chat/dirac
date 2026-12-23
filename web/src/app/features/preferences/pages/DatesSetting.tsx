@@ -10,7 +10,7 @@ import {
 } from '../../../utils/timeZones';
 import { Option, Pick, PickFromMany, TextValue } from '../controls';
 import { Row } from '../rows';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 import * as css from './appearance.css';
 
 const FORMATS: DateFormat[] = [

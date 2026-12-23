@@ -18,9 +18,8 @@ import {
   showShellNotification,
   showShellSignInNotification,
 } from '../../utils/desktop';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting } from '../../state/preferences';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
-import { settingsAtom } from '../../state/settings';
 import { useNotifiesHere } from '../../state/hooks/notifiesHere';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
 import { useOpenVerification } from '../../hooks/useOpenVerification';
@@ -55,7 +54,7 @@ import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
 import { AndroidNotifier } from './AndroidNotifier';
 
 function PageZoomFeature() {
-  const [pageZoom] = useSetting(settingsAtom, 'pageZoom');
+  const [pageZoom] = useSetting('zoom');
 
   if (pageZoom === 100) {
     document.documentElement.style.removeProperty('font-size');
@@ -67,8 +66,8 @@ function PageZoomFeature() {
 }
 
 function ImageHoverFitFeature() {
-  const [shrinkTimelineImages] = useSetting(settingsAtom, 'shrinkTimelineImages');
-  const [hoverSwapTimelineImageFit] = useSetting(settingsAtom, 'hoverSwapTimelineImageFit');
+  const [shrinkTimelineImages] = useSetting('pictureShrink');
+  const [hoverSwapTimelineImageFit] = useSetting('pictureHoverFit');
 
   useEffect(() => {
     document.body.dataset.timelineImageFit = shrinkTimelineImages ? 'contain' : 'cover';
@@ -272,7 +271,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     [replica, account, signIn]
   );
   const { show: showNotifications, sound: notificationSound } = useNotifiesHere(account);
-  const [showContent] = useSetting(settingsAtom, 'showNotificationContent');
+  const [showContent] = useSetting('notifyContent');
   const showContentRef = useRef(showContent);
   showContentRef.current = showContent;
   const matches = useMatches();

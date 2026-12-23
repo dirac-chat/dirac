@@ -5,8 +5,7 @@ import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { MirrorCounts, SyncController } from '../accountDataMirror';
 import { HIDDEN_MEDIA_SYNC_FEATURE, makeHiddenMediaMirrorConfig } from '../hiddenMediaSync';
 import { useHiddenMediaAtom } from './hiddenMedia';
-import { settingsAtom } from '../settings';
-import { useSetting } from './settings';
+import { useSetting } from '../preferences';
 import { useAccountDataMirror, useBackendAccountDataSource } from './accountDataMirror';
 import { SYNC_JOIN_PROMPT_PRIORITY, SyncPromptCopy } from '../syncAcrossDevices';
 import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
@@ -75,7 +74,7 @@ export function HiddenMediaSync({ ask = true, children }: HiddenMediaSyncProps) 
   const source = useBackendAccountDataSource(REMOTE_TYPES);
   const hiddenMediaAtom = useHiddenMediaAtom();
   const store = useStore();
-  const [syncEnabled, setSyncEnabled] = useSetting(settingsAtom, 'syncHiddenMediaLists');
+  const [syncEnabled, setSyncEnabled] = useSetting('syncHiddenMedia');
 
   const config = useMemo(
     () => makeHiddenMediaMirrorConfig({ userId, store, hiddenMediaAtom, setSyncEnabled }),

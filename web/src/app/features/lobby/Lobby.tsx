@@ -17,9 +17,8 @@ import {
 import { VirtualTile } from '../../components/virtualizer';
 import { makeSpaceRoomsAtom } from '../../state/spaceRooms';
 import { MembersDrawer } from '../room/MembersDrawer';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting } from '../../state/preferences';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { settingsAtom } from '../../state/settings';
 import { LobbyHeader } from './LobbyHeader';
 import { LobbyHero } from './LobbyHero';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
@@ -635,7 +634,7 @@ export function Lobby() {
   const spaceId = useSpaceId();
   const details = useRoomDetails(spaceId);
   const permissions = useMemo(() => details && roomPermissions(details), [details]);
-  const [isDrawer, setDrawer] = useSetting(settingsAtom, 'isPeopleDrawer');
+  const [isDrawer, setDrawer] = useSetting('memberColumn');
   const screenSize = useScreenSizeContext();
   const [scroll, setScroll] = useState({ spaceId, onTop: true });
   const showProfile = scroll.spaceId === spaceId && !scroll.onTop;

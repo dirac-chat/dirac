@@ -69,6 +69,9 @@ export const useAccount = (): string => {
   return value.account;
 };
 
+/** The account this part of the UI shows, where it shows one. */
+export const useShownAccount = (): string | undefined => useContext(AccountContext)?.account;
+
 /**
  * The sign-in this part of the UI shows (`AccountSummary.signIn`). What it
  * keeps or sends is that sign-in's: refused, and forgotten, once it is

@@ -11,7 +11,7 @@ import { isMacOS } from '../../../utils/user-agent';
 import { Act, Pick, PlainValue } from '../controls';
 import { usePlatform } from '../platform';
 import { Row, Section, Toggle } from '../rows';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 import { Problem, useAct } from '../useAct';
 import { BrowserTabsSettings, SignOutRow } from './BrowserTabsSettings';
 import { NetworkSettings } from './NetworkSettings';
@@ -95,7 +95,8 @@ function DownloadSettings() {
   // Where the choice is not Dirac's.
   let decides = backendRuns() === 'server' ? 'As your browser does' : undefined;
   if (!decides && isMacOS()) decides = 'Always';
-  const [ask, setAsk] = useSetting('downloadAsk');
+  const [place, setPlace] = useSetting('downloadPlace');
+  const ask = place === 'ask';
   const [names, setNames] = useSetting('downloadNames');
   return (
     <Section title="Downloads">
@@ -108,7 +109,7 @@ function DownloadSettings() {
         <Toggle
           s="askWhere"
           value={ask}
-          onChange={setAsk}
+          onChange={(asks) => setPlace(asks ? 'ask' : 'default')}
           note={ask ? undefined : 'They go to your downloads folder.'}
         />
       )}

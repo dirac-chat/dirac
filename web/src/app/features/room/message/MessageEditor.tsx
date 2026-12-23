@@ -40,8 +40,7 @@ import {
   startEditorWith,
   useEditor,
 } from '../../../components/editor';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting } from '../../../state/preferences';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -72,9 +71,9 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     // Ready before "@" is typed, so that the suggestions open in their order.
     useRetainStream('mentionRecency', { roomId }, ownUserId);
     const editor = useEditor();
-    const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
-    const [globalToolbar] = useSetting(settingsAtom, 'editorToolbar');
-    const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
+    const [enterForNewline] = useSetting('enterForNewline');
+    const [globalToolbar] = useSetting('formattingToolbar');
+    const [isMarkdown] = useSetting('markdown');
     const [toolbar, setToolbar] = useState(globalToolbar);
     const isComposing = useComposingCheck();
     const command = useCommand();

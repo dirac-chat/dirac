@@ -61,8 +61,7 @@ import {
 
 import { SearchOrderBy, SearchOrderOldest } from './useMessageSearch';
 import { TimeZone, parseDateTimeLocal, timeDateAndTime } from '../../utils/time';
-import { useSetting, useTimeZone } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting, useTimeZone } from '../../state/preferences';
 import { PopOut } from '../../components/popout';
 import { FILTER_NAMES, HAS_OPTIONS } from './filterValues';
 import { useBoxAnchor } from './filterBoxes';
@@ -1729,8 +1728,8 @@ export function DateFilterButton({
   const id = useId();
   const [menuAnchor, setMenuAnchor] = useBoxAnchor();
   const [draftValue, setDraftValue] = useState(value ?? '');
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const [dateFormatString] = useSetting('dateFormat');
+  const [hour24Clock] = useSetting('clock24');
   const timeZone = useTimeZone();
 
   useEffect(() => {

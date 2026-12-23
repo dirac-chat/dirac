@@ -11,7 +11,7 @@ use crate::typescript::Collector;
 use crate::{
     accounts::*, auth::*, calls::*, common::*, crypto::*, devices::*, media::*, notifications::*,
     prefetch::*, presence::*, profile::*, push::*, qr::*, rooms::*, search::*, session::Session,
-    storage::*, timeline::*, verification::*,
+    settings::*, storage::*, timeline::*, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -514,6 +514,17 @@ commands! {
     /// room only when two checks in a row, half a minute apart, find it.
     "room.checkMembership" => RoomCheckMembership(RoomParams) -> (), Account;
 
+    /// Changes settings the account keeps, for all of its devices. Answered
+    /// once they are stored here; the homeserver gets them two seconds after
+    /// the last change. Fails `bad_request` for a name this version does not
+    /// know, or a value that is too long.
+    "settings.set" => SettingsSet(SetSettingsParams) -> (), Account;
+    /// Offers the account what this device has of one part, as when a
+    /// device that kept its settings to itself begins to follow the account.
+    "settings.offer" => SettingsOffer(OfferSettingsParams) -> SettingsOffered, Account;
+    /// What the user chose where a device and the account differ, or where
+    /// the account's settings cannot be read.
+    "settings.choose" => SettingsChoose(ChooseSettingsParams) -> (), Account;
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
     /// Every account data event this device holds, of the account or of one
     /// room or space, as the running sync stored it: read from the device's
@@ -893,6 +904,9 @@ streams! {
     "readElsewhere" => ReadElsewhereStream(Empty) -> Shape::Value, Option<ReadElsewhere>, Account;
     /// The account's pusher on this device, for Settings.
     "push" => PushStream(Empty) -> Shape::Value, PushState, Account;
+    /// The settings the account keeps for its user. The first value is what
+    /// this device knows; nothing is asked of the homeserver.
+    "settings" => SettingsStream(Empty) -> Shape::Value, AccountSettings, Account;
     /// The content of one account data event; `null` while it does not exist.
     "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
     /// Every account data event of the account, or of one room or space, by

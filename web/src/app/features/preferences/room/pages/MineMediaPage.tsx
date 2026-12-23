@@ -14,7 +14,7 @@ import { Act, Option, Segments } from '../../controls';
 import { ForgetIndex, indexProblem, useIndexWords } from '../../indexed';
 import { useFollow } from '../../links';
 import { LinkRow, Mark, Row, Section, Toggle } from '../../rows';
-import { useSetting } from '../../store';
+import { useSetting } from '../../../../state/preferences';
 import { Problem, useAct } from '../../useAct';
 import { usePrefetch } from '../../usePrefetch';
 import { useRoomHere } from '../room';

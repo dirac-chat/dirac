@@ -1,22 +1,21 @@
 import React, { useState } from 'react';
 import { Text } from 'folds';
-import type { MessageSpacing } from '../../../state/settings';
 import { timeHourMinute } from '../../../utils/time';
 import type { PageProps } from '../SettingsPlace';
 import { RadioGroup, Segments, Stepper, radioTab } from '../controls';
 import { Mark, Row, Section, Spot, Toggle } from '../rows';
-import { SettingValues, useSetting } from '../store';
+import { useSetting, type SettingValue } from '../../../state/preferences';
 import { ChatPreview } from './ChatPreview';
 import { DatesSetting, TimeZoneSetting } from './DatesSetting';
 import { ThemePicture } from './ThemePicture';
 import * as css from './appearance.css';
 
-const THEMES: { theme: SettingValues['theme']; name: string }[] = [
+const THEMES: { theme: SettingValue<'theme'>; name: string }[] = [
   { theme: 'system', name: 'System' },
   { theme: 'light', name: 'Light' },
   { theme: 'dark', name: 'Dark' },
 ];
-const SPACING: MessageSpacing[] = ['0', '100', '200', '300', '400', '500'];
+const SPACING: SettingValue<'messageSpacing'>[] = ['0', '100', '200', '300', '400', '500'];
 const SPACING_NAMES = ['None', 'Tiny', 'Small', 'Medium', 'Normal', 'Large'];
 const ZOOMS = [75, 80, 90, 100, 110, 120, 133, 150];
 
@@ -68,7 +67,7 @@ export function AppearancePage({ who }: PageProps) {
   const [layout, setLayout] = useSetting('messageLayout');
   const [spacing, setSpacing] = useSetting('messageSpacing');
   const [colors, setColors] = useSetting('pictureNameColors');
-  const [hour24, setHour24] = useSetting('hour24Clock');
+  const [hour24, setHour24] = useSetting('clock24');
   const [zone] = useSetting('timeZone');
   const spacingAt = SPACING.indexOf(spacing);
   const [now] = useState(Date.now);

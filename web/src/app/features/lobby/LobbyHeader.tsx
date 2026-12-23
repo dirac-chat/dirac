@@ -21,8 +21,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
 import { PageHeader } from '../../components/page';
-import { useSetSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { RoomAvatar } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
 import * as css from './LobbyHeader.css';
@@ -134,7 +133,7 @@ type LobbyHeaderProps = {
 export function LobbyHeader({ showProfile, permissions }: LobbyHeaderProps) {
   const spaceId = useSpaceId();
   const space = useRoomSummary(spaceId);
-  const setPeopleDrawer = useSetSetting(settingsAtom, 'isPeopleDrawer');
+  const setPeopleDrawer = useSetting('memberColumn')[1];
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();

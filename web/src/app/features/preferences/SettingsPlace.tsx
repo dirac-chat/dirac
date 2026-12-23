@@ -32,7 +32,7 @@ import { pageName } from './names';
 import { usePlatform } from './platform';
 import { FoundProvider, Mark, onlyHere, pathOf } from './rows';
 import { SearchField, onResultKeys } from './SearchField';
-import { useSetting } from './store';
+import { useSetting } from '../../state/preferences';
 import { useSettingsAccount, useSettingsAccounts } from './useSettingsAccounts';
 import { useSettingsPlace } from './useSettingsPlace';
 import { useShownPage } from './useShownPage';

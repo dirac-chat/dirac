@@ -2,9 +2,8 @@ import React, { MouseEvent, useDeferredValue, useEffect, useMemo, useRef, useSta
 import { Icon, Icons, Input, Spinner } from 'folds';
 import type { Member } from '../../../../../backend/protocol.gen';
 import { memberName, useMembers } from '../../../../hooks/useMembers';
-import { useSetting } from '../../../../state/hooks/settings';
+import { useSetting } from '../../../../state/preferences';
 import { useOpenPersonCard } from '../../../../state/personCard';
-import { settingsAtom } from '../../../../state/settings';
 import { MEMBER_FILTERS, MEMBER_ORDERS } from '../../../room/memberList';
 import { Option, Pick } from '../../controls';
 import { PersonFace } from '../../faces';
@@ -70,7 +69,7 @@ export function MembersPage() {
   const openCard = useOpenPersonCard();
   const [filterName, setFilterName] = useState(MEMBER_FILTERS[0].name);
   // The same order as in the member column beside a room.
-  const [orderIndex, setOrderIndex] = useSetting(settingsAtom, 'memberSortFilterIndex');
+  const [orderIndex, setOrderIndex] = useSetting('memberSort');
   const [typed, setTyped] = useState('');
   const query = useDeferredValue(typed);
   const [count, setCount] = useState(STEP);

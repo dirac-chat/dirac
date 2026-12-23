@@ -1,15 +1,10 @@
 import { IconSrc, Icons } from 'folds';
 import type {
-  NotificationTarget,
   RegularNotificationLevel,
   RoomNotificationOverride,
-  SpecialNotificationKind,
   SpecialNotificationLevel,
 } from '../../notifications/types';
-import type { NotifyLevels } from './store';
-
-/** What a message does, from the loudest to nothing. */
-export type Level = 'sound' | 'silent' | 'mark' | 'off';
+import type { Level, LevelName, Levels } from './store';
 
 export const LEVELS: { level: Level; name: string; icon: IconSrc; note: string }[] = [
   { level: 'sound', name: 'Sound', icon: Icons.BellRing, note: 'a notification with a sound' },
@@ -34,7 +29,7 @@ const SPECIAL: Record<Level, SpecialNotificationLevel> = {
   off: 'disable',
 };
 
-/** The level a kept value stands for; none for a value no version knew. */
+/** The level a room's own value stands for; none for a value no version knew. */
 export const levelOf = (kept: string | undefined): Level | undefined =>
   LEVELS.find(({ level }) => REGULAR[level] === kept || SPECIAL[level] === kept)?.level;
 
@@ -47,53 +42,45 @@ export type LineKind = 'dm' | 'room' | 'mention' | 'name' | 'atRoom' | 'keyword'
  * What each line of the grid stands for in the account: some for two kinds
  * that were set apart once, named here for as long as they differ.
  */
-export const LINES: Record<
-  LineKind,
-  { kind: NotificationTarget | SpecialNotificationKind; name: string }[]
-> = {
+export const LINES: Record<LineKind, { of: LevelName; name: string }[]> = {
   dm: [
-    { kind: 'dm', name: 'Not encrypted' },
-    { kind: 'encrypted_dm', name: 'encrypted' },
+    { of: 'levels.dm', name: 'Not encrypted' },
+    { of: 'levels.encryptedDm', name: 'encrypted' },
   ],
   room: [
-    { kind: 'room', name: 'Not encrypted' },
-    { kind: 'encrypted_room', name: 'encrypted' },
+    { of: 'levels.room', name: 'Not encrypted' },
+    { of: 'levels.encryptedRoom', name: 'encrypted' },
   ],
-  mention: [{ kind: 'user_mention', name: 'Mention' }],
+  mention: [{ of: 'levels.userMention', name: 'Mention' }],
   name: [
-    { kind: 'display_name', name: 'Display name' },
-    { kind: 'username', name: 'username' },
+    { of: 'levels.displayName', name: 'Display name' },
+    { of: 'levels.username', name: 'username' },
   ],
   atRoom: [
-    { kind: 'room_mention', name: 'As a mention' },
-    { kind: 'at_room', name: 'as text' },
+    { of: 'levels.roomMention', name: 'As a mention' },
+    { of: 'levels.atRoom', name: 'as text' },
   ],
-  keyword: [{ kind: 'keyword', name: 'Keyword' }],
+  keyword: [{ of: 'levels.keyword', name: 'Keyword' }],
 };
 
 /** The levels a line has now: one, or two while its halves differ. */
-export const lineLevels = (levels: NotifyLevels, line: LineKind): Level[] => {
-  const all = LINES[line].map(({ kind }) => levelOf(levels[kind]));
+export const lineLevels = (levels: Levels, line: LineKind): Level[] => {
+  const all = LINES[line].map(({ of }) => levels[of]);
   return LEVELS.map(({ level }) => level).filter((level) => all.includes(level));
 };
 
 /** Which half has which level, in words; nothing while they agree. */
-export const halvesOf = (levels: NotifyLevels, line: LineKind): string | undefined => {
-  const all = LINES[line].map(({ kind, name }) => ({ name, level: levelOf(levels[kind]) }));
+export const halvesOf = (levels: Levels, line: LineKind): string | undefined => {
+  const all = LINES[line].map(({ of, name }) => ({ name, level: levels[of] }));
   if (all.every(({ level }) => level === all[0].level)) return undefined;
-  return all
-    .map(({ name, level }) => `${name}: ${level ? levelName(level) : 'unknown'}`)
-    .join(', ');
+  return all.map(({ name, level }) => `${name}: ${levelName(level)}`).join(', ');
 };
 
 /** The account's levels with one line set, both its halves alike. */
-export const withLine = (levels: NotifyLevels, line: LineKind, level: Level): NotifyLevels => {
-  const next: Record<string, string> = { ...levels };
-  LINES[line].forEach(({ kind }) => {
-    next[kind] = line === 'dm' || line === 'room' ? REGULAR[level] : SPECIAL[level];
-  });
-  return next as NotifyLevels;
-};
+export const withLine = (levels: Levels, line: LineKind, level: Level): Levels => ({
+  ...levels,
+  ...Object.fromEntries(LINES[line].map(({ of }) => [of, level])),
+});
 
 /** What a room has of its own, in a few words; nothing where it follows the account. */
 export const ownWords = (own: RoomNotificationOverride): string | undefined => {

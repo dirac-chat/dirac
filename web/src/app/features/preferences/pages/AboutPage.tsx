@@ -8,7 +8,7 @@ import { UpdatesItem, chooseUpdates, followUpdates, openExternalUrl } from '../.
 import { Act } from '../controls';
 import { WebLink } from '../links';
 import { Row, Section, Toggle } from '../rows';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 import { Problem, useAct } from '../useAct';
 import * as css from './about.css';
 

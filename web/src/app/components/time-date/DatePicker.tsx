@@ -4,7 +4,7 @@ import dayjs from 'dayjs';
 import * as css from './styles.css';
 import { PickerColumn } from './PickerColumn';
 import { dateFor, daysInMonth, daysToMs, inZone } from '../../utils/time';
-import { useTimeZone } from '../../state/hooks/settings';
+import { useTimeZone } from '../../state/preferences';
 
 type DatePickerProps = {
   min: number;

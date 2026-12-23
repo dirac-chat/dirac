@@ -1,5 +1,8 @@
 import { FocusTrap } from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../drawer/focusTrap';
 import {
   Badge,
   Box,
@@ -33,8 +36,7 @@ import { BlockType, MarkType } from './types';
 import { HeadingLevel } from './slate';
 import { modKeyLabel } from '../../utils/modKey';
 import { KeySymbol } from '../../utils/key-symbol';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../popout';
 
@@ -267,7 +269,7 @@ export function Toolbar() {
   const canEscape = isBlockActive(editor, BlockType.Paragraph)
     ? isAnyMarkActive(editor)
     : ReactEditor.isFocused(editor);
-  const [isMarkdown, setIsMarkdown] = useSetting(settingsAtom, 'isMarkdown');
+  const [isMarkdown, setIsMarkdown] = useSetting('markdown');
 
   // Keep the soft keyboard up while toggling formatting. A pointer-down on a
   // toolbar button would otherwise blur the Slate input (dismissing the mobile

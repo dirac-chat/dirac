@@ -11,7 +11,6 @@ import { LightTheme, ThemeContextProvider } from '../src/app/hooks/useTheme';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { Message } from '../src/app/features/room/message/Message';
 import { Reactions } from '../src/app/features/room/message/Reactions';
-import { MessageLayout } from '../src/app/state/settings';
 import {
   EmbeddedReply,
   MessageEditedContent,
@@ -54,7 +53,7 @@ function Row({ item, collapse = false, reply, children }: RowProps) {
       collapse={collapse}
       highlight={false}
       canSendReaction
-      messageLayout={compact ? MessageLayout.Compact : MessageLayout.Modern}
+      messageLayout={compact ? 'compact' : 'modern'}
       messageSpacing="400"
       onUserClick={() => undefined}
       onUsernameClick={() => undefined}

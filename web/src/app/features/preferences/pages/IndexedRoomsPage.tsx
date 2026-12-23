@@ -13,7 +13,7 @@ import { RoomFace } from '../faces';
 import { ForgetIndex, ResetIndex, useIndexWords } from '../indexed';
 import { useFollow } from '../links';
 import { LinkRow, Row, Section } from '../rows';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 import { Problem, useAct } from '../useAct';
 import * as css from '../controls.css';
 

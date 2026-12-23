@@ -1,7 +1,7 @@
 import React, { ComponentProps } from 'react';
 import { Text, as } from 'folds';
 import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../utils/time';
-import { useTimeZone } from '../../state/hooks/settings';
+import { useTimeZone } from '../../state/preferences';
 
 export type TimeProps = {
   compact?: boolean;

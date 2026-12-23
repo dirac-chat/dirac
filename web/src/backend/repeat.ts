@@ -137,6 +137,11 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'search.reset': 'repeat',
   'search.setIndexing': 'repeat',
   'room.checkMembership': 'repeat',
+  // A change keeps its age: told twice, the later one says the same.
+  'settings.set': 'repeat',
+  // What the account has by then settles a second offer.
+  'settings.offer': 'repeat',
+  'settings.choose': 'repeat',
   'account.setData': 'repeat',
   'account.listData': 'read',
   // Asked again, it finishes a clear that stopped part way.

@@ -42,6 +42,13 @@ const run = async (page) => {
   const settings = settingsOf(page);
 
   await page.goto(loginUrl);
+  // Stored settings that cannot be read do not stop the start, which leaves
+  // them as they are.
+  const damaged = '{"useSystemTheme":false,"themeId":';
+  await page.evaluate((text) => localStorage.setItem('settings', text), damaged);
+  await page.reload();
+  await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+  assert.equal(await page.evaluate(() => localStorage.getItem('settings')), damaged);
   // Settings stored by a build that still offered the retired display
   // choices, with the Bubble layout: they are ignored, not shown, and dropped
   // from what is written back.

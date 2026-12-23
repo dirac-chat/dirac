@@ -2,8 +2,7 @@ import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { isDesktopApp } from './desktop';
 import { resolveTheme, ThemeKind } from '../hooks/themePreference';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
+import { useThemeChoice } from '../hooks/useTheme';
 
 /**
  * The theme the page shows (`dark`) and the ones it would show under each
@@ -48,17 +47,11 @@ export const reportShellAppearance = (appearance: ShellAppearance): void => {
 };
 
 export const useShellAppearance = (themeKind: ThemeKind): void => {
-  const [useSystemTheme] = useSetting(settingsAtom, 'useSystemTheme');
-  const [themeId] = useSetting(settingsAtom, 'themeId');
-  const [lightThemeId] = useSetting(settingsAtom, 'lightThemeId');
-  const [darkThemeId] = useSetting(settingsAtom, 'darkThemeId');
+  const choice = useThemeChoice();
+  const whenLight = resolveTheme(choice, ThemeKind.Light);
+  const whenDark = resolveTheme(choice, ThemeKind.Dark);
 
   useEffect(() => {
-    const preference = { useSystemTheme, themeId, lightThemeId, darkThemeId };
-    reportShellAppearance({
-      whenLight: resolveTheme(preference, ThemeKind.Light),
-      whenDark: resolveTheme(preference, ThemeKind.Dark),
-      dark: themeKind === ThemeKind.Dark,
-    });
-  }, [themeKind, useSystemTheme, themeId, lightThemeId, darkThemeId]);
+    reportShellAppearance({ whenLight, whenDark, dark: themeKind === ThemeKind.Dark });
+  }, [themeKind, whenLight, whenDark]);
 };

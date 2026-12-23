@@ -9,7 +9,7 @@ import {
   withParam,
 } from '../../message-search/filterValues';
 import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
-import { useTimeZone } from '../../../state/hooks/settings';
+import { useTimeZone } from '../../../state/preferences';
 
 type ColumnFiltersProps = {
   params: URLSearchParams;

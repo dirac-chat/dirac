@@ -36,6 +36,8 @@ export const accountStorageKeys = (account: string): string[] =>
     // Whether it stays quiet on this device (`quietAccounts`).
     'quietAccount',
     'spaceRooms',
+    // The settings it keeps, as the page last knew them (`preferences/layer`).
+    'settingsOf',
   ]
     .map((prefix) => `${prefix}${account}`)
     .concat([

@@ -3,7 +3,7 @@ import { Icon, Icons, Input, Text } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { Act, Segments } from '../controls';
 import { Mark, Row, Section } from '../rows';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 import * as controls from '../controls.css';
 import * as css from '../rows.css';
 
@@ -88,7 +88,7 @@ export function KeywordSettings({ who }: { who: AccountSummary }) {
           label="Match"
           value={match}
           options={[
-            { value: 'whole_word', label: 'Whole words' },
+            { value: 'wholeWord', label: 'Whole words' },
             { value: 'substring', label: 'Inside words too' },
           ]}
           onChange={setMatch}

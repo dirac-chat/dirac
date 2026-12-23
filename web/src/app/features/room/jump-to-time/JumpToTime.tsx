@@ -30,8 +30,7 @@ import { useCommand } from '../../../../backend/hooks';
 import { BackendError } from '../../../../backend/client';
 import { getToday, getYesterday, timeDayMonYear, timeHourMinute } from '../../../utils/time';
 import { DatePicker, TimePicker } from '../../../components/time-date';
-import { useSetting, useTimeZone } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
+import { useSetting, useTimeZone } from '../../../state/preferences';
 import { PopOut } from '../../../components/popout';
 import { Drawer } from '../../../components/drawer/Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -64,13 +63,13 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   }, [command, roomId, alive]);
   const [ts, setTs] = useState(() => Date.now());
 
-  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const [hour24Clock] = useSetting('clock24');
   // In the date format chosen in Settings > Appearance, as every date in the app.
-  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [dateFormatString] = useSetting('dateFormat');
   // The event found is one the timeline shows a row for, by these settings.
-  const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
-  const [hideMembership] = useSetting(settingsAtom, 'hideMembershipEvents');
-  const [hideProfile] = useSetting(settingsAtom, 'hideNickAvatarEvents');
+  const [showHidden] = useSetting('showHiddenEvents');
+  const hideMembership = !useSetting('showMembership')[0];
+  const hideProfile = !useSetting('showProfileChanges')[0];
 
   const screenSize = useScreenSizeContext();
   const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();

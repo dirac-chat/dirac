@@ -1,21 +1,20 @@
 import React from 'react';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
-import type { MediaAutoLoadMode } from '../../../state/settings';
 import { Option, Segments } from '../controls';
 import { useFollow } from '../links';
 import { usePlatform } from '../platform';
 import { LinkRow, Mark, Row, Section, Toggle } from '../rows';
-import { useSetting } from '../store';
+import { settings, useSetting, type SettingValue } from '../../../state/preferences';
 import { usePrefetch } from '../usePrefetch';
 import { ShrinkSettings } from './ShrinkSettings';
 
 function LoadingSettings() {
-  const [load, setLoad] = useSetting('mediaAutoLoad');
+  const [load] = useSetting('mediaAutoLoad');
   const { offered, state } = usePrefetch();
   const follow = useFollow();
   // Only Android tells its apps what kind of network it is on.
   const tellsWifi = usePlatform() === 'android';
-  const modes: Option<MediaAutoLoadMode>[] = [
+  const modes: Option<SettingValue<'mediaAutoLoad'>>[] = [
     { value: 'always', label: 'Always' },
     ...(tellsWifi ? [{ value: 'unmetered' as const, label: 'On Wi-Fi' }] : []),
     { value: 'never', label: 'Never' },
@@ -28,7 +27,8 @@ function LoadingSettings() {
           label="Load pictures and videos"
           value={!tellsWifi && load === 'unmetered' ? 'always' : load}
           options={modes}
-          onChange={setLoad}
+          // Chosen here, the question at the first start has its answer.
+          onChange={(mode) => settings.setAll({ mediaAutoLoad: mode, mediaAutoLoadAnswered: true })}
         />
       </Row>
       {offered && (
@@ -43,10 +43,10 @@ function LoadingSettings() {
 }
 
 export function MediaPage() {
-  const [thumbnails, setThumbnails] = useSetting('imageThumbnails');
-  const [fit, setFit] = useSetting('imageFit');
-  const [swap, setSwap] = useSetting('imageFitSwap');
-  const [inARow, setInARow] = useSetting('imagesInARow');
+  const [thumbnails, setThumbnails] = useSetting('pictureThumbnails');
+  const [whole, setWhole] = useSetting('pictureShrink');
+  const [swap, setSwap] = useSetting('pictureHoverFit');
+  const [inARow, setInARow] = useSetting('pictureRows');
   const hovers = useMediaQuery('(any-hover: hover)');
 
   return (
@@ -57,20 +57,18 @@ export function MediaPage() {
         <Row s="fit" below>
           <Segments
             label="Pictures"
-            value={fit}
+            value={whole ? 'whole' : 'fill'}
             options={[
               { value: 'whole', label: 'Show whole' },
               { value: 'fill', label: 'Fill the frame' },
             ]}
-            onChange={setFit}
+            onChange={(fit) => setWhole(fit === 'whole')}
           />
         </Row>
         {hovers && (
           <Toggle
             s="fitHover"
-            title={
-              fit === 'whole' ? 'Fill the frame under the pointer' : 'Show whole under the pointer'
-            }
+            title={whole ? 'Fill the frame under the pointer' : 'Show whole under the pointer'}
             value={swap}
             onChange={setSwap}
           />
@@ -80,9 +78,9 @@ export function MediaPage() {
             label="Several pictures in a row"
             value={inARow}
             options={[
-              { value: 'line', label: 'One line' },
-              { value: 'lines', label: 'Several lines' },
-              { value: 'apart', label: 'Apart' },
+              { value: 'row', label: 'One line' },
+              { value: 'wrapped', label: 'Several lines' },
+              { value: 'separate', label: 'Apart' },
             ]}
             onChange={setInARow}
           />

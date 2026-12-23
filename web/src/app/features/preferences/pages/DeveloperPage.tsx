@@ -11,7 +11,7 @@ import { Diagnostics } from '../developer/Diagnostics';
 import { EventList } from '../developer/EventList';
 import { WhoseAccount } from '../frame';
 import { Row, Section, Spot, Toggle } from '../rows';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 import { Problem, useAct } from '../useAct';
 import { useSettingsPlace, useSettingsAddress } from '../useSettingsPlace';
 

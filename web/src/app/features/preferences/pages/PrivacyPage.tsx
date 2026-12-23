@@ -4,7 +4,6 @@ import { useAtomValue } from 'jotai';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
 import { useOwnPresence } from '../../../hooks/useUserPresence';
-import { useEncUrlPreview } from '../../../state/hooks/encUrlPreview';
 import { HIDDEN_ROOM_MEDIA_PREFIX } from '../../../state/hiddenMedia';
 import { useHiddenMediaAtom } from '../../../state/hooks/hiddenMedia';
 import {
@@ -18,7 +17,7 @@ import { Act, Flag } from '../controls';
 import { PersonFace, RoomFace } from '../faces';
 import { useFollow } from '../links';
 import { LinkRow, Mark, Row, Section, Spot, Toggle } from '../rows';
-import { useSetting } from '../store';
+import { useSetting } from '../../../state/preferences';
 import { Problem, useAct } from '../useAct';
 import { Person, PersonFlag, usePeople } from '../usePeople';
 import { useRoomsOf } from './OwnRooms';
@@ -36,8 +35,8 @@ const usePresenceNote = (): string | undefined => {
 };
 
 function ActivitySections({ who }: { who: AccountSummary }) {
-  const [activity, setActivity] = useSetting('shareActivity', who.account);
-  const [presence, setPresence] = useSetting('showPresence', who.account);
+  const [activity, setActivity] = useSetting('activity', who.account);
+  const [presence, setPresence] = useSetting('whoIsOnline', who.account);
   const presenceNote = usePresenceNote();
   return (
     <>
@@ -51,15 +50,15 @@ function ActivitySections({ who }: { who: AccountSummary }) {
   );
 }
 
-function PreviewSection() {
+function PreviewSection({ who }: { who: AccountSummary }) {
   const follow = useFollow();
-  const [{ show }, choose] = useEncUrlPreview();
+  const [previews, setPreviews] = useSetting('encryptedPreviews', who.account);
   return (
     <Section title="Links in encrypted rooms" mark={<Mark kind="sealed" />}>
       <Toggle
         s="encryptedPreviews"
-        value={show}
-        onChange={choose}
+        value={previews}
+        onChange={setPreviews}
         note={['Your homeserver then learns the links.', fxTwitterAskerNote()]
           .filter(Boolean)
           .join(' ')}
@@ -203,7 +202,7 @@ export function PrivacyPage({ who }: PageProps) {
   return (
     <>
       <ActivitySections who={who} />
-      <PreviewSection />
+      <PreviewSection who={who} />
       <PeopleSection who={who} />
       <HiddenRoomsSection who={who} />
     </>

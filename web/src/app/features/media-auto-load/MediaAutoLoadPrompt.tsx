@@ -3,8 +3,8 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import { Box, Button, Icon, Icons, Text, config } from 'folds';
 
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { MediaAutoLoadMode, settingsAtom } from '../../state/settings';
-import { useSetSetting } from '../../state/hooks/settings';
+import { MediaAutoLoadMode } from '../../state/settings';
+import { useSetting } from '../../state/preferences';
 import { usePromptTurn } from '../../state/surfacesAbove';
 import {
   mediaAutoLoadPromptDismissedAtom,
@@ -28,8 +28,8 @@ import {
  * opened; renders nothing off Android or once a choice exists.
  */
 export function MediaAutoLoadPrompt() {
-  const setMediaAutoLoad = useSetSetting(settingsAtom, 'mediaAutoLoad');
-  const setDecided = useSetSetting(settingsAtom, 'mediaAutoLoadDecided');
+  const setMediaAutoLoad = useSetting('mediaAutoLoad')[1];
+  const setDecided = useSetting('mediaAutoLoadAnswered')[1];
   const setDismissed = useSetAtom(mediaAutoLoadPromptDismissedAtom);
   // The same derived atom the encrypted link-preview prompt reads, so the two
   // can never disagree about whether this one is up — not even for one render.

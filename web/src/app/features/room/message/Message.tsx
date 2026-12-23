@@ -44,8 +44,7 @@ import {
 } from '../../../components/message';
 import { trimReplyFromBody } from '../../../utils/room';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
-import { MessageLayout, MessageSpacing } from '../../../state/settings';
-import { useTimeZone } from '../../../state/hooks/settings';
+import { useTimeZone, type SettingValue } from '../../../state/preferences';
 import * as css from './styles.css';
 import { useMessageViewerAtom } from './messageViewer';
 import { readEventSource } from './eventSource';
@@ -930,8 +929,8 @@ export type MessageProps = {
   canSendReaction?: boolean;
   canPinEvent?: boolean;
   pinned?: boolean;
-  messageLayout: MessageLayout;
-  messageSpacing: MessageSpacing;
+  messageLayout: SettingValue<'messageLayout'>;
+  messageSpacing: SettingValue<'messageSpacing'>;
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   /** Picks the message to answer; `startThread` answers it in its thread. */
@@ -1104,7 +1103,7 @@ export const Message = as<'div', MessageProps>(
       <Box
         data-copy="skip"
         gap="300"
-        direction={messageLayout === MessageLayout.Compact ? 'RowReverse' : 'Row'}
+        direction={messageLayout === 'compact' ? 'RowReverse' : 'Row'}
         justifyContent="SpaceBetween"
         alignItems="Baseline"
         grow="Yes"
@@ -1125,7 +1124,7 @@ export const Message = as<'div', MessageProps>(
           {tagIcon && <PowerIcon size="100" iconSrc={tagIcon} name={senderLook?.tagName} />}
         </Box>
         <Box shrink="No" gap="100">
-          {messageLayout === MessageLayout.Modern && (
+          {messageLayout === 'modern' && (
             <span className={css.MessageHoverSenderId}>
               <Text as="span" size="T200" priority="300">
                 {senderId}
@@ -1137,7 +1136,7 @@ export const Message = as<'div', MessageProps>(
           )}
           <Time
             ts={item.ts}
-            compact={messageLayout === MessageLayout.Compact}
+            compact={messageLayout === 'compact'}
             hour24Clock={hour24Clock}
             dateFormatString={dateFormatString}
           />
@@ -1145,7 +1144,7 @@ export const Message = as<'div', MessageProps>(
       </Box>
     );
 
-    const avatarJSX = !collapse && messageLayout !== MessageLayout.Compact && (
+    const avatarJSX = !collapse && messageLayout !== 'compact' && (
       <AvatarBase data-copy="skip">
         <Avatar
           className={css.MessageAvatar}
@@ -1644,7 +1643,7 @@ export const Message = as<'div', MessageProps>(
             </Menu>
           </div>
         )}
-        {messageLayout === MessageLayout.Compact && (
+        {messageLayout === 'compact' && (
           <CompactLayout
             before={headerJSX}
             onContextMenu={handleContextMenu}
@@ -1653,7 +1652,7 @@ export const Message = as<'div', MessageProps>(
             {msgContentJSX}
           </CompactLayout>
         )}
-        {messageLayout !== MessageLayout.Compact && (
+        {messageLayout !== 'compact' && (
           <ModernLayout before={avatarJSX} onContextMenu={handleContextMenu} {...longPressHandlers}>
             {headerJSX}
             {msgContentJSX}
@@ -1671,7 +1670,7 @@ export type EventProps = {
   item: EventItem;
   highlight: boolean;
   canDelete?: boolean;
-  messageSpacing: MessageSpacing;
+  messageSpacing: SettingValue<'messageSpacing'>;
   hideReadReceipts?: boolean;
   showDeveloperTools?: boolean;
 };

@@ -16,7 +16,8 @@ import { LineKind, halvesOf, lineLevels, withLine } from '../levels';
 import { useFollow } from '../links';
 import { usePlatform } from '../platform';
 import { LinkRow, Mark, Row, Section, Spot, StateIcon, Toggle } from '../rows';
-import { useSetting, useSettingOf } from '../store';
+import { useSetting } from '../../../state/preferences';
+import { setLevels, useLevels, useLevelsOf } from '../store';
 import { Problem, useAct } from '../useAct';
 import { useEmailPusher } from '../useEmailPusher';
 import { NotifyPermission, useNotifyPermission } from '../useNotifyPermission';
@@ -156,9 +157,9 @@ const LINES: Omit<GridLine<LineKind>, 'value'>[] = [
 
 function LevelsSection({ who, accounts }: PageProps) {
   const follow = useFollow();
-  const [levels, setLevels] = useSetting('levels', who.account);
+  const [levels, change] = useLevels(who.account);
   const others = accounts.map((one) => one.account);
-  const [all, setOf] = useSettingOf('levels', others);
+  const all = useLevelsOf(others);
   const quiet = useBlockedMentionsKnown();
   const several = accounts.length > 1;
   const alike = [...all.values()].every(
@@ -173,7 +174,7 @@ function LevelsSection({ who, accounts }: PageProps) {
             value: lineLevels(levels, line.kind),
             note: halvesOf(levels, line.kind) ?? line.note,
           }))}
-          onChange={(line, level) => level && setLevels(withLine(levels, line, level))}
+          onChange={(line, level) => level && change(withLine(levels, line, level))}
         />
       </Spot>
       <LinkRow
@@ -188,7 +189,7 @@ function LevelsSection({ who, accounts }: PageProps) {
           {alike ? (
             <Icon src={Icons.Check} size="100" />
           ) : (
-            <Act onClick={() => others.forEach((one) => setOf(one, levels))}>Copy to all</Act>
+            <Act onClick={() => others.forEach((one) => setLevels(one, levels))}>Copy to all</Act>
           )}
         </Row>
       )}
