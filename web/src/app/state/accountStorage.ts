@@ -36,8 +36,6 @@ export const accountStorageKeys = (account: string): string[] =>
     // Whether it stays quiet on this device (`quietAccounts`).
     'quietAccount',
     'spaceRooms',
-    // The servers added to Explore Rooms (`useExploreServers`).
-    'exploreServers',
     // The settings it keeps, as the page last knew them (`preferences/layer`).
     'settingsOf',
   ]
