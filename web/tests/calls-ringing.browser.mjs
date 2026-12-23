@@ -15,6 +15,7 @@ import {
 
 const PIER = 'See you at the pier';
 const inHarbor = { at: `/home/${HARBOR}/` };
+const inAda = { at: `/home/${ADA_CHAT}/` };
 const adaRings = (call, fields) => call.calls('ring', ADA_CHAT, ADA, fields);
 const action = (call, name) => call.ring.getByRole('button', { name, exact: true });
 const silent = (call, what) =>
@@ -189,6 +190,24 @@ await callSuite((check) => {
         [ADA_CHAT, '$ring-1'],
       ]
     );
+  });
+
+  check('a person rings back while the call to them has failed', inAda, async (view, call) => {
+    await call.plan({ failures: 3 });
+    await view.button('Start Call').click();
+    await adaRings(call);
+    await view.sees(call.bar.getByText(/^Couldn't connect/));
+    await view.page.waitForTimeout(200);
+    assert.equal(await call.ring.count(), 0, 'not while it is still tried');
+    await view.sees(call.bar.getByText(/^Call failed after 3 attempts/));
+    await view.sees(call.ring);
+    await sounds(call);
+    await action(call, 'Voice').click();
+    await call.joined();
+    await call.ring.waitFor({ state: 'detached' });
+    await silent(call);
+    assert.equal((await call.calls('starts')).at(-1).answering, '$ring-1');
+    await call.devicesAre(true, false, true, 'and they talk');
   });
 
   check('where one may not call a ring cannot be answered', inHarbor, async (view, call) => {

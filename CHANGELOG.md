@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a phone, the call bar shows under the chat of a running call. While you wrote there nothing told you that the others still heard you, and there was no way to end the call.
 - On a phone, tapping the open voice room in the list only brings it back. It joined the room's call at once, with your microphone on; Join does that.
 - The sound you turn off in a call right after the camera stays off. It could come back by itself.
+- While your call to somebody has failed and its error still shows, you hear and see it when they call you back. That ring was hidden.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
