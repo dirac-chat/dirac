@@ -151,10 +151,14 @@ await withRoomOptions(async (harness) => {
   await check('A photo set as the picture does not say where it was taken', async () => {
     await opened();
     await profile.edit();
+    // One made smaller is drawn anew, so this is about one kept as it is.
+    const optimize = page.getByRole('switch', { name: 'Optimize profile pictures' });
+    await optimize.click();
     await profile.pickPicture(PLACED_PHOTO);
     await button('Remove').waitFor();
     await settled();
     assert.deepEqual(await uploadsTell(page), [{ camera: true, place: false }]);
+    await optimize.click();
   });
 
   await check('A refused name stops before the topic and keeps the form', async () => {

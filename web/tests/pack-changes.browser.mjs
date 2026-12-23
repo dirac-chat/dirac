@@ -38,7 +38,7 @@ const controls = (page) => {
   const field = (name) => page.locator(`[name="${name}"]`);
   const pickUsage = async (within, usage) => {
     await within
-      .getByRole('button', { name: /^(Emoji|Sticker|Both)$/ })
+      .getByRole('button', { name: /^(.*Usage )?(Emoji|Sticker|Both)$/ })
       .last()
       .click(PATIENCE);
     await button(page, usage).last().click(PATIENCE);
@@ -309,6 +309,7 @@ const CHECKS = {
 
   'a photo in a pack or as its picture does not say where it was taken': async () => {
     const { page, ui, done } = await roomPack();
+    await ui.toggleOptimizing();
     await ui.uploadImages([PLACED_PHOTO]);
     await ui.imageThere('photo');
     await ui.openProfile();

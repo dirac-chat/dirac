@@ -251,7 +251,11 @@ try {
 
   // --- A photo set as the profile picture does not say where it was taken.
   {
-    const { page, done } = await open({ page: 'AccountPage' });
+    // One made smaller is drawn anew, so this is about one kept as it is.
+    const { page, done } = await open({
+      page: 'AccountPage',
+      stored: { settings: { optimizeAvatars: false } },
+    });
     const { upload, remove } = picture(page);
     const chooser = page.waitForEvent('filechooser');
     await upload.click();
