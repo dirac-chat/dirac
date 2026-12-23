@@ -970,15 +970,26 @@ for (const theme of ['light', 'dark']) {
       );
       const [kept] = await show(
         html(
-          '<font color="#ffff00">yellow</font> <font color="maroon">maroon</font> ' +
-            '<span data-mx-color="#ffffff" data-mx-bg-color="#000000">on black</span>'
+          '<font color="#ffa500">orange</font> <font color="maroon">maroon</font> ' +
+            '<span data-mx-color="#ffff00" data-mx-bg-color="#222222">on black</span> ' +
+            '<font color="yellow">yellow</font> <font color="navy">navy</font>'
         )
       );
       const color = (exact) =>
         kept.getByText(exact, { exact: true }).evaluate((e) => getComputedStyle(e).color);
-      assert.equal(await color('yellow'), 'rgb(255, 255, 0)');
+      assert.equal(await color('orange'), 'rgb(255, 165, 0)');
       assert.equal(await color('maroon'), 'rgb(128, 0, 0)');
-      assert.equal(await color('on black'), 'rgb(255, 255, 255)');
+      assert.equal(await color('on black'), 'rgb(255, 255, 0)');
+      // One that cannot be seen in this theme is moved, and keeps its hue.
+      const [unseen, seen] = theme === 'light' ? ['yellow', 'navy'] : ['navy', 'yellow'];
+      const own = { yellow: 'rgb(255, 255, 0)', navy: 'rgb(0, 0, 128)' };
+      assert.equal(await color(seen), own[seen]);
+      assert.notEqual(await color(unseen), own[unseen]);
+      const [[, by]] = (await contrasts(kept)).filter(([piece]) => piece === unseen);
+      assert.ok(by >= 4.4, `${unseen}: ${by}`);
+      const [red, green, blue] = (await color(unseen)).match(/\d+/g).map(Number);
+      assert.equal(red, green);
+      assert.ok(unseen === 'yellow' ? blue < red - 60 : blue > red + 40, `${red} ${blue}`);
     }
   );
 }

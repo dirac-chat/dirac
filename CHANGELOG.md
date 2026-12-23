@@ -64,7 +64,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A link whose words are one address and that leads to another shows where it leads and asks before it opens.
 - Words after a link or a name that runs from the right keep their own direction.
 - Custom emoji keep the proportions of their picture, and pictures within a text are never taller than a tall phone screenshot.
-- Text in nearly the color of the background, such as white text from an app with a dark theme, is moved just far enough from it to be read. All other colors stay as they are.
+- Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
 
 ### Writing messages
 

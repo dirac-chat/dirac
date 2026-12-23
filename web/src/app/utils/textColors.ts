@@ -47,21 +47,21 @@ const hueOf = (parts: Parts): [number, number] => {
   ];
 };
 
-/** With less contrast than the first, colors of hardly another hue cannot be told apart. */
-const SAME = [
-  { contrast: 1.45, hue: 0.14 },
-  // Of nearly the same lightness, only a strong hue makes a difference.
-  { contrast: 1.15, hue: 0.2 },
-];
+/** With less contrast than this a text is as good as invisible, whatever its hue. */
+const UNSEEN = 1.25;
+/** And with less than this when it has hardly another hue than what is behind it. */
+const SAME_CONTRAST = 1.45;
+const SAME_HUE = 0.14;
 /** What a text needs to be read. */
 const READABLE = 4.5;
+/** In how many steps a color is moved at most, so that it stays near its own. */
+const STEPS = 64;
 
 const hardlyDiffer = (one: Parts, other: Parts): boolean => {
-  const light = contrast(one, other);
-  if (light >= SAME[0].contrast) return false;
+  const by = contrast(one, other);
+  if (by < UNSEEN || by >= SAME_CONTRAST) return by < UNSEEN;
   const [a, b] = [hueOf(one), hueOf(other)];
-  const hue = Math.hypot(a[0] - b[0], a[1] - b[1]);
-  return SAME.some((same) => light < same.contrast && hue < same.hue);
+  return Math.hypot(a[0] - b[0], a[1] - b[1]) < SAME_HUE;
 };
 
 /**
@@ -78,9 +78,9 @@ export const readableColor = (
   if (!hardlyDiffer(front, back)) return undefined;
   const ends = (background ? ['#FFFFFF', '#000000'] : [text]).map(partsOf);
   const [end] = ends.sort((one, other) => contrast(other, back) - contrast(one, back));
-  for (let step = 1; step < 10; step += 1) {
+  for (let step = 1; step < STEPS; step += 1) {
     const mixed = front.map((part, at) =>
-      Math.round(part + ((end[at] - part) * step) / 10)
+      Math.round(part + ((end[at] - part) * step) / STEPS)
     ) as Parts;
     if (contrast(mixed, back) >= READABLE) return `rgb(${mixed.join(', ')})`;
   }

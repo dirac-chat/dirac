@@ -20,8 +20,8 @@ test('the colors of the themes are those of the app', () => {
 
 test('the colors people use stay as they are in both themes', () => {
   [
-    ...['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#00ffff', '#ff00ff', '#ffa500', '#ffc0cb'],
-    ...['#800000', '#008000', '#0000a0', '#808080', '#c0c0c0', '#800080', '#008080', '#d3d3d3'],
+    ...['#ff0000', '#00ff00', '#0000ff', '#ffd700', '#00ffff', '#ff00ff', '#ffa500', '#ffc0cb'],
+    ...['#800000', '#008000', '#808080', '#c0c0c0', '#800080', '#008080', '#d3d3d3'],
   ].forEach((color) => {
     assert.equal(readableColor({ color }, 'light'), undefined, color);
     assert.equal(readableColor({ color }, 'dark'), undefined, color);
@@ -31,8 +31,21 @@ test('the colors people use stay as they are in both themes', () => {
   assert.equal(readableColor({}, 'dark'), undefined);
 });
 
+test('a color as light or as dark as what is behind it keeps its hue', () => {
+  const parts = (color: string | undefined) => (color?.match(/\d+/g) ?? []).map(Number);
+  const [red, green, blue] = parts(readableColor({ color: '#ffff00' }, 'light'));
+  assert.ok(red === green && red > 100 && blue < 30, `yellow: ${red}, ${green}, ${blue}`);
+  const navy = parts(readableColor({ color: '#000080' }, 'dark'));
+  assert.ok(navy[0] === navy[1] && navy[2] > navy[0] + 40, `navy: ${navy}`);
+  // Where it can be seen it stays: in the other theme, or on the sender's own color.
+  assert.equal(readableColor({ color: '#ffff00' }, 'dark'), undefined);
+  assert.equal(readableColor({ color: '#000080' }, 'light'), undefined);
+  assert.equal(readableColor({ color: '#ffff00', background: '#222222' }, 'light'), undefined);
+  assert.equal(readableColor({ color: '#000080', background: '#ffffff' }, 'dark'), undefined);
+});
+
 test('a color hardly other than what is behind it is moved until it can be read', () => {
-  assert.equal(readableColor({ color: '#ffffff' }, 'light'), 'rgb(118, 118, 118)');
+  assert.match(readableColor({ color: '#ffffff' }, 'light') ?? '', /^rgb\((1[01]\d), \1, \1\)$/);
   assert.equal(readableColor({ color: '#ffffff' }, 'dark'), undefined);
   assert.equal(readableColor({ color: '#1e1e1e' }, 'light'), undefined);
   ['#1e1e1e', '#000', '#333333', '#000080'].forEach((color) =>
