@@ -194,7 +194,6 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
 }
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
-  limit: 1000,
   matchOptions: {
     contain: true,
   },

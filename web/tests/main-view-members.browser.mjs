@@ -100,6 +100,26 @@ await mainViewSuite((check) => {
     await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
   });
 
+  check(
+    'everyone found is listed, however many they are',
+    { at: `/home/${ATTIC}` },
+    async (view) => {
+      const { page } = view;
+      await view.message('Boxes are upstairs').waitFor();
+      await view.world('crowd', ATTIC, 1200);
+      await view.sees(row(view, 'Guest 0001'));
+      await view.button('Find a member').click();
+      await page.keyboard.type('guest');
+      await view.button('1200 Results').waitFor();
+      // The name as a whole comes first, wherever it stands in the list.
+      await view.world('changeMember', ATTIC, '@guest-1200:example.org', { displayName: 'Guest' });
+      const first = members(view).locator('[data-user-id]').first();
+      await eventually(() => first.innerText(), 'Guest');
+      await members(view).locator('[data-user-id]').last().scrollIntoViewIfNeeded();
+      await view.button('1200 Results').waitFor();
+    }
+  );
+
   check('the field that finds a member is left with Escape alone', { at }, async (view) => {
     const { page } = view;
     const { keyboard } = page;

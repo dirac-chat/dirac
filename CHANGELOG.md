@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Once you have kicked or banned somebody with the keyboard and close their profile, the member after them has the focus, not the first of the list.
 - A screen reader tells who in the member list is active, busy, away or typing. The room's name, the member count and the roles are headings, and somebody's profile and a room's topic open as dialogs with a name.
 - Names and topics written from right to left run that way in a room's header, its topic, the member list and a profile: their punctuation stands at their end, and one too long shows how it begins.
+- Finding a member lists everyone found in a big room. It stopped at 1,000, and could leave out the one who fit best.
 
 ### Recent mentions and pinned messages
 
