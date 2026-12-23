@@ -28,14 +28,22 @@ const useHello = (present: boolean): boolean => {
   useEffect(() => {
     if (!inSight || greeted) return undefined;
     let end: number | undefined;
+    let frame: number | undefined;
     const begin = window.setTimeout(() => {
-      greeted = true;
       setHello(true);
-      end = window.setTimeout(() => setHello(false), HELLO_LASTS);
+      // Its time runs from the frame that draws it, also where a slow start
+      // holds that frame up; until then it has greeted nobody.
+      frame = window.requestAnimationFrame(() => {
+        frame = window.requestAnimationFrame(() => {
+          greeted = true;
+          end = window.setTimeout(() => setHello(false), HELLO_LASTS);
+        });
+      });
     }, HELLO_AFTER);
     return () => {
       window.clearTimeout(begin);
       window.clearTimeout(end);
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
       setHello(false);
     };
   }, [inSight]);

@@ -155,14 +155,30 @@ await mainViewSuite((check) => {
 
   check('it greets once after a start, and then nothing moves', { now }, async (view) => {
     const { page } = view;
-    const greeting = page.locator('[data-christmas-tab][data-hello=true]');
-    await greeting.waitFor();
-    assert.ok((await moving(view)).length > 0);
-    await greeting.waitFor({ state: 'detached' });
+    // A greeting is over within seconds, on a busy machine before one could
+    // look: the page notes each from its start, with what moved in it.
+    await page.addInitScript(() => {
+      /** @type {number[]} */
+      const greetings = [];
+      Reflect.set(window, 'greetings', greetings);
+      new MutationObserver((changes) => {
+        for (const { target } of changes) {
+          if (target instanceof HTMLElement && target.dataset.hello === 'true') {
+            greetings.push(target.getAnimations({ subtree: true }).length);
+          }
+        }
+      }).observe(document, { attributes: true, attributeFilter: ['data-hello'], subtree: true });
+    });
+    const greetings = () => page.evaluate(() => Reflect.get(window, 'greetings'));
+    await page.reload();
+    await eventually(async () => (await greetings()).length, 1, 'greetings');
+    const [moved] = await greetings();
+    assert.ok(moved > 0, 'nothing moved in the greeting');
+    await page.locator('[data-christmas-tab][data-hello=true]').waitFor({ state: 'detached' });
     await eventually(() => moving(view), []);
     await view.openRoom('Harbor Plans');
     await page.waitForTimeout(1200);
-    assert.equal(await greeting.count(), 0, 'not again');
+    assert.deepEqual(await greetings(), [moved], 'not again');
 
     await tree(view).click();
     await page.mouse.move(700, 5);
