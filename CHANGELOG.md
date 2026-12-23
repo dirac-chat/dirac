@@ -8,6 +8,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - After your computer slept or changed its network, a tab of a Dirac server connects again soon. It could stay disconnected for minutes.
 
+### Everything else
+
+- A file whose long name holds emoji can be saved. Shortening the name could cut an emoji in half, and then the app refused to save the file.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages

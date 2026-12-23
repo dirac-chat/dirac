@@ -99,6 +99,19 @@ test('long attachment names are shortened in the stem and keep their extension',
   );
 });
 
+test('a shortened name never ends in half an emoji', () => {
+  // Half of one cannot be written to a file system, nor handed to the app.
+  const half = /[\ud800-\udbff](?![\udc00-\udfff])/;
+  [0, 1].forEach((shift) => {
+    const long = `${'x'.repeat(shift)}${'🎉'.repeat(100)}`;
+    [`${long}.json`, long, `${long}.${'e'.repeat(80)}`].forEach((filename) => {
+      const resolved = resolveDownloadName({ filename, kind: 'file' });
+      assert.doesNotMatch(resolved, half);
+      assert.ok(resolved.includes('🎉'));
+    });
+  });
+});
+
 test('URL-derived downloads retain the final extension after dots in the stem', () => {
   ['image.abcdef.png', 'My.Modpack.mrpack', 'photo.v2.png'].forEach((name) => {
     const url = `https://example.com/${name}`;

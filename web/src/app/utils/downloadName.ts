@@ -99,6 +99,10 @@ export const baseNameFromUrl = (url?: string): string => {
 
 const MAX_FILENAME_LENGTH = 120;
 
+/** The start of `name`, at most `length` characters, without half an emoji at its end. */
+const startOf = (name: string, length: number): string =>
+  name.slice(0, length).replace(/[\ud800-\udbff]$/, '');
+
 // Long names are shortened in the stem so the final extension always survives
 // ("<very long title>.json" -> "<shorter title>.json", never "<title>.js" or an
 // extensionless name that then picks up a fallback extension). Trailing dots
@@ -107,8 +111,8 @@ const sanitizeFileName = (name: string): string => {
   const clean = shownFileName(name).replace(FILENAME_UNSAFE_CHARS, '_').replace(/\s+/g, ' ').trim();
   if (clean.length <= MAX_FILENAME_LENGTH) return clean;
   const ext = clean.match(/\.[a-z0-9]+$/i)?.[0] ?? '';
-  if (ext.length >= MAX_FILENAME_LENGTH / 2) return clean.slice(0, MAX_FILENAME_LENGTH);
-  const stem = clean.slice(0, MAX_FILENAME_LENGTH - ext.length).replace(/[. ]+$/, '');
+  if (ext.length >= MAX_FILENAME_LENGTH / 2) return startOf(clean, MAX_FILENAME_LENGTH);
+  const stem = startOf(clean, MAX_FILENAME_LENGTH - ext.length).replace(/[. ]+$/, '');
   return `${stem}${ext}`;
 };
 
