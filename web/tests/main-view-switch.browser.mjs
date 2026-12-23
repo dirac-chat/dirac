@@ -197,6 +197,36 @@ mainViewSuite((check) => {
     await eventually(() => sent(view), [[LOOMS, 'Hallo']]);
   });
 
+  check('a dialog that chooses a room gives no field before it the focus', inAttic, async (view) => {
+    const { page } = view;
+    await opened(view, 'Attic');
+    const search = page.getByRole('textbox', { name: 'Search messages' });
+    await search.click();
+    await write(view, 'For the attic');
+    await lookUpLooms(view);
+    // At a person's pace: the dialog has given the focus back.
+    await page.waitForTimeout(200);
+    await page.keyboard.type('Hallo');
+    assert.equal(await view.title.innerText(), 'Attic', 'still looked up');
+    assert.equal(await search.inputValue(), '');
+    assert.equal(await written(view), 'For the attic');
+    await view.world('releaseRoom', CRAFTS);
+    await opened(view, 'Looms');
+    await eventually(() => written(view), 'Hallo');
+    assert.equal(await search.inputValue(), '');
+
+    // The room before is gone when the dialog closes, or as good as.
+    await page.keyboard.press('Control+k');
+    await view.over.getByRole('textbox').fill('Trail');
+    await eventually(async () => (await view.offered())[0]?.startsWith('Trail Notes'), true);
+    await page.keyboard.press('Enter');
+    await opened(view, 'Trail Notes');
+    await page.waitForTimeout(200);
+    await page.keyboard.type('Dear all');
+    await eventually(() => written(view), 'Dear all');
+    assert.equal(await search.inputValue(), '');
+  });
+
   check('a room gone before it is drawn', inAttic, async (view) => {
     const { page } = view;
     await opened(view, 'Attic');

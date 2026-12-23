@@ -1,3 +1,4 @@
+import { inLeftRoom } from '../state/leftRoom';
 import { touchFocusUi } from './touchFocusGuard';
 
 /**
@@ -23,7 +24,9 @@ const TEXT_FIELDS =
 const CONTROLS = 'button, a[href], input, select, img, [role="button"], [role="link"]';
 
 const editable = (element: Element): boolean =>
-  element instanceof HTMLElement && (element.isContentEditable || element.matches(TEXT_FIELDS));
+  element instanceof HTMLElement &&
+  // The attribute too: a field that is gone from the page is not editable now.
+  (element.isContentEditable || element.matches(`[contenteditable="true"], ${TEXT_FIELDS}`));
 
 /** Whether the element can take the focus now: it is shown, and in use. */
 const usable = (element: HTMLElement): boolean =>
@@ -90,8 +93,10 @@ if (typeof document !== 'undefined') {
  * What gets the focus when the dialog `closing` closes: what had it when the
  * dialog opened (`before`). When that is gone, as the item of a menu that
  * closed is, it is the last place in use, in the dialog below or in the page:
- * usually the message box. Undefined where there is none, and on touch where
- * it would raise the keyboard.
+ * usually the message box. Undefined where there is none, on touch where it
+ * would raise the keyboard, and where the user was writing in a room that is
+ * left or gone: what is typed next is for the room chosen (`leftRoom.ts`), not
+ * for a field used earlier.
  */
 export const returnPlace = (
   closing: HTMLElement | null,
@@ -106,7 +111,10 @@ export const returnPlace = (
   if (used && free(before)) place = before;
   else {
     const below = frames.filter((frame) => frame !== closing && frame.isConnected).pop();
-    const last = places.filter((one) => free(one) && (!below || below.contains(one))).pop();
+    if (!below && before && editable(before)) return undefined;
+    const lately = places.filter((one) => one.isConnected && !closing?.contains(one));
+    if (!below && lately.length > 0 && inLeftRoom(lately[lately.length - 1])) return undefined;
+    const last = lately.filter((one) => free(one) && (!below || below.contains(one))).pop();
     place = last ?? below;
   }
   if (place && editable(place) && touchFocusUi()) return undefined;

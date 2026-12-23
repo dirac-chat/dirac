@@ -145,6 +145,10 @@ const update = () => {
   if (listening && !taker && onScreen.size > 0 && !Array.from(onScreen).some(isLeft)) stopTyping();
 };
 
+/** Whether the element is in the view of a room that is left. */
+export const inLeftRoom = (element: Element): boolean =>
+  Array.from(onScreen).some((view) => view.element.inert && view.element.contains(element));
+
 /** Follows the address the router is on, or on its way to. */
 export const followAddress = (router: AddressSource): void => {
   source = router;
