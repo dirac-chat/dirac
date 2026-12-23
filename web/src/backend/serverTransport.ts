@@ -1,4 +1,4 @@
-import type { Transport } from './client';
+import { BackendError, type Transport } from './client';
 import type { Down, FileRef, Up } from './protocol.gen';
 import { RAW_PARTS, stageInParts } from './tauriTransport';
 import { SERVER_BASE, serverHostAvailable } from './serverHost';
@@ -253,6 +253,11 @@ export class ServerTransport implements Transport {
         body: data as BodyInit,
         headers: options?.headers,
         credentials: 'same-origin',
+      }).catch((error: unknown) => {
+        throw new BackendError({
+          code: 'network',
+          message: `The Dirac server cannot be reached: ${String(error)}`,
+        });
       });
       if (!response.ok) throw new Error(await response.text());
       return (await response.json()) as T;

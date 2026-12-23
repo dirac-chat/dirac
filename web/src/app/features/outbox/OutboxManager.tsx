@@ -54,6 +54,7 @@ import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
 import { useAppBackend } from '../../components/BackendLoader';
 import { directRetryDelay } from './directRetry';
+import { handOver } from './handOver';
 import { StagedAttachment, StagedFiles, stageAttachment } from './stagedFiles';
 import {
   parkEntries,
@@ -375,7 +376,7 @@ export function OutboxManager() {
       const { content: body, replyTo } = splitReply(content);
       const item = entry.items[index];
       if (!prepared || !item) {
-        await command('timeline.send', {
+        const params = {
           roomId: entry.roomId,
           focus,
           showHidden: entry.showHidden ?? false,
@@ -383,7 +384,8 @@ export function OutboxManager() {
           eventType: entry.text?.eventType,
           replyTo,
           txnId,
-        });
+        };
+        await handOver(() => command('timeline.send', params), wanted);
         if (withdrawn()) callBack(entry, focus, txnId);
         return wanted();
       }
@@ -453,13 +455,21 @@ export function OutboxManager() {
         }
       };
       try {
-        const staged = await stage();
-        if (!staged) return false;
         if (backendRuns() === 'page' && file.size > DIRECT_BYTES) {
+          const staged = await stage();
+          if (!staged) return false;
           if (!(await direct(staged))) return false;
         } else {
-          try {
+          let handed = false;
+          const give = async () => {
+            const staged = await stage();
+            if (!staged) return;
+            handed = true;
             await command('timeline.sendAttachment', paramsOf(staged));
+          };
+          try {
+            await handOver(give, wanted);
+            if (!handed) return false;
           } catch (error) {
             if (!isStorageRefusal(error)) throw error;
             // The backend took the staged files; they are staged again.

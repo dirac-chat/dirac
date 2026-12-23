@@ -501,6 +501,27 @@ composerSuite((check) => {
     await eventually(() => composer.waiting(), []);
   });
 
+  check('what the backend may have got goes again by itself', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('refuseOnce', 'timeline.send', 'Gone', 'network');
+    await composer.write('On my way');
+    await composer.send();
+    await view.world('refuseOnce', 'timeline.sendAttachment', 'No answer', 'timeout');
+    await composer.attach(words('a.txt'));
+    await composer.has('a.txt');
+    await composer.send();
+    await eventually(async () => (await composer.went()).length, 4);
+    const [text, textAgain] = await view.asked('timeline.send');
+    assert.equal(textAgain.txnId, text.txnId);
+    const [file, fileAgain] = await view.asked('timeline.sendAttachment');
+    assert.equal(fileAgain.txnId, file.txnId);
+    assert.deepEqual(
+      (await composer.files()).map(({ text: says }) => says),
+      ['What a.txt says']
+    );
+    await eventually(() => composer.waiting(), []);
+  });
+
   check('a file goes up at once when the device is full', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('refuseOnce', 'timeline.sendAttachment', 'Disk full', 'storage');

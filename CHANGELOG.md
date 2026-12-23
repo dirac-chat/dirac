@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Messages and pictures
+
+- When Dirac loses touch with its backend just as you send a message or a file, for example because the phone went to sleep on a page from a Dirac server, it hands the message over again by itself. It said that the message had failed, also when it had been sent, and held back everything you wrote in that room after it.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages
