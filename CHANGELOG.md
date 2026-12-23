@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- With Dirac open in several tabs or windows, one no longer undoes what another stored while it did not show it, such as a section closed in a space's lobby or a folder opened on the rail. When the browser's storage is cleared in one tab, the others notice at once.
+
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security

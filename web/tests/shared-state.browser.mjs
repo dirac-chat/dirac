@@ -37,6 +37,8 @@ const openTab = async () => {
     listening: run('listening'),
     stored: run('stored'),
     writes: run('writes'),
+    beside: run('beside'),
+    add: run('add'),
     keep: run('keep'),
     fill: run('fill'),
     forget: run('forget'),
@@ -190,6 +192,57 @@ const unread = async (tab) => {
   drewNothing(await tab.unread({ '!a': [8, 8] }), 'an unread state no longer shown');
 };
 
+const keptUnseen = async () => {
+  const [one, other] = [await openTab(), await openTab()];
+  await one.beside();
+  await other.beside();
+  /** Waits until `where` has heard of everything stored so far. */
+  const heard = async (where, from) => {
+    const mark = where.page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          window.addEventListener('storage', function listen({ key }) {
+            if (key !== 'mark') return;
+            window.removeEventListener('storage', listen);
+            resolve(undefined);
+          });
+          window.name = 'listening';
+        })
+    );
+    await where.page.waitForFunction(() => window.name === 'listening');
+    await from.page.evaluate(() => window.localStorage.setItem('mark', `${Math.random()}`));
+    await mark;
+    await where.page.evaluate(() => {
+      window.name = '';
+    });
+  };
+
+  // Neither tab shows the value: each goes on from what the other stored.
+  await one.add('one');
+  await heard(other, one);
+  await other.add('two');
+  assert.equal(await one.stored(), '["one","two"]');
+  await heard(one, other);
+  await one.add('three');
+  assert.equal(await one.stored(), '["one","two","three"]');
+  await heard(other, one);
+  // Shown at last, it is the stored one from the first time it is drawn.
+  drewOnly(await other.show({ kept: true }), ['one', 'three', 'two'], 'stored by the other tab');
+
+  // The storage cleared as a whole: what is shown and what is not are empty.
+  await one.page.evaluate(() => window.localStorage.clear());
+  await other.page.waitForFunction(
+    () => JSON.stringify(window.sharedStateTests.drawn().at(-1)?.value) === '[]'
+  );
+  assert.equal(await other.stored(), null, 'nothing is written back');
+  await other.add('four');
+  assert.equal(await one.stored(), '["four"]');
+
+  await one.forget();
+  await one.page.close();
+  await other.page.close();
+};
+
 const kept = async (tab) => {
   const other = await openTab();
   const shows = (where, value) =>
@@ -247,6 +300,7 @@ try {
   const tab = await openTab();
   await lists(tab);
   await unread(tab);
+  await keptUnseen();
   await kept(tab);
   assert.deepEqual(errors, []);
   console.log('shared-state: all passed');
