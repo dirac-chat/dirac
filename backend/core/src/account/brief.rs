@@ -1360,7 +1360,10 @@ mod tests {
                     "beside the sync: {request}"
                 );
             }
-            // No other so soon, whatever comes, and nothing runs on.
+            // No other so soon, whatever comes, and nothing runs on. The last
+            // request of the one that ended, given up with it, may only now
+            // reach the homeserver.
+            matrix_sdk::sleep::sleep(Duration::from_millis(500)).await;
             let asked = signed.asked();
             signed.pushed("$third").await;
             assert_eq!(signed.sync().await, BriefSync::Recent);
