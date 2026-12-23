@@ -124,6 +124,8 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
   const submittingRef = useRef(false);
 
+  /** The form was sent with two passwords that are not the same. */
+  const [passwordsDiffer, setPasswordsDiffer] = useState(false);
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
   // The homeserver shown is not found yet: nothing is sent.
@@ -144,7 +146,12 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
       emailInput.focus();
       return;
     }
-    if (password !== confirmPasswordInput.value) return;
+    const differs = password !== confirmPasswordInput.value;
+    setPasswordsDiffer(differs);
+    if (differs) {
+      confirmPasswordInput.focus();
+      return;
+    }
     setEmail(address);
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -220,6 +227,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
                 outlined
                 required
               />
+              {passwordsDiffer && !match && <FieldError message="The passwords do not match." />}
             </Box>
           </>
         )}

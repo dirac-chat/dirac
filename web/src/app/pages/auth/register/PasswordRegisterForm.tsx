@@ -1,4 +1,11 @@
-import React, { ChangeEventHandler, Fragment, useCallback, useEffect, useRef } from 'react';
+import React, {
+  ChangeEventHandler,
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Box,
@@ -200,6 +207,8 @@ export function PasswordRegisterForm({
     );
   }, [registered, navigate, server, loginPath]);
 
+  /** The form was sent with two passwords that are not the same. */
+  const [passwordsDiffer, setPasswordsDiffer] = useState(false);
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
   // The homeserver shown is not found yet: nothing is sent.
@@ -218,7 +227,12 @@ export function PasswordRegisterForm({
     } = evt.target as HTMLFormElement & RegisterFormInputs;
     const username = usernameInput.value.trim();
     const password = passwordInput.value;
-    if (password !== confirmPasswordInput.value) return;
+    const differs = password !== confirmPasswordInput.value;
+    setPasswordsDiffer(differs);
+    if (differs) {
+      confirmPasswordInput.focus();
+      return;
+    }
     if (!username) {
       usernameInput.focus();
       return;
@@ -326,6 +340,7 @@ export function PasswordRegisterForm({
                   outlined
                   required
                 />
+                {passwordsDiffer && !match && <FieldError message="The passwords do not match." />}
               </Box>
             </>
           )}

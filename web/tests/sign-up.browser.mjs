@@ -278,6 +278,19 @@ await signInSuite((check) => {
     await view.inside();
   });
 
+  check('two passwords that differ are not sent, and it says so', { at }, async (view) => {
+    await fill(view);
+    await view.confirm.fill('long enouhg');
+    await register(view);
+    await eventually(() => view.alerts(), ['The passwords do not match.']);
+    assert.equal(await view.focused(), 'Confirm Password');
+    assert.deepEqual(await view.asked('auth.register'), []);
+    await view.confirm.fill(SECRET);
+    await eventually(() => view.alerts(), []);
+    await view.confirm.press('Enter');
+    await view.inside();
+  });
+
   check(
     'where no account can be made it says so, and asks again',
     { at, start: asks([[TOKEN]], { registration: 'disabled' }) },
@@ -410,4 +423,26 @@ await signInSuite((check) => {
   };
   const send = (view) => view.button('Reset Password').click();
   const mailed = (view) => view.over.getByText('Verification Request Sent');
+
+  check('what a reset is refused for is said', { at: reset }, async (view) => {
+    await fillReset(view, 'nobody@example.org');
+    await send(view);
+    await eventually(() => view.alerts(), ['M_THREEPID_NOT_FOUND: Email not found']);
+    assert.deepEqual(await formHolds(view), ['nobody@example.org', SECRET, SECRET]);
+    await view.play(
+      'refuse',
+      'auth.resetPassword',
+      refusal('M_WEAK_PASSWORD', 400, 'Add a digit.')
+    );
+    await send(view);
+    await eventually(() => view.alerts(), ['M_WEAK_PASSWORD: Add a digit.']);
+    await view.play('refuse', 'auth.resetPassword', { code: 'network', message: 'No answer.' });
+    await send(view);
+    await eventually(() => view.alerts(), ['No answer.']);
+    await view.play('allow', 'auth.resetPassword');
+    await view.confirm.fill('another');
+    await send(view);
+    await eventually(() => view.alerts(), ['The passwords do not match.', 'No answer.']);
+    assert.deepEqual((await view.asked('auth.resetPassword')).length, 3);
+  });
 });
