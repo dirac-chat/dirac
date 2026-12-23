@@ -188,6 +188,33 @@ async fn an_answer_nobody_reads_does_not_hold_up_the_stop() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A server whose port is taken ends without having touched the accounts: a
+/// session renewed just before the process ends would be lost, and what
+/// starts servers starts this one again and again.
+#[cfg(all(feature = "sqlcipher", feature = "turn"))]
+#[test]
+fn a_server_without_its_port_leaves_the_accounts_alone() {
+    let dir = temp("taken");
+    std::fs::create_dir(dir.join("web")).unwrap();
+    std::fs::write(dir.join("web/index.html"), "<html><head></head></html>").unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let ended = std::process::Command::new(env!("CARGO_BIN_EXE_dirac-server"))
+        .env(
+            "DIRAC_SERVER_LISTEN",
+            taken.local_addr().unwrap().to_string(),
+        )
+        .env("DIRAC_SERVER_DATA", dir.join("data"))
+        .env("DIRAC_SERVER_WEB", dir.join("web"))
+        .env("DIRAC_SERVER_CALLS", "off")
+        .output()
+        .unwrap();
+    assert!(!ended.status.success());
+    let said = String::from_utf8_lossy(&ended.stderr) + String::from_utf8_lossy(&ended.stdout);
+    assert!(said.contains("could not listen on"), "{said}");
+    assert!(!dir.join("data").exists(), "the accounts were started");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The app's notices go on for as long as a tab hears them; they end when
 /// the tabs are turned off, and nothing of the tabs is left running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

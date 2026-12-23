@@ -78,10 +78,12 @@ async fn run(config: Config) -> Result<(), String> {
             "no trusted proxy is set and plain HTTP is not allowed: only this machine can reach the server"
         );
     }
-    let server = Server::start(config).await?;
+    // Before the accounts start: they would only be cut off again. Whoever
+    // connects meanwhile waits for the start.
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|e| format!("could not listen on {listen}: {e}"))?;
+    let server = Server::start(config).await?;
     tracing::info!(%listen, "the Dirac server is listening");
     serve(server, listener, stopped())
         .await
