@@ -1,6 +1,7 @@
 import { getDefaultStore } from 'jotai';
 import { stageShareToRoom } from '../../src/app/features/share/stageShare';
 import { draftKey, roomIdToUploadItemsAtomFamily } from '../../src/app/state/room/roomInputDrafts';
+import { settings } from '../../src/app/state/preferences';
 import { settingsAtom } from '../../src/app/state/settings';
 import {
   type JournalRecord,
@@ -35,19 +36,16 @@ export const shareText = (account: string, roomId: string, text: string) =>
     signInOfKey(composerDraftKey(account, roomId))
   );
 
+/** The smallest limit the settings keep, in bytes: 0.0001 MiB. */
+const SMALLEST = 105;
+
+/** Pictures from the smallest limit on are left alone, asked about or compressed. */
 export const setLosslessCompression = (mode: 'off' | 'ask' | 'auto') => {
-  const store = getDefaultStore();
-  const settings = store.get(settingsAtom);
-  store.set(settingsAtom, {
-    ...settings,
-    imageCompression: {
-      ...settings.imageCompression,
-      enabled: mode !== 'off',
-      categories: {
-        ...settings.imageCompression.categories,
-        lossless: { enabled: true, askAboveMib: 0, autoAboveMib: mode === 'auto' ? 0 : null },
-      },
-    },
+  settings.set('compress', mode !== 'off');
+  settings.set('compress.lossless', {
+    on: true,
+    askAbove: SMALLEST,
+    autoAbove: mode === 'auto' ? SMALLEST : null,
   });
 };
 
