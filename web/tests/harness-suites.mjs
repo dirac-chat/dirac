@@ -101,6 +101,7 @@ const SUITES = {
   'emoji-board-looks': { prefix: 'EMOJI_BOARD', html: ['tests/emoji-board.html'] },
   'quick-switcher': { prefix: 'QUICK_SWITCHER', html: ['tests/quick-switcher.html'] },
   editor: { prefix: 'EDITOR', html: ['tests/editor.html'] },
+  'editor-caret': { prefix: 'EDITOR', html: ['tests/editor.html'] },
   'shared-helpers': { prefix: 'SHARED_HELPERS', html: ['tests/shared-helpers.html'] },
   'received-pictures': { prefix: 'RECEIVED_PICTURES', html: ['tests/received-pictures.html'] },
   'message-edit': { prefix: 'EDITOR', html: ['tests/message-edit.html'] },

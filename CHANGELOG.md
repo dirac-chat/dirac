@@ -53,6 +53,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Everything else
 
 - Verifying a device or a person by emoji no longer stops at "Getting ready to compare..." when both sides choose emoji at the same moment. It ended after a minute with "It took too long."
+### Writing messages
+
+- What you type right after you click the message field is no longer lost while the room is still loading. Now and then the field took no letters until you clicked it again, or a selection or a moved cursor in it jumped back, mostly in Firefox, in Safari and in the iPad and iPhone app.
 
 ## [v2.0.0-alpha.18] - 2026-12-23
 
