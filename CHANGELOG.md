@@ -13,6 +13,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - On a phone and in a narrow window, you see the people in a call again. They were hidden behind the page.
 - On a phone and in a narrow window, Create Space and the page of a space you have not joined yet open in front, with your rooms behind them. They opened behind an empty list that could not be closed.
+### Security
+
+- Avatars and the icons of power levels come from your homeserver only. One that names another website shows as initials, or not at all.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 

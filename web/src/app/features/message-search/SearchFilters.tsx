@@ -364,7 +364,7 @@ function ReactionGlyph({
   if (reaction.reactionKind === 'custom' && reaction.reactionMxcUrl) {
     return (
       <img
-        src={media.mxcUrlToHttp(reaction.reactionMxcUrl) ?? reaction.reactionMxcUrl}
+        src={media.mxcUrlToHttp(reaction.reactionMxcUrl) ?? undefined}
         alt={reaction.shortcode ?? reaction.reactionMxcUrl}
         style={{ width: toRem(16), height: toRem(16), objectFit: 'contain' }}
       />
@@ -1461,9 +1461,7 @@ export function ReactionFilterButton({
                           before={
                             option.reactionKind === 'custom' && option.reactionMxcUrl ? (
                               <img
-                                src={
-                                  media.mxcUrlToHttp(option.reactionMxcUrl) ?? option.reactionMxcUrl
-                                }
+                                src={media.mxcUrlToHttp(option.reactionMxcUrl) ?? undefined}
                                 alt={option.shortcode}
                                 style={{
                                   width: toRem(18),

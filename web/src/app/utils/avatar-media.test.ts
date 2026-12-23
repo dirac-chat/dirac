@@ -8,7 +8,7 @@ import {
   AVATAR_ENTRY_BYTES,
   removeAvatarMedia,
 } from './avatar-media-store';
-import { avatarMxc, avatarSize, avatarSource } from './media/avatarSource';
+import { avatarMxc, avatarSize, avatarSource, localAvatar } from './media/avatarSource';
 import {
   buildMediaCacheKey,
   clearMediaCache,
@@ -139,6 +139,17 @@ test('avatar variants normalize legacy/authenticated URLs and measured DPR sizes
     undefined
   );
   assert.equal(avatarMxc(mx, 'blob:https://matrix.test/id'), undefined);
+  assert.equal(localAvatar('blob:https://matrix.test/id'), 'blob:https://matrix.test/id');
+  [
+    undefined,
+    'https://elsewhere.test/avatar.png',
+    '//elsewhere.test/avatar.png',
+    '/avatar.png',
+    'data:image/png;base64,AAAA',
+  ].forEach((source) => {
+    assert.equal(avatarMxc(mx, source), undefined);
+    assert.equal(localAvatar(source), undefined);
+  });
   assert.deepEqual(
     [avatarSize(32, 1), avatarSize(48, 2), avatarSize(100, 2), avatarSize(128, 3)],
     [64, 128, 256, 256]
