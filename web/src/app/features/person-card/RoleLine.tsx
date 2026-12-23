@@ -45,7 +45,7 @@ export function RoleLine({
   return (
     <div className={css.Line}>
       <Text size="T300" className={css.LineLabel}>
-        Role in {roomName}
+        Role in <bdi>{roomName}</bdi>
       </Text>
       {choices.length === 0 ? (
         <span className={css.Role}>

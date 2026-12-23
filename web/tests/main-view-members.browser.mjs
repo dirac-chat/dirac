@@ -9,6 +9,7 @@ const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
 const CLEO = '@cleo:example.org';
 const DOV = '@dov:example.org';
+const FERN = '@fern:example.org';
 const EDDA = '@edda:example.org';
 const ROBIN = '@robin:example.org';
 const HARBOR = '!harbor:example.org';
@@ -215,19 +216,19 @@ await mainViewSuite((check) => {
     await view.world('type', HARBOR, [ROBIN]);
     // Said after the name, which stays what it is.
     const told = (name) => row(view, name).getAttribute('aria-description');
-    await eventually(() => told('Robin Vale'), 'Active, Typing');
-    assert.equal(await told('Cleo Marsh'), 'Busy');
-    assert.equal(await told('Dov Ashby'), 'Away');
+    await eventually(() => told('Robin Vale'), 'Online, Typing');
+    assert.equal(await told('Cleo Marsh'), 'Away');
+    assert.equal(await told('Dov Ashby'), 'Offline');
     assert.equal(await told('Bram Tenfold'), null, 'nothing is known of him');
     await view.world('type', HARBOR, []);
-    await eventually(() => told('Robin Vale'), 'Active');
+    await eventually(() => told('Robin Vale'), 'Online');
     const heading = (level, name) => page.getByRole('heading', { level, name, exact: true });
     await heading(2, 'Harbor Plans').waitFor();
     await heading(2, '5 Members').waitFor();
     await heading(3, 'Moderator — 1').waitFor();
     await row(view, 'Robin Vale').click();
     const profile = page.getByRole('dialog', { name: 'Robin Vale', exact: true });
-    await profile.getByRole('img', { name: 'Active', exact: true }).waitFor();
+    await profile.getByRole('img', { name: 'Online', exact: true }).waitFor();
     await page.keyboard.press('Escape');
     await profile.waitFor({ state: 'detached' });
     await view.button('Repairs before the summer season').click();
@@ -239,12 +240,13 @@ await mainViewSuite((check) => {
 
   check("a member's profile opens, and removes them", { at }, async (view) => {
     const { page, over } = view;
-    await view.button('Dov Ashby').click();
+    await row(view, 'Dov Ashby').click();
     await over.getByText(DOV, { exact: true }).waitFor();
     await over.getByRole('button', { name: 'Message', exact: true }).waitFor();
     await view.choose('More about Dov Ashby');
     await page.getByRole('menuitem', { name: 'Kick…' }).click();
     await over.getByRole('textbox', { name: 'Reason' }).fill('Too loud');
+    await page.waitForTimeout(600);
     await view.choose('Kick');
     await view.askedFor('room.kick', { roomId: HARBOR, userId: DOV, reason: 'Too loud' });
     await page.keyboard.press('Escape');
@@ -269,29 +271,46 @@ await mainViewSuite((check) => {
     'a profile offers what to do about somebody only once it is known whether they are there',
     {},
     async (view) => {
-      const { over } = view;
+      const { page } = view;
+      const profile = page.getByTestId('user-profile');
+      const inRoom = async () => {
+        await profile.getByRole('button', { name: /^More about/ }).click();
+        await page.getByRole('menuitem', { name: 'Permissions' }).waitFor();
+        const items = await page.getByRole('menuitem', { name: /^(Kick|Ban)/ }).allInnerTexts();
+        await page.keyboard.press('Escape');
+        await page.getByRole('menu').waitFor({ state: 'detached' });
+        const invite = await profile.getByRole('button', { name: 'Invite', exact: true }).count();
+        return [...(invite ? ['Invite'] : []), ...items];
+      };
+      const open = async (name, userId) => {
+        const face = { name: `Profile of ${name}`, exact: true };
+        await view.timeline.getByRole('button', face).first().click();
+        await profile.getByRole('button', { name: userId }).waitFor();
+      };
       await view.world('interruptMembers', HARBOR);
       await view.world('change', HARBOR, {}, { membersLoaded: false });
       await view.openRoom('Harbor Plans');
-      await view.timeline.getByRole('button', { name: 'Cleo Marsh' }).first().click();
-      await over.getByText('@cleo', { exact: true }).waitFor();
-      const acts = () => over.getByRole('button', { name: /^(Invite|Kick|Ban)$/ }).allInnerTexts();
-      await over.getByRole('button', { name: 'User options' }).waitFor();
-      assert.deepEqual(await acts(), [], 'while they are read');
+      await open('Cleo Marsh', CLEO);
+      assert.deepEqual(await inRoom(), [], 'while they are read');
+      assert.equal(await profile.getByText(/^Not in/).count(), 0);
       await view.world('resumeMembers', HARBOR);
-      await eventually(acts, ['Kick', 'Ban'], 'she is there');
-      await view.page.keyboard.press('Escape');
-      await over.getByText('@cleo', { exact: true }).waitFor({ state: 'detached' });
+      await profile.getByText('Role in Harbor Plans', { exact: true }).waitFor();
+      assert.deepEqual(await inRoom(), ['Kick…', 'Ban…'], 'she is there');
+      await page.keyboard.press('Escape');
+      await profile.waitFor({ state: 'detached' });
 
       // Somebody who wrote and is not among the members that came so far.
-      await view.world('push', HARBOR, { id: '$far', sender: '@fern:example.org', text: 'Hi all' });
+      await view.world('push', HARBOR, { id: '$far', sender: FERN, text: 'Hi all' });
       await view.message('Hi all').waitFor();
-      await view.timeline.getByRole('button', { name: 'fern' }).first().click();
-      await over.getByText('@fern', { exact: true }).waitFor();
-      await over.getByRole('button', { name: 'User options' }).waitFor();
-      assert.deepEqual(await acts(), [], 'some are still to come');
+      await open('fern', FERN);
+      assert.deepEqual(await inRoom(), [], 'some are still to come');
       await view.world('change', HARBOR, {}, { membersLoaded: true });
-      await eventually(acts, ['Invite', 'Ban'], 'all are known');
+      await profile.getByText('Not in Harbor Plans', { exact: true }).waitFor();
+      assert.deepEqual(await inRoom(), ['Invite', 'Ban…'], 'all are known');
+      // Read anew, they are not unknown again.
+      await view.world('change', HARBOR, {}, { membersLoaded: false });
+      await page.waitForTimeout(150);
+      assert.deepEqual(await inRoom(), ['Invite', 'Ban…'], 'while they are read again');
     }
   );
 
@@ -299,7 +318,7 @@ await mainViewSuite((check) => {
     'a press never does what came in the place of what it was meant for',
     { at },
     async (view) => {
-      const { page, over } = view;
+      const { page } = view;
       const profile = page.getByTestId('user-profile');
       const act = (name) => profile.getByRole('button', { name, exact: true });
       const all = ['room.invite', 'room.kick', 'room.ban', 'room.unban'];
@@ -309,12 +328,12 @@ await mainViewSuite((check) => {
           all.map((method, index) => [method, asked[index].length]).filter(([, times]) => times)
         );
       };
-      /** Presses twice, as fast as a hand does, wherever the button is by then. */
-      const twice = async (name) => {
-        await act(name).waitFor();
-        await page.waitForTimeout(700);
-        const { x, y, width, height } = await act(name).boundingBox();
+      const place = async (locator) => {
+        const { x, y, width, height } = await locator.boundingBox();
         await page.mouse.move(x + width - 8, y + height / 2);
+      };
+      /** Presses twice, as fast as a hand does, whatever is there by then. */
+      const pressTwice = async () => {
         for (const pause of [180, 0]) {
           await page.mouse.down();
           await page.mouse.up();
@@ -322,44 +341,71 @@ await mainViewSuite((check) => {
         }
         await page.waitForTimeout(200);
       };
+      const twice = async (name) => {
+        await act(name).waitFor();
+        await page.waitForTimeout(700);
+        await place(act(name));
+        await pressTwice();
+      };
       await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
       await view.button('Joined').click();
       await view.choose('Left');
       await row(view, 'Dov Ashby').click();
       await twice('Invite');
-      assert.deepEqual(await done(), { 'room.invite': 1 }, 'invited, not banned');
-      await twice('Cancel Invite');
-      assert.deepEqual(await done(), { 'room.invite': 1, 'room.kick': 1 }, 'taken back');
-      await twice('Ban');
-      assert.deepEqual(await done(), { 'room.invite': 1, 'room.kick': 1, 'room.ban': 1 });
-      await twice('Unban');
-      const before = { 'room.invite': 1, 'room.kick': 1, 'room.ban': 1, 'room.unban': 1 };
-      assert.deepEqual(await done(), before, 'not banned again');
+      assert.deepEqual(await done(), { 'room.invite': 1 }, 'invited, and that not taken back');
+      await twice('Cancel invite');
+      assert.deepEqual(await done(), { 'room.invite': 1, 'room.kick': 1 }, 'and not invited anew');
+      // With Enter in the field for the reason as well.
+      const reason = profile.getByRole('textbox', { name: 'Reason' });
+      await page.waitForTimeout(700);
+      await reason.focus();
+      await page.keyboard.press('Enter');
+      await act('Cancel invite').waitFor();
+      await page.waitForTimeout(700);
+      assert.deepEqual(await done(), { 'room.invite': 2, 'room.kick': 1 });
 
-      // They come back just as one is about to invite them.
-      const { x, y } = await act('Invite').boundingBox();
-      await page.mouse.move(x + 20, y + 10);
-      await view.world('changeMember', HARBOR, DOV, { membership: 'joined' });
-      await act('Kick').waitFor();
+      // What a question asks is not answered by the press that opened it.
+      await act('More about Dov Ashby').click();
+      const ban = page.getByRole('menuitem', { name: 'Ban…' });
+      await ban.focus();
+      await page.keyboard.press('Enter');
+      await profile.getByTestId('profile-question').waitFor();
+      await reason.waitFor();
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(200);
+      assert.deepEqual(await done(), { 'room.invite': 2, 'room.kick': 1 }, 'not banned yet');
+      await twice('Ban');
+      const banned = { 'room.invite': 2, 'room.kick': 1, 'room.ban': 1 };
+      assert.deepEqual(await done(), banned, 'and not unbanned');
+      await twice('Unban');
+      const before = { ...banned, 'room.unban': 1 };
+      assert.deepEqual(await done(), before);
+
+      // They ask to come in just as one is about to do something else.
+      await view.world('changeMember', HARBOR, DOV, { membership: 'invited' });
+      await act('Cancel invite').waitFor();
+      await page.waitForTimeout(700);
+      await place(act('Cancel invite'));
+      await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
+      await act('Invite').waitFor();
       await page.mouse.down();
       await page.mouse.up();
       await page.waitForTimeout(200);
-      assert.deepEqual(await done(), before, 'not kicked for it');
+      assert.deepEqual(await done(), before, 'not invited for it');
       // Meant, it works.
       await page.waitForTimeout(700);
-      await act('Kick').focus();
+      await act('Invite').focus();
       await page.keyboard.press('Enter');
-      await eventually(done, { ...before, 'room.kick': 2 });
+      await eventually(done, { ...before, 'room.invite': 3 });
       // The keyboard is still in the profile, whose button went.
-      await act('Invite').waitFor();
-      await page.keyboard.press('Tab');
+      await act('Cancel invite').waitFor();
       await eventually(
         () => profile.evaluate((one) => one.contains(document.activeElement)),
         true,
         'the focus'
       );
       await page.keyboard.press('Escape');
-      await over.getByText('@dov', { exact: true }).waitFor({ state: 'detached' });
+      await profile.waitFor({ state: 'detached' });
     }
   );
 
@@ -375,21 +421,23 @@ await mainViewSuite((check) => {
     await isAt('Cleo Marsh');
     // Closed as it was opened, it leads back to its row.
     await keyboard.press('Enter');
-    await over.getByText('@cleo', { exact: true }).waitFor();
+    await over.getByText(CLEO, { exact: true }).waitFor();
     await keyboard.press('Escape');
     await isAt('Cleo Marsh');
     // Banned, her row is gone: the one after her has its place.
     await keyboard.press('Enter');
-    const ban = over.getByRole('button', { name: 'Ban', exact: true });
-    await ban.focus();
+    await over.getByRole('button', { name: 'More about Cleo Marsh' }).press('Enter');
+    await page.getByRole('menuitem', { name: 'Ban…' }).press('Enter');
+    await over.getByRole('textbox', { name: 'Reason' }).waitFor();
+    await page.waitForTimeout(700);
     await keyboard.press('Enter');
     await over.getByRole('button', { name: 'Unban', exact: true }).waitFor();
-    assert.deepEqual((await view.asked('room.ban'))[0].userId, '@cleo:example.org');
+    assert.deepEqual((await view.asked('room.ban'))[0].userId, CLEO);
     await keyboard.press('Escape');
     await isAt('Dov Ashby');
     // The last of all: the one before.
     await keyboard.press('Enter');
-    await over.getByText('@dov', { exact: true }).waitFor();
+    await over.getByText(DOV, { exact: true }).waitFor();
     await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
     await over.getByRole('button', { name: 'Invite', exact: true }).waitFor();
     await keyboard.press('Escape');
@@ -472,19 +520,16 @@ await mainViewSuite((check) => {
     'who has no power over others changes nothing about them',
     { at: '/home/!notices:example.org' },
     async (view) => {
-      const { over } = view;
+      const { page } = view;
       await row(view, 'Ada Quill').click();
-      const profile = view.page.getByRole('dialog', { name: 'Ada Quill', exact: true });
+      const profile = page.getByRole('dialog', { name: 'Ada Quill', exact: true });
       await profile.getByRole('button', { name: 'Message', exact: true }).waitFor();
-      assert.equal(await profile.getByRole('button', { name: /^(Invite|Kick|Ban)$/ }).count(), 0);
-      // The powers are shown, and cannot be given.
-      await profile.getByRole('button', { name: 'Admin', exact: true }).click();
-      const moderator = over.getByRole('button', { name: 'Moderator', exact: true });
-      await moderator.waitFor();
-      assert.equal(await moderator.getAttribute('aria-disabled'), 'true');
-      await moderator.click({ force: true });
-      await view.page.waitForTimeout(150);
-      assert.deepEqual(await view.asked('room.setState'), []);
+      // The role is shown, and cannot be given.
+      await profile.getByText('Admin', { exact: true }).waitFor();
+      assert.equal(await profile.getByRole('button', { name: /^(Role|Invite)/ }).count(), 0);
+      await profile.getByRole('button', { name: 'More about Ada Quill' }).click();
+      await page.getByRole('menuitem', { name: 'Permissions' }).waitFor();
+      assert.equal(await page.getByRole('menuitem', { name: /^(Kick|Ban)/ }).count(), 0);
     }
   );
 
@@ -498,7 +543,7 @@ await mainViewSuite((check) => {
       await page.getByTestId('room-menu-members').tap();
       await row(view, 'Dov Ashby').tap();
       const profile = page.getByTestId('user-profile');
-      await profile.getByText('@dov', { exact: true }).waitFor();
+      await profile.getByText(DOV, { exact: true }).waitFor();
       await page.goBack();
       await profile.waitFor({ state: 'detached' });
       await view.sees(row(view, 'Dov Ashby'));
@@ -579,7 +624,7 @@ await mainViewSuite((check) => {
       ]);
       // The one pressed is the one whose profile opens.
       await row(view, 'Guest 0103').click();
-      await view.over.getByText('@guest-0103', { exact: true }).waitFor();
+      await view.over.getByText('@guest-0103:example.org', { exact: true }).waitFor();
       await page.keyboard.press('Escape');
 
       // Read without the pointer over it, it stays as it is scrolled too.

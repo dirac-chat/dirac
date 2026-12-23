@@ -1,4 +1,4 @@
-import React, { RefObject, useMemo, useState } from 'react';
+import React, { ReactNode, RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Avatar, Icon, Icons, Text } from 'folds';
 import {
   useAccount,
@@ -17,7 +17,8 @@ import { vouchShown } from '../../components/user-profile/vouch';
 import { useBlockedMentionsSet } from '../../hooks/useBlockedMentions';
 import { useAccountCapabilities } from '../../hooks/useCapabilities';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
-import { memberName, useMember } from '../../hooks/useMembers';
+import { useMeantPress } from '../../hooks/useMeantPress';
+import { memberName, useMember, useMembersKnown } from '../../hooks/useMembers';
 import { useProfile } from '../../hooks/useProfile';
 import { readPowerLevel } from '../../hooks/usePowerLevels';
 import { getPowerLevelTag, getPowers } from '../../hooks/usePowerLevelTags';
@@ -115,11 +116,14 @@ function BannerPlate({ own, has }: { own: AccountSummary; has: boolean }) {
 export function PersonCard({
   userId,
   rootRef,
+  nameId,
   onLeave,
 }: {
   userId: string;
   /** What takes the focus when a question is answered. */
   rootRef: RefObject<HTMLDivElement | null>;
+  /** The ID of the name on it, which the dialog is called by. */
+  nameId: string;
   /** Closes the card, then goes there. */
   onLeave: (way?: WayOut) => void;
 }) {
@@ -135,12 +139,18 @@ export function PersonCard({
   const roomName = details?.summary.name ?? 'this room';
   const member = useMember(roomId, userId);
   const standing = standingOf(member);
+  // Someone missing is not in the room only once all its members are here, and
+  // is not unknown again while they are read anew.
+  const allKnown = useMembersKnown(roomId) && !!details?.membersLoaded;
+  const wasKnown = useRef(false);
+  if (allKnown) wasKnown.current = true;
+  const known = !!member || wasKnown.current;
   const permissions = useOwnPermissions(details);
   const powerOf = (id: string) =>
     creators.has(id) ? Infinity : readPowerLevel.user(powerLevels, id);
   const ownPower = powerOf(account);
   const level = powerOf(userId);
-  const rights = rightsOver({
+  const powers = rightsOver({
     own,
     ownPower,
     theirPower: level,
@@ -151,6 +161,7 @@ export function PersonCard({
       levels: permissions.stateEvent('m.room.power_levels'),
     },
   });
+  const rights = known ? powers : { ...powers, invite: false, ban: false };
   const tags = usePowerTags(roomId, powerLevels);
   const tag = useGetPowerTag(roomId, creators, powerLevels)(userId);
   const choices = useMemo(
@@ -204,6 +215,18 @@ export function PersonCard({
     // The button that was pressed is gone with its question.
     rootRef.current?.focus();
   };
+
+  // What the buttons below do is something else once any of this changes.
+  const { invite, kick, ban, unban } = rights;
+  const offered = JSON.stringify([standing, asked?.t, blocked, invite, kick, ban, unban]);
+  const onlyMeant = useMeantPress(offered);
+  const lastOffered = useRef(offered);
+  useLayoutEffect(() => {
+    if (lastOffered.current === offered) return;
+    lastOffered.current = offered;
+    // The button that had the focus went with what it did.
+    if (document.activeElement === document.body) rootRef.current?.focus({ preventScroll: true });
+  }, [offered, rootRef]);
 
   const message = () => {
     const chats = rooms.filter(
@@ -291,7 +314,11 @@ export function PersonCard({
       const words = asked.ban ? 'Ban' : 'Kick';
       return (
         <Question
-          title={`${words} ${name} from ${roomName}?`}
+          title={
+            <>
+              {words} <bdi>{name}</bdi> from <bdi>{roomName}</bdi>?
+            </>
+          }
           reason="optional"
           act={words}
           onAnswer={(reason) =>
@@ -304,7 +331,11 @@ export function PersonCard({
     if (asked.t === 'report') {
       return (
         <Question
-          title={`Report ${name}?`}
+          title={
+            <>
+              Report <bdi>{name}</bdi>?
+            </>
+          }
           reason="required"
           act="Report"
           why={userReportFailure}
@@ -320,9 +351,16 @@ export function PersonCard({
       );
     }
     const { choice, resign } = asked;
+    const title: ReactNode = resign ? (
+      `Become ${choice.tag.name}?`
+    ) : (
+      <>
+        Make <bdi>{name}</bdi> your equal?
+      </>
+    );
     return (
       <Question
-        title={resign ? `Become ${choice.tag.name}?` : `Make ${name} your equal?`}
+        title={title}
         act={`${resign ? 'Become' : 'Make'} ${choice.tag.name}`}
         tone={resign ? 'Critical' : 'Primary'}
         onAnswer={() => setRole(choice.level)}
@@ -334,7 +372,7 @@ export function PersonCard({
   };
 
   return (
-    <div className={css.Card}>
+    <div className={css.Card} onClickCapture={onlyMeant}>
       <Strip
         userId={userId}
         picture={picture}
@@ -367,6 +405,7 @@ export function PersonCard({
         picture={picture}
         presence={presence}
         verified={!own && vouch === 'verified'}
+        nameId={nameId}
       />
       {question() ?? (
         <>
@@ -391,7 +430,7 @@ export function PersonCard({
             </Text>
           )}
           {blocked && <BlockedNotice onUnblock={unblock} />}
-          {details && (
+          {details && known && (
             <Standing
               roomId={roomId}
               roomName={roomName}

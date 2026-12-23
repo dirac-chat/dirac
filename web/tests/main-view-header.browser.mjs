@@ -234,7 +234,7 @@ await mainViewSuite((check) => {
     const sara = members.getByText('שרה!', { exact: true });
     await endsLeft(sara, 'a member');
     await sara.click();
-    await endsLeft(over.getByText('שרה!', { exact: true }), 'a profile');
+    await endsLeft(over.getByRole('heading', { name: 'שרה!', exact: true }), 'a profile');
     await page.keyboard.press('Escape');
     // In the dialog each paragraph has its own direction.
     await view.world('change', HARBOR, { topic: 'See the plans.\nשיפוצים!' });

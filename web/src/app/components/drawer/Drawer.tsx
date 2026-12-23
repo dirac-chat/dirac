@@ -31,6 +31,8 @@ type DrawerProps = {
    * Accessible label for the underlying Radix dialog title. Visually hidden.
    */
   label?: string;
+  /** The ID of what the sheet is called by, where that stands in it. */
+  labelledBy?: string;
   /**
    * How wide the sheet gets, on phones too. Without it a sheet spans a phone's
    * screen and is at most `SHEET_WIDTH` wide elsewhere.
@@ -61,6 +63,7 @@ export function Drawer({
   requestClose,
   scope = 'drawer',
   label = 'Menu',
+  labelledBy,
   maxWidth,
   wide = false,
   startAtFrame,
@@ -140,6 +143,7 @@ export function Drawer({
           className={css.DrawerContent}
           style={widest ? { maxWidth: toRem(widest), marginInline: 'auto' } : undefined}
           aria-describedby={undefined}
+          {...(labelledBy === undefined ? undefined : { 'aria-labelledby': labelledBy })}
           onOpenAutoFocus={focus.onOpenAutoFocus}
           onCloseAutoFocus={focus.onCloseAutoFocus}
           // Radix dismisses a drawer on any pointer-down outside its content.

@@ -37,11 +37,14 @@ export const useMembers = (roomId: string): ReadonlyArray<Member> =>
   useStreamItems('members', { roomId }, useAccount());
 
 /**
- * Whether the members this device has of a room are here. Before that nobody
- * can be told from someone who is not in the room.
+ * Whether the members this device has of a room are here. Before that, and
+ * where they could not be read, nobody can be told from someone who is not in
+ * the room.
  */
-export const useMembersKnown = (roomId: string): boolean =>
-  useStreamStatus('members', { roomId }, useAccount()) !== 'loading';
+export const useMembersKnown = (roomId: string): boolean => {
+  const status = useStreamStatus('members', { roomId }, useAccount());
+  return status === 'ready' || status === 'refreshing';
+};
 
 /**
  * Looks members of a room up by user ID. The function keeps its identity and

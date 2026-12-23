@@ -1,4 +1,4 @@
-import React, { ReactNode, RefObject, useLayoutEffect, useRef } from 'react';
+import React, { ReactNode, RefObject, useId, useLayoutEffect, useRef } from 'react';
 import { Portal, usePopOutContainer } from 'folds';
 import { DialogTrap } from '../../components/DialogTrap';
 import { Drawer } from '../../components/drawer/Drawer';
@@ -64,6 +64,7 @@ function BesideCard({
   opened,
   frame,
   leaving,
+  nameId,
   onClose,
   children,
 }: {
@@ -71,6 +72,7 @@ function BesideCard({
   frame: RefObject<HTMLDivElement | null>;
   /** Whether the card closes to go somewhere, which then has the focus. */
   leaving: RefObject<boolean>;
+  nameId: string;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -89,7 +91,7 @@ function BesideCard({
           ref={frame}
           className={`${css.Place} ${css.Frame}`}
           role="dialog"
-          aria-label="Profile"
+          aria-labelledby={nameId}
           tabIndex={-1}
           data-testid="user-profile"
           onPointerDownCapture={acted}
@@ -107,6 +109,7 @@ function OpenedCard({ opened }: { opened: OpenPersonCard }) {
   const sheet = useMenuInDrawer(opened);
   const frame = useRef<HTMLDivElement>(null);
   const leaving = useRef(false);
+  const nameId = useId();
 
   // A sheet has its own step in the history, which goes before anything else
   // is opened: Back would lead to it otherwise.
@@ -125,6 +128,7 @@ function OpenedCard({ opened }: { opened: OpenPersonCard }) {
         key={`${who?.account} ${opened.roomId} ${opened.userId}`}
         userId={opened.userId}
         rootRef={frame}
+        nameId={nameId}
         onLeave={leave}
       />
     </ProfileRoomProvider>
@@ -133,13 +137,13 @@ function OpenedCard({ opened }: { opened: OpenPersonCard }) {
   const card = who ? <AsWithLists who={who}>{content}</AsWithLists> : content;
   if (!sheet) {
     return (
-      <BesideCard opened={opened} frame={frame} leaving={leaving} onClose={close}>
+      <BesideCard opened={opened} frame={frame} leaving={leaving} nameId={nameId} onClose={close}>
         {card}
       </BesideCard>
     );
   }
   return (
-    <Drawer open requestClose={close} scope="person-card" label="Profile" toTheTop>
+    <Drawer open requestClose={close} scope="person-card" labelledBy={nameId} toTheTop>
       <div ref={frame} className={css.Sheet} data-sheet tabIndex={-1} data-testid="user-profile">
         {card}
       </div>

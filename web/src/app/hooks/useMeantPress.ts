@@ -3,7 +3,7 @@ import { MouseEvent, useCallback, useLayoutEffect, useRef } from 'react';
 /** Longer than between the two presses of a double click. */
 const SETTLES_MS = 500;
 
-/** Marks a button that acts on somebody, for `useMeantPress`. */
+/** Marks a button that acts on somebody, or what is around it, for `useMeantPress`. */
 export const ACT = { 'data-act': '' };
 
 /**
@@ -21,6 +21,9 @@ export const useMeantPress = (offered: string) => {
   }, [offered]);
   return useCallback((evt: MouseEvent) => {
     if (performance.now() - changedAt.current > SETTLES_MS) return;
-    if (evt.target instanceof Element && evt.target.closest('[data-act]')) evt.stopPropagation();
+    if (!(evt.target instanceof Element) || !evt.target.closest('[data-act]')) return;
+    evt.stopPropagation();
+    // A button that sends its form does so by itself.
+    evt.preventDefault();
   }, []);
 };

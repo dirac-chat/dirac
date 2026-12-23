@@ -4,6 +4,7 @@ import type { Member } from '../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { HistoryShareNotice } from '../invite-people/HistoryShareNotice';
 import { useKeptRead } from '../../hooks/useKeptRead';
+import { ACT } from '../../hooks/useMeantPress';
 import { useMember } from '../../hooks/useMembers';
 import { useSendInvite } from '../../state/hooks/historyShare';
 import { useSetting, useTimeZone } from '../../state/preferences';
@@ -21,7 +22,7 @@ function Notice({
   problem,
   children,
 }: {
-  title: string;
+  title: ReactNode;
   tone?: 'critical';
   facts?: ReactNode;
   act?: ReactNode;
@@ -29,7 +30,7 @@ function Notice({
   children?: ReactNode;
 }) {
   return (
-    <div className={css.Notice} data-tone={tone}>
+    <div className={css.Notice} data-tone={tone} {...ACT}>
       <div className={css.NoticeWords}>
         <Text size="T300" className={css.NoticeTitle}>
           {title}
@@ -100,11 +101,24 @@ function Facts({ roomId, member }: { roomId: string; member: Member }) {
   const name = useMember(roomId, by ?? '')?.displayName ?? by;
   const when =
     ts === undefined ? undefined : timeDateAndTime(ts, dateFormatString, hour24Clock, zone);
-  const facts = [name && `By ${name}`, when].filter(Boolean).join(', ');
   return (
     <>
-      {facts && <Text size="T200">{facts}</Text>}
-      {typeof reason === 'string' && reason !== '' && <Text size="T200">“{reason}”</Text>}
+      {(name || when) && (
+        <Text size="T200">
+          {name && (
+            <>
+              By <bdi>{name}</bdi>
+            </>
+          )}
+          {name && when && ', '}
+          {when}
+        </Text>
+      )}
+      {typeof reason === 'string' && reason !== '' && (
+        <Text size="T200">
+          “<bdi>{reason}</bdi>”
+        </Text>
+      )}
     </>
   );
 }
@@ -118,7 +132,7 @@ function InviteNotice({
 }: {
   roomId: string;
   userId: string;
-  title: string;
+  title: ReactNode;
   facts?: ReactNode;
 }) {
   const command = useCommand();
@@ -202,7 +216,11 @@ export function Standing({
     return (
       <>
         <Notice
-          title={`${banned ? 'Banned from' : 'Invited to'} ${roomName}`}
+          title={
+            <>
+              {banned ? 'Banned from' : 'Invited to'} <bdi>{roomName}</bdi>
+            </>
+          }
           tone={banned ? 'critical' : undefined}
           facts={facts}
           problem={problem}
@@ -220,7 +238,11 @@ export function Standing({
   }
   // An invitation is also what lets someone in who asked.
   const words = { kicked: 'Kicked from', asking: 'Asked to join', away: 'Not in' }[standing];
-  const title = `${words} ${roomName}`;
+  const title = (
+    <>
+      {words} <bdi>{roomName}</bdi>
+    </>
+  );
   return rights.invite ? (
     <InviteNotice roomId={roomId} userId={userId} title={title} facts={facts} />
   ) : (

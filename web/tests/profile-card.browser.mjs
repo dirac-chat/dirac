@@ -69,7 +69,20 @@ const pick = async (view, name, item) => {
   await view.page.getByRole('menuitem', { name: item, exact: true }).click();
 };
 const question = (view) => view.page.getByTestId('profile-question');
-const answer = (view, name) => question(view).getByRole('button', { name, exact: true }).click();
+/** Until a press on what just came counts: one before was meant for what stood there. */
+const settle = (view) => view.page.waitForTimeout(600);
+/** Presses a button that does something about the person at once. */
+const act = async (view, name) => {
+  await inCard(view, name).waitFor();
+  await settle(view);
+  await inCard(view, name).click();
+};
+const answer = async (view, name) => {
+  const button = question(view).getByRole('button', { name, exact: true });
+  await button.waitFor();
+  await settle(view);
+  await button.click();
+};
 const banner = (view) => card(view).getByTestId('profile-banner');
 const boxOf = (locator) => locator.boundingBox();
 /** The requests the app made of the homeserver for profiles. */
@@ -123,7 +136,8 @@ await mainViewSuite((check) => {
     await view.world('setPresence', { [ADA]: 'unavailable' });
     await card(view).getByRole('img', { name: 'Away', exact: true }).waitFor();
     // The list beside it says the same word.
-    assert.equal(await page.getByRole('img', { name: 'Away', exact: true }).count(), 2);
+    const listed = await row(view, 'Ada Quill');
+    assert.equal(await listed.getAttribute('aria-description'), 'Away');
     await view.world('setPresence', { [ADA]: 'offline' }, { [ADA]: 'Asleep' });
     await card(view).getByRole('img', { name: 'Offline', exact: true }).waitFor();
 
@@ -285,6 +299,7 @@ await mainViewSuite((check) => {
     assert.equal(await focusedField(), true, 'and the menu does not take the focus back');
     await view.world('refuse', 'room.kick', 'You cannot do that');
     await view.page.keyboard.type('Too loud');
+    await settle(view);
     await view.page.keyboard.press('Enter');
     await question(view).getByRole('alert').getByText('You cannot do that').waitFor();
     await eventually(() => question(view).getByLabel('Reason').inputValue(), 'Too loud');
@@ -303,23 +318,23 @@ await mainViewSuite((check) => {
 
     // Back in, and banned.
     await card(view).getByLabel('Reason').fill('Sorry');
-    await inCard(view, 'Invite').click();
+    await act(view, 'Invite');
     await card(view).getByText('Invited to Harbor Plans', { exact: true }).waitFor();
     await view.askedFor('room.invite', { roomId: HARBOR, userId: DOV, reason: 'Sorry' });
-    await inCard(view, 'Cancel invite').click();
+    await act(view, 'Cancel invite');
     await card(view).getByText('Kicked from Harbor Plans', { exact: true }).waitFor();
     await view.world('setMembership', HARBOR, DOV, 'joined', DOV);
     await pick(view, 'Dov Ashby', 'Ban…');
     await answer(view, 'Ban');
     await card(view).getByText('Banned from Harbor Plans', { exact: true }).waitFor();
     await view.askedFor('room.ban', { roomId: HARBOR, userId: DOV });
-    await inCard(view, 'Unban').click();
+    await act(view, 'Unban');
     await card(view).getByText('Not in Harbor Plans', { exact: true }).waitFor();
 
     // Someone who asked to join is let in with an invitation.
     await view.world('setMembership', HARBOR, DOV, 'knocked', DOV);
     await card(view).getByText('Asked to join Harbor Plans', { exact: true }).waitFor();
-    await inCard(view, 'Invite').click();
+    await act(view, 'Invite');
     await card(view).getByText('Invited to Harbor Plans', { exact: true }).waitFor();
   });
 
@@ -337,7 +352,7 @@ await mainViewSuite((check) => {
     await pick(view, 'Bram Tenfold', 'Block');
     await card(view).getByText('You blocked them', { exact: true }).waitFor();
     assert.equal(await card(view).getByRole('alert').count(), 0);
-    await inCard(view, 'Unblock').click();
+    await act(view, 'Unblock');
     await card(view).getByText('You blocked them').waitFor({ state: 'detached' });
     await view.askedFor('user.unignore', { userIds: [BRAM] });
   });

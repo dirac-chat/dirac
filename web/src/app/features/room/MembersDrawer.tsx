@@ -386,7 +386,8 @@ function MemberList({
     ) {
       const looksAt = pointerY.current ?? scroller.getBoundingClientRect().top;
       const down = looksAt - list.getBoundingClientRect().top;
-      const at = before.rows.findIndex(({ end }) => end > down);
+      // Above the rows are the list's own buttons, which stay as well.
+      const at = down < 0 ? -1 : before.rows.findIndex(({ end }) => end > down);
       const moved = rowsMoved(
         before.rows,
         at,

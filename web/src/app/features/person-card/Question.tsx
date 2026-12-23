@@ -1,6 +1,7 @@
 import React, { FormEvent, ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { Input, Text } from 'folds';
 import { Act } from '../../components/act';
+import { ACT } from '../../hooks/useMeantPress';
 import { useDoing } from './useDoing';
 import * as css from './card.css';
 
@@ -18,7 +19,7 @@ export function Question({
   onAnswer,
   onClose,
 }: {
-  title: string;
+  title: ReactNode;
   /** What one could not know and has to, if anything. */
   children?: ReactNode;
   /** Whether a reason is asked for, and must be given. */
@@ -82,9 +83,11 @@ export function Question({
       )}
       <div className={css.QuestionActs}>
         <Act onClick={() => onClose(false)}>Cancel</Act>
-        <Act tone={tone} submit busy={busy}>
-          {act}
-        </Act>
+        <span {...ACT} style={{ display: 'contents' }}>
+          <Act tone={tone} submit busy={busy}>
+            {act}
+          </Act>
+        </span>
       </div>
     </form>
   );
