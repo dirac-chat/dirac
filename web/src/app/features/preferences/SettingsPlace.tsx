@@ -3,7 +3,7 @@ import { Box, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import { PageNav, PageNavHeader, SettingsPageRoot } from '../../components/page';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { As } from './As';
+import { AsWithLists } from './As';
 import type { SettingsAddress } from './address';
 import {
   Found,
@@ -33,6 +33,8 @@ import { useSetting } from './store';
 import { useSettingsAccount, useSettingsAccounts } from './useSettingsAccounts';
 import { useSettingsPlace } from './useSettingsPlace';
 import * as css from './frame.css';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { PrivacyPage } from './pages/PrivacyPage';
 import { AppearancePage } from './pages/AppearancePage';
 import { MessagesPage } from './pages/MessagesPage';
 import { MediaPage } from './pages/MediaPage';
@@ -63,6 +65,8 @@ export type PageProps = {
 };
 
 const VIEWS: Partial<Record<PageId, (props: PageProps) => ReactNode>> = {
+  notifications: NotificationsPage,
+  privacy: PrivacyPage,
   appearance: AppearancePage,
   messages: MessagesPage,
   media: MediaPage,
@@ -272,9 +276,9 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
               onClose={place.close}
             >
               {View && info.layer === 'account' && (
-                <As who={who}>
+                <AsWithLists who={who}>
                   <View who={who} accounts={accounts} />
-                </As>
+                </AsWithLists>
               )}
               {View && info.layer !== 'account' && <View who={who} accounts={accounts} />}
             </SettingsPage>

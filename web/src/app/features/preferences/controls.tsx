@@ -65,10 +65,12 @@ const onRadioKeys = (evt: KeyboardEvent<HTMLElement>) => {
 /** Choices of which one holds: the arrow keys move through them. */
 export function RadioGroup({
   label,
+  describedBy,
   className,
   children,
 }: {
   label: string;
+  describedBy?: string;
   className?: string;
   children: ReactNode;
 }) {
@@ -77,6 +79,7 @@ export function RadioGroup({
       role="radiogroup"
       tabIndex={-1}
       aria-label={label}
+      aria-describedby={describedBy}
       className={className}
       onKeyDown={onRadioKeys}
     >
@@ -380,7 +383,7 @@ export function Stepper({
   const button = (name: string, icon: IconSrc, act?: () => void) => (
     <button
       type="button"
-      className={css.Segment}
+      className={css.Step}
       aria-disabled={!act}
       aria-label={`${label}: ${name}`}
       onClick={act}
@@ -438,6 +441,40 @@ export function Act({
     >
       <Text size="B300">{children}</Text>
     </Button>
+  );
+}
+
+/** One of several things that can hold side by side. */
+export function Flag({
+  on,
+  icon,
+  label,
+  busy,
+  children,
+  onChange,
+}: {
+  on: boolean;
+  icon: IconSrc;
+  /** Its name for a screen reader, with what it is about. */
+  label: string;
+  busy?: boolean;
+  children: ReactNode;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={css.Flag}
+      aria-pressed={on}
+      aria-label={label}
+      aria-disabled={busy || undefined}
+      onClick={() => !busy && onChange(!on)}
+    >
+      <Icon src={icon} size="50" filled={on} />
+      <Text as="span" size="T200">
+        {children}
+      </Text>
+    </button>
   );
 }
 

@@ -20,8 +20,11 @@ const VIEWS = {
 };
 const ROOM = '/home/!room:harbor.example';
 
-/** Opens the harness: `at` is what the address says of the settings. */
-const open = async (view, { at = '', query = '', ...options } = {}) => {
+/**
+ * Opens the harness: `at` is what the address says of the settings, `stored`
+ * what the device has kept, `before` runs on the page before anything else.
+ */
+const open = async (view, { at = '', query = '', stored, before, ...options } = {}) => {
   const context = await browser.newContext({
     ...VIEWS[view],
     colorScheme: 'dark',
@@ -32,11 +35,28 @@ const open = async (view, { at = '', query = '', ...options } = {}) => {
     ...options,
   });
   const page = await context.newPage();
+  if (stored) {
+    await page.addInitScript((items) => {
+      if (sessionStorage.getItem('stored')) return;
+      sessionStorage.setItem('stored', '1');
+      Object.entries(items).forEach(([key, value]) =>
+        localStorage.setItem(key, JSON.stringify(value))
+      );
+    }, stored);
+  }
+  if (before) await page.addInitScript(before);
   const problems = [];
   page.on('pageerror', (error) => problems.push(String(error)));
   await page.goto(`${origin}/tests/preferences.html?${query}#${ROOM}${at && `?${at}`}`);
-  await page.getByTestId(at ? 'settings' : 'room').waitFor();
   const settings = page.getByTestId('settings');
+  await page.getByTestId('room').waitFor({ state: at ? 'attached' : 'visible' });
+  // They load with their first opening; on a phone the menu lies beside its page.
+  if (at) {
+    await settings
+      .locator('[data-settings-menu], [data-testid="settings-page"]')
+      .first()
+      .waitFor({ state: 'attached' });
+  }
   return {
     page,
     context,
@@ -86,8 +106,12 @@ check('the room under the settings stays as it was', async (view) => {
     element.dataset.same = 'yes';
   });
   await page.getByLabel('Message').fill('half a sentence');
-  if (view === 'phone') await page.goto(`${origin}/tests/preferences.html#${ROOM}?settings=menu`);
-  else await page.getByRole('button', { name: 'Settings' }).click();
+  // A phone's rail is not beside a room: there the settings are a link's.
+  if (view === 'phone') {
+    await page.evaluate((to) => {
+      window.location.hash = to;
+    }, `${ROOM}?settings=menu`);
+  } else await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await settings.waitFor();
   assert.match(await address(), /settings=menu/);
   assert.equal(await page.evaluate(() => window.preferences.covered()), true);
@@ -108,7 +132,7 @@ check(
   'Escape and the cross leave, and the focus comes back',
   async (view) => {
     const { page, settings, address, done } = await open(view);
-    const gear = page.getByRole('button', { name: 'Settings' });
+    const gear = page.getByRole('button', { name: 'Settings', exact: true });
     for (const leave of [
       () => page.keyboard.press('Escape'),
       () => settings.getByRole('button', { name: 'Close settings' }).click(),
@@ -137,7 +161,7 @@ check(
   'Back leaves from any page chosen in the menu',
   async (view) => {
     const { page, settings, heading, done } = await open(view);
-    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
     for (const name of ['Appearance', 'Messages', 'Media']) {
       await settings.getByRole('button', { name, exact: true }).click();
       await heading(name).waitFor();
@@ -293,6 +317,7 @@ check('Escape closes an open menu before it leaves', async (view) => {
 check('with several accounts the menu changes whose pages show', async (view) => {
   const { settings, address, done } = await open(view, { at: 'settings=menu' });
   const whose = settings.getByRole('radiogroup', { name: 'Settings of' });
+  await whose.waitFor();
   assert.equal(await whose.getByRole('radio').count(), 3);
   // In the rail's order, starting with the account open in the app.
   assert.equal(
@@ -633,25 +658,420 @@ check(
   ['phone']
 );
 
+// One account's pages. `world` is what the accounts' homeservers hold.
+
+const MIKA = '@mika:harbor.example';
+const OWL = '@nightowl:sky.example';
+const PIET = '@piet:harbor.example';
+const RHO = '@rho:sky.example';
+const GALE = '@gale:elsewhere.example';
+/** What the page asked the backend, one kind of command. */
+const asked = (page, method) =>
+  page.evaluate(
+    (name) =>
+      window.mockBackend
+        .calls()
+        .filter((call) => call.method === name)
+        .map((call) => call.params),
+    method
+  );
+const held = (page, type, account = MIKA) =>
+  page.evaluate(([id, name]) => window.preferences.world.read(id, name) ?? null, [account, type]);
+
+const levelsOf = async ({ kept }) => {
+  const { defaults, specials } = (await kept()).notificationSettings;
+  return { ...defaults, ...specials };
+};
+/** The choice of a line of the grid. */
+const level = ({ settings }, line, name) =>
+  settings.getByRole('radiogroup', { name: line }).getByRole('radio', { name, exact: true });
+
+check('what notifies is one grid, and a line sets both halves of it', async (view) => {
+  const at = await open(view, { at: 'settings=notifications' });
+  const { page, settings, done } = at;
+  const chosen = async (line) => {
+    const all = settings
+      .getByRole('radiogroup', { name: line })
+      .getByRole('radio', { checked: true });
+    return (await all.count()) === 1 ? all.getAttribute('aria-label') : null;
+  };
+  await level(at, 'Any message in Direct messages', 'Sound').waitFor();
+  assert.deepEqual(
+    await Promise.all(
+      [
+        'Any message in Direct messages',
+        'Any message in Rooms',
+        'A message with A mention of you',
+        'A message with Your name',
+        'A message with @room',
+        'A message with One of your keywords',
+      ].map(chosen)
+    ),
+    ['Sound', 'Mark', 'Sound', 'Sound', 'Silent', 'Silent']
+  );
+  await level(at, 'Any message in Rooms', 'Silent').click();
+  await level(at, 'A message with Your name', 'Mark').click();
+  await level(at, 'A message with @room', 'Nothing').click();
+  await level(at, 'A message with One of your keywords', 'Sound').click();
+  await eventually(() => levelsOf(at), {
+    dm: 'notify_loud',
+    encrypted_dm: 'notify_loud',
+    room: 'notify_silent',
+    encrypted_room: 'notify_silent',
+    user_mention: 'notify_loud',
+    display_name: 'show_ping',
+    username: 'show_ping',
+    room_mention: 'disable',
+    at_room: 'disable',
+    keyword: 'notify_loud',
+  });
+  // The arrow keys move along a line and choose.
+  await level(at, 'Any message in Direct messages', 'Sound').focus();
+  await page.keyboard.press('ArrowRight');
+  await eventually(async () => (await levelsOf(at)).encrypted_dm, 'notify_silent');
+  await done();
+});
+
+check('halves set apart show both until one is chosen', async (view) => {
+  const at = await open(view, {
+    at: 'settings=notifications',
+    stored: {
+      settings: {
+        notificationSettings: { defaults: { room: 'ignore', encrypted_room: 'notify_loud' } },
+      },
+    },
+  });
+  const line = at.settings.getByRole('radiogroup', { name: 'Any message in Rooms' });
+  await line.getByText('Not encrypted: Nothing, encrypted: Sound').waitFor();
+  assert.equal(await line.getByRole('radio', { checked: true }).count(), 0);
+  assert.equal(await line.locator('[data-half]').count(), 2);
+  await level(at, 'Any message in Rooms', 'Mark').click();
+  await line.getByText('Not encrypted').waitFor({ state: 'detached' });
+  await eventually(async () => {
+    const { room, encrypted_room: encrypted } = await levelsOf(at);
+    return [room, encrypted];
+  }, ['show_unread', 'show_unread']);
+  await at.done();
+});
+
+settingChecks('Notifications here', 'settings=notifications', 'host=desktop', [
+  ['no content', flip('notifyContent'), { showNotificationContent: false }],
+  ['no sound', flip('notifySound'), { isNotificationSounds: false }],
+  ['none', flip('notifyHere'), { showNotifications: false }],
+  [
+    'the sound goes on being a choice',
+    async (at) => {
+      assert.equal(await at.row('notifyContent').count(), 0);
+      await flip('notifySound')(at);
+    },
+    { isNotificationSounds: true },
+  ],
+]);
+
+check('an account can stay quiet on this device', async (view) => {
+  const { page, row, settings, done } = await open(view, {
+    at: 'settings=notifications',
+    query: 'host=desktop',
+  });
+  await row('notifyAccount').getByRole('switch', { name: 'nightowl' }).click();
+  const quiet = () => page.evaluate((id) => localStorage.getItem(`quietAccount${id}`), OWL);
+  await eventually(quiet, 'true');
+  assert.equal(
+    await row('notifyAccount')
+      .getByRole('switch', { name: 'Mika Arai' })
+      .getAttribute('aria-checked'),
+    'true'
+  );
+  await row('notifyAccount').getByRole('switch', { name: 'nightowl' }).click();
+  await eventually(quiet, null);
+  // The other account's levels are its own page's.
+  assert.equal(await settings.getByText('In the rooms of Mika Arai, on every device.').count(), 1);
+  await done();
+});
+
+check('a browser that has not allowed notifications is asked from here', async (view) => {
+  const { page, settings, done } = await open(view, {
+    at: 'settings=notifications',
+    before: () => {
+      window.Notification = class {
+        static permission = 'default';
+
+        static async requestPermission() {
+          this.permission = window.answer;
+          return this.permission;
+        }
+      };
+      window.answer = 'denied';
+    },
+  });
+  await settings.getByText('Notifications wait for your permission').waitFor();
+  await settings.getByRole('button', { name: 'Allow' }).click();
+  await settings.getByText('They are turned off for Dirac', { exact: false }).waitFor();
+  // Allowed meanwhile in the browser's own settings: seen on coming back.
+  await page.evaluate(() => {
+    window.Notification.permission = 'granted';
+    window.dispatchEvent(new Event('focus'));
+  });
+  await settings.getByText('Notifications do not show').waitFor({ state: 'detached' });
+  await done();
+});
+
+check('keywords are added, removed and matched as chosen', async (view) => {
+  const at = await open(view, { at: 'settings=notifications' });
+  const { page, row, kept, done } = at;
+  const words = async () => (await kept()).notificationSettings.keywords;
+  await row('keywords').getByText('None yet.').waitFor();
+  const field = row('keywords').getByRole('textbox', { name: 'Add a word' });
+  await field.fill('  perseids ');
+  await field.press('Enter');
+  await field.fill('trip');
+  await row('keywords').getByRole('button', { name: 'Add' }).click();
+  // Twice is once.
+  await field.fill('trip');
+  await field.press('Enter');
+  await eventually(words, ['perseids', 'trip']);
+  await row('keywords').getByRole('button', { name: 'Remove perseids' }).click();
+  await eventually(words, ['trip']);
+  await eventually(
+    () => page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+    'Remove trip'
+  );
+  await radio('keywordMatch', 'Inside words too')(at);
+  await eventually(async () => (await kept()).notificationSettings.keywordMatchMode, 'substring');
+  await done();
+});
+
+check('rooms with their own setting lead to it', async (view) => {
+  const { row, address, done } = await open(view, { at: 'settings=notifications' });
+  const rooms = row('ownRooms').getByRole('button');
+  await eventually(() => rooms.count(), 2);
+  assert.match(await rooms.nth(0).innerText(), /^Astrophotography\s+Silent$/);
+  assert.match(await rooms.nth(1).innerText(), /Film Club\s+Muted$/);
+  await rooms.nth(0).click();
+  await eventually(async () => {
+    const query = new URLSearchParams(await address());
+    return ['settingsRoom', 'settings', 'settingsAccount'].map((key) => query.get(key));
+  }, ['!astro:harbor.example', 'mine-notifications', MIKA]);
+  await done();
+});
+
+check('email follows the homeserver', async (view) => {
+  const { page, row, settings, done } = await open(view, { at: 'settings=notifications' });
+  await row('emailNotify').getByText('To mika@harbor.example.').waitFor();
+  const mails = () => page.evaluate((id) => window.preferences.world.email[id].mails, MIKA);
+  const toggle = row('emailNotify').getByRole('switch');
+  await toggle.click();
+  await eventually(mails, true);
+  await eventually(() => toggle.getAttribute('aria-checked'), 'true');
+  await toggle.click();
+  await eventually(mails, false);
+  await eventually(() => toggle.getAttribute('aria-checked'), 'false');
+  await page.evaluate((to) => {
+    window.location.hash = to;
+  }, `${ROOM}?settings=notifications&settingsAccount=${encodeURIComponent(OWL)}`);
+  await settings.getByText('This account has no email address.').waitFor();
+  assert.equal(await row('emailNotify').getByRole('switch').isDisabled(), true);
+  await done();
+});
+
+const androidPhone = {
+  query: 'host=android',
+  userAgent:
+    'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 Chrome/146.0.0.0 Mobile Safari/537.36',
+};
+check(
+  'the Android app says what stands in the way of notifications',
+  async (view) => {
+    const { page, settings, row, done } = await open(view, {
+      at: 'settings=notifications',
+      ...androidPhone,
+    });
+    await settings.getByText('Messages arrive also while Dirac is closed').waitFor();
+    const called = (name) =>
+      page.evaluate(
+        (one) => window.androidApp.calls.filter((call) => call.name === one).length,
+        name
+      );
+    const phone = (state) =>
+      page.evaluate((next) => {
+        Object.assign(window.androidApp.state, next);
+        window.dispatchEvent(new Event('focus'));
+      }, state);
+    await row('notifyTest').getByRole('button').click();
+    await eventually(() => called('plugin:notifier|test'), 1);
+    await phone({ permission: 'prompt' });
+    await settings.getByRole('button', { name: 'Allow' }).click();
+    await settings.getByText('Notifications wait').waitFor({ state: 'detached' });
+    await phone({ permission: 'denied' });
+    await settings.getByRole('button', { name: 'Open settings' }).click();
+    await eventually(() => called('plugin:notifier|open_settings'), 1);
+    await phone({ permission: 'granted', blocked: ['messages'] });
+    await settings.getByText('Some notifications are turned off').waitFor();
+    await done();
+  },
+  ['phone']
+);
+
+settingChecks('Privacy', 'settings=privacy', '', [
+  ['unseen', flip('activity'), { hideActivity: true }],
+  [
+    'seen again',
+    async (at) => {
+      await at.row('activity').getByText('Others do not see', { exact: false }).waitFor();
+      await flip('activity')(at);
+    },
+    { hideActivity: false },
+  ],
+  ['who is online', flip('presence'), { showPresence: false }],
+]);
+
+check('previews in encrypted rooms are the account’s own answer', async (view) => {
+  const { page, row, settings, heading, done } = await open(view, { at: 'settings=privacy' });
+  const answers = () =>
+    page.evaluate(() =>
+      Object.fromEntries(
+        Object.entries(localStorage).filter(([key]) => key.startsWith('encUrlPreview'))
+      )
+    );
+  await flip('encryptedPreviews')({ row });
+  await eventually(answers, { [`encUrlPreview${MIKA}`]: '{"decided":true,"show":true}' });
+  await settings.getByRole('button', { name: /Previews in other rooms/ }).click();
+  await heading('Messages').waitFor();
+  await done();
+});
+
+check('people are blocked, blurred and quieted in one list', async (view) => {
+  const { page, settings, row, done } = await open(view, { at: 'settings=privacy' });
+  const flag = (name, what) => settings.getByRole('button', { name: `${name}: ${what}` });
+  const pressed = async (name) =>
+    Promise.all(
+      ['Blocked', 'Media hidden', 'Mentions quiet'].map(
+        async (what) => (await flag(name, what).getAttribute('aria-pressed')) === 'true'
+      )
+    );
+  await eventually(() => pressed('gale'), [true, false, false]);
+  await eventually(() => pressed('Piet'), [false, false, true]);
+  await eventually(() => pressed('Rho'), [false, true, true]);
+  await flag('Rho', 'Media hidden').click();
+  await eventually(async () => (await held(page, 'chat.dirac.hidden_media')).user_ids, []);
+  await flag('Piet', 'Mentions quiet').click();
+  await eventually(
+    () => asked(page, 'notifications.setBlockedMention'),
+    [{ userId: PIET, blocked: false }]
+  );
+  // Nobody he is any more, but still there to take it back.
+  await eventually(() => pressed('Piet'), [false, false, false]);
+  await flag('Piet', 'Blocked').click();
+  await eventually(
+    async () => Object.keys((await held(page, 'm.ignored_user_list')).ignored_users),
+    [GALE, PIET]
+  );
+  await flag('gale', 'Blocked').click();
+  await eventually(() => asked(page, 'user.unignore'), [{ userIds: [GALE] }]);
+
+  const field = row('people').getByRole('textbox');
+  await field.fill('someone');
+  await field.press('Enter');
+  await row('people').getByRole('alert').getByText('looks like', { exact: false }).waitFor();
+  await field.fill(MIKA);
+  await field.press('Enter');
+  await row('people').getByText('That is you.').waitFor();
+  await field.fill('@zoe:elsewhere.example');
+  await field.press('Enter');
+  await eventually(() => pressed('zoe'), [true, false, false]);
+  assert.equal(await field.inputValue(), '');
+  assert.equal(
+    await flag('zoe', 'Blocked').evaluate(
+      (one, other) => !!(one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING),
+      await flag('gale', 'Blocked').elementHandle()
+    ),
+    true,
+    'the one just added is at the top'
+  );
+  await done();
+});
+
+check('what the homeserver refuses is said at the person', async (view) => {
+  const { page, settings, done } = await open(view, { at: 'settings=privacy' });
+  await page.evaluate(() => window.preferences.world.refuse('user.unignore', 'No answer in time'));
+  await settings.getByRole('button', { name: 'gale: Blocked' }).click();
+  await settings.getByRole('alert').getByText('No answer in time').waitFor();
+  assert.equal(
+    await settings.getByRole('button', { name: 'gale: Blocked' }).getAttribute('aria-pressed'),
+    'true'
+  );
+  await done();
+});
+
+check('a room without media leads to its own page', async (view) => {
+  const { row, address, done } = await open(view, { at: 'settings=privacy' });
+  await row('hiddenRooms').getByRole('button', { name: 'Film Club' }).click();
+  await eventually(async () => new URLSearchParams(await address()).get('settings'), 'mine-media');
+  await done();
+});
+
+check('another account’s lists change as that account', async (view) => {
+  const { page, settings, row, done } = await open(view, {
+    at: `settings=privacy&settingsAccount=${encodeURIComponent(OWL)}`,
+  });
+  await row('hiddenRooms').getByText('None').waitFor();
+  const field = row('people').getByRole('textbox');
+  await field.fill(PIET);
+  await field.press('Enter');
+  await settings.getByRole('button', { name: 'piet: Media hidden' }).click();
+  await eventually(
+    async () => (await held(page, 'chat.dirac.hidden_media', OWL))?.user_ids,
+    [PIET]
+  );
+  assert.deepEqual(Object.keys((await held(page, 'm.ignored_user_list', OWL)).ignored_users), [
+    PIET,
+  ]);
+  // The open account has its own, unchanged.
+  assert.deepEqual((await held(page, 'chat.dirac.hidden_media')).user_ids, [RHO]);
+  await done();
+});
+
+check('a device with a list of its own can take the account’s', async (view) => {
+  const { page, settings, done } = await open(view, {
+    at: 'settings=privacy',
+    stored: {
+      settings: { syncHiddenMediaLists: false },
+      [`hiddenMedia${MIKA}`]: [`user:${GALE}`],
+    },
+  });
+  await settings.getByText('This device keeps its own list.').waitFor();
+  await settings.getByRole('button', { name: 'Same as my others' }).click();
+  await page.getByRole('button', { name: 'Use account lists' }).click();
+  await settings.getByText('This device keeps its own list.').waitFor({ state: 'detached' });
+  await eventually(
+    () => settings.getByRole('button', { name: 'Rho: Media hidden' }).getAttribute('aria-pressed'),
+    'true'
+  );
+  await done();
+});
+
 // What holds on every page.
 
 const PAGES = [
   ['menu', 'settings=menu', ''],
+  ['notifications', 'settings=notifications', ''],
+  ['privacy', 'settings=privacy', ''],
   ['appearance', 'settings=appearance', ''],
   ['messages', 'settings=messages', 'host=desktop'],
   ['media', 'settings=media', ''],
   ['desktop-app', 'settings=app', 'host=desktop'],
+  ['storage', 'settings=storage', 'host=desktop'],
   ['browser', 'settings=app', 'host=server'],
 ];
 PAGES.forEach(([name, at, query]) =>
   check(`${name}: every control has a name, and nothing sticks out`, async (view) => {
     const { page, settings, done } = await open(view, { at, query });
     await page.waitForTimeout(150);
-    const nameless = (await settings.ariaSnapshot())
+    const controls = (await settings.ariaSnapshot())
       .split('\n')
-      .filter((line) =>
-        /^\s*- (button|switch|radio|textbox|link|menuitem\w*)(?!\s+["/])/.test(line)
-      );
+      .filter((line) => /^\s*- (button|switch|radio|textbox|link|menuitem\w*)\b/.test(line));
+    assert.ok(controls.length > 3, `only ${controls.length} controls: is it there?`);
+    const nameless = controls.filter((line) => !/^\s*- \w+\s+["/]/.test(line));
     assert.deepEqual(nameless, []);
     const wide = await page.evaluate(() => {
       const scroller = document.querySelector('[data-testid="settings-page"]');

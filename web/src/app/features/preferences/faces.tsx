@@ -2,6 +2,8 @@ import React from 'react';
 import { Avatar, AvatarFallback, AvatarImage, Text, toRem } from 'folds';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import { useAccount } from '../../../backend/hooks';
+import { RoomAvatar } from '../../components/room-avatar';
+import { UserAvatar } from '../../components/user-avatar';
 import { AccountPicture } from '../../pages/client/sidebar/AccountRail';
 import { nameInitials } from '../../utils/common';
 import { As } from './As';
@@ -42,6 +44,59 @@ export function AccountFace({
       <As who={who}>
         <AccountPicture summary={who} own={own} />
       </As>
+    </Face>
+  );
+}
+
+/** Someone's picture, or the first letters of their name. */
+export function PersonFace({
+  id,
+  name,
+  picture,
+  size,
+  round,
+}: {
+  id: string;
+  name: string;
+  /** Its `mxc:` address. */
+  picture?: string;
+  size?: number;
+  round?: number;
+}) {
+  return (
+    <Face size={size} round={round}>
+      <UserAvatar
+        userId={id}
+        src={picture}
+        alt=""
+        renderFallback={() => <Text size="T200">{nameInitials(name)}</Text>}
+      />
+    </Face>
+  );
+}
+
+/** A room's or a space's picture, or the first letters of its name. */
+export function RoomFace({
+  id,
+  name,
+  picture,
+  size = 32,
+  round,
+}: {
+  id: string;
+  name: string;
+  picture?: string;
+  size?: number;
+  round?: number;
+}) {
+  return (
+    <Face size={size} round={round}>
+      <RoomAvatar
+        roomId={id}
+        src={picture}
+        alt=""
+        renderFallback={() => <Text size="T200">{nameInitials(name)}</Text>}
+      />
     </Face>
   );
 }

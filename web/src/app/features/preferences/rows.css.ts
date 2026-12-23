@@ -1,6 +1,6 @@
 import { globalStyle, keyframes, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
-import { faint, hairline } from './tints';
+import { faint, hairline, step } from './tints';
 import { narrow, pageWidth, wide } from './width.css';
 
 /*
@@ -156,6 +156,33 @@ export const LinkRow = style([
 
 export const Words = style({ display: 'flex', flexWrap: 'wrap', gap: config.space.S200 });
 
+export const WordList = style([Words, { paddingBottom: toRem(10) }]);
+
+export const Word = style({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: toRem(6),
+  minHeight: toRem(30),
+  maxWidth: '100%',
+  padding: `0 ${toRem(4)} 0 ${toRem(10)}`,
+  borderRadius: toRem(7),
+  backgroundColor: color.SurfaceVariant.Container,
+  overflowWrap: 'anywhere',
+});
+
+export const WordRemove = style({
+  display: 'inline-flex',
+  padding: toRem(3),
+  borderRadius: toRem(5),
+  cursor: 'pointer',
+  opacity: 0.6,
+  selectors: {
+    '&:hover': { opacity: 1, backgroundColor: step },
+    '&:focus-visible': { opacity: 1, outline: `2px solid ${color.Other.FocusRing}` },
+  },
+  '@media': { '(pointer: coarse)': { padding: toRem(8) } },
+});
+
 export const State = style({
   width: toRem(28),
   height: toRem(28),
@@ -170,6 +197,8 @@ export const State = style({
     '&[data-good=false]': { color: color.Warning.Main, backgroundColor: color.Warning.Container },
   },
 });
+
+export const NoticeText = style({ flex: '1 1 0', minWidth: 0 });
 
 export const Notice = style({
   display: 'flex',

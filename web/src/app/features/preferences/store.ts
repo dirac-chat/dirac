@@ -12,6 +12,14 @@ import type { DownloadSaveMode } from '../../state/downloads';
 import type { DownloadSuffixMode } from '../../utils/downloadName';
 import type { ImageCompressionSettings } from '../../utils/media/compression/types';
 import { ThemeKind, resolveThemeId } from '../../hooks/themePreference';
+import type {
+  KeywordMatchMode,
+  NotificationDefaults,
+  SpecialNotificationDefaults,
+} from '../../notifications/types';
+
+/** How each kind of message notifies, as the account keeps it. */
+export type NotifyLevels = NotificationDefaults & SpecialNotificationDefaults;
 
 /**
  * Every setting the pages read and change, by one name each, as the pages
@@ -42,11 +50,20 @@ export type SettingValues = {
   imageFitSwap: boolean;
   imagesInARow: 'line' | 'lines' | 'apart';
   imageCompression: ImageCompressionSettings;
+  // One account's.
+  levels: NotifyLevels;
+  keywords: string[];
+  keywordMatch: KeywordMatchMode;
+  shareActivity: boolean;
+  showPresence: boolean;
   // This device's alone: they go by its screen, its connection, its disk.
   zoom: number;
   mediaAutoLoad: MediaAutoLoadMode;
   downloadAsk: boolean;
   downloadNames: DownloadSuffixMode;
+  notifyHere: boolean;
+  notifyContent: boolean;
+  notifySound: boolean;
 };
 export type SettingKey = keyof SettingValues;
 
@@ -148,6 +165,42 @@ export const LENSES: { [K in SettingKey]: Lens<SettingValues[K]> } = {
     set: (value) => ({ downloadSaveMode: (value ? 'ask' : 'default') as DownloadSaveMode }),
   },
   downloadNames: as('downloadFilenameSuffix'),
+  notifyHere: as('showNotifications'),
+  notifyContent: as('showNotificationContent'),
+  notifySound: as('isNotificationSounds'),
+  levels: {
+    get: ({ notificationSettings: { defaults, specials } }) => ({ ...defaults, ...specials }),
+    set: (value, { notificationSettings }) => {
+      const pick = <T extends object>(of: T): T =>
+        Object.fromEntries(
+          Object.keys(of).map((kind) => [kind, value[kind as keyof NotifyLevels]])
+        ) as T;
+      return {
+        notificationSettings: {
+          ...notificationSettings,
+          defaults: pick(notificationSettings.defaults),
+          specials: pick(notificationSettings.specials),
+        },
+      };
+    },
+  },
+  keywords: {
+    get: (settings) => settings.notificationSettings.keywords,
+    set: (value, { notificationSettings }) => ({
+      notificationSettings: { ...notificationSettings, keywords: value },
+    }),
+  },
+  keywordMatch: {
+    get: (settings) => settings.notificationSettings.keywordMatchMode ?? 'whole_word',
+    set: (value, { notificationSettings }) => ({
+      notificationSettings: { ...notificationSettings, keywordMatchMode: value },
+    }),
+  },
+  shareActivity: {
+    get: (settings) => !settings.hideActivity,
+    set: (value) => ({ hideActivity: !value }),
+  },
+  showPresence: as('showPresence'),
 };
 
 /** Changes some of today's settings, by what they are at that moment. */
@@ -156,12 +209,31 @@ const changeAtom = atom(null, (get, set, change: (now: Settings) => Partial<Sett
   set(settingsAtom, { ...now, ...change(now) });
 });
 
-/** A setting's value, and what changes it. */
-export const useSetting = <K extends SettingKey>(
-  key: K
-): [SettingValues[K], (value: SettingValues[K]) => void] => {
+/** An equal value keeps its identity, so that nothing is drawn again for it. */
+const same = (a: unknown, b: unknown): boolean =>
+  Object.is(a, b) || (typeof a === 'object' && JSON.stringify(a) === JSON.stringify(b));
+
+/** The settings one account has to itself. */
+export type AccountSettingKey =
+  | 'levels'
+  | 'keywords'
+  | 'keywordMatch'
+  | 'shareActivity'
+  | 'showPresence';
+
+type Setting<K extends SettingKey> = [SettingValues[K], (value: SettingValues[K]) => void];
+
+type UseSetting = {
+  <K extends AccountSettingKey>(key: K, account: string): Setting<K>;
+  <K extends Exclude<SettingKey, AccountSettingKey>>(key: K): Setting<K>;
+};
+/**
+ * A setting's value, and what changes it. One of an account's names the
+ * account; today's settings hold one for all of them.
+ */
+export const useSetting: UseSetting = <K extends SettingKey>(key: K): Setting<K> => {
   const lens = LENSES[key] as Lens<SettingValues[K]>;
-  const value = useAtomValue(useMemo(() => selectAtom(settingsAtom, lens.get), [lens]));
+  const value = useAtomValue(useMemo(() => selectAtom(settingsAtom, lens.get, same), [lens]));
   const change = useSetAtom(changeAtom);
   const set = useCallback(
     (next: SettingValues[K]) => change((now) => lens.set(next, now)),
@@ -169,3 +241,18 @@ export const useSetting = <K extends SettingKey>(
   );
   return [value, set];
 };
+
+/** What each of several accounts has set, and what changes it for one of them. */
+export function useSettingOf<K extends AccountSettingKey>(
+  key: K,
+  accounts: readonly string[]
+): [Map<string, SettingValues[K]>, (account: string, value: SettingValues[K]) => void] {
+  const [value, set] = useSetting<AccountSettingKey>(key, accounts[0]);
+  return [
+    useMemo(
+      () => new Map(accounts.map((account) => [account, value as SettingValues[K]])),
+      [accounts, value]
+    ),
+    useCallback((_account, next) => set(next), [set]),
+  ];
+}

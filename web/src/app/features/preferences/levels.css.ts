@@ -40,6 +40,9 @@ export const GridName = style({
   borderTop: `1px solid ${hairline}`,
 });
 
+// A line is a group of its own whose parts stand in the grid.
+export const GridLine = style({ display: 'contents' });
+
 export const GridCell = style({
   display: 'flex',
   alignItems: 'center',
@@ -66,6 +69,10 @@ export const Dot = style({
   selectors: {
     '[aria-checked=true] > &': {
       boxShadow: `inset 0 0 0 ${toRem(5.5)} ${color.Primary.Main}`,
+    },
+    // Half of what the line joins has this level.
+    '[data-half=true] > &': {
+      boxShadow: `inset 0 0 0 ${toRem(3)} ${color.Primary.Main}`,
     },
     // What holds when nothing is chosen here: a small gray dot in the ring.
     '[data-usual=true] > &': {

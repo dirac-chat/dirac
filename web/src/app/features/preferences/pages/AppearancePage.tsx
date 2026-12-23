@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Text } from 'folds';
 import type { MessageSpacing } from '../../../state/settings';
-import { inZone } from '../../../utils/time';
+import { timeHourMinute } from '../../../utils/time';
 import type { PageProps } from '../SettingsPlace';
 import { RadioGroup, Segments, Stepper, radioTab } from '../controls';
 import { Mark, Row, Section, Spot, Toggle } from '../rows';
@@ -72,7 +72,6 @@ export function AppearancePage({ who }: PageProps) {
   const [zone] = useSetting('timeZone');
   const spacingAt = SPACING.indexOf(spacing);
   const [now] = useState(Date.now);
-  const clock = inZone(now, zone || undefined);
 
   return (
     <>
@@ -113,8 +112,8 @@ export function AppearancePage({ who }: PageProps) {
             label="Clock"
             value={hour24 ? '24' : '12'}
             options={[
-              { value: '12', label: clock.format('h:mm A') },
-              { value: '24', label: clock.format('HH:mm') },
+              { value: '12', label: timeHourMinute(now, false, zone) },
+              { value: '24', label: timeHourMinute(now, true, zone) },
             ]}
             onChange={(value) => setHour24(value === '24')}
           />

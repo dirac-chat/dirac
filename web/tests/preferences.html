@@ -6,9 +6,40 @@
     <script>
       // `?host=desktop` or `?host=server`: a page those serve, marked as they
       // mark it, with the desktop app's own commands answered here.
+      // `?host=android`: a page of that app, with its notifier's commands.
       (() => {
         const host = new URLSearchParams(window.location.search).get('host');
         if (!host) return;
+        if (host === 'android') {
+          const phone = {
+            state: { permission: 'granted', enabled: true, blocked: [] },
+            calls: [],
+            failing: {},
+          };
+          const commands = {
+            'plugin:notifier|state': () => phone.state,
+            'plugin:notifier|request_permission': () => {
+              phone.state = { ...phone.state, permission: 'granted' };
+              return { permission: 'granted' };
+            },
+            'plugin:notifier|open_settings': () => null,
+            'plugin:notifier|test': () => null,
+          };
+          window.androidApp = phone;
+          window.__TAURI_INTERNALS__ = {
+            metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+            transformCallback: () => 0,
+            unregisterCallback: () => undefined,
+            convertFileSrc: (path) => path,
+            invoke: async (name, args) => {
+              phone.calls.push({ name, args });
+              if (phone.failing[name]) throw phone.failing[name];
+              if (!commands[name]) throw `no command ${name}`;
+              return commands[name](args);
+            },
+          };
+          return;
+        }
         const mark = document.createElement('meta');
         mark.name = 'dirac-host';
         mark.content = host;

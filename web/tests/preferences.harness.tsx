@@ -2,8 +2,8 @@
 // a room, with invented accounts on the mock backend. The address says what
 // shows (`#/home/!room:example.org?settings=appearance`), and the page's own
 // query who and where: `accounts=1` for one account instead of three,
-// `app=android` for that app, `host=desktop` or `host=server` for a page
-// those serve (`preferences.html`).
+// `app=android` for that app's look, `host=desktop`, `host=server` or
+// `host=android` for a page those serve (`preferences.html`).
 import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
 import '../src/index.css';
@@ -42,51 +42,17 @@ import {
 } from '../src/app/features/preferences/useSettingsPlace';
 import { settingsAtom } from '../src/app/state/settings';
 import { pageCovered } from '../src/app/utils/pageCover';
-import type { AccountSummary, PrefetchState } from '../src/backend/protocol.gen';
-import {
-  MockBackend,
-  MockBackendProvider,
-  exposeMockBackend,
-  fixtureMediaClient,
-} from './support/mockBackend';
-import mika from './fixtures/portraits/mika.svg';
-import owl from './fixtures/portraits/owl.svg';
-import studio from './fixtures/portraits/studio.svg';
+import { ClientInitStorageAtom } from '../src/app/pages/client/ClientInitStorageAtom';
+import type { PrefetchState } from '../src/backend/protocol.gen';
+import { MockBackendProvider, exposeMockBackend, fixtureMediaClient } from './support/mockBackend';
+import { MIKA, SettingsWorld } from './support/settingsWorld';
 
 document.body.classList.add(configClass, varsClass);
 const params = new URLSearchParams(window.location.search);
 
-const MIKA = '@mika:harbor.example';
-const account = (
-  id: string,
-  displayName: string,
-  avatarUrl: string,
-  order: number
-): AccountSummary => ({
-  account: id,
-  slot: `slot-${order}`,
-  signIn: `sign-in-${order}`,
-  phase: 'ready',
-  userId: id,
-  deviceId: 'DESK',
-  homeserver: `https://${id.split(':')[1]}`,
-  displayName,
-  avatarUrl,
-  order,
-  sync: 'running',
-  unread: { notifications: 0, mentions: 0 },
-});
-const ACCOUNTS = [
-  account('@m.arai:lumen.example', 'Mika · Lumen Studio', studio, 1),
-  account(MIKA, 'Mika Arai', mika, 0),
-  account('@nightowl:sky.example', 'nightowl', owl, 2),
-];
-
-const backend = new MockBackend({ account: MIKA, capabilities: ['mediaPrefetch'] });
+const world = new SettingsWorld(params.get('accounts') !== '1');
+const { backend } = world;
 exposeMockBackend(backend);
-backend
-  .fixture('accounts', {}, null)!
-  .reset(params.get('accounts') === '1' ? [ACCOUNTS[1]] : ACCOUNTS);
 
 const GIB = 1024 ** 3;
 const pool = (bytes: number, budget: number, items: number) => ({ bytes, budget, items });
@@ -129,8 +95,8 @@ function Rail() {
           <Icon src={Icons.Setting} filled={shown} />
         </SidebarAvatar>
       </SidebarItem>
-      <SidebarItem active={!shown}>
-        <SidebarAvatar as={Link} to="/home/!room:harbor.example" outlined aria-label="Home">
+      <SidebarItem as={Link} active={!shown} to="/home/!room:harbor.example" aria-label="Home">
+        <SidebarAvatar outlined>
           <Icon src={Icons.Home} />
         </SidebarAvatar>
       </SidebarItem>
@@ -207,8 +173,9 @@ declare global {
       /** Today's settings, as this device keeps them. */
       settings: () => ReturnType<typeof store.get<import('../src/app/state/settings').Settings>>;
       covered: () => boolean;
-      /** Opens the settings as another part of the client does. */
       prefetch: () => PrefetchState;
+      /** What the accounts' homeservers hold. */
+      world: SettingsWorld;
     };
   }
 }
@@ -216,6 +183,7 @@ window.preferences = {
   settings: () => store.get(settingsAtom),
   covered: pageCovered,
   prefetch: () => prefetch,
+  world,
 };
 
 if (!window.location.hash) window.location.hash = '#/home/!room:harbor.example';
@@ -227,9 +195,11 @@ createRoot(document.getElementById('root')!).render(
         <Provider store={store}>
           <MockBackendProvider backend={backend} media={fixtureMediaClient(MIKA)}>
             <PlatformProvider value={(params.get('app') as Platform) ?? undefined}>
-              <AuthRouteThemeManager>
-                <Harness />
-              </AuthRouteThemeManager>
+              <ClientInitStorageAtom>
+                <AuthRouteThemeManager>
+                  <Harness />
+                </AuthRouteThemeManager>
+              </ClientInitStorageAtom>
             </PlatformProvider>
           </MockBackendProvider>
         </Provider>

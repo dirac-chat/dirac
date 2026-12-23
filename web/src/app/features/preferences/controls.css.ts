@@ -29,6 +29,11 @@ export const Segment = style({
 
 export const Stepper = style([Segments, { alignItems: 'center' }]);
 
+export const Step = style([
+  Segment,
+  { display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: toRem(28) },
+]);
+
 export const StepValue = style({ minWidth: toRem(52), textAlign: 'center' });
 
 export const Plain = style({ opacity: 0.86, textAlign: 'right' });
