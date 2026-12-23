@@ -200,6 +200,10 @@ await textEditorSuite((check) => {
     await exit.waitFor();
     assert.equal(await exit.innerText(), 'Exit ✦');
     assert.deepEqual(await buttons(editor), [...ALL, 'Exit Formatting', 'Markdown']);
+    assert.deepEqual(await tooltip(editor, 'Exit Formatting'), [
+      'Exit Formatting',
+      'Escape, Ctrl + E',
+    ]);
     await exit.click();
     await eventually(() => exit.count(), 0);
     assert.deepEqual(await editor.call('marks'), []);
@@ -214,6 +218,30 @@ await textEditorSuite((check) => {
     await editor.has([['p', 'words']]);
     await eventually(() => exit.count(), 0);
   });
+
+  // Escape cancels an edit, so there the way out names the other key alone.
+  check(
+    'the way out names only Ctrl+E in the edit box',
+    { ...OPEN, view: 'edit' },
+    async (editor) => {
+      await editor.focused();
+      await editor.press('ArrowLeft');
+      await editor.button('Exit Formatting').waitFor();
+      assert.deepEqual(await tooltip(editor, 'Exit Formatting'), ['Exit Formatting', 'Ctrl + E']);
+    }
+  );
+
+  check(
+    'the way out names only Ctrl+E where the room’s box holds an edit',
+    { ...OPEN, device: 'tablet' },
+    async (editor) => {
+      await editor.page.evaluate(() => window.startEdit());
+      await editor.button('Cancel editing').waitFor();
+      await editor.field.getByText('two').click();
+      await editor.button('Exit Formatting').waitFor();
+      assert.deepEqual(await tooltip(editor, 'Exit Formatting'), ['Exit Formatting', 'Ctrl + E']);
+    }
+  );
 
   check('Markdown is switched for good', OPEN, async (editor) => {
     const send = async (count) => {

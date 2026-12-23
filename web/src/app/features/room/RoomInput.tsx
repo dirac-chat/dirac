@@ -1202,8 +1202,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
           // One press does one thing, the innermost first: the emoji board or
-          // the toolbar's menu (they take it themselves), suggestions,
-          // formats, the block, then the edit or the reply.
+          // the toolbar's menu (they take it themselves), suggestions, then
+          // the edit, or formats, the block and at last the reply.
           if (escapeTaken(evt.nativeEvent)) return;
           if (evt.repeat) {
             takeEscape(evt.nativeEvent);
@@ -1221,7 +1221,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             // other text (ends an edit, drops a reply, or reads the room, as
             // in v1.9.3).
           }
-          if (!isEditorLocked(editor) && toggleKeyboardShortcut(editor, evt)) {
+          if (!editing && !isEditorLocked(editor) && toggleKeyboardShortcut(editor, evt)) {
             takeEscape(evt.nativeEvent);
             return;
           }
@@ -1830,7 +1830,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             toolbar && (
               <div>
                 <Line variant="SurfaceVariant" size="300" />
-                <Toolbar />
+                <Toolbar editing={editing} />
               </div>
             )
           }

@@ -38,7 +38,6 @@ import {
   getPrevWorldRange,
   moveCursor,
   startEditorWith,
-  toggleKeyboardShortcut,
   useEditor,
 } from '../../../components/editor';
 import { useSetting } from '../../../state/hooks/settings';
@@ -177,9 +176,8 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         }
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
-          // One press does one thing, as in the room's composer: the toolbar's
-          // menu takes it itself, then go the suggestions, the formats, the
-          // block and at last the edit.
+          // One press does one thing: the toolbar's menu takes it itself, then
+          // go the suggestions, then the edit, whatever the text ends in.
           if (escapeTaken(evt.nativeEvent)) return;
           takeEscape(evt.nativeEvent);
           if (evt.repeat) return;
@@ -188,11 +186,10 @@ export const MessageEditor = as<'div', MessageEditorProps>(
             setAutocompleteQuery(undefined);
             if (menuShown) return;
           }
-          if (toggleKeyboardShortcut(editor, evt)) return;
           handleCancel();
         }
       },
-      [editor, autocompleteQuery, handleCancel, handleSave, enterForNewline, isComposing]
+      [autocompleteQuery, handleCancel, handleSave, enterForNewline, isComposing]
     );
 
     const handleKeyUp: KeyboardEventHandler = useCallback(
@@ -421,7 +418,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
               {toolbar && (
                 <div>
                   <Line variant="SurfaceVariant" size="300" />
-                  <Toolbar />
+                  <Toolbar editing />
                 </div>
               )}
             </>
