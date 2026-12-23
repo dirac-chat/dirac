@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixed
+
+- On a phone and in a narrow window, you see the people in a call again. They were hidden behind the page.
+
 ## [v2.0.0-alpha.16] - 2026-12-22
 
 ### Security

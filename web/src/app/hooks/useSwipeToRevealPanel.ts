@@ -344,10 +344,21 @@ export function useSwipeToRevealPanel(config: SwipePanelConfig): {
     }
   }, []);
 
+  // An element can stay in the document when its layout has no panel any more
+  // (a window made wider): it gets back what the gesture had set on it, and
+  // is put in its place at once when the panel returns.
+  const settleRef = useRef(settleToCommitted);
+  settleRef.current = settleToCommitted;
   const contentRef = useCallback((node: HTMLElement | null) => {
+    const prev = contentElementRef.current;
+    if (prev) {
+      prev.style.transform = '';
+      prev.style.transition = '';
+    }
     contentElementRef.current = node;
     shownRef.current = false;
     if (!node) return;
+    settleRef.current();
     // Two frames: the first runs before the layer's first paint.
     window.requestAnimationFrame(() =>
       window.requestAnimationFrame(() => {

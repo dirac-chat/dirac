@@ -29,10 +29,14 @@ export function useIsMobileIndexRoute(): boolean {
  * This replaces the need to modify individual nav item click handlers.
  * Any navigation (Link click, programmatic navigate, etc.) triggers this.
  *
+ * `phone` is whether the layout has the panel; one that shows the list beside
+ * the page leaves its state alone, and it follows the route again once the
+ * layout changes.
+ *
  * Returns whether the current route is such an index route, so the layout can
  * gate gestures that would reveal the (empty) content layer.
  */
-export function useCloseMobileNavOnRoute(): boolean {
+export function useCloseMobileNavOnRoute(phone: boolean): boolean {
   const location = useLocation();
   const setNavOpen = useSetMobileNavOpen();
   const isIndexRoute = useIsMobileIndexRoute();
@@ -40,6 +44,7 @@ export function useCloseMobileNavOnRoute(): boolean {
   // Before the paint, so a page never shows a frame with the panel in the
   // place the previous page had it.
   useLayoutEffect(() => {
+    if (!phone) return;
     if (isIndexRoute) {
       // At a top-level path with no room content — show the nav
       setNavOpen(true);
@@ -50,7 +55,7 @@ export function useCloseMobileNavOnRoute(): boolean {
     }
     // Re-run on every pathname change, not only when isIndexRoute flips:
     // moving between two rooms must re-close a nav the user swiped open.
-  }, [location.pathname, isIndexRoute, setNavOpen]);
+  }, [phone, location.pathname, isIndexRoute, setNavOpen]);
 
   return isIndexRoute;
 }
