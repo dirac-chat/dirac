@@ -166,7 +166,9 @@ await mainViewSuite((check) => {
 
     await tree(view).click();
     await page.mouse.move(700, 5);
-    await page.evaluate(() => document.activeElement?.blur());
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
     await page.getByTestId('christmas-flurry').waitFor({ state: 'detached' });
     await eventually(() => moving(view), [], 'an idle window with the theme');
   });
@@ -205,10 +207,10 @@ await mainViewSuite((check) => {
     }
   );
 
-  for (const [name, options] of [
-    ['wide', {}],
-    ['compact', { settings: { messageLayout: 1 } }],
-    ['phone', { phone: true }],
+  for (const { name, ...options } of [
+    { name: 'wide' },
+    { name: 'compact', settings: { messageLayout: 1 } },
+    { name: 'phone', phone: true },
   ]) {
     check(
       `turning it moves no line and remounts nothing (${name})`,
@@ -221,7 +223,7 @@ await mainViewSuite((check) => {
         await view.settled('Trail note');
         await page.evaluate(() => {
           document.querySelectorAll('#root *').forEach((element) => {
-            element.sameAsBefore = true;
+            element.setAttribute('data-same', '');
           });
         });
         const turn = () => tree(view).evaluate((button) => button.click());
@@ -236,7 +238,7 @@ await mainViewSuite((check) => {
         const fresh = await page.evaluate(
           () =>
             Array.from(document.querySelectorAll('#root *')).filter(
-              (element) => !element.sameAsBefore
+              (element) => !element.hasAttribute('data-same')
             ).length
         );
         assert.equal(fresh, 0, 'the same elements');
@@ -244,10 +246,10 @@ await mainViewSuite((check) => {
     );
   }
 
-  for (const [name, options] of [
-    ['wide', {}],
-    ['closest rows', { settings: { messageSpacing: '0' } }],
-    ['phone', { phone: true }],
+  for (const { name, ...options } of [
+    { name: 'wide' },
+    { name: 'closest rows', settings: { messageSpacing: '0' } },
+    { name: 'phone', phone: true },
   ]) {
     check(`every hat is whole, and over no text (${name})`, { now, ...options }, async (view) => {
       const { page } = view;
@@ -282,7 +284,7 @@ await mainViewSuite((check) => {
       await whole('profile', 'on a profile');
       await page.keyboard.press('Escape');
 
-      if (options.phone) return;
+      if (name === 'phone') return;
       // The first message of a thread stands right under the thread's name.
       await view.button('The dock survey is back Oak or pine?').click();
       await page.getByText('Oak or pine?', { exact: true }).last().waitFor();
