@@ -946,14 +946,14 @@ const noticesSaid = () =>
     });
     await menuOf(page, 'High tide is at noon');
     await choose(page, 'React with heart');
-    await page.getByText('Failed to react').waitFor(PATIENCE);
+    await page.getByText('Your reaction was not sent').waitFor(PATIENCE);
     await menuOf(page, 'High tide is at noon');
     await choose(page, 'Pin Message');
     expect(
-      await comesTrue(async () => (await saidOf(page, 'Could not pin the message')) === 1),
+      await comesTrue(async () => (await saidOf(page, 'The message was not pinned')) === 1),
       'the second notice is not said'
     );
-    const times = await saidOf(page, 'Failed to react');
+    const times = await saidOf(page, 'Your reaction was not sent');
     expect(times === 1, `the first notice is said ${times} times`);
   });
 
