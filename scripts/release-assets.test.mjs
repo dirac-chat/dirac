@@ -62,9 +62,23 @@ test('puts a release warning first in the desktop prompt when the release has on
   const warning = 'This release needs a new sign-in on this device.';
   const fullNotes = `### Before you update\n\n${warning}\n\n### Fixed\n\n- A fix.\n`;
 
-  const { notes } = run(workspace(t), { tag, fullNotes });
+  const { notes, changes } = run(workspace(t), { tag, fullNotes });
   assert.equal(notes, `${warning}\n\nRelease notes: https://github.com/dirac-chat/dirac/releases/tag/${tag}`);
   assert.ok(notes.length <= 440);
+  // The app's own dialog, which scrolls, shows the whole section.
+  assert.equal(changes, `${fullNotes.trim()}\n\n[Notes of all versions](https://github.com/dirac-chat/dirac/releases)`);
+});
+
+test("the app's own update dialog gets the changelog section, up to a limit and in whole lines", (t) => {
+  const tag = 'v1.10.0';
+  const last = '[Notes of all versions](https://github.com/dirac-chat/dirac/releases)';
+  const line = '- Something **new** in `the app`.\n';
+  const { notes, changes } = run(workspace(t), { tag, fullNotes: `### New\n\n${line.repeat(3_000)}` });
+  assert.ok(changes.length < 41_000);
+  assert.ok(changes.endsWith(`\n${line}\n${last}`));
+  // Older apps show `notes` in a native box: a link and nothing of the section.
+  assert.equal(notes, `Release notes: https://github.com/dirac-chat/dirac/releases/tag/${tag}`);
+  assert.equal('changes' in run(workspace(t)), false);
 });
 
 test('refuses to put a long warning in the updater dialog', (t) => {

@@ -28,9 +28,25 @@ function walk(dir) {
   );
 }
 
+/** The most of a version's notes that goes into latest.json, which every running app fetches. */
+const CHANGES_LIMIT = 40_000;
+
+/**
+ * What the app's own update dialog shows of a version: its changelog section, cut after a whole
+ * line when it is beyond any there was, and where the versions before it are, for who skipped some.
+ */
+export function changesOf(fullNotes, repository) {
+  const text = fullNotes.trim();
+  if (!text) return undefined;
+  const end = text.length > CHANGES_LIMIT ? text.lastIndexOf('\n', CHANGES_LIMIT) : text.length;
+  const shown = text.slice(0, end > 0 ? end : CHANGES_LIMIT).trimEnd();
+  return `${shown}\n\n[Notes of all versions](https://github.com/${repository}/releases)`;
+}
+
 export function assemble({ input, output, tag, repository, fullNotes = '', now = new Date() }) {
   if (!isTag(tag)) throw new Error(`not a release tag: ${tag}`);
-  // Both the v1.9.3 and current desktop clients show this in a plain-text native dialog.
+  // Desktop clients up to v2.0.0-alpha.19 show this in a plain-text native dialog, and later ones
+  // when no page of theirs answers. What those show otherwise is `changes`.
   const notesLink = `Release notes: https://github.com/${repository}/releases/tag/${tag}`;
   const warning = updateWarning(fullNotes);
   const notes = warning ? `${warning}\n\n${notesLink}` : notesLink;
@@ -59,7 +75,14 @@ export function assemble({ input, output, tag, repository, fullNotes = '', now =
     }
   }
 
-  const manifest = { version: tag.slice(1), notes, pub_date: now.toISOString(), platforms };
+  const changes = changesOf(fullNotes, repository);
+  const manifest = {
+    version: tag.slice(1),
+    notes,
+    ...(changes && { changes }),
+    pub_date: now.toISOString(),
+    platforms,
+  };
   writeFileSync(join(output, 'latest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
 }
