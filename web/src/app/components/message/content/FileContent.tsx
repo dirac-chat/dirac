@@ -8,12 +8,7 @@ import { receivedBlob } from '../../../utils/media/receivedMedia';
 import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { bytesToSize } from '../../../utils/common';
-import {
-  READABLE_EXT_TO_MIME_TYPE,
-  READABLE_TEXT_MIME_TYPES,
-  getFileNameExt,
-  mimeTypeToExt,
-} from '../../../utils/mimeTypes';
+import { textFileLanguage } from '../../../utils/textFiles';
 import {
   MediaTooLargeError,
   downloadDecryptedMedia,
@@ -112,9 +107,7 @@ export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: Rea
           {renderViewer({
             name: body,
             text: textState.data,
-            langName: READABLE_TEXT_MIME_TYPES.includes(mimeType)
-              ? mimeTypeToExt(mimeType)
-              : mimeTypeToExt(READABLE_EXT_TO_MIME_TYPE[getFileNameExt(body)] ?? mimeType),
+            langName: textFileLanguage(body, mimeType) ?? '',
             requestClose: () => setTextViewer(false),
           })}
         </AttachmentViewerOverlay>
@@ -276,9 +269,7 @@ type FileContentProps = {
 export const FileContent = as<'div', FileContentProps>(
   ({ body, mimeType, renderAsTextFile, renderAsPdfFile, children, ...props }, ref) => (
     <Box direction="Column" gap="300" {...props} ref={ref}>
-      {(READABLE_TEXT_MIME_TYPES.includes(mimeType) ||
-        READABLE_EXT_TO_MIME_TYPE[getFileNameExt(body)]) &&
-        renderAsTextFile()}
+      {textFileLanguage(body, mimeType) !== undefined && renderAsTextFile()}
       {mimeType === 'application/pdf' && renderAsPdfFile()}
       {children}
     </Box>
