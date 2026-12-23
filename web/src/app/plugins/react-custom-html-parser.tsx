@@ -508,7 +508,7 @@ export const getHtmlParser = (
 
         if (name === 'code') {
           return (
-            <Text as="code" size="T300" className={css.Code} {...props}>
+            <Text as="code" size="T300" {...props} className={css.Code}>
               <NotificationText
                 text={extractTextFromChildren(children)}
                 render={renderPlainText}

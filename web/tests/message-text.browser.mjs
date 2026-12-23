@@ -257,6 +257,18 @@ await check('lists count as they were written, and code is one block', async () 
   assert.deepEqual((await words(code)).at(-1), 'now');
 });
 
+await check('code within a line looks the same whatever its language', async () => {
+  const [row] = await show(html('<code>plain</code> <code class="language-js">named</code>'));
+  const look = (exact) =>
+    row.getByText(exact, { exact: true }).evaluate((e) => {
+      const { fontFamily, fontSize, backgroundColor, padding, borderTopWidth } =
+        getComputedStyle(e);
+      return { fontFamily, fontSize, backgroundColor, padding, borderTopWidth };
+    });
+  assert.match((await look('plain')).fontFamily, /mono/);
+  assert.deepEqual(await look('named'), await look('plain'));
+});
+
 await check('long code opens and closes', async () => {
   const lines = Array.from({ length: 40 }, (_, line) => `line ${line}`).join('\n');
   const [row] = await show(html(`<pre><code>${lines}</code></pre>`));

@@ -27,6 +27,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Words between two colons, such as `: note to self :`, are as large as any other text. They were taken for a custom emoji and shown larger.
 - A table in a message has lines between its cells, keeps its words whole and scrolls sideways when it is too wide. On a phone its columns shrank to single letters.
 - A link whose words are an address in bold or italics is one link. It was two, one inside the other.
+- Code within a line looks like code also when the app it comes from names its language.
 - Underscores within a word stay as they are, as in `my_file_name.txt`. A part of the word went out in italics or underlined, without its underscores.
 - A row of signs such as `____` or `*****`, and a sum such as `2 * 3 * 4`, go out as you type them. Some of the signs were lost and turned the rest into italics. Bold within italics works, too: `*one **two** three*`.
 - A link you type to an address with brackets, such as `[Harbor](https://example.org/Harbor_(town))`, leads there. The address ended at the first closing bracket.
