@@ -10,8 +10,9 @@
 #
 #   DIRAC_HOST=192.0.2.10 docker compose up -d
 #
-# and open https://192.0.2.10:8443. The sign-in secret is made at first start:
-# `docker compose exec dirac cat /data/sign-in-secret`.
+# (best a name no other service has, on any port: browsers keep a session by
+# the host alone) and open https://192.0.2.10:8443. The sign-in secret is
+# made at first start: `docker compose exec dirac cat /data/sign-in-secret`.
 #
 # To encrypt the accounts' data, make a store key before the first start, off
 # the volume, with a copy kept elsewhere (without it the data cannot be read):

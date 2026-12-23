@@ -21,6 +21,8 @@ The image holds the server and the built web client. It runs as user 10001 and k
 DIRAC_HOST=192.0.2.10 docker compose up -d
 ```
 
+Browsers know a server's cookies by its host alone, whatever the port. Give the Dirac server a host name no other service uses, such as `dirac.example.org`: then its session goes to it and nowhere else. An address works as well where the machine serves nothing else to browsers.
+
 Then open `https://192.0.2.10:8443`. The server asks for its sign-in secret, which it writes at first start:
 
 ```sh
