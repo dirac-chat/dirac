@@ -4,6 +4,51 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Browse Rooms, the page of a space
+
+- The page of a space has a new look and a new name: Browse Rooms, formerly Lobby. It shows all rooms of the space and of the spaces in it, those you are in at once and the others as soon as your homeserver answers, and they stay while it is asked again.
+- Find a room in a space by its name or topic, or show only the rooms you have not joined.
+- "Arrange rooms" puts rooms and groups in order, by dragging or with arrows, also on phones and with the keyboard. A room can be moved into another group.
+- A room of the space you cannot see is listed only for those who manage the space, who can remove it.
+- An empty space offers right there to create or add its first room.
+
+### Creating rooms and spaces
+
+- Creating a room or a space opens one box, with the same questions wherever you open it, over the page you are on. In a space it says which one.
+- New rooms are encrypted from the start, chat and voice rooms alike, except public ones. You can turn it off before the room is created, and never after.
+- A new public room or space can be shown in Explore Rooms.
+- Give a room or space its picture when you create it.
+- An address that is taken is said while you type, and the address is made from the name.
+- If something goes wrong after a room was created, Dirac says what is missing and lets you try only that again.
+- On phones, a space can be created again from the add menu.
+- Leaving a room or space asks in one small question with its name, and says when you would need a new invitation to come back.
+
+### Explore Rooms
+
+- Explore Rooms replaces Explore Community. It opens from your Home list, which stays beside it, and starts with your own server.
+- The servers are tabs: what you search for goes along from one to the next, a server you add stays until you remove it, and lists go on as you scroll.
+- You can also paste a room's address or link into its search field.
+
+### Notifications and Invites
+
+- Notifications lists every room once, with all that is new in it, and a click anywhere on a message opens it.
+- What arrives while you read Notifications moves nothing under your eyes. Refresh puts the room with the newest message on top again.
+- "Mark all as read" in Notifications marks every listed room at once, and "Mentions" lists only the messages that mention you.
+- If your notifications cannot be loaded, Dirac says why and what it knows stays on the screen, instead of saying that there are none.
+- Invites shows all your invitations on one page: those from people you know first, then those from people you share no room with, and likely spam folded at the end.
+- An invitation shows who sent it, when, and what they wrote. For someone you share no room with, their full address stands there, and no picture of theirs is loaded, which would tell them that you saw it.
+
+### Profiles
+
+- The profile that opens when you click a person is new: their picture, name, status, role and the rooms you share are on one card, and everything rarer is in its menu. On a phone it opens from the bottom.
+- Profiles have a banner, a wide picture at the top. You see the one a person has set, in Dirac or in another app that has them, and set your own with Add banner on your own profile. It is there if your homeserver takes one.
+- Kick, Ban and Report ask first, on the card. Before you give up your own role, or make someone as powerful as you are, Dirac says that you cannot undo it.
+- For someone who was kicked, banned or invited, the profile says by whom, when and why.
+- With several accounts, a profile shows which of them you are looking with.
+- The dot on a person's picture says Online, Away or Offline.
+- For someone who asked to join a room, the profile says so.
+- Hide User's Media in the menu of a message is called Hide media, as on the profile.
+
 ### Settings
 
 - The settings are new. They fill the window beside the rail instead of a box over it, on a phone the whole screen, and the chat under them stays as it was. The menu goes from your account to what all your accounts share and to this device.
@@ -52,7 +97,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Rooms and search
 
-- A pinned room dragged to another place stays there when you let go. Before, it could vanish from the list, and its new place was not saved, until you moved the mouse again. Let go outside the list, it returns to where it was. A space dragged a long way in a lobby no longer keeps all rooms folded after you let go.
+- A pinned room dragged to another place stays there when you let go. Before, it could vanish from the list, and its new place was not saved, until you moved the mouse again. Let go outside the list, it returns to where it was.
 - Invite Member at the beginning of a room is disabled when you may not invite, as in the room's menu.
 - In the room switcher (Ctrl+K), pressing the up arrow before anything is listed no longer leaves the results without a chosen room.
 - Typing only spaces in the member filter or the emoji search shows the whole list instead of nothing.
@@ -60,16 +105,16 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A name made of nothing but accents can no longer make a search stall.
 - A date that does not exist, such as February 31, is refused in the search filters instead of being taken for another day.
 - A flag, a family or a letter with an accent in front of a name is shown whole in an avatar without a picture, and spaces before a name no longer leave it blank.
-- Block All in the spam invites also blocks senders with a space in their user ID.
+- Block all, for likely spam in Invites, also blocks senders with a space in their user ID.
 - Commands that take server names, such as `/kick` and `/ban`, also take `localhost` and IP addresses.
 - A message search in one room suggests the people, sites and reactions of that room, no longer those of the whole space.
 
 ### Everything else
 
 - A page lists every library, font and sound Dirac includes, with its license: open `/licenses.html` on the web client or your Dirac server. You can filter it by name.
-- With Dirac open in several tabs or windows, one no longer undoes what another stored while it did not show it, such as a section closed in a space's lobby or a folder opened on the rail.
+- With Dirac open in several tabs or windows, one no longer undoes what another stored while it did not show it, such as a group closed in Browse Rooms or a folder opened on the rail.
 - When the browser loses what it stored for Dirac while a tab is open, the people and rooms whose media you hide and your room notification settings are no longer emptied in your account, and so on all your devices.
-- When a homeserver asks you to wait before you create another chat, room or space, Dirac says for how many seconds instead of "0 minutes".
+- When a homeserver asks you to wait before you create another chat, room or space, Dirac says for how long, in seconds where it is less than a minute, instead of "0 minutes".
 - In the developer tools, the cursor goes to the mistake in the JSON in every browser.
 - Lists in Developer Tools stay on screen when reading them again fails. The error shows beside them instead of in their place.
 - A reason after `-r` in `/kick`, `/ban` and other commands may hold words that start with a hyphen. It was cut off there.
@@ -80,38 +125,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - `/delete` deletes only what people sent, such as messages, stickers, polls and reactions. The name, topic and permissions they set for the room stay, unless you name their type with `-t`.
 - Calls work through a Dirac server and in the desktop app's browser tabs also where a homeserver's call server is under a path of its address, such as `example.org/livekit/sfu`.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
-- When you create a room or space, the choice you have made stays recognizable under the pointer, and a choice that is disabled no longer lights up.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
-### Browse Rooms, the page of a space
-
-- The page of a space has a new look and a new name: Browse Rooms, formerly Lobby. It shows all rooms of the space and of the spaces in it, those you are in at once and the others as soon as your homeserver answers, and they stay while it is asked again.
-- Find a room in a space by its name or topic, or show only the rooms you have not joined.
-- "Arrange rooms" puts rooms and groups in order, by dragging or with arrows, also on phones and with the keyboard. A room can be moved into another group.
-- A room of the space you cannot see is listed only for those who manage the space, who can remove it.
-- An empty space offers right there to create or add its first room.
-
-### Creating rooms and spaces
-
-- Creating a room or a space opens one box, with the same questions wherever you open it, over the page you are on. In a space it says which one.
-- New rooms are encrypted from the start, chat and voice rooms alike, except public ones. You can turn it off before the room is created, and never after.
-- A new public room or space can be shown in Explore Rooms.
-- Give a room or space its picture when you create it.
-- An address that is taken is said while you type, and the address is made from the name.
-- If something goes wrong after a room was created, Dirac says what is missing and lets you try only that again.
-- On phones, a space can be created again from the add menu.
-- Leaving a room or space asks in one small question with its name, and says when you would need a new invitation to come back.
 
 ## [v2.0.0-alpha.17] - 2026-12-22
-### Profiles
-
-- The profile that opens when you click a person is new: their picture, name, status, role and the rooms you share are on one card, and everything rarer is in its menu. On a phone it opens from the bottom.
-- Profiles have a banner, a wide picture at the top. You see the one a person has set, in Dirac or in another app that has them, and set your own with Add banner on your own profile. It is there if your homeserver takes one.
-- Kick, Ban and Report ask first, on the card. Before you give up your own role, or make someone as powerful as you are, Dirac says that you cannot undo it.
-- For someone who was kicked, banned or invited, the profile says by whom, when and why.
-- With several accounts, a profile shows which of them you are looking with.
-- The dot on a person's picture says Online, Away or Offline.
-- For someone who asked to join a room, the profile says so.
-- Hide User's Media in the menu of a message is called Hide media, as on the profile.
 
 ### Code
 
@@ -134,15 +150,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a tablet, a menu or dialog that opens from the bottom no longer stretches across the whole screen: it stands in the middle, with each entry's text and icon close together. Phones stay as they are.
 - The emoji board keeps its height after you turn a phone or tablet.
 - The small buttons of the room list, the member list and reactions are easier to hit with a finger.
-
-### Notifications and Invites
-
-- Notifications lists every room once, with all that is new in it, and a click anywhere on a message opens it.
-- What arrives while you read Notifications moves nothing under your eyes. Refresh puts the room with the newest message on top again.
-- "Mark all as read" in Notifications marks every listed room at once, and "Mentions" lists only the messages that mention you.
-- If your notifications cannot be loaded, Dirac says why and what it knows stays on the screen, instead of saying that there are none.
-- Invites shows all your invitations on one page: those from people you know first, then those from people you share no room with, and likely spam folded at the end.
-- An invitation shows who sent it, when, and what they wrote. For someone you share no room with, their full address stands there, and no picture of theirs is loaded, which would tell them that you saw it.
 
 ### Messages and pictures
 
@@ -173,7 +180,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a Mac with several users, each of them can have Dirac open at the same time.
 - `/acl` works in a room that has no server rules yet. Before, homeservers refused it, as it left no server allowed. It now changes only what you name, and says why when a change would let no server in or would shut out your own.
 - `/kick` and `/ban` say so, and for whom, when the homeserver refuses them. Before, nothing was said.
-- Explore Rooms replaces Explore Community. It opens from your Home list, which stays beside it, and starts with your own server. The servers are tabs: what you search for goes along from one to the next, a server you add stays until you remove it, and lists go on as you scroll. You can also paste a room's address or link into its search field.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 
