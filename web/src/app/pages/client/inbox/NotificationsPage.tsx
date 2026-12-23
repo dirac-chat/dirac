@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Icons, Spinner, Text } from 'folds';
 import { Act } from '../../../components/act';
+import { Announced } from '../../../components/Announced';
 import { useAccount, useStreamItemsByKey } from '../../../../backend/hooks';
 import { useAlive } from '../../../hooks/useAlive';
 import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
@@ -148,9 +149,11 @@ export function Notifications() {
       {list.what === 'waiting' && (
         <WaitingRows label="Loading notifications" testId="notifications-loading" />
       )}
-      {list.what === 'none' && (
-        <Nothing>{mentions ? 'No new mentions' : 'No new notifications'}</Nothing>
-      )}
+      <Announced>
+        {list.what === 'none' && (
+          <Nothing>{mentions ? 'No new mentions' : 'No new notifications'}</Nothing>
+        )}
+      </Announced>
       <div className={css.Messages}>
         {groups.map(({ roomId, rows }) => (
           <RoomMessages

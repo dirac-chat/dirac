@@ -84,7 +84,7 @@ export const Tools = style({
   // Before the first room as before every other.
   paddingBottom: GAP,
 });
-globalStyle(`${Tools} + ${Nothing}`, { marginTop: 0 });
+globalStyle(`${Tools} + * > ${Nothing}`, { marginTop: 0 });
 export const Which = style([
   page.Kinds,
   {
@@ -240,6 +240,8 @@ export const Under = style({
 });
 globalStyle(`${Under} > button`, { flex: '1 1 0', minWidth: 0 });
 export const GroupProblem = style([page.Problem, { padding: `${GAP} 0`, borderBottom: line }]);
+
+globalStyle('[data-item]:focus-visible', { outline: focusRing, outlineOffset: toRem(-2) });
 
 export const List = style({ listStyle: 'none', margin: 0, padding: 0 });
 export const Row = style({

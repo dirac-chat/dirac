@@ -253,6 +253,23 @@ await mainViewSuite((check) => {
     await eventually(async () => (await view.asked('notifications.list')).length, 2);
   });
 
+  check('the keyboard goes on at the next room once one is marked as read', {}, async (view) => {
+    const { page } = view;
+    await open(view);
+    await view.button('Mark as read: Garden Club').press('Enter');
+    await lists(view, ['Ledger', ...LEDGER_ROWS]);
+    await eventually(
+      () => page.evaluate(() => document.activeElement?.querySelector('header p')?.textContent),
+      'Ledger'
+    );
+    await view.button('Mark all as read').press('Enter');
+    await says(view, 'No new notifications').waitFor();
+    await eventually(
+      () => page.evaluate(() => document.activeElement?.textContent),
+      'Notifications'
+    );
+  });
+
   check('all rooms that are listed are marked as read at once', {}, async (view) => {
     const { page } = view;
     await view.link('Notifications').waitFor();

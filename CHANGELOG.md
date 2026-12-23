@@ -179,6 +179,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The keyboard goes on from where it was after "Arrange", "Done" or a move that was refused in Browse Rooms, and after the list of members is closed. It started over at the top of the window.
 - A switch in the settings keeps the focus of the keyboard while your homeserver is told, and a page such as "Roles" or "Indexed Rooms" is read out when it opens. The focus was lost.
 - A screen reader says how many people your homeserver found when you look for someone in New chat or Invite people. It said something only when nobody was found.
+- Notifications and Invites: once a room is marked as read or an invitation is declined, the keyboard goes on at the next one instead of at the top of the window. That nothing is left is read out.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 
