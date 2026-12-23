@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { eventually } from './support/homeserver.mjs';
 
 const browser = await openHarnessBrowser(process.env.PACK_TEST_BROWSER ?? 'msedge');
 const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
@@ -219,10 +220,13 @@ try {
   await page.locator('img:not([data-pack-poster])').waitFor();
   assert.ok(requests.every((request) => new URL(request.url).searchParams.get('width')));
   await page.locator('#root span[data-mxc]').first().hover();
-  await page.waitForFunction(async () => {
-    const img = document.querySelector('img:not([data-pack-poster])');
-    return img && (await (await fetch(img.src)).blob()).type === 'image/gif';
-  });
+  // `waitForFunction` takes the promise of an async condition for a yes.
+  await eventually(() =>
+    page.evaluate(async () => {
+      const img = document.querySelector('img:not([data-pack-poster])');
+      return !!img && (await (await fetch(img.src)).blob()).type === 'image/gif';
+    })
+  );
   assert.ok(
     requests.some((request) => !new URL(request.url).searchParams.get('width')),
     'hover did not upgrade the still preview'
