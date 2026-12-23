@@ -287,6 +287,26 @@ composerSuite((check) => {
     await composer.holds('');
   });
 
+  check('the page is not left without a question while files wait', {}, async (composer) => {
+    const { page } = composer;
+    /** Whether the browser is told to ask before the page goes. */
+    const asks = () =>
+      page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    await composer.open('Attic');
+    await composer.write('Words are kept');
+    assert.equal(await asks(), false);
+    await composer.attach(words('a.txt'));
+    await composer.has('a.txt');
+    assert.equal(await asks(), true);
+    // Also from another room, which shows nothing of them.
+    await composer.open('Trail Notes');
+    assert.equal(await asks(), true);
+    await composer.open('Attic');
+    await composer.has('a.txt');
+    await composer.card('a.txt').getByRole('button', { name: 'Cancel Upload' }).click();
+    await eventually(asks, false);
+  });
+
   check('a room whose permissions take long takes words', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('holdRoom', TRAIL);
