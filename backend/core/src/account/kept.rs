@@ -575,9 +575,7 @@ impl Active {
                     continue;
                 }
                 Act::Pin(pin) => {
-                    let wish = self
-                        .pins
-                        .wish(&pin.room, pin.event.clone(), pin.pinned, true);
+                    let wish = self.pins.wish(&pin.room, pin.event.clone(), pin.pinned);
                     Shown::Pin(pin, wish)
                 }
                 Act::Move(..) => continue,

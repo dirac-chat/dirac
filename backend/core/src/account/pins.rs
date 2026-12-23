@@ -6,7 +6,7 @@
 //! to each later list too, until sync brings it back: the list held here is
 //! behind until then. One it does not take for now is tried again, on the
 //! list the homeserver has by then, and is kept over a close of Dirac
-//! (`kept`).
+//! (`kept`). The user sees each at once, and no longer once it is refused.
 
 use std::{
     collections::HashMap,
@@ -74,8 +74,6 @@ struct Asked {
     id: u64,
     event: OwnedEventId,
     pinned: bool,
-    /// Made in the run before: it shows already.
-    shown: bool,
     taken: Option<Taken>,
 }
 
@@ -138,18 +136,15 @@ impl Pins {
 
     /// Takes in a change the user asks for, in place of any before it to the
     /// same message.
-    pub fn wish(&self, room: &RoomId, event: OwnedEventId, pinned: bool, shown: bool) -> Wish {
+    pub fn wish(&self, room: &RoomId, event: OwnedEventId, pinned: bool) -> Wish {
         let id = 1 + self.last.fetch_add(1, Ordering::SeqCst);
         let room = self.of(room);
         let mut changes = room.changes.lock().unwrap();
-        let before = changes.wishes.iter().position(|asked| asked.event == event);
-        // What shows already is changed where it shows.
-        let shown = shown || before.is_some_and(|at| changes.wishes.remove(at).shown);
+        changes.wishes.retain(|asked| asked.event != event);
         changes.wishes.push(Asked {
             id,
             event,
             pinned,
-            shown,
             taken: None,
         });
         Wish { id }
@@ -161,13 +156,13 @@ impl Pins {
         changes.wishes.retain(|asked| asked.id != wish.id);
     }
 
-    /// The room's pins as the user sees them: with the changes of the run
-    /// before that sync has not brought.
+    /// The room's pins as the user sees them: with the changes that sync has
+    /// not brought.
     pub fn shown(&self, room: &RoomId, mut list: Vec<String>) -> Vec<String> {
         let room = self.rooms.lock().unwrap().get(room).cloned();
         if let Some(room) = room {
             let changes = room.changes.lock().unwrap();
-            for asked in changes.wishes.iter().filter(|asked| asked.shown) {
+            for asked in &changes.wishes {
                 apply(&mut list, asked.event.as_str(), asked.pinned);
             }
         }
@@ -229,9 +224,8 @@ impl Active {
     pub(super) async fn set_pinned(self: &Arc<Self>, params: SetPinnedParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
         let event = event_id(&params.event_id)?;
-        let wish = self
-            .pins
-            .wish(room.room_id(), event.clone(), params.pinned, false);
+        let wish = self.pins.wish(room.room_id(), event.clone(), params.pinned);
+        self.book.look_again(room.room_id());
         let kept = self.kept.pin(room.room_id(), event, params.pinned);
         let writes = ReadWrites::for_one_room().keeping(&self.kept);
         let written = self.write_pin(&room, &wish, &writes, false).await;
@@ -268,7 +262,10 @@ impl Active {
         drop(turn);
         match &written {
             Ok(()) => self.follow_pins(room, &pins),
-            Err(_) => self.pins.give_up(room.room_id(), wish),
+            Err(_) => {
+                self.pins.give_up(room.room_id(), wish);
+                self.book.look_again(room.room_id());
+            }
         }
         written
     }
@@ -355,19 +352,15 @@ impl Active {
             let mut infos = room.subscribe_info();
             loop {
                 let (held, event) = held_pins(&room).await;
-                let (any, shown) = {
+                let (any, settled) = {
                     let mut changes = pins.changes.lock().unwrap();
-                    let shown = |changes: &Changes| {
-                        let shown = changes.wishes.iter().filter(|asked| asked.shown);
-                        shown.count()
-                    };
-                    let before = shown(&changes);
+                    let before = changes.wishes.len();
                     changes.settle(&held, event.as_ref());
                     let any = changes.wishes.iter().any(|asked| asked.taken.is_some());
                     changes.followed = any;
-                    (any, before != shown(&changes))
+                    (any, before != changes.wishes.len())
                 };
-                if shown && let Some(active) = active.upgrade() {
+                if settled && let Some(active) = active.upgrade() {
                     active.book.look_again(room.room_id());
                 }
                 if !any {
