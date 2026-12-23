@@ -23,6 +23,7 @@ import {
   placeholderInputClass,
   toRem,
 } from 'folds';
+import { useSetAtom } from 'jotai';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAccount } from '../../../../backend/hooks';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
@@ -59,6 +60,7 @@ import {
   chipsFitting,
   focusComposer,
   fullPageSearch,
+  searchAgainAtom,
   sideSearchFits,
   sideSearchId,
   useGlobalRooms,
@@ -220,6 +222,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     if (withFilters) next.set(FILTERS_PARAM, '1');
     return next;
   };
+  const askAgain = useSetAtom(searchAgainAtom);
   const submit = (withFilters = false) => {
     const next = searchParamsOf(draft, withFilters);
     setAnchor(undefined);
@@ -234,6 +237,10 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
         : getHomeSearchPath();
       navigate(`${path}?${fullPageSearch(next)}`);
       return;
+    }
+    // The same search once more: what came since is found.
+    if (sent && !withFilters && sideSearchId(`?${next.toString()}`) === search) {
+      askAgain((count) => count + 1);
     }
     navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
   };

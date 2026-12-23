@@ -451,6 +451,27 @@ await mainViewSuite((check) => {
 
   // --- What is asked ----------------------------------------------------------
 
+  check('the same words sent again find what came since', { at }, async (view) => {
+    const { page } = view;
+    await search(view, 'note 7');
+    await count(view, '11 results');
+    await watch(view);
+    await view.world('push', TRAIL, { id: '$since', sender: ADA, text: 'Since then: note 7' });
+    await field(view).press('Enter');
+    await count(view, '12 results');
+    assert.deepEqual(await shown(view), ['since', ...notes(79, 70), 'note-7']);
+    assert.deepEqual(await watched(view), { gone: [], empty: 0 });
+
+    // The page of a search does the same.
+    await column(view).getByRole('button', { name: 'Open the full search' }).click();
+    await pageField(view).waitFor();
+    await view.world('push', TRAIL, { id: '$then', sender: ADA, text: 'And then note 7' });
+    await pageField(view).press('Enter');
+    await count(view, '13 results');
+    await page.goBack();
+    await field(view).waitFor();
+  });
+
   check('odd words are asked for just as they were typed', { at }, async (view) => {
     const odd = [
       '"high tide" & <b>50%</b> #1+1=2?',

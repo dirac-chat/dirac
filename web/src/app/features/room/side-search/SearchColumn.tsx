@@ -1,5 +1,6 @@
 import React, { KeyboardEvent, useCallback, useMemo, useRef, useState } from 'react';
 import { Box, Icon, IconButton, Icons, Scroll, Text, config } from 'folds';
+import { useAtomValue } from 'jotai';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { allOfScope } from '../../message-search/filterValues';
@@ -14,6 +15,7 @@ import {
   SEARCH_COLUMN_WIDTH,
   focusComposer,
   fullPageSearch,
+  searchAgainAtom,
   useGlobalRooms,
   useSideSearchRooms,
   withoutSideSearch,
@@ -41,6 +43,7 @@ export function SearchColumn({ room }: SearchColumnProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
+  const again = useAtomValue(searchAgainAtom);
   const spaceId = useSpaceIdOptionally();
   const roomStore = useRooms();
   const { rooms, scopeName } = useSideSearchRooms();
@@ -108,6 +111,7 @@ export function SearchColumn({ room }: SearchColumnProps) {
         scrollRef={scrollRef}
         onClose={close}
         onFullPage={fullPage}
+        again={again}
       />
     );
   }

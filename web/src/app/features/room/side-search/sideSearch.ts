@@ -4,7 +4,7 @@
 // keeps the column open beside the room it opens.
 import { createContext, useContext, useMemo } from 'react';
 import { toRem } from 'folds';
-import { useAtomValue } from 'jotai';
+import { atom, useAtomValue } from 'jotai';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useRooms } from '../../../hooks/useRooms';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
@@ -66,6 +66,8 @@ export const focusComposer = () => {
 
 /** Set while the search column is open beside the room. */
 export const SIDE_PARAM = 'search';
+/** Rises each time the search the column shows is sent again, to be read anew. */
+export const searchAgainAtom = atom(0);
 /** Set to open the column with its full filters showing. */
 export const FILTERS_PARAM = 'filters';
 
