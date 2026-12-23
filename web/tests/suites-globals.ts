@@ -135,6 +135,10 @@ declare global {
     /** What of the timeline was drawn again (`support/timeline.mjs`). */
     drawn: string[];
     drawnObserver?: MutationObserver;
+    /** Where a row has stood, from the first frame that showed it. */
+    stoodAt: number[];
+    /** The fewest rows the timeline had. */
+    fewestRows: number;
     /** What the rows were made of, for the main-view-row suite. */
     parts: Set<Element>;
     composerCopy: any;
