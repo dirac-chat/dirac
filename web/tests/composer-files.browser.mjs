@@ -530,6 +530,21 @@ composerSuite((check) => {
   );
 
   check(
+    'a file of exactly the limit is sent',
+    { start: { uploadLimit: 1000 } },
+    async (composer) => {
+      await composer.open('Attic');
+      await composer.attach(words('full.txt', 'x'.repeat(1000)));
+      await composer.has('full.txt');
+      assert.equal(await composer.board.getByText(/exceeds the limit/).count(), 0);
+      await composer.send();
+      await composer.sent(['!attic:example.org', 'full.txt']);
+      await composer.attach(words('over.txt', 'x'.repeat(1001)));
+      await composer.board.getByText(/exceeds the limit/).waitFor();
+    }
+  );
+
+  check(
     'a picture over the limit can be compressed to fit',
     { ...compressing(), start: { uploadLimit: 900_000 } },
     async (composer, view) => {

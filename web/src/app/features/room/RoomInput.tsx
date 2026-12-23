@@ -1039,7 +1039,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       if (
         hasFiles &&
         selectedFilesRef.current.some(
-          (item) => item.compression?.held === true || item.file.size >= maxUploadSize
+          (item) => item.compression?.held === true || item.file.size > maxUploadSize
         )
       ) {
         // The card says why, so it has to be on screen.
