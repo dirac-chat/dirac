@@ -46,8 +46,13 @@ export function ReportViewer({
     const target = evt.target as HTMLFormElement | undefined;
     const reasonInput = target?.reasonInput as HTMLInputElement | undefined;
     const reason = reasonInput && reasonInput.value.trim();
-    if (reasonInput) reasonInput.value = '';
-    report(reason || 'No reason provided').catch(() => undefined);
+    // A report that failed keeps its reason, to be sent again.
+    report(reason || 'No reason provided').then(
+      () => {
+        if (reasonInput) reasonInput.value = '';
+      },
+      () => undefined
+    );
   };
 
   return (

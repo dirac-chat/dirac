@@ -498,6 +498,25 @@ await mainViewSuite((check) => {
     await thumbs.waitFor({ state: 'detached' });
   });
 
+  check('a report that is refused keeps its reason, to be sent again', { at }, async (view) => {
+    const { over } = view;
+    await view.act(TIDES, 'Report');
+    const reason = over.getByRole('textbox', { name: 'Reason' });
+    await reason.fill('This is spam');
+    await view.world('refuse', 'raw.request');
+    await view.choose('Report');
+    await over.getByText('Failed to report message! Please try again.').waitFor();
+    assert.equal(await reason.inputValue(), 'This is spam');
+    await view.world('allow', 'raw.request');
+    await view.choose('Report');
+    await over.getByText('Message has been reported to server.').waitFor();
+    const reports = (await view.asked('raw.request')).filter(({ method }) => method === 'POST');
+    assert.deepEqual(
+      reports.map(({ body }) => body.reason),
+      ['This is spam', 'This is spam']
+    );
+  });
+
   // --- What rows show -------------------------------------------------------
 
   check('a double click answers, but not from what is in the row', { at }, async (view) => {
