@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { Icon, Icons, Scroll, Text } from 'folds';
 import { useAccount, useStreamStatus, useStreamValue } from '../../../backend/hooks';
@@ -18,7 +18,7 @@ import * as page from '../space-rooms/page.css';
 import { RoomLine } from './RoomLine';
 import { Welcome } from './Welcome';
 import { lastMessage } from './lastMessage';
-import { FIRST, groupsOf, keptOrder, orderOf } from './order';
+import { FIRST, groupsOf, keptOrder, listed, orderOf } from './order';
 import * as css from './start.css';
 
 function Group({
@@ -111,6 +111,28 @@ function Rooms({ rooms }: { rooms: readonly RoomSummary[] }) {
   );
 }
 
+/** So long at most the first rooms of an account wait for what is unread in them. */
+const COUNTS_WAIT_MS = 5000;
+
+/**
+ * Whether the rooms can be put in an order that lasts. Rooms that are there
+ * when the page opens are, with what was unread in them last. Those that come
+ * to an open page, as after a first sign-in, first have to be counted: put in
+ * order before, everything unread would stay among the others.
+ */
+const useCounted = (rooms: readonly RoomSummary[]): boolean => {
+  const inRooms = rooms.some(listed);
+  const [counted, setCounted] = useState(inRooms);
+  if (!counted && inRooms && !rooms.some((room) => listed(room) && room.unread.provisional))
+    setCounted(true);
+  useEffect(() => {
+    if (counted || !inRooms) return undefined;
+    const timer = window.setTimeout(() => setCounted(true), COUNTS_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [counted, inRooms]);
+  return counted;
+};
+
 /**
  * What stands beside the Home list while no room is open: the rooms with
  * something new and those active last, or, for an account without rooms, the
@@ -121,12 +143,14 @@ export function StartPage() {
   const rooms = useRoomList();
   const status = useStreamStatus('rooms', {}, account);
   const session = useStreamValue('session', {}, account);
-  const inRooms = rooms.some((room) => room.membership === 'joined' && !room.isSpace);
+  const inRooms = rooms.some(listed);
+  const counted = useCounted(rooms);
   const told = status === 'ready' && session?.roomListLoaded === true;
-  // An account known to be new stays so while its list is read again.
-  const wasTold = useRef(false);
-  wasTold.current ||= told;
-  const fresh = !inRooms && wasTold.current;
+  // An account known to be new stays so while its list is read again, and
+  // until its first rooms show.
+  const knownNew = useRef(false);
+  if (inRooms ? counted : told) knownNew.current = !inRooms;
+  const fresh = knownNew.current;
 
   return (
     <Page className={rows.Fill} data-testid="start-page">
@@ -144,7 +168,7 @@ export function StartPage() {
       <div className={classNames(css.Under, fresh && WinterPage)}>
         <Scroll hideTrack visibility="Hover">
           <div className={css.Body}>
-            {inRooms && <Rooms key={account} rooms={rooms} />}
+            {inRooms && counted && <Rooms key={account} rooms={rooms} />}
             {fresh && <Welcome />}
           </div>
         </Scroll>

@@ -10,7 +10,8 @@ export type Order = {
   rest: readonly string[];
 };
 
-const listed = (room: RoomSummary): boolean => room.membership === 'joined' && !room.isSpace;
+/** Whether the page shows the room at all. */
+export const listed = (room: RoomSummary): boolean => room.membership === 'joined' && !room.isSpace;
 
 const newest = (a: RoomSummary, b: RoomSummary): number => (b.recencyTs ?? 0) - (a.recencyTs ?? 0);
 
