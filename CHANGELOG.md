@@ -4,6 +4,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Desktop app
+
+- A restart from the settings or the tray menu, for a new proxy or an update, keeps the last words of a draft and the window's place and size, and can no longer sign you out when it falls into the moment your session is renewed.
+- On Linux, the same holds when you log out or shut down while Dirac is open.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages

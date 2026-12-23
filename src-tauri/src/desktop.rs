@@ -699,6 +699,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         proxy_supported: webview_proxy_supported(),
     });
     answer_tabs(&app_handle);
+    #[cfg(target_os = "linux")]
+    leave_when_told(&app_handle);
 
     if let Err(err) = update_tray_toggle_visibility_label(&app_handle, true) {
         eprintln!("failed to set initial tray label: {err}");
@@ -1389,8 +1391,25 @@ fn leave_app(app: &AppHandle, state: &DesktopState, leave: Leave) {
     state.is_quitting.store(true, Ordering::SeqCst);
     match leave {
         Leave::Quit => app.exit(0),
-        Leave::Restart => app.restart(),
+        // Not `restart`, which on the main thread, where the menus and the
+        // page's commands are answered, starts the next copy at once: the
+        // app would leave without its end (`RunEvent::Exit`), where a
+        // session renewal is let finish and the page's last writes and the
+        // window's place are kept.
+        Leave::Restart => app.request_restart(),
     }
+}
+
+/// Has the app leave as Quit does when the system ends the session or shuts
+/// down (SIGTERM), which would otherwise end it where it stands. Nothing is
+/// asked: the system waits for no answer. A second one ends it at once.
+#[cfg(target_os = "linux")]
+fn leave_when_told(app: &AppHandle) {
+    const SIGTERM: i32 = 15;
+    let app = app.clone();
+    gtk::glib::unix_signal_add_once(SIGTERM, move || {
+        leave_app(&app, &app.state::<DesktopState>(), Leave::Quit);
+    });
 }
 
 fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
