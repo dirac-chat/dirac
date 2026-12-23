@@ -2,7 +2,7 @@
 // than the mock world has). It counts what is done, not how long it takes, so
 // that a slow machine says the same as a fast one.
 import assert from 'node:assert/strict';
-import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { isChromium, openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const browser = await openHarnessBrowser(process.env.APP_SPEED_TEST_BROWSER ?? 'msedge');
 const base = process.env.APP_SPEED_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -108,8 +108,55 @@ const quiet = async () => {
   console.log('ok nothing is done while nothing happens');
 };
 
+/** How often each component ran during `act`; Chromium alone counts it. */
+const runsDuring = async (page, act) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Profiler.enable');
+  await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+  await cdp.send('Profiler.takePreciseCoverage');
+  await act();
+  const { result } = await cdp.send('Profiler.takePreciseCoverage');
+  await cdp.detach();
+  const runs = new Map();
+  result.forEach(({ functions }) =>
+    functions.forEach(({ functionName, ranges }) =>
+      runs.set(functionName, (runs.get(functionName) ?? 0) + ranges[0].count)
+    )
+  );
+  return (name) => runs.get(name) ?? 0;
+};
+
+const memberList = async () => {
+  if (!isChromium(browser)) {
+    console.log('SKIP how often the rows of the member list are drawn, which Chromium counts');
+    return;
+  }
+  const page = await openRoom(5);
+  const list = page.getByTestId('members-drawer');
+  await list.locator('[data-user-id]').nth(20).waitFor();
+  // The names in view are asked about, and the list settles.
+  await page.waitForTimeout(1500);
+  const rows = await list.locator('[data-user-id]').count();
+
+  const entered = await runsDuring(page, async () => {
+    await list.locator('[data-user-id]').nth(3).hover();
+    await page.waitForTimeout(300);
+  });
+  assert.ok(entered('MemberList') > 0, 'the list itself heard the pointer');
+  assert.equal(entered('MemberItemView'), 0, 'a pointer over the list draws no row again');
+
+  const typing = await runsDuring(page, async () => {
+    const userId = await list.locator('[data-user-id]').nth(5).getAttribute('data-user-id');
+    await page.evaluate((who) => window.appSpeed.typing('!busy5:example.org', [who]), userId);
+    await page.waitForTimeout(300);
+  });
+  assert.equal(typing('MemberItemView'), 1, `of ${rows} rows, the one who types is drawn again`);
+  await page.close();
+  console.log('ok a change in the member list draws only the rows it is about');
+};
+
 try {
-  await Promise.all([people(), rooms(), quiet()]);
+  await Promise.all([people(), rooms(), quiet(), memberList()]);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

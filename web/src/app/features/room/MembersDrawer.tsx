@@ -1,6 +1,7 @@
 import React, {
   ChangeEventHandler,
   MouseEventHandler,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -126,7 +127,7 @@ type MemberItemProps = {
   pressed?: boolean;
   typing?: boolean;
 };
-function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemProps) {
+function MemberItemView({ member, presence, onClick, pressed, typing }: MemberItemProps) {
   const name = memberName(member, member.userId);
   const offline = presence === Presence.Offline;
 
@@ -166,6 +167,8 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
     </MenuItem>
   );
 }
+/** Drawn again only for what changes about its member, not with the list around it. */
+const MemberItem = memo(MemberItemView);
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   limit: 1000,
@@ -343,12 +346,15 @@ function MemberList({
     { wait: 200 }
   );
 
-  const handleMemberClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    const btn = evt.currentTarget as HTMLButtonElement;
-    const userId = btn.getAttribute('data-user-id');
-    if (!userId) return;
-    openPersonCard(roomId, userId, btn.getBoundingClientRect(), 'Left');
-  };
+  const handleMemberClick: MouseEventHandler<HTMLButtonElement> = useCallback(
+    (evt) => {
+      const btn = evt.currentTarget;
+      const userId = btn.getAttribute('data-user-id');
+      if (!userId) return;
+      openPersonCard(roomId, userId, btn.getBoundingClientRect(), 'Left');
+    },
+    [openPersonCard, roomId]
+  );
 
   return (
     <Box className={css.MemberDrawerContentBase} grow="Yes">
