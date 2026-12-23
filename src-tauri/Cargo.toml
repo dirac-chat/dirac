@@ -79,6 +79,9 @@ base64 = "0.23"
 tokio = { version = "1", features = ["sync", "time"] }
 futures-util = "0.3"
 gtk = "0.18"
+# Whether an X11 panel shows tray icons (src/linux_tray.rs); already in the
+# graph through Wry.
+x11-dl = "2.21"
 
 # WebView2's capture settings (see webview2_capture): the versions wry uses.
 [target.'cfg(windows)'.dependencies]

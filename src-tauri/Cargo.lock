@@ -1546,6 +1546,7 @@ dependencies = [
  "windows",
  "windows-core 0.62.2",
  "windows-numerics",
+ "x11-dl",
  "zbus 6.6.0",
 ]
 

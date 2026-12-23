@@ -42,7 +42,7 @@ import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.m
 import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 import { nativeUi } from './support/nativeUi.mjs';
-import { startNotificationServer } from './support/notificationServer.mjs';
+import { startNotificationServer, startTray } from './support/notificationServer.mjs';
 import { askWindowToClose } from './support/x11.mjs';
 import { checkStarts } from './support/desktopStart.mjs';
 import { checkListedAsHere, readMemberSections } from './support/memberSections.mjs';
@@ -116,6 +116,7 @@ let notificationServer = await startNotificationServer().catch((error) => {
   console.log(`notifications: not checked, ${error.message}`);
   return undefined;
 });
+await startTray();
 if (process.env.XDG_CONFIG_HOME) {
   const config = join(
     process.env.XDG_CONFIG_HOME,

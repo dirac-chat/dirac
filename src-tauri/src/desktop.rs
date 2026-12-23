@@ -175,6 +175,9 @@ pub struct DesktopState {
     update_block_ack: Mutex<Option<mpsc::Sender<bool>>>,
     quit_prompt_open: AtomicBool,
     tray: Option<TrayState>,
+    /// Whether the tray icon could be seen when last looked for: on Linux
+    /// the desktop may show none (see `linux_tray`).
+    tray_shown: AtomicBool,
     // The proxy the webview was actually created with; differs from the saved
     // setting after an edit, until the app restarts.
     launch_proxy_url: Option<String>,
@@ -190,7 +193,22 @@ struct TrayState {
 
 impl DesktopState {
     fn tray_supported(&self) -> bool {
-        self.tray.is_some()
+        self.tray.is_some() && self.tray_shown.load(Ordering::SeqCst)
+    }
+}
+
+/// Looks whether the desktop shows the tray icon now, and tells the
+/// settings when that changed: a panel or an extension comes and goes.
+#[cfg(target_os = "linux")]
+async fn look_for_tray(app: &AppHandle) {
+    let shown = crate::linux_tray::shown().await;
+    let state = app.state::<DesktopState>();
+    if state.tray_shown.swap(shown, Ordering::SeqCst) == shown {
+        return;
+    }
+    let settings = state.settings.lock().unwrap().clone();
+    if let Err(err) = emit_desktop_settings(app, &settings) {
+        eprintln!("failed to tell the settings about the tray: {err}");
     }
 }
 
@@ -697,12 +715,18 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         update_block_ack: Mutex::new(None),
         quit_prompt_open: AtomicBool::new(false),
         tray,
+        tray_shown: AtomicBool::new(true),
         launch_proxy_url,
         proxy_supported: webview_proxy_supported(),
     });
     answer_tabs(&app_handle);
     #[cfg(target_os = "linux")]
-    leave_when_told(&app_handle);
+    {
+        leave_when_told(&app_handle);
+        crate::linux_tray::prepare();
+        let app = app_handle.clone();
+        tauri::async_runtime::spawn(async move { look_for_tray(&app).await });
+    }
 
     if let Err(err) = update_tray_toggle_visibility_label(&app_handle, true) {
         eprintln!("failed to set initial tray label: {err}");
@@ -1273,6 +1297,11 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
 
     if let WindowEvent::Focused(true) = event {
         updates::in_use(window.app_handle());
+        #[cfg(target_os = "linux")]
+        if window.try_state::<DesktopState>().is_some() {
+            let app = window.app_handle().clone();
+            tauri::async_runtime::spawn(async move { look_for_tray(&app).await });
+        }
     }
     if let WindowEvent::Resized(_) = event {
         updates::window_back(window.app_handle());
@@ -1288,72 +1317,91 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
 
     if let WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
-
-        let close_to_tray_enabled = state.tray_supported() && {
-            let settings = state.settings.lock().unwrap();
-            settings.close_to_tray_enabled
-        };
-
-        if !close_to_tray_enabled {
-            request_app_leave(window.app_handle(), &state, Leave::Quit);
-            return;
-        }
-
-        let warning_seen = {
-            let settings = state.settings.lock().unwrap();
-            settings.close_warning_seen
-        };
-
-        if warning_seen {
-            if let Err(err) = hide_main_window(window.app_handle(), &state) {
-                eprintln!("failed to hide main window: {err}");
-            }
-            return;
-        }
-
-        if state
-            .close_prompt_open
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
+        let app = window.app_handle();
+        #[cfg(not(target_os = "linux"))]
+        close_main_window(app, &state);
+        // Looked for at every close: hidden to a tray nobody sees, the
+        // window would have no way back.
+        #[cfg(target_os = "linux")]
         {
-            return;
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                look_for_tray(&app).await;
+                let state = app.state::<DesktopState>();
+                if !state.is_quitting.load(Ordering::SeqCst) {
+                    close_main_window(&app, &state);
+                }
+            });
         }
-
-        let app = window.app_handle().clone();
-        tauri::async_runtime::spawn(async move {
-            let question = Question {
-                title: "Keep Dirac running in the background?".to_owned(),
-                message: "Closing the window will keep Dirac running in the tray so you can reopen it quickly. You can change this later in Desktop settings.".to_owned(),
-                warning: false,
-                buttons: [PROMPT_HIDE_LABEL, PROMPT_QUIT_LABEL, PROMPT_CANCEL_LABEL]
-                    .map(str::to_owned)
-                    .to_vec(),
-                update: false,
-            };
-            let result = message_box::ask_user(&app, question).await;
-
-            let Some(state) = app.try_state::<DesktopState>() else {
-                return;
-            };
-
-            state.close_prompt_open.store(false, Ordering::SeqCst);
-
-            match result {
-                Some(0) => {
-                    mark_close_warning_seen(&app, &state);
-
-                    if let Err(err) = hide_main_window(&app, &state) {
-                        eprintln!("failed to hide main window after close prompt: {err}");
-                    }
-                }
-                Some(1) => {
-                    mark_close_warning_seen(&app, &state);
-                    request_app_leave(&app, &state, Leave::Quit);
-                }
-                _ => {}
-            }
-        });
     }
+}
+
+/// The user closed the main window: it goes to the tray, or the app quits.
+fn close_main_window(app: &AppHandle, state: &DesktopState) {
+    let close_to_tray_enabled = state.tray_supported() && {
+        let settings = state.settings.lock().unwrap();
+        settings.close_to_tray_enabled
+    };
+
+    if !close_to_tray_enabled {
+        request_app_leave(app, state, Leave::Quit);
+        return;
+    }
+
+    let warning_seen = {
+        let settings = state.settings.lock().unwrap();
+        settings.close_warning_seen
+    };
+
+    if warning_seen {
+        if let Err(err) = hide_main_window(app, state) {
+            eprintln!("failed to hide main window: {err}");
+        }
+        return;
+    }
+
+    if state
+        .close_prompt_open
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let question = Question {
+            title: "Keep Dirac running in the background?".to_owned(),
+            message: "Closing the window will keep Dirac running in the tray so you can reopen it quickly. You can change this later in Desktop settings.".to_owned(),
+            warning: false,
+            buttons: [PROMPT_HIDE_LABEL, PROMPT_QUIT_LABEL, PROMPT_CANCEL_LABEL]
+                .map(str::to_owned)
+                .to_vec(),
+            update: false,
+        };
+        let result = message_box::ask_user(&app, question).await;
+
+        let Some(state) = app.try_state::<DesktopState>() else {
+            return;
+        };
+
+        state.close_prompt_open.store(false, Ordering::SeqCst);
+
+        match result {
+            Some(0) => {
+                mark_close_warning_seen(&app, &state);
+
+                if let Err(err) = hide_main_window(&app, &state) {
+                    eprintln!("failed to hide main window after close prompt: {err}");
+                }
+            }
+            Some(1) => {
+                mark_close_warning_seen(&app, &state);
+                request_app_leave(&app, &state, Leave::Quit);
+            }
+            _ => {}
+        }
+    });
 }
 
 fn handle_toggle_visibility(app: &AppHandle) -> tauri::Result<()> {

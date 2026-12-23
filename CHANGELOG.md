@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On macOS, Dirac loads its window again, in the room you had open, when the system ended the page in it, for example because memory was short. The window stayed blank until you restarted Dirac, and in the menu bar no notifications came any more.
 - On Linux desktops that start their notification program only when it is needed, as those with dunst, mako or Xfce do, Dirac starts it and shows its notifications. It showed none until another app had sent one.
 - On Linux, notifications carry Dirac's icon, and the desktop lists them as Dirac's, so that you can change them in its settings. The icon was missing or a placeholder on some desktops.
+- On Linux, closing the window quits Dirac where the desktop shows no tray icons, as GNOME does without an extension, and the settings say so. The window was hidden without a way back but starting Dirac again.
 - On Linux, Dirac's notifications go when you quit it. They stayed on the screen or in the desktop's list until the next start, and a click on one did nothing.
 - On Windows, Dirac's window comes back on a screen that is there, and no larger than the screens, after one was unplugged or its scale changed. Its title bar could be out of reach, or the message box below the edge of the screen.
 - On Windows, Dirac loads its window again, in the room you had open, when the page in it stopped working. An error page stayed until you restarted Dirac, and no notifications came any more.

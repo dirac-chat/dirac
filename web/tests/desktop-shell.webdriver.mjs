@@ -10,7 +10,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { nativeUi } from './support/nativeUi.mjs';
+import { startTray } from './support/notificationServer.mjs';
 import { eventually, webdriver } from './support/webdriver.mjs';
+import { askWindowToClose } from './support/x11.mjs';
 
 const app = process.env.DIRAC_APP;
 const identifier = process.env.DIRAC_APP_IDENTIFIER ?? 'chat.dirac.dev';
@@ -69,7 +71,67 @@ const quits = async (pid) => {
   return !ui.up(QUESTION);
 };
 
+/** The app's windows on the screen. */
+const windows = () => {
+  try {
+    return execFileSync(
+      process.env.XDOTOOL ?? 'xdotool',
+      ['search', '--onlyvisible', '--name', '^Dirac'],
+      { encoding: 'utf8' }
+    )
+      .split('\n')
+      .filter(Boolean)
+      .map(Number);
+  } catch {
+    return [];
+  }
+};
+/** Closes the window: whether the app goes on, hidden in the tray. */
+const closes = async (pid) => {
+  await askWindowToClose(windows()[0]);
+  await eventually(() => windows().length === 0, { ...PATIENCE, what: 'the window to close' });
+  // An app that quits takes its window along a moment before it ends.
+  await eventually(() => !runs(pid), { timeout: 10_000 }).catch(() => undefined);
+  return runs(pid);
+};
+const trayInSettings = (session) =>
+  session.executeAsync(
+    `const done = arguments[arguments.length - 1];
+     window.__TAURI_INTERNALS__.invoke('get_desktop_settings')
+       .then((settings) => done(settings.traySupported), done);`
+  );
+
 let current;
+let tray;
+const checkClosing = async () => {
+  // Nothing shows the tray icon: a hidden window would have no way back.
+  const own = await startTray();
+  await own?.release();
+  current = await start();
+  if (!own) {
+    console.log('closing: not checked without a tray, this session has one');
+  } else {
+    assert.equal(await trayInSettings(current.session), false);
+    assert.equal(await closes(current.pid), false, 'the window hid in a tray nobody sees');
+    await current.session.end().catch(() => undefined);
+    current = await start();
+  }
+
+  // A panel that comes while the app runs, and goes again.
+  tray = await startTray();
+  assert.ok(await closes(current.pid), 'the app quit although its tray icon is shown');
+  execFileSync(app, [], { stdio: 'ignore', timeout: 60_000 });
+  await eventually(() => windows().length > 0, { ...PATIENCE, what: 'the window back' });
+  assert.equal(await trayInSettings(current.session), true);
+  if (tray) {
+    await tray.release();
+    tray = undefined;
+    assert.equal(await closes(current.pid), false, 'the window hid once the tray was gone');
+  }
+  await current.session.end().catch(() => undefined);
+  console.log('ok: the window hides only where the tray icon is shown');
+};
+
 const run = async () => {
   // While the page is preparing a message, Quit asks: it would be lost.
   current = await start();
@@ -104,6 +166,8 @@ const run = async () => {
   assert.ok(await quits(current.pid), 'Quit asked for a message that went with its page');
   await current.session.end().catch(() => undefined);
   console.log('ok: Quit asks only for a message the page still has');
+
+  await checkClosing();
 };
 
 let code = 0;
@@ -118,5 +182,6 @@ try {
     console.error(readFileSync(process.env.DIRAC_APP_LOG, 'utf8').slice(-3_000));
   }
 }
+tray?.close();
 await current?.session.end().catch(() => undefined);
 process.exit(code);

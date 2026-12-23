@@ -818,44 +818,13 @@ mod tests {
     /// On a bus of its own, where there is a `dbus-daemon`.
     #[test]
     fn a_server_that_does_not_run_yet_is_started() {
-        use std::{
-            io::{BufRead, BufReader},
-            process::{Command, Stdio},
-        };
-        let dir = std::env::temp_dir().join(format!("dirac-bus-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let config = dir.join("bus.conf");
-        std::fs::write(
-            &config,
-            format!(
-                "<busconfig><type>session</type><listen>unix:dir={0}</listen>\
-                 <servicedir>{0}</servicedir><policy context=\"default\">\
-                 <allow send_destination=\"*\" eavesdrop=\"true\"/>\
-                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
-                dir.display()
-            ),
-        )
-        .unwrap();
-        let started = Command::new("dbus-daemon")
-            .arg(format!("--config-file={}", config.display()))
-            .args(["--nofork", "--print-address"])
-            .stdout(Stdio::piped())
-            .spawn();
-        let Ok(mut daemon) = started else {
+        let Some(bus) = crate::test_bus::TestBus::start() else {
             println!("skipped: there is no dbus-daemon");
             return;
         };
-        // Kept to the end: the server it starts writes there too.
-        let mut said = BufReader::new(daemon.stdout.take().unwrap());
-        let mut address = String::new();
-        said.read_line(&mut address).unwrap();
-        let found = |address: &str| {
-            let address = address.trim().to_owned();
-            let look = async move {
-                let bus = zbus::connection::Builder::address(address.as_str())
-                    .build()
-                    .await
-                    .map_err(|error| error.to_string())?;
+        let found = || {
+            let look = async {
+                let bus = bus.connect().await.map_err(|error| error.to_string())?;
                 let daemon = Daemon::lookup(&bus).await;
                 daemon.map_err(|error| error.to_string())
             };
@@ -866,22 +835,19 @@ mod tests {
             })
         };
         // None is installed.
-        let none = found(&address);
+        let none = found();
         let service = format!(
             "[D-BUS Service]\nName={BUS_NAME}\nExec=\"{}\" --ignored --exact {}\n",
             std::env::current_exe().unwrap().display(),
             "linux_notifications::tests::serves_once_the_bus_starts_it"
         );
-        std::fs::write(dir.join("notifications.service"), service).unwrap();
-        let reread = Command::new("dbus-send")
-            .arg(format!("--bus={}", address.trim()))
+        std::fs::write(bus.services.join("notifications.service"), service).unwrap();
+        let reread = std::process::Command::new("dbus-send")
+            .arg(format!("--bus={}", bus.address))
             .args(["--print-reply", "--dest=org.freedesktop.DBus", "/"])
             .arg("org.freedesktop.DBus.ReloadConfig")
             .output();
-        let one = found(&address);
-        let _ = daemon.kill();
-        let _ = daemon.wait();
-        let _ = std::fs::remove_dir_all(&dir);
+        let one = found();
         let refused = none.unwrap_err();
         assert!(refused.contains("ServiceUnknown"), "{refused}");
         assert!(

@@ -11,6 +11,8 @@ mod capture_probe;
 mod desktop;
 #[cfg(target_os = "linux")]
 mod linux_notifications;
+#[cfg(target_os = "linux")]
+mod linux_tray;
 #[cfg(target_os = "macos")]
 mod mac_notifications;
 mod media_permission;
@@ -26,6 +28,8 @@ mod shell_notifications;
 mod store;
 #[cfg(windows)]
 mod store_package;
+#[cfg(all(test, target_os = "linux"))]
+mod test_bus;
 #[cfg(desktop)]
 mod update;
 #[cfg(desktop)]
