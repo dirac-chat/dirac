@@ -14,6 +14,7 @@ import {
   Button,
   Spinner,
 } from 'folds';
+import { Announced } from '../Announced';
 import { OverlayCenter } from '../OverlayCenter';
 import { DialogTrap } from '../DialogTrap';
 import { useCommand } from '../../../backend/hooks';
@@ -75,11 +76,13 @@ export function LeavePrompt({
       <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
         <Box direction="Column" gap="200">
           <Text priority="400">{`Are you sure you want to leave this ${kind}?`}</Text>
-          {leaveState.status === AsyncStatus.Error && (
-            <Text style={{ color: color.Critical.Main }} size="T300">
-              {`Failed to leave ${kind}! ${leaveState.error.message}`}
-            </Text>
-          )}
+          <Announced>
+            {leaveState.status === AsyncStatus.Error && (
+              <Text style={{ color: color.Critical.Main }} size="T300">
+                {`Failed to leave ${kind}! ${leaveState.error.message}`}
+              </Text>
+            )}
+          </Announced>
         </Box>
         <Button
           type="submit"

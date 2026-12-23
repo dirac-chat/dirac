@@ -126,6 +126,8 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
     <div
       className={classNames(css.OutboxCard, failed && css.OutboxCardFailed)}
       data-outbox-entry={entry.kind}
+      // A failure is announced, not each percent on the way.
+      aria-live={failed ? undefined : 'off'}
     >
       <div className={css.OutboxCardRow}>
         <Box className={css.OutboxThumbs} shrink="No">
@@ -158,30 +160,28 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
           <Icon src={Icons.Cross} size="100" />
         </IconButton>
       </div>
-      <Announced>
-        {failed && (
-          <div className={classNames(css.OutboxStatus, css.OutboxFailedStatus)}>
-            <Box alignItems="Center" gap="100" shrink="No">
-              <Icon size="50" src={Icons.Warning} />
+      {failed && (
+        <div className={classNames(css.OutboxStatus, css.OutboxFailedStatus)}>
+          <Box alignItems="Center" gap="100" shrink="No">
+            <Icon size="50" src={Icons.Warning} />
+            <Text as="span" size="T200">
+              {failureText()}
+            </Text>
+          </Box>
+          <div className={css.OutboxActions}>
+            <button className={css.OutboxAction} type="button" onClick={handleRetry}>
               <Text as="span" size="T200">
-                {failureText()}
+                Retry
               </Text>
-            </Box>
-            <div className={css.OutboxActions}>
-              <button className={css.OutboxAction} type="button" onClick={handleRetry}>
-                <Text as="span" size="T200">
-                  Retry
-                </Text>
-              </button>
-              <button className={css.OutboxAction} type="button" onClick={handleDiscard}>
-                <Text as="span" size="T200">
-                  Remove
-                </Text>
-              </button>
-            </div>
+            </button>
+            <button className={css.OutboxAction} type="button" onClick={handleDiscard}>
+              <Text as="span" size="T200">
+                Remove
+              </Text>
+            </button>
           </div>
-        )}
-      </Announced>
+        </div>
+      )}
       {!failed && (
         <div className={css.OutboxStatus} data-outbox-state={direct ? 'uploading' : undefined}>
           <Box grow="Yes" direction="Column" gap="100">
@@ -261,25 +261,29 @@ export function RoomOutboxTray({
     onCardsChanged?.();
   }, [onCardsChanged, visibleCardIds]);
 
-  if (visibleEntries.length === 0) return null;
-
   return (
-    <div className={css.OutboxTray}>
-      <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
-        <div className={css.OutboxTrayContent}>
-          {visibleEntries.map(({ entry, waiting }) => (
-            <OutboxEntryCard
-              key={entry.id}
-              entry={entry}
-              waiting={waiting}
-              // Badge in both directions: a thread entry seen from main, and a
-              // main-timeline entry seen from a thread view.
-              threadBadge={threadBadgeFor(entry, threadRootId)}
-              onDiscard={onRestoreEntry}
-            />
-          ))}
+    // There without a card too: a send can fail before it has one. Another
+    // room has its own, as what failed there before is not news.
+    <Announced key={roomId} aria-atomic={false}>
+      {visibleEntries.length > 0 && (
+        <div className={css.OutboxTray}>
+          <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
+            <div className={css.OutboxTrayContent}>
+              {visibleEntries.map(({ entry, waiting }) => (
+                <OutboxEntryCard
+                  key={entry.id}
+                  entry={entry}
+                  waiting={waiting}
+                  // Badge in both directions: a thread entry seen from main, and a
+                  // main-timeline entry seen from a thread view.
+                  threadBadge={threadBadgeFor(entry, threadRootId)}
+                  onDiscard={onRestoreEntry}
+                />
+              ))}
+            </div>
+          </Scroll>
         </div>
-      </Scroll>
-    </div>
+      )}
+    </Announced>
   );
 }

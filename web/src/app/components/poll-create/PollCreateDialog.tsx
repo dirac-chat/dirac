@@ -32,6 +32,7 @@ import { SettingsHeaderClose } from '../SettingsHeaderClose';
 import { Page, PageHeader } from '../page/Page';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { Announced } from '../Announced';
 import { FullScreenView } from '../FullScreenView';
 import { useConnected } from '../../state/hooks/connectionState';
 import { useCommand } from '../../../backend/hooks';
@@ -512,13 +513,15 @@ export function PollCreateDialog({
         gap="200"
         style={{ padding: config.space.S400 }}
       >
-        {!canPoll && (
-          <Box grow="Yes">
-            <Text size="T200" style={{ color: color.Critical.Main }}>
-              {POLL_REFUSED}
-            </Text>
-          </Box>
-        )}
+        <Announced>
+          {!canPoll && (
+            <Box grow="Yes">
+              <Text size="T200" style={{ color: color.Critical.Main }}>
+                {POLL_REFUSED}
+              </Text>
+            </Box>
+          )}
+        </Announced>
         {canPoll && !connected && (
           <Box grow="Yes">
             <Text size="T200" style={{ color: color.Warning.Main }}>
@@ -526,13 +529,15 @@ export function PollCreateDialog({
             </Text>
           </Box>
         )}
-        {refusal && (
-          <Box grow="Yes">
-            <Text size="T200" style={{ color: color.Critical.Main }}>
-              {refusal}
-            </Text>
-          </Box>
-        )}
+        <Announced>
+          {refusal && (
+            <Box grow="Yes">
+              <Text size="T200" style={{ color: color.Critical.Main }}>
+                {refusal}
+              </Text>
+            </Box>
+          )}
+        </Announced>
         <Button variant="Secondary" fill="Soft" radii="300" onClick={onClose} disabled={sending}>
           <Text size="B400">Cancel</Text>
         </Button>
