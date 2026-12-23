@@ -30,16 +30,20 @@ A harness page whose components talk to the backend mounts them on the mock back
 
 `node tests/harness-suites.mjs` runs the harness suites that need neither a homeserver nor the backend package, one after another, on a dev server it starts itself (`HARNESS_PORT`, by default 8099), in the browser that `HARNESS_BROWSER` names (by default `msedge`); suite names as arguments run only those. With `webkit` and `firefox` (Playwright's own builds) all of them pass too, so a failure there means something: the few steps that need Chromium's own protocol (a finger that scrolls, an input method, the insets of a display, another screen, the frames drawn, files dragged in from the disk) are left out with a line that begins with `SKIP`, and so is sound where Firefox has no sound device to play it on. A suite moves a finger with `support/touch.mjs`, which works in all three. A suite that runs longer than `HARNESS_SUITE_SECONDS` (by default 300, in Firefox and WebKit 900) is stopped with its browser and fails. A suite that waits for a change elsewhere is listed with it in the script, runs only when named, and is named in the summary with what it waits for. The Checks workflow runs it on every push and pull request, in Chrome. The other suites do not run in CI: run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
-Several machines share them out with `--part 3/12`, which runs the third of twelve parts of about the same length, by the seconds in `harness-times.json` (a suite that is not in it counts as 30). `--repeat 10` runs each suite ten times, spread over the parts too; `--again` gives a suite that failed a second try by itself, and names it even when it passes then; `--results <folder>` leaves the outcome there as `results.json`, with the output of each failed suite and pictures of its pages as they were closed.
+`node tests/live-suites.mjs` runs the live suites that a Synapse alone is enough for (it lists them, and which are left out and why), two at a time, each with new accounts, on dev servers it starts itself, in Chromium or the browser that `LIVE_BROWSER` names. It needs the backend package, a production build (`npm run build`) and a Synapse whose registration secret it is given: `node scripts/test-synapse.mjs start <new folder>`, from the repository root, starts one in Docker and prints the two variables.
 
-The Suites workflow does this on GitHub's machines, for any branch, tag or commit of this repository that has `harness-times.json`, in Playwright's container:
+Both take these arguments. Several machines share the suites out with `--part 3/12`, which runs the third of twelve parts of about the same length, by the seconds in `harness-times.json` or `live-times.json` (a suite that is not in it counts as 30). `--repeat 10` runs each suite ten times, spread over the parts too; `--again` gives a suite that failed a second try by itself, and names it even when it passes then; `--results <folder>` leaves the outcome there as `results.json`, with the output of each failed suite and pictures of its pages as they were closed.
+
+The Suites workflow does this on GitHub's machines, for any branch, tag or commit of this repository that has `live-times.json`, in Playwright's container:
 
 ```sh
 gh workflow run suites.yml -f ref=my-branch -f browsers=all
 gh workflow run suites.yml -f ref=my-branch -f browsers=webkit -f suites="editor-caret hooks" -f repeat=20
+gh workflow run suites.yml -f ref=my-branch -f kind=live
 ```
 
-- Its Summary job names every suite that failed, that passed only the second time, or that did not run to its end, and prints the seconds each took, in the form of `harness-times.json`: put them there when the parts have become uneven. The logs and pictures are in the run's artifacts for three days.
+- Its Summary job names every suite that failed, that passed only the second time, or that did not run to its end, and prints the seconds each took, in the form of those files: put them there when the parts have become uneven. The logs and pictures are in the run's artifacts for three days.
+- A live run builds the backend and the web client once for all its jobs; each job has a Synapse of its own.
 - All runs together have twelve jobs at once; the others wait. A second run of the same ref and browser waits for the first.
 
 `npm run typecheck` checks the harness pages and the suites, so a page or suite that no longer fits the app fails in CI:
