@@ -10,6 +10,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Changing different settings in two windows or tabs at the same time keeps both changes.
 - After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
 - When Dirac cannot reach your homeserver as you change a room's notifications or whose media is hidden, it sends the change once it can, also after a restart. Such a change used to be undone at the next start.
+
+### Messages and pictures
+
+- A message you send no longer changes its place for a moment when others write in the room at the same time.
+
+## [v2.0.0-alpha.18] - 2026-12-23
+
 ### Phones and tablets
 
 - On an iPad or iPhone, the message field stands above the keyboard, and the page no longer jumps with every key you type. With a keyboard attached to an iPad, Dirac keeps its full height, and the message field stands above the system's bar.
@@ -20,7 +27,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Messages and pictures
 
-- A message you send no longer changes its place for a moment when others write in the room at the same time.
 - Videos you send no longer get a black preview because their first picture was not ready yet, and very wide or narrow videos get a preview too.
 - In a room you may not write in, a message no longer offers Reply and Reply in Thread, which did nothing there.
 - The emoji picker no longer runs out of the window the first time you open it.
