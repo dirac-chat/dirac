@@ -10,6 +10,7 @@ import type {} from './client-pages.harness';
 import type {} from './code-blocks.harness';
 import type {} from './crypto-dialogs.harness';
 import type {} from './emoji-usage.harness';
+import type {} from './hooks.harness';
 import type {} from './inline-preview.harness';
 import type {} from './login-switch.harness';
 import type {} from './near-viewport.harness';

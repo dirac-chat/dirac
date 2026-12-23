@@ -29,7 +29,9 @@ import { touchHover } from '../touchHover.mjs';
 /**
  * Each suite, its `*_TEST_URL`/`*_TEST_BROWSER` prefix, and the harness HTML
  * entries it loads. Heavier suites come first so concurrent workers finish
- * together instead of idling behind one straggler.
+ * together instead of idling behind one straggler. With `development` its
+ * pages run React's development build: only there does strict mode mount
+ * everything twice.
  */
 const SUITES = {
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
@@ -94,6 +96,7 @@ const SUITES = {
       'tests/settings-pages.html',
     ],
   },
+  hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
 };
 
 /**
@@ -249,16 +252,14 @@ const CONTENT_TYPES = new Map([
   ['.wav', 'audio/wav'],
 ]);
 
-/**
- * Bundles the requested harness HTML pages once in memory and serves them as
- * static assets with long-lived caching on hashed chunks, avoiding per-navigation
- * unbundled ESM overhead and dev-server reloads.
- */
-const buildAndServeHarnesses = async () => {
+/** Bundles the pages of the requested suites that want this build of React. */
+const buildHarnesses = async (development) => {
   const pkg = JSON.parse(fs.readFileSync(path.join(web, 'package.json'), 'utf8'));
-  const htmlInputs = [...new Set(suites.flatMap((name) => SUITES[name].html))].map((rel) =>
-    path.join(web, rel)
-  );
+  const pages = suites
+    .filter((name) => !!SUITES[name].development === development)
+    .flatMap((name) => SUITES[name].html);
+  const htmlInputs = [...new Set(pages)].map((rel) => path.join(web, rel));
+  if (htmlInputs.length === 0) return [];
   const built = await build({
     configFile: false,
     root: web,
@@ -267,6 +268,7 @@ const buildAndServeHarnesses = async () => {
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version),
       __APP_COMMIT__: JSON.stringify(''),
+      ...(development && { 'process.env.NODE_ENV': JSON.stringify('development') }),
     },
     resolve: {
       dedupe: ['react', 'react-dom'],
@@ -306,8 +308,18 @@ const buildAndServeHarnesses = async () => {
     },
     worker: { format: 'es' },
   });
+  return Array.isArray(built) ? built : [built];
+};
+
+/**
+ * Bundles the requested harness HTML pages once in memory and serves them as
+ * static assets with long-lived caching on hashed chunks, avoiding per-navigation
+ * unbundled ESM overhead and dev-server reloads.
+ */
+const buildAndServeHarnesses = async () => {
+  const built = await Promise.all([buildHarnesses(false), buildHarnesses(true)]);
   const memory = new Map();
-  for (const bundle of Array.isArray(built) ? built : [built]) {
+  for (const bundle of built.flat()) {
     if (!('output' in bundle)) continue;
     for (const entry of bundle.output) {
       let source = entry.type === 'asset' ? entry.source : entry.code;
