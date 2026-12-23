@@ -35,6 +35,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - While no room is open, Home shows your unread rooms from all spaces and the ones active last, each with its last message.
 - With a new account, Home offers what to do first: write to someone, find or create a room, join one by its address, or set your name and picture.
 - When your homeserver takes no more invitations for a while, Invite people says so after a minute at most and when to try again, instead of waiting without a word.
+- If you close Invite people before all are invited, Dirac tells you who could not be, and lets you try again.
 
 ### Explore Rooms
 

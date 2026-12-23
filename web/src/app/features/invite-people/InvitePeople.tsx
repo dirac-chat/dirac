@@ -1,4 +1,4 @@
-import React, { FormEvent, useMemo, useRef, useState } from 'react';
+import React, { FormEvent, useContext, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { Icon, IconButton, Icons, Text } from 'folds';
 import { useCommand } from '../../../backend/hooks';
@@ -17,8 +17,9 @@ import { BoxWindow } from '../create/BoxWindow';
 import * as box from '../create/create.css';
 import { escapeCloses, useHeldEscape } from '../create/heldEscape';
 import { Person, PeopleFinder, Standing, usePeopleFinder } from '../people-finder';
+import { ReadFailuresContext } from '../room/NoticeToasts';
 import { Reach } from '../space-rooms/page.css';
-import { Outcome, inviteAll } from './inviteAll';
+import { Outcome, inviteAll, notInvited } from './inviteAll';
 import * as css from './invite.css';
 
 const SCOPE = 'invite-people';
@@ -76,6 +77,7 @@ export function InvitePeople({
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const command = useCommand();
   const sendInvite = useSendInvite();
+  const reportFailure = useContext(ReadFailuresContext);
   const alive = useAlive();
   const room = useRoomSummary(roomId);
   const members = useMembers(roomId);
@@ -92,6 +94,7 @@ export function InvitePeople({
   useHeldEscape(why, chosen.length > 0 && reason ? toField : undefined);
   // The names of everyone picked so far, for what became of it.
   const names = useRef(new Map<string, string>());
+  const nameOf = (userId: string) => names.current.get(userId) ?? userId;
 
   const memberships = useMemo(
     () => new Map(members.map(({ userId, membership }) => [userId, membership])),
@@ -126,22 +129,48 @@ export function InvitePeople({
     setBusy(true);
     setOutcomes((now) => now.filter(({ problem }) => problem === undefined));
     const given = reason.trim() || undefined;
+    const run = (userIds: string[], told: (outcome: Outcome) => void) =>
+      inviteAll(
+        userIds,
+        (userId) =>
+          sendInvite(roomId, userId, async () => {
+            const { history } = await command('room.invite', { roomId, userId, reason: given });
+            return history;
+          }),
+        told,
+        pause
+      );
+    // Those who were not invited, and nobody saw it here.
+    const missed: Outcome[] = [];
+    const key = JSON.stringify(['invite', roomId, ...chosen.map(({ userId }) => userId)]);
+    const tellMissed = (failed: Outcome[]) =>
+      failed.length > 0 &&
+      reportFailure(key, {
+        message: notInvited(failed, nameOf, room?.name),
+        retry: async () => {
+          reportFailure(key);
+          const again: Outcome[] = [];
+          await run(
+            failed.map(({ userId }) => userId),
+            (outcome) => outcome.problem !== undefined && again.push(outcome)
+          );
+          tellMissed(again);
+        },
+      });
     // Closing the box stops nothing: those picked are invited all the same.
-    await inviteAll(
+    await run(
       chosen.map(({ userId }) => userId),
-      (userId) =>
-        sendInvite(roomId, userId, async () => {
-          const { history } = await command('room.invite', { roomId, userId, reason: given });
-          return history;
-        }),
       (outcome) => {
-        if (!alive()) return;
+        if (!alive()) {
+          if (outcome.problem !== undefined) missed.push(outcome);
+          return;
+        }
         setOutcomes((now) => [...now, outcome]);
         if (outcome.problem !== undefined) return;
         setChosen((now) => now.filter(({ userId }) => userId !== outcome.userId));
-      },
-      pause
+      }
     );
+    tellMissed(missed);
     if (!alive()) return;
     setBusy(false);
     // The button pressed may have nobody left to invite.
@@ -186,13 +215,7 @@ export function InvitePeople({
         />
       </div>
       <div className={classNames(box.Foot, css.Foot)}>
-        {outcomes.length > 0 && (
-          <Outcomes
-            roomId={roomId}
-            outcomes={outcomes}
-            nameOf={(userId) => names.current.get(userId) ?? userId}
-          />
-        )}
+        {outcomes.length > 0 && <Outcomes roomId={roomId} outcomes={outcomes} nameOf={nameOf} />}
         {chosen.length > 0 && (
           <div className={classNames(box.Field, box.FieldLow, css.Reason)}>
             <input

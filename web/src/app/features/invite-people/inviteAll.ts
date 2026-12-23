@@ -21,6 +21,19 @@ const reasonOf = (error: unknown): string => {
   return error instanceof Error ? error.message : String(error);
 };
 
+/** Who of those was not invited to the room, and why, in one sentence and the reasons. */
+export const notInvited = (
+  failed: readonly Outcome[],
+  nameOf: (userId: string) => string,
+  room?: string
+): string => {
+  const names = failed.map(({ userId }) => nameOf(userId));
+  const last = names.pop();
+  const who = names.length > 0 ? `${names.join(', ')} and ${last} were` : `${last} was`;
+  const why = [...new Set(failed.map(({ problem }) => problem))].join(' ');
+  return `${who} not invited${room ? ` to ${room}` : ''}. ${why}`;
+};
+
 /**
  * Sends the invitations one after the other. Where the homeserver wants it
  * slower it is waited for as long as it says, longer each time it says so

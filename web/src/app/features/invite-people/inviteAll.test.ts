@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BackendError } from '../../../backend/client';
-import { inviteAll } from './inviteAll';
+import { inviteAll, notInvited } from './inviteAll';
 
 const refused = (errcode: string, retryAfterMs?: number) =>
   new BackendError({
@@ -89,6 +89,20 @@ test('a limit that stays is waited for a minute at most, then it is said', async
       { userId: '@b:x', problem: `${problem} later.` },
     ],
   });
+});
+
+test('those not invited are named together, each reason once', () => {
+  const nameOf = (userId: string) => userId.slice(1, 2).toUpperCase();
+  const failed = [
+    { userId: '@a:x', problem: 'Not allowed' },
+    { userId: '@b:x', problem: 'Not allowed' },
+    { userId: '@c:x', problem: 'Slow down' },
+  ];
+  assert.equal(
+    notInvited(failed, nameOf, 'Pier'),
+    'A, B and C were not invited to Pier. Not allowed Slow down'
+  );
+  assert.equal(notInvited(failed.slice(2), nameOf), 'C was not invited. Slow down');
 });
 
 test('a long limit of one person does not hold back the others', async () => {

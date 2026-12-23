@@ -482,6 +482,37 @@ await mainViewSuite((check) => {
     assert.equal(await box(view).getByText('Slow down').count(), 0);
   });
 
+  check('who is not invited once the box is closed is told', {}, async (view) => {
+    const { page } = view;
+    await open(view);
+    for (const userId of [FERN, '@umbra:example.org', '@moss:example.org']) {
+      await field(view).fill(userId);
+      await field(view).press('Enter');
+    }
+    await view.world('hold', 'room.invite');
+    const refusal = { message: 'They cannot be invited' };
+    await view.world('fail', 'room.invite', refusal, refusal);
+    await invite(view).click();
+    await box(view).getByRole('button', { name: 'Cancel' }).click();
+    await box(view).waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+    await view.world('release', 'room.invite');
+    const told = page.getByText('fern and umbra were not invited to Harbor Plans.').last();
+    await told.waitFor();
+    assert.equal((await view.asked('room.invite')).length, 3);
+
+    // From there the two are invited again, and it goes once they are.
+    await view.world('fail', 'room.invite', refusal);
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.getByText('fern was not invited to Harbor Plans.').last().waitFor();
+    assert.equal((await view.asked('room.invite')).length, 5);
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.getByRole('button', { name: 'Retry' }).waitFor({ state: 'detached' });
+    await eventually(async () => (await view.asked('room.invite')).length, 6);
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByText('not invited').count(), 0);
+  });
+
   check('Escape empties the field, then closes the box', {}, async (view) => {
     const { page } = view;
     await open(view);
