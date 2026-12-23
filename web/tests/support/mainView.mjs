@@ -351,6 +351,7 @@ export async function mainViewSuite(define) {
     for (const { name, options, run } of checks) {
       if (only && !name.includes(only)) continue;
       const { at = '/home/', phone = false, settings = {}, screen = {}, now = NOW } = options;
+      const { start = {} } = options;
       const context = await browser.newContext({
         ...(phone ? PHONE : DESKTOP),
         locale: 'en-US',
@@ -360,6 +361,9 @@ export async function mainViewSuite(define) {
       context.setDefaultTimeout(10_000);
       await context.addInitScript(startClock, now);
       await context.addInitScript(keepCopies);
+      await context.addInitScript((world) => {
+        window.worldStart = world;
+      }, start);
       await context.addInitScript((stored) => {
         // Only a new app gets them: a reload finds what the last one stored.
         if (localStorage.getItem('settings') === null) {

@@ -7,6 +7,7 @@ import {
   clearRoomInputDrafts,
   draftKey,
   forgetDrafts,
+  restoreRoomInputDraftAtom,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -53,6 +54,38 @@ test('isolates text, replies, files, and incoming shares across accounts and vie
     assert.deepEqual(store.get(roomIdToUploadItemsAtomFamily(key)), []);
   });
   assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(main)), textToDraft('shared text'));
+});
+
+test('a canceled message goes back only to a draft with nothing in it', () => {
+  const store = createStore();
+  const file = new File(['draft'], 'draft.txt');
+  const item: TUploadItem = {
+    id: 'draft-file',
+    file,
+    originalFile: file,
+    encInfo: undefined,
+    metadata: { markedAsSpoiler: false },
+    animatedThumbnail: { status: 'idle' },
+  };
+  const reply = { userId: '@ada:example.org', eventId: '$target', body: 'Question' };
+  const back = textToDraft('canceled');
+  const occupied: [string, (key: string) => void][] = [
+    ['text', (key) => store.set(roomIdToMsgDraftAtomFamily(key), textToDraft('newer'))],
+    ['reply', (key) => store.set(roomIdToReplyDraftAtomFamily(key), reply)],
+    ['file', (key) => store.set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item })],
+  ];
+  occupied.forEach(([what, fill]) => {
+    const key = draftKey('@back:example.org', `!${what}:example.org`);
+    fill(key);
+    const before = store.get(roomIdToMsgDraftAtomFamily(key));
+    assert.equal(store.set(restoreRoomInputDraftAtom, key, back, { ...reply, body: 'Old' }), false);
+    assert.equal(store.get(roomIdToMsgDraftAtomFamily(key)), before, what);
+    assert.notEqual(store.get(roomIdToReplyDraftAtomFamily(key))?.body, 'Old');
+  });
+  const empty = draftKey('@back:example.org', '!empty:example.org');
+  assert.equal(store.set(restoreRoomInputDraftAtom, empty, back, reply), true);
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(empty)), back);
+  assert.deepEqual(store.get(roomIdToReplyDraftAtomFamily(empty)), reply);
 });
 
 const draft = (text: string) =>

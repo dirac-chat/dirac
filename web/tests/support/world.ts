@@ -10,10 +10,12 @@
 import type { CommandName } from '../../src/backend/client';
 import type {
   Commands,
+  ErrorCode,
   EventItem,
   EventSummary,
   JsonValue,
   ListOp,
+  MatrixErrorInfo,
   Member,
   PresenceState,
   ReactionGroup,
@@ -40,6 +42,8 @@ import type { CommandHandler, Deferred } from './mockBackend';
 import { eventItem, member, noUnread, roomDetails, roomSummary, textBody } from './fixtures';
 
 export const ME = '@robin:example.org';
+/** The other account of the same person, in the same rooms, if the suite wants one. */
+const ALSO_ME = '@wren:example.org';
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
 const CLEO = '@cleo:example.org';
@@ -169,8 +173,41 @@ type OpenTimeline = {
   behind?: number;
 };
 
+/** What a suite sets on `window.worldStart` before the page loads. */
+export type WorldStart = {
+  /** The largest file the homeserver takes, in bytes. */
+  uploadLimit?: number;
+  /** A second account is signed in, Wren Vale, who is in the same rooms. */
+  secondAccount?: boolean;
+};
+
+/** A file the backend took, with what it was to say of it. */
+export type Attachment = {
+  account: string | undefined;
+  roomId: string;
+  threadRoot?: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  /** The start of the file, as text. */
+  text: string;
+  content: JsonValue;
+  replyTo?: string;
+  thumbnail?: { mimeType: string; width: number; height: number; size: number };
+  txnId?: string;
+  /** Uploaded at once, as this device could not keep it. */
+  direct: boolean;
+};
+
+type Refusal = { message: string; code: ErrorCode; matrix?: MatrixErrorInfo; once?: boolean };
+
 export class World {
   readonly backend = new MockBackend({ account: ME, displayName: NAMES[ME] });
+
+  private readonly start: WorldStart;
+
+  /** The files the backend took, in order. */
+  private readonly taken: Attachment[] = [];
 
   readonly now = Date.now();
 
@@ -206,12 +243,13 @@ export class World {
   /** Rooms whose details wait for the suite. */
   private readonly heldRooms = new Set<string>();
 
-  /** Commands refused until the suite says otherwise, with the message. */
-  private readonly refused = new Map<string, string>();
+  /** Commands refused until the suite says otherwise, with the error. */
+  private readonly refused = new Map<string, Refusal>();
 
   private nextId = 1;
 
-  constructor() {
+  constructor(start: WorldStart = {}) {
+    this.start = start;
     this.fill();
     this.roomList = this.backend.keyed(
       'rooms',
@@ -455,12 +493,10 @@ export class World {
     const { backend } = this;
     const accounts = backend.fixture('accounts', {}, null);
     if (accounts) accounts.upsert({ ...accounts.all()[0], signIn: 'sign-in-1' });
-    backend.value(
-      'session',
-      {},
-      {
-        userId: ME,
-        deviceId: 'MOCKDEVICE',
+    const session = (userId: string, deviceId: string) =>
+      ({
+        userId,
+        deviceId,
         homeserver: 'https://matrix.example.org',
         sync: 'running',
         refused: false,
@@ -473,8 +509,22 @@ export class World {
         identityReplaced: false,
         identityDamaged: false,
         identityMissing: false,
-      }
-    );
+      } as const);
+    backend.value('session', {}, session(ME, 'MOCKDEVICE'));
+    if (this.start.secondAccount && accounts) {
+      accounts.upsert({
+        ...accounts.all()[0],
+        account: ALSO_ME,
+        userId: ALSO_ME,
+        displayName: 'Wren Vale',
+        slot: 'slot-2',
+        signIn: 'sign-in-2',
+        deviceId: 'OTHERMOCK',
+        order: 1,
+      });
+      backend.value('session', {}, session(ALSO_ME, 'OTHERMOCK'), ALSO_ME);
+      backend.mirror(ALSO_ME);
+    }
     backend.onStream('room', ({ roomId }) => {
       const room = this.rooms.get(roomId);
       if (!room) return undefined;
@@ -679,7 +729,10 @@ export class World {
     this.backend.handle(method, async (params, account, id) => {
       await this.held.get(method)?.promise;
       const refusal = this.refused.get(method);
-      if (refusal !== undefined) throw backendError('matrix', refusal);
+      if (refusal !== undefined) {
+        if (refusal.once) this.refused.delete(method);
+        throw backendError(refusal.code, refusal.message, refusal.matrix);
+      }
       return handler(params, account, id);
     });
   }
@@ -797,6 +850,63 @@ export class World {
       });
       setTimeout(() => this.patch(roomId, txn, { eventId, sendState: { t: 'sent' } }), 0);
       return { txnId: txn, already: false };
+    });
+
+    this.on('timeline.sendAttachment', async (params, account) => {
+      const { roomId, focus, filename, mimeType, content, thumbnail, replyTo, txnId } = params;
+      const file = this.backend.staged.get(params.file.id);
+      const picture = thumbnail && this.backend.staged.get(thumbnail.file.id);
+      if (!file || (thumbnail && !picture)) throw backendError('bad_request', 'No such file');
+      const txn = txnId ?? `txn-${this.nextId}`;
+      const eventId = `$sent-${this.nextId}`;
+      this.nextId += 1;
+      this.taken.push({
+        account,
+        roomId,
+        ...(focus.t === 'thread' ? { threadRoot: focus.rootId } : {}),
+        filename,
+        mimeType,
+        size: file.size,
+        text: await file.slice(0, 80).text(),
+        content,
+        replyTo,
+        ...(thumbnail && picture
+          ? {
+              thumbnail: {
+                mimeType: thumbnail.mimeType,
+                width: thumbnail.width,
+                height: thumbnail.height,
+                size: picture.size,
+              },
+            }
+          : {}),
+        txnId,
+        direct: params.direct !== undefined,
+      });
+      // In the timeline every file is a plain one: no picture is loaded for it.
+      const { body = filename } = content as { body?: string };
+      this.push(roomId, {
+        id: txn,
+        eventId,
+        txnId: txn,
+        sender: ME,
+        ts: Date.now(),
+        body: {
+          t: 'message',
+          eventType: 'm.room.message',
+          content: { msgtype: 'm.file', filename, body, url: `mxc://example.org/${txn}` },
+        },
+        sendState: { t: 'sent' },
+        ...(focus.t === 'thread' ? { threadRoot: focus.rootId } : {}),
+      });
+      return { txnId: txn, already: false };
+    });
+    this.backend.handle('media.cancelUpload', () => {
+      // A file on its way up is what the suite holds.
+      const upload = this.held.get('timeline.sendAttachment');
+      this.held.delete('timeline.sendAttachment');
+      upload?.reject(backendError('cancelled', 'The upload was cancelled'));
+      return null;
     });
 
     this.on('timeline.react', ({ roomId, itemId, key, shortcode, join }) => {
@@ -952,7 +1062,10 @@ export class World {
       if (method === 'POST' && path === '/_matrix/client/v3/search') return this.search(body);
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
       if (path === '/_matrix/client/v3/capabilities') return { capabilities: {} };
-      if (path === '/_matrix/client/v1/media/config') return {};
+      if (path === '/_matrix/client/v1/media/config') {
+        const { uploadLimit } = this.start;
+        return uploadLimit === undefined ? {} : { 'm.upload.size': uploadLimit };
+      }
       if (path.startsWith('/_matrix/client/v3/directory/list/room/')) {
         return { visibility: 'private' };
       }
@@ -1192,8 +1305,18 @@ export class World {
   }
 
   /** Refuses a command with an error until `allow`. */
-  refuse(method: CommandName, message = 'Not now') {
-    this.refused.set(method, message);
+  refuse(
+    method: CommandName,
+    message = 'Not now',
+    code: ErrorCode = 'matrix',
+    matrix?: MatrixErrorInfo
+  ) {
+    this.refused.set(method, { message, code, matrix });
+  }
+
+  /** Refuses a command the next time only. */
+  refuseOnce(method: CommandName, message: string, code: ErrorCode) {
+    this.refused.set(method, { message, code, once: true });
   }
 
   allow(method: CommandName) {
@@ -1214,6 +1337,22 @@ export class World {
     this.timelines
       .filter(({ params }) => params.roomId === roomId)
       .forEach(({ fixture }) => fixture.resume());
+  }
+
+  /** Says how much went up of the file being uploaded at once. */
+  uploaded(current: number, total: number) {
+    const [last] = this.backend.callsOf('timeline.sendAttachment').slice(-1);
+    this.backend.deliver({
+      t: 'event',
+      account: ME,
+      kind: 'uploadProgress',
+      data: { progress: last.direct, current, total },
+    });
+  }
+
+  /** The files the backend took, in order. */
+  attachments(): Attachment[] {
+    return clone(this.taken);
   }
 
   /** The events of a room as the backend has them. */
@@ -1246,9 +1385,12 @@ export type WorldControl = Pick<
   | 'holdRoom'
   | 'releaseRoom'
   | 'refuse'
+  | 'refuseOnce'
   | 'allow'
   | 'interrupt'
   | 'resume'
+  | 'uploaded'
+  | 'attachments'
   | 'eventsOf'
 > & {
   /** The arguments of every run of a command, in order. */
@@ -1277,9 +1419,12 @@ export const controlOf = (world: World): WorldControl => ({
   holdRoom: world.holdRoom.bind(world),
   releaseRoom: world.releaseRoom.bind(world),
   refuse: world.refuse.bind(world),
+  refuseOnce: world.refuseOnce.bind(world),
   allow: world.allow.bind(world),
   interrupt: world.interrupt.bind(world),
   resume: world.resume.bind(world),
+  uploaded: world.uploaded.bind(world),
+  attachments: world.attachments.bind(world),
   eventsOf: world.eventsOf.bind(world),
   asked: (method) => clone(world.backend.callsOf(method)),
 });
