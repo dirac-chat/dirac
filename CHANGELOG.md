@@ -18,23 +18,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - A message you send no longer changes its place for a moment when others write in the room at the same time.
 - In the app on macOS and in Safari, scrolling up through a room keeps its place when older messages join above. The view could jump past a whole page of messages, or stop short.
-### Rooms and search
-
-- The filters of a message search list people by picture and name, those who wrote, were mentioned or reacted lately first, and find them by name as well as by user ID. Nobody moves in the list while you choose.
-- Rooms, sites, kinds of messages, reactions and dates of a message search are chosen in the same box as people. It opens beside the menu instead of over it, ticks what is chosen, and works with the arrow keys. Choose as many as you like: the search starts once the box closes.
-- The filters that are on show the picture of the person or room, or the emoji, and stand beside the filter they belong to.
-- "All filters…" in the menu of the search bar closes the menu.
-### Screen readers and the keyboard
-
-- Screen readers are told more: which room, space or choice is the open one, whether a section, menu or toolbar is open and whether a button is busy, what sets two buttons for one person or file apart, how many unread messages, mentions or invites a room, space or account has, and, once each, that a message failed to send, a download or a call failed, something went wrong in a dialog, the connection was lost or a search has results.
-- With the keyboard, pictures in messages and "Read more" in link previews open with Enter, and closing a menu with Escape goes back to where you were instead of to the top of the window.
-### When your homeserver is slow or refuses requests
-
-- The order and folders of your spaces, and the rooms you pin in your lists, are no longer lost when your homeserver refuses requests or cannot be reached and you close Dirac. What you move or pin there shows at once, and it is added to what you changed on another device meanwhile instead of replacing it.
-- When Dirac starts, your spaces stand in your own order from the first moment. They could show in another order for a blink.
-### Phones and tablets
-
-- On an iPad or iPhone, a flick through a room's history runs on to its end, back and forward. When older or newer messages were added on the way, the view jumped away, at times past hundreds of messages at once.
 - A vote in a poll that could not be sent says so, with the reason, above the message box. Your choice stays on the poll as not counted yet, and you can send it again. Nothing showed that it was lost.
 - A poll that could not be ended says why, and asks again. The question closed as if the poll had ended.
 - A reaction or a pin that failed says why, and whether it was not given or not taken back.
@@ -61,19 +44,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An audio message or video you start pauses the one you were listening to. Both went on at once.
 - The slider of an audio message can be moved before you press Play, and the message starts there. It follows your finger at once while it plays.
 - A recorded audio message keeps the length its message gives, and its slider moves, also where the browser cannot tell how long the file is.
-### Everything else
-
-- Verifying a device or a person by emoji no longer stops at "Getting ready to compare..." when both sides choose emoji at the same moment. It ended after a minute with "It took too long."
-### Writing messages
-
-- What you type right after you click the message field is no longer lost while the room is still loading. Now and then the field took no letters until you clicked it again, or a selection or a moved cursor in it jumped back, mostly in Firefox, in Safari and in the iPad and iPhone app.
-- In a private window of Safari, files are sent, and so is every message written after one. Before, a file there held back itself and all that followed.
 - In a private window of Safari, files are sent, and so is every message written after one. Before, a file there held back itself and all that followed. What still waits when the page is loaded again goes out then, the file too.
 - In a private window of Safari, images can be added to an emoji or sticker pack. Their upload never came to an end.
 - When you go from one text file to another, or a message with code changes, the last lines always get their numbers and colors. Now and then they did not, and Dirac kept the processor busy until you left.
 
 ### Writing messages
 
+- What you type right after you click the message field is no longer lost while the room is still loading. Now and then the field took no letters until you clicked it again, or a selection or a moved cursor in it jumped back, mostly in Firefox, in Safari and in the iPad and iPhone app.
 - In Safari, the message box takes the cursor back after you pick an emoji. Now and then it did not.
 - In every browser, picking an emoji or choosing Reply puts the cursor into the message box. Rarely it did not, and you had to click the box before you could write.
 
