@@ -50,7 +50,7 @@ import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
 import { Lobby } from '../features/lobby';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
-import { CallEmbedProvider } from '../components/CallEmbedProvider';
+import { CallEmbedProvider, CallFrame } from '../components/CallEmbedProvider';
 import { CallStatusRenderer } from './CallStatusRenderer';
 import { IncomingCalls } from '../features/call/IncomingCalls';
 import { CreateRoomModalRenderer } from '../features/create-room';
@@ -245,6 +245,7 @@ export const createRouter = (
                               </PanelErrorBoundary>
                             </MobileFriendlyClientNav>
                           }
+                          call={<CallFrame />}
                         >
                           <PanelErrorBoundary label="This page">
                             <Outlet />

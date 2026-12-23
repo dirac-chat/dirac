@@ -1,5 +1,5 @@
 import { globalStyle, style } from '@vanilla-extract/css';
-import { color } from 'folds';
+import { DefaultReset, color } from 'folds';
 import { MOBILE_NAV_PEEK_PX } from '../../state/mobileNav';
 import { diracColor } from '../../../colors.css';
 
@@ -12,9 +12,24 @@ import { diracColor } from '../../../colors.css';
  *                     MOBILE_NAV_PEEK_PX short of the right edge)
  *     mobileContentLayer (absolute, z-1, slides right via translateX, leaving
  *                         a MOBILE_NAV_PEEK_PX sliver of itself on screen)
+ *       the page (a header of its own is z-1)
+ *       callSlot (the frame of a running call, over the page's call view,
+ *                 without a z-index: under the header's shadow and the scrim)
  *       mobileContentOverlay (absolute, z-2, scrim for tap-to-close; fades
  *                             with drag progress while swiping)
+ *
+ * A layer is a stacking context, so nothing outside the content layer can lie
+ * between the page and its scrim: what belongs over the page goes in here.
+ * The wide* styles are the same elements side by side (ClientLayout.tsx).
  */
+
+const wideBox = style([DefaultReset, { display: 'flex', minWidth: 0, minHeight: 0 }]);
+export const wideLayoutRoot = style([wideBox, { flexGrow: 1 }]);
+export const wideRail = style([wideBox, { flexShrink: 0 }]);
+export const widePage = style([wideBox, { flexGrow: 1 }]);
+
+/** No box of its own: the frame is placed in the layer (or window) around it. */
+export const callSlot = style({ display: 'contents' });
 
 export const mobileLayoutRoot = style({
   position: 'relative',

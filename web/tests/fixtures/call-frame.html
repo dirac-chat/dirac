@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<!--
+  A stand-in for Element Call, given to the app in its place by the suites that
+  look at where a call is on the screen: two people's tiles that fill the frame,
+  the footer the app hides, and as much of the widget API as joining and leaving
+  take. `presses` counts the presses that reached the tiles.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>A call</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      #tiles {
+        display: grid;
+        grid-template-rows: 1fr 1fr;
+        height: 100%;
+      }
+      .tile {
+        display: grid;
+        place-items: center;
+        color: #fff;
+        font: 700 24px sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="tiles">
+      <div class="tile" style="background: #2456a5">Avery</div>
+      <div class="tile" style="background: #a53a24">Morgan</div>
+    </div>
+    <div id="footer-container" data-testid="footer-container">
+      <div><button type="button" data-testid="incall_leave">Leave</button></div>
+    </div>
+    <script>
+      const widgetId = new URLSearchParams(window.location.search).get('widgetId');
+      let next = 1;
+      window.presses = 0;
+      window.loadedAt = Date.now();
+      const say = (action, data) => {
+        window.parent.postMessage(
+          { api: 'fromWidget', widgetId, requestId: `widget-${next}`, action, data },
+          window.location.origin
+        );
+        next += 1;
+      };
+      document.getElementById('tiles').addEventListener('click', () => {
+        window.presses += 1;
+      });
+      window.addEventListener('message', ({ data }) => {
+        if (data?.api !== 'toWidget' || data.response) return;
+        window.parent.postMessage({ ...data, response: {} }, window.location.origin);
+        if (data.action === 'im.vector.hangup') say('io.element.close', {});
+      });
+      say('content_loaded', {});
+      say('io.element.join', {});
+      say('send_event', {
+        type: 'org.matrix.msc3401.call.member',
+        state_key: 'me',
+        content: { application: 'm.call' },
+      });
+    </script>
+  </body>
+</html>

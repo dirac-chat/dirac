@@ -9,6 +9,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Enter compresses the picture when Dirac asks whether to, and brings you back to the message field: paste, Enter, Enter sends it.
 - Screen readers now say what a button does when it shows only an icon or a picture, such as Close, Back, Delete, the microphone, sound and camera buttons of a call, the groups of the emoji board and the pictures beside messages.
 - Screen readers now say what a button does when it shows only an icon or a picture, such as Close, Back, Delete, the microphone, sound and camera buttons of a call, the groups of the emoji board, the formatting toolbar and the pictures beside messages. They also say the names of switches, checkboxes, fields and drop-downs, in the settings and elsewhere, and in the settings the explanation beside them.
+### Fixed
+
+- On a phone and in a narrow window, you see the people in a call again. They were hidden behind the page.
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 

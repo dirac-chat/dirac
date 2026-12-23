@@ -4,9 +4,10 @@ import { isAndroid } from '../utils/user-agent';
 
 const SAFE_AREA_BACKGROUND_PROPERTY = '--app-android-safe-area-background';
 
-export const useAndroidSafeAreaBackground = (background: string) => {
+/** Colors the strips under the system bars; `undefined` leaves them as they are. */
+export const useAndroidSafeAreaBackground = (background: string | undefined) => {
   useEffect(() => {
-    if (!isAndroid()) return undefined;
+    if (background === undefined || !isAndroid()) return undefined;
 
     const { style } = document.body;
     const previousBackground = style.getPropertyValue(SAFE_AREA_BACKGROUND_PROPERTY);

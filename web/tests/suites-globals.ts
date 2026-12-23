@@ -6,6 +6,7 @@
 // helper that is gone, or with the wrong arguments, fails the check.
 import type {} from './backend.harness';
 import type {} from './call-share.harness';
+import type {} from './client-pages.harness';
 import type {} from './crypto-dialogs.harness';
 import type {} from './emoji-usage.harness';
 import type {} from './inline-preview.harness';
@@ -113,6 +114,9 @@ declare global {
     logout: any;
     lookedUp: any;
     lookup: any;
+    /** The call-layers suite's stand-in for Element Call: when it loaded, and the presses it took. */
+    loadedAt: number;
+    presses: number;
     mentionHarness: any;
     messageEditTests: any;
     mobileSurfaceTests: any;
