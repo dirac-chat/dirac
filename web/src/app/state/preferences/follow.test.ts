@@ -71,7 +71,7 @@ const settle = (you: You, known: Known, ...answers: SettingsOffered[]): You =>
     if (one.ask === 'offer') {
       const next = answers.shift();
       assert.ok(next, `an offer of ${one.part} nobody expected`);
-      return offered(soFar, one.account, one.part, next);
+      return offered(soFar, one.account, one.part, one.values, next);
     }
     return one.ask === 'set' ? stored(soFar, one.account, one.changes) : soFar;
   }, you);
@@ -418,12 +418,14 @@ test('added servers are given in their order, and differ as one setting', () => 
       chosen: true,
     }))
   );
-  const given = offered(heard(you, ANN, nothing), ANN, 'youPrivate', answer('given'));
+  const { values } = offer;
+  const given = offered(heard(you, ANN, nothing), ANN, 'youPrivate', values, answer('given'));
   assert.deepEqual(given.waiting, ['exploreServer:two.example', 'exploreServer:one.example']);
 
   const known = knows([ANN, lists('two.example', 'three.example')]);
   const differs = ['exploreServer:one.example', 'exploreServer:three.example'];
-  const asked = offered(heard(you, ANN, known), ANN, 'youPrivate', answer('differs', differs));
+  const compared = answer('differs', differs);
+  const asked = offered(heard(you, ANN, known), ANN, 'youPrivate', values, compared);
   assert.deepEqual(asked.halves.youPrivate, { state: 'undecided', differs: ['exploreServers'] });
   assert.deepEqual(show(asked, 'exploreServers'), [['two.example', 'one.example']]);
   assert.deepEqual(heard(asked, ANN, known).halves.youPrivate, asked.halves.youPrivate);

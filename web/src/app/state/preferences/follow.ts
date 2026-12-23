@@ -526,11 +526,12 @@ export const asks = (you: You, known: Known, now: number): Ask[] => {
   return list;
 };
 
-/** The backend answered an offer. */
+/** The backend answered an offer of `values`. */
 export const offered = (
   you: You,
   account: string,
   part: HalfName,
+  values: readonly OfferedSetting[],
   answer: SettingsOffered
 ): You => {
   const half = you.halves[part];
@@ -550,7 +551,12 @@ export const offered = (
   });
   // Given ones count as on their way until the backend says them.
   const given = answer.outcome === 'given' ? has : [];
-  const waiting = Array.from(new Set([...you.waiting, ...given]));
+  // What was changed since the offer goes up after it.
+  const went = new Map(values.map(({ key, value, chosen }) => [key, chosen ? value : null]));
+  const since = keysOf(part, own).filter(
+    (key) => !own[key]?.mine && !sameValue(own[key]?.v ?? null, went.get(key) ?? null)
+  );
+  const waiting = Array.from(new Set([...you.waiting, ...given, ...since]));
   return withHalf({ ...you, own, waiting }, part, { state: 'together' });
 };
 

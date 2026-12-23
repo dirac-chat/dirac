@@ -490,7 +490,7 @@ export class AccountsLayer {
       this.once(
         `${account} ${part} offer`,
         () => requests.offer(account, { part, values, later }),
-        (answer) => this.you((you) => follow.offered(you, account, part, answer))
+        (answer) => this.you((you) => follow.offered(you, account, part, values, answer))
       );
     } else {
       const { changes } = one;

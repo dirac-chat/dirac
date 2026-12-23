@@ -485,6 +485,29 @@ test('what the storage did not take is not undone by what it takes, here or from
   assert.match(device.storage.items.get(YOU_KEY) ?? '', /"dark"/);
 });
 
+test('what is changed while the backend compares counts', async () => {
+  const device = newDevice();
+  device.old.values = { theme: 'dark', monochrome: true };
+  const same = new Backend({ theme: 'dark', monochrome: true });
+  const empty = new Backend();
+  await Promise.all(
+    [same, empty].map(async (ann) => {
+      const { layer, show, settle } = open(
+        { ...device, storage: new SharedStorage() },
+        new Map([[ANN, ann]])
+      );
+      layer.accountsAre([ANN]);
+      layer.heard(ANN, ann.says());
+      assert.ok(ann.asked.includes('offer you'));
+      layer.set('theme', 'light');
+      layer.set('monochrome', false);
+      await settle();
+      assert.deepEqual([show('theme'), show('monochrome')], ['light', false]);
+      assert.deepEqual(ann.values, { theme: 'light' });
+    })
+  );
+});
+
 test('a record that cannot be read starts over, and one value of it goes alone', async () => {
   const device = newDevice();
   const backends = new Map([[ANN, new Backend()]]);
