@@ -5,14 +5,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use matrix_sdk::{config::SyncSettings, send_queue::LocalEchoContent};
 
-use super::{
-    super::{
+use super::super::*;
+use crate::{
+    AccountBackend,
+    account::{
         auth::tests::{restarted, signed_in},
         fake::Received,
+        send_queue::echo_content,
     },
-    *,
 };
-use crate::AccountBackend;
 
 const ROOM: &str = "!hall:example.org";
 
@@ -159,7 +160,7 @@ impl Lab {
         echoes
             .iter()
             .filter(|echo| matches!(echo.content, LocalEchoContent::Event { .. }))
-            .filter_map(super::super::send_queue::echo_content)
+            .filter_map(echo_content)
             .collect()
     }
 

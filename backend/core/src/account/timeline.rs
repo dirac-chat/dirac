@@ -5039,12 +5039,12 @@ fn pagination_dropped(error: &matrix_sdk_ui::timeline::Error) -> bool {
     crate::error::timeline_sdk_error(error).is_some_and(crate::error::dropped_sdk)
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
-mod sends;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_family = "wasm"))]
+    mod sends;
 
     mod kept {
         use matrix_sdk::{
