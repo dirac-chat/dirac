@@ -13336,7 +13336,13 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     // A message held, then refused once with an error that leaves open
     // whether the homeserver has it.
     let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // One the homeserver takes once it is edited, and whose first answer never
+    // comes; then whether the homeserver has it.
+    let lost_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let let_go = Arc::new(tokio::sync::Notify::new());
+    let arrived = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let proxy = {
+        let (lost_once, let_go, arrived) = (lost_once.clone(), let_go.clone(), arrived.clone());
         let refuse_edits = refuse_edits.clone();
         let edits_seen = edits_seen.clone();
         let held = held.clone();
@@ -13374,6 +13380,20 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
                         502,
                         json!({ "errcode": "M_UNKNOWN", "error": "bad gateway, by the test" }),
                     )
+                }));
+            } else if let Some(body) = seen.body["body"]
+                .as_str()
+                .filter(|body| body.starts_with("(lost) "))
+                && !lost_once.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                held.lock().unwrap().push(body.to_owned());
+                let (let_go, arrived) = (let_go.clone(), arrived.clone());
+                return Verdict::Wait(Box::pin(async move {
+                    let_go.notified().await;
+                    Verdict::Later(Box::new(move |status, _| {
+                        arrived.store(status == 200, std::sync::atomic::Ordering::SeqCst);
+                        Box::pin(std::future::pending())
+                    }))
                 }));
             }
             Verdict::Forward
@@ -13710,64 +13730,118 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     .await;
     assert!(went_back.is_empty(), "{went_back:?}");
 
-    // Closed while its message is on its way: the edit was kept, shows again
-    // once the backend runs again, and follows the message.
-    const CLOSED: &str = "(held) the minutes are in the folder";
-    ui.request::<p::TimelineSend>(Some(&kim), send(CLOSED))
+    // Closed while its message is on its way, or once the homeserver has it but
+    // before its answer came: the edit was kept, shows again once the backend
+    // runs again, and follows the message.
+    let (mut ui, mut backend, mut timeline) = (ui, backend, timeline);
+    for (closed, edited) in [
+        (
+            "(held) the minutes are in the folder",
+            "(edit) the minutes are on the wiki",
+        ),
+        (
+            "(lost) the budget is in the folder",
+            "(edit) the budget is on the wiki",
+        ),
+    ] {
+        ui.request::<p::TimelineSend>(Some(&kim), send(closed))
+            .await;
+        ui.until("the message to be on its way", |_| {
+            held_now(&held, closed).then_some(())
+        })
         .await;
-    ui.until("the fourth message to be on its way", |_| {
-        held_now(&held, CLOSED).then_some(())
-    })
-    .await;
-    let waiting = ui
-        .wait(timeline, "the fourth message's echo", on_its_way(CLOSED))
+        let waiting = ui
+            .wait(timeline, "the message's echo", on_its_way(closed))
+            .await;
+        ui.request::<p::TimelineEdit>(
+            Some(&kim),
+            EditParams {
+                item_id: waiting.clone(),
+                ..edit(edited)
+            },
+        )
         .await;
-    ui.request::<p::TimelineEdit>(
-        Some(&kim),
-        EditParams {
-            item_id: waiting.clone(),
-            ..edit("(edit) the minutes are on the wiki")
-        },
-    )
-    .await;
-    drop(ui);
-    backend.shutdown().await;
-    drop(backend);
-    support::assert_closed(&dir, "the backend closed while its message was on its way").await;
-    let backend = start(&dir).await;
-    let mut ui = Ui::connect(&backend);
-    let timeline = ui
-        .subscribe::<p::Timeline>(Some(&kim), live_timeline(&room_id))
+        if closed.starts_with("(lost) ") {
+            let_go.notify_one();
+            ui.until("the homeserver to have the message", |_| {
+                arrived
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    .then_some(())
+            })
+            .await;
+        }
+        drop(ui);
+        backend.shutdown().await;
+        drop(backend);
+        support::assert_closed(&dir, "the backend closed while its message was on its way").await;
+        backend = start(&dir).await;
+        ui = Ui::connect(&backend);
+        timeline = ui
+            .subscribe::<p::Timeline>(Some(&kim), live_timeline(&room_id))
+            .await;
+        let mut went_back = Vec::new();
+        ui.until_within(
+            std::time::Duration::from_secs(120),
+            "the edit made before the close to come back",
+            |ui| {
+                let r = ui.replica(timeline);
+                if says(r, closed) {
+                    went_back.push(closed);
+                }
+                messages(&r.list)
+                    .iter()
+                    .any(|(item, text)| {
+                        *text == edited && item["eventId"].is_string() && item["edited"] == true
+                    })
+                    .then_some(())
+            },
+        )
         .await;
-    let mut went_back = Vec::new();
-    ui.until_within(
-        std::time::Duration::from_secs(120),
-        "the edit made before the close to come back",
-        |ui| {
-            let r = ui.replica(timeline);
-            if says(r, CLOSED) {
-                went_back.push(CLOSED);
+        assert!(went_back.is_empty(), "{went_back:?}");
+        // It shows before it is sent. Others get it once the homeserver has it
+        // as an edit of the message they see.
+        ui.until(
+            "the edit made before the close to be sent as an edit",
+            |_| {
+                let seen = edits_seen.lock().unwrap();
+                seen.iter().any(|body| body == edited).then_some(())
+            },
+        )
+        .await;
+        let sent_as = messages(&ui.replica(timeline).list)
+            .into_iter()
+            .find(|(_, text)| *text == edited)
+            .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+            .expect("the message with its event ID");
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let there = ui
+                .request::<p::RawRequest>(
+                    Some(&kim),
+                    RawRequestParams {
+                        method: "GET".to_owned(),
+                        path: format!(
+                            "/_matrix/client/v1/rooms/{room_id}/relations/{sent_as}/m.replace"
+                        ),
+                        query: None,
+                        body: None,
+                    },
+                )
+                .await;
+            let edits = there["chunk"].as_array().into_iter().flatten();
+            if edits
+                .clone()
+                .any(|event| event["content"]["m.new_content"]["body"] == edited)
+            {
+                break;
             }
-            messages(&r.list)
-                .iter()
-                .any(|(item, text)| {
-                    *text == "(edit) the minutes are on the wiki"
-                        && item["eventId"].is_string()
-                        && item["edited"] == true
-                })
-                .then_some(())
-        },
-    )
-    .await;
-    assert!(went_back.is_empty(), "{went_back:?}");
-    assert!(
-        edits_seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|body| body == "(edit) the minutes are on the wiki"),
-        "the edit made before the close was not sent as an edit"
-    );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the homeserver has no such edit of {sent_as}: {there}"
+            );
+            ui.pump(std::time::Duration::from_millis(200)).await;
+        }
+    }
 
     // A deleted message is not edited: refused, and nothing is sent.
     ui.request::<p::TimelineSend>(Some(&kim), send("wrong room, sorry"))
