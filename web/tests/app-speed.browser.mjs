@@ -254,7 +254,8 @@ const behind = async () => {
 };
 
 try {
-  await Promise.all([people(), rooms(), quiet(), memberList(), opening(), openingInRoom(), behind()]);
+  const checks = [people, rooms, quiet, memberList, opening, openingInRoom, behind];
+  await Promise.all(checks.map((check) => check()));
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
