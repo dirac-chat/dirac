@@ -22,6 +22,8 @@ type Look = {
  * a dot or an accent.
  */
 const SOFT_BEHIND_WORDS = 0.3;
+/** What is seen less than this is not drawn. */
+const LEAST_SEEN = 0.02;
 
 const DARK: Look = {
   middle: [
@@ -167,10 +169,11 @@ export class Flakes {
       const x = fall.x[index] - left;
       const y = fall.y[index] - top;
       const reach = size * 1.5 + 2;
-      if (x > -reach && y > -reach && x < width + reach && y < height + reach) {
-        const depth = fall.depth[index];
-        const least = depth === NEAR ? SOFT_BEHIND_WORDS : 0;
-        const seen = least + (1 - least) * fall.shown[index];
+      const depth = fall.depth[index];
+      const least = depth === NEAR ? SOFT_BEHIND_WORDS : 0;
+      const seen = least + (1 - least) * fall.shown[index];
+      const inside = x > -reach && y > -reach && x < width + reach && y < height + reach;
+      if (inside && seen > LEAST_SEEN) {
         ctx.globalAlpha = strength * look.strength[depth] * seen;
         if (depth === FAR) round(0, x, y, size * 1.45);
         else if (depth === MIDDLE && !fall.crystal[index]) round(ROUND * 2 + 2, x, y, size * 1.35);
@@ -214,7 +217,8 @@ export class Flakes {
     for (let index = 0; index < powder.count; index += 1) {
       const x = powder.x[index] - left;
       const y = powder.y[index] - top;
-      if (x > -4 && y > -4 && x < width + 4 && y < height + 4) {
+      const inside = x > -4 && y > -4 && x < width + 4 && y < height + 4;
+      if (inside && powder.shown[index] > LEAST_SEEN) {
         ctx.globalAlpha = strength * look.strength[MIDDLE] * powder.shown[index];
         round(ROUND * 2 + 2, x, y, 0.7 + Math.sqrt(powder.size[index]) * 0.52);
       }

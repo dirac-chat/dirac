@@ -6,7 +6,7 @@ import { Heap, make } from './heap';
 import { Flakes } from './paint';
 import { Panes } from './panes';
 import { Box, Panel, findClear, findPanels, leaveIfAlone, takesSnow } from './panels';
-import { Pace } from './pace';
+import { Air, Pace } from './pace';
 import { Powder } from './powder';
 import { Scroller } from './scroller';
 import { Weather } from './weather';
@@ -31,6 +31,8 @@ const RESTS_MS = 180;
 /** If a frame takes longer than this while something scrolls, the snow is in the way for a while. */
 const STRAINED_MS = 11;
 const STRAINED_FOR_MS = 60_000;
+/** How long the snow still drifts quickly after a movement of the pointer. */
+const STIRRED_FOR_MS = 800;
 /** How long the last snow takes to go once it is turned off. */
 const MELT_S = 4.5;
 /** Falling snow as faint as this is not seen any more. */
@@ -48,7 +50,7 @@ const fills = (element: Element, share: number, view: Box): boolean => {
   return width * height > share * view.right * view.bottom;
 };
 
-/** A call with a picture, or a picture that fills the window. */
+/** A call with a picture, a picture that fills the window, or a page that fills a phone's. */
 const isTaken = (view: Box): boolean => {
   const named = (name: string) => Array.from(document.getElementsByTagName(name));
   const over = document.getElementById('portalContainer');
@@ -57,7 +59,13 @@ const isTaken = (view: Box): boolean => {
       (element) => !element.closest('[data-item-id]') && fills(element, 0.3, view)
     ) ||
     (!!over?.childElementCount &&
-      Array.from(over.querySelectorAll('img, video, canvas')).some((one) => fills(one, 0.2, view)))
+      Array.from(over.querySelectorAll('img, video, canvas')).some((one) =>
+        fills(one, 0.2, view)
+      )) ||
+    // What fills a phone stands beside the app itself.
+    Array.from(document.body.children).some(
+      (one) => one.hasAttribute('data-mobile-fullscreen') && fills(one, 0.98, view)
+    )
   );
 };
 
@@ -119,6 +127,8 @@ export class Scene implements Ground {
 
   private scrollers = new Map<HTMLElement, Scroller>();
 
+  private saying: Scroller[] = [];
+
   private readonly scrollerFor = new WeakMap<Element, HTMLElement | null>();
 
   /** Where words stand that do not scroll. */
@@ -166,6 +176,9 @@ export class Scene implements Ground {
   private rests?: number;
 
   private pushes: Push[] = [];
+
+  /** When the pointer moved the air the last time. */
+  private stirredAt = -Infinity;
 
   private pointer?: Pointer;
 
@@ -264,6 +277,7 @@ export class Scene implements Ground {
     changes.observe(this.root, { childList: true, subtree: true, attributeFilter: ['inert'] });
     const over = document.getElementById('portalContainer');
     if (over) changes.observe(over, { childList: true, subtree: true });
+    changes.observe(document.body, { childList: true });
     const theme = new MutationObserver(() => {
       this.flakes = undefined;
       this.run();
@@ -391,6 +405,7 @@ export class Scene implements Ground {
       readWords(element, around, words);
       this.scrollers.set(element, new Scroller(element, words));
     });
+    this.saying = Array.from(this.scrollers.values());
     this.words = new Words(around);
     readWords(this.root, view, this.words, new Set(this.scrollers.keys()));
     this.fall.resize(view.right, view.bottom);
@@ -418,7 +433,9 @@ export class Scene implements Ground {
     // From here on what is measured is only where the snow itself came to lie.
     this.panels.forEach(({ host }) => host.setAttribute('data-snow-under', ''));
     clear.forEach((element) => element.setAttribute('data-snow-clear', ''));
-    if (!this.options.still) this.panes.put(this.panels, this.pace.scale);
+    const empty = !this.options.still && this.panes.put(this.panels, this.pace.scale);
+    // Not only with the next frame: the snow would be gone until then.
+    if (empty && this.runs) this.paint();
     this.setHeaps(edges, spots);
     timelines.forEach((timeline) => {
       timeline.querySelectorAll('[data-item-id]').forEach((row) => this.rows.add(row));
@@ -651,6 +668,7 @@ export class Scene implements Ground {
     if (!pointer || now - pointer.at > 90) return;
     const speed = Math.hypot(pointer.vx, pointer.vy);
     if (speed < 120) return;
+    this.stirredAt = now;
     this.pushes.push({
       x: pointer.x,
       y: pointer.y,
@@ -692,11 +710,11 @@ export class Scene implements Ground {
 
   quiet(x: number, y: number): boolean {
     if (this.words?.at(x, y)) return true;
-    let found = false;
-    this.scrollers.forEach((scroller) => {
-      found ||= scroller.says(x, y);
-    });
-    return found;
+    // Asked for every flake.
+    for (let index = 0; index < this.saying.length; index += 1) {
+      if (this.saying[index].says(x, y)) return true;
+    }
+    return false;
   }
 
   /** The snow on the message box gives way to words that scroll by behind it. */
@@ -746,6 +764,12 @@ export class Scene implements Ground {
     return this.pace.lowered || performance.now() - this.strainedAt < STRAINED_FOR_MS;
   }
 
+  private get air(): Air {
+    if (this.powder.count > 0) return 'wild';
+    const stirred = performance.now() - this.stirredAt < STIRRED_FOR_MS;
+    return stirred || this.weather.blows ? 'windy' : 'calm';
+  }
+
   private get runs(): boolean {
     return this.frame !== undefined || this.sleep !== undefined;
   }
@@ -763,16 +787,21 @@ export class Scene implements Ground {
       this.sleep = undefined;
       this.frame = window.requestAnimationFrame(this.tick);
     };
-    if (every < 20) ask();
-    // It wakes up after the frames of the screen that it leaves out, and before its own.
-    else this.sleep = window.setTimeout(ask, every - 12);
+    if (every < 20) {
+      ask();
+      return;
+    }
+    // It sleeps through the frames of the screen that it leaves out, and wakes
+    // up shortly before its own.
+    const now = performance.now();
+    this.sleep = window.setTimeout(ask, Math.max(0, (this.last ?? now) + every - now - 4));
   }
 
   private readonly tick = (now: number) => this.safely(() => this.drawFrame(now));
 
   private drawFrame(now: number) {
     this.frame = undefined;
-    const every = this.pace.every(this.powder.count > 0);
+    const every = this.pace.every(this.air);
     const since = this.last === undefined ? every : now - this.last;
     if (since < every * 0.75) {
       this.frame = window.requestAnimationFrame(this.tick);

@@ -1,4 +1,5 @@
 import { mobileOrTablet } from '../../utils/user-agent';
+import { hasNoCard } from './card';
 import { Scene } from './scene';
 
 // The rail, with the control in it, is mounted afresh with each account's
@@ -22,7 +23,8 @@ const begin = (since: boolean) => {
   try {
     // The suites run where little can be spared, and look at what others see.
     const steady = 'steadySnow' in window;
-    scene = new Scene(root, { since, still: still.matches, sparing, steady, onFault: end });
+    const lies = still.matches || (!steady && hasNoCard());
+    scene = new Scene(root, { since, still: lies, sparing, steady, onFault: end });
   } catch (error) {
     // The app does without it.
     window.reportError(error);

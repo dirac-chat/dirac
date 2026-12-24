@@ -47,6 +47,11 @@ export class Weather {
     this.next = this.time + 30 + this.chance() * 45;
   }
 
+  /** Whether a gust runs through the window. */
+  get blows(): boolean {
+    return this.gust !== undefined;
+  }
+
   /** How hard the gust blows at `x` now, from -1 to 1. */
   gustAt(x: number): number {
     const { gust, time, width } = this;

@@ -6,7 +6,7 @@ import { Pace } from './pace';
 const run = (pace: Pace, seconds: number, cost: number, frame = 0, whole = 0) => {
   let changes = 0;
   for (let time = 0; time < seconds * 1000; ) {
-    const every = pace.every(false);
+    const every = pace.every('calm');
     const since = Math.max(every, frame);
     time += since;
     if (whole) pace.took(whole);
@@ -17,7 +17,8 @@ const run = (pace: Pace, seconds: number, cost: number, frame = 0, whole = 0) =>
 
 test('a quick machine keeps all of the snow', () => {
   const pace = new Pace(false, 2);
-  assert.ok(pace.every(true) < pace.every(false), 'quick powder is drawn more often');
+  assert.ok(pace.every('wild') < pace.every('windy'), 'powder is drawn more often');
+  assert.ok(pace.every('windy') < pace.every('calm'), 'and so is a gust');
   assert.equal(run(pace, 120, 0.8), 0);
   assert.deepEqual([pace.share, pace.scale], [1, 2]);
   assert.equal(new Pace(false, 1).scale, 1, 'never finer than the screen');
@@ -25,7 +26,7 @@ test('a quick machine keeps all of the snow', () => {
 
 test('it takes less where a frame costs too much, until it does not', () => {
   const pace = new Pace(false, 2);
-  run(pace, 60, 5);
+  run(pace, 60, 8);
   assert.ok(pace.share <= 0.35 && pace.share > 0, `${pace.share}`);
   const slowest = new Pace(false, 2);
   run(slowest, 20, 60);
@@ -46,24 +47,24 @@ test('what the browser adds to a frame counts, but not one long frame of the pag
 
 test('it takes less where frames keep coming late, not for one busy moment', () => {
   const busy = new Pace(false, 2);
-  run(busy, 1.6, 0.5, 60);
+  run(busy, 1.6, 0.5, 100);
   run(busy, 20, 0.5);
   assert.equal(busy.share, 1);
   const slow = new Pace(false, 2);
-  run(slow, 20, 0.5, 60);
+  run(slow, 20, 0.5, 100);
   assert.ok(slow.share < 0.5, `${slow.share}`);
 });
 
 test('something else that moves is not its fault', () => {
   const pace = new Pace(false, 2);
-  for (let frame = 0; frame < 400; frame += 1) pace.note(0.5, 60, 33, true, frame * 60);
+  for (let frame = 0; frame < 400; frame += 1) pace.note(0.5, 100, 50, true, frame * 100);
   assert.equal(pace.share, 1);
 });
 
 test('it tries more again after a while, and less often each time that was too much', () => {
   // Half of the flakes is too much here, a third is not.
   const pace = new Pace(false, 2);
-  const minutes = Array.from({ length: 12 }, () => run(pace, 60, 5));
+  const minutes = Array.from({ length: 12 }, () => run(pace, 60, 8));
   assert.ok(minutes[0] > 3, `${minutes}`);
   assert.ok(
     minutes.slice(1).some((changes) => changes > 0),
@@ -72,7 +73,7 @@ test('it tries more again after a while, and less often each time that was too m
   assert.ok(minutes.slice(6).reduce((sum, changes) => sum + changes, 0) <= 3, `${minutes}`);
 
   const well = new Pace(false, 2);
-  run(well, 10, 5);
+  run(well, 10, 8);
   assert.ok(well.share < 1);
   run(well, 60, 0.5);
   assert.equal(well.share, 1, 'back to all of it once the machine is free');
