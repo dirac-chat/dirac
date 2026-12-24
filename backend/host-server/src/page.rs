@@ -3,7 +3,11 @@
 //! tabs, the address the app opens instead, and what a browser it has not
 //! let in sees.
 
-use std::sync::Arc;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
     Extension, Form,
@@ -12,6 +16,7 @@ use axum::{
     http::{HeaderMap, Response, StatusCode, header},
 };
 use serde::Deserialize;
+use tokio::sync::oneshot;
 
 use crate::{Reached, Server, Session, auth, https, neighbor};
 
@@ -142,6 +147,40 @@ pub(crate) struct SignIn {
     secret: String,
 }
 
+/// The most a sign-in form may hold.
+const MAX_FORM: usize = 64 * 1024;
+/// How long one may take to come.
+const FORM_WITHIN: Duration = Duration::from_secs(10);
+/// How many may be on their way at once: one more takes the place of the one
+/// that has been coming for longest. A form comes in one piece, or nearly.
+const FORMS: usize = 32;
+
+/// The sign-in forms on their way, the oldest first: each hears here that
+/// it lost its place.
+#[derive(Default)]
+pub(crate) struct Forms(Mutex<VecDeque<oneshot::Sender<()>>>);
+
+impl Forms {
+    /// The whole of a form, if it comes `within` that time, is no larger
+    /// than one may be and keeps its place.
+    async fn read(&self, body: Body, within: Duration) -> Option<axum::body::Bytes> {
+        let (place, lost) = oneshot::channel();
+        {
+            let mut coming = self.0.lock().unwrap();
+            coming.retain(|other| !other.is_closed());
+            if coming.len() == FORMS {
+                coming.pop_front();
+            }
+            coming.push_back(place);
+        }
+        tokio::select! {
+            form = axum::body::to_bytes(body, MAX_FORM) => form.ok(),
+            () = tokio::time::sleep(within) => None,
+            _ = lost => None,
+        }
+    }
+}
+
 pub(crate) async fn sign_in(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
     let reached = *request
         .extensions()
@@ -158,6 +197,15 @@ pub(crate) async fn sign_in(State(server): State<Arc<Server>>, request: Request)
             "this request does not come from this server's page",
         );
     }
+    let (head, body) = request.into_parts();
+    let Some(body) = server.forms.read(body, FORM_WITHIN).await else {
+        return page(
+            StatusCode::REQUEST_TIMEOUT,
+            &server.mark,
+            Some("The secret did not arrive. Try again."),
+        );
+    };
+    let request = Request::from_parts(head, Body::from(body));
     let Ok(Form(form)) = <Form<SignIn> as FromRequest<()>>::from_request(request, &()).await else {
         return page(
             StatusCode::BAD_REQUEST,
@@ -200,6 +248,10 @@ pub(crate) async fn sign_out(
     let mut kept = Ok(());
     if let Some(Session(token)) = request.extensions().get::<Session>() {
         kept = server.auth.sign_out(token);
+        #[cfg(feature = "turn")]
+        if let Some(turn) = &server.turn {
+            turn.sign_out(token).await;
+        }
         // Nobody may be listening.
         let told = server
             .signed_out
@@ -423,4 +475,49 @@ pub(crate) async fn arrive(
         )
         .body(Body::from(html))
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Bytes;
+
+    /// A form whose end does not come.
+    fn unfinished() -> Body {
+        Body::from_stream(futures_util::stream::pending::<std::io::Result<Bytes>>())
+    }
+
+    #[tokio::test]
+    async fn a_form_comes_whole_in_time_and_in_size_or_not_at_all() {
+        let forms = Forms::default();
+        let long = Duration::from_secs(60);
+        let whole = forms.read(Body::from("secret=a"), long).await;
+        assert_eq!(whole.as_deref(), Some(&b"secret=a"[..]));
+        let large = Body::from(vec![b'a'; MAX_FORM + 1]);
+        assert!(forms.read(large, long).await.is_none());
+        let short = Duration::from_millis(20);
+        assert!(forms.read(unfinished(), short).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_form_that_has_been_coming_for_longest_gives_way() {
+        let forms = Arc::new(Forms::default());
+        let start = || {
+            let forms = forms.clone();
+            tokio::spawn(async move { forms.read(unfinished(), Duration::from_secs(60)).await })
+        };
+        let first = start();
+        tokio::task::yield_now().await;
+        let others: Vec<_> = (1..FORMS).map(|_| start()).collect();
+        tokio::task::yield_now().await;
+        // One that comes whole takes a place too, and gives it back.
+        assert!(!first.is_finished());
+        let whole = forms
+            .read(Body::from("secret=a"), Duration::from_secs(60))
+            .await;
+        assert!(whole.is_some());
+        let gone = tokio::time::timeout(Duration::from_secs(10), first).await;
+        assert!(gone.expect("the oldest gives way").unwrap().is_none());
+        assert!(others.iter().all(|other| !other.is_finished()));
+    }
 }

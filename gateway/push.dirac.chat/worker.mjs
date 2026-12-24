@@ -24,6 +24,20 @@ async function allowed(limiter, key) {
   }
 }
 
+// What a caller's budgets are counted by: its IPv4 address, or the /64 network
+// of its IPv6 address, which is what one connection is given.
+function callerKey(address) {
+  if (!address.includes(':') || address.includes('.')) return address;
+  const [start, end] = address.split('::');
+  const groups = start ? start.split(':') : [];
+  if (end !== undefined) {
+    const last = end ? end.split(':') : [];
+    while (groups.length + last.length < 8) groups.push('0');
+    groups.push(...last);
+  }
+  return `${groups.slice(0, 4).map((group) => Number.parseInt(group, 16).toString(16)).join(':')}::/64`;
+}
+
 // Pushkeys are device tokens: the limiter only ever sees their hash.
 async function pushkeyKey(pushkey) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(pushkey)));
@@ -132,7 +146,7 @@ export function createWorker({
       if (new URL(request.url).pathname !== path) return reply(404, {});
       if (request.method !== 'POST') return reply(405, {}, { allow: 'POST' });
       // Each connecting address has its own budget, so one caller cannot use up another's.
-      const address = request.headers.get('cf-connecting-ip') ?? 'unknown';
+      const address = callerKey(request.headers.get('cf-connecting-ip') ?? 'unknown');
       if (!await allowed(env.ADDRESS_LIMITER, address)) {
         await request.body?.cancel();
         return tooMany();

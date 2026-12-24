@@ -80,11 +80,26 @@ pub(crate) fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Says so in the log when others than its owner may read the file at
+/// `path`, which holds the server's `what`.
+pub(crate) fn warn_if_shared(path: &Path, what: &str) {
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(path) {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            tracing::warn!(file = %path.display(), "the {what} file can be read by others than its owner");
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, what);
+}
+
 /// Reads the secret from `path`, making it first if there is none. The
 /// secret itself is never logged.
 pub fn load_or_make_secret(path: &Path) -> Result<String, String> {
     match read_made(path) {
         Ok(Some(text)) => {
+            warn_if_shared(path, "sign-in secret");
             let secret = text.trim().to_owned();
             if secret.len() < 16 {
                 return Err(format!(
@@ -183,7 +198,7 @@ struct Wrong {
 
 /// The address a guess from `from` counts for: one network has every IPv6
 /// address of a /64.
-fn counted_as(from: IpAddr) -> IpAddr {
+pub(crate) fn counted_as(from: IpAddr) -> IpAddr {
     match from {
         IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) & (u128::MAX << 64)).into()),
         v4 => v4,

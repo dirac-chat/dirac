@@ -43,7 +43,7 @@ The gateway's address is public and every homeserver (and every signed-in Dirac)
 These are part of the Worker and always in force:
 
 - Only `POST /_matrix/push/v1/notify` is served. Any other path gets 404 and any other method 405, before the Worker reads the body, consults a limiter, calls Google or logs anything.
-- Each connecting address may make 600 requests a minute (`ADDRESS_LIMITER` in `wrangler.jsonc`). Over that, the Worker answers 429 without reading the body. Callers are homeservers, and each has its own address, so one caller cannot use up another's budget.
+- Each connecting address may make 600 requests a minute (`ADDRESS_LIMITER` in `wrangler.jsonc`). Over that, the Worker answers 429 without reading the body. Callers are homeservers, and each has its own address, so one caller cannot use up another's budget. An IPv6 caller is counted by its /64 network, here and for wakes.
 - Each device may receive 120 pushes a minute, whichever addresses they come from (`PUSHKEY_LIMITER`). The limiter is keyed by a SHA-256 hash of the device token, never by the token. If any device in a request is over its limit, the Worker answers 429 and sends nothing, so the homeserver's retry repeats no delivery.
 - A wake has budgets of its own, taken instead of the device's: 30 a minute per connecting address (`WAKE_ADDRESS_LIMITER`) and 6 a minute per device (`WAKE_PUSHKEY_LIMITER`). A device over its share is left out and the rest are woken; 429 says that none was. So wakes never use up what a device's messages need.
 - Bodies over 64 KiB are refused while they are read, and malformed requests before any call to Google.
@@ -62,18 +62,20 @@ Asking the account's phones to verify a new sign-in takes one request, whatever 
 
 After exhaustion, Cloudflare returns error 1027 until midnight UTC. The Worker cannot forward new pushes during that time. Synapse retries event pushes with backoff and eventually drops an event if delivery keeps failing for a day. Synapse sends badge-only updates on a best-effort basis. Pushes already accepted by FCM can still reach phones. [Cloudflare daily request limit](https://developers.cloudflare.com/workers/platform/limits/#daily-requests) · [Synapse HTTP pusher](https://github.com/element-hq/synapse/blob/develop/synapse/push/httppusher.py)
 
+The gateway stays on the free plan: Dirac takes no paid one for it. If the allowance is outgrown, the gateway moves to another host. What it is and answers is in this folder, and the apps know it by its name alone, so `push.dirac.chat` then points there.
+
 ### Edge rules
 
-Before each deployment the workflow tries to apply two Cloudflare rules to the `dirac.chat` zone, keeping every other rule of the zone in place:
+Before each deployment the workflow applies two Cloudflare rules to the `dirac.chat` zone, keeping every other rule of the zone in place:
 
 - A custom WAF rule blocks anything other than `POST /_matrix/push/v1/notify` on `push.dirac.chat`.
 - A rate limiting rule blocks one address at one Cloudflare data center for ten seconds after 60 notify requests in ten seconds. On the Free plan this rule can match the path but not the host or the method, so it covers the notify path across the zone.
 
-Requests these rules block never reach the Worker and do not count against its daily allowance. Applying them needs the Zone WAF Edit permission on the Cloudflare token. Without it, or if the plan has no free slot for a rule, the step fails, the run shows a warning, and the Worker is deployed anyway with only its own protection.
+Requests these rules block never reach the Worker and do not count against its daily allowance. Applying them needs the Zone WAF Edit permission on the Cloudflare token. Without it, or if the plan has no free slot for a rule, the run fails and nothing is deployed: the Worker that was there stays, and serves on.
 
 ## Deployment
 
-The Push gateway workflow (`.github/workflows/gateway.yml`) runs the tests and a Wrangler dry run with a fixture secret, which also checks that the rate limiters are bound, on every pull request and push to `master` that touches `gateway/`. On `master` it then applies the edge rules where the token allows it and deploys the Worker. A pull request never deploys and never sees a secret.
+The Push gateway workflow (`.github/workflows/gateway.yml`) runs the tests and a Wrangler dry run with a fixture secret, which also checks that the rate limiters are bound, on every pull request and push to `master` that touches `gateway/`. On `master` it then applies the edge rules and, once they are in place, deploys the Worker. A pull request never deploys and never sees a secret.
 
 Run the tests locally with `node --test gateway/push.dirac.chat/*.test.mjs` (they are also part of `npm test`). They use fake OAuth, FCM and Cloudflare services.
 
@@ -81,6 +83,6 @@ Run the tests locally with `node --test gateway/push.dirac.chat/*.test.mjs` (the
 
 The deployment uses three repository secrets:
 
-- `CLOUDFLARE_API_TOKEN`: the token needs Workers Scripts Edit and Workers Routes Edit for the Worker and its custom domain. The edge rules also need Zone Read and Zone WAF Edit on `dirac.chat`; if Cloudflare refuses them, the run's error names the missing permission and the Worker is deployed without them.
+- `CLOUDFLARE_API_TOKEN`: the token needs Workers Scripts Edit and Workers Routes Edit for the Worker and its custom domain. The edge rules also need Zone Read and Zone WAF Edit on `dirac.chat`; if Cloudflare refuses them, the run fails before the deployment and its error names the missing permission.
 - `CLOUDFLARE_ACCOUNT_ID`.
 - `FCM_SERVICE_ACCOUNT_JSON`: the key of a dedicated service account for the gateway. Enable the Firebase Cloud Messaging API (v1) in the Android app's Firebase project, create a service account that has only the Firebase Cloud Messaging API Admin role (`roles/firebasecloudmessaging.admin`, which includes `cloudmessaging.messages.create`), and store a JSON key for that account. Keep the project's default Firebase Admin SDK key out of the workflow: it has admin rights over the whole project. The workflow installs the key as an encrypted Worker secret of the same name. Until this secret exists, the deploy job fails with an error saying so.

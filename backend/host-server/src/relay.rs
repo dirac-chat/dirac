@@ -32,6 +32,7 @@ use std::{
 };
 
 use axum::{
+    Extension,
     body::Body,
     extract::{
         Query, State, WebSocketUpgrade,
@@ -45,7 +46,7 @@ use matrix_sdk::reqwest;
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite;
 
-use crate::{Server, config::public, web};
+use crate::{Server, Session, config::public, web};
 
 /// The script the server puts first in Element Call's frame when calls go
 /// through it.
@@ -431,7 +432,9 @@ pub async fn route(
     let answer = match request.send().await {
         Ok(answer) => answer,
         Err(error) => {
-            tracing::info!(%error, "a call request could not be sent on");
+            // The log names the server; the rest of the address is the call's.
+            let error = error.without_url();
+            tracing::info!(%error, %origin, "a call request could not be sent on");
             return web::status(StatusCode::BAD_GATEWAY, "the call service did not answer");
         }
     };
@@ -473,6 +476,7 @@ pub async fn route(
 /// `/_dirac/relay/socket`: an SFU's signaling, carried both ways.
 pub async fn socket(
     State(server): State<Arc<Server>>,
+    Extension(Session(session)): Extension<Session>,
     Query(target): Query<Target>,
     upgrade: WebSocketUpgrade,
 ) -> Response<Body> {
@@ -531,53 +535,58 @@ pub async fn socket(
         }
         Err(_) => return web::status(StatusCode::BAD_GATEWAY, "the call's server did not answer"),
     };
-    let closing = server.closing.subscribe();
+    let over = server.session_over(session);
     upgrade
-        .on_upgrade(move |socket| carry(socket, upstream, closing))
+        .on_upgrade(move |socket| carry(socket, upstream, over))
         .into_response()
 }
 
-/// Carries messages both ways until either side closes or the server stops.
+/// Carries messages both ways until either side closes or `over` resolves.
 async fn carry<S>(
     socket: WebSocket,
     upstream: tokio_tungstenite::WebSocketStream<S>,
-    mut closing: tokio::sync::watch::Receiver<bool>,
+    over: impl Future<Output = ()>,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let (mut to_page, mut from_page) = socket.split();
     let (mut to_sfu, mut from_sfu) = upstream.split();
-    loop {
-        tokio::select! {
-            message = from_page.next() => {
-                let Some(Ok(message)) = message else { break };
-                let message = match message {
-                    ws::Message::Text(text) => tungstenite::Message::text(text.as_str()),
-                    ws::Message::Binary(bytes) => tungstenite::Message::binary(bytes),
-                    ws::Message::Ping(bytes) => tungstenite::Message::Ping(bytes),
-                    ws::Message::Pong(bytes) => tungstenite::Message::Pong(bytes),
-                    ws::Message::Close(_) => break,
-                };
-                if to_sfu.send(message).await.is_err() {
-                    break;
+    let carrying = async {
+        loop {
+            tokio::select! {
+                message = from_page.next() => {
+                    let Some(Ok(message)) = message else { break };
+                    let message = match message {
+                        ws::Message::Text(text) => tungstenite::Message::text(text.as_str()),
+                        ws::Message::Binary(bytes) => tungstenite::Message::binary(bytes),
+                        ws::Message::Ping(bytes) => tungstenite::Message::Ping(bytes),
+                        ws::Message::Pong(bytes) => tungstenite::Message::Pong(bytes),
+                        ws::Message::Close(_) => break,
+                    };
+                    if to_sfu.send(message).await.is_err() {
+                        break;
+                    }
+                }
+                message = from_sfu.next() => {
+                    let Some(Ok(message)) = message else { break };
+                    let message = match message {
+                        tungstenite::Message::Text(text) => ws::Message::Text(text.as_str().into()),
+                        tungstenite::Message::Binary(bytes) => ws::Message::Binary(bytes),
+                        tungstenite::Message::Ping(bytes) => ws::Message::Ping(bytes),
+                        tungstenite::Message::Pong(bytes) => ws::Message::Pong(bytes),
+                        tungstenite::Message::Close(_) => break,
+                        tungstenite::Message::Frame(_) => continue,
+                    };
+                    if to_page.send(message).await.is_err() {
+                        break;
+                    }
                 }
             }
-            message = from_sfu.next() => {
-                let Some(Ok(message)) = message else { break };
-                let message = match message {
-                    tungstenite::Message::Text(text) => ws::Message::Text(text.as_str().into()),
-                    tungstenite::Message::Binary(bytes) => ws::Message::Binary(bytes),
-                    tungstenite::Message::Ping(bytes) => ws::Message::Ping(bytes),
-                    tungstenite::Message::Pong(bytes) => ws::Message::Pong(bytes),
-                    tungstenite::Message::Close(_) => break,
-                    tungstenite::Message::Frame(_) => continue,
-                };
-                if to_page.send(message).await.is_err() {
-                    break;
-                }
-            }
-            _ = closing.changed() => break,
         }
+    };
+    tokio::select! {
+        () = carrying => {}
+        () = over => {}
     }
     let _ = to_page.close().await;
     let _ = to_sfu.close().await;

@@ -49,7 +49,8 @@ bytes = "1"
 zeroize = "1.9.2"
 # Calls through the server (DIRAC_SERVER_CALLS=relay): the TURN relay for
 # their media, and the relay for Element Call's requests and signaling.
-turn = { version = "0.17.3", optional = true }
+# `turn` is kept in `vendor` for a change of ours (its CHANGELOG.md).
+turn = { path = "../vendor/turn", optional = true }
 util = { package = "webrtc-util", version = "0.17.3", default-features = false, features = ["conn"], optional = true }
 async-trait = { version = "0.1", optional = true }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-native-roots"] }

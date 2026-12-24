@@ -21,6 +21,8 @@ The image holds the server and the built web client. It runs as user 10001 and k
 DIRAC_HOST=192.0.2.10 docker compose up -d
 ```
 
+Browsers know a server's cookies by its host alone, whatever the port. Give the Dirac server a host name no other service uses, such as `dirac.example.org`: then its session goes to it and nowhere else. An address works as well where the machine serves nothing else to browsers.
+
 Then open `https://192.0.2.10:8443`. The server asks for its sign-in secret, which it writes at first start:
 
 ```sh
@@ -97,7 +99,7 @@ Calls go through the server by default (`DIRAC_SERVER_CALLS=relay`), so browsers
 
 With calls `relay`, the default, a call reaches nothing but the server from the browser, its media included:
 
-- The call's audio and video go through a TURN relay built into the server: the browser may use no other route (`iceTransportPolicy: relay`) and sends its media to the server only, which sends it on to the SFU. Each browser gets a user name and password for it with the call's page, good for a day and only for a signed-in browser.
+- The call's audio and video go through a TURN relay built into the server: the browser may use no other route (`iceTransportPolicy: relay`) and sends its media to the server only, which sends it on to the SFU. Each browser gets a user name and password for it with the call's page, good for a day or until that browser signs out.
 
 The call service and the SFU see the server's address (or its VPN's, below), never the device's. What it costs:
 
@@ -143,6 +145,8 @@ services:
   dirac:
     image: dirac-server
     restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     network_mode: "service:vpn"
     depends_on: [vpn]
     environment:

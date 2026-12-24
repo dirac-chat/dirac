@@ -127,7 +127,7 @@ pub(crate) async fn command(
 }
 
 /// `GET /_dirac/app/notices`: the app's notices, as server-sent events,
-/// from now on until the browser signs out or the tabs are turned off.
+/// from now on until this browser signs out or the tabs are turned off.
 pub(crate) async fn notices(
     State(server): State<Arc<Server>>,
     Extension(session): Extension<crate::Session>,
@@ -150,9 +150,9 @@ pub(crate) async fn notices(
             Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
         }
     })
-    .take_until(Box::pin(server.over(session.0)))
     .map(|line| Ok::<_, std::io::Error>(axum::body::Bytes::from(line)));
-    let mut response = Response::new(Body::from_stream(opened.chain(stream)));
+    let over = server.session_over(session.0);
+    let mut response = Response::new(Body::from_stream(opened.chain(stream).take_until(over)));
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,

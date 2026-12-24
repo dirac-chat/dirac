@@ -22,13 +22,7 @@ pub fn read(path: &Path) -> Result<StoreKey, String> {
         std::fs::read_to_string(path)
             .map_err(|e| format!("could not read the store key from {}: {e}", path.display()))?,
     );
-    #[cfg(unix)]
-    if let Ok(meta) = std::fs::metadata(path) {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
-            tracing::warn!(file = %path.display(), "the store key file can be read by others than its owner");
-        }
-    }
+    crate::auth::warn_if_shared(path, "store key");
     StoreKey::from_hex(&text).map_err(|e| format!("{} holds no store key: {e}", path.display()))
 }
 

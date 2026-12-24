@@ -67,7 +67,7 @@ async fn run(server: Arc<Server>, session: String, socket: WebSocket, patience: 
         // Nobody to tell once the socket is gone.
         let _ = sink.send(Out::Down(down));
     }));
-    let over = server.over(session);
+    let over = server.session_over(session);
     let heard = Mutex::new(Instant::now());
     tracing::debug!("a tab attached");
 

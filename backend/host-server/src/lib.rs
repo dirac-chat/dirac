@@ -87,6 +87,8 @@ pub struct Server {
     web: web::Web,
     media: Arc<media::Cache>,
     pub stage: stage::Staging,
+    /// The sign-in forms on their way.
+    forms: page::Forms,
     /// Set once the server stops: every socket closes.
     pub closing: tokio::sync::watch::Sender<bool>,
     /// The key of each session signed out: its sockets close.
@@ -270,6 +272,7 @@ impl Server {
             web,
             media,
             stage,
+            forms: page::Forms::default(),
             closing: tokio::sync::watch::Sender::new(false),
             signed_out: tokio::sync::broadcast::Sender::new(16),
             relay: None,
@@ -506,36 +509,27 @@ impl Server {
             .find_map(|token| Some((token.to_owned(), self.auth.live(token)?)))
     }
 
-    /// Resolves once what a page of `session` holds open is over: the server
-    /// stops, or the session was signed out, also before this was asked.
-    pub(crate) fn over(
+    /// Resolves once the session of the cookie value `token` was signed out,
+    /// or the server stops: what that browser has open ends then.
+    pub(crate) fn session_over(
         self: &Arc<Self>,
-        session: String,
-    ) -> impl Future<Output = ()> + Send + use<> {
-        let server = self.clone();
-        let mut closing = server.closing.subscribe();
-        let mut signed_out = server.signed_out.subscribe();
+        token: String,
+    ) -> impl Future<Output = ()> + Send + 'static {
         use tokio::sync::broadcast::error::RecvError;
+        let server = self.clone();
+        let mut closing = self.closing.subscribe();
+        let mut signed_out = self.signed_out.subscribe();
         async move {
-            let key = auth::Auth::session_key(&session);
-            // Heard of from the subscription on; before it, this says.
-            if !server.auth.check(&session) {
-                return;
-            }
-            loop {
+            let key = auth::Auth::session_key(&token);
+            // It may have ended before this listened, or while it missed who.
+            while server.auth.check(&token) {
                 tokio::select! {
                     _ = closing.wait_for(|closing| *closing) => return,
-                    gone = signed_out.recv() => {
-                        let ours = match gone {
-                            Ok(gone) => gone == key,
-                            // Missed which: whether this one still stands says.
-                            Err(RecvError::Lagged(_)) => !server.auth.check(&session),
-                            Err(RecvError::Closed) => true,
-                        };
-                        if ours {
-                            return;
-                        }
-                    }
+                    gone = signed_out.recv() => match gone {
+                        Ok(gone) if gone == key => return,
+                        Err(RecvError::Closed) => return,
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    },
                 }
             }
         }
@@ -716,7 +710,9 @@ async fn app_route(State(server): State<Arc<Server>>, request: Request) -> Respo
                 let host = server.config.turn_host.clone().or(page_host);
                 #[cfg(feature = "turn")]
                 let ice = server.turn.as_ref().map(|turn| {
-                    let (username, credential) = turn.credentials();
+                    let session = request.extensions().get::<Session>();
+                    let Session(session) = session.expect("the guard runs first");
+                    let (username, credential) = turn.credentials(session);
                     relay::TurnIce {
                         port: turn.port,
                         username,

@@ -569,14 +569,15 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
   for (const ref of uses) assert.match(ref, /^[a-f0-9]{40}$/);
   assert.ok(shellStep(deploy, 'Prepare Worker secret')
     .startsWith('test -n "$FCM_SERVICE_ACCOUNT_JSON" || { echo "::error::The repository secret FCM_SERVICE_ACCOUNT_JSON is missing or empty'));
-  // The edge rules need a token permission the deployment does not: without it the
-  // Worker still deploys, with a warning, and its own rate limits stay in force.
-  const edge = deploy.indexOf('      - name: Apply the push gateway edge rules\n        id: edge\n        continue-on-error: true\n');
-  assert.ok(edge > deploy.indexOf('name: Prepare Worker secret'));
-  assert.ok(deploy.includes('        run: node gateway/push.dirac.chat/edge-rules.mjs\n'));
-  const note = deploy.indexOf("      - name: Note missing edge rules\n        if: steps.edge.outcome == 'failure'\n        run: echo \"::warning::");
-  assert.ok(note > edge && note < deploy.indexOf('uses: cloudflare/wrangler-action@'));
-  assert.equal(deploy.match(/continue-on-error/g).length, 1);
+  // The Worker is deployed only once its edge rules are in place: the step that
+  // applies them comes first, always runs, and ends the job if it fails.
+  const steps = deploy.split(/^      - /m);
+  const edge = steps.findIndex((step) => step.startsWith('name: Apply the push gateway edge rules\n'));
+  const wrangler = steps.findIndex((step) => step.startsWith('uses: cloudflare/wrangler-action@'));
+  assert.ok(edge > 0 && wrangler > edge);
+  assert.ok(steps[edge].includes('        run: node gateway/push.dirac.chat/edge-rules.mjs\n'));
+  assert.doesNotMatch(steps[edge] + steps[wrangler], /^        if:/m);
+  assert.doesNotMatch(deploy, /continue-on-error/);
   assert.match(deploy, /name: Remove temporary Worker secret\n        if: always\(\)\n        run: rm -f "\$RUNNER_TEMP\/dirac-push-secrets\.json"\n/);
 });
 

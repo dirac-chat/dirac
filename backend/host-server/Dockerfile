@@ -10,13 +10,23 @@
 # build without it).
 
 FROM rust:1.100-trixie AS build
+# The version of .nvmrc, with its checksums from
+# https://nodejs.org/dist/v<version>/SHASUMS256.txt.
 ARG NODE_VERSION=26.13.1
+ARG NODE_SHA256_AMD64=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+ARG NODE_SHA256_ARM64=89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd
 RUN apt-get update \
  && apt-get install -y --no-install-recommends clang lld xz-utils \
  && rm -rf /var/lib/apt/lists/* \
- && arch="$(dpkg --print-architecture | sed 's/amd64/x64/')" \
- && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}.tar.xz" \
-  | tar -xJ -C /usr/local --strip-components=1
+ && case "$(dpkg --print-architecture)" in \
+      amd64) arch=x64; sum="$NODE_SHA256_AMD64" ;; \
+      arm64) arch=arm64; sum="$NODE_SHA256_ARM64" ;; \
+      *) echo "Give this architecture its Node.js checksum in the Dockerfile" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSLo /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}.tar.xz" \
+ && echo "${sum}  /tmp/node.tar.xz" | sha256sum -c - \
+ && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+ && rm /tmp/node.tar.xz
 ARG GITHUB_SHA=""
 # How many compilers cargo runs at once (empty: one per core).
 ARG CARGO_BUILD_JOBS=""
