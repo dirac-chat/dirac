@@ -369,7 +369,7 @@ await signInSuite((check) => {
       await notice.waitFor();
       assert.match(
         await notice.innerText(),
-        /^other\.example was looked up without encryption, .* led to matrix\.other\.example\./
+        /^other\.example was looked up without encryption and led to matrix\.other\.example\./
       );
       assert.deepEqual(await ways(view), ['Sign In Anyway']);
       await view.button('Sign In Anyway').click();
@@ -379,6 +379,20 @@ await signInSuite((check) => {
         await pick(server);
         await eventually(() => view.button('Login').isEnabled(), true);
         assert.equal(await notice.count(), 0, server);
+      }
+      // Asked again where a name leads to another homeserver than before.
+      for (const [server, baseUrl, goOn] of [
+        ['http://other.example', 'https://second.example', 'Sign In Anyway'],
+        ['other.example', 'http://third.example', 'Sign In Without Encryption'],
+      ]) {
+        await pick(server);
+        await eventually(() => view.button('Login').isEnabled(), true);
+        await view.play('offer', 'other.example', { baseUrl });
+        await view.server.press('Enter');
+        await notice.waitFor();
+        assert.deepEqual(await ways(view), [goOn]);
+        await view.button(goOn).click();
+        assert.deepEqual(await typed(view), ['robin', PASSWORD]);
       }
       await view.button('Login').click();
       await view.inside();
