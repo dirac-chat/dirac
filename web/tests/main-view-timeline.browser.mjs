@@ -306,10 +306,7 @@ await mainViewSuite((check) => {
         await view.sees(view.message('Trail note 40'), 'the linked message');
         const { page } = view;
         assert.equal(await view.message('Trail note 260').count(), 0);
-        await eventually(async () => {
-          await view.wheel(600);
-          return view.inSight(view.message('Trail note 70'));
-        }, true);
+        await goToNote(view, 70);
         const pages = (await view.asked('timeline.paginate')).filter(
           ({ focus }) => focus.t !== 'live'
         );
