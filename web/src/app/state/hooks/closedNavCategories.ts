@@ -1,11 +1,5 @@
-import { createContext, useContext } from 'react';
-import { ClosedNavCategoriesAtom } from '../closedNavCategories';
+import type { ClosedNavCategoriesAtom } from '../closedNavCategories';
+import { provided } from './provided';
 
-const ClosedNavCategoriesAtomContext = createContext<ClosedNavCategoriesAtom | null>(null);
-export const ClosedNavCategoriesProvider = ClosedNavCategoriesAtomContext.Provider;
-
-export const useClosedNavCategoriesAtom = (): ClosedNavCategoriesAtom => {
-  const closedAtom = useContext(ClosedNavCategoriesAtomContext);
-  if (!closedAtom) throw new Error('ClosedNavCategoriesAtom is not provided!');
-  return closedAtom;
-};
+export const [ClosedNavCategoriesProvider, useClosedNavCategoriesAtom] =
+  provided<ClosedNavCategoriesAtom>('the closed sections');
