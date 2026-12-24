@@ -262,6 +262,8 @@ const COVERED_LOOK_MS = 600;
 const COVERED_LOOK_MAX_MS = 5000;
 /** How long after the user's own scroll input a scroll counts as theirs. */
 const SCROLL_INPUT_MS = 800;
+/** How long after the rows got shorter Firefox can move the view by that again. */
+const TAKEN_UP_MS = 200;
 /**
  * How long the message a jump went to stays highlighted: one run of its
  * animation, as in v1.9.3.
@@ -1573,7 +1575,11 @@ export function RoomTimeline({
 
   // Where the view was last put at, or found at, the bottom, and its height then.
   const pinnedRef = useRef<{ top: number; height: number; view: number }>(undefined);
+  // By how much the rows got shorter, and when, as the view followed the end.
+  const shorterRef = useRef<{ by: number; at: number }>(undefined);
   const notePinned = useCallback((scroll: HTMLElement) => {
+    const by = pinnedRef.current ? pinnedRef.current.height - scroll.scrollHeight : 0;
+    if (by > 0) shorterRef.current = { by, at: performance.now() };
     pinnedRef.current = {
       top: scroll.scrollTop,
       height: scroll.scrollHeight,
@@ -1679,7 +1685,7 @@ export function RoomTimeline({
   // scrollbar, keys pressed in it: what can move it), and where the view
   // last was at the bottom.
   const scrollInputAtRef = useRef(-Infinity);
-  /** Whether that was a wheel turned down, which moves no view up. */
+  /** Whether that was a wheel turned down. */
   const wheeledDownRef = useRef(false);
 
   // A load that failed is not asked again by itself before its wait
@@ -1968,7 +1974,21 @@ export function RoomTimeline({
         performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS &&
         !!pinned &&
         scroll.scrollTop < pinned.top - 1;
-      const movedUp = isUp && !wheeledDownRef.current;
+      // Not by the user: as the wheel is turned down while the rows get
+      // shorter, Firefox moves the view up by that once more.
+      const shorter = shorterRef.current;
+      const takenUp =
+        isUp &&
+        !place.fromBottom &&
+        !!shorter &&
+        wheeledDownRef.current &&
+        followingRef.current &&
+        performance.now() - shorter.at <= TAKEN_UP_MS &&
+        Math.abs(pinned.top - scroll.scrollTop - shorter.by) <= 1 &&
+        rangeRef.current.end === allRowsRef.current.length &&
+        !atMountedEnd(scroll, 2);
+      if (takenUp) shorterRef.current = undefined;
+      const movedUp = isUp && !takenUp;
       // The bottom of the mounted rows is the newest message only when the
       // window reaches the newest loaded row.
       const atBottom =
@@ -1988,17 +2008,13 @@ export function RoomTimeline({
         followingRef.current &&
         rangeRef.current.end === allRowsRef.current.length &&
         (scrolled ? keptPlace && resized : resized || (keptPlace && grew));
-      // Firefox moves the view up once more by what the rows got shorter as
-      // the wheel is turned down at their end.
-      const takenUp =
-        isUp &&
-        !atMountedEnd(scroll, 2) &&
-        wheeledDownRef.current &&
-        followingRef.current &&
-        rangeRef.current.end === allRowsRef.current.length;
       if (pushedOff || takenUp) {
         pinToBottom(scroll);
-      } else if (atBottom !== followingRef.current) setFollowingState(atBottom);
+      } else if (atBottom !== followingRef.current) {
+        setFollowingState(atBottom);
+        // The height noted before is from when the view last followed.
+        pinnedRef.current = undefined;
+      }
       if (atBottom) notePinned(scroll);
     }
     recordAnchor();
