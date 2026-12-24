@@ -22,6 +22,8 @@ const app = {
   served: undefined as number | 'away' | undefined,
   /** The name this view gave itself. */
   view: tab ? undefined : playedView,
+  /** Its answer to a tab that listens is an error, at which a browser gives up. */
+  stopHearing: () => undefined as void,
   tell(event: string, payload: unknown) {
     heard.get(event)?.forEach((hear) => hear(payload));
   },
@@ -96,7 +98,13 @@ if (tab) {
     return new Response(JSON.stringify(run(decodeURIComponent(name), args)));
   };
   window.EventSource = class extends EventTarget {
+    static CLOSED = 2;
+
+    readyState = 1;
+
     onopen?: () => void;
+
+    onerror?: () => void;
 
     constructor(address: string) {
       super();
@@ -112,6 +120,11 @@ if (tab) {
           source.onmessage?.({ data: JSON.stringify({ event, payload }) } as MessageEvent);
         heard.set(event, new Set([hear]));
       });
+      app.stopHearing = () => {
+        this.close();
+        this.readyState = 2;
+        this.onerror?.();
+      };
       window.setTimeout(() => this.onopen?.());
     }
 

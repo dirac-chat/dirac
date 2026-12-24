@@ -103,6 +103,14 @@ export const followQuestions = ({ view, listen, read, shown }: AppSide) => {
       seq = -1;
       load();
     },
+    /** The app ended, and what it asked with it; the one that runs now may ask anew. */
+    restarted: () => {
+      seq = -1;
+      question = undefined;
+      toSay = undefined;
+      listeners.forEach((listener) => listener());
+      load();
+    },
   };
 };
 
@@ -129,6 +137,9 @@ export const useToShow = (): number =>
   useSyncExternalStore(appAnswers() ? followed.subscribe : none, followed.toShow);
 
 export const questionOnScreen = followed.onScreen;
+
+/** This tab goes on with a desktop app that was started again. */
+export const askedAnew = followed.restarted;
 
 /** Answers a question as it stands in this view. */
 export const answerQuestion = (

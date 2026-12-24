@@ -631,6 +631,10 @@ const fromTheTray = async () => {
   await small.press(true);
 };
 
+/** When the page was built that the app serves its tabs. */
+const servedTo = (page) =>
+  page.evaluate(async () => (await (await fetch('/web-build.json')).json()).builtAt);
+
 /** The update taken in a browser tab while the window is away. Resolves with the tab. */
 const fromATab = async () => {
   const me = await device(homeserver, account);
@@ -714,6 +718,7 @@ const fromATab = async () => {
   // A tab names no version and no address: what it sends besides counts for nothing.
   await updateTile.click();
   await says(tab, available('99.0.0'));
+  const build = await servedTo(page);
   await page.evaluate(() => {
     const seen = new Set();
     Object.assign(window, { seenMeanwhile: seen });
@@ -728,7 +733,7 @@ const fromATab = async () => {
     setInterval(look, 100);
   });
   await tab.press(true);
-  return { page, composer };
+  return { page, composer, tab, build };
 };
 
 let tabLeft;
@@ -777,7 +782,7 @@ try {
     assert.equal(small.read(), null, 'the small window came back');
   }
   if (tabLeft) {
-    const { page, composer } = tabLeft;
+    const { page, composer, tab, build } = tabLeft;
     await eventually(
       async () =>
         (await page.getByTestId('app-restart').count()) === 0 &&
@@ -792,7 +797,16 @@ try {
       seen.filter((one) => one.startsWith('an error')),
       []
     );
-    await page.getByText('is available', { exact: false }).waitFor({ state: 'detached' });
+    // What the app asked before is over, and the page is the new app's own.
+    await eventually(async () => (await tab.read()) === null || undefined, {
+      ...PATIENCE,
+      what: 'the dialog to be gone',
+    });
+    const now = await servedTo(page);
+    assert.ok(build && now, 'the app does not name its page');
+    const reloaded = await page.evaluate(() => !('seenMeanwhile' in window));
+    assert.equal(reloaded, now !== build, `the tab runs ${build}, the app has ${now}`);
+    console.log(`the page the app serves is ${now === build ? 'the same' : 'another'}`);
     if (shots) await page.screenshot({ path: join(shots, 'tab-after.png') });
     passed('the tab goes on by itself once the app is back, with what was typed in it');
   }

@@ -105,6 +105,8 @@ type Hearing = (payload: unknown) => void;
 const hearings = new Map<string, Set<Hearing>>();
 const afterBehind = new Set<() => void>();
 let notices: EventSource | undefined;
+let heardBefore = false;
+const HEAR_AGAIN_MS = 2_000;
 
 const hearNotices = (): void => {
   if (notices) return;
@@ -125,10 +127,16 @@ const hearNotices = (): void => {
   // again, as after a reconnect.
   const again = () => afterBehind.forEach((load) => load());
   notices.addEventListener('behind', again);
-  let opened = false;
   notices.onopen = () => {
-    if (opened) again();
-    opened = true;
+    if (heardBefore) again();
+    heardBefore = true;
+  };
+  // The browser connects again by itself, but gives up for good at an
+  // answer that is an error, as the app gives while it starts.
+  notices.onerror = () => {
+    if (notices?.readyState !== EventSource.CLOSED) return;
+    notices = undefined;
+    setTimeout(hearNotices, HEAR_AGAIN_MS);
   };
 };
 

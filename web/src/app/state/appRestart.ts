@@ -3,6 +3,7 @@ import { BUILD } from '../../backend/workerControl';
 import { backendRuns } from '../host/ways';
 import { appIsBack, onAppRestart, type RestartWord } from '../utils/desktop';
 import { INSTALL_HOLD_LIMIT_MS } from '../utils/updateHold';
+import { askedAnew } from './appQuestions';
 import { onServerConnection } from './serverConnection';
 import { carryOverAndReload } from './updateCarry';
 
@@ -138,7 +139,10 @@ const followed =
         reload: () => {
           carryOverAndReload(true);
         },
-        back: appIsBack,
+        back: () => {
+          askedAnew();
+          appIsBack();
+        },
       })
     : undefined;
 

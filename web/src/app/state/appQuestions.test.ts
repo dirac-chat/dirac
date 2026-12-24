@@ -98,3 +98,18 @@ test('an app that started again counts anew', async () => {
   tell(2, { ...QUESTION, id: 1, rev: 1, views: ['one'] });
   assert.equal(followed.question()?.id, 1);
 });
+
+test('what an app asked is over when another runs', async () => {
+  const { followed, tell, keep, shown } = follow();
+  tell(9, { ...QUESTION, kind: 'busy', views: ['one'] });
+  keep({ seq: 0, questions: [] });
+  followed.restarted();
+  assert.equal(followed.question(), undefined);
+  await settle();
+  assert.equal(followed.question(), undefined);
+  // The new app counts from the start.
+  tell(1, { ...QUESTION, views: ['one'] });
+  assert.equal(followed.question()?.id, 3);
+  followed.onScreen();
+  assert.deepEqual(shown, [1]);
+});

@@ -381,6 +381,25 @@ await check('a restart into the same version reloads nothing', TAB, async ({ pag
   assert.equal(await page.evaluate(() => /** @type {any} */ (window).sameP), true);
 });
 
+await check('a dialog of the app that ended is gone', TAB, async ({ page, dialog, ask, until }) => {
+  await ask({ kind: 'busy', title: 'Installing Dirac 2.1.0…', answered: true });
+  await dialog.getByText('Installing Dirac 2.1.0…').waitFor();
+  await restart(page, true);
+  // The app that starts answers its tab with an error at first.
+  await page.evaluate(() => {
+    window.playedApp.stopHearing();
+    window.playedApp.told = { seq: 0, questions: [] };
+    window.playedApp.served = undefined;
+    window.appConnection.lost(false);
+  });
+  await page.getByTestId('app-restart').waitFor({ state: 'detached' });
+  await until(() => dialog.count(), 0);
+  // It hears that app again, and what it says.
+  await page.waitForTimeout(2_500);
+  await ask(OFFER);
+  await dialog.getByText(OFFER.title).waitFor();
+});
+
 await check('an app that does not come back is said so', TAB, async (at) => {
   const { page, shot } = at;
   await page.clock.install();
