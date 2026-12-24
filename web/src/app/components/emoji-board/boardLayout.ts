@@ -113,8 +113,24 @@ export type DrawnGroup = {
   rowsBefore: number;
   /** The items drawn, by their index. */
   items: number[];
-  /** One of them that stands apart, as it has the focus. */
-  held?: number;
+  /** Those of them outside of the drawn rows: the one with the focus and those beside it. */
+  apart: number[];
+};
+
+type ItemPlace = { group: string; key: string };
+
+/** An item and the ones before and after it, also in other groups: the keys go there next. */
+const besides = (places: GroupPlace[], { group: id, key }: ItemPlace): Map<string, number[]> => {
+  const full = places.map(({ group }) => group).filter(({ keys }) => keys.length > 0);
+  const at = full.findIndex((group) => group.id === id);
+  const index = full[at]?.keys.indexOf(key) ?? -1;
+  if (index === -1) return new Map();
+  const found = new Map([
+    [id, [index - 1, index, index + 1].filter((one) => one in full[at].keys)],
+  ]);
+  if (index === 0 && at > 0) found.set(full[at - 1].id, [full[at - 1].keys.length - 1]);
+  if (index === full[at].keys.length - 1 && at + 1 < full.length) found.set(full[at + 1].id, [0]);
+  return found;
 };
 
 /** The groups and items to draw while `scrolled` is at the upper edge, and `held` wherever it is. */
@@ -122,9 +138,10 @@ export const drawnGroups = (
   { places, itemSize, perRow }: BoardLayout,
   scrolled: number,
   viewHeight: number,
-  held?: { group: string; key: string }
-): DrawnGroup[] =>
-  places.flatMap((place) => {
+  held?: ItemPlace
+): DrawnGroup[] => {
+  const kept = held ? besides(places, held) : undefined;
+  return places.flatMap((place) => {
     const { group, itemsTop, rows } = place;
     // What a search found is never much, and always whole.
     const from = group.first ? 0 : scrolled - DRAWN_BEYOND;
@@ -135,10 +152,11 @@ export const drawnGroups = (
     const start = rowsBefore * perRow;
     const end = near ? Math.min(group.items.length, (rowAt(to) + 1) * perRow) : 0;
     const items = Array.from({ length: Math.max(0, end - start) }, (_, index) => start + index);
-    const at = held?.group === group.id ? group.keys.indexOf(held.key) : -1;
-    if (at === -1 || (at >= start && at < end)) return near ? [{ place, rowsBefore, items }] : [];
-    return [{ place, rowsBefore, items: [at, ...items].sort((a, b) => a - b), held: at }];
+    const apart = (kept?.get(group.id) ?? []).filter((index) => index < start || index >= end);
+    if (!near && apart.length === 0) return [];
+    return [{ place, rowsBefore, items: [...apart, ...items].sort((a, b) => a - b), apart }];
   });
+};
 
 /**
  * How far to scroll for what is at the upper edge to stay there when the list

@@ -30,7 +30,7 @@ import { ImageContent } from '../src/app/components/message/content/ImageContent
 import { MSticker } from '../src/app/components/message/MsgTypeRenderers';
 import { Image as MediaImage } from '../src/app/components/media/Image';
 import { Reaction } from '../src/app/components/message/Reaction';
-import { EmojiGroupHolder } from '../src/app/components/emoji-board/EmojiBoard';
+import { BoardList } from '../src/app/components/emoji-board/EmojiBoard';
 import { EmojiGroup } from '../src/app/components/emoji-board/components/Group';
 import { CustomEmojiItem } from '../src/app/components/emoji-board/components/Item';
 import { packResourceStats } from '../src/app/utils/media/packMediaResource';
@@ -198,17 +198,13 @@ const api = {
     root.render(
       providers(
         <div style={{ width: '100%', maxWidth: 480, height: 420, display: 'flex' }} data-drawer>
-          <EmojiGroupHolder
-            contentScrollRef={drawerRef}
-            previewAtom={drawerPreview}
-            onGroupItemClick={() => undefined}
-          >
+          <BoardList scrollRef={drawerRef} pointedAtom={drawerPreview}>
             <EmojiGroup id="fixture" label="Fixture emoji">
               {pack.getImages(ImageUsage.Emoticon).map((item) => (
                 <CustomEmojiItem key={item.shortcode} image={item} />
               ))}
             </EmojiGroup>
-          </EmojiGroupHolder>
+          </BoardList>
         </div>
       )
     );

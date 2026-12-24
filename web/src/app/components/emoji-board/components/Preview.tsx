@@ -1,21 +1,18 @@
 import React from 'react';
-import { PrimitiveAtom, atom, useAtomValue } from 'jotai';
+import { PrimitiveAtom, useAtomValue } from 'jotai';
 import { Text } from 'folds';
 import { EmojiItemInfo, EmojiType } from '../types';
 import { PackPicture } from './Item';
 import * as css from './styles.css';
 
-export type PreviewData = Pick<EmojiItemInfo, 'type' | 'data' | 'shortcode'>;
+/** The item that is pointed at. */
+export type PointedAtom = PrimitiveAtom<Omit<EmojiItemInfo, 'label'> | undefined>;
 
-export const createPreviewDataAtom = (initial?: PreviewData) =>
-  atom<PreviewData | undefined>(initial);
-
-type PreviewProps = { previewAtom: PrimitiveAtom<PreviewData | undefined> };
 /** The line at the bottom: the item pointed at, with its shortcode. */
-export function Preview({ previewAtom }: PreviewProps) {
-  const shown = useAtomValue(previewAtom);
-  if (!shown) return null;
-  const { type, data, shortcode } = shown;
+export function Preview({ pointedAtom }: { pointedAtom: PointedAtom }) {
+  const pointed = useAtomValue(pointedAtom);
+  if (!pointed) return null;
+  const { type, data, shortcode } = pointed;
   return (
     <div className={css.Preview}>
       <div className={css.PreviewEmoji}>

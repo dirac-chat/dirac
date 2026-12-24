@@ -861,8 +861,13 @@ check('an emoji with the focus keeps it while the board is scrolled', {}, async 
   await page.mouse.wheel(0, 9000);
   await board.quiet();
   assert.equal(await board.focus(), 'many_0003 emoji');
+  // The keys go on from it, and the list goes back there; also with many at once.
   await page.keyboard.press('ArrowLeft');
-  assert.notEqual(await board.focus(), 'nothing');
+  assert.equal(await board.focus(), 'many_0002 emoji');
+  await page.mouse.wheel(0, 9000);
+  await board.quiet();
+  for (let i = 0; i < 40; i += 1) await page.keyboard.press('ArrowRight');
+  assert.equal(await board.focus(), 'many_0042 emoji');
   await board.item('many_0003').focus();
   await page.keyboard.press('Enter');
   assert.deepEqual((await board.told())[0], [

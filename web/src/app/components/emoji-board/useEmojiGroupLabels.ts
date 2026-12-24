@@ -1,15 +1,15 @@
-import { EmojiGroupId } from '../../plugins/emoji';
+import type { EmojiGroupId } from '../../plugins/emoji';
 
-const LABELS: Record<EmojiGroupId, string> = {
-  [EmojiGroupId.People]: 'Smileys & People',
-  [EmojiGroupId.Nature]: 'Animals & Nature',
-  [EmojiGroupId.Food]: 'Food & Drinks',
-  [EmojiGroupId.Activity]: 'Activity',
-  [EmojiGroupId.Travel]: 'Travel & Places',
-  [EmojiGroupId.Object]: 'Objects',
-  [EmojiGroupId.Symbol]: 'Symbols',
-  [EmojiGroupId.Flag]: 'Flags',
+const ofKind: Readonly<Record<EmojiGroupId, string>> = {
+  People: 'Smileys & People',
+  Nature: 'Animals & Nature',
+  Food: 'Food & Drinks',
+  Activity: 'Activity',
+  Travel: 'Travel & Places',
+  Object: 'Objects',
+  Symbol: 'Symbols',
+  Flag: 'Flags',
 };
 
-/** What each group of ordinary emoji is called. */
-export const useEmojiGroupLabels = () => LABELS;
+/** What each kind of ordinary emoji is called. */
+export const useEmojiGroupLabels = () => ofKind;

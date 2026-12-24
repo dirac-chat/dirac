@@ -6,13 +6,15 @@ import { EmojiItemInfo, EmojiType } from '../types';
 import * as css from './styles.css';
 
 /** What the element of an item says it is; undefined for any other element. */
-export const getEmojiItemInfo = (element: Element): EmojiItemInfo | undefined => {
-  const type = element.getAttribute('data-emoji-type');
-  const data = element.getAttribute('data-emoji-data');
-  const shortcode = element.getAttribute('data-emoji-shortcode');
-  const label = element.getAttribute('title');
-  if (!type || !data || !shortcode || !label) return undefined;
-  return { type: type as EmojiType, data, shortcode, label };
+export const readItem = ({ dataset, title }: HTMLElement): EmojiItemInfo | undefined => {
+  const { emojiType, emojiData, emojiShortcode } = dataset;
+  if (!emojiType || !emojiData || !emojiShortcode || !title) return undefined;
+  return {
+    type: emojiType as EmojiType,
+    data: emojiData,
+    shortcode: emojiShortcode,
+    label: title,
+  };
 };
 
 const PICTURES = { 24: css.SidebarPicture, 32: css.EmojiPicture, 96: css.StickerPicture };

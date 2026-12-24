@@ -301,6 +301,24 @@ function Nothing({ title, children }: { title: string; children: string }) {
   );
 }
 
+/** At the foot: what the prefixes are for, and which keys open the search. */
+function Hints() {
+  const key = (name: string) => <b>{name}</b>;
+  return (
+    <Box direction="Column" shrink="No">
+      <Line size="300" />
+      <Text
+        priority="300"
+        size="T200"
+        style={{ margin: `${config.space.S200} auto`, padding: `0 ${config.space.S200}` }}
+      >
+        Type {key('#')} for rooms, {key('@')} for DMs and {key('*')} for spaces. Hotkey:{' '}
+        {key(`${modKeyLabel()} + k`)}
+      </Text>
+    </Box>
+  );
+}
+
 type SearchContentProps = {
   requestClose: () => void;
   /** Takes the pick, instead of the room being opened. */
@@ -471,17 +489,7 @@ export function SearchContent({
       <Box grow="Yes" style={{ minHeight: 0 }}>
         {drawList()}
       </Box>
-      {!phone && (
-        <>
-          <Line size="300" />
-          <Box shrink="No" justifyContent="Center" style={{ padding: config.space.S200 }}>
-            <Text size="T200" priority="300">
-              Type <b>#</b> for rooms, <b>@</b> for DMs and <b>*</b> for spaces. Hotkey:{' '}
-              <b>{modKeyLabel()} + k</b>
-            </Text>
-          </Box>
-        </>
-      )}
+      {!phone && <Hints />}
     </>
   );
 }

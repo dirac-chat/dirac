@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import { CompactEmoji, fromUnicodeToHexcode } from 'emojibase';
+import {
+  CompactEmoji,
+  fromCodepointToUnicode,
+  fromHexcodeToCodepoint,
+  fromUnicodeToHexcode,
+} from 'emojibase';
 import { compiledEmojiShortcodes } from './emoji-shortcodes.data';
 
 // The names of all emoji are part of the start of the app; what the board and
@@ -124,13 +129,8 @@ export const useEmojiCatalog = (enabled = true): EmojiCatalog | undefined => {
 
 // One emoji without the whole data
 
-const hexcodeOf = (text: string): string =>
-  Array.from(text, (character) =>
-    (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')
-  ).join('-');
-
 const charactersOf = (hexcode: string): string =>
-  String.fromCodePoint(...hexcode.split('-').map((part) => parseInt(part, 16)));
+  fromCodepointToUnicode(fromHexcodeToCodepoint(hexcode));
 
 const withoutSelectors = (hexcode: string): string => hexcode.replace(/-FE0F/g, '');
 
@@ -201,7 +201,7 @@ export const lookupRecentNativeEmoji = (normalizedKey: string): IEmoji | undefin
   if (loaded) return loaded.nativeEmojiByKey.get(normalizedKey);
   const before = known.get(normalizedKey);
   if (before) return before;
-  const key = hexcodeOf(normalizedKey);
+  const key = fromUnicodeToHexcode(normalizedKey, false);
   const emoji = plainEmoji(key) ?? tonedEmoji(key);
   if (emoji) known.set(normalizedKey, emoji);
   return emoji;

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { textScale } from '../../utils/textScale';
-import { getEmojiItemInfo } from './components/Item';
+import { readItem } from './components/Item';
 import {
   BoardGroup,
   BoardLayout,
@@ -19,11 +19,11 @@ const STEP = 100;
 type Held = { group: string; key: string };
 const sameHeld = (a?: Held, b?: Held) => a?.group === b?.group && a?.key === b?.key;
 
-/** The item with the focus: it is kept while it is out of sight, or the focus would be nowhere. */
+/** The item with the focus: it is kept while it is out of sight, for the keys to go on from it. */
 const heldIn = (scroller: HTMLElement): Held | undefined => {
   const { activeElement } = document;
   const group = scroller.contains(activeElement) && activeElement?.closest('[data-group-id]');
-  const info = group && activeElement && getEmojiItemInfo(activeElement);
+  const info = group && activeElement instanceof HTMLElement && readItem(activeElement);
   return info
     ? { group: group.getAttribute('data-group-id') ?? '', key: itemKey(info.data, info.shortcode) }
     : undefined;
@@ -99,9 +99,12 @@ export const useBoardView = (groups: BoardGroup[], itemSize: number, start: stri
     // Drawn at once, before the browser shows a place where nothing is yet.
     const onScroll = () => flushSync(look);
     scroller.addEventListener('scroll', onScroll, { passive: true });
+    // A key can move the focus on before the list has scrolled there.
+    scroller.addEventListener('focusin', look);
     return () => {
       observer.disconnect();
       scroller.removeEventListener('scroll', onScroll);
+      scroller.removeEventListener('focusin', look);
     };
   }, [look]);
 

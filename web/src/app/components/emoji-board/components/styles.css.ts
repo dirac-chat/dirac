@@ -8,18 +8,28 @@ import {
   STICKER_SIZE,
 } from '../boardLayout';
 
+/** The colors of what lies on the page, and of what lies on that. */
+const surface = (role: 'Surface' | 'SurfaceVariant') => ({
+  color: color[role].OnContainer,
+  backgroundColor: color[role].Container,
+});
+const square = (size: number) => ({ width: toRem(size), height: toRem(size) });
+/** An emoji as text, or the name that stands in for a picture. */
+const glyph = { lineHeight: toRem(32), fontSize: toRem(32) };
+
 /** The board by itself. In a sheet the sheet takes its frame off (`Drawer.css.ts`). */
 export const Base = style({
+  ...surface('Surface'),
   display: 'flex',
+  overflow: 'hidden',
   width: toRem(432),
   maxWidth: `calc(100vw - ${toRem(32)})`,
   height: toRem(450),
-  overflow: 'hidden',
-  backgroundColor: color.Surface.Container,
-  color: color.Surface.OnContainer,
-  border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
-  borderRadius: config.radii.R400,
   boxShadow: config.shadow.E200,
+  borderRadius: config.radii.R400,
+  borderStyle: 'solid',
+  borderWidth: config.borderWidth.B300,
+  borderColor: color.Surface.ContainerLine,
 });
 /** The board as a part of the page: it fills its place. */
 export const BaseInline = style({
@@ -57,6 +67,7 @@ export const Group = style({
   padding: `${toRem(GROUP_PADDING)} 0`,
 });
 export const GroupName = style({
+  ...surface('SurfaceVariant'),
   position: 'sticky',
   top: config.space.S200,
   zIndex: 1,
@@ -64,10 +75,8 @@ export const GroupName = style({
   // In the middle; one too long to break begins at the edge.
   margin: '0 auto',
   minHeight: toRem(NAME_HEIGHT),
-  padding: `${config.space.S100} ${config.space.S200}`,
   borderRadius: config.radii.Pill,
-  backgroundColor: color.SurfaceVariant.Container,
-  color: color.SurfaceVariant.OnContainer,
+  padding: `${config.space.S100} ${config.space.S200}`,
 });
 /** An unseen name in the list, to try out how high one is. */
 export const NameGauge = style({ position: 'absolute', top: 0, left: 0, visibility: 'hidden' });
@@ -86,51 +95,42 @@ const Item = style([
   DefaultReset,
   FocusOutline,
   {
+    ...glyph,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
-    // Of an emoji, and of the name that stands in for a picture.
-    fontSize: toRem(32),
-    lineHeight: toRem(32),
-    borderRadius: config.radii.R400,
     cursor: 'pointer',
+    borderRadius: config.radii.R400,
     ':hover': { backgroundColor: color.Surface.ContainerHover },
   },
 ]);
-export const EmojiItem = style([Item, { width: toRem(EMOJI_SIZE), height: toRem(EMOJI_SIZE) }]);
-export const StickerItem = style([
-  Item,
-  { width: toRem(STICKER_SIZE), height: toRem(STICKER_SIZE) },
-]);
+export const EmojiItem = style([Item, square(EMOJI_SIZE)]);
+export const StickerItem = style([Item, square(STICKER_SIZE)]);
 
 export const Preview = style({
+  ...surface('SurfaceVariant'),
   display: 'flex',
   alignItems: 'center',
   gap: config.space.S300,
   flexShrink: 0,
   height: toRem(48),
-  margin: `0 ${config.space.S300} ${config.space.S300}`,
   padding: config.space.S200,
+  margin: `0 ${config.space.S300} ${config.space.S300}`,
   borderRadius: config.radii.R400,
-  backgroundColor: color.SurfaceVariant.Container,
-  color: color.SurfaceVariant.OnContainer,
 });
 export const PreviewEmoji = style({
+  ...square(32),
+  ...glyph,
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
   // Beside a long shortcode it gives way, too.
   minWidth: 0,
-  width: toRem(32),
-  height: toRem(32),
-  fontSize: toRem(32),
-  lineHeight: toRem(32),
 });
 
 /** A picture of a pack, once it is there; until then its name takes the place it needs. */
-const picture = (size: number) =>
-  style({ width: toRem(size), height: toRem(size), objectFit: 'contain' });
+const picture = (size: number) => style({ ...square(size), objectFit: 'contain' });
 export const SidebarPicture = picture(24);
 export const EmojiPicture = picture(32);
 export const StickerPicture = picture(96);
@@ -167,6 +167,7 @@ export const NoStickerPacks = style({
   display: 'flex',
   flexDirection: 'column',
   alignItems: 'center',
-  gap: config.space.S300,
+  textAlign: 'center',
   padding: `${toRem(60)} ${config.space.S500}`,
 });
+export const NoStickerPacksIcon = style({ marginBottom: config.space.S300 });

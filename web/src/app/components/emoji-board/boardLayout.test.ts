@@ -122,17 +122,48 @@ test('what a search found is drawn whole', () => {
 test('the item with the focus stays drawn wherever the board is scrolled to', () => {
   const both = layout(group('a', numbered('a', 700)), group('b', numbered('b', 7000)));
   const held = { group: 'a', key: keyOf('a3') };
-  // Its group is far: nothing else of it is drawn.
+  // Its group is far: nothing of it is drawn but the item and those the keys go to next.
   const [far, near] = drawnGroups(both, 30_000, 400, held);
-  assert.deepEqual([far.place.group.id, far.items, far.held], ['a', [3], 3]);
-  assert.equal(near.held, undefined);
+  assert.deepEqual([far.place.group.id, far.items, far.apart], ['a', [2, 3, 4], [2, 3, 4]]);
+  assert.deepEqual(near.apart, []);
   // In its group, further down: beside the rows there, in their order.
   const [within] = drawnGroups(both, 3000, 400, held);
-  assert.deepEqual([within.items[0], within.held], [3, 3]);
-  assert.ok(within.items[1] > 7);
+  assert.deepEqual(
+    [within.items.slice(0, 3), within.apart],
+    [
+      [2, 3, 4],
+      [2, 3, 4],
+    ]
+  );
+  assert.ok(within.items[3] > 7);
   // Among what is drawn it is an item like the others; one that is gone is none.
-  assert.equal(drawnGroups(both, 0, 400, held)[0].held, undefined);
+  assert.deepEqual(drawnGroups(both, 0, 400, held)[0].apart, []);
   assert.equal(drawnGroups(both, 30_000, 400, { ...held, key: 'gone' }).length, 1);
+});
+
+test('beside the first and the last item of a group are those of other groups', () => {
+  const some = layout(
+    group('a', numbered('a', 70)),
+    group('none', []),
+    group('b', ['b0']),
+    group('c', numbered('c', 7000))
+  );
+  const apart = (of: string, name: string, scrolled = 30_000) =>
+    drawnGroups(some, scrolled, 400, { group: of, key: keyOf(name) })
+      .filter((drawn) => drawn.apart.length > 0)
+      .map((drawn) => [drawn.place.group.id, drawn.apart]);
+  assert.deepEqual(apart('a', 'a0'), [['a', [0, 1]]]);
+  assert.deepEqual(apart('b', 'b0'), [
+    ['a', [69]],
+    ['b', [0]],
+    ['c', [0]],
+  ]);
+  assert.deepEqual(apart('c', 'c0'), [
+    ['b', [0]],
+    ['c', [0, 1]],
+  ]);
+  // After the last of all there is none.
+  assert.deepEqual(apart('c', 'c6999', 10_000), [['c', [6998, 6999]]]);
 });
 
 test('what is in sight stays where it is when the list changes', () => {

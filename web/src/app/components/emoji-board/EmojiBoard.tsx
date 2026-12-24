@@ -1,6 +1,7 @@
 import React, {
   FocusEventHandler,
   MouseEventHandler,
+  MouseEvent as ReactMouseEvent,
   ReactNode,
   RefObject,
   useCallback,
@@ -8,7 +9,7 @@ import React, {
   useMemo,
   useRef,
 } from 'react';
-import { PrimitiveAtom, useSetAtom } from 'jotai';
+import { atom, useSetAtom } from 'jotai';
 import { FocusTrap } from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
 import classNames from 'classnames';
@@ -44,15 +45,14 @@ import {
   GroupButton,
   GroupName,
   NoStickerPacks,
+  PointedAtom,
   Preview,
-  PreviewData,
   SearchInput,
   Sidebar,
   SidebarDivider,
   SidebarKinds,
   StickerItem,
-  createPreviewDataAtom,
-  getEmojiItemInfo,
+  readItem,
 } from './components';
 import { EmojiBoardTab, EmojiItemInfo, EmojiType } from './types';
 import { useBoardView } from './useBoardView';
@@ -69,33 +69,31 @@ const PREVIEW_DELAY_MS = 200;
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = { matchOptions: { contain: true } };
 
-type EmojiGroupHolderProps = {
-  contentScrollRef: RefObject<HTMLDivElement | null>;
-  previewAtom: PrimitiveAtom<PreviewData | undefined>;
-  children?: ReactNode;
-  onGroupItemClick: MouseEventHandler;
+/** The item an event came from. */
+const itemOf = (target: EventTarget) => {
+  const button = target instanceof Element && target.closest('button');
+  return button ? readItem(button) : undefined;
 };
-/** What scrolls in the board. It tells the line at the bottom which item is pointed at. */
-export function EmojiGroupHolder({
-  contentScrollRef,
-  previewAtom,
-  children,
-  onGroupItemClick,
-}: EmojiGroupHolderProps) {
-  const setPreview = useSetAtom(previewAtom);
+
+type BoardListProps = {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  /** Is told which item is pointed at. */
+  pointedAtom: PointedAtom;
+  onItemClick?: (item: EmojiItemInfo, evt: ReactMouseEvent) => void;
+  children: ReactNode;
+};
+/** What scrolls in the board. */
+export function BoardList({ scrollRef, pointedAtom, onItemClick, children }: BoardListProps) {
+  const setPointed = useSetAtom(pointedAtom);
   const show = useCallback(
     ({ type, data, shortcode }: EmojiItemInfo) =>
-      setPreview((shown) =>
+      setPointed((shown) =>
         shown?.data === data && shown.shortcode === shortcode ? shown : { type, data, shortcode }
       ),
-    [setPreview]
+    [setPointed]
   );
   const showSoon = useThrottle(show, { wait: PREVIEW_DELAY_MS });
 
-  const itemOf = (target: EventTarget) => {
-    const button = target instanceof Element && target.closest('button');
-    return button ? getEmojiItemInfo(button) : undefined;
-  };
   const onMouseMove: MouseEventHandler = (evt) => {
     const item = itemOf(evt.target);
     if (item) showSoon(item);
@@ -104,17 +102,21 @@ export function EmojiGroupHolder({
     const item = itemOf(evt.target);
     if (item) show(item);
   };
+  const onClick: MouseEventHandler = (evt) => {
+    const item = itemOf(evt.target);
+    if (item) onItemClick?.(item, evt);
+  };
 
   return (
     <Scroll
-      ref={contentScrollRef}
+      ref={scrollRef}
       className={css.Groups}
       size="400"
       hideTrack
       onKeyDown={preventScrollWithArrowKey}
       onMouseMove={onMouseMove}
       onFocus={onFocus}
-      onClick={onGroupItemClick}
+      onClick={onClick}
     >
       {children}
     </Scroll>
@@ -123,12 +125,12 @@ export function EmojiGroupHolder({
 
 type DrawnItemsProps = { drawn: DrawnGroup; layout: BoardLayout; sticker: boolean };
 function DrawnItems({ drawn, layout, sticker }: DrawnItemsProps) {
-  const { place, rowsBefore, items, held } = drawn;
+  const { place, rowsBefore, items, apart } = drawn;
   const { itemSize, perRow } = layout;
   const { group, boxTop, rows } = place;
 
   /** Where an item stands that is not among the drawn rows; a last row is in the middle. */
-  const heldStyle = (index: number) => {
+  const apartStyle = (index: number) => {
     const row = Math.floor(index / perRow);
     const inRow = Math.min(perRow, group.items.length - row * perRow);
     const left = (index % perRow) + (perRow - inRow) / 2;
@@ -140,7 +142,7 @@ function DrawnItems({ drawn, layout, sticker }: DrawnItemsProps) {
   };
   const drawItem = (item: BoardItem, index: number) => {
     const key = group.keys[index];
-    const style = index === held ? heldStyle(index) : undefined;
+    const style = apart.includes(index) ? apartStyle(index) : undefined;
     if (!('url' in item)) return <EmojiItem key={key} emoji={item} style={style} />;
     const ImageItem = sticker ? StickerItem : CustomEmojiItem;
     return <ImageItem key={key} image={item} style={style} />;
@@ -219,11 +221,8 @@ const useKindGroups = () => {
   );
 };
 
-const SLIGHT_SMILE: PreviewData = {
-  type: EmojiType.Emoji,
-  data: '🙂',
-  shortcode: 'slight_smile',
-};
+/** Stands in the line at the bottom before anything is pointed at. */
+const SLIGHT_SMILE = { type: EmojiType.Emoji, data: '🙂', shortcode: 'slight_smile' };
 
 export type EmojiBoardProps = {
   tab?: EmojiBoardTab;
@@ -293,8 +292,8 @@ function Contents({
     sticker ? STICKER_SIZE : EMOJI_SIZE,
     `${tab} ${result?.query ?? ''}`
   );
-  const previewAtom = useMemo(
-    () => createPreviewDataAtom(sticker ? undefined : SLIGHT_SMILE),
+  const pointedAtom: PointedAtom = useMemo(
+    () => atom(sticker ? undefined : SLIGHT_SMILE),
     [sticker]
   );
 
@@ -303,10 +302,7 @@ function Contents({
       (item): item is PackImageReader =>
         'url' in item && item.url === data && item.shortcode === shortcode
     );
-  const onItemClick: MouseEventHandler = (evt) => {
-    const button = evt.target instanceof Element && evt.target.closest('button');
-    const item = button ? getEmojiItemInfo(button) : undefined;
-    if (!item) return;
+  const pick = (item: EmojiItemInfo, evt: ReactMouseEvent) => {
     // Some hosts close a board themselves once a sticker is on its way.
     let stays = evt.shiftKey || evt.altKey;
     if (item.type === EmojiType.Sticker) {
@@ -319,7 +315,7 @@ function Contents({
     }
     if (!stays) requestClose();
   };
-  const onTextReaction = (text: string) => {
+  const sendText = (text: string) => {
     onCustomEmojiSelect?.(text, text);
     requestClose();
   };
@@ -340,10 +336,9 @@ function Contents({
         <>
           {onTabChange && <EmojiBoardTabs tab={tab} onTabChange={onTabChange} />}
           <SearchInput
-            query={result?.query}
-            allowTextCustomEmoji={allowTextCustomEmoji}
-            onChange={(evt) => searchSoon(evt.target.value)}
-            onTextReactionSelect={onTextReaction}
+            onType={searchSoon}
+            searching={!!result?.query}
+            sendText={allowTextCustomEmoji ? sendText : undefined}
           />
         </>
       }
@@ -378,11 +373,7 @@ function Contents({
         )
       }
     >
-      <EmojiGroupHolder
-        contentScrollRef={scrollRef}
-        previewAtom={previewAtom}
-        onGroupItemClick={onItemClick}
-      >
+      <BoardList scrollRef={scrollRef} pointedAtom={pointedAtom} onItemClick={pick}>
         <div ref={listRef} style={{ position: 'relative', height: toRem(layout.height) }}>
           <GroupName ref={gaugeRef} className={css.NameGauge} />
           {drawn.map((group) => (
@@ -395,8 +386,8 @@ function Contents({
           ))}
         </div>
         {sticker && packs.length === 0 && <NoStickerPacks />}
-      </EmojiGroupHolder>
-      <Preview previewAtom={previewAtom} />
+      </BoardList>
+      <Preview pointedAtom={pointedAtom} />
     </EmojiBoardLayout>
   );
 }
