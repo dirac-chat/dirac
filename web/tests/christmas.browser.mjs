@@ -390,7 +390,7 @@ await mainViewSuite((check) => {
     await page.evaluate(() => {
       window.location.hash = '/home/';
     });
-    await page.getByText('Welcome to Dirac').waitFor();
+    await page.getByTestId('start-page').waitFor();
     await eventually(
       async () => (await snowfall(view)).heaps.composer ?? 0,
       0,
@@ -417,7 +417,7 @@ await mainViewSuite((check) => {
         );
 
         await page.getByRole('button', { name: 'Invite Member' }).click();
-        await page.getByText('User ID', { exact: true }).waitFor();
+        await page.getByRole('dialog', { name: 'Invite people' }).waitFor();
         await looked(view);
         assert.deepEqual(await bare(view), [], 'behind it');
         assert.equal(await page.locator('[data-snow=fall][data-same]').count(), all, 'the same');
