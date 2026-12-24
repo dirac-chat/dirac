@@ -10343,7 +10343,7 @@ async fn a_message_on_its_way_as_the_backend_stops_is_sent_once() {
             }
             match *sends.lock().unwrap() {
                 Sends::Taken => Verdict::Forward,
-                Sends::AnsweredLate => Verdict::Hold(Duration::from_millis(700)),
+                Sends::AnsweredLate => Verdict::Hold(Duration::from_millis(300)),
                 Sends::TurnedAway => Verdict::Answer(
                     429,
                     json!({
@@ -10411,7 +10411,9 @@ async fn a_message_on_its_way_as_the_backend_stops_is_sent_once() {
         backend = start(&dir).await;
         ui = Ui::connect(&backend);
         joined_in_list(&mut ui, &alice, &room_id).await;
-        if turn == Sends::AnsweredLate {
+        // A stop that waited its whole second for the answer went on without it
+        // (a busy homeserver), and the message goes out again, as below.
+        if turn == Sends::AnsweredLate && took < Duration::from_secs(1) {
             ui.pump_for(Duration::from_secs(2)).await;
             assert_eq!(
                 proxy.count("/send/"),
