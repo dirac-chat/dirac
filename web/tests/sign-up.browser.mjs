@@ -43,7 +43,21 @@ const fill = async (view, more = {}) => {
     await view.page.getByLabel(label, { exact: true }).fill(value);
   }
 };
-const register = (view) => view.button('Register').click();
+/**
+ * Presses Register. Firefox under Playwright now and then does not hand the
+ * page a press that follows the typing at once, only its end: that one is made
+ * again. One that the page had is not, whatever came of it.
+ */
+const register = async (view) => {
+  await view.page.evaluate(() => {
+    window.pressed = false;
+    window.addEventListener('pointerdown', () => (window.pressed = true), true);
+  });
+  await view.button('Register').click();
+  if (await view.page.evaluate(() => window.pressed)) return;
+  console.log('The page did not get the press on Register: pressed again');
+  await view.button('Register').click();
+};
 const accept = (view) => view.page.getByLabel("I accept the homeserver's terms").check();
 
 /** The accounts signed in, whatever login is still open. */
