@@ -23,6 +23,7 @@ import {
 } from './support/homeserver.mjs';
 import { extraKeys } from './support/backupKeys.mjs';
 import { closeDevices, keysState, openDevices, watchShield } from './support/messageKeys.mjs';
+import { settingsOf } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -320,7 +321,9 @@ const run = async () => {
   });
   await second.reload();
   await eventually(async () => asked > 1, PATIENCE);
-  // The status is opened while the backup's answer waits; then it is sent.
+  // The settings were open and are again; the status shows while the backup's
+  // answer waits, which is then sent.
+  await settingsOf(second).waitFor(PATIENCE);
   await openDevices(second, PATIENCE);
   assert.equal(await keysState(second), 'loading');
   holding = undefined;

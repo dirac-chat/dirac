@@ -483,6 +483,7 @@ const run = async (page) => {
   assert.equal(await openAccount(), other.userId);
   console.log('CASE a foldable’s width: the dialog has the row: pass');
   await page.setViewportSize({ width: 390, height: 844 });
+  await sleep(500);
 
   // Signed out elsewhere: shown so, not chosen.
   assert.equal(await switchTo(me.userId, { kind: 'room', roomId: quay }), 'opened');

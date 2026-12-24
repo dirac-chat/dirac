@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, goOnUnverified, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
+import { closeSettings, openRoomSettings } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -110,13 +111,11 @@ try {
 
   // The encrypted room is picked for the index, with all of its history.
   await openRoom(vault, 'Vault');
-  await page.getByTestId('account-tab').click();
-  await button('Search').click();
-  await page.getByText('Index a Room', { exact: true }).click(PATIENCE);
-  const picker = page.getByTestId('index-room-picker');
-  await picker.locator(`[data-room-id="${vault}"]`).click(PATIENCE);
-  await picker.waitFor({ state: 'detached', ...PATIENCE });
-  await page.getByText(`${MESSAGES} indexed messages`, { exact: true }).waitFor(PATIENCE);
+  const settings = await openRoomSettings(page, 'Media & Search', PATIENCE);
+  await button('Fetch older messages for the index').click(PATIENCE);
+  await settings
+    .getByText(new RegExp(`^${MESSAGES} messages\\b.*\\. Everything is in\\.$`))
+    .waitFor(PATIENCE);
   // The index has asked for its last page.
   let asked = -1;
   await eventually(
@@ -127,7 +126,7 @@ try {
     },
     { ...PATIENCE, every: 2_000 }
   );
-  await page.keyboard.press('Escape');
+  await closeSettings(page, PATIENCE);
 
   // Its mentions are there down to the oldest, and the homeserver is asked
   // for none of it.
