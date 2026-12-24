@@ -1341,10 +1341,18 @@ check(
         room: ASTRO,
         muted,
       });
+    // What stands under the switch, which says whose the mute is.
+    const namesThisDevice = () =>
+      mute.evaluate((one) => {
+        const does = document.getElementById(one.getAttribute('aria-describedby') ?? '');
+        return /on this device/.test(does?.textContent ?? '');
+      });
     await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
+    assert.equal(await namesThisDevice(), true, 'a mute made here would stay here');
     const before = await here();
     await elsewhere(true);
     await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    assert.equal(await namesThisDevice(), false, 'this one is the account’s');
     assert.equal(
       await settings.getByRole('switch', { name: 'Let @room notify you' }).isDisabled(),
       true
@@ -1367,6 +1375,7 @@ check(
     // A mute made here goes nowhere.
     await mute.click();
     await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    assert.equal(await namesThisDevice(), true);
     assert.equal((await asked(page, 'notifications.muteRoom')).length, 1);
     await done();
   }
