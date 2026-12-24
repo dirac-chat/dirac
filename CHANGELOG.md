@@ -4,6 +4,68 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Settings across devices
+
+- Your theme, chat layout and other preferences now follow you to other devices. Zoom, time zone and notification sounds stay local.
+- If a device has different settings, you can use the synced settings or keep that device separate.
+- When you start syncing a device, Dirac adds its keywords to the ones already on your account.
+- Dirac keeps stricter privacy choices you made in older versions, such as turning off read receipts or disabling link previews in encrypted rooms.
+- Choose which account stores shared preferences. Each account keeps its own keywords, alert levels and privacy settings.
+- Dirac encrypts settings such as keywords and read receipt preferences so only your verified devices can read them.
+
+### Room notifications
+
+- Choose alerts for messages, mentions and keywords from a room's Notifications menu. On phones, it opens a full page.
+- Each option explains what it does. "Usual" shows which of your general settings apply.
+- Rooms muted in another app stay muted here even with room sync off. Unmuting one here lifts the mute on your account too.
+- Unread and mention counts update when a message or an edit is deleted.
+- When several messages arrive at once, unread counts stay accurate and you get a notification for each message that matches your settings.
+- On desktop and web, message alerts sound at most once a second per account.
+- "Mark as Read" for a space or several rooms now includes replies in threads.
+- Tapping or clicking a notification opens the right account even if it's still loading or the Android app was closed.
+- When you reconnect, Dirac alerts you to invitations that arrived while you were offline.
+
+### Emoji and stickers
+
+- Use "Add to your pack" to save custom emoji and stickers from messages and reactions.
+- In the picker, right-click or press and hold a custom emoji or sticker to see it before adding it.
+- Dirac shows similar pictures already in your pack and suggests a new name if the original is taken.
+
+### Profiles and verification
+
+- When names look alike, user IDs help you tell people apart in chats, calls, notifications, search results and lists of people.
+- A room's pinned messages and mentions now show each sender's current profile picture.
+- You can scroll to the end of a long member list without jumps or sudden stops.
+- If someone's identity changes after you verify them, Dirac offers "Verify Again" on their profile and in encrypted rooms you share.
+- Messages in those rooms wait on your device. Verify again to send them automatically, or choose "Send Anyway" or "Delete".
+- Dirac asks before you join a call in one of those rooms.
+- If their identity changes during a call, Dirac alerts you without interrupting the call. You decide whether to share new call keys with them.
+- You can still invite them to an encrypted room. The invite window and their profile tell you when Dirac is waiting for your approval to share earlier messages.
+- When someone you previously verified invites you to a room, you can read the history they share even if you reset encryption on the device you're using.
+
+### Messages and calls
+
+- If a message reaches the room but still looks unsent, Dirac now sends any edits or deletions to the room when you reconnect.
+- If you close the thread list and reopen it right away, your threads stay in view.
+- Dirac now loads missing messages from just before you joined a room.
+- New devices can read more of the encrypted messages sent just after sign-in, even when the server is slow to sync its device list.
+- On Android, messages that don't need new keys can still arrive in the background while your server has trouble syncing encryption keys.
+- Notices stay in the room they belong to, even if you can't post there. If you're elsewhere, they wait until you return.
+- You can see download progress and cancel downloads in rooms where you can't post.
+- If you resume an edit and the original message is gone, Dirac tells you where to find your text.
+- In Safari and the Mac app, the message box no longer disappears when you shorten a draft.
+- When you close a dialog, keyboard focus returns to the item whose menu you used, even in a slow browser.
+- Resizing the window or rotating a tablet no longer interrupts an account switch. Browser notifications you received before the resize still open the right page.
+- If you start creating a room or space from a space's room list, the form stays open when you rotate your phone.
+- If you open a room from a space and rotate your phone, press Back once to return to the space and again to reach Home.
+- The call window catches up when many changes happen in a room at once.
+
+### Double-clicks and double taps
+
+- Accept, Decline, Join and Unpin affect only the entry you chose.
+- In polls that allow several answers, the second click or tap no longer undoes your vote.
+- Dirac waits for a separate press to confirm actions like leaving a room, signing out or ending a poll.
+
 ## [v2.0.0-alpha.21] - 2026-12-24
 
 ### Home and new chats
