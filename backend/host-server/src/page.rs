@@ -227,8 +227,8 @@ pub(crate) async fn sign_out(
         .is_some_and(|r| r.https);
     if let Some(Session(token)) = request.extensions().get::<Session>() {
         let sessions = match server.tabs() {
-            Some(tabs) => tabs.of_one_browser(token),
-            None => vec![auth::Auth::session_key(token)],
+            Some(tabs) => tabs.of_one_browser(token, &server.auth),
+            None => [auth::Auth::session_key(token)].into(),
         };
         for session in sessions {
             server.end_session(session);

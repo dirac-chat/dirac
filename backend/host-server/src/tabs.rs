@@ -242,25 +242,25 @@ impl Tabs {
     }
 
     /// The keys of every session of the browser that has the session
-    /// `token`, over HTTP and over HTTPS: they end together.
-    pub(crate) fn of_one_browser(&self, token: &str) -> Vec<String> {
+    /// `token`, over HTTP and over HTTPS: they end together. `auth` has kept
+    /// which came after which.
+    pub(crate) fn of_one_browser(&self, token: &str, auth: &Auth) -> HashSet<String> {
         let key = Auth::session_key(token);
         let first = came_after(token).unwrap_or(&key).to_owned();
-        let after = self.plain(&first, |session| {
+        let mut all = self.plain(&first, |session| {
             session.ended = true;
             session.signed_out = true;
             std::mem::take(&mut session.after)
         });
-        let mut all = vec![key.clone()];
-        all.extend(after.into_iter().filter(|each| *each != key));
-        if first != key {
-            all.push(first);
-        }
+        all.extend(auth.sessions_after(&first));
+        all.extend([key, first]);
         all
     }
 
     /// Whether the browser that has the session `token` over HTTPS signed out
     /// over HTTP before it used this one since the app started: it ends now.
+    /// For one whose kept record does not say what it came after, as an
+    /// earlier version of the app has written the sessions since.
     pub(crate) fn signed_out(&self, token: &str) -> bool {
         came_after(token).is_some_and(|before| {
             let plain = self.plain.lock().unwrap();

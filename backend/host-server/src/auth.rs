@@ -139,6 +139,10 @@ struct Stored {
     /// When the browser was last given the cookie.
     #[serde(default)]
     refreshed: u64,
+    /// The key of the session it came after ([`Auth::new_session_after`]).
+    /// Versions before this field read the file without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -319,10 +323,21 @@ impl Auth {
                 created: time,
                 last_used: time,
                 refreshed: time,
+                after: came_after(&token).map(str::to_owned),
             },
         );
         self.save(&sessions);
         token
+    }
+
+    /// The keys of the sessions that came after the one with the key `before`.
+    pub(crate) fn sessions_after(&self, before: &str) -> Vec<String> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions
+            .iter()
+            .filter(|(_, session)| session.after.as_deref() == Some(before))
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     /// Ends every session.
@@ -516,6 +531,45 @@ mod tests {
         std::fs::write(&file, old).unwrap();
         let older = Auth::new("a secret, long enough here", file);
         assert!(older.check(&token));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Which session came after which is kept with them, in a file that
+    /// versions before that read as they did.
+    #[test]
+    fn a_session_is_kept_with_the_one_it_came_after() {
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Before {
+            secret: String,
+            sessions: HashMap<String, BeforeStored>,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct BeforeStored {
+            created: u64,
+            last_used: u64,
+            #[serde(default)]
+            refreshed: u64,
+        }
+        let dir = dir();
+        let file = dir.join("sessions.json");
+        let auth = Auth::new("a secret, long enough here", file.clone());
+        let first = Auth::session_key(&auth.new_session());
+        // A file without such a session is as it was.
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("after"), "{text}");
+        let other = Auth::session_key(&auth.new_session());
+        let next = Auth::session_key(&auth.new_session_after(&first));
+
+        let read: Before = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(read.secret, auth.secret_tag);
+        for key in [&first, &other, &next] {
+            assert!(read.sessions.contains_key(key));
+        }
+        let again = Auth::new("a secret, long enough here", file);
+        assert_eq!(again.sessions_after(&first), [next]);
+        assert!(again.sessions_after(&other).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
