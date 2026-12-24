@@ -111,6 +111,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The message box no longer blinks when you open a room for the first time. Its buttons were off, and the one for polls missing, until what you may do in the room was known.
 - With the caret on an emoji, a mention or a command in the message box, as after one press of the left arrow behind it, what you type, paste or dictate is written beside it. It was dropped, and so was the first of several pasted lines.
 - On macOS, the message box no longer stops taking keys after a quotation mark, two hyphens or three dots, which the system replaces by typographic ones as you type.
+- An edit you leave open is kept like a draft: go to another room, a thread or a search result, or reload, and the message is open again with what you wrote. It was lost without a word. If the message was deleted or can no longer be edited meanwhile, Dirac says so and puts your words into the message box, and it says so when the message was changed.
 
 ### Everything else
 
