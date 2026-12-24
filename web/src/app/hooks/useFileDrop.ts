@@ -1,4 +1,4 @@
-import { useCallback, DragEventHandler, RefObject, useState, useEffect, useRef } from 'react';
+import { useCallback, RefObject, useState, useEffect, useRef } from 'react';
 import { getDataTransferFiles, getDataTransferFolders } from '../utils/dom';
 
 /** Takes the files that were dropped, and the names of the folders. */
@@ -9,9 +9,6 @@ const handDrop = (dataTransfer: DataTransfer, onDrop: OnDrop) => {
   const folders = getDataTransferFolders(dataTransfer);
   if (files.length + folders.length > 0) onDrop(files, folders);
 };
-
-export const useFileDropHandler = (onDrop: OnDrop): DragEventHandler =>
-  useCallback((evt) => handDrop(evt.dataTransfer, onDrop), [onDrop]);
 
 const isFileDrag = (dataTransfer: DataTransfer | null | undefined): boolean =>
   !!dataTransfer && Array.from(dataTransfer.types).includes('Files');

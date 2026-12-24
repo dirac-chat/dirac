@@ -78,20 +78,8 @@ export type IRoomCreateContent = {
   'm.federate'?: boolean;
 };
 
-export type MSpaceChildContent = {
-  via: string[];
-  order?: string;
-  suggested?: boolean;
-};
-
 /** The spaces that list a room, by the room. */
 export type RoomToParents = Map<string, Set<string>>;
-
-export type UnreadInfo = {
-  roomId: string;
-  total: number;
-  highlight: number;
-};
 
 export type Unread = {
   total: number;

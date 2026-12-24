@@ -1,5 +1,3 @@
-import { useCallback } from 'react';
-
 export type PowerLevelActions = 'invite' | 'redact' | 'kick' | 'ban' | 'historical';
 export type PowerLevelNotificationsAction = 'room';
 
@@ -87,15 +85,6 @@ export const readPowerLevel: ReadPowerLevelAPI = {
     }
     return DEFAULT_POWER_LEVELS.notifications[action];
   },
-};
-
-export const useGetMemberPowerLevel = (powerLevels: IPowerLevels) => {
-  const callback = useCallback(
-    (userId?: string): number => readPowerLevel.user(powerLevels, userId),
-    [powerLevels]
-  );
-
-  return callback;
 };
 
 /**

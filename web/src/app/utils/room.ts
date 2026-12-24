@@ -29,22 +29,6 @@ export const getAllParents = (roomToParents: RoomToParents, roomId: string): Set
   return found;
 };
 
-/** Adds a space to the parents of its rooms, in the map given. */
-export const mapParentWithChildren = (
-  roomToParents: RoomToParents,
-  roomId: string,
-  children: string[]
-): void => {
-  const around = getAllParents(roomToParents, roomId);
-  children.forEach((child) => {
-    // A space inside itself would be in no list of outermost spaces.
-    if (child === roomId || around.has(child)) return;
-    const parents = roomToParents.get(child);
-    if (parents) parents.add(roomId);
-    else roomToParents.set(child, new Set([roomId]));
-  });
-};
-
 /** The outermost of the spaces the room is in. */
 export const getOrphanParents = (roomToParents: RoomToParents, roomId: string): string[] =>
   Array.from(getAllParents(roomToParents, roomId)).filter(

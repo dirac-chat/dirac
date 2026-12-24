@@ -1,4 +1,4 @@
-import React, { ReactNode, useCallback, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useState } from 'react';
 import {
   Avatar,
   Badge,
@@ -24,39 +24,12 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { onEnterOrSpace } from '../../utils/keyboard';
 import { RoomType } from '../../../types/matrix/room';
 import { useJoinedRoomId } from '../../hooks/useJoinedRoomId';
-import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { useCommand } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import { RoomIdResult } from '../../../backend/protocol.gen';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { DIALOG_START } from '../../utils/dialogFocus';
-
-type GridColumnCount = '1' | '2' | '3';
-const getGridColumnCount = (gridWidth: number): GridColumnCount => {
-  if (gridWidth <= 498) return '1';
-  if (gridWidth <= 748) return '2';
-  return '3';
-};
-
-const setGridColumnCount = (grid: HTMLElement, count: GridColumnCount): void => {
-  grid.style.setProperty('grid-template-columns', `repeat(${count}, 1fr)`);
-};
-
-export function RoomCardGrid({ children }: { children: ReactNode }) {
-  const gridRef = useRef<HTMLDivElement>(null);
-
-  useElementSizeObserver(
-    useCallback(() => gridRef.current, []),
-    useCallback((width, _, target) => setGridColumnCount(target, getGridColumnCount(width)), [])
-  );
-
-  return (
-    <Box className={css.CardGrid} direction="Row" gap="400" wrap="Wrap" ref={gridRef}>
-      {children}
-    </Box>
-  );
-}
 
 export const RoomCardBase = as<'div'>(({ className, ...props }, ref) => (
   <Box

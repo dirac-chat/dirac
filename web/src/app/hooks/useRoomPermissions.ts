@@ -1,16 +1,10 @@
 import { useMemo } from 'react';
-import {
-  IPowerLevels,
-  PowerLevelActions,
-  PowerLevelNotificationsAction,
-  readPowerLevel,
-} from './usePowerLevels';
+import { IPowerLevels, PowerLevelActions, readPowerLevel } from './usePowerLevels';
 
 export type RoomPermissionsAPI = {
   event: (type: string, userId: string) => boolean;
   stateEvent: (type: string, userId: string) => boolean;
   action: (action: PowerLevelActions, userId: string) => boolean;
-  notificationAction: (action: PowerLevelNotificationsAction, userId: string) => boolean;
 };
 
 export const getRoomPermissionsAPI = (
@@ -34,12 +28,6 @@ export const getRoomPermissionsAPI = (
       if (creators.has(userId)) return true;
       const userPower = readPowerLevel.user(powerLevels, userId);
       const requiredPL = readPowerLevel.action(powerLevels, action);
-      return userPower >= requiredPL;
-    },
-    notificationAction: (action, userId) => {
-      if (creators.has(userId)) return true;
-      const userPower = readPowerLevel.user(powerLevels, userId);
-      const requiredPL = readPowerLevel.notification(powerLevels, action);
       return userPower >= requiredPL;
     },
   };

@@ -1,33 +1,6 @@
-import { createVar, style } from '@vanilla-extract/css';
+import { createVar } from '@vanilla-extract/css';
 import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
-import { color, config, DefaultReset, toRem } from 'folds';
-
-export const PowerColorBadge = style({
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  flexShrink: 0,
-  width: toRem(16),
-  height: toRem(16),
-  borderRadius: config.radii.Pill,
-  border: `${config.borderWidth.B300} solid ${color.Secondary.ContainerLine}`,
-  position: 'relative',
-});
-
-export const PowerColorBadgeNone = style({
-  selectors: {
-    '&::before': {
-      content: '',
-      display: 'inline-block',
-      width: '100%',
-      height: config.borderWidth.B300,
-      backgroundColor: color.Critical.Main,
-
-      position: 'absolute',
-      transform: `rotateZ(-45deg)`,
-    },
-  },
-});
+import { config, DefaultReset } from 'folds';
 
 const PowerIconSize = createVar();
 export const PowerIcon = recipe({

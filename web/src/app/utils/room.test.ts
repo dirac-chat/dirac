@@ -7,7 +7,6 @@ import {
   getMentionContent,
   getOrphanParents,
   getRoomIconSrc,
-  mapParentWithChildren,
   trimReplyFromBody,
   trimReplyFromFormattedBody,
 } from './room';
@@ -86,27 +85,6 @@ test('the outermost spaces of a room are those that are in no other', () => {
   two.set('!house', new Set(['!street', '!club']));
   assert.deepEqual(getOrphanParents(two, '!house').sort(), ['!club', '!town']);
   assert.deepEqual(getOrphanParents(places(), '!town'), []);
-});
-
-test("a space's rooms are added to the map given, beside the spaces they are in already", () => {
-  const map = places();
-  const street = map.get('!street');
-  mapParentWithChildren(map, '!club', ['!house', '!bar']);
-  assert.deepEqual(Array.from(map.get('!house') ?? []).sort(), ['!club', '!park', '!street']);
-  assert.deepEqual(Array.from(map.get('!bar') ?? []), ['!club']);
-  assert.equal(map.get('!street'), street, 'the others stay as they are');
-  // Listed again, a room is not in the space twice.
-  mapParentWithChildren(map, '!club', ['!bar']);
-  assert.deepEqual(Array.from(map.get('!bar') ?? []), ['!club']);
-  mapParentWithChildren(map, '!empty', []);
-  assert.equal(map.has('!empty'), false);
-});
-
-test('a space that lists one it is in does not become its parent', () => {
-  const map = places();
-  mapParentWithChildren(map, '!street', ['!town', '!shop']);
-  assert.equal(map.has('!town'), false);
-  assert.deepEqual(Array.from(map.get('!shop') ?? []), ['!street']);
 });
 
 test("a room's icon tells its kind and who may join", () => {
@@ -227,13 +205,6 @@ test('the spaces of a room come in its order, each before the next with all arou
     '!around third',
     '!around second',
   ]);
-});
-
-test('a space that lists itself does not get lost inside itself', () => {
-  const map = places();
-  mapParentWithChildren(map, '!town', ['!town', '!hall']);
-  assert.equal(map.has('!town'), false);
-  assert.deepEqual(getOrphanParents(map, '!hall'), ['!town']);
 });
 
 test('what only looks like the quote of a reply stays', () => {
