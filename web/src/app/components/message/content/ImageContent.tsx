@@ -173,6 +173,9 @@ function PictureTile({
         return <TileNote small>No connection. This loads by itself later.</TileNote>;
       case 'failed':
         return <TryAgainButton why="Failed to load image!" onClick={load} />;
+      case 'queued':
+        // Many are, in a long timeline, and what turns out of sight costs time too.
+        return null;
       default:
         if (covered) return null;
         if (!wait) return <AskButton label="View" icon={Icons.Photo} onClick={load} />;

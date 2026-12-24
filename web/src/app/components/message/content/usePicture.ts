@@ -52,6 +52,8 @@ type Reduction = { blob: Blob; shape: InlinePreviewShape };
 
 /** Where a picture stands while none is there to show. */
 export type PictureWait =
+  /** Its turn has not come. */
+  | 'queued'
   /** On its way for the first time. */
   | 'loading'
   /** It did not come, and is tried again by itself. */
@@ -361,8 +363,8 @@ export const usePicture = (
     again();
   }, [from, at, again]);
 
-  let wait: PictureWait = 'loading';
-  if (!failure || !spent) wait = retry.tries > 0 ? 'again' : 'loading';
+  let wait: PictureWait = load ? 'loading' : 'queued';
+  if (!failure || !spent) wait = retry.tries > 0 ? 'again' : wait;
   else if (failure.cause === 'too-large') wait = 'too-large';
   else if (failure.cause === 'not-a-picture') wait = 'no-picture';
   else if (retry.disconnected) wait = 'offline';
