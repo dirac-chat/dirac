@@ -84,11 +84,13 @@ export const useSpaceDrag = (
           return {};
         },
         onDragLeave: forget,
-        onDrop: ({ source, location }) => {
+        // Where the line shows: in Firefox the drop itself can tell of a place left before.
+        onDrop: ({ source }) => {
+          const at = aimed;
           forget();
           const id = String(source.data.id);
-          const at = aim(id, location.current.input);
-          if (at) latest.current.onDrop(id, at.target, at.kind);
+          if (at && latest.current.kinds(at.target, id).includes(at.kind))
+            latest.current.onDrop(id, at.target, at.kind);
         },
       }),
       autoScrollForElements({ element: scroller, canScroll: isSpace })
