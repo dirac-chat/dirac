@@ -6,13 +6,12 @@ import { IPowerLevels, readPowerLevel } from '../../../../hooks/usePowerLevels';
 import { Act, Option, Pick, PlainValue, RoleDot } from '../../controls';
 import { EditableProvider } from '../../editable';
 import { useFollow } from '../../links';
-import { omit } from '../../omit';
 import { Question } from '../../Question';
 import { Row, Section } from '../../rows';
 import { SaveBar } from '../../SaveBar';
 import { useAct } from '../../useAct';
 import type { Content } from '../access/addressList';
-import { useDraft } from '../drafts';
+import { useChanges } from '../drafts';
 import {
   Chosen,
   Permission,
@@ -121,31 +120,35 @@ function PermissionRow({
 export function PermissionsPage() {
   const { room, who, what, founders, levels: told } = useRoomHere();
   const [levels, setWritten] = useWritten(told);
-  const [chosen, setChosen] = useDraft<Chosen>(
-    JSON.stringify(['permissions', who.account, room.roomId])
+  const groups = what === 'space' ? SPACE_PERMISSIONS : ROOM_PERMISSIONS;
+  const all = groups.flatMap(({ permissions }) => permissions);
+  const draft = useChanges<number>(
+    JSON.stringify(['permissions', who.account, room.roomId]),
+    (id) => {
+      const permission = all.find((one) => one.id === id);
+      const now = permission ? levelsNow(levels, permission) : [];
+      return now.length === 1 ? now[0] : undefined;
+    }
   );
+  const chosen: Chosen | undefined = draft.changes;
   const change = useChangeState();
   const saving = useAct();
   const [asking, setAsking] = useState(false);
-  const groups = what === 'space' ? SPACE_PERMISSIONS : ROOM_PERMISSIONS;
-  const all = groups.flatMap(({ permissions }) => permissions);
 
   const choose = (id: string, level: number | undefined) => {
     saving.clear();
-    const others = omit(chosen ?? {}, id);
-    const next = level === undefined ? others : { ...others, [id]: level };
-    setChosen(Object.keys(next).length > 0 ? next : undefined);
+    draft.change(id, level);
   };
   const apply = () =>
     saving.run(async () => {
-      if (!chosen) return;
-      let written: IPowerLevels = {};
-      await change(TYPE, (now) => {
-        written = withChosen(now as IPowerLevels, all, chosen);
-        return written as Content;
+      await draft.send(async (sent) => {
+        let written: IPowerLevels = {};
+        await change(TYPE, (now) => {
+          written = withChosen(now as IPowerLevels, all, sent);
+          return written as Content;
+        });
+        setWritten(written);
       });
-      setWritten(written);
-      setChosen(undefined);
       setAsking(false);
     });
   const start = () => {
@@ -177,7 +180,7 @@ export function PermissionsPage() {
           onSave={start}
           onDiscard={() => {
             saving.clear();
-            setChosen(undefined);
+            draft.discard();
           }}
         />
       )}

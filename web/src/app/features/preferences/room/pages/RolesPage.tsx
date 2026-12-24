@@ -12,13 +12,12 @@ import { getPowers, getUsedPowers } from '../../../../hooks/usePowerLevelTags';
 import { powerTagIconSrc } from '../../../../utils/powerTagIcon';
 import { Act, RoleDot, TextField } from '../../controls';
 import { useEditable, EditableProvider } from '../../editable';
-import { omit } from '../../omit';
 import { Row, Section } from '../../rows';
 import { SaveBar } from '../../SaveBar';
 import { Problem, useAct } from '../../useAct';
 import { usePictureUpload } from '../../usePictureUpload';
 import type { Content } from '../access/addressList';
-import { useDraft } from '../drafts';
+import { useChanges } from '../drafts';
 import { RoleDraft, typedLevel, withRoles } from '../roleDraft';
 import { highestHeld, roleTags } from '../roles';
 import { useChangeState, useRoomHere, useWritten } from '../room';
@@ -328,9 +327,11 @@ export function RolesPage() {
   const { content } = useRoles();
   const [stored, setWritten] = useWritten(content ?? NONE);
   const tags = useMemo(() => roleTags(stored, levels), [stored, levels]);
-  const [draft, setDraft] = useDraft<RoleDraft>(
-    JSON.stringify(['roles', who.account, room.roomId])
+  const changes = useChanges<MemberPowerTag | null>(
+    JSON.stringify(['roles', who.account, room.roomId]),
+    (level) => stored[Number(level)] ?? null
   );
+  const draft: RoleDraft | undefined = changes.changes;
   const change = useChangeState();
   const saving = useAct();
   const used = useMemo(() => getUsedPowers(levels), [levels]);
@@ -343,9 +344,7 @@ export function RolesPage() {
   );
   const set = (level: number, role: MemberPowerTag | null | undefined) => {
     saving.clear();
-    const others = omit(draft ?? {}, String(level));
-    const next = role === undefined ? others : { ...others, [level]: role };
-    setDraft(Object.keys(next).length > 0 ? next : undefined);
+    changes.change(String(level), role);
   };
   const isUnnamed = (level: number) => {
     const role = draft?.[level];
@@ -354,16 +353,16 @@ export function RolesPage() {
   const unnamed = all.some(isUnnamed);
   const highest = founders.size > 0 ? Number.MAX_SAFE_INTEGER : Math.max(100, ...used);
   const save = () =>
-    saving.run(async () => {
-      if (!draft) return;
-      let written = stored;
-      await change(TYPE, (now) => {
-        written = withRoles(now, draft);
-        return written;
-      });
-      setWritten(written);
-      setDraft(undefined);
-    });
+    saving.run(() =>
+      changes.send(async (sent) => {
+        let written = stored;
+        await change(TYPE, (now) => {
+          written = withRoles(now, sent);
+          return written;
+        });
+        setWritten(written);
+      })
+    );
   return (
     <EditableProvider value={can.stateEvent(TYPE)}>
       <Section title="Roles">
@@ -401,7 +400,7 @@ export function RolesPage() {
           onSave={save}
           onDiscard={() => {
             saving.clear();
-            setDraft(undefined);
+            changes.discard();
           }}
         />
       )}

@@ -95,6 +95,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Email notifications and the search index no longer show as off for a moment while Dirac still finds out whether they are on.
 - An account you turn off under "Accounts that notify here" stays quiet until you close Dirac, also when the device has no space to keep that, and Dirac says so.
 - A new picture for yourself, a room or a space goes on uploading when you leave its page. If it fails, Dirac tells you wherever you are, and lets you try again.
+- What you choose under Permissions, or change on the roles, while your last choices are being saved stays, for the next save.
 
 ### Messages and pictures
 

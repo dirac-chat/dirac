@@ -1060,9 +1060,63 @@ check('Permissions: a refusal says why, and the choices wait', async (view) => {
   await done();
 });
 
+check('Permissions: what is chosen while others are applied waits for the next', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'permissions') });
+  const { page, settings, done } = at_;
+  const held = `world.backend.hold((method) => method === 'room.setState')`;
+  const apply = () => bar(settings).getByRole('button', { name: 'Apply' }).click();
+  await pick(at_, 'Ban', 'Admins');
+  await inWorld(page, held);
+  await apply();
+  await eventually(async () => (await setBy(page, LEVELS)).length, 1);
+  await pick(at_, 'Remove', 'Admins');
+  await inWorld(page, 'world.backend.letGo()');
+  await eventually(async () => (await state(page, ASTRO, LEVELS)).ban, 100);
+  await settings.getByRole('button', { name: 'Remove: Admins' }).waitFor();
+  await bar(settings).getByRole('button', { name: 'Apply', disabled: false }).waitFor();
+  assert.notEqual((await state(page, ASTRO, LEVELS)).kick, 100);
+
+  // Also what takes back something that is on its way.
+  await inWorld(page, held);
+  await apply();
+  await eventually(async () => (await setBy(page, LEVELS)).length, 2);
+  await pick(at_, 'Remove', 'Moderators');
+  await inWorld(page, 'world.backend.letGo()');
+  await eventually(async () => (await state(page, ASTRO, LEVELS)).kick, 100);
+  await settings.getByRole('button', { name: 'Remove: Moderators' }).waitFor();
+  await bar(settings).getByRole('button', { name: 'Apply', disabled: false }).waitFor();
+  await apply();
+  await bar(settings).waitFor({ state: 'detached' });
+  const { ban, kick } = await state(page, ASTRO, LEVELS);
+  assert.deepEqual([ban, kick], [100, 50]);
+  await done();
+});
+
 // Roles.
 
 const TAGS = 'in.cinny.room.power_level_tags';
+
+check('Roles: what is changed while others are saved waits for the next', async (view) => {
+  const { page, settings, done } = await open(view, { at: at(ASTRO, 'roles') });
+  const save = () => bar(settings).getByRole('button', { name: 'Save' }).click();
+  await settings.getByRole('button', { name: 'Name, color and icon of Curator' }).click();
+  await settings.getByRole('textbox', { name: 'Name of level 75' }).fill('Keeper');
+  await inWorld(page, `world.backend.hold((method) => method === 'room.setState')`);
+  await save();
+  await eventually(async () => (await setBy(page, TAGS)).length, 1);
+  await settings.getByRole('button', { name: 'Add a role' }).click();
+  await settings.getByRole('textbox', { name: 'Level of the new role' }).fill('30');
+  await settings.getByRole('textbox', { name: 'Level of the new role' }).press('Enter');
+  await settings.getByRole('textbox', { name: 'Name of level 30' }).waitFor();
+  await inWorld(page, 'world.backend.letGo()');
+  await eventually(async () => (await state(page, ASTRO, TAGS))[75].name, 'Keeper');
+  await settings.getByRole('textbox', { name: 'Name of level 30' }).fill('Bots');
+  await save();
+  await bar(settings).waitFor({ state: 'detached' });
+  const tags = await state(page, ASTRO, TAGS);
+  assert.deepEqual([tags[75].name, tags[30].name], ['Keeper', 'Bots']);
+  await done();
+});
 
 check('Roles: names, colors and icons, and nothing else of the event', async (view) => {
   const at_ = await open(view, { at: at(ASTRO, 'permissions') });
