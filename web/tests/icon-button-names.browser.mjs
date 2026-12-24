@@ -112,6 +112,8 @@ const lostNames = (page) =>
     .filter({ visible: true })
     .evaluateAll((elements) =>
       elements
+        // One drawn anew since it was found has taken its names along.
+        .filter((element) => element.isConnected)
         .filter((element) =>
           ['aria-labelledby', 'aria-describedby']
             .flatMap((name) => element.getAttribute(name)?.split(/\s+/).filter(Boolean) ?? [])

@@ -239,6 +239,8 @@ const run = async () => {
         async () => (await field.inputValue({ timeout: 5_000 }).catch(() => undefined)) === term,
         PATIENCE
       );
+      // The words may be the same as before: what else is asked is taken in first.
+      await p.waitForTimeout(1_000);
       await eventually(
         async () => {
           const rows = p.getByTestId('search-result').filter({ hasText: text });
@@ -450,6 +452,8 @@ const run = async () => {
     if (form === 'phone-360') {
       // A result in a thread, opened from a search with a room filter.
       await openSearch(`term=anchor&rooms=${encodeURIComponent(harbor)}`, 'anchor chain');
+      // Until then the results of every room, searched before, stay.
+      await eventually(async () => (await shown(p)).count === '2 results', PATIENCE);
       await roundTrip('thread result, room filter', threaded);
       // Encrypted search, from this device's index.
       await openSearch('mode=encrypted&term=cipher', 'cipher note');
