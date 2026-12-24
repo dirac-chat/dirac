@@ -1,12 +1,13 @@
 name: Suites
 
 # The browser suites, for any commit of this repository, in any of the three
-# browsers. Started by hand only. Two kinds: `harness`, which need neither a
-# homeserver nor the backend package (web/tests/harness-suites.mjs), and `live`,
-# against a Synapse of their own in each job (web/tests/live-suites.mjs). They are
-# shared out over up to twelve jobs in Playwright's own container. All runs together
-# have twelve such jobs at once, so that Checks and Release always find a machine;
-# the others wait for their turn.
+# browsers, and in Chromium with its pages at half the speed (`slow`). Started by
+# hand only. Two kinds: `harness`, which need neither a homeserver nor the backend
+# package (web/tests/harness-suites.mjs), and `live`, against a Synapse of their own
+# in each job (web/tests/live-suites.mjs). They are shared out over up to twelve
+# jobs in Playwright's own container. All runs together have twelve such jobs at
+# once, so that Checks and Release always find a machine; the others wait for their
+# turn.
 
 on:
   workflow_dispatch:
@@ -21,9 +22,9 @@ on:
         options: [harness, live]
         default: harness
       browsers:
-        description: Browser
+        description: Browser; slow is Chromium with pages at half the speed (harness only)
         type: choice
-        options: [chromium, firefox, webkit, all]
+        options: [chromium, firefox, webkit, slow, all]
         default: chromium
       suites:
         description: Only these suites (names separated by spaces); empty for all

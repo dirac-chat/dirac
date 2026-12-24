@@ -15,7 +15,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { namesIn, secondsOf } from '../web/tests/support/suiteParts.mjs';
 
-const BROWSERS = ['chromium', 'firefox', 'webkit'];
+/** `slow` is Chromium with its pages slowed down; only harness suites run in it. */
+const BROWSERS = ['chromium', 'firefox', 'webkit', 'slow'];
 const KINDS = ['harness', 'live'];
 /** Jobs of one browser, and jobs at once in all runs together. */
 export const JOBS = 12;
@@ -27,7 +28,10 @@ const MOST_SECONDS = 3000;
 /** The jobs that run the asked suites, and the Playwright they need. */
 export function plan({ kind, browsers, names, repeat, runNumber }, read) {
   if (!KINDS.includes(kind)) throw new Error(`Not a kind of suites: ${kind}`);
-  const asked = browsers === 'all' ? BROWSERS : [browsers];
+  // Commits from before it cannot slow a page down.
+  const canSlow = kind === 'harness' && read('web/tests/support/slowPage.mjs') !== undefined;
+  if (browsers === 'slow' && !canSlow) throw new Error('This kind of suites, or this commit, has no slow browser');
+  const asked = browsers === 'all' ? BROWSERS.filter((browser) => browser !== 'slow' || canSlow) : [browsers];
   if (!asked.every((browser) => BROWSERS.includes(browser))) {
     throw new Error(`Not a browser here: ${browsers}`);
   }
@@ -103,7 +107,7 @@ export function summary(jobs, results) {
     `${count} runs planned in ${jobs.length} jobs.`,
     '',
     ...lines('Failed', failed.map(told)),
-    ...lines('Passed the second time', second.map(told)),
+    ...lines('Passed at the second try', second.map(told)),
     ...lines('Not run to the end', missing),
   ].join('\n');
   const median = (all) => [...all].sort((one, other) => one - other)[Math.floor((all.length - 1) / 2)];

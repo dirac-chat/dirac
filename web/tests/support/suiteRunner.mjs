@@ -135,9 +135,12 @@ export const runSuites = async (
   const run = async (name, worker, pictures) => {
     const env = await needs.env(name, worker);
     return new Promise((resolve) => {
-      const looks = pictures ? ['--import', './tests/support/lastLook.mjs'] : [];
+      const first = [
+        ...(env.HARNESS_SLOWER ? ['./tests/support/slowPage.mjs'] : []),
+        ...(pictures ? ['./tests/support/lastLook.mjs'] : []),
+      ].flatMap((file) => ['--import', file]);
       const suite = path.join('tests', `${name}.browser.mjs`);
-      const child = spawn(process.execPath, [...looks, suite], {
+      const child = spawn(process.execPath, [...first, suite], {
         cwd: web,
         stdio: bufferOutput ? ['ignore', 'pipe', 'pipe'] : 'inherit',
         detached: !windows,
@@ -192,7 +195,8 @@ export const runSuites = async (
     }
     const passed = result === 0;
     const why = typeof result === 'number' ? `with exit code ${result}` : result;
-    console.log(`=== ${name}: ${passed ? 'passed' : `FAILED ${why}`} (${seconds} s)`);
+    const well = again ? 'passed at the second try' : 'passed';
+    console.log(`=== ${name}: ${passed ? well : `FAILED ${why}`} (${seconds} s)`);
     runs.push({
       suite: name,
       seconds,
@@ -238,8 +242,12 @@ export const runSuites = async (
   console.log(
     `\n${planned.length - lost.length} of ${planned.length} ${kind} suites passed` +
       (lost.length > 0 ? `; failed: ${lost.join(', ')}` : '') +
-      (passedAgain.length > 0 ? `; passed the second time: ${passedAgain.join(', ')}` : '') +
+      (passedAgain.length > 0 ? `; passed at the second try: ${passedAgain.join(', ')}` : '') +
       note
   );
+  // On the run's page as well, where a job that passed is not looked into.
+  if (process.env.GITHUB_ACTIONS && passedAgain.length > 0) {
+    console.log(`::warning::Passed at the second try only: ${passedAgain.join(', ')}`);
+  }
   if (!stoppedBy) process.exit(lost.length > 0 ? 1 : 0);
 };

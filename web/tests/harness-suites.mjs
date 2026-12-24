@@ -12,11 +12,12 @@
 // HARNESS_BROWSER is the browser channel for every suite (default `msedge`;
 // `chrome`, or `chromium`, `firefox` and `webkit` for Playwright's own builds;
 // in the last two the few steps that need Chromium's protocol are left out,
-// each with a SKIP line). HARNESS_PORT is the dev
+// each with a SKIP line; `slow` is Playwright's Chromium with every page twice as
+// slow, `support/slowPage.mjs`). HARNESS_PORT is the dev
 // server's port (default 8099). HARNESS_CONCURRENCY sets how many suites run
 // concurrently (default min(4, CPUs)). HARNESS_SUITE_SECONDS is how long one
-// suite may run before it is stopped and failed (default 300, in Firefox and
-// WebKit 900). Exits non-zero
+// suite may run before it is stopped and failed (default 300, in Firefox,
+// WebKit and `slow` 900). Exits non-zero
 // when a suite fails.
 
 import os from 'node:os';
@@ -161,10 +162,11 @@ const SUITES = {
 const WAITING = {};
 
 const port = Number(process.env.HARNESS_PORT ?? 8099);
-const browser = process.env.HARNESS_BROWSER ?? 'msedge';
+const named = process.env.HARNESS_BROWSER ?? 'msedge';
+const browser = named === 'slow' ? 'chromium' : named;
 /** How long one suite may run before it is stopped and counted as failed. */
 const deadline = Number(
-  process.env.HARNESS_SUITE_SECONDS ?? (/^(firefox|webkit)$/.test(browser) ? 900 : 300)
+  process.env.HARNESS_SUITE_SECONDS ?? (/^(firefox|webkit|slow)$/.test(named) ? 900 : 300)
 );
 
 const engines = { chromium, firefox, webkit };
@@ -205,7 +207,7 @@ for (const [name, reason] of skipped) {
 await runSuites(args, {
   kind: 'harness',
   suites,
-  browser,
+  browser: named,
   concurrency: Math.max(
     1,
     Number(process.env.HARNESS_CONCURRENCY ?? Math.min(4, os.availableParallelism()))
@@ -223,6 +225,7 @@ await runSuites(args, {
         [`${SUITES[name].prefix}_TEST_URL`]: `http://127.0.0.1:${port}`,
         [`${SUITES[name].prefix}_TEST_BROWSER`]: browser,
         HARNESS_BROWSER_WS: browserServer.wsEndpoint(),
+        ...(named === 'slow' && { HARNESS_SLOWER: '2' }),
       }),
       // The first browser may be what failed them.
       renew: async () => {

@@ -15,6 +15,7 @@ const FILES = {
   'web/package-lock.json': JSON.stringify({ packages: { 'node_modules/playwright-core': { version: '1.2.3' } } }),
   'web/tests/harness-times.json': JSON.stringify({ chromium: { long: 1000, middle: 100, short: 5 }, webkit: { long: 3000 } }),
   'web/tests/live-times.json': JSON.stringify({ chromium: { long: 2000 } }),
+  'web/tests/support/slowPage.mjs': '',
   'web/tests/long.browser.mjs': '',
   'web/tests/middle.browser.mjs': '',
   'web/tests/short.browser.mjs': '',
@@ -46,13 +47,23 @@ test('a run has as many jobs as its suites are worth, in the container of its Pl
 
 test('every browser has its own parts, and no more than twelve jobs run at once', () => {
   const { jobs } = planned({ browsers: 'all', repeat: '10' });
-  for (const browser of ['chromium', 'firefox', 'webkit']) {
+  for (const browser of ['chromium', 'firefox', 'webkit', 'slow']) {
     assert.deepEqual(jobs.filter((job) => job.browser === browser).map(({ part }) => part), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   }
   const machines = jobs.map(({ machine }) => machine);
   assert.deepEqual([...new Set(machines)].sort((one, other) => one - other), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   // Two small runs do not wait for the same machine.
   assert.notEqual(planned({ names: 'short', runNumber: 7 }).jobs[0].machine, planned({ names: 'short', runNumber: 8 }).jobs[0].machine);
+});
+
+test('pages are slowed down only for harness suites of a commit that can', () => {
+  const browsers = (asked, files) => [...new Set(planned({ browsers: 'all', ...asked }, files).jobs.map(({ browser }) => browser))];
+  const before = (path) => (path.endsWith('slowPage.mjs') ? undefined : read(path));
+  assert.deepEqual(browsers({}), ['chromium', 'firefox', 'webkit', 'slow']);
+  assert.deepEqual(browsers({}, before), ['chromium', 'firefox', 'webkit']);
+  assert.deepEqual(browsers({ kind: 'live' }), ['chromium', 'firefox', 'webkit']);
+  assert.throws(() => planned({ browsers: 'slow' }, before), /no slow browser/);
+  assert.throws(() => planned({ browsers: 'slow', kind: 'live' }), /no slow browser/);
 });
 
 test('what cannot run is refused before any job starts', () => {
@@ -69,7 +80,7 @@ test('what cannot run is refused before any job starts', () => {
 const JOB = { browser: 'webkit', part: 1, parts: 2 };
 const OTHER = { ...JOB, part: 2 };
 
-test('the report names what failed, what passed the second time and what did not run', () => {
+test('the report names what failed, what passed at the second try and what did not run', () => {
   const { text, passed, times } = summary(
     [JOB, OTHER, { ...JOB, browser: 'firefox' }],
     [
@@ -99,7 +110,7 @@ test('the report names what failed, what passed the second time and what did not
       '',
       '- **broken** (webkit, part 1 of 2): stopped after 900 s',
       '',
-      '### Passed the second time',
+      '### Passed at the second try',
       '',
       '- **flaky** (webkit, part 1 of 2): with exit code 1',
       '',
@@ -113,7 +124,7 @@ test('the report names what failed, what passed the second time and what did not
   assert.deepEqual(times, { webkit: { flaky: 7, good: 4 } });
 });
 
-test('a suite that passed the second time does not fail the run, one of many repeated runs does', () => {
+test('a suite that passed at the second try does not fail the run, one of many repeated runs does', () => {
   const flaky = { suite: 'flaky', seconds: 9, failed: 'with exit code 1' };
   const good = { suite: 'flaky', seconds: 7 };
   assert.equal(summary([JOB], [{ ...JOB, planned: ['flaky'], runs: [flaky, { ...good, again: true }] }]).passed, true);
