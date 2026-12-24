@@ -563,6 +563,31 @@ await mainViewSuite((check) => {
     await row(view, '$raised').getByRole('button', { name: 'Open: Ada Quill' }).waitFor();
   });
 
+  check('the browser is told who wrote, where the chat does not say it', {}, async (view) => {
+    const { page } = view;
+    await view.link('Notifications').waitFor();
+    // Shown by nobody, and written down instead.
+    await page.evaluate(() => {
+      window.notified = [];
+      function Notified(title, { body }) {
+        const shown = { title, body, close: () => undefined, onshow: undefined };
+        window.notified.push(shown);
+        queueMicrotask(() => shown.onshow?.());
+        return shown;
+      }
+      Notified.permission = 'granted';
+      Object.assign(window, { Notification: Notified });
+    });
+    const told = () => page.evaluate(() => window.notified.map(({ title, body }) => [title, body]));
+    const text = 'Boots on?';
+    const chat = '!ada:example.org';
+    await view.world('notify', chat, '$one', { sender: ADA, name: 'Ada Quill', text });
+    await eventually(told, [['Ada Quill', text]]);
+    await view.world('change', chat, { name: 'Ada and Bram', joinedCount: 3 });
+    await view.world('notify', chat, '$two', { sender: BRAM, name: 'Bram\n\u202eTenfold', text });
+    await eventually(async () => (await told())[1], ['Ada and Bram', `Bram Tenfold: ${text}`]);
+  });
+
   const looks = { wide: {}, narrow: { viewport: { width: 760, height: 900 } }, phone: PHONE };
   Object.entries(looks).forEach(([name, screen]) => {
     check(`lines, headings and buttons keep their measure, ${name}`, { screen }, async (view) => {

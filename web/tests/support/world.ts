@@ -17,6 +17,7 @@ import type {
   JsonValue,
   ListOp,
   ListedNotification,
+  Notification,
   MatrixErrorInfo,
   Member,
   PresenceState,
@@ -274,6 +275,8 @@ export class World {
   private readonly typingRooms: KeyedFixture<'typingRooms'>;
 
   private verification?: ValueFixture<'verification'>;
+
+  private readonly notices = new Map<string, ValueFixture<'notifications'>>();
 
   private searchIndex?: ValueFixture<'searchIndex'>;
   /** What each room's messages that changed since the start are told by. */
@@ -725,7 +728,7 @@ export class World {
   private ownStreams(account: string, roomCount: number): ValueFixture<'verification'> {
     const { backend } = this;
     backend.value('session', {}, { ...this.session(account), roomCount }, account);
-    backend.value('notifications', {}, null, account);
+    this.notices.set(account, backend.value('notifications', {}, null, account));
     backend.value('readElsewhere', {}, null, account);
     backend.value('incomingCalls', {}, [], account);
     backend.value(
@@ -1529,6 +1532,7 @@ export class World {
       return null;
     });
     this.on('notifications.inFront', done);
+    this.on('notifications.canDeliver', () => ({}));
     this.on('notifications.local', () =>
       this.notifiedHere
         .filter(({ roomId, id }) => this.isUnread(roomId, id))
@@ -1648,6 +1652,19 @@ export class World {
     });
     const newest = events[events.length - 1];
     this.change(roomId, { latest: summaryOf(newest), recencyTs: newest.ts });
+  }
+
+  /** Notifies the account of a new message with this text. */
+  notify(roomId: string, eventId: string, said: { sender: string; name?: string; text: string }) {
+    const { sender, name, text } = said;
+    const notification: Notification = {
+      ...{ roomId, eventId, sender, senderName: name, text, ts: Date.now() },
+      type: 'm.room.message',
+      content: { msgtype: 'm.text', body: text },
+      sound: false,
+      highlight: false,
+    };
+    this.notices.get(ME)?.set(notification);
   }
 
   patch(roomId: string, itemId: string, fields: Partial<EventItem>) {
@@ -2058,6 +2075,7 @@ export type WorldControl = Pick<
   | 'change'
   | 'unread'
   | 'push'
+  | 'notify'
   | 'patch'
   | 'remove'
   | 'history'
@@ -2120,6 +2138,7 @@ export const controlOf = (world: World): WorldControl => ({
   change: world.change.bind(world),
   unread: world.unread.bind(world),
   push: world.push.bind(world),
+  notify: world.notify.bind(world),
   patch: world.patch.bind(world),
   remove: world.remove.bind(world),
   history: world.history.bind(world),
