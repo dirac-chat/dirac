@@ -1,4 +1,10 @@
-import React, { CSSProperties, KeyboardEventHandler, ReactNode } from 'react';
+import React, {
+  CSSProperties,
+  FocusEventHandler,
+  KeyboardEventHandler,
+  ReactNode,
+  useRef,
+} from 'react';
 import classNames from 'classnames';
 import { Badge, Box, Chip, Icon, IconButton, Icons, ProgressBar, Spinner, Text } from 'folds';
 import type { Player } from '../../hooks/media';
@@ -35,12 +41,19 @@ function Slider({ label, value, max, step, className, onChange }: SliderProps) {
     evt.preventDefault();
     change(value + steps * step);
   };
+  const thumb = useRef<HTMLSpanElement>(null);
+  // A narrow card cuts off the end of the volume: the keyboard brings it into sight.
+  const handleFocus: FocusEventHandler = (evt) => {
+    if (!evt.currentTarget.matches(':focus-visible')) return;
+    thumb.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
   const at = Math.min(value / max, 1);
   return (
     <div className={classNames(css.Slider, className)}>
       <ProgressBar as="div" variant="Secondary" size="300" radii="300" value={value} max={max} />
       <div className={css.ThumbRail} style={{ '--at': at } as CSSProperties}>
         <Badge
+          ref={thumb}
           className={css.Thumb}
           size="300"
           variant="Secondary"
@@ -57,6 +70,7 @@ function Slider({ label, value, max, step, className, onChange }: SliderProps) {
         step="any"
         value={Math.min(value, max)}
         onChange={(evt) => change(evt.currentTarget.valueAsNumber)}
+        onFocus={handleFocus}
         onKeyDown={handleKey}
         aria-label={label}
         aria-valuemax={max}
