@@ -316,6 +316,10 @@ const runWithPerson = async () => {
   for (const end of ends) {
     await ask.click(PATIENCE);
     await inPhase(other, 'requested').waitFor(PATIENCE);
+    // Element's notice of the request comes first on the page, and counts down
+    // on its other button. The profile left open by the round before has both
+    // buttons too, which do something else.
+    await first.getByRole('button', { name: /^ignore \(\d+\)$/i }).waitFor(PATIENCE);
     await first
       .getByRole('button', { name: /^(verify user|start verification|accept)$/i })
       .first()
