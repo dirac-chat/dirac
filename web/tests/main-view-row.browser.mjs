@@ -456,7 +456,9 @@ await mainViewSuite((check) => {
     await view.page.keyboard.type(' today');
     await view.world('patch', HARBOR, '$pier', redacted);
     await editor.waitFor({ state: 'detached' });
-    await view.page.getByText('The message was deleted while you were editing it.').waitFor();
+    await view.page
+      .getByText('The message was deleted. Your text is now in the message box.')
+      .waitFor();
     assert.deepEqual(await view.asked('timeline.edit'), []);
   });
 

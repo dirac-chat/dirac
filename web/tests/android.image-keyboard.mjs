@@ -456,7 +456,7 @@ const run = async () => {
   await tap(page.getByRole('button', { name: 'Cancel editing', exact: true }));
   await isEdited.waitFor({ state: 'detached', ...PATIENCE });
   await holds('Dear');
-  const goOn = page.getByRole('button', { name: 'Continue Editing', exact: true });
+  const goOn = page.getByRole('button', { name: 'Resume editing', exact: true });
   await goOn.waitFor(PATIENCE);
   await sleep(2_000);
   assert.equal(await isEdited.count(), 0, 'the edit took the place of a message begun');

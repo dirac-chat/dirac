@@ -115,17 +115,18 @@ const saysSomething = (node: Node): boolean =>
 /**
  * Puts the words of an edit that cannot go on into the message box, `editor`,
  * below what is written there already. `textAtom` is its draft, for a box
- * that is empty or not there.
+ * that is empty or not there. Says whether there were any.
  */
 export const wordsToMessageBox = (
   store: ReturnType<typeof useStore>,
   textAtom: TMsgDraftAtom,
   editor: Editor,
   text: Descendant[]
-): void => {
-  if (!text.some(saysSomething)) return;
+): boolean => {
+  if (!text.some(saysSomething)) return false;
   if (isEmptyEditor(editor)) store.set(textAtom, [...store.get(textAtom), ...text]);
   else Transforms.insertNodes(editor, text, { at: [editor.children.length], select: false });
+  return true;
 };
 
 type KeptEditOptions = {

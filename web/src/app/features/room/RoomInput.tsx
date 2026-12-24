@@ -1835,7 +1835,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                   style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
                 >
                   <Icon src={Icons.Pencil} size="50" />
-                  <Text size="T300">Unfinished edit</Text>
+                  <Text size="T300">Unsaved changes</Text>
                   <Chip
                     // What is written in the box keeps the keyboard until then.
                     onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
@@ -1844,7 +1844,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                     radii="Pill"
                     outlined
                   >
-                    <Text size="B300">Continue Editing</Text>
+                    <Text size="B300">Resume editing</Text>
                   </Chip>
                 </Box>
               )}

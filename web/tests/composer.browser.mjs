@@ -1754,7 +1754,7 @@ const run = async (page) => {
     )}/gone-${Date.now()}`,
     {}
   );
-  await mobile.getByText('The message was deleted while you were editing it.').waitFor(PATIENCE);
+  await mobile.getByText('The message was deleted.').waitFor(PATIENCE);
   await editingShown.waitFor({ state: 'detached', ...PATIENCE });
   done.editOfDeletedMessageEnds = true;
 

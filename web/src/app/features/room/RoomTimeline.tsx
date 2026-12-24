@@ -3309,14 +3309,15 @@ export function RoomTimeline({
   const editDraftsAtom = roomIdToEditDraftsAtomFamily(viewDraftKey);
   const editDrafts = useAtomValue(editDraftsAtom);
   const hasMessageBox = canMessage && !room.tombstoned;
-  const toldDeletedRef = useRef<string>(undefined);
+  /** The edit that was open ended with its message, and the user has not been told. */
+  const deletedUntoldRef = useRef(false);
   const drawnRef = useRef<{ params: typeof params; eventId?: string }>(undefined);
   const [editWaits, setEditWaits] = useState(false);
   const openKeptEdit = useCallback(
     (kept: IEditDraft, item: EventItem, byItself: boolean) => {
       renameEdit(store, viewDraftKey, kept, item);
       if (kept.before !== editedTextOf(item)) {
-        pushNotice('The message was changed while you were editing it.');
+        pushNotice('This message changed. Saving will replace the newer version with yours.');
       }
       quietEditRef.current = byItself && eventId ? item.id : undefined;
       openedItselfRef.current = byItself;
@@ -3335,10 +3336,12 @@ export function RoomTimeline({
     const [keptEdit] = store.get(editDraftsAtom).slice(-1);
     if (editId || !keptEdit) return;
     /** The edit cannot go on: its words are the user's to use otherwise. */
-    const giveUp = (why: string | undefined) => {
+    const giveUp = (why: string) => {
       forgetEdit(store, viewDraftKey, keptEdit);
-      wordsToMessageBox(store, roomIdToMsgDraftAtomFamily(viewDraftKey), editor, keptEdit.text);
-      if (why) pushNotice(why);
+      const textAtom = roomIdToMsgDraftAtomFamily(viewDraftKey);
+      if (!wordsToMessageBox(store, textAtom, editor, keptEdit.text)) pushNotice(why);
+      else if (hasMessageBox) pushNotice(`${why} Your text is now in the message box.`);
+      else pushNotice(`${why} Your text is in your draft.`);
     };
     // The line is there unless the edit opens.
     setEditWaits(true);
@@ -3350,18 +3353,18 @@ export function RoomTimeline({
     const item = messageOfEdit(keptEdit, items);
     if (!item) {
       if (!inThread && !eventId && (!keptEdit.eventId || focusedEventId === keptEdit.eventId)) {
-        giveUp('The message you were editing can no longer be edited.');
+        giveUp('You can’t edit this message anymore.');
       }
       return;
     }
     if (item.body.t === 'redacted') {
-      const told = !!item.eventId && toldDeletedRef.current === item.eventId;
-      giveUp(told ? undefined : 'The message was deleted while you were editing it.');
+      deletedUntoldRef.current = false;
+      giveUp('The message was deleted.');
       return;
     }
     // On a phone the message box is where a message is edited.
     if (!canEditMessage(item) || (mobileOrTablet() && !hasMessageBox)) {
-      giveUp('The message you were editing can no longer be edited.');
+      giveUp('You can’t edit this message anymore.');
       return;
     }
     // The message says it already: saved in another way meanwhile.
@@ -3438,13 +3441,15 @@ export function RoomTimeline({
   );
 
   // A message deleted while it is being edited can no longer be changed: the
-  // edit ends, and the user is told why.
+  // edit ends, and the user is told why: above, if there are words to keep.
   // The message is followed by its event ID too: the timeline may give the
   // removed message a new item.
   const editEventIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!editId) {
       editEventIdRef.current = undefined;
+      if (deletedUntoldRef.current) pushNotice('The message was deleted.');
+      deletedUntoldRef.current = false;
       return;
     }
     const byId = items.find((entry) => entry.kind === 'event' && entry.id === editId);
@@ -3456,9 +3461,8 @@ export function RoomTimeline({
         ? items.find((entry) => entry.kind === 'event' && entry.eventId === editEventId)
         : undefined);
     if (edited?.kind !== 'event' || edited.body.t !== 'redacted') return;
-    toldDeletedRef.current = edited.eventId;
+    deletedUntoldRef.current = true;
     onEdit(undefined);
-    pushNotice('The message was deleted while you were editing it.');
   }, [editId, items, onEdit, pushNotice]);
 
   // If the live page cannot reach the address, ask for a focused timeline.

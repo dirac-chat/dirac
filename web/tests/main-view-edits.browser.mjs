@@ -9,9 +9,9 @@ const TRAIL = '!trail:example.org';
 const PIER = 'See you at the pier';
 const TIDE = 'High tide is at noon';
 const at = `/home/${HARBOR}/`;
-const DELETED = 'The message was deleted while you were editing it.';
-const CHANGED = 'The message was changed while you were editing it.';
-const NO_LONGER = 'The message you were editing can no longer be edited.';
+const DELETED = 'The message was deleted. Your text is now in the message box.';
+const CHANGED = 'This message changed. Saving will replace the newer version with yours.';
+const NO_LONGER = 'You can’t edit this message anymore. Your text is now in the message box.';
 
 const editorOf = (view) => view.page.locator('[data-slate-editor]:not([data-editable-name])');
 /** What an editor holds, without what Slate puts there itself. */
@@ -259,7 +259,7 @@ mainViewSuite((check) => {
     // What is written stays in the box, also while the message is looked for.
     await page.keyboard.type('Dear');
     await view.world('holdTimelines');
-    await view.button('Continue Editing').click();
+    await view.button('Resume editing').click();
     await page.keyboard.type(' all');
     await view.world('releaseTimelines');
     await editing(view, `${PIER} at two`);
@@ -269,7 +269,7 @@ mainViewSuite((check) => {
     await go(view, 'Trail Notes');
     await go(view, 'Harbor Plans');
     await waiting(view);
-    await view.button('Continue Editing').click();
+    await view.button('Resume editing').click();
     await editing(view, `${PIER} at two`);
     await eventually(() => focused(view), 'textbox');
     await page.keyboard.press('Escape');
@@ -291,7 +291,7 @@ mainViewSuite((check) => {
     await waiting(view);
     await view.composer.click();
     await page.keyboard.type('Dear all');
-    await view.button('Continue Editing').click();
+    await view.button('Resume editing').click();
     await page.keyboard.type(' sharp');
     await editing(view, `${PIER} at two sharp`);
     assert.equal(await wordsIn(view.composer), 'Dear all');
@@ -346,6 +346,19 @@ mainViewSuite((check) => {
     await page.getByText(DELETED).waitFor();
     await eventually(() => wordsIn(view.composer), `Dear all\n${PIER} at two`);
     assert.equal(await page.getByText(DELETED).count(), 1);
+  });
+
+  check('without words there is nothing to say of them', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, '');
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
+    await eventually(() => wordsIn(editorOf(view)), '');
+    await view.world('patch', HARBOR, '$pier', deleted);
+    await page.getByText('The message was deleted.', { exact: true }).waitFor();
+    assert.equal(await wordsIn(view.composer), '');
+    assert.deepEqual(await stored(view), []);
   });
 
   check('one that can no longer be edited gives its words as well', { at }, async (view) => {
@@ -445,7 +458,7 @@ mainViewSuite((check) => {
           );
         }
         // On a phone the line is always there then: the box was written in.
-        if (await waits(view).count()) await view.button('Continue Editing').click();
+        if (await waits(view).count()) await view.button('Resume editing').click();
         if (phone) {
           await isEdited.waitFor();
           await eventually(() => wordsIn(view.composer), `${PIER} at two`);
@@ -547,7 +560,7 @@ mainViewSuite((check) => {
       await page.evaluate(() => /** @type {HTMLElement} */ (document.activeElement).blur());
       await page.waitForTimeout(300);
       await waiting(view);
-      await view.button('Continue Editing').tap();
+      await view.button('Resume editing').tap();
       await isEdited.waitFor();
       assert.equal(await waits(view).count(), 0);
       await eventually(() => wordsIn(view.composer), `${PIER} at two`);
