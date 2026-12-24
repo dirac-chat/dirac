@@ -3572,6 +3572,7 @@ async fn a_restored_edit_reads_from_its_own_event() {
         counts: counts(1, 0),
         revision: Some(id("$e")),
         edit: Some((FRIEND.to_owned(), Value::Null)),
+        sender: None,
         unknown_author: false,
         encrypted: false,
         pushed: Counts::default(),
@@ -6177,6 +6178,13 @@ async fn what_someone_ignored_since_wrote_counts_no_more() {
     let hello = lab.message("$hello");
     lab.sync(vec![ping, hello], (0, 0)).await;
     assert_eq!(lab.count().await.counts.mentions, 1);
+    let counting = without_other(&mut lab).await;
+    assert_eq!(ids(&counting), ["$hello"], "{counting:?}");
+}
+
+/// The room's count once the account ignores `OTHER`, as soon as none of
+/// their mentions is in it.
+async fn without_other(lab: &mut Lab) -> Counting {
     lab.pos += 1;
     lab.server
         .mock_sync()
@@ -6186,6 +6194,7 @@ async fn what_someone_ignored_since_wrote_counts_no_more() {
                 "type": "m.ignored_user_list",
                 "content": { "ignored_users": { OTHER: {} } },
             }] },
+            "rooms": { "join": { lab.room_id.as_str(): {} } },
         }))
         .mock_once()
         .mount()
@@ -6199,7 +6208,53 @@ async fn what_someone_ignored_since_wrote_counts_no_more() {
         tokio::time::sleep(Duration::from_millis(20)).await;
         counting = lab.count().await;
     }
+    counting
+}
+
+/// Also what they made of a message by an edit, of one read before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_of_someone_ignored_since_counts_no_more() {
+    let mut lab = Lab::new().await;
+    let said = lab.message_from(OTHER, "$said", json!({ "msgtype": "m.text", "body": "hi" }));
+    let receipt = lab.receipt("$said", None);
+    lab.sync_with(vec![said], (0, 0), None, Some(receipt)).await;
+    assert_eq!(lab.count().await.counts, Counts::default());
+    let edit = lab.edit_from(OTHER, "$edit", "$said", true);
+    let hello = lab.message("$hello");
+    lab.sync(vec![edit, hello], (0, 0)).await;
+    assert_eq!(lab.count().await.counts.mentions, 1);
+    let counting = without_other(&mut lab).await;
     assert_eq!(ids(&counting), ["$hello"], "{counting:?}");
+    let shown = all_shown(&lab, &counting);
+    assert_eq!((shown.0, shown.2), (1, 0));
+}
+
+/// Also when they were ignored on another device while this one was off,
+/// whatever it still holds of what they wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn someone_ignored_while_the_device_was_off_counts_no_more() {
+    let mut lab = Lab::on_disk("ignored", owned_room_id!("!ignored:example.org")).await;
+    let me = lab.me();
+    let said = lab.message_from(OTHER, "$said", json!({ "msgtype": "m.text", "body": "hi" }));
+    let receipt = lab.receipt("$said", None);
+    lab.sync_with(vec![said], (0, 0), None, Some(receipt)).await;
+    lab.count().await;
+    let edit = lab.edit_from(OTHER, "$edit", "$said", true);
+    let ping = lab.message_from(
+        OTHER,
+        "$ping",
+        json!({ "msgtype": "m.text", "body": "psst", "m.mentions": { "user_ids": [me] } }),
+    );
+    let hello = lab.message("$hello");
+    lab.sync(vec![edit, ping, hello], (0, 0)).await;
+    assert_eq!(lab.count().await.counts.mentions, 2);
+    assert!(lab.keep().await);
+    lab.restart().await;
+    assert!(lab.book.is_restored(&lab.room_id));
+    let counting = without_other(&mut lab).await;
+    assert_eq!(ids(&counting), ["$hello"], "{counting:?}");
+    let shown = all_shown(&lab, &counting);
+    assert_eq!((shown.0, shown.2), (1, 0));
 }
 
 /// A receipt of another device reads what the homeserver listed: up to a

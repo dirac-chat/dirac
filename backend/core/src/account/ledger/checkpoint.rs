@@ -41,7 +41,7 @@ use std::{
 use dirac_protocol::rooms::ServerUnread;
 use matrix_sdk::{
     Client, Room,
-    ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId},
+    ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -156,6 +156,9 @@ struct Entry {
     unknown_author: bool,
     encrypted: bool,
     pushed: StoredCounts,
+    /// Who wrote the message, where that was known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sender: Option<OwnedUserId>,
 }
 
 impl Entry {
@@ -170,6 +173,7 @@ impl Entry {
             unknown_author: counted.unknown_author,
             encrypted: counted.encrypted,
             pushed: counted.pushed.into(),
+            sender: counted.sender.clone(),
         }
     }
 
@@ -183,6 +187,7 @@ impl Entry {
             counts: self.counts.into(),
             revision: self.revision,
             edit: self.edit_author.map(|author| (author, Value::Null)),
+            sender: self.sender,
             unknown_author: self.unknown_author,
             encrypted: self.encrypted,
             pushed: self.pushed.into(),

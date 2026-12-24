@@ -30,7 +30,10 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::RoomEventCache,
     latest_events::LatestEventValue,
-    ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId, events::relation::RelationType},
+    ruma::{
+        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+        events::relation::RelationType,
+    },
     sync::{JoinedRoomUpdate, RoomUpdates},
 };
 use serde::Deserialize;
@@ -648,6 +651,7 @@ impl<'a> Tally<'a> {
                             author.cloned().unwrap_or_else(|| edit.sender.clone()),
                             edit.content.clone(),
                         )),
+                        sender: None,
                         unknown_author: author.is_none(),
                         encrypted: edit.event_type == "m.room.encrypted",
                         pushed: Counts::default(),
@@ -709,6 +713,7 @@ impl<'a> Tally<'a> {
                     counts: these,
                     revision: Some(edit.id.clone()),
                     edit: Some((author, edit.content.clone())),
+                    sender: None,
                     unknown_author: false,
                     encrypted: edit.event_type == "m.room.encrypted",
                     // The homeserver counts no edit: its default rules
@@ -848,6 +853,11 @@ impl Edit {
     /// The edit's own event.
     pub(super) fn id(&self) -> &EventId {
         &self.id
+    }
+
+    /// Who wrote it.
+    pub(super) fn sender(&self) -> &str {
+        &self.sender
     }
 
     /// The edit an unread edit of a read message was kept as
@@ -1292,6 +1302,9 @@ pub(crate) struct Counted {
     /// For edits of a message read before, the sender and the content of
     /// the latest.
     pub edit: Option<(String, serde_json::Value)>,
+    /// Who wrote the message, where its event told; for edits of a message
+    /// read before, `edit` has them.
+    pub sender: Option<OwnedUserId>,
     /// The message edited was not there to tell who wrote it: `edit`'s
     /// sender is the edit's, not known to be the message's.
     pub unknown_author: bool,
@@ -1484,6 +1497,7 @@ pub(crate) async fn listed_reads(
                 event["content"].clone(),
             )
         }),
+        sender: None,
         unknown_author: false,
         encrypted: event["type"] == "m.room.encrypted",
         pushed: Counts::default(),

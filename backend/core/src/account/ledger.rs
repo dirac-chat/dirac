@@ -963,6 +963,33 @@ async fn notification_placement(links: &Links, cache: Option<&RoomEventCache>) -
     Placer::new(&known).place(links)
 }
 
+/// Whom the account ignores, looked up once for each person of a count.
+struct Ignored<'a> {
+    room: &'a Room,
+    known: HashMap<OwnedUserId, bool>,
+}
+
+impl<'a> Ignored<'a> {
+    fn new(room: &'a Room) -> Self {
+        Self {
+            room,
+            known: HashMap::new(),
+        }
+    }
+
+    async fn has(&mut self, user: Option<OwnedUserId>) -> bool {
+        let Some(user) = user else {
+            return false;
+        };
+        if let Some(ignored) = self.known.get(&user) {
+            return *ignored;
+        }
+        let ignored = self.room.client().is_user_ignored(&user).await;
+        self.known.insert(user, ignored);
+        ignored
+    }
+}
+
 /// Whether a receipt for the room as a whole on `target` is known to read
 /// nothing in a thread that is not read already, so that it says no more
 /// than a receipt for the room's own timeline there would. Goes by the
@@ -2122,6 +2149,7 @@ impl Book {
                     counts: Counts::default(),
                     revision: None,
                     edit: None,
+                    sender: None,
                     unknown_author: false,
                     encrypted: false,
                     pushed: Counts::default(),
@@ -3017,6 +3045,19 @@ impl Book {
             }
             unplaced.push(counted);
         }
+        // Nothing counts of someone ignored since it came, whether its event
+        // is still at hand or not: the event cache lets go of what they
+        // wrote, and no list shows it any more.
+        let mut ignored = Ignored::new(room);
+        let mut of_others = Vec::with_capacity(unplaced.len());
+        for counted in unplaced {
+            let edit = counted.edit.as_ref();
+            let author = edit.and_then(|(author, _)| UserId::parse(author).ok());
+            if !ignored.has(author.or_else(|| counted.sender.clone())).await {
+                of_others.push(counted);
+            }
+        }
+        let mut unplaced = of_others;
         // Not found: dropped when read or redacted, or counted by other
         // rules than these, which only its event could tell.
         unplaced.retain(|counted| {
@@ -3046,7 +3087,6 @@ impl Book {
         // The candidates the walk met were decided by it; the others are
         // older than everything held.
         let around = walk.through();
-        let mut ignored: HashMap<OwnedUserId, bool> = HashMap::new();
         let mut candidates: HashMap<OwnedEventId, Candidate> = HashMap::new();
         let mut held: Vec<(Counted, Held)> = Vec::new();
         let mut looked_up = 0;
@@ -3091,20 +3131,8 @@ impl Book {
             if peeked.unsigned.redacted_because.is_some() {
                 continue;
             }
-            // Also of someone ignored since it came: the event cache lets go
-            // of their messages, and no list shows them any more.
-            if let Some(sender) = candidate.event.sender() {
-                let ignored = match ignored.get(&sender) {
-                    Some(ignored) => *ignored,
-                    None => {
-                        let is = room.client().is_user_ignored(&sender).await;
-                        ignored.insert(sender, is);
-                        is
-                    }
-                };
-                if ignored {
-                    continue;
-                }
+            if ignored.has(candidate.event.sender()).await {
+                continue;
             }
             if let Some(event) = scan.revision_events.get(&id) {
                 candidate.revision = Some(event.clone());
@@ -3134,6 +3162,7 @@ impl Book {
                     counts,
                     revision: revision.map(|r| r.id.clone()),
                     edit: None,
+                    sender: candidate.event.sender(),
                     unknown_author: false,
                     encrypted,
                     pushed,
@@ -3168,6 +3197,7 @@ impl Book {
                     counts: found.counts,
                     revision: found.revision,
                     edit: None,
+                    sender: found.event.sender(),
                     unknown_author: false,
                     encrypted: found.encrypted,
                     pushed: found.pushed,
@@ -3222,6 +3252,13 @@ impl Book {
                 edits.push(edit);
             }
         }
+        let mut of_others = Vec::with_capacity(edits.len());
+        for edit in edits {
+            if !ignored.has(UserId::parse(edit.sender()).ok()).await {
+                of_others.push(edit);
+            }
+        }
+        let edits = of_others;
         let unread_ids: HashSet<OwnedEventId> =
             held.iter().map(|(counted, _)| counted.id.clone()).collect();
         let redacted = {
