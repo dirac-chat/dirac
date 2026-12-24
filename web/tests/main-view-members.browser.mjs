@@ -145,9 +145,11 @@ await mainViewSuite((check) => {
       await reads(view, all, `everyone, after "${typed}"`);
     }
     assert.deepEqual(await view.asked('room.markRead'), [], 'the room is not read for it');
-    // So does its button.
+    // So does its button, which is there while nothing is found.
     await keyboard.press('Enter');
     await keyboard.type('dov');
+    await view.button('1 Result').click();
+    await hasFocus(page.getByPlaceholder('Type name...'));
     await view.button('Show the member count').click();
     await hasFocus(find);
     await page.waitForTimeout(350);
@@ -391,11 +393,21 @@ await mainViewSuite((check) => {
       await view.world('changeMember', HARBOR, DOV, { membership: 'invited' });
       await act('Cancel invite').waitFor();
       await page.waitForTimeout(700);
-      await place(act('Cancel invite'));
+      // Pressed by the page itself, in the moment that the other button is there.
+      await profile.evaluate((card) => {
+        const pressed = new MutationObserver(() => {
+          const invite = [...card.querySelectorAll('button')].find(
+            (one) => one.textContent === 'Invite'
+          );
+          if (!invite) return;
+          pressed.disconnect();
+          invite.click();
+          card.setAttribute('data-pressed', '');
+        });
+        pressed.observe(card, { subtree: true, childList: true, characterData: true });
+      });
       await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
-      await act('Invite').waitFor();
-      await page.mouse.down();
-      await page.mouse.up();
+      await page.locator('[data-testid="user-profile"][data-pressed]').waitFor();
       await page.waitForTimeout(200);
       assert.deepEqual(await done(), before, 'not invited for it');
       // Meant, it works.
