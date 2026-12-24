@@ -2013,6 +2013,32 @@ const run = async () => {
     assert.equal(daemon.notifications.length - before, 1, JSON.stringify(daemon.notifications));
     console.log(`notification, ${width}×${height}: ${JSON.stringify({ ...notification, hints })}`);
 
+    // A reply in a thread that names the user is told as well, and one that
+    // does not is not; a click opens the thread at the message.
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+    before = daemon.notifications.length;
+    const inThread = (body, names) =>
+      friend.sendEvent(talk, 'm.room.message', {
+        msgtype: 'm.text',
+        body,
+        ...(names ? { 'm.mentions': { user_ids: [me.userId] } } : {}),
+        'm.relates_to': {
+          rel_type: 'm.thread',
+          event_id: mention,
+          is_falling_back: true,
+          'm.in_reply_to': { event_id: mention },
+        },
+      });
+    await inThread('talking among ourselves');
+    const threaded = await inThread('what do you say?', true);
+    const inThreadShown = await newNotification(before);
+    assert.equal(inThreadShown.body, `${friendName}: what do you say?`);
+    daemon.click(inThreadShown.id);
+    await openAt(threaded, 'the room at the message in the thread');
+    await waitFor('[data-testid="thread-header"]');
+    assert.equal(daemon.notifications.length - before, 1, JSON.stringify(daemon.notifications));
+
     // The room was read there: the rest is about a message not read yet.
     await js("location.hash = '#/home/'");
     await waitFor(`[data-room-id="${talk}"]`);

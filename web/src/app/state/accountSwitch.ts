@@ -28,6 +28,8 @@ import { Rooms, aliasOrRoomId, roomIdForAlias, roomToParentsOf } from './rooms';
  * - `room`: the room, in the space it belongs to (as opening it from a
  *   notification does), or in Home. `eventId` jumps to an event, `threadId`
  *   opens a thread. A room the account is not in opens Home.
+ * - `message`: the message a notification was for: the room at it, or its
+ *   thread at it when it is a reply in one (`threadOfMessage`).
  * - `notifications`, `invites`: those views of the account.
  * - `path`: a page of the client that names nothing of another account, as
  *   creating a space, joining by address or exploring do.
@@ -38,7 +40,11 @@ export type AccountDestination =
   | { kind: 'room'; roomId: string; eventId?: string; threadId?: string }
   | { kind: 'notifications' }
   | { kind: 'invites' }
-  | { kind: 'path'; path: string };
+  | { kind: 'path'; path: string }
+  | { kind: 'message'; roomId: string; eventId: string };
+
+/** A destination whose address the account's own rooms and spaces give. */
+export type AccountPlace = Exclude<AccountDestination, { kind: 'message' }>;
 
 /**
  * How a switch ended.
@@ -137,7 +143,7 @@ const lastPathInHome = (view: AccountView): string | undefined => {
  * The address of a destination in an account, from that account's own data.
  * Pure: the caller makes sure `view` belongs to the account switched to.
  */
-export const destinationPath = (view: AccountView, destination: AccountDestination): string => {
+export const destinationPath = (view: AccountView, destination: AccountPlace): string => {
   switch (destination.kind) {
     case 'home':
       // As Home's own tile: at the room last open there, on a phone its list.

@@ -1937,12 +1937,14 @@
   "disabled": false,
   "late": false,
   "expected": {
-   "eligible": false,
-   "kinds": [],
-   "unread": false,
-   "notify": false,
+   "eligible": true,
+   "kinds": [
+    "keyword"
+   ],
+   "unread": true,
+   "notify": true,
    "sound": false,
-   "ping": false,
+   "ping": true,
    "highlight": true
   }
  },

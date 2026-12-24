@@ -932,6 +932,187 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     let _ = std::fs::remove_dir_all(&bob_dir);
 }
 
+/// A reply in a thread that names the user is told as a message of the room
+/// is, by the sync and by a push, in a plain and an encrypted room, once;
+/// one that names nobody is not. The room's marks and Recent Mentions have
+/// it, and it goes once the thread is read, not with the room's own messages.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mention_in_a_thread_is_told_until_the_thread_is_read() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-thread");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[2]).await;
+    let bob_dir = data_dir("push-thread-sender");
+    let bob_backend = start(&bob_dir).await;
+    let mut bob_ui = Ui::connect(&bob_backend);
+    let bob = login(&mut bob_ui, &homeserver, &accounts[4]).await;
+
+    let mut rooms = Vec::new();
+    for (name, mut request) in [("Loft", json!({})), ("Cellar", encrypted())] {
+        request["name"] = json!(name);
+        request["invite"] = json!([alice.as_str()]);
+        let room = bob_ui
+            .request::<p::RoomCreate>(Some(&bob), CreateRoomParams { request })
+            .await
+            .room_id;
+        join(&mut ui, &alice, &room).await;
+        let root = send(&mut bob_ui, &bob, &room, text("which paint?")).await;
+        rooms.push((room, root));
+    }
+    let ours: Vec<&str> = rooms.iter().map(|(room, _)| room.as_str()).collect();
+    set_token(&mut ui, &alice, &key).await;
+    let tag = kept_tag(&mut ui, &host, &alice).await;
+    let mut n = notifier(&mut ui, &alice).await;
+    until_sync(&mut ui, &alice, "running").await;
+    let listed = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    let thread = |root: &str| Focus::Thread {
+        root_id: root.to_owned(),
+    };
+
+    let mut mentions = Vec::new();
+    for (room, root) in &rooms {
+        ui.wait(listed, "the thread's first message", |r| {
+            (unread_of(r, room)?.0 >= 1).then_some(())
+        })
+        .await;
+        let quiet = text("white, I think");
+        send_in(&mut bob_ui, &bob, room, thread(root), quiet).await;
+        let named = mention("alice, the green one", &alice);
+        let named = send_in(&mut bob_ui, &bob, room, thread(root), named).await;
+        ui.wait(n.told, "the mention in the thread", |r| {
+            let told = &r.value;
+            (told["eventId"] == named.as_str()
+                && told["roomId"] == room.as_str()
+                && told["highlight"] == true
+                && shows(told, "alice, the green one"))
+            .then_some(())
+        })
+        .await;
+        n.ack(&mut ui).await;
+        ui.wait(listed, "the mention in the room's marks", |r| {
+            (unread_of(r, room)?.2 == 1).then_some(())
+        })
+        .await;
+        let recent = ui
+            .request::<p::RoomMentions>(
+                Some(&alice),
+                p::timeline::MentionsParams {
+                    room_id: room.clone(),
+                    names: false,
+                    from: None,
+                    until: None,
+                    limit: 50,
+                    scan: None,
+                },
+            )
+            .await;
+        let recent: Vec<&str> = recent.found.iter().map(|m| m.event_id.as_str()).collect();
+        assert_eq!(recent, [named.as_str()]);
+        // Its push tells nothing more.
+        let push = pushed(&tag, room, &named);
+        assert_eq!(
+            push_through(&backend, &mut ui, &mut [&mut n], push).await,
+            PushOutcome::Nothing
+        );
+        mentions.push(named);
+    }
+    assert_eq!(told(ui.replica(n.told), &ours), mentions);
+
+    for ((room, root), named) in rooms.iter().zip(&mentions) {
+        // The room's own messages read: the thread's mention stays.
+        ui.request::<p::RoomMarkRead>(
+            Some(&alice),
+            MarkRoomReadParams {
+                room_id: room.clone(),
+                private: false,
+                main_only: true,
+                keep_marked_unread: false,
+            },
+        )
+        .await;
+        ui.pump(std::time::Duration::from_secs(3)).await;
+        let gone = |r: &Replica| r.values.iter().any(|v| v["eventId"] == named.as_str());
+        assert!(!gone(ui.replica(n.clears)), "taken down unread");
+        assert_eq!(unread_of(ui.replica(listed), room).unwrap().2, 1);
+        // The thread read: it goes, and the mark with it.
+        let open = TimelineParams {
+            room_id: room.clone(),
+            focus: thread(root),
+            show_hidden: false,
+        };
+        let open = ui.subscribe::<p::Timeline>(Some(&alice), open).await;
+        ui.wait(open, "the thread", |r| {
+            let found = messages(&r.list);
+            found
+                .iter()
+                .any(|(_, body)| *body == "alice, the green one")
+                .then_some(())
+        })
+        .await;
+        ui.request::<p::TimelineMarkRead>(
+            Some(&alice),
+            MarkReadParams {
+                room_id: room.clone(),
+                focus: thread(root),
+                show_hidden: false,
+                private: false,
+                up_to: None,
+                seen_ago: None,
+            },
+        )
+        .await;
+        ui.wait(n.clears, "the read mention taken down", |r| {
+            gone(r).then_some(())
+        })
+        .await;
+        ui.wait(listed, "the mark to go", |r| {
+            (unread_of(r, room)?.2 == 0).then_some(())
+        })
+        .await;
+        ui.unsubscribe(open);
+    }
+
+    // In the background, by its push.
+    backend.set_background(true);
+    until_sync_state(&mut ui, &alice, "idle").await;
+    for (room, root) in &rooms {
+        for (content, outcome) in [
+            (text("or blue"), PushOutcome::Nothing),
+            (mention("alice, or blue?", &alice), PushOutcome::Notified),
+        ] {
+            let id = send_in(&mut bob_ui, &bob, room, thread(root), content).await;
+            let push = pushed(&tag, room, &id);
+            assert_eq!(
+                push_through(&backend, &mut ui, &mut [&mut n], push.clone()).await,
+                outcome
+            );
+            if outcome == PushOutcome::Notified {
+                assert_eq!(
+                    push_through(&backend, &mut ui, &mut [&mut n], push).await,
+                    PushOutcome::Nothing
+                );
+                mentions.push(id);
+            }
+        }
+    }
+    assert_eq!(told(ui.replica(n.told), &ours), mentions);
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(bob_ui);
+    bob_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&bob_dir);
+}
+
 pub(super) async fn join(ui: &mut Ui, joiner: &str, room_id: &str) {
     let rooms = ui.subscribe::<p::Rooms>(Some(joiner), Empty {}).await;
     ui.wait(rooms, "the invitation", |r| {
@@ -990,7 +1171,7 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
         text("the key is under the mat"),
     )
     .await;
-    // A reply in its thread, which tells nothing of its own once read.
+    // A reply in its thread, which tells nothing, read or not.
     let aside = send_in(
         &mut first_ui,
         &erin,
@@ -1060,13 +1241,8 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
             pushed(&dave_tag, &cellar, &aside)
         )
         .await,
-        PushOutcome::Notified
+        PushOutcome::Nothing
     );
-    ui.wait(told_here, "the reply told unread", |r| {
-        (r.value["eventId"] == aside.as_str() && r.value["type"] == "m.room.encrypted")
-            .then_some(())
-    })
-    .await;
     assert_eq!(
         push_through(
             &second,
@@ -1079,7 +1255,7 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
     );
     assert_eq!(
         told(ui.replica(told_here), &[cellar.as_str()]),
-        [secret.clone(), aside.clone(), doomed.clone()]
+        [secret.clone(), doomed.clone()]
     );
     assert_eq!(
         push_through(
@@ -1137,8 +1313,7 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
     let (told_here, taken_down) = (dave_n.told, dave_n.clears);
 
     // The key arrives (here by an export from the first device): the
-    // message is told again, readable, under the same ID, and the reply,
-    // read, is taken down.
+    // message is told again, readable, under the same ID.
     let exported = first_ui
         .request::<p::CryptoExportKeys>(
             Some(&dave),
@@ -1169,10 +1344,9 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
         .then_some(())
     })
     .await;
-    // The reply, read, tells nothing of its own; the message taken back is
-    // not told at all; the one read elsewhere meanwhile neither: all are
-    // taken down.
-    for (room, gone) in [(&cellar, &aside), (&cellar, &doomed), (&attic, &read_first)] {
+    // The message taken back is not told at all, and the one read elsewhere
+    // meanwhile neither: both are taken down.
+    for (room, gone) in [(&cellar, &doomed), (&attic, &read_first)] {
         ui.wait(taken_down, "the notification taken down", |r| {
             r.values
                 .iter()

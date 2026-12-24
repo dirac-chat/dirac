@@ -278,6 +278,20 @@ pub(crate) fn effect(
     }
 }
 
+/// Whether an event tells only those who look into its thread: a reply that
+/// answers no message of its own there, unless it names the user as the
+/// rules have it. The relation of a sealed event is in the clear.
+pub(crate) fn kept_to_thread(content: &Value, effect: &Effect) -> bool {
+    in_thread(content) && !effect.special
+}
+
+/// Whether an event is a reply in a thread that answers no message of its
+/// own there (what it says it answers is for clients without threads).
+pub(crate) fn in_thread(content: &Value) -> bool {
+    let relation = &content["m.relates_to"];
+    relation["rel_type"] == "m.thread" && relation["is_falling_back"] == true
+}
+
 /// The level the settings give a kind of naming.
 fn level_of_kind(rules: &Rules, kind: MatchKind) -> SpecialLevel {
     let specials = &rules.rules.specials;
@@ -1352,7 +1366,8 @@ mod tests {
     }
 
     /// The cases the matcher was compared on with the web client before it
-    /// (v1.9.2), each with what that client did: whether the event is looked
+    /// (v1.9.2), each with what that client did, but for a thread's reply
+    /// that names the user, which it kept quiet: whether the event is looked
     /// at, the kinds of naming found, and what the event does by the rules
     /// (unread, notification, sound, ping, and the mark in the timeline).
     #[test]
@@ -1393,16 +1408,10 @@ mod tests {
             let event_type = case["kind"].as_str().unwrap();
             let content = &case["content"];
             let previous = case["previous"].as_object().map(|_| &case["previous"]);
-            // A thread reply that only falls back to a reply is the
-            // thread's, not the room's.
-            let relation = &content["m.relates_to"];
-            let fallback =
-                relation["rel_type"] == "m.thread" && relation["is_falling_back"] == true;
-            let found = traits(event_type, content, previous, &me, &rules).filter(|_| !fallback);
-            let effect = found
-                .as_ref()
-                .map(|t| effect(&rules, room_id, ROOM, "@sender:test", t))
-                .unwrap_or_default();
+            let judged = |t: &Traits| effect(&rules, room_id, ROOM, "@sender:test", t);
+            let found = traits(event_type, content, previous, &me, &rules)
+                .filter(|t| !kept_to_thread(content, &judged(t)));
+            let effect = found.as_ref().map(judged).unwrap_or_default();
             let mut kinds: Vec<Value> = match &found {
                 Some(t) if !flag("muted") => unsuppressed(flag("suppress"), t)
                     .into_iter()

@@ -7,6 +7,7 @@ import { AppBackend, accountOpening, pickActiveAccount, showableAccount } from '
 import { chooseRoom } from '../state/leftRoom';
 import {
   AccountDestination,
+  AccountPlace,
   AccountView,
   SwitchOutcome,
   destinationPath,
@@ -18,6 +19,7 @@ import {
   startPendingSwitch,
   switchState,
 } from '../state/accountSwitch';
+import { threadOfMessage } from '../state/messagePlace';
 import { readNavToActivePath } from '../state/navToActivePath';
 import { ScreenSize, useScreenSizeContext } from './useScreenSize';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../features/recovery/backupChoice';
@@ -246,7 +248,9 @@ export const useSwitchAccount = () => {
       let held: StreamStore[] = [];
       const known = chooseRoom(
         account,
-        destination.kind === 'room' ? destination.roomId : undefined
+        destination.kind === 'room' || destination.kind === 'message'
+          ? destination.roomId
+          : undefined
       );
       try {
         const first = backend.accounts.get(account);
@@ -342,10 +346,26 @@ export const useSwitchAccount = () => {
         if (waited === 'invalid' || (waited === 'timeout' && switching)) {
           return unavailableOrRecovery();
         }
+        let place: AccountPlace;
+        if (destination.kind === 'message') {
+          const { roomId, eventId } = destination;
+          const threadId = await threadOfMessage(
+            (id) =>
+              backend.replica.client.request(
+                'event.raw',
+                { roomId, eventId: id },
+                summary.account,
+                { signIn: summary.signIn }
+              ),
+            eventId
+          );
+          if (superseded()) return { status: 'superseded' };
+          place = { kind: 'room', roomId, eventId, threadId };
+        } else place = destination;
         // Checked again right before the address changes.
         if (!stillShowable()) return unavailableOrRecovery();
         const target = summary.account;
-        const path = destinationPath(accountView(summary, rail, mobile), destination);
+        const path = destinationPath(accountView(summary, rail, mobile), place);
         const state = switchState(target, summary.signIn);
         if (!switching) {
           const replace = options?.replace || samePath(path, here.current.path);
