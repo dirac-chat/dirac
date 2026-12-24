@@ -23,6 +23,7 @@ In the apps, the process that runs the backend holds an OS lock on `stores.lock`
 | --- | --- |
 | Check both targets | `cargo check --workspace` and `cargo check -p dirac-core --target wasm32-unknown-unknown` |
 | Unit tests | `cargo test --workspace` |
+| Measure a large made-up account (Linux) | `cargo run --release -p dirac-core --features live-tests --example scale -- <empty folder>`; `core/examples/scale.rs` says what it measures |
 | Regenerate the UI's types | `cargo run -p dirac-protocol --bin gen_ts -- ../web/src/backend/protocol.gen.ts` |
 | Build the package the web client loads | `npm run backend:web` in the repository root (add `-- --fast` while developing) |
 | Format and lint | `cargo fmt` and `cargo clippy --workspace --all-targets --features dirac-core/live-tests,dirac-host-server/live-tests` |

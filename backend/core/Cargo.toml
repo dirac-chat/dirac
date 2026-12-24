@@ -111,6 +111,10 @@ required-features = ["live-tests"]
 name = "cost"
 required-features = ["live-tests"]
 
+[[example]]
+name = "scale"
+required-features = ["live-tests"]
+
 [dev-dependencies]
 # The crate itself, with its pause points, for its own tests, and SQLite
 # built as SQLCipher, as the desktop app and the server have it.
