@@ -5,7 +5,7 @@ import { Fall, Ground, Push, STRIP } from './fall';
 import { Heap, make } from './heap';
 import { Flakes } from './paint';
 import { Panes } from './panes';
-import { Box, Panel, findClear, findPanels } from './panels';
+import { Box, Panel, findClear, findPanels, leaveIfAlone, takesSnow } from './panels';
 import { Pace } from './pace';
 import { Powder } from './powder';
 import { Scroller } from './scroller';
@@ -146,6 +146,9 @@ export class Scene implements Ground {
   // When it looks at the window next: a timer, then `words` and `edges`, one task each.
   private lookAt?: number | 'words' | 'edges';
 
+  /** Whether something changed between the two. */
+  private changed = false;
+
   private looked = -Infinity;
 
   private looks = 0;
@@ -252,6 +255,10 @@ export class Scene implements Ground {
     const changes = new MutationObserver((all) => {
       const own = ({ target }: MutationRecord) =>
         target instanceof Element && !!target.closest('[data-snow]');
+      // At once, before the next frame is drawn.
+      all.forEach(({ target, removedNodes }) => {
+        if (removedNodes.length > 0 && target instanceof Element) leaveIfAlone(target);
+      });
       if (!all.every(own)) this.soon(140);
     });
     changes.observe(this.root, { childList: true, subtree: true, attributeFilter: ['inert'] });
@@ -288,6 +295,7 @@ export class Scene implements Ground {
 
   /** Something may stand elsewhere: it is measured again once a frame is over. */
   private soon(ms: number) {
+    if (this.lookAt === 'edges') this.changed = true;
     if (this.lookAt !== undefined) return;
     const pause = Math.max(LOOK_MS, this.cost * LOOK_SHARE) - (performance.now() - this.looked);
     this.lookAt = window.setTimeout(() => {
@@ -341,6 +349,8 @@ export class Scene implements Ground {
     } else if (this.lookAt === 'edges') {
       this.lookAt = undefined;
       this.lookAtEdges();
+      if (this.changed) this.soon(0);
+      this.changed = false;
       this.run();
     }
   }
@@ -395,7 +405,7 @@ export class Scene implements Ground {
     const { view } = this;
     this.taken = isTaken(view);
     const clear = findClear(this.root, view);
-    const edges = findEdges(document, { ...view, top: -AROUND, bottom: view.bottom + AROUND });
+    const edges = findEdges(this.root, { ...view, top: -AROUND, bottom: view.bottom + AROUND });
     const timelines = this.root.querySelectorAll(TIMELINE);
     if (timelines.length === 0) {
       const page = this.root.querySelector('[data-testid="client-layout"] > :nth-child(2)');
@@ -403,6 +413,8 @@ export class Scene implements Ground {
     }
     const spots = edges.map(({ element }) => this.scrollerOf(element));
     this.scrollers.forEach((scroller) => scroller.read());
+    // Some of them may have been put away since they were found.
+    this.panels = this.panels.filter(({ host }) => takesSnow(host, this.root));
     // From here on what is measured is only where the snow itself came to lie.
     this.panels.forEach(({ host }) => host.setAttribute('data-snow-under', ''));
     clear.forEach((element) => element.setAttribute('data-snow-clear', ''));
@@ -496,6 +508,12 @@ export class Scene implements Ground {
     placed.forEach(({ heap, sheet }, index) => {
       heap.put(sheet, origins[index]);
       heap.draw();
+    });
+    // Where no snow lies any more nothing of it stays.
+    this.sheets.forEach((sheet, host) => {
+      if (sheet.hasChildNodes()) return;
+      sheet.remove();
+      this.sheets.delete(host);
     });
     this.near = Array.from(this.heaps.values()).filter(
       ({ up }) => up > -60 && up < this.view.bottom + 60

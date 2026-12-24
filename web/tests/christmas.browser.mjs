@@ -367,6 +367,74 @@ await mainViewSuite((check) => {
     assert.equal(await snowing(view), true);
   });
 
+  check('the snow keeps no layer of the app in sight', { now }, async (view) => {
+    const { page } = view;
+    await letItSnow(view);
+    await view.openRoom('Harbor Plans');
+    await tree(view).click();
+    await eventually(async () => (await snowfall(view))?.heaps.composer, 1);
+    const looked = async () => {
+      const { looks } = await snowfall(view);
+      await eventually(async () => (await snowfall(view)).looks > looks, true, 'the snow looked');
+    };
+    const snowIn = (layer) => layer.locator('[data-snow]').count();
+
+    // What shows the room before while one opens is hidden once nothing is in it.
+    const before = page.getByTestId('timeline-handoff');
+    await before.evaluate((layer) => layer.append('the room before'));
+    await looked();
+    assert.equal(await snowIn(before), 0, 'none in what stands in for a moment');
+    await before.evaluate((layer) => layer.replaceChildren());
+    assert.equal(await before.isVisible(), false);
+
+    // Any other layer like it, emptied when the snow has found it and not yet drawn in it.
+    await page.evaluate(() => {
+      const style = document.createElement('style');
+      style.textContent =
+        '#layer { position: absolute; inset: 0; z-index: 2; background: rgb(9 9 9); } #layer:empty { display: none; }';
+      document.head.append(style);
+      const layer = document.createElement('div');
+      layer.id = 'layer';
+      layer.append('something');
+      const { postMessage } = MessagePort.prototype;
+      let parts = 0;
+      MessagePort.prototype.postMessage = function post(...args) {
+        // It measures in two tasks, and asks for each of them with this word.
+        if (args[0] === 0) parts += 1;
+        if (parts === 2) layer.replaceChildren();
+        return postMessage.apply(this, args);
+      };
+      document.querySelector('[data-testid=timeline-handoff]').parentElement.append(layer);
+    });
+    const layer = page.locator('#layer');
+    await eventually(() => layer.evaluate((one) => one.textContent), '', 'emptied');
+    await looked();
+    assert.equal(await layer.isVisible(), false, 'emptied between two tasks');
+
+    // With snow in it, and all else taken out.
+    await layer.evaluate((one) => one.append('something'));
+    await eventually(async () => (await snowIn(layer)) > 0, true, 'a layer that stays gets snow');
+    assert.equal(
+      await layer.evaluate((one) => {
+        one.lastChild.remove();
+        return new Promise((resolve) => {
+          requestAnimationFrame(() => resolve(getComputedStyle(one).display));
+        });
+      }),
+      'none',
+      'gone in the same frame'
+    );
+
+    for (const [room, text] of [
+      ['Garden Club', 'Rain is due tonight'],
+      ['Harbor Plans', 'See you at the pier'],
+    ]) {
+      await view.row(room).click();
+      await page.waitForTimeout(600);
+      await view.sees(view.message(text));
+    }
+  });
+
   check('however long one scrolls, the snow stays bounded', { now }, async (view) => {
     const { page } = view;
     await letItSnow(view);

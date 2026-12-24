@@ -70,13 +70,43 @@ export const leftOf = (box: Box, others: Box[]): Box | undefined => {
   return left;
 };
 
+/** What is out of use, or only stands in for a moment for something else. */
+const AWAY = '[inert], [aria-hidden="true"]';
+
+/** Whether an element has more in it than snow; it is `:empty` without the snow if not. */
+const holdsMore = (element: Element): boolean => {
+  for (let node = element.firstChild; node; node = node.nextSibling) {
+    if (node instanceof Element && !node.hasAttribute('data-snow')) return true;
+    if (node instanceof Text && node.length > 0) return true;
+  }
+  return false;
+};
+
+/** Whether snow may be put into this part of the app: it is shown, in use, and not empty. */
+export const takesSnow = (element: Element, root: Element): boolean => {
+  const away = element.closest(AWAY);
+  // All of the app is behind an open dialog, and still seen.
+  const inUse = !away || away.contains(root);
+  return inUse && element.getClientRects().length > 0 && holdsMore(element);
+};
+
+/**
+ * Takes the snow out of an element that has nothing else in it any more. The
+ * app puts some of its layers away by emptying them: with snow in it such a
+ * layer would stay, over all that is behind it.
+ */
+export const leaveIfAlone = (element: Element) => {
+  if (!element.firstElementChild?.hasAttribute('data-snow') || holdsMore(element)) return;
+  element.querySelectorAll(':scope > [data-snow]').forEach((snow) => snow.remove());
+};
+
 /** Whether nothing shows through this color. */
 export const isSolid = (color: string) => /^rgb\(|^#|^color\((?!.*\/)/.test(color);
 
 /**
  * The panels the window shows, from the back to the front: every large part
  * of the app with a color that hides what is behind it. And what scrolls in
- * them, which is not looked into, nor what is out of use (`inert`).
+ * them, which is not looked into, nor what is away.
  */
 export const findPanels = (
   root: Element,
@@ -87,7 +117,7 @@ export const findPanels = (
   const visit = (parent: Element) => {
     Array.from(parent.children).forEach((element) => {
       if (!(element instanceof HTMLElement)) return;
-      if (element.inert || element.hasAttribute('data-snow')) return;
+      if (element.matches(AWAY) || element.hasAttribute('data-snow')) return;
       const box = boxOf(element);
       const style = getComputedStyle(element);
       if (style.display === 'contents') {
@@ -96,10 +126,10 @@ export const findPanels = (
       }
       if (box.right - box.left < LEAST.width || box.bottom - box.top < LEAST.height) return;
       if (!meet(box, view) || style.visibility === 'hidden') return;
-      if (isSolid(style.backgroundColor) && parseFloat(style.borderTopLeftRadius) === 0) {
-        found.push({ element, box });
-      }
-      if (/auto|scroll/.test(style.overflowY)) scrolling.push(element);
+      const scrolls = /auto|scroll/.test(style.overflowY);
+      const solid = isSolid(style.backgroundColor) && parseFloat(style.borderTopLeftRadius) === 0;
+      if (solid && !scrolls) found.push({ element, box });
+      if (scrolls) scrolling.push(element);
       else visit(element);
     });
   };
