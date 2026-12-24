@@ -2625,21 +2625,21 @@ impl Active {
         else {
             return Fetched::Nothing;
         };
-        let Ok(Some(inviter)) = raw.get_field::<OwnedUserId>("sender") else {
+        // Who invites is what the room list shows, too: the sender of the
+        // account's own membership.
+        let Ok(details) = room.invite_details().await else {
             return Fetched::Failed(failed(
                 ErrorCode::Internal,
                 "an invitation without its sender",
             ));
         };
+        let inviter = details.inviter_id;
         if inviter == self.user_id || self.client.is_user_ignored(&inviter).await {
             return Fetched::Nothing;
         }
-        let sender_name = match room.invite_details().await {
-            Ok(details) => details
-                .inviter
-                .and_then(|member| member.display_name().map(str::to_owned)),
-            Err(_) => None,
-        };
+        let sender_name = details
+            .inviter
+            .and_then(|member| member.display_name().map(str::to_owned));
         let room_name = match room.display_name().await {
             Ok(matrix_sdk::RoomDisplayName::Empty | matrix_sdk::RoomDisplayName::EmptyWas(_))
             | Err(_) => None,
@@ -4992,6 +4992,52 @@ mod tests {
             unread: None,
             high_priority: false,
         }
+    }
+
+    /// An invitation a push brought names the one the room list names, also
+    /// where the homeserver gives more than one membership of the account.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_invitation_names_who_the_room_list_names() {
+        const ROOM: &str = "!invited:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            received.path.ends_with("/sync").then(|| {
+                if received.body["conn_id"] != "notifications" {
+                    return (400, json!({ "errcode": "M_BAD_JSON", "error": "not now" }));
+                }
+                let invite = |sender: &str| {
+                    json!({
+                        "type": "m.room.member", "state_key": "@me:example.org",
+                        "sender": sender, "content": { "membership": "invite" },
+                    })
+                };
+                let mut earlier = invite("@friend:example.org");
+                earlier["event_id"] = json!("$invite");
+                (
+                    200,
+                    json!({ "pos": "1", "rooms": { ROOM: { "initial": true,
+                        "invite_state": [earlier, invite("@writer:example.org")] } } }),
+                )
+            })
+        })
+        .await;
+        active.sync.stop().await;
+        let (_notifier, told) = notifier(&active);
+        active
+            .handle_push(
+                &pushed(ROOM, "$invite"),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        let senders: Vec<_> = told
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|n| n.sender.clone())
+            .collect();
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(senders, ["@writer:example.org"]);
     }
 
     const BLOCK_ROOM: &str = "!hall:example.org";
