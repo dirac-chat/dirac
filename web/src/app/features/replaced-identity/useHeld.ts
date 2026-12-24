@@ -22,10 +22,10 @@ export const useHeld = (roomId: string, reason: SendFailure | undefined) => {
   return {
     text:
       names.length === 1
-        ? `Not sent. Dirac will send this once you verify ${names[0]}’s new identity. Send Anyway marks them as unverified in every room and may send other messages on hold.`
+        ? `Not sent. Dirac will send this once you verify ${names[0]}’s new identity. Send Anyway sends it now and marks them as unverified in every room. It may also share other pending messages, room history and call keys.`
         : `Not sent. Dirac will send this once you verify the new identities of ${listed(
             names
-          )}. Send Anyway marks them all as unverified in every room and may send other messages on hold.`,
+          )}. Send Anyway sends it now and marks them all as unverified in every room. It may also share other pending messages, room history and call keys.`,
     problem,
     busy,
     sendAnyway: () => run(() => command('user.giveUpVerification', { userIds })),

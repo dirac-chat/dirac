@@ -1,5 +1,4 @@
 import { HistoryShare } from '../../backend/protocol.gen';
-import { unwritten } from '../utils/unwritten';
 import { onSignInsChanged } from './signIns';
 
 /**
@@ -162,9 +161,9 @@ export const historyShareText = (share: HistoryShare, userId: string): string =>
         share.error
       }. Try again to send them to all of them.`;
     case 'identityReplaced':
-      return unwritten('history.held', userId);
+      return `Dirac sent the invite but hasn’t shared earlier messages. Verify ${userId}’s new identity to share them. Send Anyway marks them as unverified in every room and may also share pending messages, history from other rooms and call keys. Share within 7 days of the invite and no later than 24 hours after they join.`;
     case 'tooLate':
-      return unwritten('history.late', userId);
+      return `${userId} joined more than 24 hours ago. It’s too late to share earlier messages through this invite. They can read messages sent since they joined.`;
     default:
       return `The keys of the room's earlier messages could not be sent to ${userId}: ${share.error}`;
   }

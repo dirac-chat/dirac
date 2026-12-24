@@ -3,9 +3,8 @@ import { Box, Icon, Icons, Text, color, config, toRem } from 'folds';
 import { useCommand } from '../../../backend/hooks';
 import { Act } from '../../components/act';
 import { useRoomCall } from '../../hooks/useCall';
-import { unwritten } from '../../utils/unwritten';
 import { useDoing } from '../person-card/useDoing';
-import { useCalled, useReplacedPeople, useVerifyAgain } from './useReplaced';
+import { listed, useCalled, useReplacedPeople, useVerifyAgain } from './useReplaced';
 
 function Line({ roomId, userIds }: { roomId: string; userIds: string[] }) {
   const command = useCommand();
@@ -32,8 +31,10 @@ function Line({ roomId, userIds }: { roomId: string; userIds: string[] }) {
         <Box direction="Column" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
           <Text size="T300">
             {names.length === 1
-              ? unwritten('calling.one', names[0])
-              : unwritten('calling.more', names.length, ...names)}
+              ? `${names[0]}’s verified identity has changed. Dirac is holding back new call keys, so they may stop seeing or hearing you. Share Anyway marks them as unverified in every room and may also share pending messages and room history.`
+              : `The identities you verified for ${listed(
+                  names
+                )} have changed. Dirac is holding back new call keys, so they may stop seeing or hearing you. Share Anyway marks them all as unverified in every room and may also share pending messages and room history.`}
           </Text>
           {problem && (
             <Text size="T200" role="alert" style={{ color: color.Critical.Main }}>
@@ -47,7 +48,7 @@ function Line({ roomId, userIds }: { roomId: string; userIds: string[] }) {
           disabled={busy}
           onClick={() => run(() => command('user.giveUpVerification', { userIds }))}
         >
-          {unwritten('calling.anyway')}
+          Share Anyway
         </Act>
         <Act busy={busy} onClick={() => run(() => verifyAgain(userIds[0]))}>
           Verify Again

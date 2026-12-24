@@ -1,6 +1,5 @@
 import { atom } from 'jotai';
 import type { DroppedSend, DroppedSendKind } from '../../backend/protocol.gen';
-import { unwritten } from './unwritten';
 
 /**
  * What the messages acted on say was dropped, until the user dismisses it.
@@ -32,7 +31,7 @@ export const droppedText = (
 ): string => {
   let why = 'your homeserver refused it';
   if (gaveUp) why = 'your homeserver did not take it for seven days, and Dirac gave up';
-  if (identityReplaced) why = unwritten('dropped.identity');
+  if (identityReplaced) why = 'someone’s identity changed. Try again after verifying them';
   return `${FAILED[what][here ? 'here' : 'elsewhere']}: ${why}.`;
 };
 

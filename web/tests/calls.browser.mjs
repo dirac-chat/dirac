@@ -357,7 +357,7 @@ await callSuite((check) => {
       await view.sees(view.message(RAIN));
       await eventually(() => line.count(), 1);
       await view.sees(line);
-      await line.getByRole('button', { name: '[[calling.anyway]]', exact: true }).click();
+      await line.getByRole('button', { name: 'Share Anyway', exact: true }).click();
       await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
       await line.waitFor({ state: 'detached' });
       assert.equal(await call.mark(), mark, 'it was one call all along');

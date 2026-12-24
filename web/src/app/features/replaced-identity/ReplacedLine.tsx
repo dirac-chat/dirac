@@ -34,8 +34,8 @@ function Line({
         />
         <Box direction="Column" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
           <Text size="T300">
-            <b>{name}</b>’s identity has changed since you verified them. Sending is paused in this
-            room.
+            <b>{name}</b>’s identity has changed since you verified them. Your encrypted messages in
+            this room are on hold.
           </Text>
           <Text size="T200" priority="300">
             {WHY}

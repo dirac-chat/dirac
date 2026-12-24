@@ -58,8 +58,9 @@ function Question({
                   : `The identities you verified for ${listed(names)} have changed`}
               </Text>
               <Text size="T300" className={box.Words}>
-                {WHY} You haven’t joined yet. After verifying, try the call again. Join Anyway marks
-                everyone listed as unverified in every room and may send messages on hold.
+                {WHY} Dirac didn’t connect you to the call. After verifying, try the call again.
+                Join Anyway marks everyone listed as unverified in every room and may also share
+                pending messages, room history and call keys.
               </Text>
               {problem && (
                 <Text size="T200" role="alert" style={{ color: color.Critical.Main }}>
