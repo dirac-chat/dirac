@@ -51,6 +51,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 use super::{
     Active,
     arranged::list_of,
+    gaps::Rejoin,
     kept::Kept,
     ledger::Book,
     members_told::MembersTold,
@@ -216,6 +217,9 @@ struct MembersFetched {
     /// How long it ran.
     ran: Duration,
     failed: bool,
+    /// The homeserver refused it: no list asks again by itself until the
+    /// account joined the room anew.
+    refused: bool,
     /// Whether a call fetched it for what the sync skipped, or for someone
     /// whose member event is withheld.
     skipped: bool,
@@ -229,6 +233,7 @@ impl MembersFetched {
             at: started,
             ran: Duration::ZERO,
             failed: true,
+            refused: false,
             skipped: false,
         }
     }
@@ -242,6 +247,7 @@ impl MembersFetched {
             at,
             ran: at.saturating_duration_since(asked).min(MEMBERS_LACKING),
             failed,
+            refused: false,
             skipped: false,
         }
     }
@@ -287,6 +293,13 @@ impl MemberFetches {
     fn last(&self, room: &Room, user: Option<&UserId>) -> LastFetch {
         let key = (room.room_id().to_owned(), user.map(ToOwned::to_owned));
         self.last.lock().unwrap().entry(key).or_default().clone()
+    }
+
+    /// Whether the homeserver refused the room's list when last asked.
+    fn refused(&self, room: &Room) -> bool {
+        let last = self.last(room, None);
+        let last = last.try_lock();
+        last.is_ok_and(|last| last.is_some_and(|last| last.refused))
     }
 
     /// A member of the room was stored where no sync told of it: whoever shows
@@ -762,6 +775,8 @@ impl Active {
         // A key whose list came behind once more waits as after a failure.
         let behind = matches!(why, MembersFor::Key(_)) && !why.has(room);
         *last = Some(MembersFetched {
+            refused: (fetched.as_ref())
+                .is_err_and(|error| crate::error::refuses(&crate::error::from_sdk(error))),
             skipped: matches!(why, MembersFor::Call | MembersFor::Withheld),
             ..MembersFetched::since(asked, fetched.is_err() || behind)
         });
@@ -862,6 +877,7 @@ impl Active {
         // The members as stored, whose names and levels a sync changed.
         let mut stored = room.room_member_updates_sender.subscribe();
         let mut ignored = self.client.subscribe_to_ignore_user_list_changes();
+        let mut rejoin = Rejoin::new(&self.client, room.room_id());
         let mut differ = KeyedDiffer::new();
 
         let keyed = |members: &[Member]| {
@@ -925,6 +941,11 @@ impl Active {
             } else {
                 MembersFor::ItsOwn
             };
+            // A homeserver that refuses the list is not asked again and again.
+            let refused = self.member_fetches.refused(&room);
+            if !refused {
+                rejoin.asking();
+            }
             let of_another = |changed: std::result::Result<OwnedRoomId, RecvError>| {
                 changed.is_ok_and(|changed| changed != room.room_id())
             };
@@ -959,14 +980,20 @@ impl Active {
                 changed = told.recv() => if of_another(changed.map(|changed| changed.room_id)) {
                     continue;
                 },
-                () = self.members_wanted(&room, why) => {}
+                () = self.members_wanted(&room, why), if !refused => {}
+                () = rejoin.joined(), if refused => {
+                    self.member_fetches.left(room.room_id());
+                }
             }
             let why = if skipped {
                 MembersFor::Lacking
             } else {
                 MembersFor::ItsOwn
             };
-            if !room.are_members_synced() && self.fetch_members(&room, why).await {
+            if !room.are_members_synced()
+                && !self.member_fetches.refused(&room)
+                && self.fetch_members(&room, why).await
+            {
                 self.learn_member_devices(&room);
             }
             if room.are_members_synced() {
@@ -3730,6 +3757,7 @@ mod member_list_tests {
                 at,
                 ran: Duration::from_secs(ran),
                 failed,
+                refused: false,
                 skipped,
             }
             .next(why)
@@ -4332,6 +4360,7 @@ mod member_list_tests {
                 at: Instant::now() - Duration::from_secs(seconds),
                 ran: Duration::ZERO,
                 failed: false,
+                refused: false,
                 skipped: true,
             })
         };
@@ -4500,6 +4529,66 @@ mod member_list_tests {
             account.shutdown().await;
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// An open list that the homeserver refuses is not asked for again by
+    /// itself, until the account joined the room anew.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_list_comes_after_a_new_join() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const BOB: &str = "@bob:example.org";
+        let gives = Arc::new(AtomicBool::new(false));
+        let given = gives.clone();
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if !received.path.ends_with("/members") {
+                None
+            } else if given.load(Ordering::SeqCst) {
+                let bob = member_event(BOB, "Bob", "join", 2);
+                Some((200, json!({ "chunk": [bob] })))
+            } else {
+                let refusal = json!({ "errcode": "M_FORBIDDEN", "error": "not for you" });
+                Some((403, refusal))
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        let asked = || {
+            let log = log.lock().unwrap();
+            log.iter().filter(|line| line.contains("/members")).count()
+        };
+        let (stream, mut messages) = open_list(&active);
+        let last = active.member_fetches.last(&room, None);
+        while !last.lock().await.is_some_and(|last| last.failed) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let before = asked();
+        last.lock().await.as_mut().unwrap().at = Instant::now() - MEMBERS_FAILED * 2;
+        for _ in 0..3 {
+            sync(&active, Vec::new(), true, 2).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(asked(), before);
+
+        gives.store(true, Ordering::SeqCst);
+        room.update_room_info(|info| {
+            (
+                info,
+                matrix_sdk_base::RoomInfoNotableUpdateReasons::MEMBERSHIP,
+            )
+        })
+        .await;
+        told(&mut messages, BOB, |row| row["membership"] == "joined").await;
+
+        stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A list a sync with a gap left behind is fetched again by itself once

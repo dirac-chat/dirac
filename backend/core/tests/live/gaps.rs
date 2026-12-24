@@ -479,8 +479,8 @@ async fn an_open_room_fills_a_gap_after_its_newest_message_by_itself() {
                 .is_ok()
             {
                 return Verdict::Answer(
-                    403,
-                    json!({ "errcode": "M_FORBIDDEN", "error": "not now" }),
+                    429,
+                    json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "not now" }),
                 );
             }
             return Verdict::Edit(Box::new(move |status, mut body| {

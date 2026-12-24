@@ -259,6 +259,18 @@ pub(crate) fn resend_pause(
     pause.max(still_at_work(ran))
 }
 
+/// Whether `error` is the homeserver's answer, by which it stands until
+/// something changes: asking again has the same answer. Not where it is the
+/// session that it does not know.
+pub(crate) fn refuses(error: &BackendError) -> bool {
+    error.code == ErrorCode::Matrix
+        && error
+            .matrix
+            .as_ref()
+            .is_some_and(|matrix| matrix.status != 401)
+        && !passes(error)
+}
+
 /// Whether what failed with `error` may work later with nothing changed but
 /// the time or the connection: no answer came, for whatever reason, or the
 /// homeserver was not up to it or limits its requests. Anything else the

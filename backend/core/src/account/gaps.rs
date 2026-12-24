@@ -24,18 +24,22 @@ use std::{
 use dirac_protocol::{BackendError, timeline::Focus};
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client,
+    Client, RoomState,
     event_cache::{GapFill, InnerGap, RoomEventCache, ThreadEventCache},
     executor::{AbortOnDrop, spawn},
     ruma::{EventId, OwnedRoomId, RoomId, time::Instant},
     sleep::sleep,
 };
+use matrix_sdk_base::{RoomInfoNotableUpdate, RoomInfoNotableUpdateReasons};
 use matrix_sdk_ui::timeline::TimelineItem as SdkItem;
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{
+    Notify,
+    broadcast::{self, error::RecvError},
+};
 
 use super::warm::SCREENFUL;
 use crate::{
-    error::{Context, Result, passes},
+    error::{Context, Result, passes, refuses},
     util::BoxStream,
 };
 
@@ -271,6 +275,54 @@ impl Retry {
     }
 }
 
+/// Tells when to ask the homeserver again what it refused to say of a room:
+/// once the account joined the room anew.
+pub(super) struct Rejoin {
+    client: Client,
+    room_id: OwnedRoomId,
+    updates: broadcast::Receiver<RoomInfoNotableUpdate>,
+}
+
+impl Rejoin {
+    pub(super) fn new(client: &Client, room_id: &RoomId) -> Self {
+        Self {
+            client: client.clone(),
+            room_id: room_id.to_owned(),
+            updates: client.room_info_notable_update_receiver(),
+        }
+    }
+
+    /// It is asked now: a join from here on may change the answer.
+    pub(super) fn asking(&mut self) {
+        self.updates = self.updates.resubscribe();
+    }
+
+    /// Waits for a join since it was asked.
+    pub(super) async fn joined(&mut self) {
+        let joined = || {
+            let room = self.client.get_room(&self.room_id);
+            room.is_some_and(|room| room.state() == RoomState::Joined)
+        };
+        loop {
+            match self.updates.recv().await {
+                Ok(update) => {
+                    let membership = RoomInfoNotableUpdateReasons::MEMBERSHIP;
+                    if update.room_id == self.room_id
+                        && update.reasons.contains(membership)
+                        && joined()
+                    {
+                        return;
+                    }
+                }
+                // It may have been among what was missed.
+                Err(RecvError::Lagged(_)) if joined() => return,
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => std::future::pending().await,
+            }
+        }
+    }
+}
+
 /// The timelines shown, by room and focus, and how often.
 #[derive(Clone, Default)]
 pub(super) struct Shown(Arc<Mutex<HashMap<(OwnedRoomId, Focus), usize>>>);
@@ -339,8 +391,10 @@ const UNMARKED: Duration = Duration::from_secs(1);
 
 /// Fills the newest gap of a shown timeline by itself, while the view is short
 /// of a screenful after it: what was written while the device was off shows
-/// without a scroll. Tries again until it is done.
+/// without a scroll. Tries again until it is done, or the homeserver refuses
+/// it ([`Rejoin`]).
 pub(super) struct Filler {
+    client: Client,
     gapped: Option<Gapped>,
     gaps_changed: GapsChanged,
     /// The task, and whether it is asking the homeserver: it goes on with the
@@ -353,8 +407,9 @@ pub(super) struct Filler {
 }
 
 impl Filler {
-    pub(super) fn new(gapped: Option<Gapped>, gaps_changed: GapsChanged) -> Self {
+    pub(super) fn new(client: &Client, gapped: Option<Gapped>, gaps_changed: GapsChanged) -> Self {
         Self {
+            client: client.clone(),
             gapped,
             gaps_changed,
             filling: None,
@@ -392,19 +447,26 @@ impl Filler {
         let gaps_changed = self.gaps_changed.clone();
         let asks = asking.clone();
         let mut retry = Retry::new(reached());
+        let mut rejoin = Rejoin::new(&self.client, gapped.room_id());
         let task = spawn(async move {
             let mut asked = Instant::now();
             while let Err(error) =
                 fill_newest_gap(&gapped, usize::from(SCREENFUL), &gaps_changed).await
             {
                 asks.store(false, Ordering::SeqCst);
+                let refused = refuses(&error);
                 tracing::debug!(
-                    room = %gapped.room_id(), %error.message,
-                    "could not fill the newest gap; trying again"
+                    room = %gapped.room_id(), %error.message, refused,
+                    "could not fill the newest gap"
                 );
-                retry.wait(&error, asked).await;
+                if refused {
+                    rejoin.joined().await;
+                } else {
+                    retry.wait(&error, asked).await;
+                }
                 asks.store(true, Ordering::SeqCst);
                 asked = Instant::now();
+                rejoin.asking();
             }
             asks.store(false, Ordering::SeqCst);
         });
@@ -468,30 +530,55 @@ impl CatchUp {
                 return;
             };
             let mut reached = None;
+            let mut rejoin = Rejoin::new(&client, &room_id);
+            // What the homeserver refused is not asked for again; the other is.
+            let (mut unread, mut uncounted) = (false, false);
             loop {
                 loop {
                     let asked = Instant::now();
+                    if !unread && !uncounted {
+                        rejoin.asking();
+                    }
                     // What was deleted first: the homeserver's counts are
                     // without it.
-                    let read = event_cache
-                        .read_skipped_deletions(&room_id, &mut reached)
-                        .await
-                        .context("reading what was deleted");
-                    let counted = event_cache
-                        .refresh_thread_summaries(&room_id)
-                        .await
-                        .context("counting the threads' replies");
-                    let Err(error) = read.and(counted) else {
+                    let read = match unread {
+                        true => Ok(false),
+                        false => event_cache
+                            .read_skipped_deletions(&room_id, &mut reached)
+                            .await
+                            .context("reading what was deleted"),
+                    };
+                    let counted = match uncounted {
+                        true => Ok(false),
+                        false => event_cache
+                            .refresh_thread_summaries(&room_id)
+                            .await
+                            .context("counting the threads' replies"),
+                    };
+                    unread |= read.as_ref().is_err_and(refuses);
+                    uncounted |= counted.as_ref().is_err_and(refuses);
+                    let passing = [read, counted]
+                        .into_iter()
+                        .filter_map(Result::err)
+                        .inspect(|error| {
+                            tracing::debug!(
+                                room = %room_id, %error.message,
+                                "could not catch up with what a sync skipped"
+                            );
+                        })
+                        .find(|error| !refuses(error));
+                    let Some(error) = passing else {
                         break;
                     };
-                    tracing::debug!(
-                        room = %room_id, %error.message,
-                        "could not catch up with what a sync skipped; trying again"
-                    );
                     retry.wait(&error, asked).await;
                 }
                 retry.reset();
-                woken.notified().await;
+                tokio::select! {
+                    () = woken.notified() => {}
+                    () = rejoin.joined(), if unread || uncounted => {
+                        (unread, uncounted) = (false, false);
+                    }
+                }
             }
         });
         Self {
@@ -610,8 +697,25 @@ mod tests {
                 .await;
         }
 
+        /// How many requests about this the homeserver got.
+        async fn asked(&self, what: &str) -> usize {
+            let requests = self.server.server().received_requests().await.unwrap();
+            requests
+                .iter()
+                .filter(|request| request.url.path().contains(what))
+                .count()
+        }
+
+        /// The account joins the room anew.
+        async fn rejoin(&self) {
+            let room = self.client.get_room(room_id!("!room:example.org")).unwrap();
+            room.update_room_info(|info| (info, RoomInfoNotableUpdateReasons::MEMBERSHIP))
+                .await;
+        }
+
         fn filler(&self) -> Filler {
             Filler::new(
+                &self.client,
                 Some(Gapped::Thread(self.thread.clone())),
                 GapsChanged::default(),
             )
@@ -708,8 +812,8 @@ mod tests {
         open.sync("gap", vec![message("$m", false)]).await;
         open.relations(
             "gap",
-            ResponseTemplate::new(403)
-                .set_body_json(json!({ "errcode": "M_FORBIDDEN", "error": "not now" })),
+            ResponseTemplate::new(429)
+                .set_body_json(json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "not now" })),
         )
         .await;
         open.relations(
@@ -728,6 +832,84 @@ mod tests {
         until("the gap is gone", async || open.gaps().await.is_empty()).await;
         assert_eq!(open.held().await, ["$1", "$2", "$3"]);
         assert!(open.marked(&filler).await.is_empty());
+    }
+
+    fn refusal() -> ResponseTemplate {
+        ResponseTemplate::new(403)
+            .set_body_json(json!({ "errcode": "M_FORBIDDEN", "error": "not for you" }))
+    }
+
+    /// A gap the homeserver refuses to fill stays marked, and is not asked for
+    /// again until the account joined the room anew.
+    #[tokio::test]
+    async fn a_refused_gap_is_asked_for_again_after_a_new_join() {
+        let open = Open::new().await;
+        open.sync("gap", vec![message("$m", false)]).await;
+        open.relations("gap", refusal()).await;
+        open.relations("gap", page(&["$3", "$2"], None)).await;
+
+        let mut filler = open.filler();
+        filler.follow(&open.gaps().await, always_reached);
+        filler.taking_long().await;
+        sleep(RETRY_WAITS.0 * 2).await;
+        assert_eq!(open.asked("/relations/").await, 1);
+        assert_eq!(open.marked(&filler).await, [("$2".to_owned(), false, true)]);
+
+        open.rejoin().await;
+        until("the gap is gone", async || open.gaps().await.is_empty()).await;
+        assert_eq!(open.held().await, ["$1", "$2", "$3"]);
+    }
+
+    /// Where the homeserver refuses to list a room's threads, it is not asked
+    /// again until the account joined the room anew; what was deleted is read
+    /// all the same.
+    #[tokio::test]
+    async fn refused_threads_are_not_asked_for_with_every_gap() {
+        let open = Open::new().await;
+        let answers = async |path: &str, answer: ResponseTemplate| {
+            Mock::given(method("GET"))
+                .and(path_regex(path))
+                .respond_with(answer)
+                .mount(open.server.server())
+                .await;
+        };
+        answers("/threads", refusal()).await;
+        let unknown = json!({ "errcode": "M_NOT_FOUND", "error": "no such event" });
+        answers(
+            "/context/",
+            ResponseTemplate::new(404).set_body_json(unknown),
+        )
+        .await;
+        let nothing = json!({ "start": "gap", "chunk": [] });
+        answers(
+            "/messages",
+            ResponseTemplate::new(200).set_body_json(nothing),
+        )
+        .await;
+
+        open.sync("gap", vec![message("$m", false)]).await;
+        let room_id = room_id!("!room:example.org");
+        let catch_up = CatchUp::start(&open.client, room_id, Retry::new(always_reached()));
+        until("the threads are asked for", async || {
+            open.asked("/threads").await == 1
+        })
+        .await;
+        sleep(RETRY_WAITS.0 * 2).await;
+        assert_eq!(open.asked("/messages").await, 1);
+        open.sync("later", vec![message("$n", false)]).await;
+        catch_up.wake();
+        until("what was deleted is read", async || {
+            open.asked("/messages").await == 2
+        })
+        .await;
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(open.asked("/threads").await, 1);
+
+        open.rejoin().await;
+        until("the threads are asked for again", async || {
+            open.asked("/threads").await == 2
+        })
+        .await;
     }
 
     fn limited(retry_after_ms: u32) -> BackendError {

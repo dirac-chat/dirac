@@ -2255,7 +2255,8 @@ impl Active {
                 None => Vec::new(),
             }
         };
-        let mut filler = Filler::new(gapped.clone(), self.timelines.gaps_changed.clone());
+        let gaps_changed_here = self.timelines.gaps_changed.clone();
+        let mut filler = Filler::new(&self.client, gapped.clone(), gaps_changed_here);
         let inner = inner_gaps().await;
         filler.follow(&inner, || self.reached());
         let mut gaps = filler.marks(&items, &inner);
