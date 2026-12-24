@@ -338,7 +338,7 @@ impl Bridge {
                             message,
                         });
                         while self.early.len() > KEYS_WAITING {
-                            self.early.pop_front();
+                            self.drop_early();
                         }
                         Vec::new()
                     }
@@ -372,6 +372,22 @@ impl Bridge {
         }
         out.extend(self.keys(roster, now));
         out
+    }
+
+    /// Lets go of a key that waits for its device: the oldest of whoever has
+    /// the most waiting, so that nobody's many keys take the place of
+    /// another's.
+    fn drop_early(&mut self) {
+        let sender = |early: &Early| text(&early.message, "/data/sender").map(str::to_owned);
+        let mut waiting: HashMap<Option<String>, usize> = HashMap::new();
+        for early in &self.early {
+            *waiting.entry(sender(early)).or_default() += 1;
+        }
+        let most = waiting.values().copied().max();
+        let oldest = (self.early.iter()).position(|e| waiting.get(&sender(e)).copied() == most);
+        if let Some(oldest) = oldest {
+            self.early.remove(oldest);
+        }
     }
 
     /// Takes in a member event the widget is given in a state update.
@@ -1256,6 +1272,29 @@ mod tests {
         let mut other = key_from(BOB, BOB_DEVICE);
         other["data"]["content"]["room_id"] = json!("!other:example.org");
         assert!(bridge.driver_said(other, Some(&bob_in), t).is_empty());
+    }
+
+    /// However many keys of one person wait, another's waits beside them.
+    #[test]
+    fn a_waiting_key_is_not_pushed_out_by_anothers() {
+        let t = now();
+        let mut bridge = Bridge::new(WIDGET, ROOM);
+        let empty = roster(vec![], &[]);
+        bridge.driver_said(key_from(BOB, BOB_DEVICE), Some(&empty), t);
+        for n in 0..2 * KEYS_WAITING {
+            let key = key_from("@many:example.org", &format!("DEVICE{n}"));
+            bridge.driver_said(key, Some(&empty), t);
+        }
+        assert_eq!(bridge.early.len(), KEYS_WAITING);
+        let bob_in = roster(
+            vec![membership("$a", BOB, &bob_key(), BOB_DEVICE, t)],
+            &[BOB],
+        );
+        let out = bridge.step(Some(&bob_in), t + 1_000);
+        let given = (widget(&out).into_iter())
+            .filter(|message| message["action"] == "send_to_device")
+            .count();
+        assert_eq!(given, 1);
     }
 
     /// The widget's answers to notifications are no one's to read.
