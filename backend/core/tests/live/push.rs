@@ -3904,13 +3904,9 @@ async fn a_push_to_look_tells_only_a_request_of_the_accounts_own_device() {
         PushOutcome::Nothing,
         "another user's request was told as a sign-in"
     );
-    // It had come: the page names who asks.
-    phone
-        .wait(flow, "the stranger's request", |r| {
-            (r.value["flowId"] == forged.as_str() && r.value["otherUserId"] == bob.as_str())
-                .then_some(())
-        })
-        .await;
+    // Nor is it asked here: another user asks in a chat. What a device is
+    // sent comes in order, so it had come before the next one is shown.
+    assert!(phone.replica(flow).value.is_null());
 
     // Another device of the account asks, and is told.
     let new_dir = data_dir("push-look-new");
@@ -3944,6 +3940,11 @@ async fn a_push_to_look_tells_only_a_request_of_the_accounts_own_device() {
     };
     phone
         .wait(flow, "the request of the account's device", |r| {
+            assert_ne!(
+                r.value["flowId"],
+                forged.as_str(),
+                "the stranger's is asked"
+            );
             (r.value["flowId"] == flow_id.as_str() && waits(r)).then_some(())
         })
         .await;
