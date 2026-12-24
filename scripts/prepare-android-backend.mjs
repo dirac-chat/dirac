@@ -20,18 +20,19 @@ import java.util.concurrent.atomic.AtomicLong
 
 // What a push hands back once the backend is done with it: true when it is
 // handled for good (as "N2 exports" in the lane contract define the
-// outcomes), false when it should be handed over again. Called exactly
-// once, on any thread.
+// outcomes), false when it should be handed over again. \`known\`: an account
+// here has the push's tag; what is kept or planned for a tag waits for it.
+// Called exactly once, on any thread.
 fun interface PushDone {
-  fun done(handled: Boolean)
+  fun done(handled: Boolean, known: Boolean)
 }
 
 // Calls the PushDone it wraps once, whatever calls it how often.
 private class OncePushDone(private val inner: PushDone) : PushDone {
   private val called = AtomicBoolean(false)
 
-  override fun done(handled: Boolean) {
-    if (called.compareAndSet(false, true)) inner.done(handled)
+  override fun done(handled: Boolean, known: Boolean) {
+    if (called.compareAndSet(false, true)) inner.done(handled, known)
   }
 }
 
@@ -106,13 +107,13 @@ object DiracBackend {
     val once = done?.let { OncePushDone(it) }
     try {
       if (!start(context)) {
-        once?.done(false)
+        once?.done(false, false)
         return
       }
       nativePush(tag, roomId, eventId, unread, highPriority, once, budgetMs)
     } catch (error: Throwable) {
       Log.e(TAG, "a push could not be handed to the backend", error)
-      once?.done(false)
+      once?.done(false, false)
     }
   }
 
@@ -133,13 +134,13 @@ object DiracBackend {
     val once = done?.let { OncePushDone(it) }
     try {
       if (!start(context)) {
-        once?.done(false)
+        once?.done(false, false)
         return
       }
       nativeCatchUp(tag, rooms, once, budgetMs)
     } catch (error: Throwable) {
       Log.e(TAG, "a catch-up could not be handed to the backend", error)
-      once?.done(false)
+      once?.done(false, false)
     }
   }
 
@@ -153,13 +154,13 @@ object DiracBackend {
     val once = OncePushDone(done)
     try {
       if (!start(context)) {
-        once.done(true)
+        once.done(true, false)
         return
       }
       nativeSyncBriefly(tag, once, budgetMs)
     } catch (error: Throwable) {
       Log.e(TAG, "a brief sync could not be handed to the backend", error)
-      once.done(true)
+      once.done(true, false)
     }
   }
 
@@ -501,7 +502,7 @@ class Restart : ComponentActivity() {
 export const DIRAC_BACKEND_RULES = `# DiracBackend (scripts/prepare-android-backend.mjs): Rust calls these by name.
 -keep class chat.dirac.backend.DiracBackend { native <methods>; }
 -keep interface chat.dirac.backend.PushDone { *; }
--keepclassmembers class * implements chat.dirac.backend.PushDone { void done(boolean); }
+-keepclassmembers class * implements chat.dirac.backend.PushDone { void done(boolean, boolean); }
 `;
 
 /**

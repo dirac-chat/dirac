@@ -29,8 +29,9 @@ changes that are specific to dirac and that we want under our own build:
   so only another app's content is read (`ShareCheck.kt`): a `file://`
   address is refused, and so is a `content://` address whose provider is the
   app's own, by name or as the system resolves it, however the address is
-  written. Each refused file is named to the user with the reason. Unit tests in
-  `android/src/test`, and a step in `web/tests/android.app.mjs`.
+  written. Each refused file is named to the user with the reason. The app's
+  own window asks the same (`OthersContent.kt`) of what is picked for it. Unit
+  tests in `android/src/test`, and a step in `web/tests/android.app.mjs`.
 - **Bounded copies.** Any installed app can start a copy, so a copy is
   bounded (`ShareCopy.kt`): at most 1 GB for all the files of one share
   together, never leaving less than 100 MB free, ended 30 seconds after the page asked

@@ -13,6 +13,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With as many rooms among the notifications as Android shows of one app (about fifty, or half as many before Android 12), a message in one more room is told too. The room whose messages are oldest makes room for it, and stays unread in Dirac.
 - A lock screen that hides what messages say counts every message in the notification. While Dirac was closed, it could say "New message" for five.
 - Text with formatting that another app shares to Dirac arrives as plain text, and so do several texts shared at once. Nothing happened before.
+- A notification the phone cannot show no longer delays those of your other rooms.
+- Messages of a room are notified in their order more reliably: one that fails at first is tried again before the newer ones.
+- The list of recent apps no longer shows a Recovery Key that was on screen when you left Dirac.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

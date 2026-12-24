@@ -566,11 +566,10 @@ object DiracNotifications {
   @JvmStatic
   @JvmOverloads
   fun offerTap(intent: Intent?, launch: Boolean = false): Boolean {
-    if (intent?.action != ACTION_OPEN || intent.getStringExtra(EXTRA_ACCOUNT) == null) return false
-    if (launch && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
+    val tap = OfferedTap.read(intent?.action) { intent?.getStringExtra(it) } ?: return false
+    if (launch && (intent!!.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
     // An activity recreated from its task's first intent: a tap taken before.
-    val id = intent.getStringExtra(EXTRA_TAP_ID)
-    if (launch && id != null && taps()?.taken(id) == true) return false
+    if (launch && tap.id != null && taps()?.taken(tap.id) == true) return false
     val listener = synchronized(tapLock) {
       pendingTap = Intent(intent)
       tapListener

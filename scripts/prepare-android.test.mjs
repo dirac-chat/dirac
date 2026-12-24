@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, adaptiveIcon, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
 import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, RESTART, START_RECEIVER } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
@@ -78,6 +79,26 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
   assert.match(activity, /showInsets\(insets.getInsets\(insetTypes\), ime\)/);
   assert.match(activity, /bars.bottom - ime/);
   assert.match(activity, /--android-cutout-bottom-scale/);
+    // What is picked for the page goes by the rule for what is shared: the
+    // page's callback hears of other apps' content alone.
+    assert.match(activity, /import app\.tauri\.sharetarget\.OthersContent\n/);
+    const chooser = activity.slice(activity.indexOf('override fun onShowFileChooser('), activity.indexOf('override fun onConsoleMessage('));
+    assert.match(chooser, /val \(others, notOthers\) = OthersContent\.sort\(webView\.context, picked\.orEmpty\(\)\.filterNotNull\(\), fileChooserParams\.isCaptureEnabled\)/);
+    assert.deepEqual(chooser.match(/filePathCallback\S*/g), ['filePathCallback:', 'filePathCallback.onReceiveValue(others.toTypedArray().takeIf']);
+    // What the page says is private stays out of the picture of the recent
+    // apps, on each Android version, while the user can take a screenshot.
+    assert.match(activity, /addWebMessageListener\(webView, "diracPrivateScreen", insetOrigins\) \{ _, message, _, mainFrame, _ ->\n\s+if \(mainFrame\) \{\n\s+privateScreen = message\.data == "on"/);
+    assert.match(activity, /VERSION_CODES\.TIRAMISU\) \{\n\s+setRecentsScreenshotEnabled\(!privateScreen\)/);
+    assert.match(activity, /override fun onPause\(\) \{\n\s+super\.onPause\(\)\n\s+keepFromRecents\(leaving = true\)/);
+    assert.match(activity, /override fun onResume\(\) \{\n\s+super\.onResume\(\)\n.*\n\s+keepFromRecents\(leaving = false\)\n  \}/);
+    // Each page the window loads begins with nothing private on screen, and
+    // a frame in it says nothing.
+    const [, starts] = activity.match(/addDocumentStartJavaScript\(webView, "(.*diracPrivateScreen.*)", insetOrigins\)/);
+    const heard = [];
+    const page = { diracPrivateScreen: { postMessage: (message) => heard.push(message) } };
+    for (const top of [page, {}]) runInNewContext(starts, { window: page, top });
+    runInNewContext(starts, (() => { const bare = {}; return { window: bare, top: bare }; })());
+    assert.deepEqual(heard, ['off']);
     // A capture request is asked of the app when it comes, and again with
     // that request's own token right before the WebView receives a grant.
     assert.match(activity, /class GatedChromeClient/);
@@ -110,9 +131,24 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
       assert.match(handler, new RegExp(`fn Java_chat_dirac_capture_CaptureGate_${method}<`));
     }
     const security = readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8');
-    assert.match(security, />localhost<\/domain>/);
-    assert.match(security, />127\.0\.0\.1<\/domain>/);
+    // Plain http to this device is for a debug build's dev server, and for
+    // the test rig's homeserver in the release build made for it.
+    const debugSecurity = readFileSync(join(f.root, 'app/src/debug/res/xml/network_security_config.xml'), 'utf8');
+    const local = /^    <domain includeSubdomains="false">localhost<\/domain>\n    <domain includeSubdomains="false">127\.0\.0\.1<\/domain>$/m;
+    assert.doesNotMatch(security, /localhost|127\.0\.0\.1/);
+    assert.match(debugSecurity, local);
+    prepareAndroid(f.root, 'all', undefined, true);
+    assert.equal(readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8'), debugSecurity);
+    prepareAndroid(f.root);
+    assert.equal(readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8'), security);
     assert.ok(!security.includes('base-config'));
+    // The app's file provider serves the folder a camera's picture is put
+    // in, and nothing of the app's own.
+    const provided = readFileSync(join(f.main, 'res/xml/file_paths.xml'), 'utf8');
+    assert.deepEqual(provided.match(/<[a-z-]+-path [^>]*>/g), ['<external-files-path name="captures" path="Pictures/" />']);
+    // Its pictures, by that folder's name, are what a file input is given.
+    const check = readFileSync(new URL('../src-tauri/plugins/tauri-plugin-sharetarget/android/src/main/java/ShareCheck.kt', import.meta.url), 'utf8');
+    assert.match(check, /Regex\("\/captures\//);
     // The certificate verifier's revocation hosts, whose own config this one replaces.
     const hosts = revocationHosts();
     assert.ok(hosts.length > 100);
@@ -542,7 +578,12 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.
   assert.match(DIRAC_BACKEND_RULES, /^-keep interface chat\.dirac\.backend\.PushDone \{ \*; \}$/m);
-  assert.match(DIRAC_BACKEND_RULES, /^-keepclassmembers class \* implements chat\.dirac\.backend\.PushDone \{ void done\(boolean\); \}$/m);
+  assert.match(DIRAC_BACKEND_RULES, /^-keepclassmembers class \* implements chat\.dirac\.backend\.PushDone \{ void done\(boolean, boolean\); \}$/m);
+  assert.match(DIRAC_BACKEND, /fun interface PushDone \{\n  fun done\(handled: Boolean, known: Boolean\)\n\}/);
+  assert.match(
+    readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8'),
+    /jni_str!\("done"\),\s*jni::jni_sig!\("\(ZZ\)V"\),\s*&\[jni::JValue::Bool\(handled\), jni::JValue::Bool\(known\)\]/
+  );
 });
 
 test('DiracBackend: an application class named elsewhere stops the preparation', (t) => {

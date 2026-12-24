@@ -330,6 +330,8 @@ pub(crate) struct Pushes {
     acknowledgers: Arc<AtomicUsize>,
     /// What they acknowledged: event IDs, and `readElsewhere` values.
     acked: Mutex<(Recent<String>, Recent<u64>)>,
+    /// The events a notifier could not show since they were last told.
+    refused: Mutex<Recent<String>>,
     /// Woken when anything a push may wait on changed.
     wake: tokio::sync::Notify,
     /// The notifications told, this run's and those an earlier run listed.
@@ -447,6 +449,7 @@ impl Pushes {
             saving: Default::default(),
             acknowledgers: Default::default(),
             acked: Default::default(),
+            refused: Default::default(),
             wake: Default::default(),
             invites: Default::default(),
             reading: Default::default(),
@@ -831,7 +834,23 @@ impl Pushes {
                 acked.1.insert(seq);
             }
         }
+        {
+            let mut refused = self.refused.lock().unwrap();
+            for id in params.refused {
+                refused.insert(id);
+            }
+        }
         self.wake();
+    }
+
+    /// The event is about to be told (again): what a notifier said of it
+    /// before says nothing of this time.
+    pub(crate) fn telling(&self, id: &str) {
+        self.refused.lock().unwrap().remove(&id.to_owned());
+    }
+
+    fn refused_event(&self, id: &str) -> bool {
+        self.refused.lock().unwrap().contains(&id.to_owned())
     }
 
     fn acked_event(&self, id: &str) -> bool {
@@ -1567,6 +1586,7 @@ impl Active {
             notification.seq = Some(self.book.stamp(room_id));
             notification.text = message_text(&notification);
             told.resend(notification.clone());
+            self.pushes.telling(id.as_str());
             self.notifications.send(notification).map_err(|_| {
                 failed(
                     ErrorCode::Cancelled,
@@ -1650,16 +1670,23 @@ impl Active {
         }
     }
 
-    /// Waits until a notifier acknowledged the notification of `id`.
+    /// Waits until a notifier acknowledged the notification of `id`, or
+    /// could not show it: the push is then handed over again, and the ones
+    /// behind it need not wait for its whole time.
     async fn acknowledged(&self, id: &OwnedEventId, deadline: Instant) -> PushOutcome {
-        let acked = self
-            .pushes
+        let acked = || self.pushes.acknowledged_by_anyone() && self.pushes.acked_event(id.as_str());
+        self.pushes
             .until(deadline, || {
-                self.pushes.acknowledged_by_anyone() && self.pushes.acked_event(id.as_str())
+                acked() || self.pushes.refused_event(id.as_str())
             })
             .await;
-        if !acked {
-            return if !self.pushes.acknowledged_by_anyone() {
+        if !acked() {
+            return if self.pushes.refused_event(id.as_str()) {
+                failed(
+                    ErrorCode::Internal,
+                    "the system did not show the notification",
+                )
+            } else if !self.pushes.acknowledged_by_anyone() {
                 failed(
                     ErrorCode::Cancelled,
                     "nothing acknowledges the account's notifications",
@@ -3498,8 +3525,8 @@ mod tests {
             "done before the take-down was confirmed"
         );
         active.pushes.ack(AckParams {
-            event_ids: Vec::new(),
             read_elsewhere: vec![clear.seq],
+            ..Default::default()
         });
         (retry.await.unwrap(), clear)
     }
@@ -3605,8 +3632,8 @@ mod tests {
             "done before the take-down was confirmed"
         );
         active.pushes.ack(AckParams {
-            event_ids: Vec::new(),
             read_elsewhere: vec![clear.seq],
+            ..Default::default()
         });
         assert_eq!(retry.await.unwrap(), PushOutcome::Nothing);
 
@@ -3994,8 +4021,8 @@ mod tests {
             }
             last = seen.iter().map(|(_, seq)| *seq).collect();
             active.pushes.ack(AckParams {
-                event_ids: Vec::new(),
                 read_elsewhere: last.clone(),
+                ..Default::default()
             });
             tokio::time::sleep(Duration::from_millis(100)).await;
             if active.pushes.owed_withdrawals().is_empty() {
@@ -4929,7 +4956,7 @@ mod tests {
         );
         active.pushes.ack(AckParams {
             event_ids: vec![id.to_string()],
-            read_elsewhere: Vec::new(),
+            ..Default::default()
         });
         let outcome = active
             .told_already(
@@ -4977,7 +5004,7 @@ mod tests {
                 kept.lock().unwrap().push(notification);
                 active.pushes.ack(AckParams {
                     event_ids: vec![event_id],
-                    read_elsewhere: Vec::new(),
+                    ..Default::default()
                 });
             }
         });
@@ -4992,6 +5019,81 @@ mod tests {
             unread: None,
             high_priority: false,
         }
+    }
+
+    /// A push whose notification the system did not show ends at once, not
+    /// after its whole time, and stays owed; handed over again, it is told
+    /// again, and done with once that is shown.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_push_not_shown_ends_at_once_and_is_told_again() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": BLOCK_ROOM })))
+            } else if path.ends_with("/sync") {
+                Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+            } else if received.method == "GET" && path.contains("/context/") {
+                Some((
+                    200,
+                    json!({
+                        "event": pushed_message("$mention", true),
+                        "events_before": [], "events_after": [], "state": [],
+                    }),
+                ))
+            } else if received.method == "GET" && path.contains("/event/") {
+                Some((200, pushed_message("$mention", true)))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room_id = room_id!("!hall:example.org");
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let _notifier = active.pushes.acknowledger();
+        let mut feed = active.notifications.subscribe();
+        let system = active.clone();
+        let told = tokio::spawn(async move {
+            // Full the first time, with room the second.
+            let first = feed.recv().await.unwrap().event_id;
+            system.pushes.ack(AckParams {
+                refused: vec![first.clone()],
+                ..Default::default()
+            });
+            let second = feed.recv().await.unwrap().event_id;
+            system.pushes.ack(AckParams {
+                event_ids: vec![second.clone()],
+                ..Default::default()
+            });
+            [first, second]
+        });
+        // On a task of its own, as the host hands it over.
+        let push = |budget| {
+            let active = active.clone();
+            tokio::spawn(async move {
+                let push = pushed(BLOCK_ROOM, "$mention");
+                active.handle_push(&push, Instant::now() + budget).await
+            })
+        };
+        let started = Instant::now();
+        let outcome = push(Duration::from_secs(40)).await.unwrap();
+        assert!(
+            matches!(&outcome, PushOutcome::Failed(e) if e.code == ErrorCode::Internal),
+            "{outcome:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            push(Duration::from_secs(20)).await.unwrap(),
+            PushOutcome::Notified
+        );
+        assert_eq!(told.await.unwrap(), ["$mention", "$mention"]);
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     const BLOCK_ROOM: &str = "!hall:example.org";

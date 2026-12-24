@@ -42,6 +42,20 @@ class ShareCheckTest {
     }
 
     @Test
+    fun the_camera_s_picture_is_told_from_everything_else_of_the_app() {
+        val own = "$us.fileprovider"
+        fun picture(scheme: String?, authority: String?, path: String?) =
+            ShareCheck.isCameraPicture(scheme, authority, path, us)
+        assertTrue(picture("content", own, "/captures/JPEG_20260102_030405_123456.jpg"))
+        assertFalse(picture("file", own, "/captures/JPEG_1.jpg"))
+        assertFalse(picture("content", "0@$own", "/captures/JPEG_1.jpg"))
+        assertFalse(picture("content", "com.example.fileprovider", "/captures/JPEG_1.jpg"))
+        for (path in listOf(null, "", "/captures/", "/captures/a.json", "/captures/../a.jpg", "/shares/a.jpg", "/captures/a/b.jpg")) {
+            assertFalse("$path", picture("content", own, path))
+        }
+    }
+
+    @Test
     fun names_are_compared_case_and_all() {
         assertEquals("$us.fileprovider", ShareCheck.providerName("10@$us.fileprovider"))
         // A name the platform would not find either is not the app's.

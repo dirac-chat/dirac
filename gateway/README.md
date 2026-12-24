@@ -44,7 +44,7 @@ These are part of the Worker and always in force:
 
 - Only `POST /_matrix/push/v1/notify` is served. Any other path gets 404 and any other method 405, before the Worker reads the body, consults a limiter, calls Google or logs anything.
 - Each connecting address may make 600 requests a minute (`ADDRESS_LIMITER` in `wrangler.jsonc`). Over that, the Worker answers 429 without reading the body. Callers are homeservers, and each has its own address, so one caller cannot use up another's budget.
-- Each device may receive 120 pushes a minute, whichever addresses they come from (`PUSHKEY_LIMITER`). The limiter is keyed by a SHA-256 hash of the device token, never by the token. If any device in a request is over its limit, the Worker answers 429 and sends nothing, so the homeserver's retry repeats no delivery.
+- Each device may receive 120 pushes a minute, whichever addresses they come from and however many of them one request holds (`PUSHKEY_LIMITER`). The limiter is keyed by a SHA-256 hash of the device token, never by the token. If any device in a request is over its limit, the Worker answers 429 and sends nothing, so the homeserver's retry repeats no delivery.
 - A wake has budgets of its own, taken instead of the device's: 30 a minute per connecting address (`WAKE_ADDRESS_LIMITER`) and 6 a minute per device (`WAKE_PUSHKEY_LIMITER`). A device over its share is left out and the rest are woken; 429 says that none was. So wakes never use up what a device's messages need.
 - Bodies over 64 KiB are refused while they are read, and malformed requests before any call to Google.
 

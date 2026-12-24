@@ -84,6 +84,8 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
     val arrivals: ReceiveChannel<Unit> get() = news
     // Keys with the backend now, whoever handed them over.
     private val handing = mutableSetOf<String>()
+    // How often each live record failed in this process; not written down.
+    private val failures = mutableMapOf<String, Int>()
     // Lines in the journal that no longer hold a live record.
     private var dead = 0
     // The journal could not be read for now (not corrupt): still owed.
@@ -249,8 +251,11 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
      * The next push to hand over in each lane that has none with the backend
      * now (`busy`), those that only count last, else oldest first.
      *
-     * What may say something goes in the order it came, and waits for
-     * nothing: one in `skipped` (tried in this run already) lets the next
+     * What may say something goes in the order it came, always within a
+     * room. A room with pushes that failed ([failed]) goes behind the
+     * account's others, and an account behind the others, so that one whose
+     * pushes take all their time and fail leaves the rest of the run to them.
+     * It waits for nothing: one in `skipped` (tried in this run already) lets the next
      * go, and a clear or a changed count before it, waiting, with the
      * backend or failed, is no reason to wait. The backend asks what is
      * unread when it handles a clear, so one that goes late closes nothing
@@ -265,18 +270,46 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
     fun ready(busy: Set<DiracLane>, skipped: Set<String>): List<DiracPendingPush> =
         loaded().orEmpty().flatMap { (tag, queued) ->
             val untried = queued.values.filter { it.key !in skipped }
-            val says = untried.firstOrNull { !it.lane.counts }
+            val oldest = untried.firstOrNull { !it.lane.counts }
+            val rooms = queued.values.groupBy { it.payload.roomId }.mapValues { failuresOf(it.value) }
+            val says = untried.filter { !it.lane.counts }.minWithOrNull(compareBy(
+                // One that names no room keeps its place: a catch-up tells
+                // what came before the rest of its rooms. One waits at most.
+                { if (it.payload.roomId == null) 0 else rooms[it.payload.roomId] },
+                { it.key },
+            ))
             val clear = untried.firstOrNull { it.isClear }
             val counts = when {
-                clear != null -> clear.takeIf { says == null || it.key < says.key }
-                says == null -> untried.firstOrNull { it.isCount }
+                clear != null -> clear.takeIf { oldest == null || it.key < oldest.key }
+                oldest == null -> untried.firstOrNull { it.isCount }
                 else -> null
             }
             listOfNotNull(
                 says?.takeIf { DiracLane(tag, false) !in busy },
                 counts?.takeIf { DiracLane(tag, true) !in busy },
             )
-        }.sortedWith(compareBy({ it.lane.counts }, { it.key }))
+        }.sortedWith(compareBy(
+            { it.lane.counts },
+            { push -> failuresOf(accounts?.get(push.payload.tag)?.values.orEmpty().filter { it.lane == push.lane }) },
+            { it.key },
+        ))
+
+    private fun failuresOf(pushes: Collection<DiracPendingPush>): Int = pushes.sumOf { failures[it.key] ?: 0 }
+
+    /**
+     * Handing the push over came to nothing this time; it stays owed. Whether
+     * to try it once more in the same run: after its first failure, when
+     * later pushes of its room (of any room, for a catch-up) wait, so that
+     * they are not told before it. One that fails again lets them go.
+     */
+    @Synchronized
+    fun failed(push: DiracPendingPush): Boolean {
+        val times = failures.merge(push.key, 1, Int::plus)
+        val live = loaded().orEmpty().values.flatMapTo(mutableSetOf()) { it.keys }
+        failures.keys.retainAll(live)
+        return times == 1 && (push.isEvent || push.isCatchUp) && loaded()?.get(push.payload.tag)?.values.orEmpty()
+            .any { it.isEvent && it.key > push.key && (push.isCatchUp || it.payload.roomId == push.payload.roomId) }
+    }
 
     @Synchronized
     fun acknowledge(push: DiracPendingPush) {

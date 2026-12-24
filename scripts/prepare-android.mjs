@@ -79,7 +79,9 @@ const launcherColors = `<?xml version="1.0" encoding="utf-8"?>
 `;
 
 // Shared by Windows local development and the Bash/CI entry points.
-export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'), mode = 'all', devUrl = process.env.DIRAC_DEV_URL ?? defaultDevUrl) {
+// `forTests`: the release build is for the test rig (see
+// scripts/prepare-android-debug-push.mjs), whose homeserver is on this machine.
+export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'), mode = 'all', devUrl = process.env.DIRAC_DEV_URL ?? defaultDevUrl, forTests = process.env.DIRAC_WEBVIEW_INSPECTION === '1') {
   const manifestPath = mode === 'share' ? genDir : join(genDir, 'app/src/main/AndroidManifest.xml');
   if (!['all', 'manifest', 'icons', 'activity', 'share'].includes(mode)) {
     throw new Error(`Unknown preparation mode: ${mode}`);
@@ -89,24 +91,38 @@ export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'),
     let manifest = readFileSync(manifestPath, 'utf8');
     if (mode === 'all' || mode === 'manifest') {
       const xmlDir = join(genDir, 'app/src/main/res/xml');
-      mkdirSync(xmlDir, { recursive: true });
+      const debugXmlDir = join(genDir, 'app/src/debug/res/xml');
+      for (const dir of [xmlDir, debugXmlDir]) mkdirSync(dir, { recursive: true });
       // This file takes the place of the one in the certificate verifier's
       // component, whose list of revocation hosts it therefore carries.
       const revocation = revocationHosts()
         .map((host) => `    <domain includeSubdomains="true">${host}</domain>`)
         .join('\n');
-      writeFileSync(join(xmlDir, 'network_security_config.xml'), `<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-  <domain-config cleartextTrafficPermitted="true">
+      // The dev server, through `adb reverse`: a debug build loads the client
+      // from it. A debug build's own file takes the place of the release's.
+      const thisDevice = `  <domain-config cleartextTrafficPermitted="true">
     <domain includeSubdomains="false">localhost</domain>
     <domain includeSubdomains="false">127.0.0.1</domain>
   </domain-config>
-  <!-- Certificate revocation lists published over http, which the backend's
+`;
+      const securityConfig = (local) => `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+${local ? thisDevice : ''}  <!-- Certificate revocation lists published over http, which the backend's
        certificate verifier fetches (scripts/android-revocation-hosts.txt). -->
   <domain-config cleartextTrafficPermitted="true">
 ${revocation}
   </domain-config>
 </network-security-config>
+`;
+      writeFileSync(join(xmlDir, 'network_security_config.xml'), securityConfig(forTests));
+      writeFileSync(join(debugXmlDir, 'network_security_config.xml'), securityConfig(true));
+      // What the app's file provider can hand another app: the picture a
+      // camera takes for a file input of the page (wry's createImageFile),
+      // and nothing else.
+      writeFileSync(join(xmlDir, 'file_paths.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <external-files-path name="captures" path="Pictures/" />
+</paths>
 `);
       const appGradle = join(genDir, 'app/build.gradle.kts');
       const gradle = readFileSync(appGradle, 'utf8');
@@ -281,6 +297,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
@@ -290,6 +307,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -297,6 +315,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import app.tauri.sharetarget.OthersContent
 import chat.dirac.appearance.Appearance
 import chat.dirac.backend.Restart
 import chat.dirac.capture.CaptureGate
@@ -309,6 +328,8 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   private var insetsScript: ScriptHandler? = null
   private var insetsJs: String? = null
+  // The page shows something for the user's eyes alone (the Recovery Key).
+  private var privateScreen = false
   private val insetOrigins = setOf("http://tauri.localhost", "https://tauri.localhost", DIRAC_DEV_ORIGIN)
   private val insetTypes = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
 
@@ -441,6 +462,25 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     webView?.evaluateJavascript("window.dispatchEvent(new Event('dirac-resume'))", null)
+    keepFromRecents(leaving = false)
+  }
+
+  override fun onPause() {
+    super.onPause()
+    keepFromRecents(leaving = true)
+  }
+
+  // The list of recent apps shows a picture of the window as it was left:
+  // none of a private one. Before Android 13 the window is closed to every
+  // picture for that, so only while it is left: the user's own screenshot of
+  // the page works.
+  private fun keepFromRecents(leaving: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      setRecentsScreenshotEnabled(!privateScreen)
+    } else {
+      val secure = if (privateScreen && leaving) WindowManager.LayoutParams.FLAG_SECURE else 0
+      window.setFlags(secure, WindowManager.LayoutParams.FLAG_SECURE)
+    }
   }
 
   // The app decides a capture request before Android's own prompt, whose
@@ -458,6 +498,17 @@ class MainActivity : TauriActivity() {
     insetsJs = null
     showInsets(initialInsets())
     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+      WebViewCompat.addWebMessageListener(webView, "diracPrivateScreen", insetOrigins) { _, message, _, mainFrame, _ ->
+        if (mainFrame) {
+          privateScreen = message.data == "on"
+          keepFromRecents(leaving = false)
+        }
+      }
+      // A page that is loaded again, or anew after its process ended, never
+      // says that the one before no longer shows it.
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        WebViewCompat.addDocumentStartJavaScript(webView, "if(window===top)window.diracPrivateScreen?.postMessage('off')", insetOrigins)
+      }
       WebViewCompat.addWebMessageListener(webView, "__diracCapturePermissions", insetOrigins) {
         _, message, _, mainFrame, reply ->
         if (!mainFrame) return@addWebMessageListener
@@ -566,7 +617,20 @@ class GatedChromeClient(
     webView: WebView,
     filePathCallback: ValueCallback<Array<Uri>>,
     fileChooserParams: FileChooserParams
-  ): Boolean = inner.onShowFileChooser(webView, filePathCallback, fileChooserParams)
+  ): Boolean = inner.onShowFileChooser(
+    webView,
+    // What is picked goes by the rule for what is shared: another app's
+    // content goes on to the page, and with it the rest of a selection. So
+    // does the picture of a camera the page asked for.
+    { picked ->
+      val (others, notOthers) = OthersContent.sort(webView.context, picked.orEmpty().filterNotNull(), fileChooserParams.isCaptureEnabled)
+      if (notOthers.isNotEmpty()) {
+        Toast.makeText(webView.context, "Not added: Dirac can't read this file from that app.", Toast.LENGTH_LONG).show()
+      }
+      filePathCallback.onReceiveValue(others.toTypedArray().takeIf { it.isNotEmpty() })
+    },
+    fileChooserParams
+  )
 
   override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean =
     inner.onConsoleMessage(consoleMessage)

@@ -181,16 +181,17 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeStart<'local>(
 }
 
 /// The Java `PushDone` of one push, told exactly once: what the work comes
-/// to, or false when the work ends without saying (a panic, a task dropped
-/// with the runtime). Kotlin's wrapper also lets one call through only.
+/// to and whether an account here has its tag, or false when the work ends
+/// without saying (a panic, a task dropped with the runtime). Kotlin's
+/// wrapper also lets one call through only.
 struct Done(Option<Global<JObject<'static>>>);
 
 impl Done {
-    fn tell(mut self, handled: bool) {
-        self.say(handled);
+    fn tell(mut self, handled: bool, known: bool) {
+        self.say(handled, known);
     }
 
-    fn say(&mut self, handled: bool) {
+    fn say(&mut self, handled: bool, known: bool) {
         let (Some(done), Some(vm)) = (self.0.take(), vm()) else {
             return;
         };
@@ -198,8 +199,8 @@ impl Done {
             env.call_method(
                 &done,
                 jni::jni_str!("done"),
-                jni::jni_sig!("(Z)V"),
-                &[jni::JValue::Bool(handled)],
+                jni::jni_sig!("(ZZ)V"),
+                &[jni::JValue::Bool(handled), jni::JValue::Bool(known)],
             )?;
             Ok(())
         });
@@ -211,7 +212,7 @@ impl Done {
 
 impl Drop for Done {
     fn drop(&mut self) {
-        self.say(false);
+        self.say(false, false);
     }
 }
 
@@ -251,22 +252,22 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
                 .transpose()?,
         );
         tauri::async_runtime::spawn(async move {
-            let handled = match process::current() {
+            let (handled, known) = match process::current() {
                 Some(process) => match process.backend().await {
                     Ok(backend) => {
                         let budget = deadline.saturating_duration_since(std::time::Instant::now());
                         let outcome = backend.push_within(push, budget).await;
                         tracing::info!(?outcome, "a push was handled");
-                        process::handled(&outcome)
+                        (process::handled(&outcome), process::known(&outcome))
                     }
                     Err(error) => {
                         tracing::error!(%error, "a push came, and the backend did not start");
-                        false
+                        (false, false)
                     }
                 },
-                None => false,
+                None => (false, false),
             };
-            done.tell(handled);
+            done.tell(handled, known);
         });
         Ok(())
     })
@@ -297,22 +298,22 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeCatchUp<'local
                 .transpose()?,
         );
         tauri::async_runtime::spawn(async move {
-            let handled = match process::current() {
+            let (handled, known) = match process::current() {
                 Some(process) => match process.backend().await {
                     Ok(backend) => {
                         let budget = deadline.saturating_duration_since(std::time::Instant::now());
                         let outcome = backend.catch_up_within(tag, rooms, budget).await;
                         tracing::info!(?outcome, "a catch-up was handled");
-                        process::handled(&outcome)
+                        (process::handled(&outcome), process::known(&outcome))
                     }
                     Err(error) => {
                         tracing::error!(%error, "a catch-up came, and the backend did not start");
-                        false
+                        (false, false)
                     }
                 },
-                None => false,
+                None => (false, false),
             };
-            done.tell(handled);
+            done.tell(handled, known);
         });
         Ok(())
     })
@@ -353,7 +354,11 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSyncBriefly<'l
                 None => dirac_core::push::BriefSync::Failed,
             };
             tracing::info!(?outcome, took = ?started.elapsed(), "a brief sync after pushes");
-            done.tell(outcome != dirac_core::push::BriefSync::Cut);
+            use dirac_core::push::BriefSync;
+            done.tell(
+                outcome != BriefSync::Cut,
+                outcome != BriefSync::UnknownAccount,
+            );
         });
         Ok(())
     })

@@ -141,6 +141,10 @@ pub struct AckParams {
     #[serde(default, rename = "readElsewhere")]
     #[cfg_attr(feature = "ts", ts(type = "number[]"))]
     pub read_elsewhere: Vec<u64>,
+    /// Notifications, by event ID, the system would not show just now: a push
+    /// that brought one stays owed, and need not wait any longer.
+    #[serde(default)]
+    pub refused: Vec<String>,
 }
 
 /// What in an event names the user or matches one of their keywords, as

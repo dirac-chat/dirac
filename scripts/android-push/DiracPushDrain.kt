@@ -10,7 +10,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal data class DiracDrained(
     /** Records the backend retired. */
     val retired: Int,
-    /** Handovers that failed or took their whole budget. */
+    /** Pushes that failed or took their whole budget, and wait for another run. */
     val failed: Int,
     /** It stopped for want of time, with records not yet tried. */
     val outOfTime: Boolean,
@@ -34,8 +34,9 @@ internal object DiracPushDrain {
      * it. A push that arrives meanwhile is handed over at once, not when
      * something else returns.
      * A push the backend retires goes from the queue; one that fails stays,
-     * in its place, and is not tried again in this run (`skipped`, kept
-     * across the drains of one run). Nothing is dropped for failing.
+     * its room behind the others, and is not tried again in this run
+     * (`skipped`, kept across the drains of one run), except once before the
+     * later ones of its room. Nothing is dropped for failing.
      */
     suspend fun drain(
         store: DiracPendingPushes,
@@ -71,8 +72,10 @@ internal object DiracPushDrain {
                     retired += 1
                 }
                 false -> {
-                    skipped.add(item.key)
-                    failed += 1
+                    if (!store.failed(item)) {
+                        skipped.add(item.key)
+                        failed += 1
+                    }
                 }
                 // A worker running out of budget gives the push a fresh run
                 // without counting it as failed.

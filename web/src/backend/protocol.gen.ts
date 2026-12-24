@@ -164,7 +164,12 @@ deletion?: DeletionState, };
  * requests by flow ID (among `eventIds`), and `readElsewhere` values by
  * `seq`.
  */
-export type AckParams = { eventIds: Array<string>, readElsewhere: number[], };
+export type AckParams = { eventIds: Array<string>, readElsewhere: number[],
+/**
+ * Notifications, by event ID, the system would not show just now: a push
+ * that brought one stays owed, and need not wait any longer.
+ */
+refused: Array<string>, };
 
 /**
  * App-level state that is not per account.

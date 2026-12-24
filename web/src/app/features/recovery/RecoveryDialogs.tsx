@@ -33,6 +33,7 @@ import { ContainerColor } from '../../styles/ContainerColor.css';
 import { setOverlayBackHandler } from '../../pages/client/androidBack';
 import { useShownAbove } from '../../state/surfacesAbove';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { usePrivateScreen } from '../../hooks/usePrivateScreen';
 import {
   Actions,
   PhonePage,
@@ -580,6 +581,7 @@ function RecoveryKeyDisplay({
   onLater,
 }: RecoveryKeyDisplayProps) {
   const [show, setShow] = useState(false);
+  usePrivateScreen(show);
   const backupOff = useBackupTurnedOff();
 
   // The dialog goes on only once the user holds a copy of the key: a save

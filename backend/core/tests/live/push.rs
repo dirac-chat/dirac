@@ -535,6 +535,7 @@ impl Notifier {
                 p::notifications::AckParams {
                     event_ids,
                     read_elsewhere,
+                    ..Default::default()
                 },
             )
             .await;
@@ -3778,7 +3779,7 @@ async fn a_push_to_look_tells_only_a_request_of_the_accounts_own_device() {
             Some(&me),
             p::notifications::AckParams {
                 event_ids: vec![flow_id.clone()],
-                read_elsewhere: vec![],
+                ..Default::default()
             },
         )
         .await;

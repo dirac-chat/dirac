@@ -46,13 +46,16 @@ is available, Android 12 and later use expedited WorkManager alone. Android
 10 and 11 use regular work in that case because their expedited workers need
 the notifier's foreground notification.
 
-A successful backend callback removes a queue entry. The worker keeps failures
-and callback timeouts for a later batch; none is dropped. Firebase keeps at
-most a hundred messages for a phone that is offline: past that it drops them
-all and says only that it did (`onDeletedMessages`). The queue then holds one
-entry for every account, and the backend announces what is still unread in each
-(`Backend::catch_up_within` with `push::EVERY_ACCOUNT`). After process death, unacknowledged entries can be handed
-over again, so the join relies on the core's event deduplication and the
+A successful backend callback removes a queue entry. The worker drops none for
+failing: a push that failed stays for a later batch, its room behind the
+account's others and its account behind the others, so that it holds up neither.
+Within a room the order stays: one that fails for the first time is tried once
+more before the later ones go. Firebase keeps at most a hundred messages for a
+phone that is offline: past that it drops them all and says only that it did
+(`onDeletedMessages`). The queue then holds one entry for every account, and
+the backend announces what is still unread in each (`Backend::catch_up_within`
+with `push::EVERY_ACCOUNT`). After process death, unacknowledged entries can be
+handed over again, so the join relies on the core's event deduplication and the
 notifier's persisted account/event ledger.
 The startup recovery provider reschedules durable entries if the process
 died before WorkManager committed the work request.
@@ -93,7 +96,8 @@ The scripts `prepare-android-manifest.sh` and `prepare-android-icons.sh` are thi
 
 | Patch | Why |
 | --- | --- |
-| `network_security_config.xml` permitting cleartext for `localhost` and `127.0.0.1`, and for the certificate revocation hosts of the verifier's component | A debug build loads the dev server over local HTTP (through `adb reverse`). The revocation lists are fetched over HTTP by design; the list is the component's own (`scripts/android-revocation-hosts.txt`, tied to its version). All other cleartext from the WebView stays blocked. A release build needs no exception for the app itself: it answers `http://tauri.localhost` itself |
+| `network_security_config.xml` permitting cleartext for the certificate revocation hosts of the verifier's component, and in debug builds and those for the test rig (`DIRAC_WEBVIEW_INSPECTION`) for `localhost` and `127.0.0.1` | A debug build loads the dev server over local HTTP (through `adb reverse`), and the test rig's homeserver is reached the same way. The revocation lists are fetched over HTTP by design; the list is the component's own (`scripts/android-revocation-hosts.txt`, tied to its version). All other cleartext from the WebView stays blocked. A release build needs no exception for the app itself: it answers `http://tauri.localhost` itself |
+| `file_paths.xml` with the app's own `Pictures` folder alone | What the app's file provider can hand another app: the picture a camera takes for a file input. Tauri's template offers the whole cache and shared storage |
 | `ACCESS_NETWORK_STATE` permission | Needed by the connectivity plugin; the app manifest is the only reliable place for it |
 | `android:windowSoftInputMode="adjustResize"` on `MainActivity` | Keyboard resize, see below |
 | Intent filters for `SEND` and `SEND_MULTIPLE` with `*/*` on `MainActivity` | Sharing into Dirac from other apps |

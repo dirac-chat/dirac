@@ -69,6 +69,8 @@ internal object DiracPushWork {
     private var requestedWake: Long? = null
     private var wakeService: Pair<DiracPushWakeService, Long>? = null
     private val pendingCallbacks = mutableMapOf<String, CompletableDeferred<Boolean>>()
+    // Tags a homeserver pushed a count for that is not handled yet.
+    private val counted = mutableSetOf<String>()
 
     @Synchronized
     fun store(context: Context): DiracPendingPushes =
@@ -101,8 +103,19 @@ internal object DiracPushWork {
             wakeFor(context.applicationContext)
         }
         schedule(context)
-        if (pushed && (item.isCount || item.isClear)) DiracReadLooks.countCame(context, push.tag)
+        if (pushed && item.lane.counts) counted.add(push.tag)
         return true
+    }
+
+    // Only now is it known whether the tag is an account's of this phone.
+    @Synchronized
+    private fun settled(context: Context, item: DiracPendingPush, known: Boolean) {
+        val tag = item.payload.tag
+        when (DiracReadLooks.after(item, known, item.lane.counts && counted.remove(tag))) {
+            DiracReadLooks.Next.LOOK -> DiracReadLooks.told(context, tag)
+            DiracReadLooks.Next.NEVER -> DiracReadLooks.countCame(context, tag)
+            null -> {}
+        }
     }
 
     /**
@@ -313,7 +326,7 @@ internal object DiracPushWork {
     suspend fun syncBriefly(context: Context, tag: String, budgetMs: Long): Boolean {
         val callback = CompletableDeferred<Boolean>()
         val began = SystemClock.elapsedRealtime()
-        DiracBackend.syncBriefly(context, tag, PushDone { callback.complete(it) }, budgetMs)
+        DiracBackend.syncBriefly(context, tag, PushDone { done, _ -> callback.complete(done) }, budgetMs)
         return callback.await().also { done ->
             debugPushLog(context) { "brief sync done=$done took_ms=${SystemClock.elapsedRealtime() - began}" }
         }
@@ -332,7 +345,10 @@ internal object DiracPushWork {
             store.handing(item.key)
             callback.invokeOnCompletion { store.handed(item.key) }
             try {
-                val done = PushDone { callback.complete(it) }
+                val done = PushDone { handled, known ->
+                    callback.complete(handled)
+                    if (handled) settled(context, item, known)
+                }
                 val budget = minOf(budgetMs, DiracBackend.PUSH_BUDGET_MS)
                 if (item.isCatchUp) {
                     val rooms = store.catchUpRooms(item)
@@ -395,7 +411,6 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 val drained = DiracPushDrain.drain(store, ::remaining, skipped,
                     acknowledged = { item ->
                         DiracPushWork.forgetAcknowledged(item.key)
-                        if (item.tellsOfAccount) DiracReadLooks.told(context, item.payload.tag)
                         syncs.handled(item)
                         debugPushLog(context) { "handled key=${item.key} result=true" }
                     },

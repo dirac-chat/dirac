@@ -91,6 +91,9 @@ declare global {
       index?: number
     ) => Touch;
     touchList: (touches: Touch[]) => Touch[];
+    /** The dialogs suite's: what the Android app's listener heard, and the listener. */
+    privateScreen: string[];
+    diracPrivateScreen: { postMessage: (message: string) => void };
     /** The emoji board suite's: what the line at the bottom of the board shows. */
     shownLine: () => string | undefined;
     /** And after how many ms a button at its side said its name. */
