@@ -40,9 +40,10 @@ export interface Transport {
   close?(): void;
   /**
    * Forgets a request the page gave up on: one still waiting to go out is
-   * never sent, and nothing is kept for its answer.
+   * never sent, and nothing is kept for its answer. Answers true when it is
+   * certain that the request never went out.
    */
-  forget?(id: number): void;
+  forget?(id: number): boolean | void;
   /**
    * Keeps the backend running while this window is in a call, or lets it go
    * again: a newer version of the app, opened meanwhile, waits for the call
@@ -175,6 +176,12 @@ const testSilence = (): number | undefined =>
   import.meta.env?.DEV
     ? (globalThis as { diracTestSilenceMs?: number }).diracTestSilenceMs
     : undefined;
+
+/** Why a command failed that ran out before it left the page. */
+const UNREACHED: BackendErrorData = {
+  code: 'network',
+  message: 'Dirac cannot be reached at the moment. It was not done.',
+};
 
 type Pending = {
   method: CommandName;
@@ -382,8 +389,8 @@ export class BackendClient {
   private giveUp(id: number, error: BackendErrorData) {
     const pending = this.settle(id);
     if (!pending) return;
-    this.transport.forget?.(id);
-    pending.reject(new BackendError(error));
+    const neverSent = this.transport.forget?.(id) === true;
+    pending.reject(new BackendError(error.code === 'timeout' && neverSent ? UNREACHED : error));
   }
 
   /** Takes a command out of what is waited for. */

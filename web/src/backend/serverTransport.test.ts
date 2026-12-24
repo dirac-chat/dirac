@@ -165,6 +165,29 @@ test('a lost socket fails what was on its way, opens again, and the client reope
   t.close();
 });
 
+test('a command that ran out before it left the page says that it was not done', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  FakeSocket.made = [];
+  const t = transport();
+  const client = new BackendClient(t);
+  const codeOf = (asked: Promise<unknown>) =>
+    asked.then(
+      () => undefined,
+      (error: Error & { code?: string }) => error.code
+    );
+  const waiting = codeOf(client.request('app.state', {}, undefined, { silenceMs: 5_000 }));
+  ctx.mock.timers.tick(5_000);
+  assert.equal(await waiting, 'network');
+  const [socket] = FakeSocket.made;
+  socket.open();
+  assert.deepEqual(socket.sentUps(), [], 'nor is it done later');
+  // The server has this one, and may have done it.
+  const given = codeOf(client.request('app.state', {}, undefined, { silenceMs: 5_000 }));
+  ctx.mock.timers.tick(5_000);
+  assert.equal(await given, 'timeout');
+  t.close();
+});
+
 test('a read that waits for the socket says how long ago its message was seen as it goes out', (ctx) => {
   ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   FakeSocket.made = [];
@@ -236,6 +259,45 @@ test('an open page asks after its session now and then, so its cookie is renewed
   ctx.mock.timers.tick(50);
   await Promise.resolve();
   assert.equal(asked.length, after, 'a closed transport stops asking');
+});
+
+test('a file fails as one to hand over again while the server is away or starts again', async () => {
+  FakeSocket.made = [];
+  let answers: number[] = [];
+  const t = new ServerTransport({
+    url: 'ws://server.example/_dirac/ws',
+    WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+    fetchImpl: (async (url: string) => {
+      if (url.endsWith('/discard')) return { ok: true, status: 204 };
+      const status = answers.shift() ?? 200;
+      return {
+        ok: status === 200,
+        status,
+        text: async () => `answered ${status}`,
+        json: async () => ({ id: 'server-a' }),
+      };
+    }) as unknown as typeof fetch,
+  });
+  const codeOf = (file: Blob, ...statuses: number[]) => {
+    answers = statuses;
+    return t.stage(undefined, file).then(
+      () => 'staged',
+      (error: Error & { code?: string }) => error.code ?? error.message
+    );
+  };
+  const small = new Blob(['x']);
+  const big = new Blob([new Uint8Array(9 * 1024 * 1024)]);
+  assert.equal(await codeOf(small, 502), 'network');
+  assert.equal(await codeOf(small, 503), 'network');
+  assert.equal(await codeOf(big, 200, 504), 'network');
+  // Started again after the first part, it knows nothing of the file.
+  assert.equal(await codeOf(big, 200, 404), 'network');
+  // A refusal is one.
+  assert.equal(await codeOf(small, 404), 'answered 404');
+  assert.equal(await codeOf(small, 413), 'answered 413');
+  assert.equal(await codeOf(small, 500), 'answered 500');
+  assert.equal(await codeOf(big), 'staged');
+  t.close();
 });
 
 test('a file the page gives up on is dropped on the server, begun or whole', async () => {

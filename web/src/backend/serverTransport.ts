@@ -52,6 +52,10 @@ export type ServerTransportOptions = {
 
 const LOST: Down['t'] = 'res';
 
+/** A file did not get to the server, and may at a later try. */
+const unreachable = (why: string): BackendError =>
+  new BackendError({ code: 'network', message: `The Dirac server cannot be reached: ${why}` });
+
 export class ServerTransport implements Transport {
   // eslint-disable-next-line class-methods-use-this
   onMessage: (down: Down) => void = () => undefined;
@@ -234,9 +238,11 @@ export class ServerTransport implements Transport {
     });
   }
 
-  forget(id: number): void {
+  forget(id: number): boolean {
+    const waiting = this.queue.length;
     this.queue = this.queue.filter((up) => up.t !== 'req' || up.id !== id);
     this.inFlight.delete(id);
+    return this.queue.length < waiting;
   }
 
   // One backend serves every account, so the account does not matter here.
@@ -254,11 +260,14 @@ export class ServerTransport implements Transport {
         headers: options?.headers,
         credentials: 'same-origin',
       }).catch((error: unknown) => {
-        throw new BackendError({
-          code: 'network',
-          message: `The Dirac server cannot be reached: ${String(error)}`,
-        });
+        throw unreachable(String(error));
       });
+      // Answered by a proxy, the server being away; or by a server that
+      // started again since the file's first part, which has none of it.
+      const away =
+        [502, 503, 504].includes(response.status) ||
+        (response.status === 404 && options?.headers?.['Dirac-Stage-Id'] !== undefined);
+      if (away) throw unreachable(`it answered ${response.status}`);
       if (!response.ok) throw new Error(await response.text());
       return (await response.json()) as T;
     };

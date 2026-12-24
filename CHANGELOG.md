@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Messages and pictures
 
 - When Dirac loses touch with its backend just as you send a message or a file, for example because the phone went to sleep on a page from a Dirac server, it hands the message over again by itself. It said that the message had failed, also when it had been sent, and held back everything you wrote in that room after it.
+- On a page from a Dirac server, a message you write while the server cannot be reached waits until it can, however long that takes, and so does a file while the server starts again. Both were shown as failed.
 - A poll you send again because Dirac lost the connection the first time is in the room once. It could be there twice.
 - A reply, or a message in a thread, that you edit while it still waits to be sent stays where you wrote it. If you had written many others since, it could go to the room as a plain message.
 - A message that went out just before Dirac was stopped is no longer sent again when you open Dirac a day or more later, as long as it is among the newest messages Dirac has of the room. It could be there twice.
