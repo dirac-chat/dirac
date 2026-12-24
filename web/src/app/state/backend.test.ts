@@ -180,6 +180,44 @@ test('a start waits for a call in another tab for as long as the call goes on', 
   assert.equal(outcome, 'started');
 });
 
+test('a start whose other tab has let go waits only for its own backend', async (ctx) => {
+  const before = hubs();
+  before[before.length - 1].port.onmessage?.({ data: { t: 'fatal', error: 'done' } });
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  const later = async (ms: number) => {
+    ctx.mock.timers.tick(ms);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  };
+  const waits: Array<StartWait | undefined> = [];
+  const stop = onStartWait((wait) => waits.push(wait));
+  FakeSharedWorker.held = [];
+  let outcome = 'waiting';
+  startBackend().then(
+    () => {
+      outcome = 'started';
+    },
+    () => {
+      outcome = 'given up';
+    }
+  );
+  await later(0);
+  const after = hubs();
+  const { port } = after[after.length - 1];
+  port.onmessage?.({ data: { t: 'blocked' } });
+  await later(59_000);
+  port.onmessage?.({ data: { t: 'unblocked' } });
+  assert.deepEqual(waits, [undefined, 'olderVersion', undefined]);
+  // The backend has its whole time from here on, and no more than that.
+  await later(59_000);
+  assert.equal(outcome, 'waiting');
+  await later(61_000);
+  assert.equal(outcome, 'given up');
+  FakeSharedWorker.held = undefined;
+  stop();
+});
+
 test('a login that never signed anyone in has no session, also while it is removed', () => {
   const summary = (fields: Partial<AccountSummary>) =>
     ({ account: 'pending:s', slot: 's', phase: 'pending', ...fields } as AccountSummary);

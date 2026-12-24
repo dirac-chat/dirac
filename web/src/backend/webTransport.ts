@@ -73,6 +73,8 @@ export type WebTransportOptions = {
    * for a call in its tab to end. The worker starts once it lets go.
    */
   onBlocked?: (why: 'call' | 'sends' | 'older') => void;
+  /** Called when that version has let go, and the worker starts. */
+  onUnblocked?: () => void;
 };
 
 /** Whether this browser can run the backend in workers shared by every tab. */
@@ -752,6 +754,9 @@ export class WebTransport implements Transport {
           // eslint-disable-next-line no-nested-ternary
           control.call === true ? 'call' : control.sends === true ? 'sends' : 'older'
         );
+        break;
+      case 'unblocked':
+        this.options.onUnblocked?.();
         break;
       case 'index-script':
         // The index worker of the build this tab moved to: this tab may now

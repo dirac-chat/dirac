@@ -57,25 +57,37 @@ registerHooks({
   },
 });
 
-/** The locks the tabs hold, until each is let go of. */
-const tabLocks = new Map<string, () => void>();
+/**
+ * The locks the tabs hold, and the worker's own, which a worker of an older
+ * build holds, until each is let go of.
+ */
+const heldLocks = new Map<string, () => void>();
 Object.defineProperty(globalThis.navigator, 'locks', {
   configurable: true,
   value: {
     request: async (name: string, ...rest: unknown[]) => {
       const run = rest[rest.length - 1] as () => unknown;
-      if (name.startsWith('tab-')) {
-        await new Promise<void>((resolve) => {
-          tabLocks.set(name, resolve);
-        });
-      }
+      await new Promise<void>((resolve) => {
+        heldLocks.set(name, resolve);
+      });
       return run();
     },
   },
 });
+
+/** Where the workers of every build hear each other. */
+let hears: (message: unknown) => void = () => undefined;
+class FakeChannel {
+  set onmessage(listener: (event: { data: unknown }) => void) {
+    hears = (data) => listener({ data });
+  }
+
+  postMessage = () => undefined;
+}
+
 Object.assign(globalThis, {
   fakeHostWeb: { Worker: FakeBackend },
-  BroadcastChannel: undefined,
+  BroadcastChannel: FakeChannel,
   name: 'dirac-account-one',
   onconnect: null,
   addEventListener: () => undefined,
@@ -108,14 +120,29 @@ const tab = (lock: string) => {
   return port;
 };
 
-test('a tab that closes while the backend starts leaves nothing open in it', async () => {
+test('a tab hears that an older version holds the start up, and when it lets go', async () => {
   await import('./worker');
+  const waits = tab('tab-waits');
+  await settled();
+  hears({ waitsForCall: true });
+  assert.deepEqual(waits.sent, [{ t: 'blocked', call: true, sends: false }]);
+  heldLocks.get('dirac-worker:dirac-account-one')?.();
+  await settled();
+  assert.deepEqual(waits.sent.slice(1), [{ t: 'unblocked' }]);
+  // What the older one still says comes too late.
+  hears({ waitsForSends: true });
+  assert.equal(waits.sent.length, 2);
+  heldLocks.get('tab-waits')?.();
+  await settled();
+});
+
+test('a tab that closes while the backend starts leaves nothing open in it', async () => {
   const left = tab('tab-left');
   left.says({ t: 'sub', id: 1 });
   left.says({ t: 'req', id: 2 });
   tab('tab-stays').says({ t: 'sub', id: 1 });
   await settled();
-  tabLocks.get('tab-left')?.();
+  heldLocks.get('tab-left')?.();
   await settled();
   assert.deepEqual(calls, [], 'the backend still starts');
   letStart();
@@ -123,15 +150,18 @@ test('a tab that closes while the backend starts leaves nothing open in it', asy
   await settled();
   // What it asked for before it left is still done, as at any other time.
   assert.deepEqual(calls, [
+    // The tab of the test before.
     ['connect', 1],
-    ['receive', 1, 'sub'],
-    ['receive', 1, 'req'],
     ['disconnect', 1],
     ['connect', 2],
     ['receive', 2, 'sub'],
+    ['receive', 2, 'req'],
+    ['disconnect', 2],
+    ['connect', 3],
+    ['receive', 3, 'sub'],
   ]);
   // One that closes later is let go of at once.
-  tabLocks.get('tab-stays')?.();
+  heldLocks.get('tab-stays')?.();
   await settled();
-  assert.deepEqual(calls[calls.length - 1], ['disconnect', 2]);
+  assert.deepEqual(calls[calls.length - 1], ['disconnect', 3]);
 });

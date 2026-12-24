@@ -238,6 +238,8 @@ const start = async (
   let running = false;
   /** The start waits for an older version of the app in another tab. */
   let waitsForTab = false;
+  /** It did so while the greeting under way waited for its answer. */
+  let greetingWaited = false;
   let transport: Transport | undefined;
   let replica: Replica | undefined;
   let closed = false;
@@ -310,11 +312,17 @@ const start = async (
         // as they start) waits the same way, with what it shows kept.
         if (running) return;
         waitsForTab = true;
+        greetingWaited = true;
         setStartWait(
           ({ call: 'callElsewhere', sends: 'sendingElsewhere', older: 'olderVersion' } as const)[
             why
           ]
         );
+      },
+      onUnblocked: () => {
+        if (running) return;
+        waitsForTab = false;
+        setStartWait(undefined);
       },
     });
   }
@@ -326,12 +334,15 @@ const start = async (
   replica = new Replica(client);
 
   // The other tab may take its time, as one in a call does: the backend is
-  // greeted again for as long as it is waited for.
-  const greet = (): Promise<Commands['app.hello']['result']> =>
-    client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).catch((error) => {
-      if (error?.code === 'timeout' && waitsForTab && !closed) return greet();
+  // greeted again for as long as it is waited for, and once more after it let
+  // go, so that the backend has its whole time to start.
+  const greet = (): Promise<Commands['app.hello']['result']> => {
+    greetingWaited = waitsForTab;
+    return client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).catch((error) => {
+      if (error?.code === 'timeout' && greetingWaited && !closed) return greet();
       throw error;
     });
+  };
   const hello = await Promise.race([
     greet().catch((error) => {
       // A backend of another version of the app.

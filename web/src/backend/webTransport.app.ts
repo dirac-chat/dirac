@@ -13,6 +13,7 @@ export type WebTransportOptions = {
   onUpdated?: () => void;
   onAssetLoadFailure?: () => void;
   onBlocked?: () => void;
+  onUnblocked?: () => void;
 };
 
 const UNAVAILABLE = 'this build of Dirac runs only in the desktop and mobile apps';

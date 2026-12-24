@@ -42,6 +42,7 @@ export const versionMessage = (script?: string): VersionMessage => ({
  * tab keeps running; the worker starts once it lets go. `call`: the older
  * build waits for a call in one of its tabs to end; otherwise it does not
  * yield until its tabs are closed or reloaded (it speaks another protocol).
+ * `unblocked`: it has let go, and the worker starts.
  */
 export type WorkerControl =
   | { t: 'fatal'; error: string; assetLoadFailed?: true }
@@ -49,6 +50,7 @@ export type WorkerControl =
   // The account's slot was removed from the registry.
   | { t: 'retired' }
   | { t: 'blocked'; call?: boolean; sends?: boolean }
+  | { t: 'unblocked' }
   // The account's search index was made again: a new index worker opens it.
   | { t: 'index-wanted' }
   // An index worker did not answer its account's end: the tab ends it.
@@ -96,6 +98,7 @@ const CONTROL = new Set([
   'updated',
   'retired',
   'blocked',
+  'unblocked',
   'index-wanted',
   'index-let-go',
   'renewing',

@@ -151,8 +151,10 @@ let olderInCall = false;
 let olderSending = false;
 /** The tabs were told that this worker waits for an older one. */
 let toldBlocked = false;
+/** This worker has its lock: no other one keeps it from starting. */
+let holdsLock = false;
 const tellBlocked = () => {
-  if (failure !== undefined || backend) return;
+  if (failure !== undefined || backend || holdsLock) return;
   toldBlocked = true;
   tellTabs({ t: 'blocked', call: olderInCall, sends: olderSending });
 };
@@ -490,8 +492,6 @@ const run = async (alone: boolean) => {
     return;
   }
   backend = ready;
-  // Tabs that come from now on have nothing to wait for.
-  toldBlocked = false;
   ready.watchRenewals((on: boolean) => {
     if (on === renewing) return;
     renewing = on;
@@ -530,6 +530,10 @@ const takeOver = () => {
   locks
     .request(`dirac-worker:${scope.name}`, { signal: giveUpLock.signal }, async () => {
       clearTimeout(blocked);
+      holdsLock = true;
+      if (toldBlocked && failure === undefined) tellTabs({ t: 'unblocked' });
+      // Tabs that come from now on have nothing to wait for.
+      toldBlocked = false;
       await run(true).then(started, (error) => {
         failed(error);
         started();
