@@ -76,6 +76,8 @@ import { FILTERS_PARAM, searchScopeId, sideSearchCarried } from './sideSearch';
 const CURSOR_SETTLE_MS = 400;
 /** How soon a search that found nothing while history comes in is asked again. */
 const FILLING_RECHECK_MS = 3_000;
+/** How long after a search was started a later answer may still come in at the top, in sight. */
+const START_MS = 2_000;
 /**
  * What a search that found nothing says: not final while Dirac still fetches
  * older messages of a room searched (`filling`). The status line above
@@ -738,15 +740,28 @@ export function MergedSearch({
   // other words, read by themselves.
   const startedPlace = useRef<string | undefined>(undefined);
   const lastPlace = useRef<string | undefined>(undefined);
+  // The search started last: when, how old each side's answer was then, when
+  // the first new answer came, and whether the list was touched since.
+  const start = useRef<
+    { at: number; answered: number[]; first?: number; touched: boolean } | undefined
+  >(undefined);
   useLayoutEffect(() => {
     const same = lastPlace.current === thisPlace;
     lastPlace.current = thisPlace;
     if (started === undefined) {
-      if (!same) startedPlace.current = undefined;
+      if (!same) {
+        startedPlace.current = undefined;
+        start.current = undefined;
+      }
       return;
     }
     takeSearchStart(started);
     startedPlace.current = thisPlace;
+    start.current = {
+      at: Date.now(),
+      answered: sides.map((side) => side.dataUpdatedAt),
+      touched: false,
+    };
     if (!same) return;
     cursor.current = undefined;
     stopHold.current?.();
@@ -801,9 +816,14 @@ export function MergedSearch({
   useEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return undefined;
+    const touch = () => {
+      if (start.current) start.current.touched = true;
+    };
+    const touches = ['wheel', 'keydown', 'pointerdown', 'touchstart'] as const;
     const point = (event: PointerEvent) => {
       const row = (event.target as Element | null)?.closest?.('[data-testid="search-result"]');
       pointedRow.current = row?.getAttribute('data-event-id') ?? undefined;
+      if (row) touch();
       if (!holding.current) heldRow.current = rowToHold(scroll);
     };
     const leave = () => {
@@ -812,16 +832,39 @@ export function MergedSearch({
     };
     scroll.addEventListener('pointermove', point, { passive: true });
     scroll.addEventListener('pointerleave', leave);
+    touches.forEach((kind) => scroll.addEventListener(kind, touch, { passive: true }));
     return () => {
+      touches.forEach((kind) => scroll.removeEventListener(kind, touch));
       scroll.removeEventListener('pointermove', point);
       scroll.removeEventListener('pointerleave', leave);
     };
   }, [scrollRef, bound]);
+  // The first answer to a search a person started shows from its top, what is
+  // new in sight; so does a later one that comes soon, while nobody touched
+  // the list. Any other moves no row on screen.
+  const newAnswers = sides.flatMap((side, index) =>
+    on[index] && side.dataUpdatedAt > (start.current?.answered[index] ?? 0)
+      ? [side.dataUpdatedAt]
+      : []
+  );
+  useLayoutEffect(() => {
+    if (start.current && start.current.first === undefined && newAnswers.length > 0) {
+      start.current.first = Math.min(...newAnswers);
+    }
+  });
+  const fromTop = (scroll: HTMLElement): boolean => {
+    const search = start.current;
+    if (!search || scroll.scrollTop > 8 || pointedRow.current) return false;
+    return (
+      newAnswers.every((at) => at === search.first) ||
+      (!search.touched && Date.now() - search.at <= START_MS)
+    );
+  };
   const placedStore = useRef(shown);
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return;
-    const anchor = heldRow.current;
+    const anchor = fromTop(scroll) ? undefined : heldRow.current;
     if (placedStore.current === shown && anchor && !holding.current) {
       const row = rowOf(scroll, anchor.eventId);
       if (row) {
@@ -837,6 +880,7 @@ export function MergedSearch({
         anchor: scroll.scrollTop > 8 ? topRow(scroll) : undefined,
       };
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, shownVersion, scrollRef]);
 
   // What keeps a list's place for the way back to it: where it was, and its

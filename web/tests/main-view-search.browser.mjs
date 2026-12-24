@@ -47,7 +47,10 @@ const search = async (view, field, words = 'note 7') => {
 const bar = (view) => view.page.getByRole('textbox', { name: 'Search messages' });
 const pageField = (view) => view.page.getByPlaceholder('Search for keyword');
 
-/** The search is asked once more; its rows stay where they are, and what is new joins them above. */
+const result = (view, id) =>
+  view.page.locator(`[data-testid="search-result"][data-event-id="$${id}"]`);
+
+/** The search is asked once more; its rows stay until the answer, and what is new shows at the top. */
 const asksAgain = async (view, field, id, count) => {
   const before = await rows(view);
   const asked = await asks(view);
@@ -57,12 +60,9 @@ const asksAgain = async (view, field, id, count) => {
   await eventually(() => asks(view), asked + 1, 'asked once more');
   assert.deepEqual(await rows(view), before, 'the rows stay while it is asked');
   await counts(view, count - 1);
-  const top = view.page.locator(`[data-testid="search-result"][data-event-id="${before[0]}"]`);
-  const { y } = await view.atRest(top);
   await view.world('releaseSearches');
   await counts(view, count);
-  const after = await view.atRest(top);
-  assert.ok(Math.abs(after.y - y) <= 1, `the rows on screen stay: from ${y} to ${after.y}`);
+  await view.sees(result(view, id));
   assert.equal((await rows(view))[0], `$${id}`, 'the newest first');
   assert.equal(await asks(view), asked + 1, 'and not more than once');
 };
@@ -109,6 +109,59 @@ await mainViewSuite((check) => {
           assert.ok(Math.abs(after - before) <= 1, `from ${before} to ${after}`);
         }
         assert.ok(after > -2 && after < 300, `at the top of the list: ${after}`);
+      }
+    );
+  });
+
+  // Both searches at once: the index answers first, the homeserver after it.
+  [
+    { when: 'soon', what: 'shows at the top', wait: 0, touch: false, shows: true },
+    { when: 'late', what: 'moves no row on screen', wait: 2_500, touch: false, shows: false },
+    {
+      when: 'soon, the list touched,',
+      what: 'moves no row on screen',
+      wait: 0,
+      touch: true,
+      shows: false,
+    },
+  ].forEach(({ when, what, wait, touch, shows }) => {
+    check(
+      `the second answer to a search started again that comes ${when} ${what}`,
+      {
+        at: `${at}?search=1&mode=unencrypted&term=${encodeURIComponent('note 7')}`,
+        world: [
+          ['change', HARBOR, { encrypted: true }],
+          ['indexRooms', [HARBOR]],
+        ],
+      },
+      async (view) => {
+        const { page } = view;
+        await counts(view, 11);
+        const pier = message('pier', { msgtype: 'm.text', body: 'Pier note 7' });
+        await view.world('push', HARBOR, pier);
+        await say(view, 'newest');
+        await view.world('holdSearches');
+        const asked = await asks(view);
+        await bar(view).click();
+        await bar(view).press('Enter');
+        await eventually(() => asks(view), asked + 2, 'both asked');
+        await view.world('releaseIndexSearches');
+        // The first answer: what is new is in sight.
+        await view.sees(result(view, 'pier'));
+        if (touch) {
+          await result(view, 'pier').hover();
+          await page.mouse.move(1, 1);
+        }
+        if (wait) await page.waitForTimeout(wait);
+        const { y } = await result(view, 'pier').boundingBox();
+        await view.world('releaseSearches');
+        await counts(view, 13);
+        assert.deepEqual((await rows(view)).slice(0, 2), ['$newest', '$pier']);
+        const after = await view.atRest(result(view, 'pier'));
+        if (shows) {
+          await view.sees(result(view, 'newest'));
+          assert.ok(after.y > y, `below the newest: ${y} ${after.y}`);
+        } else assert.ok(Math.abs(after.y - y) <= 1, `from ${y} to ${after.y}`);
       }
     );
   });
