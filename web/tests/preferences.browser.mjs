@@ -708,8 +708,9 @@ check('Indexed rooms: each says how far it goes, is fetched and forgotten', asyn
   await settings.getByText(/^1 message back to .* Only what this device has seen\.$/).waitFor();
   const all = settings.getByRole('switch', { name: 'Fetch all messages of Finn' });
   assert.equal(await all.getAttribute('aria-checked'), 'false');
-  await all.click();
+  await all.press('Enter');
   await settings.getByText(/Fetching older ones\.$/).waitFor();
+  assert.equal(await all.evaluate((one) => one === document.activeElement), true, 'its focus');
   const add = async (find) => {
     await settings.getByRole('button', { name: 'Index another room' }).click();
     await page.getByRole('textbox', { name: 'Find a room' }).fill(find);
