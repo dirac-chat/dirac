@@ -32,7 +32,7 @@ use matrix_sdk::{
     executor::{JoinHandle, spawn},
     reqwest::{self, Method},
     ruma::{
-        MxcUri, OwnedDeviceId, OwnedMxcUri, OwnedRoomId, OwnedUserId, UInt,
+        EventId, MxcUri, OwnedDeviceId, OwnedMxcUri, OwnedRoomId, OwnedUserId, UInt,
         api::{
             Metadata, OutgoingRequestExt,
             auth_scheme::SendAccessToken,
@@ -250,6 +250,10 @@ const WELL_KNOWN_MAX_BYTES: usize = 64 * 1024;
 /// How long a call's start waits for the room's member list.
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How many new names and pictures of the account in a row are followed back
+/// to the event a call started with.
+const MOST_RENAMES: usize = 16;
+
 /// The account's own member event in a room it is joined to.
 #[derive(Clone, Debug, PartialEq)]
 struct OwnJoin {
@@ -271,17 +275,40 @@ async fn own_place(room: &matrix_sdk::Room) -> Option<OwnJoin> {
     let matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw) = found else {
         return None;
     };
-    let event_id = place_of(
-        raw.get_field::<String>("event_id").ok().flatten(),
-        raw.get_field::<Value>("content").ok().flatten(),
-    )?;
-    let unsigned = raw.get_field::<Value>("unsigned").ok().flatten();
-    let unsigned = unsigned.unwrap_or_default();
-    Some(OwnJoin {
-        event_id,
-        renames: unsigned["prev_content"]["membership"] == "join",
-        replaces: unsigned["replaces_state"].as_str().map(str::to_owned),
-    })
+    OwnJoin::of(&crate::util::raw_value(&raw)?)
+}
+
+impl OwnJoin {
+    /// From a member event, if it is a join.
+    fn of(event: &Value) -> Option<Self> {
+        let unsigned = &event["unsigned"];
+        Some(Self {
+            event_id: place_of(
+                event["event_id"].as_str().map(str::to_owned),
+                event.get("content").cloned(),
+            )?,
+            renames: unsigned["prev_content"]["membership"] == "join",
+            replaces: unsigned["replaces_state"].as_str().map(str::to_owned),
+        })
+    }
+
+    /// Whether it is the event `known`, or a new name or picture right
+    /// after it.
+    fn continues(&self, known: &str) -> bool {
+        self.event_id == known
+            || self.renames && (self.replaces.as_ref()).is_none_or(|before| before == known)
+    }
+
+    /// The join it took the place of in `room`, among the events at hand.
+    async fn before(&self, room: &matrix_sdk::Room) -> Option<Self> {
+        let id = EventId::parse(self.replaces.as_ref()?).ok()?;
+        let (cache, _handles) = crate::util::room_event_cache(room).await?;
+        let event = cache.find_event(&id).await.ok()??;
+        let event = crate::util::raw_value(event.raw())?;
+        let own =
+            event["type"] == "m.room.member" && event["state_key"] == room.own_user_id().as_str();
+        own.then(|| Self::of(&event)).flatten()
+    }
 }
 
 /// A member event's place: its ID, if it is a join. A leave the sync had
@@ -312,14 +339,41 @@ impl Place {
         let Some(now) = now else {
             return known.is_none();
         };
-        let same = known.as_ref().is_none_or(|known| {
-            *known == now.event_id
-                || now.renames && now.replaces.as_ref().is_none_or(|before| before == known)
-        });
+        let same = known.as_ref().is_none_or(|known| now.continues(known));
         if same {
             *known = Some(now.event_id);
         }
         same
+    }
+
+    /// Whether the account still has the call's place in `room`: also where
+    /// a sync brought several new names and pictures at once.
+    async fn holds(&self, room: &matrix_sdk::Room) -> bool {
+        let Some(now) = own_place(room).await else {
+            return self.is(None);
+        };
+        if self.is(Some(now.clone())) {
+            return true;
+        }
+        let known = self.0.lock().unwrap().clone();
+        let Some(known) = known.filter(|_| now.renames) else {
+            return false;
+        };
+        // The events of the sync that brought it are there once it is
+        // applied.
+        drop(room.client().hold_applied_sync().await);
+        let mut join = now.clone();
+        for _ in 0..MOST_RENAMES {
+            match join.before(room).await {
+                Some(before) if before.continues(&known) => {
+                    *self.0.lock().unwrap() = Some(now.event_id);
+                    return true;
+                }
+                Some(before) if before.renames => join = before,
+                _ => return false,
+            }
+        }
+        false
     }
 }
 
@@ -334,7 +388,7 @@ async fn still_running(
     room: &matrix_sdk::Room,
     place: &Place,
 ) -> bool {
-    runs_in(calls, id, room) && place.is(own_place(room).await)
+    runs_in(calls, id, room) && place.holds(room).await
 }
 
 /// Whether the call `id` is the one this account runs, in a room it is
@@ -1514,6 +1568,78 @@ mod tests {
         again["replaces_state"] = json!("$rejoined");
         assert!(!place.is(now("$later", again).await));
         assert!(!place.is(now("$back", was("leave")).await));
+    }
+
+    /// Also when a sync brings a new name and a new picture at once, but not
+    /// when the account left in between, or that cannot be told.
+    #[tokio::test]
+    async fn several_changes_at_once_are_the_same_place() {
+        use matrix_sdk::{
+            config::SyncSettings, ruma::room_id, test_utils::mocks::MatrixMockServer,
+        };
+
+        let changed = |id: &str, membership: &str, was: &str, replaces: &str| {
+            json!({
+                "type": "m.room.member", "event_id": id, "origin_server_ts": 1,
+                "content": { "membership": membership, "displayname": id },
+                "unsigned": {
+                    "prev_content": { "membership": was }, "replaces_state": replaces,
+                },
+            })
+        };
+        let picture = |replaces: &str| changed("$picture", "join", "join", replaces);
+        for (events, same) in [
+            (
+                vec![changed("$name", "join", "join", "$join"), picture("$name")],
+                true,
+            ),
+            (
+                vec![
+                    changed("$name", "join", "join", "$join"),
+                    changed("$other", "join", "join", "$name"),
+                    picture("$other"),
+                ],
+                true,
+            ),
+            (
+                vec![
+                    changed("$left", "leave", "join", "$join"),
+                    changed("$again", "join", "leave", "$left"),
+                    picture("$again"),
+                ],
+                false,
+            ),
+            (vec![picture("$unheard")], false),
+        ] {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            assert!(client.event_cache().is_some(), "the event cache is on");
+            let room_id = room_id!("!call:example.org");
+            let me = client.user_id().unwrap().to_string();
+            let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+            let sync = async |mut events: Vec<Value>| {
+                for event in &mut events {
+                    event["sender"] = json!(me);
+                    event["state_key"] = json!(me);
+                }
+                server
+                    .mock_sync()
+                    .ok_json(json!({
+                        "next_batch": events.last().unwrap()["event_id"],
+                        "rooms": { "join": { room_id: { "timeline": { "events": events } } } },
+                    }))
+                    .mock_once()
+                    .mount()
+                    .await;
+                client.sync_once(SyncSettings::default()).await.unwrap();
+            };
+            sync(vec![changed("$join", "join", "invite", "$invite")]).await;
+            let place = Place::new(own_place(&room).await);
+            assert!(place.holds(&room).await);
+            sync(events.clone()).await;
+            assert_eq!(place.holds(&room).await, same, "{events:?}");
+            assert_eq!(place.holds(&room).await, same, "asked again: {events:?}");
+        }
     }
 
     #[tokio::test]
