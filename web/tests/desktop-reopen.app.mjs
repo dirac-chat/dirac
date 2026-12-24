@@ -7,15 +7,19 @@
 // Between those, a start beside a running app shows that app's window and
 // ends.
 //
+// On Linux it then has the app leave in two other ways: as the system ends
+// the session, and with a restart from the tray menu.
+//
 // Linux: the app (`DIRAC_APP`), an X display with `xdotool` and a session bus,
-// and fresh XDG folders. Windows: the app installed, with fresh folders, in a
+// `gdbus`, and fresh XDG folders. Windows: the app installed, with fresh folders, in a
 // session with a screen. No account and no homeserver.
 // `REOPEN_ROUNDS` is how many quits it makes (60).
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { nativeUi } from './support/nativeUi.mjs';
 import { eventually } from './support/webdriver.mjs';
 import { askWindowToClose } from './support/x11.mjs';
 
@@ -35,17 +39,16 @@ const sleep = (ms) =>
   });
 
 // Closing the window quits the app.
+const SETTINGS = {
+  closeToTrayEnabled: false,
+  closeWarningSeen: true,
+  closeToTrayToastSeen: true,
+  proxyUrl: null,
+  callsDisabled: false,
+};
+const settings = join(config, identifier, 'desktop-settings.json');
 mkdirSync(join(config, identifier), { recursive: true });
-writeFileSync(
-  join(config, identifier, 'desktop-settings.json'),
-  JSON.stringify({
-    closeToTrayEnabled: false,
-    closeWarningSeen: true,
-    closeToTrayToastSeen: true,
-    proxyUrl: null,
-    callsDisabled: false,
-  })
-);
+writeFileSync(settings, JSON.stringify(SETTINGS));
 
 /** Every copy started, with how it ended. */
 const copies = [];
@@ -170,6 +173,39 @@ try {
     }
   }
   console.log(`ok: ${rounds} quits and starts again`);
+
+  // However the app leaves, it comes to its end, where it keeps the page's
+  // last writes and the window's place, and lets a session renewal finish:
+  // also when the system ends the session, and when it starts itself again
+  // from the tray menu.
+  if (process.platform === 'linux') {
+    const place = join(config, identifier, '.window-state.json');
+    const endsWhole = async (copy, what) => {
+      await eventually(() => copy.ended, { ...PATIENCE, what: `${what} to end the app` });
+      assert.equal(copy.ended.code, 0, `${what}: ${JSON.stringify(copy.ended)} ${copy.said}`);
+      assert.ok(existsSync(place), `${what} ended the app without its end`);
+    };
+    const [told] = living();
+    rmSync(place, { force: true });
+    told.process.kill('SIGTERM');
+    await endsWhole(told, 'the end of the session');
+
+    // The entry is there with a proxy alone.
+    writeFileSync(settings, JSON.stringify({ ...SETTINGS, proxyUrl: 'http://127.0.0.1:9' }));
+    const proxied = start('a start with a proxy');
+    await openOnce('the app to open with a proxy');
+    rmSync(place, { force: true });
+    const ui = nativeUi();
+    ui.choose(proxied.process.pid, 'Disable Proxy and Restart');
+    await endsWhole(proxied, 'a restart from the tray');
+    await eventually(() => shown().length === 1 || undefined, {
+      ...PATIENCE,
+      what: 'the app to open again',
+    });
+    ui.pids(realpathSync(app)).forEach((pid) => process.kill(pid, 'SIGKILL'));
+    assert.equal(JSON.parse(readFileSync(settings, 'utf8')).proxyUrl, null);
+    console.log('ok: the app comes to its end with the session and in a restart');
+  }
 } catch (error) {
   code = 1;
   console.error(error);

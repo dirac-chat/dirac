@@ -157,13 +157,17 @@ const openBox = async (name) => {
     'the box has the keyboard'
   );
 };
-/** How many filters stand in the search bar, those folded into "+N" too. */
+/**
+ * How many filters stand in the search bar, those folded into "+N" too, which
+ * is read out as "1 more filter" or "2 more filters".
+ */
 const inBar = () =>
   page.getByTestId('header-search-bar').evaluate((bar) =>
     [...bar.querySelectorAll('button')].reduce((sum, one) => {
       const label = one.getAttribute('aria-label') ?? '';
       if (label.startsWith('Remove ')) return sum + 1;
-      return sum + (label.endsWith(' more filters') ? parseInt(label, 10) : 0);
+      const folded = /^(1 more filter|(?!1 )\d+ more filters)$/.test(label);
+      return sum + (folded ? parseInt(label, 10) : 0);
     }, 0)
   );
 

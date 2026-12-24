@@ -28,9 +28,9 @@ use dirac_host_tauri::notifier::{
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
-use crate::shell_notifications::{Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT};
+use crate::shell_notifications::{Clicked, Clicks, LaidBy, Picture, Pictures, Said};
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
@@ -42,6 +42,8 @@ const SHOWN_FILE: &str = "linux-notifications.json";
 const DEADLINE: Duration = Duration::from_secs(5);
 /// How long a server that let a call run out its deadline is left alone.
 const COOL_DOWN: Duration = Duration::from_secs(30);
+/// How long the app's end waits for its notifications to be closed.
+const LAST_CLOSES: Duration = Duration::from_secs(1);
 /// How many notifications are shown at once at most; past it the oldest
 /// is closed.
 pub(crate) const MAX_LIVE: usize = 10;
@@ -171,6 +173,22 @@ pub(crate) fn body_text(body: &str, markup: bool) -> String {
         .replace('>', "&gt;")
 }
 
+/// The name of the app's icon among the system's, as the packages install it:
+/// by the program's name, whose case counts.
+fn icon(config: &tauri::Config) -> &str {
+    config
+        .main_binary_name
+        .as_deref()
+        .unwrap_or(env!("CARGO_PKG_NAME"))
+}
+
+/// The hint that says whose a notification is: the app's desktop entry, by
+/// which a desktop finds the app's name, icon and notification settings.
+fn whose(app: &AppHandle) -> (&'static str, zbus::Variant<'static>) {
+    let entry = app.package_info().name.clone();
+    ("desktop-entry", zbus::Variant::from(entry))
+}
+
 /// Notification IDs belong to one unique connection on one session bus.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Daemon {
@@ -179,22 +197,45 @@ struct Daemon {
 }
 
 impl Daemon {
+    /// The server that runs now. Where none does, the bus is asked to start
+    /// the one that is installed, as a call to its name would: smaller
+    /// desktops (dunst, mako, Xfce's) run theirs only from the first
+    /// notification on.
     async fn lookup(connection: &zbus::Connection) -> Result<Self, zbus::Error> {
-        let owner = connection
-            .call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "GetNameOwner",
-                &(BUS_NAME,),
-            )
-            .await?
-            .body()
-            .deserialize()?;
+        let owner = match Self::owner(connection).await {
+            Err(zbus::Error::MethodError(..) | zbus::Error::FDO(_)) => {
+                Self::ask_bus(connection, "StartServiceByName", &(BUS_NAME, 0u32)).await?;
+                Self::owner(connection).await?
+            }
+            owner => owner?,
+        };
         Ok(Self {
             server: connection.server_guid().to_string(),
             owner,
         })
+    }
+
+    async fn owner(connection: &zbus::Connection) -> Result<String, zbus::Error> {
+        Self::ask_bus(connection, "GetNameOwner", &(BUS_NAME,))
+            .await?
+            .body()
+            .deserialize()
+    }
+
+    async fn ask_bus(
+        connection: &zbus::Connection,
+        method: &str,
+        body: &(impl serde::Serialize + zbus::DynamicType + Sync),
+    ) -> Result<zbus::Message, zbus::Error> {
+        connection
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                method,
+                body,
+            )
+            .await
     }
 
     async fn call(
@@ -283,6 +324,20 @@ pub fn start(app: &AppHandle) {
             async move { dirac_host_tauri::connect_native(&app, move |down| sink(down)).await },
         )
     }));
+}
+
+/// Takes away every notification as the app ends: no one answers a click on
+/// one any more, and a call's would stay until the next start. What the
+/// server does not take in time, the next start closes.
+pub fn clear(app: &AppHandle) {
+    let Some(output) = app.try_state::<Arc<LinuxNotifications>>() else {
+        return;
+    };
+    let output = output.inner().clone();
+    let closing = tauri::async_runtime::spawn(async move {
+        tokio::time::timeout(LAST_CLOSES, output.close_matching(|_| true)).await
+    });
+    let _ = tauri::async_runtime::block_on(closing);
 }
 
 impl Output for LinuxNotifications {
@@ -456,7 +511,7 @@ impl LinuxNotifications {
     /// over the shared session bus connection.
     pub async fn show_notice(&self, title: &str, body: &str) -> Result<bool, String> {
         let bus = self.bus().await?;
-        let hints: HashMap<&str, zbus::Variant> = HashMap::new();
+        let hints = HashMap::from([whose(&self.app)]);
         let actions: [&str; 0] = [];
         self.call(
             &bus,
@@ -464,7 +519,7 @@ impl LinuxNotifications {
             &(
                 self.app.package_info().name.as_str(),
                 0u32,
-                self.app.package_info().crate_name,
+                icon(self.app.config()),
                 title,
                 body_text(body, bus.markup).as_str(),
                 &actions[..],
@@ -528,7 +583,7 @@ impl LinuxNotifications {
         let app = &self.app;
         let bus = self.bus().await?;
         let replaces = self.live.lock().unwrap().replaces(&key).unwrap_or(0);
-        let mut hints: HashMap<&str, zbus::Variant> = HashMap::new();
+        let mut hints = HashMap::from([whose(app)]);
         // The page plays Dirac's own sound when the user wants one.
         hints.insert("suppress-sound", zbus::Variant::Bool(true));
         if let Some(picture) = &said.picture {
@@ -547,7 +602,7 @@ impl LinuxNotifications {
                 &(
                     app.package_info().name.as_str(),
                     replaces,
-                    app.package_info().crate_name,
+                    icon(app.config()),
                     said.title.as_str(),
                     body_text(&said.body, bus.markup).as_str(),
                     &actions[..],
@@ -683,10 +738,7 @@ async fn listen(app: AppHandle, mut signals: zbus::MessageStream) {
                 bring_forward(&app, token);
                 let said = this.said.lock().unwrap().get(&key).cloned();
                 let said = said.filter(|(shown, _)| *shown == id).map(|(_, said)| said);
-                let clicked = Clicked::new(&key, said.as_ref());
-                if let Err(error) = app.emit_to("main", CLICKED_EVENT, clicked) {
-                    eprintln!("failed to tell the page about a notification click: {error}");
-                }
+                Clicks::tell(&app, Clicked::new(&key, said.as_ref()));
             }
             "NotificationClosed" => {
                 if let Ok((id, _reason)) = message.body().deserialize::<(u32, u32)>() {
@@ -730,6 +782,76 @@ mod tests {
             account: account.to_owned(),
             room_id: room.to_owned(),
         }
+    }
+
+    /// The packages install the icon under the program's name (Tauri's
+    /// `list_icon_files`), and icons are found by their exact name.
+    #[test]
+    fn the_icon_is_named_as_the_packages_install_it() {
+        let config = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let mut release = config(include_str!("../tauri.conf.json"));
+        let installed = release["mainBinaryName"].as_str().unwrap().to_owned();
+        let read = |config: &serde_json::Value| serde_json::from_value(config.clone()).unwrap();
+        assert_eq!(icon(&read(&release)), installed);
+        let test = config(include_str!("../tauri.desktop-test.conf.json"));
+        release["mainBinaryName"] = test["mainBinaryName"].clone();
+        assert_eq!(icon(&read(&release)), "dirac-dev");
+    }
+
+    /// The server of the test below, which the bus starts.
+    #[test]
+    #[ignore = "a notification server, started by a bus"]
+    fn serves_once_the_bus_starts_it() {
+        tauri::async_runtime::block_on(async {
+            let _bus = zbus::connection::Builder::session()
+                .name(BUS_NAME)
+                .build()
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+    }
+
+    /// On a bus of its own, where there is a `dbus-daemon`.
+    #[test]
+    fn a_server_that_does_not_run_yet_is_started() {
+        let Some(bus) = crate::test_bus::TestBus::start() else {
+            println!("skipped: there is no dbus-daemon");
+            return;
+        };
+        let found = || {
+            let look = async {
+                let bus = bus.connect().await.map_err(|error| error.to_string())?;
+                let daemon = Daemon::lookup(&bus).await;
+                daemon.map_err(|error| error.to_string())
+            };
+            tauri::async_runtime::block_on(async {
+                tokio::time::timeout(DEADLINE, look)
+                    .await
+                    .unwrap_or_else(|_| Err("the bus does not answer".to_owned()))
+            })
+        };
+        // None is installed.
+        let none = found();
+        let service = format!(
+            "[D-BUS Service]\nName={BUS_NAME}\nExec=\"{}\" --ignored --exact {}\n",
+            std::env::current_exe().unwrap().display(),
+            "linux_notifications::tests::serves_once_the_bus_starts_it"
+        );
+        std::fs::write(bus.services.join("notifications.service"), service).unwrap();
+        let reread = std::process::Command::new("dbus-send")
+            .arg(format!("--bus={}", bus.address))
+            .args(["--print-reply", "--dest=org.freedesktop.DBus", "/"])
+            .arg("org.freedesktop.DBus.ReloadConfig")
+            .output();
+        let one = found();
+        let refused = none.unwrap_err();
+        assert!(refused.contains("ServiceUnknown"), "{refused}");
+        assert!(
+            reread.is_ok_and(|said| said.status.success()),
+            "the bus did not look for its services again"
+        );
+        assert!(one.unwrap().owner.starts_with(':'));
     }
 
     #[test]

@@ -173,7 +173,8 @@ function InviteNotifications() {
         showShellInviteNotification(account).catch(notificationFailed);
         return;
       }
-      const body = `You have ${newInvites} new invitation request.`;
+      const requests = newInvites === 1 ? 'request' : 'requests';
+      const body = `You have ${newInvites} new invitation ${requests}.`;
       const noti = new window.Notification('Invitation', {
         icon: AppIconSVG,
         badge: LogoSVG,

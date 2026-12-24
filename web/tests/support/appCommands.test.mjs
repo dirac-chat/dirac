@@ -36,6 +36,8 @@ const NOT_FOR_TABS = {
   show_sign_in_notification: 'as show_notification',
   show_call_notification: 'as show_notification; a tab in front of the user rings itself',
   hide_call_notification: 'as show_call_notification',
+  notification_click_waiting: 'as show_notification: a click brings the window forward',
+  notification_click_opened: 'as notification_click_waiting',
   // The window's webview asks its shell; a browser asks the user itself.
   capture_begin: "a browser grants camera, microphone and screen itself",
   capture_end: 'as capture_begin',

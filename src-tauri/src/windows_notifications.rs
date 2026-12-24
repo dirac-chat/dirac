@@ -38,7 +38,7 @@ use std::{
 use dirac_host_tauri::notifier::{
     BoxFuture, Close, Key, Notifier, Output, Settings, Shown, Trigger,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
 use windows::{
     core::{
@@ -63,7 +63,7 @@ use windows::{
     UI::Notifications::{NotificationSetting, ToastNotification, ToastNotificationManager},
 };
 
-use crate::shell_notifications::{Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT};
+use crate::shell_notifications::{Clicked, Clicks, LaidBy, Picture, Pictures, Said};
 use crate::store_package;
 
 /// The group of every toast of the app: a tag alone is not enough to take
@@ -396,9 +396,7 @@ pub fn start(app: &AppHandle) {
             if let Err(error) = crate::desktop::surface_main_window(&clicked) {
                 eprintln!("failed to show the main window for a notification: {error}");
             }
-            if let Err(error) = clicked.emit_to("main", CLICKED_EVENT, Clicked::new(key, said)) {
-                eprintln!("failed to tell the page about a notification click: {error}");
-            }
+            Clicks::tell(&clicked, Clicked::new(key, said));
         }),
     });
     let (activated, toasts, on_click) =

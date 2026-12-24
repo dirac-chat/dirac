@@ -14,9 +14,10 @@ use dirac_host_tauri::{
     protocol::notifications::Notification,
 };
 use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
 
 /// The event that tells the page of a click.
-pub const CLICKED_EVENT: &str = "notification-clicked";
+const CLICKED_EVENT: &str = "notification-clicked";
 
 /// What the page is told about a click.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -49,6 +50,55 @@ impl Clicked {
     }
 }
 
+/// The clicks, on their way to the page. Each is kept until the page says it
+/// opened it, for the page that asks next: none may listen yet, as the app
+/// was only just started (on macOS by that very click), and one that hears of
+/// it may be about to go, since the page is loaded again.
+#[derive(Default)]
+pub struct Clicks(Mutex<Kept>);
+
+#[derive(Default)]
+struct Kept {
+    last: u32,
+    click: Option<Click>,
+}
+
+/// A click with the number the page answers for it by, and knows it again.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Click {
+    id: u32,
+    #[serde(flatten)]
+    clicked: Clicked,
+}
+
+impl Clicks {
+    /// Tells the page of `clicked`.
+    pub fn tell(app: &AppHandle, clicked: Clicked) {
+        let click = app.state::<Clicks>().keep(clicked);
+        if let Err(error) = app.emit_to("main", CLICKED_EVENT, click) {
+            eprintln!("failed to tell the page about a notification click: {error}");
+        }
+    }
+
+    /// Of two that no page opened, the later one is meant.
+    fn keep(&self, clicked: Clicked) -> Click {
+        let mut kept = self.0.lock().unwrap();
+        kept.last += 1;
+        let id = kept.last;
+        kept.click.insert(Click { id, clicked }).clone()
+    }
+
+    /// The click no page said it opened.
+    pub fn waiting(&self) -> Option<Click> {
+        self.0.lock().unwrap().click.clone()
+    }
+
+    /// The page opened the click `id`: no other page is to.
+    pub fn opened(&self, id: u32) {
+        self.0.lock().unwrap().click.take_if(|click| click.id == id);
+    }
+}
+
 /// How much of a message a notification shows at most: more than any of the
 /// systems has room for. macOS opens one out to show more of it.
 const MAX_CHARS: usize = if cfg!(target_os = "macos") { 600 } else { 300 };
@@ -70,7 +120,8 @@ fn plain_message_body(notification: &Notification) -> String {
 }
 
 fn invites_body(count: usize) -> String {
-    format!("You have {count} new invitation request.")
+    let requests = if count == 1 { "request" } else { "requests" };
+    format!("You have {count} new invitation {requests}.")
 }
 
 /// A notification's picture: its pixels row by row, four bytes each.
@@ -277,6 +328,35 @@ mod tests {
         assert!(Picture::try_from(sent(u32::MAX, u32::MAX, 4)).is_err());
     }
 
+    #[test]
+    fn a_click_is_kept_until_a_page_says_it_opened_it() {
+        let clicked = |room_id: &str| {
+            let key = Key::Room {
+                account: "@ana:example.org".to_owned(),
+                room_id: room_id.to_owned(),
+            };
+            Clicked::new(&key, None)
+        };
+        let clicks = Clicks::default();
+        let first = clicks.keep(clicked("!a"));
+        let second = clicks.keep(clicked("!b"));
+        // The page that was told goes: the next one is handed the same.
+        assert_eq!(clicks.waiting(), Some(second.clone()));
+        assert_eq!(clicks.waiting(), Some(second.clone()));
+        // A late word about the one before leaves it.
+        clicks.opened(first.id);
+        assert_eq!(clicks.waiting(), Some(second.clone()));
+        clicks.opened(second.id);
+        assert_eq!(clicks.waiting(), None);
+        assert!(clicks.keep(clicked("!c")).id > second.id);
+        assert_eq!(
+            serde_json::to_value(&first).unwrap(),
+            serde_json::json!({
+                "id": 1, "account": "@ana:example.org", "opens": "room", "roomId": "!a"
+            })
+        );
+    }
+
     fn told(text: &str, direct: bool) -> Shown {
         Shown::Message {
             account: "@ana:example.org".to_owned(),
@@ -335,6 +415,12 @@ mod tests {
         };
         notification.sender_name = Some(" ".to_owned());
         assert_eq!(says(&nameless, true).body, "bo: Boots on?");
+    }
+
+    #[test]
+    fn invitations_are_counted() {
+        assert_eq!(invites_body(1), "You have 1 new invitation request.");
+        assert_eq!(invites_body(3), "You have 3 new invitation requests.");
     }
 
     #[test]

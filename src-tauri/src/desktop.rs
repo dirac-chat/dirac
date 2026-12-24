@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Mutex, OnceLock, PoisonError,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
     menu::{
@@ -23,6 +23,7 @@ use tauri::{
 use crate::linux_notifications::LinuxNotifications as ShellNotifications;
 #[cfg(target_os = "macos")]
 use crate::mac_notifications::MacNotifications as ShellNotifications;
+use crate::shell_notifications::{Click, Clicks};
 use crate::updates;
 #[cfg(windows)]
 use crate::windows_notifications::WindowsNotifications as ShellNotifications;
@@ -80,6 +81,10 @@ pub fn let_go_as_the_app_ends(app: &AppHandle) {
     let _ = app.remove_tray_by_id(TRAY_ID);
     #[cfg(windows)]
     crate::windows_notifications::clear(app);
+    #[cfg(target_os = "linux")]
+    crate::linux_notifications::clear(app);
+    #[cfg(target_os = "macos")]
+    crate::mac_notifications::clear();
 }
 const TRAY_DISABLE_PROXY_ID: &str = "tray-disable-proxy";
 const TRAY_OPEN_IN_BROWSER_ID: &str = "tray-open-in-browser";
@@ -178,6 +183,9 @@ pub struct DesktopState {
     update_block_ack: Mutex<Option<mpsc::Sender<bool>>>,
     quit_prompt_open: AtomicBool,
     tray: Option<TrayState>,
+    /// Whether the tray icon could be seen when last looked for: on Linux
+    /// the desktop may show none (see `linux_tray`).
+    tray_shown: AtomicBool,
     // The proxy the webview was actually created with; differs from the saved
     // setting after an edit, until the app restarts.
     launch_proxy_url: Option<String>,
@@ -193,7 +201,22 @@ struct TrayState {
 
 impl DesktopState {
     fn tray_supported(&self) -> bool {
-        self.tray.is_some()
+        self.tray.is_some() && self.tray_shown.load(Ordering::SeqCst)
+    }
+}
+
+/// Looks whether the desktop shows the tray icon now, and tells the
+/// settings when that changed: a panel or an extension comes and goes.
+#[cfg(target_os = "linux")]
+async fn look_for_tray(app: &AppHandle) {
+    let shown = crate::linux_tray::shown().await;
+    let state = app.state::<DesktopState>();
+    if state.tray_shown.swap(shown, Ordering::SeqCst) == shown {
+        return;
+    }
+    let settings = state.settings.lock().unwrap().clone();
+    if let Err(err) = emit_desktop_settings(app, &settings) {
+        eprintln!("failed to tell the settings about the tray: {err}");
     }
 }
 
@@ -497,6 +520,29 @@ pub async fn hide_call_notification(
     Ok(())
 }
 
+/// The click on a notification that no page said it opened, for a page that
+/// follows them (`CLICKED_EVENT`) from now on.
+#[tauri::command]
+pub fn notification_click_waiting(
+    webview: tauri::Webview,
+    clicks: State<'_, Clicks>,
+) -> Result<Option<Click>, String> {
+    from_main_window(&webview)?;
+    Ok(clicks.waiting())
+}
+
+/// The page opened the click `id`, and stays.
+#[tauri::command]
+pub fn notification_click_opened(
+    webview: tauri::Webview,
+    clicks: State<'_, Clicks>,
+    id: u32,
+) -> Result<(), String> {
+    from_main_window(&webview)?;
+    clicks.opened(id);
+    Ok(())
+}
+
 /// Whether the system lets the app show its own notifications, named as the
 /// web's Permissions API does. macOS asks the user, Windows has a switch for
 /// each app, and Linux has neither.
@@ -700,10 +746,20 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         update_block_ack: Mutex::new(None),
         quit_prompt_open: AtomicBool::new(false),
         tray,
+        tray_shown: AtomicBool::new(true),
         launch_proxy_url,
         proxy_supported: webview_proxy_supported(),
     });
     answer_tabs(&app_handle);
+    #[cfg(target_os = "macos")]
+    crate::mac_quit::ask_first(&app_handle);
+    #[cfg(target_os = "linux")]
+    {
+        leave_when_told(&app_handle);
+        crate::linux_tray::prepare();
+        let app = app_handle.clone();
+        tauri::async_runtime::spawn(async move { look_for_tray(&app).await });
+    }
 
     if let Err(err) = update_tray_toggle_visibility_label(&app_handle, true) {
         eprintln!("failed to set initial tray label: {err}");
@@ -711,10 +767,11 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
 
     if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         enable_media(&main);
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         reload_when_page_ends(&main);
     }
 
+    app.manage(Clicks::default());
     #[cfg(target_os = "linux")]
     crate::linux_notifications::start(&app_handle);
     #[cfg(target_os = "macos")]
@@ -726,43 +783,69 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Loads the page again when WebKitGTK's page process ends on its own (a
-/// crash, or its memory limit): the window would otherwise stay blank until
-/// the app is restarted. The address keeps the room that was open, and
-/// drafts are in the page's storage. A page that ends again soon after is
-/// loaded again after a growing pause, so one that cannot start does not
-/// spin.
+/// When the page's process ended on its own (a crash, or its memory limit)
+/// lately. The window would stay blank until the app is restarted, and the
+/// page, which asks for the notifications, would ask for none: it is loaded
+/// again. The address keeps the room that was open, and drafts are in the
+/// page's storage. A page that ends again soon after is loaded again after a
+/// growing pause, so one that cannot start does not spin.
+#[derive(Default)]
+struct PageEnds(Vec<Instant>);
+
+impl PageEnds {
+    /// The page's process ended `now`: how long to wait before the page is
+    /// loaded again.
+    fn pause(&mut self, now: Instant) -> Duration {
+        self.0
+            .retain(|at| now.duration_since(*at) < Duration::from_secs(120));
+        self.0.push(now);
+        Duration::from_secs(match self.0.len() {
+            1 => 0,
+            2 => 2,
+            3 => 10,
+            _ => 30,
+        })
+    }
+}
+
+/// Loads the page again when WebKitGTK's page process ends on its own (see
+/// [`PageEnds`]; elsewhere `web_content_gone` does).
 #[cfg(target_os = "linux")]
 fn reload_when_page_ends(window: &tauri::WebviewWindow) {
-    if let Err(err) = window.with_webview(|webview| {
-        use std::{
-            cell::RefCell,
-            rc::Rc,
-            time::{Duration, Instant},
-        };
+    let page = window.as_ref().clone();
+    if let Err(err) = window.with_webview(move |webview| {
+        use std::cell::RefCell;
         use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
-        let ends: Rc<RefCell<Vec<Instant>>> = Rc::default();
+        let ends = RefCell::new(PageEnds::default());
         webview
             .inner()
             .connect_web_process_terminated(move |view, reason| {
                 if reason == WebProcessTerminationReason::TerminatedByApi {
                     return;
                 }
-                let now = Instant::now();
-                let mut ends = ends.borrow_mut();
-                ends.retain(|at| now.duration_since(*at) < Duration::from_secs(120));
-                ends.push(now);
-                let pause = Duration::from_secs(match ends.len() {
-                    1 => 0,
-                    2 => 2,
-                    3 => 10,
-                    _ => 30,
-                });
+                forget_page(&page);
+                let pause = ends.borrow_mut().pause(Instant::now());
                 eprintln!("the page's process ended ({reason:?}); loading the page again");
                 let view = view.clone();
                 webkit2gtk::glib::timeout_add_local_once(pause, move || view.reload());
             });
     }) {
+        eprintln!("failed to watch the page's process: {err}");
+    }
+}
+
+/// Loads the page again when WebView2's process of the page ended.
+#[cfg(windows)]
+fn reload_when_page_ends(window: &tauri::WebviewWindow) {
+    let page = window.as_ref().clone();
+    let followed = window.with_webview(move |webview| {
+        let followed = unsafe { webview.controller().CoreWebView2() }
+            .and_then(|core| crate::webview2_ends::follow(&core, move || web_content_gone(&page)));
+        if let Err(err) = followed {
+            eprintln!("failed to watch the page's process: {err}");
+        }
+    });
+    if let Err(err) = followed {
         eprintln!("failed to watch the page's process: {err}");
     }
 }
@@ -1024,6 +1107,7 @@ pub fn page_load<R: tauri::Runtime>(
 ) {
     if payload.event() == tauri::webview::PageLoadEvent::Started {
         crate::media_permission::page_started(webview.label());
+        forget_page(webview);
         #[cfg(target_os = "macos")]
         page_gone(webview);
     }
@@ -1050,6 +1134,18 @@ pub fn page_load<R: tauri::Runtime>(
     }
 }
 
+/// The main window's page went, and with it what it was preparing to send:
+/// quitting loses nothing more, and asks nothing. The next page tells of its
+/// own.
+fn forget_page<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    if webview.label() != MAIN_WINDOW_LABEL {
+        return;
+    }
+    if let Some(state) = webview.try_state::<DesktopState>() {
+        state.sends_in_hand.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The main window's page went: so did its call frames (macOS).
 #[cfg(target_os = "macos")]
 fn page_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
@@ -1063,12 +1159,30 @@ fn page_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     apply_screen_gate(webview, |_| {});
 }
 
-/// The main window's page is gone with its web content process (macOS): its
-/// grants end with it.
-#[cfg(target_os = "macos")]
+/// A window's page is gone with its process (macOS and Windows): its grants
+/// end with it, and it is loaded again (see [`PageEnds`]). On macOS Tauri
+/// does that only for an app that does not ask to be told; on Windows nothing
+/// does.
+#[cfg(not(target_os = "linux"))]
 pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    static ENDS: Mutex<PageEnds> = Mutex::new(PageEnds(Vec::new()));
     crate::media_permission::page_started(webview.label());
+    forget_page(webview);
+    #[cfg(target_os = "macos")]
     page_gone(webview);
+    let pause = ENDS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pause(Instant::now());
+    eprintln!("the page's process ended; loading the page again");
+    let webview = webview.clone();
+    // Not here, where the webview is still telling of the end.
+    std::thread::spawn(move || {
+        std::thread::sleep(pause);
+        if let Err(err) = webview.reload() {
+            eprintln!("the page could not be loaded again: {err}");
+        }
+    });
 }
 
 /// Whether the main window's page would be given `kind` (`microphone`,
@@ -1122,6 +1236,9 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 
         if let Err(err) = set_close_to_tray_enabled_inner(app, &state, checked) {
             eprintln!("failed to update close-to-tray setting from tray menu: {err}");
+            // The click set the mark already.
+            let kept = state.settings.lock().unwrap().close_to_tray_enabled;
+            let _ = tray.close_to_tray_item.set_checked(kept);
         }
         return;
     }
@@ -1215,6 +1332,11 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
 
     if let WindowEvent::Focused(true) = event {
         updates::in_use(window.app_handle());
+        #[cfg(target_os = "linux")]
+        if window.try_state::<DesktopState>().is_some() {
+            let app = window.app_handle().clone();
+            tauri::async_runtime::spawn(async move { look_for_tray(&app).await });
+        }
     }
     if let WindowEvent::Resized(_) = event {
         updates::window_back(window.app_handle());
@@ -1230,77 +1352,91 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
 
     if let WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
-
-        let close_to_tray_enabled = state.tray_supported() && {
-            let settings = state.settings.lock().unwrap();
-            settings.close_to_tray_enabled
-        };
-
-        if !close_to_tray_enabled {
-            request_app_leave(window.app_handle(), &state, Leave::Quit);
-            return;
-        }
-
-        let warning_seen = {
-            let settings = state.settings.lock().unwrap();
-            settings.close_warning_seen
-        };
-
-        if warning_seen {
-            if let Err(err) = hide_main_window(window.app_handle(), &state) {
-                eprintln!("failed to hide main window: {err}");
-            }
-            return;
-        }
-
-        if state
-            .close_prompt_open
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
+        let app = window.app_handle();
+        #[cfg(not(target_os = "linux"))]
+        close_main_window(app, &state);
+        // Looked for at every close: hidden to a tray nobody sees, the
+        // window would have no way back.
+        #[cfg(target_os = "linux")]
         {
-            return;
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                look_for_tray(&app).await;
+                let state = app.state::<DesktopState>();
+                if !state.is_quitting.load(Ordering::SeqCst) {
+                    close_main_window(&app, &state);
+                }
+            });
         }
-
-        let app = window.app_handle().clone();
-        tauri::async_runtime::spawn(async move {
-            let question = Question {
-                title: "Keep Dirac running in the background?".to_owned(),
-                message: "Closing the window will keep Dirac running in the tray so you can reopen it quickly. You can change this later in Desktop settings.".to_owned(),
-                warning: false,
-                buttons: [PROMPT_HIDE_LABEL, PROMPT_QUIT_LABEL, PROMPT_CANCEL_LABEL]
-                    .map(str::to_owned)
-                    .to_vec(),
-                update: false,
-            };
-            let result = message_box::ask_user(&app, question).await;
-
-            let Some(state) = app.try_state::<DesktopState>() else {
-                return;
-            };
-
-            state.close_prompt_open.store(false, Ordering::SeqCst);
-
-            match result {
-                Some(0) => {
-                    if let Err(err) = mark_close_warning_seen(&app, &state) {
-                        eprintln!("failed to persist close warning state: {err}");
-                    }
-
-                    if let Err(err) = hide_main_window(&app, &state) {
-                        eprintln!("failed to hide main window after close prompt: {err}");
-                    }
-                }
-                Some(1) => {
-                    if let Err(err) = mark_close_warning_seen(&app, &state) {
-                        eprintln!("failed to persist close warning state: {err}");
-                    }
-
-                    request_app_leave(&app, &state, Leave::Quit);
-                }
-                _ => {}
-            }
-        });
     }
+}
+
+/// The user closed the main window: it goes to the tray, or the app quits.
+fn close_main_window(app: &AppHandle, state: &DesktopState) {
+    let close_to_tray_enabled = state.tray_supported() && {
+        let settings = state.settings.lock().unwrap();
+        settings.close_to_tray_enabled
+    };
+
+    if !close_to_tray_enabled {
+        request_app_leave(app, state, Leave::Quit);
+        return;
+    }
+
+    let warning_seen = {
+        let settings = state.settings.lock().unwrap();
+        settings.close_warning_seen
+    };
+
+    if warning_seen {
+        if let Err(err) = hide_main_window(app, state) {
+            eprintln!("failed to hide main window: {err}");
+        }
+        return;
+    }
+
+    if state
+        .close_prompt_open
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let question = Question {
+            title: "Keep Dirac running in the background?".to_owned(),
+            message: "Closing the window will keep Dirac running in the tray so you can reopen it quickly. You can change this later in Desktop settings.".to_owned(),
+            warning: false,
+            buttons: [PROMPT_HIDE_LABEL, PROMPT_QUIT_LABEL, PROMPT_CANCEL_LABEL]
+                .map(str::to_owned)
+                .to_vec(),
+            update: false,
+        };
+        let result = message_box::ask_user(&app, question).await;
+
+        let Some(state) = app.try_state::<DesktopState>() else {
+            return;
+        };
+
+        state.close_prompt_open.store(false, Ordering::SeqCst);
+
+        match result {
+            Some(0) => {
+                mark_close_warning_seen(&app, &state);
+
+                if let Err(err) = hide_main_window(&app, &state) {
+                    eprintln!("failed to hide main window after close prompt: {err}");
+                }
+            }
+            Some(1) => {
+                mark_close_warning_seen(&app, &state);
+                request_app_leave(&app, &state, Leave::Quit);
+            }
+            _ => {}
+        }
+    });
 }
 
 fn handle_toggle_visibility(app: &AppHandle) -> tauri::Result<()> {
@@ -1349,10 +1485,9 @@ fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave) {
 }
 
 /// For an exit the app did not ask for itself (on macOS, the event loop
-/// ending without a code): when it would lose a message the web client is
-/// still preparing, asks as a Quit does, and says to hold the exit. Quit
-/// from the Dock never comes here: the windowing library ends the app
-/// without an exit request, so that Quit cannot ask.
+/// ending without a code, a Quit from the Dock or the end of the session,
+/// see `mac_quit`): when it would lose a message the web client is still
+/// preparing, asks as a Quit does, and says to hold the exit.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn hold_exit_request(app: &AppHandle) -> bool {
     let Some(state) = app.try_state::<DesktopState>() else {
@@ -1395,8 +1530,25 @@ fn leave_app(app: &AppHandle, state: &DesktopState, leave: Leave) {
     state.is_quitting.store(true, Ordering::SeqCst);
     match leave {
         Leave::Quit => app.exit(0),
-        Leave::Restart => app.restart(),
+        // Not `restart`, which on the main thread, where the menus and the
+        // page's commands are answered, starts the next copy at once: the
+        // app would leave without its end (`RunEvent::Exit`), where a
+        // session renewal is let finish and the page's last writes and the
+        // window's place are kept.
+        Leave::Restart => app.request_restart(),
     }
+}
+
+/// Has the app leave as Quit does when the system ends the session or shuts
+/// down (SIGTERM), which would otherwise end it where it stands. Nothing is
+/// asked: the system waits for no answer. A second one ends it at once.
+#[cfg(target_os = "linux")]
+fn leave_when_told(app: &AppHandle) {
+    const SIGTERM: i32 = 15;
+    let app = app.clone();
+    gtk::glib::unix_signal_add_once(SIGTERM, move || {
+        leave_app(&app, &app.state::<DesktopState>(), Leave::Quit);
+    });
 }
 
 fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
@@ -1412,10 +1564,24 @@ pub fn surface_main_window(app: &AppHandle) -> tauri::Result<()> {
         app.show()?;
     }
 
+    // The screens may have changed while it was in the tray.
+    #[cfg(windows)]
+    if !window.is_visible().unwrap_or(true) {
+        place_main_window(app);
+    }
     window.show()?;
     let _ = window.unminimize();
     window.set_focus()?;
     update_tray_toggle_visibility_label(app, true)
+}
+
+/// Keeps the main window, about to be shown, on a screen that is there.
+#[cfg(windows)]
+pub fn place_main_window(app: &AppHandle) {
+    let placed = main_window(app).and_then(|window| crate::placement::bring_within_reach(&window));
+    if let Err(err) = placed {
+        eprintln!("the window may be off the screen: {err}");
+    }
 }
 
 fn hide_main_window(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
@@ -1470,11 +1636,8 @@ fn set_close_to_tray_enabled_inner(
     Ok(DesktopSettingsPayload::from_settings(&settings, state))
 }
 
-fn mark_close_warning_seen(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
-    update_settings(app, state, |settings| {
-        settings.close_warning_seen = true;
-    })?;
-    Ok(())
+fn mark_close_warning_seen(app: &AppHandle, state: &DesktopState) {
+    note_told(app, state, |settings| settings.close_warning_seen = true);
 }
 
 fn maybe_show_close_to_tray_notification(
@@ -1498,19 +1661,12 @@ fn maybe_show_close_to_tray_notification(
             let shown = notifications
                 .show_notice("Dirac", "Dirac is still running in the tray.")
                 .await;
-            let saved = match shown {
-                Ok(true) => update_settings(&app, &app.state::<DesktopState>(), |settings| {
+            match shown {
+                Ok(true) => note_told(&app, &app.state::<DesktopState>(), |settings| {
                     settings.close_to_tray_toast_seen = true;
-                })
-                .map(|_| ()),
-                Ok(false) => Ok(()),
-                Err(err) => {
-                    eprintln!("failed to show close-to-tray notification: {err}");
-                    Ok(())
-                }
-            };
-            if let Err(err) = saved {
-                eprintln!("failed to save the close-to-tray notice as shown: {err}");
+                }),
+                Ok(false) => {}
+                Err(err) => eprintln!("failed to show close-to-tray notification: {err}"),
             }
         });
     }
@@ -1530,9 +1686,35 @@ where
     // order they were made, the later one last.
     let mut settings = state.settings.lock().unwrap();
     let was_unread = settings.proxy_url.as_deref() == Some(UNREAD_PROXY);
-    update(&mut settings);
-    save_settings(app, &settings, was_unread)?;
+    change_settings(&mut settings, update, |changed| {
+        save_settings(app, changed, was_unread)
+    })?;
     Ok(settings.clone())
+}
+
+/// Changes the settings once the change is saved: one that could not be is
+/// told as failed, and must neither be in force now nor go to disk with the
+/// next change.
+fn change_settings<E>(
+    settings: &mut DesktopSettings,
+    update: impl FnOnce(&mut DesktopSettings),
+    save: impl FnOnce(&DesktopSettings) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut changed = settings.clone();
+    update(&mut changed);
+    save(&changed)?;
+    *settings = changed;
+    Ok(())
+}
+
+/// Notes that the user was told something. That holds for this run also when
+/// it cannot be saved: they are not told again at every close.
+fn note_told(app: &AppHandle, state: &DesktopState, note: impl FnOnce(&mut DesktopSettings)) {
+    let mut settings = state.settings.lock().unwrap();
+    note(&mut settings);
+    if let Err(err) = save_settings(app, &settings, false) {
+        eprintln!("failed to save what the user was told about closing: {err}");
+    }
 }
 
 fn emit_desktop_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
@@ -2816,6 +2998,31 @@ mod tests {
         remove_partials(&path);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_setting_that_could_not_be_saved_is_not_in_force() {
+        let mut settings = DesktopSettings::default();
+        let off = |settings: &mut DesktopSettings| settings.close_to_tray_enabled = false;
+        let full = change_settings(&mut settings, off, |changed| {
+            assert!(!changed.close_to_tray_enabled);
+            Err("no space left")
+        });
+        assert_eq!(full, Err("no space left"));
+        assert!(settings.close_to_tray_enabled);
+        change_settings(&mut settings, off, |_| Ok::<_, ()>(())).unwrap();
+        assert!(!settings.close_to_tray_enabled);
+    }
+
+    #[test]
+    fn a_page_that_ends_is_loaded_again_and_one_that_keeps_ending_less_often() {
+        let start = Instant::now();
+        let mut ends = PageEnds::default();
+        let mut pause = |after: u64| ends.pause(start + Duration::from_secs(after)).as_secs();
+        assert_eq!([pause(0), pause(1), pause(5)], [0, 2, 10]);
+        assert_eq!([pause(20), pause(60)], [30, 30]);
+        // One that ran well since is loaded again at once.
+        assert_eq!(pause(200), 0);
     }
 
     #[test]

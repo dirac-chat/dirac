@@ -326,13 +326,14 @@ export const startNotificationServer = async ({
   address = process.env.DBUS_SESSION_BUS_ADDRESS,
   markup = false,
   reservedId = 0,
+  name = NAME,
 } = {}) => {
   if (!address) throw new Error('no D-Bus session bus (DBUS_SESSION_BUS_ADDRESS)');
   const socket = createConnection(socketPath(address));
   await once(socket, 'connect');
   try {
     // eslint-disable-next-line no-use-before-define
-    return await serve(socket, markup, reservedId);
+    return await serve(socket, markup, reservedId, name);
   } catch (error) {
     // Nothing of a server that did not start stays open.
     socket.destroy();
@@ -340,7 +341,22 @@ export const startNotificationServer = async ({
   }
 };
 
-const serve = async (socket, markup, reservedId) => {
+const TRAY = 'org.kde.StatusNotifierWatcher';
+
+/**
+ * Stands for a desktop whose panel shows tray icons, without which the app
+ * never hides its window. Where the session has one already, that serves.
+ */
+export const startTray = async () => {
+  try {
+    return await startNotificationServer({ name: TRAY });
+  } catch (error) {
+    if (error.message === `another program serves ${TRAY}`) return undefined;
+    throw error;
+  }
+};
+
+const serve = async (socket, markup, reservedId, served) => {
   let received = Buffer.alloc(0);
   let authenticated = false;
   let authLine;
@@ -446,6 +462,16 @@ const serve = async (socket, markup, reservedId) => {
       case 'Ping':
         reply();
         return;
+      // A tray (`startTray`): it shows whatever is registered.
+      case 'RegisterStatusNotifierItem':
+        reply();
+        return;
+      case 'Get':
+        reply('v', [['b', true]]);
+        return;
+      case 'GetAll':
+        reply('a{sv}', [{ IsStatusNotifierHostRegistered: ['b', true] }]);
+        return;
       default:
         errorReply(call, 'org.freedesktop.DBus.Error.UnknownMethod', `no method ${call.member}`);
     }
@@ -508,8 +534,8 @@ const serve = async (socket, markup, reservedId) => {
 
   const bus = ['org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus'];
   await call(...bus, 'Hello');
-  const [owner] = await call(...bus, 'RequestName', 'su', [NAME, 4]);
-  if (owner !== 1) throw new Error(`another program serves ${NAME}`);
+  const [owner] = await call(...bus, 'RequestName', 'su', [served, 4]);
+  if (owner !== 1) throw new Error(`another program serves ${served}`);
 
   return {
     notifications,
@@ -530,7 +556,7 @@ const serve = async (socket, markup, reservedId) => {
       stalled = on;
     },
     release: async () => {
-      await call(...bus, 'ReleaseName', 's', [NAME]);
+      await call(...bus, 'ReleaseName', 's', [served]);
       socket.destroy();
     },
     close: () => socket.destroy(),

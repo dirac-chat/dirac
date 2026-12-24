@@ -41,7 +41,8 @@ import { startRtcProxy } from './support/rtcProxy.mjs';
 import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
-import { startNotificationServer } from './support/notificationServer.mjs';
+import { nativeUi } from './support/nativeUi.mjs';
+import { startNotificationServer, startTray } from './support/notificationServer.mjs';
 import { askWindowToClose } from './support/x11.mjs';
 import { checkStarts } from './support/desktopStart.mjs';
 import { checkListedAsHere, readMemberSections } from './support/memberSections.mjs';
@@ -115,6 +116,7 @@ let notificationServer = await startNotificationServer().catch((error) => {
   console.log(`notifications: not checked, ${error.message}`);
   return undefined;
 });
+await startTray();
 if (process.env.XDG_CONFIG_HOME) {
   const config = join(
     process.env.XDG_CONFIG_HOME,
@@ -2560,25 +2562,87 @@ const run = async () => {
     });
     await waitFor(`[data-room-id="${talk}"]`);
 
-    // What the app showed when it quit is closed at the next start: nothing
-    // would answer a click on it.
+    // A click while the page is loaded again opens in the page that comes,
+    // also one the page that goes still hears of.
+    const loadedAgain = () =>
+      eventually(
+        () =>
+          js(
+            `return (!window.diracEarlier && !!document.querySelector(arguments[0])) || null`,
+            `[data-room-id="${talk}"]`
+          ),
+        { ...PATIENCE, what: 'the page after the reload' }
+      );
+    for (const wait of [0, 5, 60]) {
+      before = daemon.notifications.length;
+      // eslint-disable-next-line no-await-in-loop
+      const whileLoading = await mentionMe(`clicked ${wait} ms after a reload`);
+      // eslint-disable-next-line no-await-in-loop
+      const early = await newNotification(before);
+      // eslint-disable-next-line no-await-in-loop
+      await js('window.diracEarlier = true; location.reload();');
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, wait);
+      });
+      daemon.click(early.id);
+      // eslint-disable-next-line no-await-in-loop
+      await loadedAgain();
+      // eslint-disable-next-line no-await-in-loop
+      await openAt(whileLoading, `the message clicked ${wait} ms after a reload`);
+      // What the user does there says that the click is opened, and no later
+      // page opens it again.
+      // eslint-disable-next-line no-await-in-loop
+      await session.click((await session.find('body'))[0]);
+      // eslint-disable-next-line no-await-in-loop
+      await js("location.hash = '#/home/'; window.diracEarlier = true; location.reload();");
+      // eslint-disable-next-line no-await-in-loop
+      await loadedAgain();
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1_500);
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const at = await js('return decodeURIComponent(location.hash)');
+      assert.ok(!at.includes(whileLoading), 'a click opened twice');
+    }
+
+    // What the app shows goes as it quits: nothing would answer a click on
+    // it.
+    before = daemon.notifications.length;
+    await mentionMe('on the screen at the end');
+    const lastShown = await newNotification(before);
+    const pids = () => {
+      try {
+        return execFileSync('pgrep', ['-f', app], { encoding: 'utf8' })
+          .split('\n')
+          .filter(Boolean)
+          .map(Number);
+      } catch {
+        return [];
+      }
+    };
+    // A second start while the first is still quitting would hand over to
+    // it and leave (single instance).
+    const appToEnd = () =>
+      eventually(() => pids().length === 0 || undefined, { ...PATIENCE, what: 'the app to quit' });
+    nativeUi().choose(Math.min(...pids()), 'Quit');
+    await appToEnd();
+    assert.ok(daemon.closed.includes(lastShown.id), 'a notification stayed after the app quit');
+    await session.end().catch(() => undefined);
+
+    // What one that was killed left is closed at the next start.
+    session = await startSession();
+    await waitFor(`[data-room-id="${talk}"]`);
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
     before = daemon.notifications.length;
     await mentionMe('left on the screen');
     const leftOver = await newNotification(before);
-    await session.end();
-    // A second start while the first is still quitting would hand over to
-    // it and leave (single instance).
-    await eventually(
-      () => {
-        try {
-          execFileSync('pgrep', ['-f', app]);
-          return undefined;
-        } catch {
-          return true;
-        }
-      },
-      { ...PATIENCE, what: 'the app to quit' }
-    );
+    process.kill(Math.min(...pids()), 'SIGKILL');
+    await appToEnd();
+    await session.end().catch(() => undefined);
+    assert.ok(!daemon.closed.includes(leftOver.id));
     session = await startSession();
     await eventually(() => daemon.closed.includes(leftOver.id) || undefined, {
       ...PATIENCE,

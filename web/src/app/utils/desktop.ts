@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { receivedBlob } from './media/receivedMedia';
+import { followClicks } from './notificationClicks';
 import {
   appAnswers,
   appCommand,
@@ -668,6 +669,8 @@ export const getTauriFetch = (): Promise<typeof fetch> => {
 
 /** A click on a notification the desktop app showed. */
 export type ShellNotificationClick = {
+  /** Rises with each click of the app's run. */
+  id: number;
   /** The account the notification was for. */
   account: string;
   opens: 'room' | 'invites' | 'verification' | 'call';
@@ -751,24 +754,33 @@ export const showShellCallNotification = (
 export const hideShellCallNotification = (account: string, ring: RingRef): Promise<void> =>
   invoke('hide_call_notification', { account, ring });
 
-/** Calls `handler` when a notification the app showed is clicked. */
+/**
+ * Calls `open` when a notification the app showed is clicked, also for the
+ * click no page opened yet: one that started the app, or one while the page
+ * was loaded again (see `followClicks`).
+ */
 export const onShellNotificationClick = (
-  handler: (click: ShellNotificationClick) => void
+  open: (click: ShellNotificationClick) => Promise<unknown> | void
 ): (() => void) => {
-  let stop: (() => void) | undefined;
-  let stopped = false;
-  listen<ShellNotificationClick>('notification-clicked', (event) => handler(event.payload)).then(
-    (unlisten) => {
-      if (stopped) unlisten();
-      else stop = unlisten;
-    },
-    (error) => {
-      // eslint-disable-next-line no-console
-      console.error('failed to listen for notification clicks:', error);
-    }
-  );
-  return () => {
-    stopped = true;
-    stop?.();
+  const failed = (error: unknown) => {
+    // eslint-disable-next-line no-console
+    console.error('failed to follow the clicks on notifications:', error);
   };
+  return followClicks<ShellNotificationClick>(
+    {
+      listen: (onClick) =>
+        listen<ShellNotificationClick>('notification-clicked', ({ payload }) => onClick(payload)),
+      waiting: () => invoke<ShellNotificationClick | null>('notification_click_waiting'),
+      opened: (id) => {
+        invoke('notification_click_opened', { id }).catch(failed);
+      },
+      onAct: (act) => {
+        const acts = ['pointerdown', 'keydown'] as const;
+        acts.forEach((name) => window.addEventListener(name, act, true));
+        return () => acts.forEach((name) => window.removeEventListener(name, act, true));
+      },
+    },
+    open,
+    failed
+  );
 };

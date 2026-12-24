@@ -11,19 +11,27 @@ mod capture_probe;
 mod desktop;
 #[cfg(target_os = "linux")]
 mod linux_notifications;
+#[cfg(target_os = "linux")]
+mod linux_tray;
 #[cfg(target_os = "macos")]
 mod mac_notifications;
+#[cfg(target_os = "macos")]
+mod mac_quit;
 mod media_permission;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(desktop)]
 mod message_box;
 #[cfg(desktop)]
+mod placement;
+#[cfg(desktop)]
 mod shell_notifications;
 #[cfg(desktop)]
 mod store;
 #[cfg(windows)]
 mod store_package;
+#[cfg(all(test, target_os = "linux"))]
+mod test_bus;
 #[cfg(desktop)]
 mod update;
 #[cfg(desktop)]
@@ -34,6 +42,8 @@ mod update_window;
 mod updates;
 #[cfg(windows)]
 mod webview2_capture;
+#[cfg(windows)]
+mod webview2_ends;
 #[cfg(windows)]
 mod windows_notifications;
 #[cfg(target_os = "macos")]
@@ -136,6 +146,8 @@ fn main() {
             desktop::show_sign_in_notification,
             desktop::show_call_notification,
             desktop::hide_call_notification,
+            desktop::notification_click_waiting,
+            desktop::notification_click_opened,
             desktop::set_sends_in_hand,
             desktop::update_install_blocked,
             desktop::set_proxy_url,
@@ -240,6 +252,9 @@ fn main() {
 
     let app = builder
         .setup(move |app| {
+            // The window has its kept place by now, and is not shown yet.
+            #[cfg(windows)]
+            desktop::place_main_window(app.handle());
             #[cfg(desktop)]
             appearance::setup(app);
             #[cfg(desktop)]

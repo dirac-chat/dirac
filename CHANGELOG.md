@@ -13,6 +13,25 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With a proxy set, a call in a browser tab contacts the call service through the proxy, as a call in the app's window does. The call's sound and video still go directly.
 - On a Mac, a file you save from a message is marked as downloaded, as in a browser: macOS checks a program before you open it for the first time.
 - If the file with the app's settings is damaged, the app keeps your proxy and every other setting it can still read. If it cannot read whether you use a proxy, it stays offline until you decide, and keeps the old file beside the new one.
+- A restart from the settings or the tray menu, for a new proxy or an update, keeps the last words of a draft and the window's place and size, and can no longer sign you out when it falls into the moment your session is renewed.
+- On Linux, the same holds when the system asks Dirac to quit.
+- On macOS, Dirac loads its window again, in the room you had open, when the system ended the page in it, for example because memory was short. The window stayed blank until you restarted Dirac, and in the menu bar no notifications came any more.
+- On Linux desktops that start their notification program only when it is needed, as those with dunst, mako or Xfce do, Dirac starts it and shows its notifications. It showed none until another app had sent one.
+- On Linux, with Dirac installed from the deb or rpm package, notifications carry its icon, and the desktop lists them as Dirac's, so that you can change them in its settings. The icon was missing or a placeholder on some desktops.
+- On Linux, closing the window quits Dirac where the desktop shows no tray icons, as GNOME does without an extension, and the settings say so. The window was hidden without a way back but starting Dirac again.
+- On Linux, Dirac's notifications go when you quit it. They stayed on the screen or in the desktop's list until the next start, and a click on one did nothing.
+- On Windows, Dirac's window comes back on a screen that is there, and no larger than the screens, after one was unplugged or its scale changed. Its title bar could be out of reach, or the message box below the edge of the screen.
+- On Windows, Dirac loads its window again, in the room you had open, when the page in it stopped working. An error page stayed until you restarted Dirac, and no notifications came any more.
+- On macOS, Dirac's notifications go when you quit it, as on Windows and Linux.
+- On macOS, Quit in the Dock's menu and logging out ask first while a message is still being prepared, as Quit in Dirac's own menu does. The message was lost.
+- A click on a notification opens its room also when Dirac is only just starting or loading its window again. It only brought the window up.
+- A desktop setting that could not be saved, for example because the disk is full, stays as it was. It took effect although Dirac said it had failed, and the tray menu showed it as changed.
+- Quitting no longer asks about a message being sent when there is none any more, after the window had loaded its page again.
+- A notification for several invitations at once says "3 new invitation requests" instead of "3 new invitation request", also in the browser.
+
+### Search
+
+- Screen readers say "1 more filter" instead of "1 more filters" where the search bar has no room for the last one.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

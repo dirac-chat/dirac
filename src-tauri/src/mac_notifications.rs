@@ -39,13 +39,15 @@ use objc2_user_notifications::{
     UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
     UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::sync::oneshot;
 
-use crate::shell_notifications::{Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT};
+use crate::shell_notifications::{Clicked, Clicks, LaidBy, Picture, Pictures, Said};
 
 /// How long macOS may take to answer.
 const DEADLINE: Duration = Duration::from_secs(5);
+/// How long the app's end waits for its notifications to be closed.
+const LAST_CLOSES: Duration = Duration::from_secs(1);
 
 /// The identifier of the notification that stands for `key`.
 fn identifier(key: &Key) -> String {
@@ -319,6 +321,19 @@ pub fn start(app: &AppHandle) {
     }));
 }
 
+/// Takes away every notification as the app ends: what is read elsewhere
+/// from now on, or a call that rings no more, would stand until the next
+/// start.
+pub fn clear() {
+    let Some(center) = center() else {
+        return;
+    };
+    center.removeAllDeliveredNotifications();
+    // macOS takes that later: once it lists what is left, it has.
+    let taken = async { tokio::time::timeout(LAST_CLOSES, listed()).await };
+    let _ = tauri::async_runtime::block_on(taken);
+}
+
 impl Output for MacNotifications {
     fn show<'a>(
         &'a self,
@@ -527,11 +542,8 @@ define_class!(
                 if let Err(error) = crate::desktop::surface_main_window(app) {
                     eprintln!("failed to show the main window for a notification: {error}");
                 }
-                if let Err(error) =
-                    app.emit_to("main", CLICKED_EVENT, Clicked::new(&key, said.as_ref()))
-                {
-                    eprintln!("failed to tell the page about a notification click: {error}");
-                }
+                // One an earlier run left may have started the app.
+                Clicks::tell(app, Clicked::new(&key, said.as_ref()));
             }
             done.call(());
         }
@@ -750,6 +762,17 @@ mod tests {
                     .unwrap();
                 settled().await;
                 output.close(&Close::All).await.unwrap();
+                settled().await;
+                assert_eq!(listed().await.unwrap(), vec![]);
+
+                // The app's end.
+                output
+                    .put(key("!b"), said("Trail crew"), false)
+                    .await
+                    .unwrap();
+                settled().await;
+                assert_eq!(listed().await.unwrap(), vec![key("!b")]);
+                tokio::task::spawn_blocking(clear).await.unwrap();
                 settled().await;
                 assert_eq!(listed().await.unwrap(), vec![]);
             });

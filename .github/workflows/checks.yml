@@ -119,3 +119,45 @@ jobs:
         run: |
           cargo run --locked -p dirac-protocol --bin gen_ts -- "$RUNNER_TEMP/protocol.gen.ts"
           diff "$RUNNER_TEMP/protocol.gen.ts" ../web/src/backend/protocol.gen.ts
+
+  desktop-shell:
+    # The desktop app's own unit tests on Linux, some of them of its Linux
+    # parts alone; Desktop runs those of Windows and macOS.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # As for the backend.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Install the system libraries the app links, and a session bus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev dbus-bin dbus-daemon
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The backend's build script checks the web client's Element Call page
+      # with the web client's own dependencies.
+      - name: Install the web client's dependencies
+        run: npm ci --prefix web
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+      - name: Unit tests
+        working-directory: src-tauri
+        run: |
+          # The app embeds the built web client, which its tests do not need.
+          mkdir -p ../web/dist && touch ../web/dist/index.html
+          cargo test --locked --bin dirac
+          cargo test --locked -p tauri-plugin-single-instance
