@@ -1,50 +1,59 @@
-import React, { MouseEventHandler, ReactNode, useId, useState } from 'react';
-import { Box, Line, MenuItem, RectCords, Switch, Text, config, toRem } from 'folds';
+import React, { ComponentProps, MouseEventHandler, ReactNode, useState } from 'react';
+import { Box, Icon, IconSrc, Icons, Line, RectCords, Text, config } from 'folds';
 import type {
   RegularNotificationLevel,
   RoomNotificationOverride,
   SpecialNotificationLevel,
 } from '../notifications/types';
 import { useRoomNotificationOverride } from '../hooks/useNotificationSettings';
-import { useSetting } from '../state/preferences';
+import { getRoomNotificationModeIcon } from '../hooks/useRoomsNotificationPreferences';
 import { useSetRoomNotificationOverrides } from '../state/hooks/roomNotificationOverrides';
-import { NavMenu } from './nav';
+import { useRoomNotificationSyncController } from '../state/hooks/roomNotificationSync';
+import { NavMenu, NavMenuItem } from './nav';
 
-type Choice<T> = { level: T | undefined; name: string };
+type Choice<T> = { level: T | undefined; name: string; icon: IconSrc };
 
-const REGULAR: Choice<RegularNotificationLevel>[] = [
-  { level: undefined, name: 'Default' },
-  { level: 'notify_loud', name: 'Notify Loud' },
-  { level: 'notify_silent', name: 'Notify Silent' },
-  { level: 'show_unread', name: 'Show Unread' },
-  { level: 'ignore', name: 'Ignore' },
-];
+const REGULAR: Choice<RegularNotificationLevel>[] = (
+  [
+    [undefined, 'Default'],
+    ['notify_loud', 'Notify Loud'],
+    ['notify_silent', 'Notify Silent'],
+    ['show_unread', 'Show Unread'],
+    ['ignore', 'Ignore'],
+  ] as const
+).map(([level, name]) => ({
+  level,
+  name,
+  icon: getRoomNotificationModeIcon(level ?? 'default'),
+}));
 
 const SPECIAL: Choice<SpecialNotificationLevel>[] = [
-  { level: undefined, name: 'Default' },
-  { level: 'notify_loud', name: 'Notify Loud' },
-  { level: 'notify_silent', name: 'Notify Silent' },
-  { level: 'show_ping', name: 'Show Ping' },
-  { level: 'disable', name: 'Disable' },
+  { level: undefined, name: 'Default', icon: Icons.Bell },
+  { level: 'notify_loud', name: 'Notify Loud', icon: Icons.BellRing },
+  { level: 'notify_silent', name: 'Notify Silent', icon: Icons.Bell },
+  { level: 'show_ping', name: 'Show Ping', icon: Icons.BellPing },
+  { level: 'disable', name: 'Disable', icon: Icons.BellMute },
 ];
 
-const wordsPadding = { padding: `${config.space.S100} ${config.space.S300}` };
-
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  const id = useId();
+function Title({ children }: { children: string }) {
   return (
-    <Box
-      role="group"
-      aria-labelledby={id}
-      direction="Column"
-      gap="100"
-      style={{ padding: config.space.S100 }}
-    >
-      <Text id={id} size="L400" priority="300" style={wordsPadding}>
-        {title}
-      </Text>
+    <Text size="T200" priority="300" align="Center" style={{ padding: `${config.space.S100} 0` }}>
       {children}
-    </Box>
+    </Text>
+  );
+}
+
+type OptionProps = Omit<ComponentProps<typeof NavMenuItem>, 'icon' | 'iconFirst' | 'children'> & {
+  name: string;
+  icon: IconSrc;
+  /** Whether it is what the room has: bold, with its icon filled. */
+  on: boolean;
+};
+function Option({ name, icon, on, ...props }: OptionProps) {
+  return (
+    <NavMenuItem iconFirst icon={<Icon size="100" src={icon} filled={on} />} {...props}>
+      {on ? <b>{name}</b> : name}
+    </NavMenuItem>
   );
 }
 
@@ -56,101 +65,86 @@ type ChoicesProps<T> = {
   onChange: (level: T | undefined) => void;
 };
 function Choices<T extends string>({ title, choices, value, disabled, onChange }: ChoicesProps<T>) {
-  // A level of another version of the app counts as the default.
-  const chosen = choices.find(({ level }) => level === value) ?? choices[0];
   return (
-    <Group title={title}>
-      {choices.map((choice) => (
-        <MenuItem
-          key={choice.name}
-          size="300"
-          radii="300"
-          disabled={disabled}
-          aria-current={choice === chosen}
-          onClick={() => onChange(choice.level)}
-        >
-          <Text as="span" size="T300" truncate style={{ flexGrow: 1 }}>
-            {choice === chosen ? <b>{choice.name}</b> : choice.name}
-          </Text>
-        </MenuItem>
-      ))}
-    </Group>
-  );
-}
-
-type OverrideProps = {
-  name: string;
-  value: boolean;
-  disabled?: boolean;
-  onChange: (on: boolean) => void;
-};
-function Override({ name, value, disabled, onChange }: OverrideProps) {
-  const id = useId();
-  return (
-    <Box
-      alignItems="Center"
-      gap="200"
-      style={{ minHeight: toRem(32), padding: `0 ${config.space.S200} 0 ${config.space.S300}` }}
-    >
-      <Text id={id} size="T300" truncate style={{ flexGrow: 1 }}>
-        {name}
-      </Text>
-      <Switch
-        variant="Primary"
-        aria-labelledby={id}
-        value={value}
-        disabled={disabled}
-        onChange={onChange}
-      />
-    </Box>
+    <>
+      <Title>{title}</Title>
+      <Box role="group" aria-label={title} direction="Column" gap="100">
+        {choices.map(({ level, name, icon }) => {
+          const on = level === (value || undefined);
+          return (
+            <Option
+              key={name}
+              name={name}
+              icon={icon}
+              on={on}
+              aria-current={on}
+              disabled={disabled}
+              onClick={() => onChange(level)}
+            />
+          );
+        })}
+      </Box>
+    </>
   );
 }
 
 function RoomNotifications({ roomId }: { roomId: string }) {
-  const own = useRoomNotificationOverride(roomId);
+  const { regularMessages, specialMessages, ...own } = useRoomNotificationOverride(roomId);
   const setOverrides = useSetRoomNotificationOverrides();
-  const [synced] = useSetting('syncRoomLevels');
+  // Until it is said whether this device joins the others, it is on its own.
+  const { status } = useRoomNotificationSyncController();
+  const alone = status === 'off' || status === 'pending-join';
   const muted = own.muted === true;
-  const change = (patch: Partial<RoomNotificationOverride>) =>
-    setOverrides({ type: 'UPDATE', roomId, updater: (now) => ({ ...now, ...patch }) });
+  const silent = own.suppressAtRoom === true;
+  const change = (patch: (now: RoomNotificationOverride) => Partial<RoomNotificationOverride>) =>
+    setOverrides({ type: 'UPDATE', roomId, updater: (now) => ({ ...now, ...patch(now) }) });
 
   return (
-    <>
+    <Box direction="Column" gap="100" style={{ padding: config.space.S100, minWidth: 220 }}>
       <Choices
         title="Regular Messages"
         choices={REGULAR}
-        value={own.regularMessages}
+        value={regularMessages}
         disabled={muted}
-        onChange={(regularMessages) => change({ regularMessages })}
+        onChange={(level) => change(() => ({ regularMessages: level }))}
       />
       <Line variant="Surface" size="300" />
       <Choices
         title="@mentions & highlights"
         choices={SPECIAL}
-        value={own.specialMessages}
+        value={specialMessages}
         disabled={muted}
-        onChange={(specialMessages) => change({ specialMessages })}
+        onChange={(level) => change(() => ({ specialMessages: level }))}
       />
       <Line variant="Surface" size="300" />
-      <Group title="Room Overrides">
-        <Override
-          name="Suppress @room"
-          value={own.suppressAtRoom === true}
-          disabled={muted}
-          onChange={(on) => change({ suppressAtRoom: on || undefined })}
-        />
-        <Override
-          name="Mute Room"
-          value={muted}
-          onChange={(on) => change({ muted: on || undefined })}
-        />
-        {!synced && (
-          <Text size="T200" priority="300" style={wordsPadding}>
-            Applies to this device only
-          </Text>
-        )}
-      </Group>
-    </>
+      <Title>Room Overrides</Title>
+      <Option
+        name="Suppress @room"
+        icon={silent ? Icons.Check : Icons.BellPing}
+        on={silent}
+        role="switch"
+        aria-checked={silent}
+        disabled={muted}
+        onClick={() => change((now) => ({ suppressAtRoom: now.suppressAtRoom ? undefined : true }))}
+      />
+      <Option
+        name="Mute Room"
+        icon={muted ? Icons.BellMute : Icons.Bell}
+        on={muted}
+        role="switch"
+        aria-checked={muted}
+        onClick={() => change((now) => ({ muted: now.muted ? undefined : true }))}
+      />
+      {alone && (
+        <Text
+          size="T200"
+          priority="300"
+          style={{ padding: `0 ${config.space.S200} ${config.space.S100}` }}
+        >
+          Applies to this device only
+        </Text>
+      )}
+    </Box>
   );
 }
 
@@ -167,12 +161,12 @@ export function RoomNotificationModeSwitcher({
 
   return (
     <NavMenu
+      nested
       cords={cords}
       onClose={() => setCords(undefined)}
       position="Right"
       align="Start"
       offset={5}
-      width={220}
       menu={<RoomNotifications roomId={roomId} />}
     >
       {children((evt) => setCords(evt.currentTarget.getBoundingClientRect()), !!cords)}

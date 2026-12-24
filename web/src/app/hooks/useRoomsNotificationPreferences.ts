@@ -30,7 +30,7 @@ const MODE_ICONS: Record<RoomNotificationMode, IconSrc> = {
   notify_loud: Icons.BellRing,
   notify_silent: Icons.Bell,
   show_unread: Icons.MessageUnread,
-  ignore: Icons.BellMute,
+  ignore: Icons.EyeBlind,
 };
 
 export const getRoomNotificationModeIcon = (mode: RoomNotificationMode): IconSrc =>
