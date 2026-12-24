@@ -4234,6 +4234,7 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
 }
 
 #[cfg(test)]
+#[path = "ledger/tests/many_rooms.rs"]
 mod many_rooms;
 #[cfg(test)]
 mod tests;
