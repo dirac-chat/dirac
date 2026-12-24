@@ -62,15 +62,14 @@ async fn description(client: &Client) -> Result<Option<(GlobalAccountDataEventTy
 }
 
 /// Whether making the recovery key of a passphrase is work this device can
-/// do, by what the homeserver says of the key. Where that cannot be read,
-/// opening recovery says why.
-pub(super) async fn recovery_in_reach(client: &Client) -> bool {
-    match description(client).await {
-        Ok(Some((_, content))) => content["passphrase"]["iterations"]
+/// do, by what the homeserver says of the key. What fails this read is told
+/// at once: opening recovery would only ask the same again, as long.
+pub(super) async fn recovery_in_reach(client: &Client) -> Result<bool> {
+    Ok(description(client).await?.is_none_or(|(_, content)| {
+        content["passphrase"]["iterations"]
             .as_u64()
-            .is_none_or(|rounds| rounds <= ROUNDS_MOST),
-        _ => true,
-    }
+            .is_none_or(|rounds| rounds <= ROUNDS_MOST)
+    }))
 }
 
 /// Whether `store` was opened with the key the account's recovery is kept
@@ -124,10 +123,22 @@ mod tests {
 
     use super::*;
 
+    /// What a homeserver says of account data the account has not.
+    fn not_there() -> (u16, Value) {
+        (404, json!({ "errcode": "M_NOT_FOUND", "error": "no" }))
+    }
+
     /// A client of an account whose homeserver has this account data.
     async fn account(data: Vec<(String, Value)>) -> (MatrixMockServer, Client) {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
+        let (status, body) = not_there();
+        Mock::given(method("GET"))
+            .and(path_regex("/account_data/"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .with_priority(10)
+            .mount(server.server())
+            .await;
         for (kind, content) in data {
             let kind = kind.replace('.', "\\.");
             Mock::given(method("GET"))
@@ -137,6 +148,20 @@ mod tests {
                 .await;
         }
         (server, client)
+    }
+
+    /// The answer of a homeserver that has this account data to a read of it.
+    fn given(
+        data: &[(String, Value)],
+        received: &crate::account::fake::Received,
+    ) -> Option<(u16, Value)> {
+        if received.method != "GET" || !received.path.contains("/account_data/") {
+            return None;
+        }
+        let found = data
+            .iter()
+            .find(|(kind, _)| received.path.ends_with(&format!("/account_data/{kind}")));
+        Some(found.map_or_else(not_there, |(_, content)| (200, content.clone())))
     }
 
     /// Account data that describes `key` as the default one, changed by
@@ -220,10 +245,50 @@ mod tests {
         ] {
             let change = |content: &mut Value| content["passphrase"]["iterations"] = json!(rounds);
             let (_server, client) = account(data(&key, change, None)).await;
-            assert_eq!(recovery_in_reach(&client).await, in_reach, "{rounds}");
+            assert_eq!(
+                recovery_in_reach(&client).await.unwrap(),
+                in_reach,
+                "{rounds}"
+            );
         }
         let (_server, client) = account(Vec::new()).await;
-        assert!(recovery_in_reach(&client).await, "opening it says why");
+        assert!(
+            recovery_in_reach(&client).await.unwrap(),
+            "opening it says why"
+        );
+    }
+
+    /// A homeserver that fails the first read is not asked the same again:
+    /// each time may take as long as all its tries do.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_read_of_recovery_is_told_at_once() {
+        use dirac_protocol::crypto::RecoverParams;
+
+        let (account, active, dir, _) = super::super::auth::tests::signed_in(|received| {
+            received
+                .path
+                .contains("/account_data/m.secret_storage.")
+                .then(|| (403, json!({ "errcode": "M_FORBIDDEN", "error": "not now" })))
+        })
+        .await;
+        let typed = || RecoverParams {
+            key: "green tea".to_owned(),
+        };
+        for recovers in [true, false] {
+            let error = match recovers {
+                true => active.recover(typed()).await,
+                false => active.set_up_backup(typed()).await,
+            };
+            // The first read's own failure: nothing was asked after it.
+            let error = error.unwrap_err();
+            assert!(
+                (error.message).starts_with("reading the account's recovery key"),
+                "{error:?}"
+            );
+            assert_eq!(error.matrix.unwrap().status, 403);
+        }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Setting up a backup and recovering look before they do anything.
@@ -237,13 +302,7 @@ mod tests {
         let kept = Arc::new(Mutex::new(data(&key, without_check, Some(&key))));
         let (account, active, dir, log) = super::super::auth::tests::signed_in({
             let kept = kept.clone();
-            move |received| {
-                let kept = kept.lock().unwrap();
-                let (_, content) = kept
-                    .iter()
-                    .find(|(kind, _)| received.path.ends_with(&format!("/account_data/{kind}")))?;
-                (received.method == "GET").then(|| (200, content.clone()))
-            }
+            move |received| given(&kept.lock().unwrap(), received)
         })
         .await;
         let typed = |key: &str| RecoverParams {

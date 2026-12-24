@@ -696,7 +696,7 @@ impl Active {
     }
 
     async fn open_recovery(&self, key: &str) -> Result<()> {
-        if !key_checks::recovery_in_reach(&self.client).await {
+        if !key_checks::recovery_in_reach(&self.client).await? {
             return Err(out_of_reach());
         }
         self.client

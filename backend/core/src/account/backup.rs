@@ -1450,7 +1450,7 @@ impl Active {
     pub(super) async fn set_up_backup(&self, params: RecoverParams) -> Result<()> {
         let _resetting = self.resetting.lock().await;
         let encryption = self.client.encryption();
-        if !key_checks::recovery_in_reach(&self.client).await {
+        if !key_checks::recovery_in_reach(&self.client).await? {
             return Err(out_of_reach());
         }
         let store = encryption
