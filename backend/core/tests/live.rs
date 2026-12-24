@@ -12412,6 +12412,9 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         },
     );
     leaves.caught().await;
+    // The homeserver has taken the decline by now: its answer about the room
+    // would take the invitation off the list again before it is seen there.
+    asks.arm();
     rule.inject_invitation.store(true, SeqCst);
     ui.request::<p::TimelineSend>(Some(&frank), send(&porch, "anyone home"))
         .await;
@@ -12432,7 +12435,6 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         shown_as(&stoop, "invited"),
     )
     .await;
-    asks.arm();
     leaves.release();
     ui.answer::<p::RoomLeave>(declining)
         .await
