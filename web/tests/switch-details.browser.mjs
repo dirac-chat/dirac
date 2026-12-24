@@ -1,7 +1,13 @@
 // Keep the room-details stream cold while typing with a physical keyboard.
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import {
+  device,
+  eventually,
+  goOnUnverified,
+  keepLinkPreviewsOff,
+  signInsToAsk,
+} from './support/homeserver.mjs';
 import { installSwitchControls } from './support/switchControls.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -44,10 +50,19 @@ try {
         const errors = [];
         page.on('pageerror', (error) => errors.push(error.message));
         await keepLinkPreviewsOff(page);
+        await goOnUnverified(page);
         await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
         await page.locator('input[name="usernameInput"]').fill(account.user, wait);
         await page.locator('input[name="passwordInput"]').fill(account.password);
         await page.getByRole('button', { name: 'Login', exact: true }).click();
+        // Where the other page gave the account its identity, this one is asked
+        // to verify the device, seconds later and in the midst of the keys
+        // typed below: that is over first.
+        await page.getByTestId('account-tab').waitFor(wait);
+        await eventually(async () => {
+          await page.locator('body').click({ trial: true, timeout: 10_000 });
+          return Object.keys(await signInsToAsk(page)).length === 0;
+        }, wait);
 
         const editor = page.locator('[data-editable-name="RoomInput"]');
         const send = page.getByRole('button', { name: 'Send', exact: true });
