@@ -10,6 +10,7 @@ import { effectiveHeaders } from '../deploymentHeaders.mjs';
 import { buildList } from '../licenses/plugin.mjs';
 import { hostPolicy, policy, policyText } from '../pagePolicy.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { answeredHosts } from './support/ownHosts.mjs';
 
 const browser = await openHarnessBrowser(process.env.LICENSES_TEST_BROWSER ?? 'msedge');
 const base = process.env.LICENSES_TEST_URL ?? 'http://127.0.0.1:8086';
@@ -122,6 +123,7 @@ try {
     const back = page.getByRole('link', { name: 'Back to Dirac' });
     assert.equal(await back.getAttribute('href'), '/', 'the way back');
     // A link to a package's source opens in a tab of its own.
+    answeredHosts.add('github.com');
     await context.route('https://github.com/**', (route) => route.fulfill({ body: 'source' }));
     const [tab] = await Promise.all([context.waitForEvent('page'), followSource(page)]);
     await tab.waitForURL('https://github.com/pmndrs/jotai');

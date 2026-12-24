@@ -97,12 +97,19 @@ export const keepToOwnHosts = (engines, proxy, own = ownHosts) => {
 /** Whether a name is kept for examples and tests. */
 export const isReserved = (host) => RESERVED.test(host);
 
+/**
+ * Hosts a suite has a page open on purpose, and answers for them itself.
+ * They are refused as any other: only WebKit asks for them all the same, where
+ * it opens an address in a new tab, and the suite does not fail for it.
+ */
+export const answeredHosts = new Set();
+
 const asked = new Set();
 /** @type {Promise<string> | undefined} */
 let proxy;
 keepToOwnHosts([chromium, firefox, webkit], () => {
   proxy ??= refusingProxy((host) => {
-    if (!isReserved(host)) asked.add(host);
+    if (!isReserved(host) && !answeredHosts.has(host)) asked.add(host);
   });
   return proxy;
 });
