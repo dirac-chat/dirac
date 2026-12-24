@@ -236,18 +236,23 @@ const run = async () => {
   );
 
   // The room's own choice: Never deletes what it left.
-  await leaveSettings(page);
-  await page.goto(`${base}/#/home/`);
-  const roomRow = page.locator(`[data-room-id="${roomId}"]`).first();
-  await roomRow.click({ button: 'right' });
-  await page.getByRole('button', { name: 'Room Settings' }).click(PATIENCE);
-  await openPage(page, 'Media & Search', PATIENCE);
-  const choices = settingsOf(page).getByRole('radiogroup', {
-    name: 'Fetch pictures as they arrive',
-  });
-  await choices.waitFor(PATIENCE);
-  await shoot(page, 'room-default-desktop-light');
-  await choices.getByRole('radio', { name: 'Never', exact: true }).click(PATIENCE);
+  const chooseForRoom = async (choice) => {
+    await leaveSettings(page);
+    await page.goto(`${base}/#/home/`);
+    const roomRow = page.locator(`[data-room-id="${roomId}"]`).first();
+    await roomRow.click({ button: 'right' });
+    await page.getByRole('button', { name: 'Room Settings' }).click(PATIENCE);
+    await openPage(page, 'Media & Search', PATIENCE);
+    const choices = settingsOf(page).getByRole('radiogroup', {
+      name: 'Fetch pictures as they arrive',
+    });
+    await choices.waitFor(PATIENCE);
+    await shoot(page, 'room-default-desktop-light');
+    const radio = choices.getByRole('radio', { name: choice, exact: true });
+    await radio.click(PATIENCE);
+    await eventually(async () => (await radio.getAttribute('aria-checked')) === 'true', PATIENCE);
+  };
+  await chooseForRoom('Never');
   await settingsOf(page).getByText('What was fetched is deleted.').waitFor(PATIENCE);
   await openStorage(page);
   await eventually(async () => (await sizeOf(page, PICTURES)) === undefined, PATIENCE).catch(
@@ -257,13 +262,23 @@ const run = async () => {
   );
   console.log('ok: a room set to Never loses what was fetched of it');
 
-  // Clear empties every pool.
+  // Nothing comes from a room set to Never.
   await post('cleared');
-  // Not from a Never room: nothing comes.
   await page.waitForTimeout(3000);
   assert.equal(await sizeOf(page, PICTURES), undefined);
-  await settingsOf(page).getByRole('button', { name: 'Delete the pictures kept here' }).click();
-  await eventually(async () => (await sizeOf(page, SMALL)) === undefined, PATIENCE);
+  // Fetched again, and deleted at a press, whatever its size.
+  await chooseForRoom('Always');
+  await post('kept');
+  await openStorage(page);
+  await eventually(() => sizeOf(page, PICTURES), PATIENCE);
+  await settingsOf(page)
+    .getByRole('button', { name: 'Delete the pictures kept here' })
+    .click(PATIENCE);
+  await eventually(
+    async () =>
+      (await sizeOf(page, PICTURES)) === undefined && (await sizeOf(page, SMALL)) === undefined,
+    PATIENCE
+  );
   console.log('ok: deleted at a press');
   if (shots) {
     // For the captures: videos on, so that every row shows.
