@@ -54,6 +54,11 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, _| false)
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny);
+    // Windows leaves room for it around the page, which shows.
+    #[cfg(windows)]
+    {
+        window = window.shadow(false);
+    }
     if let Some(script) = appearance::now_for_the_page(app) {
         window = window.initialization_script(script);
     }
@@ -63,6 +68,8 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
     }
     let window = window.build()?;
     desktop::deny_screen(&window);
+    #[cfg(windows)]
+    round_corners(&window);
     #[cfg(target_os = "macos")]
     window.with_webview(|webview| {
         // SAFETY: Wry's WKWebView of this window, on the main thread.
@@ -82,6 +89,28 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
     // Named by its question, or closed if that was answered meanwhile.
     questions::tell(app);
     Ok(())
+}
+
+/// As the update window has them.
+#[cfg(windows)]
+fn round_corners(window: &tauri::WebviewWindow) {
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND},
+    };
+    if let Ok(handle) = window.hwnd() {
+        let round = DWMWCP_ROUND;
+        // SAFETY: the attribute's own type, for a window that is there. An
+        // older Windows does not know it, and keeps the corners.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                HWND(handle.0 as _),
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                std::ptr::from_ref(&round).cast(),
+                size_of_val(&round) as u32,
+            )
+        };
+    }
 }
 
 /// Closes it once nothing is to show in it, and names it by what does, for
