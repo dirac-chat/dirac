@@ -1,6 +1,7 @@
 import React, { MouseEvent, ReactNode } from 'react';
 import classNames from 'classnames';
 import { Button, Icon, IconSrc, Spinner, Text } from 'folds';
+import { ACT } from '../../hooks/useMeantPress';
 import { RoleDot } from './RoleDot';
 import * as css from './act.css';
 
@@ -26,6 +27,8 @@ type ActProps = {
   dot?: string;
   /** Whether what it opens is open; absent where it opens nothing beside it. */
   opens?: boolean;
+  /** It does something for good at once: see `useMeantPress`. */
+  acts?: boolean;
   className?: string;
   onClick?: (evt: MouseEvent<HTMLButtonElement>) => void;
 };
@@ -41,6 +44,7 @@ export function Act({
   submit,
   dot,
   opens,
+  acts,
   className,
   onClick,
 }: ActProps) {
@@ -61,6 +65,7 @@ export function Act({
       aria-disabled={busy || undefined}
       disabled={disabled && !busy}
       onClick={busy ? undefined : onClick}
+      {...(acts ? ACT : undefined)}
     >
       <Text as="span" size={BUTTON_TEXT}>
         {children}

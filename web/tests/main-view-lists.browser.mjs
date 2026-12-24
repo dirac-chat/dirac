@@ -4,6 +4,7 @@
 // and the focus when others come and go around it.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { apart } from './support/pressTwice.mjs';
 import {
   CRAFTS,
   GUILD,
@@ -578,6 +579,8 @@ await mainViewSuite((check) => {
       await keyboard.press('Enter');
       const answer = over.getByRole('button', { name: 'Leave', exact: true });
       await answer.focus();
+      // The second of two quick ones would not count.
+      await apart(page);
       await keyboard.press('Enter');
       await answer.waitFor({ state: 'detached' });
       await view.row(name).waitFor({ state: 'detached' });

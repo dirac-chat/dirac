@@ -106,7 +106,13 @@ export function MessageRow({
   const end = (
     <span className={css.RowEnd}>
       {onUnpin && (
-        <RowButton icon={Icons.Cross} title="Unpin" label={`Unpin ${message}`} onClick={onUnpin} />
+        <RowButton
+          acts
+          icon={Icons.Cross}
+          title="Unpin"
+          label={`Unpin ${message}`}
+          onClick={onUnpin}
+        />
       )}
       <RowButton opens icon={Icons.ArrowRight} label={`Go to ${message}`} onClick={open} />
     </span>

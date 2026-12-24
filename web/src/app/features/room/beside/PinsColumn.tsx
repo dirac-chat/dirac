@@ -5,6 +5,7 @@ import type { EventItem, Focus } from '../../../../backend/protocol.gen';
 import { Announced } from '../../../components/Announced';
 import { useNearViewport } from '../../../hooks/useNearViewport';
 import { usePushNotice } from '../../../hooks/useNotice';
+import { useMeantPress } from '../../../hooks/useMeantPress';
 import { failureText } from '../../../utils/failureText';
 import { wasCancelled } from '../../../utils/quietRetry';
 import { useRoomEventSummaryRenderer } from '../room-event-summary/RoomEventSummary';
@@ -130,6 +131,8 @@ export function PinsColumn({
   }
 
   const rows = [...pinnedEventIds].reverse();
+  // The next one takes the place of one that is unpinned.
+  const onlyMeant = useMeantPress(rows);
   return (
     <BesideFrame {...frame} title="Pinned Messages" scrollRef={scrollRef}>
       <div className={refused.size > 0 ? `${css.Note} ${css.NoteAbove}` : undefined}>
@@ -142,7 +145,7 @@ export function PinsColumn({
         </Announced>
         {refused.size > 0 && <Act onClick={() => unpin([...refused.keys()])}>Retry</Act>}
       </div>
-      <div className={css.Rows}>
+      <div className={css.Rows} onClickCapture={onlyMeant}>
         {rows.map((eventId) => (
           <PinnedRow
             key={eventId}

@@ -3,6 +3,7 @@ import { Icon, Icons, Text } from 'folds';
 import { useCommand } from '../../../../backend/hooks';
 import { Act } from '../../../components/act';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
+import { MeantPresses, useMeantPress } from '../../../hooks/useMeantPress';
 import { useReportRoomSupported } from '../../../hooks/useReportRoomSupported';
 import { rateLimited } from '../../../utils/rateLimited';
 import { reasonOf } from '../../../utils/reasonOf';
@@ -20,6 +21,7 @@ function InviteSection({
   folded,
   onFold,
   acts,
+  offered = '',
   mainAct,
   children,
 }: {
@@ -30,11 +32,14 @@ function InviteSection({
   onFold?: () => void;
   /** Beside the heading, or in a line under it on a narrow page. */
   acts?: ReactNode;
+  /** Names which of them there are, where that changes. */
+  offered?: string;
   /** Always beside the heading. */
   mainAct?: ReactNode;
   children?: ReactNode;
 }) {
   const id = useId();
+  const onlyMeant = useMeantPress(offered);
   const words = (
     <>
       <Text as="span" id={id} size="H5" truncate>
@@ -46,7 +51,7 @@ function InviteSection({
     </>
   );
   return (
-    <section className={css.Group} aria-labelledby={id}>
+    <section className={css.Group} aria-labelledby={id} onClickCapture={onlyMeant}>
       <div className={css.Heading}>
         <h2 className={css.HeadingWords}>
           {onFold ? (
@@ -122,19 +127,20 @@ const useSpamActs = (spam: readonly Invitation[]) => {
   const acts = (
     <>
       {senders.length > 0 && (
-        <Act busy={doing === 'block'} disabled={doing !== undefined} onClick={block}>
+        <Act acts busy={doing === 'block'} disabled={doing !== undefined} onClick={block}>
           {`Block${all}`}
         </Act>
       )}
       {reportPath && unreported.length > 0 && (
-        <Act busy={doing === 'report'} disabled={doing !== undefined} onClick={report}>
+        <Act acts busy={doing === 'report'} disabled={doing !== undefined} onClick={report}>
           {`Report${all}`}
         </Act>
       )}
     </>
   );
-  const some = senders.length > 0 || (reportPath !== undefined && unreported.length > 0);
-  return { acts: some && acts, problem };
+  const reports = reportPath !== undefined && unreported.length > 0;
+  const some = senders.length > 0 || reports;
+  return { acts: some && acts, offered: `${senders.length > 0} ${reports}`, problem };
 };
 
 /** Likely spam, folded until someone looks: what is asked for it is asked only when there is some. */
@@ -150,7 +156,7 @@ function SpamSection({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const { acts, problem } = useSpamActs(spam);
+  const { acts, offered, problem } = useSpamActs(spam);
   // Folded, the rows cannot say why they were not declined.
   const unsaid = spam.map(({ roomId }) => answers.get(roomId)?.problem).find(Boolean);
   const shown = open ? problem : unsaid;
@@ -161,6 +167,7 @@ function SpamSection({
       folded={!open}
       onFold={() => setOpen(!open)}
       acts={open && acts}
+      offered={offered}
       mainAct={declineAll}
     >
       {shown !== undefined && (
@@ -200,43 +207,46 @@ export function Invites() {
   const declineAll = (invitations: Invitation[], label: string) => {
     const declining = invitations.every(({ roomId }) => answers.get(roomId)?.decline);
     return (
-      <Act busy={declining} label={label} onClick={() => decline(invitations)}>
+      <Act acts busy={declining} label={label} onClick={() => decline(invitations)}>
         Decline all
       </Act>
     );
   };
 
   return (
-    <InboxPage title="Invites" icon={Icons.Mail} testId="inbox-invites" scrollRef={scrollRef}>
-      {ready && all.length === 0 && <Nothing>No invitations</Nothing>}
-      {!ready && all.length === 0 && <WaitingRows label="Loading invitations" />}
-      {known.length > 0 && (
-        <InviteSection title="From people you know" count={known.length}>
-          {rows(known, 'known')}
-        </InviteSection>
-      )}
-      {unknown.length > 0 && (
-        <InviteSection
-          title="From people you share no room with"
-          count={unknown.length}
-          acts={
-            unknown.length > 1 &&
-            declineAll(unknown, 'Decline all from people you share no room with')
-          }
-        >
-          {rows(unknown, 'unknown')}
-        </InviteSection>
-      )}
-      {pending.length > 0 && <WaitingRows count={pending.length} label="Loading invitations" />}
-      {spam.length > 0 && (
-        <SpamSection
-          spam={spam}
-          answers={answers}
-          declineAll={declineAll(spam, 'Decline all spam')}
-        >
-          {rows(spam, 'spam')}
-        </SpamSection>
-      )}
-    </InboxPage>
+    // The next one takes the place of one that is answered.
+    <MeantPresses offered={all.map(({ roomId }) => roomId)}>
+      <InboxPage title="Invites" icon={Icons.Mail} testId="inbox-invites" scrollRef={scrollRef}>
+        {ready && all.length === 0 && <Nothing>No invitations</Nothing>}
+        {!ready && all.length === 0 && <WaitingRows label="Loading invitations" />}
+        {known.length > 0 && (
+          <InviteSection title="From people you know" count={known.length}>
+            {rows(known, 'known')}
+          </InviteSection>
+        )}
+        {unknown.length > 0 && (
+          <InviteSection
+            title="From people you share no room with"
+            count={unknown.length}
+            acts={
+              unknown.length > 1 &&
+              declineAll(unknown, 'Decline all from people you share no room with')
+            }
+          >
+            {rows(unknown, 'unknown')}
+          </InviteSection>
+        )}
+        {pending.length > 0 && <WaitingRows count={pending.length} label="Loading invitations" />}
+        {spam.length > 0 && (
+          <SpamSection
+            spam={spam}
+            answers={answers}
+            declineAll={declineAll(spam, 'Decline all spam')}
+          >
+            {rows(spam, 'spam')}
+          </SpamSection>
+        )}
+      </InboxPage>
+    </MeantPresses>
   );
 }

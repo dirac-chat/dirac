@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { openPage, settingsOf } from './support/openSettings.mjs';
+import { enterTwice, placeOf, pressTwice } from './support/pressTwice.mjs';
 
 const BRAM = '@bram:example.org';
 const HARBOR = '!harbor:example.org';
@@ -706,4 +707,74 @@ await mainViewSuite((check) => {
     await page.waitForTimeout(300);
     assert.notEqual(await focused(view), 'the message box');
   });
+
+  const answered = async (view) => {
+    const asked = await Promise.all(
+      ['timeline.redact', 'room.leave', 'accounts.remove', 'raw.request'].map((method) =>
+        view.asked(method)
+      )
+    );
+    // The page asks for other things by itself.
+    return asked.flat().filter(({ path }) => !path || path.includes('/report/')).length;
+  };
+  const inOver = (view, name) => view.over.getByRole('button', { name, exact: true }).last();
+  // `answer` is the button of the dialog that acts for good.
+  Object.entries({
+    Delete: { open: (view) => view.openMenu(TIDES), shows: 'Delete Message', field: true },
+    'Leave Room': {
+      open: (view) => view.button('More options').first().click(),
+      shows: 'Leave Harbor Plans?',
+      answer: 'Leave',
+    },
+    'Log out': {
+      settings: true,
+      shows: 'You’re about to log out. Are you sure?',
+      answer: 'Logout',
+    },
+  }).forEach(([item, { open, settings, shows, answer = item, field }]) =>
+    check(`the press that opens it never answers: ${item}`, { at }, async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      if (settings) await view.button('Settings').click();
+      const opener = settings
+        ? settingsOf(page).getByRole('button', { name: item, exact: true }).first()
+        : inOver(view, item);
+      const question = page.getByText(shows).first();
+      const close = async () => {
+        await page.keyboard.press('Escape');
+        // The first one only leaves the field for the reason.
+        if (field) await page.keyboard.press('Escape');
+        await question.waitFor({ state: 'detached' });
+      };
+      const before = await answered(view);
+      // Where its answer stands, and then a press there at once.
+      await open?.(view);
+      await opener.click();
+      await question.waitFor();
+      const place = await placeOf(inOver(view, answer));
+      await close();
+      await open?.(view);
+      await pressTwice(page, opener, { under: [shows, place], still: ['*', shows] });
+      assert.equal(await answered(view), before, 'not answered');
+      await question.waitFor();
+      await close();
+
+      // Enter in the field for the reason gives the main answer, but not by itself.
+      if (field) {
+        await open(view);
+        await enterTwice(page, opener);
+        assert.equal(await answered(view), before, 'not answered with Enter');
+        await question.waitFor();
+        await close();
+      }
+
+      // One that is meant answers; the page's world has no account to remove.
+      if (settings) return;
+      await open(view);
+      await opener.click();
+      await question.waitFor();
+      await inOver(view, answer).click();
+      await eventually(() => answered(view), before + 1);
+    })
+  );
 });

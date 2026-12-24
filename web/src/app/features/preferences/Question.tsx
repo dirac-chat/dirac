@@ -1,6 +1,7 @@
 import React, { ReactNode } from 'react';
 import { Box, Text } from 'folds';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
+import { MeantPresses } from '../../hooks/useMeantPress';
 import { Act } from './controls';
 import { Doing, Problem } from './useAct';
 
@@ -44,9 +45,11 @@ export function Question({
         <Act disabled={doing.busy} onClick={onClose}>
           Cancel
         </Act>
-        <Act tone={tone} busy={doing.busy} disabled={disabled} onClick={onAct}>
-          {act}
-        </Act>
+        <MeantPresses opens>
+          <Act tone={tone} busy={doing.busy} disabled={disabled} onClick={onAct}>
+            {act}
+          </Act>
+        </MeantPresses>
       </Box>
     </RecoveryDialog>
   );

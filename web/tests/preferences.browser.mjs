@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { MIKA, OWL, flip, pick, radio, preferencesSuite } from './support/preferencesSuite.mjs';
 import { fingerOn, swipeAlong } from './support/touch.mjs';
+import { apart, pressTwice } from './support/pressTwice.mjs';
 
 const {
   ROOM,
@@ -750,7 +751,14 @@ check('Indexed rooms: with the index off the page leads to its switch', async (v
   await settings.getByText('!owls:sky.example').waitFor();
   assert.equal(await settings.getByRole('switch').isDisabled(), true);
   assert.equal(await settings.getByRole('button', { name: 'Index another room' }).count(), 0);
-  await settings.getByRole('button', { name: 'Delete the index of !owls:sky.example' }).click();
+  const ask = settings.getByRole('button', { name: 'Delete the index of !owls:sky.example' });
+  // On a phone the answer lies under the button that asks. (Playwright's phone
+  // in Firefox sends no events of a pointer.)
+  if (view === 'phone' && page.context().browser().browserType().name() !== 'firefox') {
+    await pressTwice(page, ask);
+    assert.deepEqual(await asked(page, 'search.forgetRoom'), [], 'a double press deletes nothing');
+    await apart(page);
+  } else await ask.click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await settings.getByText('!owls:sky.example').waitFor({ state: 'detached' });
   await settings.getByRole('button', { name: /The search index is off/ }).click();

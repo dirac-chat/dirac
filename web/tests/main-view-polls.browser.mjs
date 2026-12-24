@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { apart, placeOf, pressTwice } from './support/pressTwice.mjs';
 
 const HARBOR = '!harbor:example.org';
 const BRAM = '@bram:example.org';
@@ -76,6 +77,7 @@ await mainViewSuite((check) => {
     assert.equal(await answer('Salad').evaluate((one) => one === document.activeElement), true);
 
     // Pressed again it is tried again, and so by the button beside the words.
+    await apart(page);
     await page.keyboard.press('Space');
     await eventually(() => votes(view), [['salad'], ['salad']]);
     await eventually(() => chosen(view), [`Salad${UNCOUNTED}`]);
@@ -117,7 +119,7 @@ await mainViewSuite((check) => {
   });
 
   check('several answers that are not sent are changed before they are', { at }, async (view) => {
-    const { timeline } = view;
+    const { timeline, page } = view;
     const picked = () => chosen(view, 'checkbox');
     await view.world('push', HARBOR, poll({ maxSelections: 2 }));
     const answer = (name) => timeline.getByRole('checkbox', { name });
@@ -134,6 +136,7 @@ await mainViewSuite((check) => {
 
     // Ended by its maker elsewhere, a poll shows only what counted.
     await view.world('refuse', 'timeline.send', REASON);
+    await apart(page);
     await answer('Salad').click();
     await eventually(async () => (await picked()).length, 2);
     const [{ body }] = (await view.world('eventsOf', HARBOR)).slice(-1);
@@ -156,6 +159,32 @@ await mainViewSuite((check) => {
     await view.world('allow', 'timeline.send');
     await view.choose('End poll');
     await over.getByText('End poll?').waitFor({ state: 'detached' });
+    await timeline.getByText('Poll ended').waitFor();
+  });
+
+  check('a double press votes once, and ends no poll by itself', { at }, async (view) => {
+    const { timeline, over, page } = view;
+    await view.world('push', HARBOR, poll({ maxSelections: 2 }));
+    await pressTwice(page, timeline.getByRole('checkbox', { name: 'Salad' }));
+    assert.deepEqual(await votes(view), [['salad']], 'and the vote is not taken back');
+    await eventually(async () => (await chosen(view, 'checkbox')).length, 1);
+    // A press that is meant takes it back.
+    await apart(page);
+    await timeline.getByRole('checkbox', { name: 'Salad' }).click();
+    await eventually(async () => (await votes(view)).length, 2);
+
+    const end = timeline.getByRole('button', { name: 'End poll', exact: true });
+    const sure = over.getByRole('button', { name: 'End poll', exact: true });
+    await end.click();
+    const answer = await placeOf(sure);
+    await page.keyboard.press('Escape');
+    await sure.waitFor({ state: 'detached' });
+    await pressTwice(page, end, {
+      under: ['End poll?', answer],
+      still: ['*', 'End poll?'],
+    });
+    assert.equal(await timeline.getByText('Poll ended').count(), 0);
+    await sure.click();
     await timeline.getByText('Poll ended').waitFor();
   });
 });
