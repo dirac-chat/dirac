@@ -2,34 +2,30 @@ import { unescapeMarkdownBlockSequences } from '../utils';
 
 type ParseInline = (text: string) => string;
 
-const HEADING = /^(#{1,6}) (.*\S.*)$/;
+/** The spaces after the sign are not part of what follows, but something has to follow. */
+const HEADING = /^(#{1,6}) +(.+)$/;
 /** The first group is the sign, number or letter without its dot. */
-const LIST_ITEM = /^([-*](?= )|(?:\d{1,3}|[A-Za-z])(?=\. ))\.? (.*\S.*)$/;
-const CODE_BEGIN = /^```([^\s`]*)\s*$/;
-const CODE_END = /^```\s*$/;
+const LIST_ITEM = /^([-*](?= )|(?:\d{1,3}|[A-Za-z])(?=\. ))\.?(?= +.) *(.*)$/;
+const CODE_BEGIN = /^```([^\s`]*)$/;
+const CODE_END = /^``` *$/;
 
-/** The kind of list a marker makes: another kind begins another list. */
-const listKind = (marker: string): string => {
-  if (/^\d/.test(marker)) return '1';
-  if (/^[a-z]$/.test(marker)) return 'a';
-  return /^[A-Z]$/.test(marker) ? 'A' : marker;
-};
+const isBullet = (marker: string): boolean => marker === '-' || marker === '*';
 
+/** The tag that begins a list, which counts from its first marker on, in numbers or in letters. */
 const listTag = (marker: string): string => {
-  const kind = listKind(marker);
-  if (kind === '1') return `<ol data-md="${marker}" start="${Number(marker)}">`;
-  if (kind !== 'a' && kind !== 'A') return `<ul data-md="${marker}">`;
+  if (isBullet(marker)) return `<ul data-md="${marker}">`;
+  if (/^\d/.test(marker)) return `<ol data-md="${marker}" start="${marker}">`;
   if (/^i$/i.test(marker)) return `<ol data-md="${marker}" type="${marker}">`;
+  const kind = marker < 'a' ? 'A' : 'a';
   const place = marker.charCodeAt(0) - kind.charCodeAt(0) + 1;
   return `<ol data-md="${marker}"${place > 1 ? ` start="${place}"` : ''} type="${kind}">`;
 };
 
 /** The attributes for the word after the three backticks: a language, or a file and so its language. */
 const codeAttributes = (word: string): string => {
-  if (!word) return '';
-  const ending = word.slice(word.lastIndexOf('.') + 1);
-  if (!word.includes('.') || !ending) return ` class="language-${word}"`;
-  return ` class="language-${ending}" data-label="${word}"`;
+  const language = word.slice(word.lastIndexOf('.') + 1);
+  const file = word.includes('.') ? word : '';
+  return `${language && ` class="language-${language}"`}${file && ` data-label="${file}"`}`;
 };
 
 /**
@@ -46,6 +42,9 @@ export const parseBlockMD = (text: string, parseInline: ParseInline): string => 
     codeEnds[index] = next;
     return CODE_END.test(line) ? index : next;
   }, undefined);
+  /** The line that ends the code begun in this one; there is at least one between them. */
+  const codeEndOf = (begun: number): number | undefined =>
+    begun + 1 < lines.length ? codeEnds[begun + 1] : undefined;
 
   const parts: string[] = [];
   let at = 0;
@@ -65,7 +64,7 @@ export const parseBlockMD = (text: string, parseInline: ParseInline): string => 
     const [, hashes, title] = HEADING.exec(line) ?? [];
     const [, marker] = LIST_ITEM.exec(line) ?? [];
     const word = CODE_BEGIN.exec(line)?.[1];
-    const codeEnd = codeEnds[at];
+    const codeEnd = word === undefined ? undefined : codeEndOf(at);
     if (hashes) {
       parts.push(
         `<h${hashes.length} data-md="${hashes}">${parseInline(title)}</h${hashes.length}>`
@@ -73,19 +72,18 @@ export const parseBlockMD = (text: string, parseInline: ParseInline): string => 
       at += 1;
     } else if (line.startsWith('>')) {
       const quoted = takeLines((one) =>
-        one.startsWith('>') ? `${parseInline(one.replace(/^> ?/, ''))}<br/>` : undefined
+        one.startsWith('>') ? `${parseInline(one.replace(/^> */, ''))}<br/>` : undefined
       );
-      parts.push(`<blockquote data-md="&gt;">${quoted.join('')}</blockquote>`);
+      parts.push(`<blockquote data-md=">">${quoted.join('')}</blockquote>`);
     } else if (marker) {
-      const kind = listKind(marker);
       const items = takeLines((one) => {
         const [, other, words] = LIST_ITEM.exec(one) ?? [];
-        return other && listKind(other) === kind
-          ? `<li><p>${parseInline(words)}</p></li>`
-          : undefined;
+        // Another sign begins another list; a number or a letter goes on with any other.
+        const goesOn = other && (isBullet(marker) ? other === marker : !isBullet(other));
+        return goesOn ? `<li><p>${parseInline(words)}</p></li>` : undefined;
       });
-      parts.push(`${listTag(marker)}${items.join('')}</${/^[-*]$/.test(kind) ? 'ul' : 'ol'}>`);
-    } else if (word !== undefined && codeEnd !== undefined && codeEnd > at + 1) {
+      parts.push(`${listTag(marker)}${items.join('')}</${isBullet(marker) ? 'ul' : 'ol'}>`);
+    } else if (word !== undefined && codeEnd !== undefined) {
       const code = lines.slice(at + 1, codeEnd).join('\n');
       parts.push(`<pre data-md="\`\`\`"><code${codeAttributes(word)}>${code}\n</code></pre>`);
       at = codeEnd + 1;
