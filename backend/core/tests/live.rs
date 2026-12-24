@@ -10301,6 +10301,11 @@ async fn a_clear_does_not_fail_over_a_send_that_gets_no_answer() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The account of the test below, where there are enough of them (README): its
+/// room shows up on the devices of the tests that share its account, one of
+/// which counts the requests of its device.
+const STOPPED_ACCOUNT: usize = 93;
+
 /// A backend that stops with a message on its way (a newer version takes
 /// over, the app restarts) stops soon whatever the homeserver does with it,
 /// and the message goes out once: the next run sends what is still queued
@@ -10328,6 +10333,7 @@ async fn a_message_on_its_way_as_the_backend_stops_is_sent_once() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
+    let account = accounts.get(STOPPED_ACCOUNT).unwrap_or(&accounts[0]);
     let sends = Arc::new(Mutex::new(Sends::Taken));
     let proxy = {
         let sends = sends.clone();
@@ -10357,7 +10363,7 @@ async fn a_message_on_its_way_as_the_backend_stops_is_sent_once() {
     let dir = data_dir("stop-sends");
     let mut backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let alice = login(&mut ui, &proxy.url, account).await;
     let room_id = ui
         .request::<p::RoomCreate>(
             Some(&alice),
@@ -10398,6 +10404,10 @@ async fn a_message_on_its_way_as_the_backend_stops_is_sent_once() {
 
         *sends.lock().unwrap() = Sends::Taken;
         let tried = proxy.count("/send/");
+        // In one process the next run finds the store locks of the last for as
+        // long as their lease goes (0.5 s); the apps take none.
+        support::wait_closed(&dir).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         backend = start(&dir).await;
         ui = Ui::connect(&backend);
         joined_in_list(&mut ui, &alice, &room_id).await;

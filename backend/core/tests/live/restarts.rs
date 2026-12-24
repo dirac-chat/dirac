@@ -633,10 +633,19 @@ async fn what_waited_for_the_start_goes_by_who_is_there_then() {
     }
     // Back with nothing changed.
     backend.set_background(false);
-    let lists = proxy.count("/members");
+    let (lists, begun) = (proxy.count("/members"), Instant::now());
     let (_, back) = send(&mut ui, "nothing changed").await;
-    let lists = proxy.count("/members") - lists;
+    let asked = proxy.lines("/members").split_off(lists);
+    let lists = asked.len();
     eprintln!("sent {back:?} after it was written, back, member lists {lists}");
+    for (at, line) in asked {
+        let of = |id: &str| line.contains(&*id.replace('!', "%21")) || line.contains(id);
+        let room = [("off", off), ("behind", behind)]
+            .into_iter()
+            .find(|(_, id)| of(id));
+        let room = room.map_or("another", |(name, _)| name);
+        eprintln!("a list of the room {room} asked for after {:?}", at - begun);
+    }
     if lists > 0 {
         wrong.push("a member list is asked for though the sync answers");
     }
