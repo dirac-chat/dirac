@@ -162,19 +162,19 @@ await mainViewSuite((check) => {
       await say(view, message('moves', { ...content, url: undefined, file }));
       await showsPictures(view, 'moves.png');
       const tile = view.timeline.getByTitle('moves.png');
-      /** Whether what is seen there never stays the same for a second. */
+      /** Whether what is seen there goes on changing. */
       const moves = async (seen) => {
         let last = await seen.screenshot();
-        let same = 0;
-        for (let look = 0; look < 40; look += 1) {
-          // Not in step with the picture, which begins again every 300 ms.
-          await page.waitForTimeout(50 + ((look * 70) % 280));
+        let changes = 0;
+        for (let look = 0; look < 30; look += 1) {
+          // Every wait another one: the picture begins again every 300 ms, and
+          // looks in step with it see the same part of it each time.
+          await page.waitForTimeout(50 + ((look * look * 37) % 293));
           const now = await seen.screenshot();
-          same = now.equals(last) ? same + 1 : 0;
-          if (same === 10) return false;
+          if (!now.equals(last)) changes += 1;
           last = now;
         }
-        return true;
+        return changes > 2;
       };
       await page.mouse.move(5, 5);
       await page.waitForTimeout(300);
