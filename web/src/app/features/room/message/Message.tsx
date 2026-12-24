@@ -54,6 +54,7 @@ import { Announced } from '../../../components/Announced';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { MessageEditor } from './MessageEditor';
 import { UserAvatar } from '../../../components/user-avatar';
+import { IdBeside } from '../../../components/user-id';
 import { copyToClipboard, copyToClipboardWhenReady } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
 import { getMatrixToRoomEvent } from '../../../plugins/matrix-to';
@@ -95,7 +96,7 @@ import { EventItem, Focus, UserRef } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
 import { droppedHereAtom, droppedPlace, droppedText } from '../../../utils/droppedSends';
 import { usePushNotice } from '../../../hooks/useNotice';
-import { memberName, senderNameOf, useMember } from '../../../hooks/useMembers';
+import { memberName, senderNameOf, senderNameShared, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
 import { useQuickReactions } from '../../../hooks/useRecentEmoji';
 import { PackMedia } from '../../../components/PackMedia';
@@ -1147,6 +1148,7 @@ export const Message = as<'div', MessageProps>(
 
     const member = useMember(roomId, senderId);
     const senderDisplayName = senderNameOf(member, item.senderProfile, senderId);
+    const nameShared = senderNameShared(member, item.senderNameAmbiguous);
     // The member's picture can update before the profile on a timeline event;
     // until the member list is there, the picture it had when it last was.
     const lastPortrait = useLastKnownPortrait(roomId, senderId, member, item.ts);
@@ -1164,9 +1166,10 @@ export const Message = as<'div', MessageProps>(
         alignItems="Baseline"
         grow="Yes"
       >
-        <Box alignItems="Center" gap="200">
+        <Box className={nameShared ? css.SharedName : undefined} alignItems="Center" gap="200">
           <Username
             as="button"
+            className={nameShared && messageLayout !== 'compact' ? css.NameBesideId : undefined}
             style={{ color: usernameColor }}
             data-copy="name"
             data-user-id={senderId}
@@ -1178,9 +1181,10 @@ export const Message = as<'div', MessageProps>(
             </Text>
           </Username>
           {tagIcon && <PowerIcon size="100" iconSrc={tagIcon} name={senderLook?.tagName} />}
+          {nameShared && messageLayout !== 'compact' && <IdBeside userId={senderId} />}
         </Box>
         <Box shrink="No" gap="100">
-          {messageLayout === 'modern' && (
+          {messageLayout === 'modern' && !nameShared && (
             <span className={css.MessageHoverSenderId}>
               <Text as="span" size="T200" priority="300">
                 {senderId}
@@ -1707,7 +1711,18 @@ export const Message = as<'div', MessageProps>(
         )}
         {messageLayout === 'compact' && (
           <CompactLayout
-            before={headerJSX}
+            before={
+              nameShared && headerJSX ? (
+                <Box direction="Column" grow="Yes" className={css.SharedName}>
+                  <Box shrink="No">{headerJSX}</Box>
+                  <Box data-copy="skip" justifyContent="End" className={css.SharedName}>
+                    <IdBeside userId={senderId} />
+                  </Box>
+                </Box>
+              ) : (
+                headerJSX
+              )
+            }
             onContextMenu={handleContextMenu}
             {...longPressHandlers}
           >

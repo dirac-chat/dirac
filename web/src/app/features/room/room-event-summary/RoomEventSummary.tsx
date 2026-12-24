@@ -89,7 +89,12 @@ export function useRoomEventSummaryRenderer(
 }
 
 /** What a message says, as the timeline shows it. */
-export const renderContent = (item: EventItem, senderName: string, r: RoomEventSummaryRenderer) => {
+export const renderContent = (
+  item: EventItem,
+  senderName: string,
+  r: RoomEventSummaryRenderer,
+  nameShared = false
+) => {
   const { body } = item;
   if (body.t === 'redacted') return <RedactedContent reason={body.reason} />;
   if (body.t === 'utd') {
@@ -123,6 +128,7 @@ export const renderContent = (item: EventItem, senderName: string, r: RoomEventS
         <MessageContent
           roomId={r.roomId}
           displayName={senderName}
+          nameShared={nameShared}
           senderId={item.sender}
           msgType={typeof content.msgtype === 'string' ? content.msgtype : ''}
           ts={item.ts}

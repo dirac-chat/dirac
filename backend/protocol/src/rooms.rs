@@ -275,8 +275,16 @@ pub struct Member {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub power_level: Option<i64>,
-    /// Another member has the same display name.
+    /// The name does not say who this is: another member who is in the room,
+    /// invited or asking to join has the same one or one that looks the same
+    /// (`same_name`), or it looks like a user ID.
     pub name_ambiguous: bool,
+    /// For those who share a name: the first of them by user ID, the same
+    /// for each, so that the others are found by it. Absent where nobody
+    /// else has the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub same_name: Option<String>,
     pub ignored: bool,
     /// Who set the membership, when it was someone other than the member:
     /// for a member who left, the one who removed them (a kick, as long as

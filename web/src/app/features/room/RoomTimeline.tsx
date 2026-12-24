@@ -138,7 +138,7 @@ import { LoadFailure, loadFailure, loadWaiting, MOST_TIMER_MS } from './timeline
 import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
-import { senderNameOf, useMemberLookup } from '../../hooks/useMembers';
+import { senderNameOf, senderNameShared, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useEdgeReached } from './useEdgeReached';
 import { useMessageParsing } from './useMessageParsing';
@@ -393,6 +393,8 @@ type TimelineRowContext = {
   hour24Clock: boolean;
   dateFormatString: string;
   nameOf: (userId: string, profile?: UserRef) => string;
+  /** Whether the ID belongs beside the name (`senderNameShared`). */
+  nameShared: (userId: string, profile: boolean) => boolean;
   parseState: (event: StateEventLike) => ReturnType<ReturnType<typeof makeStateEventParser>>;
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
@@ -544,6 +546,7 @@ const renderMessageBody = (
         <RenderMessageContent
           roomId={ctx.roomId}
           displayName={senderName}
+          nameShared={ctx.nameShared(item.sender, item.senderNameAmbiguous)}
           senderId={item.sender}
           msgType={typeof content.msgtype === 'string' ? content.msgtype : ''}
           ts={item.ts}
@@ -1469,6 +1472,10 @@ export function RoomTimeline({
 
   const nameOf = useCallback(
     (userId: string, profile?: UserRef) => senderNameOf(memberOf(userId), profile, userId),
+    [memberOf]
+  );
+  const nameShared = useCallback(
+    (userId: string, profile: boolean) => senderNameShared(memberOf(userId), profile),
     [memberOf]
   );
   const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
@@ -3542,6 +3549,7 @@ export function RoomTimeline({
       hour24Clock,
       dateFormatString,
       nameOf,
+      nameShared,
       parseState,
       onUserClick: handleUserClick,
       onUsernameClick: handleUsernameClick,
@@ -3580,6 +3588,7 @@ export function RoomTimeline({
       hour24Clock,
       dateFormatString,
       nameOf,
+      nameShared,
       parseState,
       handleUserClick,
       handleUsernameClick,

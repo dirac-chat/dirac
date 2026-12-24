@@ -14,8 +14,9 @@ import { NotificationTextProvider } from '../../../components/NotificationText';
 import { PowerIcon } from '../../../components/power';
 import * as previewCss from '../../../components/url-preview/UrlPreview.css';
 import { UserAvatar } from '../../../components/user-avatar';
+import { IdBeside } from '../../../components/user-id';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
-import { senderNameOf, useMember } from '../../../hooks/useMembers';
+import { senderNameOf, senderNameShared, useMember } from '../../../hooks/useMembers';
 import { useNameColor } from '../../../hooks/useNameColor';
 import { useLastKnownPortrait } from '../../../utils/currentPortraits';
 import { namePictureUrl } from '../../../utils/nameHue';
@@ -102,6 +103,7 @@ export function MessageRow({
   };
 
   const name = item ? senderNameOf(member, item.senderProfile, sender) : '';
+  const nameShared = !!item && senderNameShared(member, item.senderNameAmbiguous);
   const message = name ? `the message of ${name}` : 'the message';
   const end = (
     <span className={css.RowEnd}>
@@ -149,6 +151,7 @@ export function MessageRow({
               </Text>
             </Username>
             {look?.tagIcon && <PowerIcon size="100" iconSrc={look.tagIcon} name={look.tagName} />}
+            {nameShared && <IdBeside userId={sender} />}
             <Time
               ts={item.ts}
               hour24Clock={renderer.hour24Clock}
@@ -168,7 +171,7 @@ export function MessageRow({
           />
         )}
         <NotificationTextProvider roomId={roomId} senderId={sender} names={names}>
-          {renderContent(item, name, renderer)}
+          {renderContent(item, name, renderer, nameShared)}
         </NotificationTextProvider>
       </ModernLayout>
     );

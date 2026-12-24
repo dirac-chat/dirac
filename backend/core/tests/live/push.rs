@@ -932,6 +932,87 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     let _ = std::fs::remove_dir_all(&bob_dir);
 }
 
+/// Two members whose names look the same are told apart by their IDs, each
+/// with who the other is, and a notification has the ID after the name; once
+/// one of them is called something else, neither needs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_that_two_members_have_is_told_with_the_id() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("push-same-name");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[2]).await;
+    let bob_dir = data_dir("push-same-name-sender");
+    let bob_backend = start(&bob_dir).await;
+    let mut bob_ui = Ui::connect(&bob_backend);
+    let bob = login(&mut bob_ui, &homeserver, &accounts[4]).await;
+    let request = json!({ "name": "Loft", "invite": [alice.as_str()] });
+    let room = bob_ui
+        .request::<p::RoomCreate>(Some(&bob), CreateRoomParams { request })
+        .await
+        .room_id;
+    join(&mut ui, &alice, &room).await;
+    until_sync(&mut ui, &alice, "running").await;
+    let members = ui
+        .subscribe::<p::Members>(
+            Some(&alice),
+            RoomParams {
+                room_id: room.clone(),
+            },
+        )
+        .await;
+    let n = notifier(&mut ui, &alice).await;
+    let first = alice.clone().min(bob.clone());
+
+    let called = |user: &str, name: &str| SetStateParams {
+        room_id: room.clone(),
+        event_type: "m.room.member".to_owned(),
+        state_key: user.to_owned(),
+        content: json!({ "membership": "join", "displayname": name }),
+    };
+    ui.request::<p::RoomSetState>(Some(&alice), called(&alice, "Ada Quill"))
+        .await;
+    // The i is a Cyrillic one, and there is a space nobody sees.
+    for (name, same) in [("ada Qu\u{456}ll\u{200b}", true), ("Bram \u{1f43b}", false)] {
+        bob_ui
+            .request::<p::RoomSetState>(Some(&bob), called(&bob, name))
+            .await;
+        ui.wait(members, "the two names compared", |r| {
+            let told = |user: &str, shown: &str| {
+                r.keyed.get(user).is_some_and(|member| {
+                    member["displayName"] == shown
+                        && member["nameAmbiguous"] == same
+                        && member["sameName"].as_str() == same.then_some(first.as_str())
+                })
+            };
+            (told(&alice, "Ada Quill") && told(&bob, name)).then_some(())
+        })
+        .await;
+        let named = mention(&format!("alice, it is {name}"), &alice);
+        let named = send(&mut bob_ui, &bob, &room, named).await;
+        let shown = match same {
+            true => format!("{name} ({bob})"),
+            false => name.to_owned(),
+        };
+        ui.wait(n.told, "the mention with its sender's name", |r| {
+            let told = &r.value;
+            (told["eventId"] == named.as_str() && told["senderName"] == shown.as_str())
+                .then_some(())
+        })
+        .await;
+    }
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(bob_ui);
+    bob_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&bob_dir);
+}
+
 /// A reply in a thread that names the user is told as a message of the room
 /// is, by the sync and by a push, in a plain and an encrypted room, once;
 /// one that names nobody is not. The room's marks and Recent Mentions have

@@ -3,6 +3,7 @@ import { Box, Chip, Icon, Icons, Text, toRem } from 'folds';
 import { JUMBO_EMOJI_REG } from '../../utils/regex';
 import { addressesOf, getSpoileredUrls } from '../../utils/spoilerUrls';
 import { plainBodyOf, trimReplyFromBody, trimReplyFromFormattedBody } from '../../utils/room';
+import { IdBeside } from '../user-id';
 import { MessageTextBody } from './layout';
 import {
   DownloadFile,
@@ -172,6 +173,8 @@ export function MText({ edited, content, renderBody, renderUrlsPreview, style }:
 
 type MEmoteProps = {
   displayName: string;
+  /** The sender's ID, where the name does not tell who it is. */
+  userId?: string;
   edited?: boolean;
   content: Record<string, unknown>;
   renderBody: (props: RenderBodyProps) => ReactNode;
@@ -179,6 +182,7 @@ type MEmoteProps = {
 };
 export function MEmote({
   displayName,
+  userId,
   edited,
   content,
   renderBody,
@@ -194,6 +198,11 @@ export function MEmote({
     <>
       <MessageTextBody emote preWrap={typeof customBody !== 'string'} jumboEmoji={jumboEmoji}>
         <b data-emote-name>{`${displayName} `}</b>
+        {userId && (
+          <>
+            <IdBeside userId={userId} />{' '}
+          </>
+        )}
         {renderBody({
           body: trimmedBody,
           customBody: typeof customBody === 'string' ? customBody : undefined,

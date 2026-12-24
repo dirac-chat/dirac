@@ -1901,6 +1901,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                         {replyDraft.threadRoot && <ThreadIndicator />}
                         <ReplyLayout
                           userColor={replyUsernameColor}
+                          userId={
+                            replyMember?.nameAmbiguous && !replyIgnored ? replyUserID : undefined
+                          }
                           username={
                             <Text size="T300" truncate>
                               <b>

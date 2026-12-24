@@ -28,6 +28,22 @@ export const senderNameOf = (
   userId: string
 ): string => memberName(member?.membership === 'joined' ? member : profile ?? member, userId);
 
+/**
+ * Whether the name of who sent an event does not tell who it is, so that the
+ * user ID belongs beside it. `profile` is what the event says of it, which
+ * counts where the name does come from there (`senderNameOf`).
+ */
+export const senderNameShared = (member: Member | undefined, profile?: boolean): boolean =>
+  member?.membership === 'joined' ? member.nameAmbiguous : !!profile;
+
+/**
+ * A member's name where nothing can stand beside it, as in a tooltip or a
+ * notification: with the user ID after it where the name does not tell who it
+ * is. The backend writes the same in notifications (`name_apart`).
+ */
+export const memberNameWithId = (member: Member | undefined, userId: string): string =>
+  member?.nameAmbiguous ? `${memberName(member, userId)} (${userId})` : memberName(member, userId);
+
 /** One member of a room, re-rendering when they change. */
 export const useMember = (roomId: string, userId: string): Member | undefined =>
   useStreamItem('members', { roomId }, useAccount(), userId);

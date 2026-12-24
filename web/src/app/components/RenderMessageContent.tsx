@@ -37,6 +37,8 @@ import { NotificationTextProvider } from './NotificationText';
 type RenderMessageContentProps = {
   roomId: string;
   displayName: string;
+  /** The name does not tell who it is: the ID goes beside it. */
+  nameShared?: boolean;
   senderId?: string;
   msgType: string;
   ts: number;
@@ -75,6 +77,7 @@ const MsgType = {
  */
 export function MessageContent({
   displayName,
+  nameShared,
   senderId,
   msgType,
   ts,
@@ -196,6 +199,7 @@ export function MessageContent({
     return (
       <MEmote
         displayName={displayName}
+        userId={nameShared ? senderId : undefined}
         edited={edited}
         content={getContent()}
         renderBody={(props) => (

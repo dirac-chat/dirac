@@ -1039,10 +1039,7 @@ async fn unshielded(
     if !effect.notify {
         return None;
     }
-    let sender_name = active
-        .member_now(room, &parsed.sender)
-        .await
-        .and_then(|member| member.display_name);
+    let sender_name = active.name_apart(room, &parsed.sender).await;
     let notification = Notification {
         room_id: room.room_id().to_string(),
         event_id: parsed.event_id,
@@ -1398,10 +1395,7 @@ pub(super) async fn notice_unreadable_by(
     if !effect.notify || matching::kept_to_thread(&content, &effect) {
         return None;
     }
-    let sender_name = active
-        .member_now(room, &parsed.sender)
-        .await
-        .and_then(|member| member.display_name);
+    let sender_name = active.name_apart(room, &parsed.sender).await;
     Some(Notification {
         room_id: room.room_id().to_string(),
         event_id: parsed.event_id,

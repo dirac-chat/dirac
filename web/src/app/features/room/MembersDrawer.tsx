@@ -43,6 +43,7 @@ import { useSetting } from '../../state/preferences';
 import { millify } from '../../plugins/millify';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { UserAvatar } from '../../components/user-avatar';
+import { IdBeside } from '../../components/user-id';
 import { IPowerLevels } from '../../hooks/usePowerLevels';
 import { MembershipFilterMenu } from '../../components/MembershipFilterMenu';
 import { MemberSortMenu } from '../../components/MemberSortMenu';
@@ -175,10 +176,17 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
         )
       }
     >
-      <Box grow="Yes">
-        <Text size="T400" dir="auto" className={OwnDirection} truncate>
+      <Box grow="Yes" direction="Column" style={{ minWidth: 0 }}>
+        <Text
+          size="T400"
+          dir="auto"
+          className={OwnDirection}
+          style={member.nameAmbiguous ? { lineHeight: toRem(18) } : undefined}
+          truncate
+        >
           {name}
         </Text>
+        {member.nameAmbiguous && <IdBeside userId={member.userId} />}
       </Box>
     </MenuItem>
   );

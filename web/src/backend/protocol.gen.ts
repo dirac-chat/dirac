@@ -1505,9 +1505,17 @@ export type Member = { userId: string, displayName?: string, avatarUrl?: string,
  */
 powerLevel?: number,
 /**
- * Another member has the same display name.
+ * The name does not say who this is: another member who is in the room,
+ * invited or asking to join has the same one or one that looks the same
+ * (`same_name`), or it looks like a user ID.
  */
-nameAmbiguous: boolean, ignored: boolean,
+nameAmbiguous: boolean,
+/**
+ * For those who share a name: the first of them by user ID, the same
+ * for each, so that the others are found by it. Absent where nobody
+ * else has the name.
+ */
+sameName?: string, ignored: boolean,
 /**
  * Who set the membership, when it was someone other than the member:
  * for a member who left, the one who removed them (a kick, as long as

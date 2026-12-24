@@ -32,6 +32,17 @@ export const Reply = style({
   },
 });
 
+/** Room for a name and the user ID beside it, and still for what was said. */
+export const ReplyNameWithId = style({
+  minWidth: 0,
+  // Not a part of the line: that is only as wide as what is in it.
+  maxWidth: `min(${toRem(300)}, 48vw)`,
+  columnGap: config.space.S100,
+});
+
+/** The ID gives way before the name does. */
+export const ReplyName = style({ display: 'flex', flexShrink: 0, maxWidth: '60%' });
+
 export const ReplyContent = style({
   opacity: config.opacity.P300,
 

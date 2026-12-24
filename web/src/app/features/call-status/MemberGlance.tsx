@@ -1,7 +1,7 @@
 import { Box, config, Icon, Icons, Text } from 'folds';
 import React from 'react';
 import { UserAvatar } from '../../components/user-avatar';
-import { memberName, useMembersOf } from '../../hooks/useMembers';
+import { memberName, memberNameWithId, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { StackedAvatar } from '../../components/stacked-avatar';
 import { useOpenPersonCard } from '../../state/personCard';
@@ -40,7 +40,7 @@ export function MemberGlance({ roomId, members, speakers, max = 6 }: MemberGlanc
           <StackedAvatar
             key={key}
             className={speaking.has(key) ? css.SpeakerAvatarOutline : undefined}
-            title={name}
+            title={memberNameWithId(member, userId)}
             as="button"
             variant="Background"
             size="200"

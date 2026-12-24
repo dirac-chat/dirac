@@ -73,6 +73,7 @@ const SUITES = {
   'main-view-pins': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-names': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'notifications-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'invites-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'profile-card': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

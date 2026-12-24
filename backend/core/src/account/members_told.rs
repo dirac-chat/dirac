@@ -26,6 +26,7 @@ use matrix_sdk::{
     },
     sync::{JoinedRoomUpdate, RoomUpdates, State},
 };
+use matrix_sdk_base::deserialized_responses::DisplayName;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -429,6 +430,60 @@ pub(super) async fn members_told_task(
     }
 }
 
+/// Whether a member's name counts where names are compared: not that of
+/// someone who left or is banned.
+fn goes_by_a_name(member: &Member) -> bool {
+    matches!(
+        member.membership,
+        Membership::Joined | Membership::Invited | Membership::Knocked
+    )
+}
+
+/// The emoji of a name: the SDK's comparison takes some for letters, and a
+/// bear for a heart.
+fn pictures_in(name: &str) -> String {
+    name.chars()
+        .filter(|c| matches!(c, '\u{2600}'..='\u{2775}' | '\u{1f300}'..='\u{1faff}'))
+        .collect()
+}
+
+/// Says of each member whether the name tells who it is, and who else has
+/// it: names that look the same count as the same, as the SDK compares them,
+/// and whoever has none, or an empty one, goes by the first part of the ID.
+/// The SDK found who shares a name in the stored list, so without `renamed`
+/// only those are looked at; but it takes an empty name for a name.
+fn tell_same_names(members: &mut [Member], renamed: bool) {
+    let empty = |member: &Member| member.display_name.as_deref() == Some("");
+    let all = renamed || members.iter().any(|m| empty(m) && goes_by_a_name(m));
+    let mut by_name: HashMap<(DisplayName, String), Vec<usize>> = HashMap::new();
+    for (at, member) in members.iter_mut().enumerate() {
+        if !all && !member.name_ambiguous {
+            continue;
+        }
+        member.name_ambiguous = false;
+        if !goes_by_a_name(member) {
+            continue;
+        }
+        let own = member.display_name.as_deref().filter(|n| !n.is_empty());
+        let shown = match (own, <&UserId>::try_from(&*member.user_id)) {
+            (Some(name), _) => name,
+            (None, Ok(user_id)) => user_id.localpart(),
+            (None, Err(_)) => continue,
+        };
+        let name = DisplayName::new(shown);
+        let pictures = pictures_in(shown);
+        member.name_ambiguous = name.is_inherently_ambiguous();
+        by_name.entry((name, pictures)).or_default().push(at);
+    }
+    for same in by_name.into_values().filter(|same| same.len() > 1) {
+        let first = same.iter().map(|at| &members[*at].user_id).min().cloned();
+        for at in same {
+            members[at].name_ambiguous = true;
+            members[at].same_name.clone_from(&first);
+        }
+    }
+}
+
 /// One member of a room, as it is now.
 pub(super) struct MemberNow {
     pub(super) event_id: Option<OwnedEventId>,
@@ -448,10 +503,12 @@ impl Active {
         let mut members: Vec<Member> = stored.iter().map(member).collect();
         let told = self.members_told.in_room(room.room_id());
         if told.is_empty() {
+            tell_same_names(&mut members, false);
             return Ok(members);
         }
         let levels = room.power_levels_or_default().await;
-        let mut names = Vec::new();
+        // Whether the stored list's word on who shares a name still holds.
+        let mut renamed = false;
         for (user_id, told) in told {
             let of_theirs = stored.iter().position(|m| m.user_id() == user_id);
             if of_theirs.and_then(|at| stored[at].event().event_id()) != told.over.as_deref() {
@@ -474,27 +531,33 @@ impl Active {
                 membership: shown_membership(&content.membership),
                 power_level: power_level(levels.for_user(&user_id)),
                 name_ambiguous: false,
+                same_name: None,
                 ignored,
                 changed_by: (*sender != user_id).then(|| sender.to_string()),
                 membership_ts: *origin_server_ts,
             };
-            names.extend(now.display_name.clone());
             match of_theirs {
-                Some(at) => members[at] = now,
-                None => members.push(now),
+                Some(at) => {
+                    let before = &members[at];
+                    if goes_by_a_name(before) == goes_by_a_name(&now)
+                        && before.display_name == now.display_name
+                    {
+                        members[at] = Member {
+                            name_ambiguous: before.name_ambiguous,
+                            ..now
+                        };
+                    } else {
+                        renamed = true;
+                        members[at] = now;
+                    }
+                }
+                None => {
+                    renamed = true;
+                    members.push(now);
+                }
             }
         }
-        // Two of one name are told apart by their IDs.
-        for name in names {
-            let of_name = |m: &&mut Member| {
-                matches!(m.membership, Membership::Joined | Membership::Invited)
-                    && m.display_name.as_ref() == Some(&name)
-            };
-            let ambiguous = members.iter_mut().filter(of_name).count() > 1;
-            for shown in members.iter_mut().filter(of_name) {
-                shown.name_ambiguous = ambiguous;
-            }
-        }
+        tell_same_names(&mut members, renamed);
         Ok(members)
     }
 
@@ -520,6 +583,33 @@ impl Active {
             display_name: stored.display_name().map(str::to_owned),
             avatar_url: stored.avatar_url().map(|url| url.to_string()),
         })
+    }
+
+    /// Whether a member's name does not tell who it is, as the list has it
+    /// ([`Member::name_ambiguous`]).
+    pub(super) async fn name_ambiguous(&self, room: &Room, user_id: &UserId) -> bool {
+        // The SDK tells of more than there are, never of fewer.
+        if self.members_told.in_room(room.room_id()).is_empty() {
+            let stored = room.get_member_no_sync(user_id).await.ok().flatten();
+            if !stored.is_some_and(|stored| stored.name_ambiguous()) {
+                return false;
+            }
+        }
+        let members = self.members_now(room).await.unwrap_or_default();
+        let mut members = members.iter();
+        members.any(|m| m.user_id == user_id.as_str() && m.name_ambiguous)
+    }
+
+    /// A member's name where nothing beside it can say who it is, as in a
+    /// notification: with the user ID after it where the name does not tell.
+    pub(super) async fn name_apart(&self, room: &Room, user_id: &UserId) -> Option<String> {
+        let name = self.member_now(room, user_id).await?.display_name;
+        if !self.name_ambiguous(room, user_id).await {
+            return name;
+        }
+        let name = name.filter(|name| !name.is_empty());
+        let name = name.unwrap_or_else(|| user_id.localpart().to_owned());
+        Some(format!("{name} ({user_id})"))
     }
 }
 
@@ -581,6 +671,78 @@ pub(super) mod tests {
         };
         assert_eq!(name("@alex:example.org").as_deref(), Some("Alexandra"));
         assert_eq!(name("@sam:example.org").as_deref(), Some("Sam"));
+    }
+
+    fn named(user_id: &str, name: Option<&str>, membership: Membership) -> Member {
+        Member {
+            user_id: user_id.to_owned(),
+            display_name: name.map(str::to_owned),
+            avatar_url: None,
+            membership,
+            power_level: Some(0),
+            name_ambiguous: false,
+            same_name: None,
+            ignored: false,
+            changed_by: None,
+            membership_ts: None,
+        }
+    }
+
+    /// Names that look the same are the same, whoever has none goes by the
+    /// ID, and only those who are here, invited or asking to join count.
+    #[test]
+    fn who_shares_a_name_is_told_by_how_it_looks() {
+        use Membership::{Banned, Invited, Joined, Knocked, Left};
+        let mut members = vec![
+            named("@ada:one.example", Some("Ada Quill"), Joined),
+            named("@other:two.example", Some("ada Qu\u{456}ll"), Invited),
+            named("@third:two.example", Some("Ada\u{200b} Quill"), Knocked),
+            named("@gone:two.example", Some("Ada Quill"), Left),
+            named("@alex:one.example", None, Joined),
+            named("@alex:two.example", Some(""), Joined),
+            named("@sam:one.example", Some("Sam"), Joined),
+            named("@out:one.example", Some("Sam"), Banned),
+            named("@zoe:one.example", Some("Zoe\u{308}"), Joined),
+            named("@posing:one.example", Some("@sam:one.example"), Joined),
+            named("@bear:one.example", Some("\u{1f43b}"), Joined),
+            named("@heart:one.example", Some("\u{2764}\u{fe0f}"), Joined),
+            named("@o:one.example", None, Joined),
+            named("@wave:one.example", Some("Jo \u{1f44b}"), Joined),
+            named("@wave:two.example", Some("jo \u{1f44b}"), Joined),
+        ];
+        tell_same_names(&mut members, true);
+        let told: Vec<_> = members
+            .iter()
+            .map(|m| (m.name_ambiguous, m.same_name.as_deref()))
+            .collect();
+        let ada = (true, Some("@ada:one.example"));
+        let alex = (true, Some("@alex:one.example"));
+        let wave = (true, Some("@wave:one.example"));
+        let none = (false, None);
+        assert_eq!(told[..6], [ada, ada, ada, none, alex, alex]);
+        assert_eq!(told[6..9], [none; 3]);
+        assert_eq!(told[9], (true, None), "it looks like an ID");
+        assert_eq!(told[10..], [none, none, none, wave, wave]);
+    }
+
+    /// Of a stored list only those the SDK found are compared again; an
+    /// empty name, which it takes for one, has all of them compared.
+    #[test]
+    fn a_stored_list_is_gone_through_only_where_it_must() {
+        use Membership::Joined;
+        let mut members = vec![
+            named("@a:one.example", Some("Sam"), Joined),
+            named("@b:one.example", Some("Sam"), Joined),
+        ];
+        tell_same_names(&mut members, false);
+        assert!(members.iter().all(|m| !m.name_ambiguous));
+        members.push(named("@sam:one.example", Some(""), Joined));
+        tell_same_names(&mut members, false);
+        assert!(
+            members
+                .iter()
+                .all(|m| m.same_name.as_deref() == Some("@a:one.example"))
+        );
     }
 
     pub(crate) const HALL: &str = "!hall:example.org";
@@ -988,6 +1150,70 @@ pub(super) mod tests {
         shown("Six", Membership::Joined).await;
         active.members_told.listed(&hall, Instant::now());
         shown("Five", Membership::Joined).await;
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A name the timeline alone told is compared as those of the list are:
+    /// one that only looks like another's counts, for both, until it goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_name_the_timeline_told_is_compared_by_its_looks() {
+        const BOB: &str = "@bob:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        let until_same = async |what: &str, expected: Option<&str>| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let list = active.members_now(&room).await.unwrap();
+                let told = |id: &str| {
+                    let member = list.iter().find(|m| m.user_id == id);
+                    member.map(|m| (m.name_ambiguous, m.same_name.clone()))
+                };
+                let both = Some((expected.is_some(), expected.map(str::to_owned)));
+                if told(ANN) == both && told(BOB) == both {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{what}: {:?}, {:?}",
+                    told(ANN),
+                    told(BOB)
+                );
+                matrix_sdk::sleep::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let mut bob = ann("$bob", "Ada Quill", "join", 40);
+        bob["sender"] = json!(BOB);
+        bob["state_key"] = json!(BOB);
+        sync(
+            &active,
+            &[],
+            &[ann("$one", "Ann", "join", 50), bob.clone()],
+            false,
+        )
+        .await;
+        until_same("two names", None).await;
+        let posing = ann("$two", "Ada Qu\u{456}ll", "join", 60);
+        sync(&active, &[posing], &[], false).await;
+        until_same("one that looks the same", Some(ANN)).await;
+        let back = ann("$three", "Ann", "join", 70);
+        sync(&active, &[back], &[], false).await;
+        until_same("Ann once more", None).await;
+        // The clash of the stored list ends with what the timeline tells.
+        let state = ann("$four", "Ada Quill", "join", 80);
+        sync(&active, &[], &[state], false).await;
+        until_same("the same name", Some(ANN)).await;
+        bob["event_id"] = json!("$gone");
+        bob["origin_server_ts"] = json!(90);
+        bob["content"]["membership"] = json!("leave");
+        sync(&active, &[bob], &[], false).await;
+        until_same("one of them left", None).await;
 
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);

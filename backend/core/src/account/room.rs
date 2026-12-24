@@ -337,6 +337,7 @@ pub(super) fn member(member: &RoomMember) -> Member {
         membership: shown_membership(member.membership()),
         power_level: power_level(member.power_level()),
         name_ambiguous: member.name_ambiguous(),
+        same_name: None,
         ignored: member.is_ignored(),
         changed_by: changed_by(member.event()),
         membership_ts: member.event().origin_server_ts().map(|ts| u64::from(ts.0)),

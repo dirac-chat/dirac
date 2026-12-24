@@ -51,6 +51,7 @@ import { RoleChoice, RoleLine } from './RoleLine';
 import { BlockedNotice, Standing } from './Standing';
 import { Strip } from './Strip';
 import { Who } from './Who';
+import { SameName } from './SameName';
 import {
   Entry,
   askBeforeRole,
@@ -393,6 +394,11 @@ export function PersonCard({
         presence={presence}
         verified={!own && vouch === 'verified'}
         nameId={nameId}
+        sameName={
+          member?.sameName && (
+            <SameName roomId={roomId} userId={userId} name={name} sameName={member.sameName} />
+          )
+        }
       />
       {question() ?? (
         <>

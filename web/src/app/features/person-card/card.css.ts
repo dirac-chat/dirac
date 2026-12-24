@@ -228,6 +228,14 @@ export const Address = style({
   },
 });
 
+export const SameName = style({
+  margin: 0,
+  paddingTop: toRem(3),
+  fontSize: toRem(12),
+  lineHeight: toRem(18),
+  overflowWrap: 'anywhere',
+});
+
 export const Status = style({
   margin: 0,
   paddingTop: toRem(3),
