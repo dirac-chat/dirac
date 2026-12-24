@@ -8543,7 +8543,8 @@ async fn a_roomless_account_reads_its_profile_when_asked() {
             },
         )
         .await;
-    here.request::<p::ProfileRefresh>(Some(&me), Empty {}).await;
+    let profile = here.request::<p::ProfileRefresh>(Some(&me), Empty {}).await;
+    assert_eq!(profile["displayname"], name.as_str());
     here.wait(summaries, "the name read when asked", |r| {
         (r.keyed.get(&me)?["displayName"] == name.as_str()).then_some(())
     })

@@ -442,7 +442,7 @@ export class SettingsWorld {
         this.profile({ displayName }, id);
         return null;
       })
-      .handle('profile.refresh', () => null)
+      .handle('profile.refresh', (_, id = MIKA) => ({ ...this.profiles[id] }))
       .handle('profile.setAvatar', ({ url }, id = MIKA) => {
         this.profile({ avatarUrl: url }, id);
         return null;

@@ -4209,7 +4209,7 @@ export interface Commands {
   'media.cancelUpload': { params: CancelUploadParams; result: null };
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
-  'profile.refresh': { params: Empty; result: null };
+  'profile.refresh': { params: Empty; result: JsonValue };
   'session.networkChanged': { params: Empty; result: null };
   'session.syncStalls': { params: Empty; result: Array<SyncStall> };
   'presence.inUse': { params: Empty; result: null };

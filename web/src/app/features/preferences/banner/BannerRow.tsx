@@ -28,7 +28,8 @@ function BannerFace({ who, banner }: { who: AccountSummary; banner?: string }) {
 
 /** The wide picture at the top of the account's card, with what changes it. */
 export function BannerRow({ who }: { who: AccountSummary }) {
-  const profile = useProfile(who.account);
+  // The page asks for all of the profile when it opens.
+  const profile = useProfile(who.account, false);
   const setBanner = useSetBanner();
   const removing = useAct();
   const [file, setFile] = useState<File>();

@@ -43,6 +43,24 @@ export const useProfile = (userId: string, enabled = true): KeptRead<NonNullable
   });
 };
 
+/**
+ * Asks for the account's own profile now: its name and picture show in the
+ * account's summary, and `useProfile` has all of it without asking itself.
+ */
+export const useRefreshProfile = (): (() => Promise<void>) => {
+  const account = useAccount();
+  const command = useCommand();
+  const queries = useQueryClient();
+  return useCallback(async () => {
+    const key = keptReadKey(profileView(account, account), undefined);
+    const known = () => queries.getQueryState(key)?.dataUpdateCount ?? 0;
+    const before = known();
+    const answer = await command('profile.refresh', {});
+    // Changed here meanwhile, the answer is older than what shows.
+    if (known() === before) queries.setQueryData(key, (answer as Profile) ?? {});
+  }, [account, command, queries]);
+};
+
 const refusal = (error: unknown): unknown => {
   const code = error instanceof BackendError ? error.errcode : undefined;
   if (code === 'M_FORBIDDEN') return new Error('Your homeserver does not let you change it.');

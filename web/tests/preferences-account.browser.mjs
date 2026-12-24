@@ -971,6 +971,12 @@ check('Account: a moving banner is kept under every name it has', async (view) =
   });
   const banner = row('banner');
   await shownBanner(banner).waitFor();
+  // The name, the picture and the banner come with one request.
+  assert.equal((await asked(page, 'profile.refresh')).length, 1);
+  assert.deepEqual(
+    (await asked(page, 'raw.request')).filter(({ path: at }) => at.includes('/profile/')),
+    []
+  );
   // One size for every width, and still with reduced motion, as the suites ask for.
   assert.deepEqual(
     (await page.evaluate(() => window.preferences.mediaAsked)).filter((at) =>
