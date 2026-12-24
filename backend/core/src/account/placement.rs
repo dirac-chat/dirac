@@ -98,11 +98,10 @@ impl Links {
         if shape.kind == "m.room.redaction" {
             return Self {
                 thread: None,
-                parent: id(shape
-                    .content
-                    .redacts
-                    .as_deref()
-                    .or(shape.redacts.as_deref())),
+                parent: id(crate::util::redacts(
+                    shape.redacts.as_deref(),
+                    shape.content.redacts.as_deref(),
+                )),
                 redaction: true,
             };
         }

@@ -93,9 +93,21 @@ pub(crate) fn redacted_by(event: &serde_json::Value) -> Option<&str> {
     if event["type"] != "m.room.redaction" {
         return None;
     }
-    event["content"]["redacts"]
-        .as_str()
-        .or_else(|| event["redacts"].as_str())
+    redacts(
+        event["redacts"].as_str(),
+        event["content"]["redacts"].as_str(),
+    )
+}
+
+/// The event a redaction removes, from what it names at its top level and in
+/// its content: the one place counts up to room version 10, the other from 11
+/// on, and homeservers fill in both alike. One that names two different
+/// events removes neither here.
+pub(crate) fn redacts<'a>(top: Option<&'a str>, content: Option<&'a str>) -> Option<&'a str> {
+    match (top, content) {
+        (Some(top), Some(content)) => (top == content).then_some(content),
+        (named, None) | (None, named) => named,
+    }
 }
 
 /// The JSON of a raw event or content.
@@ -214,6 +226,22 @@ pub(crate) async fn execute_logged(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_redaction_removes_the_one_event_it_names() {
+        let redaction = |top: Option<&str>, content: Option<&str>| {
+            let event = serde_json::json!({
+                "type": "m.room.redaction", "redacts": top, "content": { "redacts": content },
+            });
+            redacted_by(&event).map(str::to_owned)
+        };
+        let named = Some("$a".to_owned());
+        assert_eq!(redaction(Some("$a"), None), named);
+        assert_eq!(redaction(None, Some("$a")), named);
+        assert_eq!(redaction(Some("$a"), Some("$a")), named);
+        assert_eq!(redaction(Some("$a"), Some("$b")), None);
+        assert_eq!(redaction(None, None), None);
+    }
 
     #[test]
     fn differ_reports_only_what_changed() {

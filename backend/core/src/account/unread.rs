@@ -396,11 +396,7 @@ pub(super) fn redaction_target(peek: &Peek) -> Option<OwnedEventId> {
     if peek.kind != "m.room.redaction" {
         return None;
     }
-    let target = peek
-        .content
-        .redacts
-        .as_deref()
-        .or(peek.redacts.as_deref())?;
+    let target = crate::util::redacts(peek.redacts.as_deref(), peek.content.redacts.as_deref())?;
     OwnedEventId::try_from(target).ok()
 }
 
