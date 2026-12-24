@@ -288,6 +288,18 @@ struct BeforeOwn {
 }
 
 impl Memory {
+    /// The events the room's unread messages and mentions stand on: those
+    /// themselves and the edits they read as.
+    fn kept_ids(&self) -> impl Iterator<Item = &EventId> {
+        let counted = (self.placeholders.iter().chain(&self.intros))
+            .flat_map(|(id, counted)| [Some(&**id), counted.revision.as_deref()]);
+        let candidates = self.candidates.iter().flat_map(|(id, candidate)| {
+            let revision = candidate.revision.as_ref();
+            [Some(&**id), revision.and_then(|event| event.event_id())]
+        });
+        counted.chain(candidates).flatten()
+    }
+
     /// Follows the reads made on this device: keeps what they clear while
     /// one is on its way, and puts it back when one was refused. Whatever
     /// other receipts read of it is found read again.
@@ -2826,7 +2838,20 @@ impl Book {
                 }
             }
         }
-        let scan = scan(&cache, user).await;
+        let mut scan = scan(&cache, user).await;
+        // What is kept here and was deleted, as a push or a fetch told:
+        // nothing held names these.
+        let client = room.client();
+        let events = client.event_cache();
+        let deleted =
+            |id: &EventId| events.is_some_and(|events| events.is_known_deleted(room_id, id));
+        scan.redacted.extend(
+            memory
+                .kept_ids()
+                .filter(|id| deleted(id))
+                .map(ToOwned::to_owned),
+        );
+        let scan = scan;
         let mut roots: HashSet<OwnedEventId> = scan.roots.clone();
         if let Some(threads) = self.threads_read.lock().unwrap().get(room_id) {
             roots.extend(threads.iter().cloned());
@@ -3112,9 +3137,26 @@ impl Book {
                     candidate.event = event;
                 }
             }
-            let Some(peeked) = peek(&candidate.event) else {
+            let Some(mut peeked) = peek(&candidate.event) else {
                 continue;
             };
+            // A deleted edit does not stay with what is kept: what names it may
+            // be unloaded or forgotten before the message is read.
+            let gone = |id: &EventId| scan.redacted.contains(id) || deleted(id);
+            let revision = candidate.revision.as_ref();
+            if revision
+                .and_then(|event| event.event_id())
+                .is_some_and(gone)
+            {
+                candidate.revision = None;
+            }
+            if Revision::bundled(&peeked).is_some_and(|edit| gone(&edit.id))
+                && let Ok(Some(event)) = cache.find_event(&id).await
+                && let Some(without) = peek(&event)
+            {
+                candidate.event = event;
+                peeked = without;
+            }
             if peeked.unsigned.redacted_because.is_some() {
                 continue;
             }
@@ -3143,7 +3185,10 @@ impl Book {
                 .and_then(|event| Revision::of(event, &peek(event)?))
                 .map(|(_, revision)| revision);
             let in_memory = scan.revisions.get(&id).into_iter().flatten();
-            let revision = latest_revision(&peeked, in_memory.chain(&kept).chain(&bundled));
+            // One deleted since stands no more, whichever copy still has it.
+            let standing =
+                (in_memory.chain(&kept).chain(&bundled)).filter(|revision| !gone(&revision.id));
+            let revision = latest_revision(&peeked, standing);
             let Tallied::Counts(counts) = tally.event(&candidate.event, &peeked, revision) else {
                 continue;
             };
@@ -3400,6 +3445,8 @@ impl Book {
                 let mut held_all: HashSet<OwnedEventId> = walk.at.keys().cloned().collect();
                 held_all.extend(held.iter().map(|(counted, _)| counted.id.clone()));
                 held_all.extend(scan.redacted.iter().cloned());
+                let listed = entries.iter().map(|entry| &entry.event_id);
+                held_all.extend(listed.filter(|id| deleted(id)).cloned());
                 let held_sealed: HashSet<OwnedEventId> = held
                     .iter()
                     .filter(|(_, h)| h.encrypted)
