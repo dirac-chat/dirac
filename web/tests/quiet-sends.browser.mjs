@@ -14,7 +14,7 @@
 //   press of Retry sends both;
 // - one still being tried again is canceled from its menu;
 // - one canceled after its answer was lost, which the homeserver has all the
-//   same, comes back as a sent message, and nothing on screen says otherwise;
+//   same, is deleted there, once, and stays away, and nothing is said of it;
 // - a reaction the homeserver keeps failing at holds no message back, and goes
 //   out once it can; one refused for good is gone, and the message says so
 //   until that is dismissed, once also for the first picture of a group;
@@ -97,10 +97,22 @@ const recorded = () => page.evaluate(() => Reflect.get(window, 'sendLog').states
 const row = (text) =>
   page.locator('[data-testid="timeline"] [data-item-id]').filter({ hasText: text }).last();
 const status = (text) => row(text).locator('[data-send-state]');
-const reached = async (body) => {
+/** What the rows say that stand between the last ones with these texts. */
+const rowsBetween = (before, after) =>
+  page.locator('[data-testid="timeline"] [data-item-id]').evaluateAll(
+    (items, texts) => {
+      const said = items.map((item) => item.innerText.trim());
+      const [first, last] = texts.map((text) => said.findLastIndex((one) => one.includes(text)));
+      return said.slice(first + 1, last);
+    },
+    [before, after]
+  );
+/** The events the homeserver has with this text. */
+const sentAs = async (body) => {
   const { chunk } = await me.get(`/rooms/${encodeURIComponent(room)}/messages?dir=b&limit=30`);
-  return chunk.filter((event) => event.content?.body === body).length;
+  return chunk.filter((event) => event.content?.body === body);
 };
+const reached = async (body) => (await sentAs(body)).length;
 const refusedSends = (from, fault) =>
   proxy.log.slice(from).filter((entry) => entry.path.includes(SEND) && entry.fault === fault)
     .length;
@@ -241,21 +253,47 @@ try {
 
   {
     const text = 'taken back too late';
+    const from = proxy.log.length;
     proxy.faults = { lostAnswerShare: 1, paths: '/send/|/sync' };
     // The sync that waits since before would still bring the message.
     proxy.drop();
     await say(page, text);
-    await eventually(async () => (await reached(text)) === 1, PATIENCE);
+    let arrived;
+    await eventually(async () => {
+      const there = await sentAs(text);
+      [arrived] = there;
+      return there.length === 1;
+    }, PATIENCE);
     await status(text).waitFor(PATIENCE);
     await row(text).getByText(text, { exact: true }).click({ button: 'right' });
     await page.getByRole('button', { name: 'Cancel Sending', exact: true }).click(PATIENCE);
     await row(text).waitFor({ state: 'detached', ...PATIENCE });
+    await record(text);
     proxy.faults = {};
-    await row(text).waitFor({ timeout: 120_000 });
-    assert.equal(await status(text).count(), 0);
+    // It had arrived, so it is deleted there, once, for everybody.
+    const deletions = () =>
+      proxy.log
+        .slice(from)
+        .filter(({ method, path }) => method === 'PUT' && path.includes('/redact/'));
+    const isDeleted = async () => {
+      const event = await me.get(`/rooms/${encodeURIComponent(room)}/event/${arrived.event_id}`);
+      return event.unsigned?.redacted_because !== undefined;
+    };
+    await eventually(isDeleted, { timeout: 120_000 });
+    // What comes after it shows, so sync has brought the message and its
+    // deletion, too: no row comes of them, and nothing is said of the cancel.
+    const after = 'after what was taken back';
+    await me.send(room, after);
+    await row(after).waitFor({ timeout: 120_000 });
+    await page.waitForTimeout(2_000);
+    assert.deepEqual(await recorded(), [], 'it came back, if only for a moment');
+    assert.deepEqual(await rowsBetween('sent behind it', after), [], 'a row stands for it');
     assert.equal(await page.getByText(/cancel/i).count(), 0, 'something is said of the cancel');
-    assert.equal(await reached(text), 1);
-    console.log(`${view}: canceled, though it had arrived`);
+    assert.deepEqual(
+      deletions().map(({ path, status: answer }) => [path.includes(arrived.event_id), answer]),
+      [[true, 200]]
+    );
+    console.log(`${view}: canceled, though it had arrived: deleted, and it stays away`);
   }
 
   {
