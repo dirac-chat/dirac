@@ -117,6 +117,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - For those who host the web client themselves: with the sample nginx files, signing in through a provider while adding an account now finishes. The sample files for nginx and Caddy also send the headers the client is meant to have; take them again if you use them.
 - In browser tabs of the desktop app, posts on X (Twitter) are looked up by the app and no longer by the tab.
+- When a picture from another website cannot be saved in a browser tab of the desktop app, the notice shows the whole reason and has a button that opens the picture.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 - A large moving profile picture shows on every homeserver, standing still. On some only initials stood there, with reduced motion for every moving picture.
