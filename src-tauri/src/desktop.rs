@@ -1383,7 +1383,7 @@ fn close_main_window(app: &AppHandle, state: &DesktopState) {
         ..Words::tell(
             Kind::Plain,
             "Keep Dirac running in the background?",
-            &format!("Dirac stays in the {TRAY_NAME} and opens again from there. You can change this later in Settings, under Desktop App."),
+            format!("Dirac stays in the {TRAY_NAME} and opens again from there. You can change this later in Settings, under Desktop App."),
         )
     }
     };
