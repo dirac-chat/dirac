@@ -123,6 +123,7 @@ import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { senderNameOf, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
+import { useEdgeReached } from './useEdgeReached';
 import { useMessageParsing } from './useMessageParsing';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import {
@@ -1076,9 +1077,19 @@ export function RoomTimeline({
   const status = useStreamStatus('timeline', params, account);
   // A timeline around an event says it reached the start only by what
   // loading older events answers: it has no item for the start.
-  const [startReachedFor, setStartReachedFor] = useState<typeof params>();
+  const olderSide = useEdgeReached(params, items, 1);
+  const askOldest = olderSide.ask;
   const atRoomStart = reachedStart(items);
-  const atStart = atRoomStart || startReachedFor === params;
+  const atStart = atRoomStart || olderSide.answered;
+  // The same once the last older messages are here too. A room has the item
+  // then, and a thread its root, which comes with its oldest replies.
+  const rootId = focus.t === 'thread' ? focus.rootId : undefined;
+  const startShown =
+    atRoomStart ||
+    olderSide.joined ||
+    (olderSide.answered &&
+      !!rootId &&
+      items.some((item) => item.kind === 'event' && item.eventId === rootId));
 
   const [pictureRows] = useSetting('pictureRows');
   const compactImages = pictureRows !== 'separate';
@@ -1704,11 +1715,12 @@ export function RoomTimeline({
       if (loadWaits(backFailureRef.current)) return;
       loadingBackRef.current = true;
       setLoadingBack(true);
+      const noteStart = askOldest();
       command('timeline.paginate', { ...params, dir: 'back', count: PAGE_ROWS })
         .then(({ reachedEnd }) => {
           backFailureRef.current = undefined;
           setBackFailedFor(undefined);
-          if (reachedEnd) setStartReachedFor(params);
+          if (reachedEnd) noteStart();
         })
         .catch((error) => {
           console.error('[RoomTimeline] Failed to load older events:', error);
@@ -1720,7 +1732,7 @@ export function RoomTimeline({
           setLoadingBack(false);
         });
     },
-    [command, params, loadWaits, failed]
+    [command, params, loadWaits, failed, askOldest]
   );
   // The user asks for them again (`backFailedFor`): no wait.
   const retryOlder = useCallback(() => {
@@ -1803,19 +1815,22 @@ export function RoomTimeline({
   const retryGap = useCallback((gapId: string) => fillGap(gapId, true), [fillGap]);
 
   // Newer events, which only a timeline around an event lacks.
-  const [endReachedFor, setEndReachedFor] = useState<typeof params>();
-  const atEnd = live || endReachedFor === params;
+  const newerSide = useEdgeReached(params, items, -1);
+  const askNewest = newerSide.ask;
+  const endAnswered = live || newerSide.answered;
+  const atEnd = live || newerSide.joined;
   const loadingForwardRef = useRef<typeof params>(undefined);
 
   const loadNewer = useCallback(() => {
     if (rangeRef.current.end < allRowsRef.current.length - PAGE_ROWS) return;
-    if (atEnd || loadingForwardRef.current === params) return;
+    if (endAnswered || loadingForwardRef.current === params) return;
     if (loadWaits(forwardFailureRef.current)) return;
     loadingForwardRef.current = params;
+    const noteEnd = askNewest();
     command('timeline.paginate', { ...params, dir: 'forward', count: PAGE_ROWS })
       .then(({ reachedEnd }) => {
         forwardFailureRef.current = undefined;
-        if (reachedEnd && loadingForwardRef.current === params) setEndReachedFor(params);
+        if (reachedEnd && loadingForwardRef.current === params) noteEnd();
       })
       .catch((error) => {
         console.error('[RoomTimeline] Failed to load newer events:', error);
@@ -1824,7 +1839,7 @@ export function RoomTimeline({
       .finally(() => {
         if (loadingForwardRef.current === params) loadingForwardRef.current = undefined;
       });
-  }, [atEnd, command, params, loadWaits, failed]);
+  }, [endAnswered, command, params, loadWaits, failed, askNewest]);
 
   const checkLoadOlder = useCallback(() => {
     const scroll = scrollRef.current;
@@ -2176,7 +2191,7 @@ export function RoomTimeline({
 
   // What stands above and below the rows comes and goes without them, as an
   // answer that there is nothing older can come before the last messages.
-  const showPlaceholders = status !== 'ready' || range.start > 0 || !atStart;
+  const showPlaceholders = status !== 'ready' || range.start > 0 || !startShown;
   const showNewerPlaceholder = status === 'ready' && (range.end < allRows.length || !atEnd);
   const showOlderFailed = showPlaceholders && status === 'ready' && backFailedFor === params;
 

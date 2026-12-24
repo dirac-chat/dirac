@@ -235,6 +235,71 @@ await mainViewSuite((check) => {
     );
 
     check(
+      `the view stays when the start is known before the older messages are here${on}`,
+      { screen },
+      async (view) => {
+        await view.world('hold', 'timeline.paginate');
+        await view.world('delayRows', TRAIL, 300);
+        await view.openRoom('Trail Notes');
+        await view.sees(view.message('Trail note 260'));
+        await eventually(async () => {
+          await view.wheel(-600);
+          return view.inSight(view.message('Trail note 203'));
+        }, true);
+        const before = await view.settled('Trail note');
+        await view.world('release', 'timeline.paginate');
+        // The answer to the third says that there are no more.
+        await eventually(async () => (await view.asked('timeline.paginate')).length, 3);
+        await view.message('Trail note 200').waitFor({ state: 'attached' });
+        const after = await view.settled('Trail note');
+        before.forEach((line) => {
+          assert.ok(
+            after.some(({ text, top }) => text === line.text && Math.abs(top - line.top) <= 1),
+            `${line.text} stays where it was`
+          );
+        });
+      }
+    );
+
+    check(`what stands for older messages goes if none come${on}`, { screen }, async (view) => {
+      const older = view.timeline.locator('[data-older-placeholders]');
+      await view.world('delayRows', TRAIL, null);
+      await view.openRoom('Trail Notes');
+      await view.sees(view.message('Trail note 260'));
+      await view.wheel(-20_000);
+      await older.waitFor({ state: 'detached' });
+      assert.equal((await view.asked('timeline.paginate')).length, 3, 'nothing is asked again');
+    });
+
+    check(
+      `around a linked message the end is not passed before its messages are here${on}`,
+      { screen },
+      async (view) => {
+        await view.link('Trail Notes').waitFor();
+        await view.world('hold', 'timeline.paginate');
+        await view.page.evaluate((room) => {
+          window.location.hash = `/home/${room}/$note-200`;
+        }, TRAIL);
+        await view.sees(view.message('Trail note 200'), 'the linked message');
+        // The last one that came with it. The next page is the last.
+        await eventually(async () => {
+          await view.wheel(3_000);
+          return view.inSight(view.message('Trail note 212'));
+        }, true);
+        const before = await view.settled('Trail note');
+        await view.world('delayRows', TRAIL, 300);
+        await view.world('release', 'timeline.paginate');
+        await view.message('Trail note 213').waitFor({ state: 'attached' });
+        const after = await view.settled('Trail note');
+        assert.ok(
+          after.some(({ text }) => text === before.at(-1).text),
+          `${before.at(-1).text} is still in view: ${after[0].text} to ${after.at(-1).text}`
+        );
+        assert.ok(decodeURIComponent(view.page.url()).includes('$note-200'), 'the address stays');
+      }
+    );
+
+    check(
       `a link to an old message opens around it, and leads on to the newest${on}`,
       { at: `/home/${TRAIL}/$note-40`, screen },
       async (view) => {
