@@ -72,6 +72,12 @@ const open = async (view, { inSpace, query = '', ...options } = {}) => {
     toggle: (name) => box.getByRole('switch', { name }),
     /** The bodies of `POST /createRoom` so far. */
     asked: async () => (await calls('room.create')).map((call) => call.params.request),
+    /** How often the rights of a room were written. */
+    rights: async () =>
+      (await calls('raw.request')).filter(
+        ({ params }) =>
+          params.method === 'PUT' && params.path.includes('/state/m.room.power_levels/')
+      ).length,
     /** The addresses the homeserver was asked for. */
     looked: async () =>
       (await calls('raw.request'))
@@ -273,7 +279,11 @@ check('a space: neither chat nor voice nor encryption, and only its admins write
       power_level_content_override: { events_default: 50 },
     },
   ]);
-  assert.equal((await at.calls('room.setState')).length, 0, 'nobody calls in a space');
+  assert.equal(
+    (await at.calls('room.setState')).length + (await at.rights()),
+    0,
+    'nobody calls in a space'
+  );
   assert.equal(await hashOf(at), `#/${MADE}`);
   await at.done();
 });
@@ -537,8 +547,11 @@ check('without calls for its members the room is there, and is not made twice', 
   assert.equal(await at.submit.count(), 0, 'a second one cannot be made');
   assert.ok(await at.name.isDisabled());
   assert.deepEqual(await unevenButtons(page), []);
+  // Right after the room was made a refusal can be a homeserver that does not
+  // have it in place yet; the user's own new try is one.
+  assert.equal(await at.rights(), 4);
   await notice.getByRole('button', { name: 'Try again' }).click();
-  await eventually(async () => (await at.calls('room.setState')).length, 2);
+  await eventually(at.rights, 5);
   await notice.getByText('You may not.').waitFor();
   await at.fail('m.room.power_levels');
   await notice.getByRole('button', { name: 'Try again' }).click();
@@ -611,14 +624,16 @@ check('the room opens once it is in the list, not before', async (view) => {
   await at.set({ holdArrival: true });
   await at.submit.click();
   await eventually(async () => (await at.asked()).length, 1);
+  // Its members can call at once: that does not wait for the list.
+  await eventually(at.rights, 1);
   await at.page.waitForTimeout(200);
-  assert.equal((await at.calls('room.setState')).length, 0, 'nothing is written before');
+  assert.equal(await at.page.getByTestId('left-over').count(), 0);
   assert.equal(await at.box.count(), 1);
   assert.equal(await at.page.getByTestId('room').count(), 0);
   await at.page.evaluate(() => window.spacePage.world.arrive());
   await gone(at);
   await at.page.getByTestId('room').waitFor();
-  assert.equal((await at.calls('room.setState')).length, 1);
+  assert.equal(await at.rights(), 1);
   // Back leads to where the box was opened, not to an empty step before it.
   await at.page.goBack();
   await at.page.getByTestId('start').waitFor();
