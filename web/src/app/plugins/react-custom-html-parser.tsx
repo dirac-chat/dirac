@@ -83,13 +83,28 @@ const emojiPiece = (emoji: string, key: number): ReactElement => (
 );
 
 /** The text with each of its emoji a little larger, and named under the pointer. */
-export const scaleSystemEmoji = (text: string): (string | ReactElement)[] =>
-  findAndReplace<string | ReactElement, string>(
+export const scaleSystemEmoji = (text: string): (string | ReactElement)[] => {
+  const parts: (string | ReactElement)[] = [];
+  let words = '';
+  const add = (more: string) => {
+    words += more;
+  };
+  findAndReplace(
     text,
     ADDRESS_OR_EMOJI_REG_G,
-    ({ 0: found, 1: emoji, index }) => (emoji ? emojiPiece(emoji, index ?? 0) : found),
-    (part) => part
+    ({ 0: found, 1: emoji, index }) => {
+      // An address is a part of its words: a text cut in two is not drawn as one is.
+      if (!emoji) add(found);
+      else {
+        parts.push(words, emojiPiece(emoji, index ?? 0));
+        words = '';
+      }
+    },
+    add
   );
+  parts.push(words);
+  return parts;
+};
 
 /** A message with a spoiler in one line: its words and emoji, the spoilers closed. */
 export const scaleSystemEmojiWithSpoilers = (formattedHtml: string): ReactNode => {
