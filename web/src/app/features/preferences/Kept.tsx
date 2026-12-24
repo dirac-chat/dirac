@@ -12,6 +12,7 @@ import { PageId, rowOf, settingInfo } from './catalogue';
 import { Act, Pick } from './controls';
 import { AccountFace } from './faces';
 import { useFollow } from './links';
+import { usePlatform } from './platform';
 import { Mark, Row, Section, Toggle } from './rows';
 import * as css from './rows.css';
 
@@ -72,8 +73,13 @@ function useLessCareful(names: readonly SettingName[]): string | undefined {
   return words.length > 0 ? `Syncing will ${words.join(' and ')}`.replace(/”$/, '.”') : undefined;
 }
 
+/** Said on a Dirac server alone: its browsers are devices of their own that share one backend. */
+const ONE_SET_OF_ALERTS =
+  'Whenever you open Dirac or change notification settings, this browser’s levels and keywords apply to alerts and unread counts in all your browsers on this server, even with “Keep separate.”';
+
 /** Whether this device goes by settings of its own that are not those of the others. */
 function Differs({ page }: { page: PageId }) {
+  const platform = usePlatform();
   const { state, differs, lessCareful, join, keepApart } = useSettingsSet('you');
   const less = useLessCareful(lessCareful);
   const here =
@@ -89,6 +95,7 @@ function Differs({ page }: { page: PageId }) {
       text="Which preferences should this device use?"
       note={[
         'Your choice applies to all accounts on this device. Until then, your settings stay as they are.',
+        platform === 'server' && ONE_SET_OF_ALERTS,
         less,
       ]
         .filter(Boolean)

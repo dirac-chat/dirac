@@ -129,6 +129,7 @@ try {
     await openSettings(second, 'Notifications', PATIENCE);
     const question = second.getByText('Which preferences should this device use?', { exact: true });
     await question.waitFor(PATIENCE);
+    await second.getByText('in all your browsers on this server').waitFor(PATIENCE);
     const own = await level(second);
     assert.ok(![usual, synced].includes(own), `its own go on there: ${own}`);
     await levels(page, synced, 'the first browser');

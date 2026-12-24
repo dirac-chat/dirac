@@ -89,6 +89,7 @@ const until = (script, what, ...args) =>
 const step = (what) => console.log(`ok ${what}`);
 const QUESTION = 'Which preferences should this device use?';
 const LESS = 'Syncing will turn on “Typing and read receipts.”';
+const OF_SERVER = 'in all your browsers on this server';
 const ASKED = `return document.body.innerText.includes('${QUESTION}');`;
 /** The app ends and starts again. */
 const restart = async () => {
@@ -223,6 +224,7 @@ try {
   const own = await windowLevel();
   assert.ok(own && ![usual, synced].includes(own), `the app's own level: ${own}`);
   assert.ok((await inWindow.text()).includes(LESS), 'what would become less private');
+  assert.ok(!(await inWindow.text()).includes(OF_SERVER), 'said on a Dirac server alone');
 
   await inWindow.close();
   const address = await openFromWindow(session, opened);
@@ -236,6 +238,7 @@ try {
   await openSettings(tab, 'Notifications', PATIENCE);
   await question.waitFor(PATIENCE);
   await tab.getByText(LESS).waitFor(PATIENCE);
+  assert.equal(await tab.getByText(OF_SERVER).count(), 0, 'said on a Dirac server alone');
   assert.equal(await tabLevel(tab), own);
   await closeSettings(tab, PATIENCE);
   step(`the window and the tab are asked, and go by the app's own: ${own}`);

@@ -17,6 +17,10 @@ const DIFFERS = 'Which preferences should this device use?';
 const TOLD = 'This device has different settings from your other devices.';
 const SAME = 'Use synced settings';
 const APART = 'Keep separate';
+const NOTE =
+  'Your choice applies to all accounts on this device. Until then, your settings stay as they are.';
+const ONE_SET_OF_ALERTS =
+  'Whenever you open Dirac or change notification settings, this browser’s levels and keywords apply to alerts and unread counts in all your browsers on this server, even with “Keep separate.”';
 /** The row of the account that keeps them. */
 const KEPT_IN = 'Account for shared preferences';
 
@@ -110,11 +114,7 @@ check('a device set up differently says so where it differs, and keeps its look'
     at: 'settings=appearance',
   });
   await notice(settings).waitFor();
-  await settings
-    .getByText(
-      'Your choice applies to all accounts on this device. Until then, your settings stay as they are.'
-    )
-    .waitFor();
+  await settings.getByText(NOTE).waitFor();
   assert.equal(await get(page, 'theme'), 'dark');
   assert.deepEqual(await unevenButtons(page), []);
   await shoot(page, 'differs', view);
@@ -180,6 +180,45 @@ check('what is one account’s own is asked about as well, and stays until then'
   await eventually(shown, ['ignore', 'showUnread', true, ['perseids', 'comet']]);
   await eventually(() => values(page), { ...before, 'keyword:comet': true });
   await done();
+});
+
+check('on a Dirac server alone it says what its browsers share', async (view) => {
+  const less = 'Syncing will turn on “Typing and read receipts.”';
+  const notes = {
+    server: `${NOTE} ${ONE_SET_OF_ALERTS} ${less}`,
+    web: `${NOTE} ${less}`,
+    desktop: `${NOTE} ${less}`,
+    android: `${NOTE} ${less}`,
+    ios: `${NOTE} ${less}`,
+  };
+  await Object.entries(notes).reduce(async (done, [app, note]) => {
+    await done;
+    const opened = await open(view, {
+      accounts: { [MIKA]: { theme: 'light' } },
+      here: { useSystemTheme: false, themeId: 'dark-theme', hideActivity: true },
+      at: 'settings=privacy',
+      query: `app=${app}`,
+    });
+    const { page, settings } = opened;
+    await notice(settings).waitFor();
+    const words = settings.getByText(note, { exact: true });
+    await words.waitFor();
+    assert.equal(await settings.getByText('all your browsers').count(), app === 'server' ? 1 : 0);
+    if (app === 'server') {
+      const cut = await words.evaluate((one) => one.scrollWidth - one.clientWidth);
+      assert.ok(cut <= 0, `${cut} px of the note are cut off`);
+      const buttons = [SAME, APART].map((name) =>
+        settings.getByRole('button', { name, exact: true }).boundingBox()
+      );
+      const wide = page.viewportSize().width;
+      (await Promise.all(buttons)).forEach((box) =>
+        assert.ok(box.x >= 0 && box.x + box.width <= wide, `a button at ${JSON.stringify(box)}`)
+      );
+      assert.deepEqual(await unevenButtons(page), []);
+      await shoot(page, 'differs-server', view);
+    }
+    await opened.done();
+  }, Promise.resolve());
 });
 
 check('what becomes less careful is named before it is chosen', async (view) => {
