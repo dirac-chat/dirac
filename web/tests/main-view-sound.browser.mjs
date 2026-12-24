@@ -262,6 +262,31 @@ await mainViewSuite((check) => {
   });
 
   check(
+    'the keyboard finds the volume where the card cuts it off',
+    { at, phone: true, settings: { messageLayout: 1 } },
+    async (view) => {
+      await view.message(TIDES).waitFor();
+      await say(view, audio('narrow', { duration: 65_000 }));
+      const { row } = player(view, 'narrow');
+      const volume = row.getByRole('slider', { name: 'Volume' });
+      /** How much of the end of the slider, where its thumb is, the card cuts off. */
+      const cut = () =>
+        volume.evaluate((slider) => {
+          let card = slider.parentElement;
+          while (card && window.getComputedStyle(card).overflowX === 'visible')
+            card = card.parentElement;
+          const end = card?.getBoundingClientRect().right ?? 0;
+          return slider.getBoundingClientRect().right - end;
+        });
+      assert.ok((await cut()) > 0);
+      await row.getByRole('button', { name: 'Mute', exact: true }).focus();
+      await view.page.keyboard.press('Tab');
+      await eventually(() => volume.evaluate((one) => one === document.activeElement), true);
+      await eventually(async () => (await cut()) <= 1, true, 'the thumb is in sight');
+    }
+  );
+
+  check(
     'one sound or film stops the other, but not a muted one',
     { at, sound: true },
     async (view) => {
