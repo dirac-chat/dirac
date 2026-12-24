@@ -3,7 +3,6 @@ import React, {
   KeyboardEventHandler,
   ReactNode,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -39,10 +38,10 @@ import {
 import type { RoomSummary } from '../../../backend/protocol.gen';
 import { DialogTrap } from '../../components/DialogTrap';
 import { FullScreenView } from '../../components/FullScreenView';
+import { DialogErrorBoundary } from '../../components/error-boundary';
 import { OverlayCenter } from '../../components/OverlayCenter';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { UnreadBadge, UnreadBadgeCenter, unreadWords } from '../../components/unread-badge';
-import { VirtualTile } from '../../components/virtualizer';
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useListFocusIndex } from '../../hooks/useListFocusIndex';
@@ -51,23 +50,17 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { atomsOwnerKey, boundAtomsOwnerAtom } from '../../state/hooks/useBindAtoms';
-import {
-  allParents,
-  byActivity,
-  byName,
-  roomAvatarMxc,
-  roomToParentsOf,
-  roomToUnreadOf,
-} from '../../state/rooms';
+import { byActivity, roomAvatarMxc, roomToParentsOf, roomToUnreadOf } from '../../state/rooms';
 import { searchModalAtom } from '../../state/searchModal';
 import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
 import { nameInitials } from '../../utils/common';
-import { overlayOpen } from '../../utils/dom';
 import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { modKeyLabel } from '../../utils/modKey';
 import { getOrphanParents } from '../../utils/room';
-import type { RoomToParents, Unread } from '../../../types/matrix/room';
+import { textScale } from '../../utils/textScale';
+import { shownHeight } from '../../styles/shownHeight';
+import type { Unread } from '../../../types/matrix/room';
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   matchOptions: { contain: true },
@@ -108,24 +101,24 @@ const useJoinedRooms = () => {
       all.filter((room) => room.membership === 'joined').map((room) => [room.roomId, room])
     );
     const parents = roomToParentsOf(spaces);
-    return { byId, parents, unread: roomToUnreadOf(all, parents) };
+    return { byId, parents, unread: roomToUnreadOf(all, parents), none: all.length === 0 };
   }, [all, spaces]);
 };
 type JoinedRooms = ReturnType<typeof useJoinedRooms>;
 
-/** What is offered of a kind before any words are typed. */
-const offered = ({ byId, parents }: JoinedRooms, ids: string[], kind: Kind | undefined) => {
+/** What is offered of a kind before any words are typed: the latest, or every space. */
+const offered = ({ byId }: JoinedRooms, ids: string[], kind: Kind | undefined) => {
+  if (kind === 'space') return ids;
   const rooms = { get: (id: string) => byId.get(id), all: () => [...byId.values()] };
-  if (kind === 'space') {
-    const inSpace = (id: string) => (parents.get(id)?.size ? 1 : 0);
-    const names = byName(rooms);
-    return [...ids].sort((a, b) => inSpace(a) - inSpace(b) || names(a, b));
-  }
   const chats = kind ? ids : ids.filter((id) => !byId.get(id)?.isSpace);
   return [...chats].sort(byActivity(rooms)).slice(0, LATEST);
 };
 
-/** The rooms to list for what is typed; the last ones stay until they are found. */
+/** Of rooms found equally well those of the first kind come first, then as the account has them. */
+const KIND_ORDER: Kind[] = ['room', 'chat', 'space'];
+const NOTHING_YET: string[] = [];
+
+/** The rooms to list for what is typed: none that were found for anything else. */
 const useFoundRooms = (joined: JoinedRooms, typed: string) => {
   const { byId } = joined;
   const account = useAccount();
@@ -133,14 +126,12 @@ const useFoundRooms = (joined: JoinedRooms, typed: string) => {
   const { kind, words } = readTyped(typed);
   const query = normalize(words, SEARCH_OPTIONS.normalizeOptions);
 
-  const searched = useMemo(
-    () =>
-      [...byId.values()]
-        .filter((room) => !kind || kindOf(room) === kind)
-        .map((room) => room.roomId)
-        .sort(),
-    [byId, kind]
-  );
+  const searched = useMemo(() => {
+    const rooms = [...byId.values()];
+    return (kind ? [kind] : KIND_ORDER).flatMap((one) =>
+      rooms.filter((room) => kindOf(room) === one).map((room) => room.roomId)
+    );
+  }, [byId, kind]);
   const textsOf = useCallback(
     (roomId: string) => {
       const room = byId.get(roomId);
@@ -162,13 +153,10 @@ const useFoundRooms = (joined: JoinedRooms, typed: string) => {
     [query, joined, searched, kind]
   );
   const found = latest ?? (result?.query === query ? result.items : undefined);
-  const shown = useRef({ ids: found ?? [], query, words });
-  if (found) shown.current = { ids: found, query, words };
   return {
-    ids: shown.current.ids.filter((id) => byId.has(id)),
-    query: shown.current.query,
-    words: shown.current.words,
-    /** The rooms are those for what is typed. */
+    ids: (found ?? NOTHING_YET).filter((id) => byId.has(id)),
+    query,
+    /** The search for what is typed is over. */
     settled: !!found,
     search: (text: string) => search(readTyped(text).words),
   };
@@ -181,13 +169,15 @@ const useFoundRooms = (joined: JoinedRooms, typed: string) => {
  */
 const useSpacesOf = (
   roomId: string,
-  parents: RoomToParents
+  { byId, parents }: JoinedRooms
 ): { top: string | undefined; nearest: string | undefined } => {
   const account = useAccount();
   const signIn = useSignIn();
   const onScreen = useAtomValue(boundAtomsOwnerAtom) === atomsOwnerKey(account, signIn);
-  const tops = getOrphanParents(parents, roomId);
-  const direct = [...(parents.get(roomId) ?? [])];
+  // One that is being left has no name any more.
+  const known = (id: string) => byId.has(id);
+  const tops = getOrphanParents(parents, roomId).filter(known);
+  const direct = [...(parents.get(roomId) ?? [])].filter(known);
 
   const several = [tops, direct].filter((spaces) => spaces.length > 1).flat();
   const read = onScreen && several.length > 0 ? [...new Set([roomId, ...several])] : [];
@@ -199,8 +189,7 @@ const useSpacesOf = (
   const detailsOf = (id: string) => details[read.indexOf(id)];
 
   const top = guessBestParent(roomId, tops, detailsOf);
-  const within = direct.filter((id) => !top || id === top || allParents(parents, id).has(top));
-  const nearest = guessBestParent(roomId, within, detailsOf);
+  const nearest = guessBestParent(roomId, direct, detailsOf);
   return { top, nearest: nearest === top ? undefined : nearest };
 };
 
@@ -216,9 +205,9 @@ type RoomRowProps = {
 };
 function RoomRow({ room, joined, unread, index, marked, highlight, onSelect }: RoomRowProps) {
   const account = useAccount();
-  const { byId, parents } = joined;
+  const { byId } = joined;
   const { roomId, name, isDirect, isSpace } = room;
-  const { top, nearest } = useSpacesOf(roomId, parents);
+  const { top, nearest } = useSpacesOf(roomId, joined);
 
   const partner = partnerOf(room, account);
   const user = getMxIdLocalPart(partner);
@@ -257,7 +246,7 @@ function RoomRow({ room, joined, unread, index, marked, highlight, onSelect }: R
         </Avatar>
       }
       after={
-        <Box alignItems="Center" gap="200" style={{ maxWidth: '50%' }}>
+        <Box gap="100">
           {atEnd && (
             <Text size="T200" priority="300" truncate>
               <b>{atEnd}</b>
@@ -280,7 +269,7 @@ function RoomRow({ room, joined, unread, index, marked, highlight, onSelect }: R
           {highlight(name)}
         </Text>
         {beside && (
-          <Text as="span" size="T200" priority="300" truncate style={{ flexShrink: 0.5 }}>
+          <Text as="span" size="T200" priority="300" truncate>
             {beside}
           </Text>
         )}
@@ -289,9 +278,19 @@ function RoomRow({ room, joined, unread, index, marked, highlight, onSelect }: R
   );
 }
 
+const UNDER_THE_BOX = { paddingTop: config.space.S700 };
+
+/** Says in the middle of the list's place that there are no rooms. */
 function Nothing({ title, children }: { title: string; children: string }) {
   return (
-    <Box direction="Column" alignItems="Center" gap="100" style={{ paddingTop: config.space.S700 }}>
+    <Box
+      grow="Yes"
+      direction="Column"
+      alignItems="Center"
+      justifyContent="Center"
+      gap="100"
+      style={UNDER_THE_BOX}
+    >
       <Text size="H6" align="Center">
         {title}
       </Text>
@@ -320,23 +319,24 @@ export function SearchContent({
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const joined = useJoinedRooms();
-  const loading = useStreamStatus('rooms', {}, useAccount()) === 'loading';
+  const loading = useStreamStatus('rooms', {}, useAccount()) === 'loading' && joined.none;
   const [typed, setTyped] = useState('');
-  const { ids, query, words, settled, search } = useFoundRooms(joined, typed);
+  const { ids, query, settled, search } = useFoundRooms(joined, typed);
 
   const { index: marked, next, previous, reset } = useListFocusIndex(ids.length, 0);
   // Rooms at the end are gone: the last one that is left has the mark.
   if (marked > 0 && marked >= ids.length) previous();
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scale = textScale();
   const virtualizer = useVirtualizer({
     count: ids.length,
     getScrollElement: () => scrollRef.current,
     getItemKey: (index) => ids[index],
-    estimateSize: () => 40,
+    estimateSize: () => 40 * scale,
     overscan: 20,
-    paddingStart: 16,
-    paddingEnd: 16,
+    paddingStart: 16 * scale,
+    paddingEnd: 16 * scale,
   });
   const movedByKey = useRef(false);
   useLayoutEffect(() => {
@@ -352,24 +352,16 @@ export function SearchContent({
       onSelectRoom(roomId, isSpace);
       return;
     }
-    // The search's own step in the history is gone before there is a new one.
-    navigateAfterModalHistory(() => (isSpace ? navigateSpace(roomId) : navigateRoom(roomId)));
-    requestClose();
+    // The search's own step in the history is gone before there is a new one,
+    // and the search stays until the room takes its place.
+    navigateAfterModalHistory(() => {
+      if (isSpace) navigateSpace(roomId);
+      else navigateRoom(roomId);
+      requestClose();
+    });
   };
-
-  /** What was sent with Return before its rooms were found: it opens once they are. */
-  const sent = useRef<string>(undefined);
-  const openMarked = () => {
-    sent.current = undefined;
-    const room = joined.byId.get(ids[marked]);
-    if (room) onSelect(room);
-  };
-  useEffect(() => {
-    if (settled && sent.current === typed) openMarked();
-  });
 
   const onChange: ChangeEventHandler<HTMLInputElement> = (evt) => {
-    sent.current = undefined;
     setTyped(evt.target.value);
     search(evt.target.value);
     reset();
@@ -387,48 +379,53 @@ export function SearchContent({
     } else if (isKeyHotkey('enter', evt)) {
       evt.preventDefault();
       // What was typed last can be newer than the list.
-      const { value } = evt.currentTarget;
-      if (settled && value === typed) openMarked();
-      else sent.current = value;
+      const room = evt.currentTarget.value === typed && joined.byId.get(ids[marked]);
+      if (room) onSelect(room);
     }
   };
 
   const drawList = () => {
     if (ids.length > 0) {
+      const drawn = virtualizer.getVirtualItems();
       return (
-        <div
-          style={{
-            position: 'relative',
-            height: virtualizer.getTotalSize(),
-            margin: `0 ${config.space.S200} 0 ${config.space.S400}`,
-          }}
-        >
-          {virtualizer.getVirtualItems().map((item) => {
-            const room = joined.byId.get(ids[item.index]);
-            return (
-              room && (
-                <VirtualTile key={item.key} virtualItem={item} ref={virtualizer.measureElement}>
-                  <RoomRow
-                    room={room}
-                    joined={joined}
-                    unread={joined.unread.get(room.roomId)}
-                    index={item.index}
-                    marked={item.index === marked}
-                    highlight={highlight}
-                    onSelect={onSelect}
-                  />
-                </VirtualTile>
-              )
-            );
-          })}
-        </div>
+        <Scroll ref={scrollRef} size="300" hideTrack>
+          <div
+            style={{
+              boxSizing: 'border-box',
+              height: virtualizer.getTotalSize(),
+              paddingTop: drawn[0]?.start,
+              margin: `0 ${config.space.S200} 0 ${config.space.S400}`,
+            }}
+          >
+            {drawn.map(({ key, index }) => {
+              const room = joined.byId.get(ids[index]);
+              return (
+                room && (
+                  // One after the other: the frame of a focused one lies over the next.
+                  <div key={key} data-index={index} ref={virtualizer.measureElement}>
+                    <RoomRow
+                      room={room}
+                      joined={joined}
+                      unread={joined.unread.get(room.roomId)}
+                      index={index}
+                      marked={index === marked}
+                      highlight={highlight}
+                      onSelect={onSelect}
+                    />
+                  </div>
+                )
+              );
+            })}
+          </div>
+        </Scroll>
       );
     }
     if (loading) {
       return (
         <Box
+          grow="Yes"
           justifyContent="Center"
-          style={{ paddingTop: config.space.S700 }}
+          style={UNDER_THE_BOX}
           aria-busy
           data-testid="search-rooms-loading"
         >
@@ -436,8 +433,10 @@ export function SearchContent({
         </Box>
       );
     }
+    // While it still searches there is nothing to say.
+    if (!settled) return null;
     return query ? (
-      <Nothing title="No Rooms Found">{`No rooms matched "${words.trim()}".`}</Nothing>
+      <Nothing title="No Rooms Found">{`No rooms matched "${query}".`}</Nothing>
     ) : (
       <Nothing title="No Rooms Yet">You do not have any rooms to show yet.</Nothing>
     );
@@ -445,7 +444,12 @@ export function SearchContent({
 
   return (
     <>
-      {header}
+      {header && (
+        <div style={{ flexShrink: 0 }}>
+          {header}
+          <Line size="300" />
+        </div>
+      )}
       <Box
         shrink="No"
         direction="Column"
@@ -465,9 +469,7 @@ export function SearchContent({
         />
       </Box>
       <Box grow="Yes" style={{ minHeight: 0 }}>
-        <Scroll ref={scrollRef} size="300" hideTrack>
-          {drawList()}
-        </Scroll>
+        {drawList()}
       </Box>
       {!phone && (
         <>
@@ -526,7 +528,7 @@ export function Search({ maxHeight = 400, history = true, ...content }: SearchPr
             size="400"
             style={{
               // As high whatever it lists.
-              height: `min(${toRem(maxHeight)}, 90vh)`,
+              height: `min(${toRem(maxHeight)}, ${shownHeight(90)})`,
               maxHeight: '100%',
               borderRadius: config.radii.R500,
             }}
@@ -539,6 +541,9 @@ export function Search({ maxHeight = 400, history = true, ...content }: SearchPr
   );
 }
 
+/** Whether a dialog or a menu is over the page. The settings are no such thing: they cover it. */
+const underDialog = (): boolean => document.querySelector('#portalContainer > *') !== null;
+
 /** The room search of the client, which its shortcut opens and closes. */
 export function SearchModalRenderer() {
   const [open, setOpen] = useAtom(searchModalAtom);
@@ -549,8 +554,15 @@ export function SearchModalRenderer() {
     evt.preventDefault();
     if (evt.repeat) return;
     if (open) setOpen(false);
-    else if (!overlayOpen()) setOpen(true);
+    else if (!underDialog()) setOpen(true);
   });
 
-  return open && <Search requestClose={() => setOpen(false)} />;
+  const close = () => setOpen(false);
+  return (
+    open && (
+      <DialogErrorBoundary label="Search" onClose={close}>
+        <Search requestClose={close} />
+      </DialogErrorBoundary>
+    )
+  );
 }
