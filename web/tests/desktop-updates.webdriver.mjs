@@ -604,10 +604,28 @@ const fromTheWindow = async () => {
 /** The update taken in the tray's menu with no view open: nothing but the small window shows. */
 const fromTheTray = async () => {
   await hideWindow();
-  await checkHeld();
-  await says(small, LOOKING);
-  shot('small-looking');
-  feed.release();
+  for (let tries = 1; ; tries += 1) {
+    const since = Date.now();
+    await checkHeld();
+    await says(small, LOOKING);
+    if (tries === 1) shot('small-looking');
+    const held = Date.now() - since;
+    feed.release();
+    // The app waits 30 s for the feed. On a slow computer finding the window
+    // and taking its picture can take as long.
+    if (held < 25_000 || tries === 3) break;
+    console.log(`the feed was held back for ${held} ms: once more`);
+    await eventually(async () => [UP_TO_DATE, NO_ANSWER].includes((await small.read())?.title), {
+      ...PATIENCE,
+      what: 'an answer to the first look',
+    });
+    await small.press(false);
+    await eventually(async () => (await small.read()) === null, {
+      ...PATIENCE,
+      what: 'the small window to close',
+    });
+    await itemSays(CHECK, true);
+  }
   await says(small, UP_TO_DATE);
   shot('small-up-to-date');
   assert.equal(windowUp(), false, "the app's window came");
