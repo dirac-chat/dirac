@@ -119,6 +119,10 @@ const open = async ({ os, settings = undefined, holdApp = false, stripBootstrap 
     sampleFrames,
     settings === undefined ? null : JSON.stringify(settings)
   );
+  // The sign-in page asks the homeserver it offers.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({ json: { defaultHomeserver: 0, homeserverList: ['suite.example'] } })
+  );
   if (holdApp) await context.route(/\/assets\/.*\.(js|wasm)$/, (route) => route.abort());
   if (stripBootstrap) {
     await context.route(
