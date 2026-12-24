@@ -130,7 +130,7 @@ const signIn = async (dialog, { user, password }) => {
 };
 
 const cancel = async (page) => {
-  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByTestId('add-account').waitFor({ state: 'detached', ...PATIENCE });
 };
 
