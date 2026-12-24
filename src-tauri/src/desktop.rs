@@ -2137,8 +2137,9 @@ fn write_settings(path: &Path, contents: &[u8]) -> io::Result<()> {
         aside.push(".unreadable");
         let aside = path.with_file_name(aside);
         match fs::read(path) {
-            // Written since, with the stand-in: it is kept already.
-            Ok(old) if String::from_utf8_lossy(&old).contains(UNREAD_PROXY) => {}
+            // Written since, with the stand-in and nothing after it: it is
+            // kept already.
+            Ok(old) if String::from_utf8_lossy(&old).contains(&format!("\"{UNREAD_PROXY}\"")) => {}
             Ok(old) => write_private(&aside, &old)?,
             // One that cannot be read can still be given a second name.
             Err(_) => {
@@ -2644,11 +2645,17 @@ mod tests {
             let mode = fs::metadata(&aside).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        // An address that is none, saved by hand.
-        let other = br#"{"proxyUrl":"socks9://127.0.0.1:9050"}"#;
-        fs::write(&path, other).unwrap();
-        save(&DesktopSettings::default());
-        assert_eq!(fs::read(&aside).unwrap(), other);
+        // An address that is none, saved by hand, and ones that were cut off
+        // and begin as the stand-in does.
+        for other in [
+            &br#"{"proxyUrl":"socks9://127.0.0.1:9050"}"#[..],
+            br#"{"proxyUrl":"http://127.0.0.1:9050"#,
+            br#"{"proxyUrl":"http://127.0.0.1:9"#,
+        ] {
+            fs::write(&path, other).unwrap();
+            save(&DesktopSettings::default());
+            assert_eq!(fs::read(&aside).unwrap(), other);
+        }
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         fs::remove_dir_all(&dir).unwrap();
     }
