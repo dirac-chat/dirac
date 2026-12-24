@@ -143,14 +143,15 @@ class World {
     backend.handle('raw.request', async ({ method, path }) => {
       if (method !== 'GET') throw backend.unsupported(`raw.request ${method} ${path}`);
       const stateMatch = path.match(
-        /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/state\/([^/]+)\/([^/]*)$/
+        /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/state\/([^/]+)(?:\/([^/]*))?$/
       );
       if (stateMatch) {
         if (this.held) {
           this.heldReads += 1;
           await this.held.promise;
         }
-        const [, room, type, key] = stateMatch.map(decodeURIComponent);
+        // An empty key can be left out of the path.
+        const [, room, type, key = ''] = stateMatch.map((part) => part && decodeURIComponent(part));
         const event = room === roomId ? this.eventsOf(type).get(key) : undefined;
         if (!event) throw this.notFound();
         return event.content;
