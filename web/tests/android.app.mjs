@@ -1430,14 +1430,18 @@ const run = async () => {
   await row.waitFor(PATIENCE);
   // Android 13 and later ask once after sign-in whether Dirac may notify; the
   // page does not draw while Android's dialog covers it.
-  await pressSystemButton(/^Allow$/i, { timeout: 30_000 });
-  await eventually(
-    async () =>
-      /android\.permission\.POST_NOTIFICATIONS: granted=true/.test(
-        (await phone.shell(`dumpsys package ${pkg}`)).toString()
-      ),
-    { timeout: 10_000 }
-  );
+  const allow = async () => {
+    await pressSystemButton(/^Allow$/i, { timeout: 30_000 });
+    await eventually(
+      async () =>
+        /android\.permission\.POST_NOTIFICATIONS: granted=true/.test(
+          (await phone.shell(`dumpsys package ${pkg}`)).toString()
+        ),
+      { timeout: 10_000 }
+    );
+  };
+  // The dialog can miss a tap while it opens on a busy machine.
+  await allow().catch(allow);
   await shot('1-room-list');
   // A fresh install on Android asks once whether media loads on mobile data,
   // whatever the network. "Always" keeps what media did before the question.
