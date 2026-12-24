@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.20] - 2026-12-23
+
 ### Messages and pictures
 
 - On macOS, the message box no longer stops taking keys after a quotation mark, two hyphens or three dots, which the system replaces by typographic ones as you type.
