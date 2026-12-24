@@ -766,6 +766,95 @@ await check('the line above a reply keeps a spoiler closed', async () => {
   }
 });
 
+await check('formatted text that cannot be shown keeps its spoiler closed', async () => {
+  const [spoiled, plain] = await show(
+    html('<script>x</script><!-- <span data-mx-spoiler>he leaves</span> -->', 'he leaves'),
+    html('<script>x</script>', 'he stays')
+  );
+  await plain.getByText('he stays').waitFor();
+  assert.doesNotMatch(await spoiled.innerText(), /leaves/);
+  assert.doesNotMatch(await spoiled.ariaSnapshot(), /leaves/);
+  await spoiled.getByRole('button', { name: 'Spoiler' }).click();
+  assert.match(await spoiled.innerText(), /he leaves/);
+});
+
+await check('media has a caption only where its words are not the name of its file', async () => {
+  const media = (kind, mimetype, more) =>
+    said({
+      msgtype: kind,
+      url: 'mxc://example.org/file',
+      info: { mimetype, size: 9, w: 40, h: 20 },
+      ...more,
+    });
+  const [captioned, named, alone, formatted] = await show(
+    media('m.image', 'image/png', { body: 'high *tide*', filename: 'a.png' }),
+    media('m.image', 'image/png', { body: 'a.png', filename: 'a.png' }),
+    media('m.image', 'image/png', { body: 'high tide' }),
+    media('m.file', 'text/plain', {
+      body: 'x',
+      filename: 'a.txt',
+      format: 'org.matrix.custom.html',
+      formatted_body: 'low <b>tide</b>',
+    })
+  );
+  await captioned.getByText('high *tide*').waitFor();
+  assert.doesNotMatch(await named.innerText(), /a\.png/);
+  assert.doesNotMatch(await alone.innerText(), /high tide/);
+  assert.equal(await formatted.getByText('tide', { exact: true }).evaluate((e) => e.tagName), 'B');
+  await formatted.getByText('a.txt').waitFor();
+});
+
+await check('only a video of less than 16 seconds starts by itself', async () => {
+  const video = (duration) =>
+    said({
+      msgtype: 'm.video',
+      body: 'a.mp4',
+      url: 'mxc://example.org/file',
+      info: { mimetype: 'video/mp4', size: 9, w: 40, h: 20, duration },
+    });
+  const [short, long, unknown] = await show(video(15_999), video(16_000), video(undefined));
+  const watch = (row) => row.getByRole('button', { name: 'Watch' });
+  await watch(long).waitFor();
+  await watch(unknown).waitFor();
+  assert.equal(await watch(short).count(), 0);
+});
+
+await check('a copied message is without the previews of its links', async () => {
+  await app('answerRequest', 'preview_url', { result: { 'og:title': 'Tides of today' } });
+  const [linked, other] = await show(text('see https://example.org/tides'), text('oh'));
+  await linked.getByTestId('url-previews').getByText('Tides of today').waitFor();
+  const log = await copyOf(linked, await other.elementHandle());
+  assert.match(log, /see https:\/\/example.org\/tides/);
+  assert.match(log, /oh/);
+  assert.doesNotMatch(log, /Tides of/);
+});
+
+await check(
+  'a mention is all that a press on it follows, and the keyboard follows it',
+  async () => {
+    const [row] = await show(
+      html(
+        '<details><summary>by <a href="https://matrix.to/#/@bob:example.org">x</a></summary>more</details>'
+      )
+    );
+    const mention = row.getByRole('link', { name: '@Bob' });
+    const card = page.getByText('@bob:example.org', { exact: true });
+    for (const act of [
+      () => mention.click(),
+      () => mention.press('Enter'),
+      () => mention.press('Space'),
+    ]) {
+      await act();
+      await card.waitFor();
+      assert.equal(await row.locator('details[open]').count(), 0);
+      await page.keyboard.press('Escape');
+      await card.waitFor({ state: 'detached' });
+    }
+    await row.getByText('by').click();
+    await row.getByText('more').waitFor();
+  }
+);
+
 await check('a mention of a room says which room it is', async () => {
   const link = (to, words) => `<a href="https://matrix.to/#/${to}">${words}</a> `;
   const [row] = await show(
