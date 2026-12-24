@@ -29,6 +29,8 @@ android {
     kotlinOptions {
         jvmTarget = "1.8"
     }
+    // The tests of DiracNotifications look its icon and sounds up.
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 dependencies {
@@ -36,4 +38,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.0")
     implementation(project(":tauri-android"))
     testImplementation("junit:junit:4.13.2")
+    // Android's framework on the build machine's JVM, for the tests alone:
+    // Gradle fetches it only when they run, never for an app.
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

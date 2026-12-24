@@ -254,6 +254,7 @@ Both live in `src-tauri/plugins/` and are registered on Android only.
 
 ## Automated test coverage
 
+- The Kotlin of the push queue and of the plugins has unit tests, which run on the build machine's JVM and in no workflow: in the generated project, `gradlew testUniversalDebugUnitTest :tauri-plugin-notifier:testDebugUnitTest :tauri-plugin-sharetarget:testDebugUnitTest`. `DiracNotificationsTest` runs the notifications themselves on Android's own framework classes (Robolectric), which Gradle fetches from Maven Central for this task alone.
 - The keyboard, composer and inline emoji board checks run in desktop Chromium with touch emulation and an Android user agent. Vendor keyboards and their predictive text are not part of any automated suite.
 - Worth checking by hand on a phone after changing the composer: accept suggestions and space-triggered corrections mid-message and next to an emoji; insert two mentions and delete back through them; tap suggestions in new and edited messages.
 - Touch gestures in the timeline, the back gesture, and long presses on images, messages and reactions are covered with emulated touch only.
