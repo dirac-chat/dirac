@@ -52,9 +52,11 @@ account's others and its account behind the others, so that it holds up neither.
 Within a room the order stays: one that fails for the first time is tried once
 more before the later ones go. Firebase keeps at most a hundred messages for a
 phone that is offline: past that it drops them all and says only that it did
-(`onDeletedMessages`). The queue then holds one entry for every account, and
-the backend announces what is still unread in each (`Backend::catch_up_within`
-with `push::EVERY_ACCOUNT`). After process death, unacknowledged entries can be
+(`onDeletedMessages`). The queue then holds one entry for every account, which
+becomes one of its own for each as soon as the backend names them
+(`Backend::push_tags`), so that one whose homeserver is down has only itself
+tried again. For each, the backend announces what is still unread
+(`Backend::catch_up_within`). After process death, unacknowledged entries can be
 handed over again, so the join relies on the core's event deduplication and the
 notifier's persisted account/event ledger.
 The startup recovery provider reschedules durable entries if the process

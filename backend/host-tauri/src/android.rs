@@ -320,6 +320,38 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeCatchUp<'local
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `DiracBackend.nativePushTags(budgetMs)`: the tags of this install's
+/// accounts that have a pusher (`Backend::push_tags`), a line each; null when
+/// the backend could not say within `budget_ms`, its start included. Waits
+/// for the answer on the caller's thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePushTags<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    budget_ms: jlong,
+) -> JString<'local> {
+    env.with_env(|env| -> Result<JString<'local>, jni::errors::Error> {
+        let budget = std::time::Duration::from_millis(u64::try_from(budget_ms).unwrap_or(0));
+        let named = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(budget, async {
+                let process = process::current().ok_or("there is no backend")?;
+                let backend = process.backend().await?;
+                backend.push_tags().await.map_err(|error| error.message)
+            })
+            .await
+            .unwrap_or_else(|_| Err("it took too long".to_owned()))
+        });
+        match named {
+            Ok(tags) => env.new_string(tags.join("\n")),
+            Err(error) => {
+                tracing::error!(%error, "the accounts to catch up could not be named");
+                Ok(JString::null())
+            }
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// `DiracBackend.nativeSyncBriefly(tag, done, budgetMs)`: the pushes so far
 /// are handled, and the account of `tag` syncs for a moment
 /// (`Backend::sync_briefly_within`). `done` hears false when a newer push

@@ -144,6 +144,18 @@ object DiracBackend {
     }
   }
 
+  // The tags of this install's accounts that have a pusher, or null when the
+  // backend cannot say within \`budgetMs\`, its start included. It asks no
+  // homeserver. Unlike the others it waits for the answer: never on the main
+  // thread.
+  @JvmStatic
+  fun pushTags(context: Context, budgetMs: Long): List<String>? = try {
+    if (start(context)) nativePushTags(budgetMs)?.split('\\n')?.filter { it.isNotEmpty() } else null
+  } catch (error: Throwable) {
+    Log.e(TAG, "the backend could not name its accounts", error)
+    null
+  }
+
   // Every push so far is handled: has the account \`tag\` sync for a
   // moment, at most \`budgetMs\`, so that what the pushes told of is there
   // when the app opens (Backend::sync_briefly_within). \`done\` hears true
@@ -245,6 +257,8 @@ object DiracBackend {
   )
 
   @JvmStatic private external fun nativeCatchUp(tag: String, rooms: String, done: PushDone?, budgetMs: Long)
+
+  @JvmStatic private external fun nativePushTags(budgetMs: Long): String?
 
   @JvmStatic private external fun nativeSyncBriefly(tag: String, done: PushDone?, budgetMs: Long)
 

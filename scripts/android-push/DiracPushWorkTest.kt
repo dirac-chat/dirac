@@ -501,6 +501,77 @@ class DiracPushWorkTest {
         assertEquals(null, DiracPushPayload.fromFields(dropped.push.payload.tag, "!room", "event", 1))
     }
 
+    // As the worker hands them over: the entry for every account asks for
+    // their names alone.
+    private suspend fun caughtUp(store: DiracPendingPushes, tags: List<String>?, down: Set<String>): List<String> {
+        val asked = mutableListOf<String>()
+        DiracPushDrain.drain(store, { 10_000 }) { item, _ ->
+            if (item.payload.tag == DiracPendingPushes.EVERY_ACCOUNT) {
+                if (tags != null) store.split(item, tags)
+                tags != null
+            } else {
+                if (item.isCatchUp) asked.add(item.payload.tag)
+                item.payload.tag !in down
+            }
+        }
+        return asked
+    }
+
+    @Test
+    fun droppedPushesAreCaughtUpForEachAccountByItself() = runBlocking {
+        val journal = journal()
+        DiracPendingPushes(journal).recordDropped(7)
+        // The backend cannot say which accounts there are: owed still.
+        assertEquals(emptyList<String>(), caughtUp(reopened(journal), null, emptySet()))
+        assertEquals(listOf(DiracPendingPushes.EVERY_ACCOUNT), reopened(journal).all().map { it.payload.tag })
+        // The one whose homeserver is down is tried again, and no other.
+        val accounts = listOf("first", "down", "third")
+        assertEquals(accounts, caughtUp(reopened(journal), accounts, setOf("down")).sortedBy(accounts::indexOf))
+        repeat(3) { assertEquals(listOf("down"), caughtUp(reopened(journal), accounts, setOf("down"))) }
+        val left = reopened(journal).all().single()
+        assertEquals("every room", null, reopened(journal).catchUpRooms(left))
+        assertTrue("an account's own: its looks and its sync follow", left.tellsOfAccount)
+        assertEquals(listOf("down"), caughtUp(reopened(journal), accounts, emptySet()))
+        assertEquals(emptyList<String>(), keys(journal))
+    }
+
+    @Test
+    fun anAccountsCatchUpComesBeforeWhatCameAfterTheDrop() {
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
+        val before = store.add(event("account", 1))
+        val dropped = store.recordDropped(7).push
+        val after = store.add(event("account", 2))
+        store.split(dropped, listOf("account"))
+        for (now in listOf(store, reopened(journal))) {
+            val all = now.all()
+            assertEquals(listOf(before, after), all.filter { it.isEvent })
+            assertTrue(all[1].isCatchUp)
+            assertEquals(3, all.size)
+        }
+    }
+
+    @Test
+    fun aCatchUpThatWaitsAlreadyIsNotOwedTwice() {
+        // One that names rooms becomes one of every room, with its place.
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
+        val dropped = store.recordDropped(7).push
+        repeat(DiracPendingPushes.ACCOUNT_ALERTS + 1) { store.add(event("account", it)) }
+        val named = store.all().single { it.isCatchUp && it != dropped }
+        store.split(dropped, listOf("account", "account"))
+        val every = reopened(journal).all().single { it.isCatchUp }
+        assertEquals(null, store.catchUpRooms(every))
+        assertEquals(named.key.substringBefore('-'), every.key.substringBefore('-'))
+        // One of every room that waits stays; one with the backend may have
+        // looked before the pushes came.
+        store.split(store.recordDropped(8).push, listOf("account"))
+        assertEquals(listOf(every), store.all().filter { it.isCatchUp })
+        store.handing(every.key)
+        store.split(store.recordDropped(9).push, listOf("account"))
+        assertEquals(2, store.all().count { it.isCatchUp })
+    }
+
     @Test
     fun clearsAreNeverCollapsedAway() {
         val journal = journal()

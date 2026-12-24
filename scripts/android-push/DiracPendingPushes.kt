@@ -142,8 +142,9 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
     /**
      * Firebase dropped the pushes it held for this phone (it holds a hundred
      * for one that is offline) and says no more than that: owed is a look at
-     * every room of every account ([EVERY_ACCOUNT]), as one marker. One that
-     * waits looks later than now, so it covers this one.
+     * every room of every account ([EVERY_ACCOUNT]), as one marker, until the
+     * backend says which accounts there are ([split]). One that waits looks
+     * later than now, so it covers this one.
      */
     @Synchronized
     fun recordDropped(receivedAt: Long): DiracRecorded {
@@ -162,6 +163,46 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
         accounts.getOrPut(EVERY_ACCOUNT) { TreeMap() }[marker.key] = marker
         news.trySend(Unit)
         return DiracRecorded(marker, true)
+    }
+
+    /**
+     * Puts a catch-up marker of its own for each account (`tags`) in the
+     * place of the one for every account ([recordDropped]): from then on each
+     * is owed, tried and retired by itself, whatever another comes to.
+     */
+    @Synchronized
+    fun split(marker: DiracPendingPush, tags: List<String>) {
+        val accounts = loaded() ?: throw IOException("the push queue cannot be read for now")
+        val whole = accounts[EVERY_ACCOUNT] ?: return
+        if (whole[marker.key] == null) return
+        val markers = mutableListOf<DiracPendingPush>()
+        val covered = mutableListOf<DiracPendingPush>()
+        for (tag in tags.distinct()) {
+            // One with the backend may have looked before the pushes came.
+            val old = accounts[tag]?.values?.firstOrNull { it.isCatchUp && it.key !in handing }
+            if (old?.catchUp?.containsKey(EVERY_ROOM) == true) continue
+            if (old != null) covered.add(old)
+            markers.add(DiracPendingPush(
+                newKey(maxOf(marker.key, old?.key ?: "").substringBefore('-').toLong()),
+                DiracPushPayload(tag, null, null, null),
+                false,
+                marker.receivedAt,
+                mapOf(EVERY_ROOM to ROOM_CATCH_UP),
+            ))
+        }
+        // The new ones first: a stop between the lines leaves a look twice,
+        // never none.
+        val gone = covered + marker
+        append(markers.map(::addLine) + gone.map { "R\t${it.key}" })
+        for (push in gone) {
+            accounts[push.payload.tag]?.remove(push.key)
+        }
+        for (push in markers) {
+            accounts.getOrPut(push.payload.tag) { TreeMap() }[push.key] = push
+        }
+        accounts.values.removeAll { it.isEmpty() }
+        news.trySend(Unit)
+        compactIfWorth()
     }
 
     // Keeps the account at ACCOUNT_ALERTS alerts: its oldest ones not with
@@ -526,8 +567,8 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
         const val EVERY_ROOM = "*"
 
         /**
-         * In a marker, the tag that stands for every account
-         * (`push::EVERY_ACCOUNT`); no account's own.
+         * In a marker, the tag that stands for every account until the marker
+         * is [split]; no account's own, which are letters and digits.
          */
         const val EVERY_ACCOUNT = "*"
 

@@ -346,11 +346,11 @@ mod tests {
 
     use super::*;
 
-    /// Pushes the platform dropped, without saying whose, have every account
-    /// that keeps a pusher asked, whatever another comes to; what failed for
-    /// one is handed over again.
+    /// Pushes the platform dropped, without saying whose: the host learns of
+    /// every account that keeps a pusher, without a request, and catches each
+    /// up by itself; one whose homeserver fails is all that is asked again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn dropped_pushes_have_every_account_with_a_pusher_caught_up() {
+    async fn each_account_with_a_pusher_is_named_and_caught_up_by_itself() {
         use std::sync::{
             Mutex,
             atomic::{AtomicBool, Ordering},
@@ -392,25 +392,37 @@ mod tests {
             accounts.insert(slot.to_owned(), account);
         }
 
-        let catch_up = async || {
+        let mut tags = backend.push_tags().await.unwrap();
+        tags.sort();
+        assert_eq!(tags, ["first", "second"]);
+        assert!(asked.lock().unwrap().is_empty());
+        let catch_up = async |tag: &str| {
             asked.lock().unwrap().clear();
-            let tag = crate::push::EVERY_ACCOUNT.to_owned();
             let budget = Duration::from_secs(20);
             let outcome = backend
-                .catch_up_within(tag, CatchUpRooms::Every, budget)
+                .catch_up_within(tag.to_owned(), CatchUpRooms::Every, budget)
                 .await;
             let mut asked = asked.lock().unwrap().clone();
-            asked.sort();
             asked.dedup();
             (outcome, asked)
         };
-        let (outcome, asked_now) = catch_up().await;
+        let (outcome, asked_now) = catch_up("first").await;
         assert!(matches!(outcome, PushOutcome::Failed(_)), "{outcome:?}");
-        assert_eq!(asked_now, ["first", "second"]);
+        assert_eq!(asked_now, ["first"]);
+        assert_eq!(
+            catch_up("second").await,
+            (PushOutcome::Nothing, vec!["second"])
+        );
         down.store(false, Ordering::SeqCst);
-        let (outcome, asked_now) = catch_up().await;
-        assert_eq!(outcome, PushOutcome::Nothing);
-        assert_eq!(asked_now, ["first", "second"]);
+        assert_eq!(
+            catch_up("first").await,
+            (PushOutcome::Nothing, vec!["first"])
+        );
+        // No account goes by what stands for all of them.
+        assert_eq!(
+            catch_up("*").await,
+            (PushOutcome::UnknownAccount, Vec::new())
+        );
 
         backend.shutdown().await;
         for dir in dirs {

@@ -350,7 +350,11 @@ internal object DiracPushWork {
                     if (handled) settled(context, item, known)
                 }
                 val budget = minOf(budgetMs, DiracBackend.PUSH_BUDGET_MS)
-                if (item.isCatchUp) {
+                if (item.payload.tag == DiracPendingPushes.EVERY_ACCOUNT) {
+                    val tags = DiracBackend.pushTags(context, budget)
+                    if (tags != null) store.split(item, tags)
+                    callback.complete(tags != null)
+                } else if (item.isCatchUp) {
                     val rooms = store.catchUpRooms(item)
                     if (rooms != null && rooms.isEmpty()) {
                         // The alerts kept fill every conversation: none of
@@ -372,6 +376,9 @@ internal object DiracPushWork {
             } catch (_: RuntimeException) {
                 callback.complete(false)
                 Log.e(LOG_TAG, "Could not hand pending push to the backend")
+            } catch (_: IOException) {
+                callback.complete(false)
+                Log.e(LOG_TAG, "Could not record which accounts to catch up")
             }
         }
         // A stopped WorkManager job must not cancel the native callback. A

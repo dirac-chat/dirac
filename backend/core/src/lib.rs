@@ -602,9 +602,7 @@ impl Backend {
     /// Catches up the account of `tag`, whose oldest alerts the device's
     /// push queue collapsed into one: announces what is still unread in
     /// `rooms` by this device's rules, as a push of each would, answered
-    /// within `budget` (the outcomes of `push`). Of [`push::EVERY_ACCOUNT`],
-    /// each account that has a pusher, all at once: `Failed`, to be handed
-    /// over again, as long as one of them failed.
+    /// within `budget` (the outcomes of `push`).
     #[cfg(not(target_family = "wasm"))]
     pub async fn catch_up_within(
         &self,
@@ -613,9 +611,6 @@ impl Backend {
         budget: std::time::Duration,
     ) -> push::PushOutcome {
         let deadline = matrix_sdk::ruma::time::Instant::now() + budget;
-        if tag == push::EVERY_ACCOUNT {
-            return self.inner.catch_up_every_account(&rooms, deadline).await;
-        }
         match self.inner.account_of_tag(&tag).await {
             Ok(Some((account, sign_in))) => {
                 account.catch_up(&sign_in, &tag, &rooms, deadline).await
@@ -623,6 +618,29 @@ impl Backend {
             Ok(None) => push::PushOutcome::UnknownAccount,
             Err(outcome) => outcome,
         }
+    }
+
+    /// The tags of the accounts that have a pusher, for a host whose platform
+    /// dropped pushes without saying whose: it has each caught up by itself
+    /// (`catch_up_within`). Read from what they keep: no account is restored
+    /// for it, and no homeserver asked.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn push_tags(&self) -> Result<Vec<String>> {
+        let slots: Vec<_> = self
+            .inner
+            .accounts
+            .lock()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        let mut tags = Vec::new();
+        for slot in slots {
+            // One that cannot be read now would be left out for good.
+            let record = account::pushers::stored_record(self.inner.host.as_ref(), &slot).await?;
+            tags.extend(record.map(|record| record.tag));
+        }
+        Ok(tags)
     }
 
     /// Has the account of `tag` sync for a moment, for a host whose app is
@@ -843,37 +861,6 @@ impl Inner {
             }
         }
         Ok(None)
-    }
-
-    /// Catches up every account that keeps a pusher, by `deadline`, none
-    /// waiting for another. One whose restore waited is restored for it.
-    #[cfg(not(target_family = "wasm"))]
-    async fn catch_up_every_account(
-        &self,
-        rooms: &push::CatchUpRooms,
-        deadline: matrix_sdk::ruma::time::Instant,
-    ) -> push::PushOutcome {
-        let accounts: Vec<_> = self
-            .accounts
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(slot, account)| (slot.clone(), account.clone()))
-            .collect();
-        let caught_up = accounts.into_iter().map(async |(slot, account)| {
-            let record = account::pushers::stored_record(self.host.as_ref(), &slot).await;
-            match record {
-                Ok(Some(record)) => {
-                    account.begin();
-                    account
-                        .catch_up(&record.sign_in, &record.tag, rooms, deadline)
-                        .await
-                }
-                Ok(None) => push::PushOutcome::Nothing,
-                Err(error) => push::PushOutcome::Failed(error),
-            }
-        });
-        push::PushOutcome::of_all(futures_util::future::join_all(caught_up).await)
     }
 
     /// Wipes an account whose removal has been recorded and drops it from
