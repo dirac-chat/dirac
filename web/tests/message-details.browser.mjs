@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, png, say } from './support/homeserver.mjs';
+import { device, eventually, png, say, updatedFrom } from './support/homeserver.mjs';
 import { flipSetting } from './support/openSettings.mjs';
 import { invitePerson } from './support/invitePeople.mjs';
 
@@ -84,7 +84,7 @@ const contextOptions =
   browserName === 'webkit' && process.platform === 'linux' ? { userAgent: webKitGtkUserAgent } : {};
 
 /** The app in a browser of its own, logged in to an account. */
-const newDevice = async (account, settings) => {
+const newDevice = async (account) => {
   const context = await browser.newContext(contextOptions);
   // While `window.holdRoomVia` is set, the page's requests for the servers
   // that can find a room wait in `window.heldRoomVia`, as at a backend that
@@ -128,13 +128,6 @@ const newDevice = async (account, settings) => {
     },
     { videoLink: ogVideoLink, videoPreview: ogVideo }
   );
-  // Device-wide settings as the user left them, before the app first reads
-  // them.
-  if (settings)
-    await context.addInitScript((stored) => {
-      if (window.top === window && localStorage.getItem('settings') === null)
-        localStorage.setItem('settings', stored);
-    }, JSON.stringify(settings));
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
   await context.route('**/config.json', (route) =>
@@ -532,7 +525,10 @@ const run = async () => {
   await redact(friend, details, unseen);
   await friend.send(details, 'the plan is on the board');
 
-  const page = await newDevice(accounts[0], { notificationSettings: { keywords: ['lighthouse'] } });
+  const page = await newDevice(accounts[0]);
+  // Signed in since before the update that has the settings follow the account.
+  await page.getByTestId('account-tab').waitFor(PATIENCE);
+  await updatedFrom(page, { notificationSettings: { keywords: ['lighthouse'] } });
 
   const timeline = page.getByTestId('timeline');
   const message = (text) => timeline.locator('[data-item-id]').filter({ hasText: text });

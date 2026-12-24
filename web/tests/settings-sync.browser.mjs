@@ -17,7 +17,15 @@ import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { answerConfig } from './support/clientConfig.mjs';
 import { faultProxy } from './support/faultProxy.mjs';
-import { device, eventually, goOnUnverified, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import {
+  continueForNow,
+  device,
+  eventually,
+  goOnUnverified,
+  keepLinkPreviewsOff,
+  updatedFrom,
+  waitForLinkPreviewsOff,
+} from './support/homeserver.mjs';
 import { closeSettings, logOut, openPage, openSettings } from './support/openSettings.mjs';
 import { HIDE_SECRETS, captureFailure } from './support/secrets.mjs';
 
@@ -66,9 +74,10 @@ const looksOf = (page) => page.evaluate(() => /** @type {any} */ (window).looks)
 
 /**
  * A device: a browser of its own, which reaches the homeserver through a
- * proxy that lists its requests and can be out of reach.
+ * proxy that lists its requests and can be out of reach. With `goesOn` it
+ * answers the sign-in's prompt by itself, whenever that comes.
  */
-const openDevice = async (name) => {
+const openDevice = async (name, { goesOn = true } = {}) => {
   const proxy = await faultProxy(homeserver);
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   // Not by a route, which WebKit asks only for some of the requests.
@@ -87,7 +96,7 @@ const openDevice = async (name) => {
       unloaded.add(`${name}: a file of the page did not load: ${request.failure()?.errorText}`);
     });
     await keepLinkPreviewsOff(page);
-    await goOnUnverified(page);
+    if (goesOn) await goOnUnverified(page);
     return page;
   };
   const page = await tab();
@@ -563,8 +572,129 @@ const infoOf = (page, name) =>
     return { careful, locked, kept };
   }, name);
 
+const verifyWith = async (page, key) => {
+  await page.getByTestId('recovery-tab').click(PATIENCE);
+  const verify = page.getByTestId('recovery-dialog');
+  await verify.locator('input[name="keyInput"]').fill(key, PATIENCE);
+  await verify.getByRole('button', { name: 'Verify', exact: true }).click();
+  await verify.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
+  await verify.getByRole('button', { name: 'Done', exact: true }).click();
+};
+
+/**
+ * The question about link previews in encrypted rooms, answered with no on a
+ * device that is not verified while the account says yes, which that device
+ * cannot read: the answer holds there at once and after a start, and is the
+ * account's once the device is verified.
+ */
+const answeredUnverified = async (me, yes, alsoYes, key) => {
+  const room = await me.createRoom({
+    name: 'Tides',
+    preset: 'private_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+  const write = (text) => me.send(room, `${text}: https://tides.example/${text}`);
+  const opened = async (page, text) => {
+    const row = page.locator(`[data-room-id="${room}"]`);
+    await row.getByText('Tides', { exact: true }).first().click(PATIENCE);
+    await page.getByTestId('timeline').getByText(`${text}:`, { exact: false }).waitFor(PATIENCE);
+  };
+  const lookedUp = ({ proxy }) => proxy.log.filter(({ path }) => path.includes('preview_url'));
+  const question = (page) => page.getByText('Show link previews here?', { exact: true });
+  const isOff = async (page, what) => {
+    await shows(page, { encryptedPreviews: false }, what);
+    const chosen = await page.evaluate(async (account) => {
+      const { settings } = await import('/src/app/state/preferences/store.ts');
+      return settings.says('encryptedPreviews', account);
+    }, me.userId);
+    assert.equal(chosen, true, `${what}: by the user's answer`);
+  };
+
+  await shows(yes.page, { encryptedPreviews: true }, 'the account says yes');
+  // It goes on from the sign-in's prompt before the room asks: one would cover the other.
+  const asked = await openDevice('private-asked', { goesOn: false });
+  await signIn(asked, accounts[2]);
+  await continueForNow(asked.page, PATIENCE);
+  await eventually(async () => {
+    const { locked } = await infoOf(asked.page, 'encryptedPreviews');
+    return locked === 'unverified';
+  }, PATIENCE);
+  await write('ebb');
+  await opened(asked.page, 'ebb');
+  await waitForLinkPreviewsOff(asked.page, PATIENCE);
+  await isOff(asked.page, 'the answer holds at once');
+  // Where the account's yes is read, the same link is looked up.
+  await opened(alsoYes.page, 'ebb');
+  await eventually(() => lookedUp(alsoYes).length > 0, PATIENCE);
+
+  // Started anew, by a page that answers no question by itself.
+  await asked.page.close();
+  const again = await asked.context.newPage();
+  await goOnUnverified(again);
+  await again.goto(`${base}/`);
+  await write('flood');
+  await opened(again, 'flood');
+  await pause(WRITTEN);
+  assert.equal(await question(again).count(), 0, 'nobody is asked twice');
+  await isOff(again, 'the answer holds after a start');
+  assert.equal((await infoOf(again, 'encryptedPreviews')).locked, 'unverified');
+  assert.deepEqual(lookedUp(asked), [], 'and no link was looked up');
+  assert.equal(asked.writes(PRIVATE), 0, 'nothing is written over what cannot be read');
+
+  await verifyWith(again, key);
+  await shows(yes.page, { encryptedPreviews: false }, 'the answer reaches the first device');
+  await shows(alsoYes.page, { encryptedPreviews: false }, 'and the second');
+  await isOff(again, 'the answer holds once the device is verified');
+  await shows(again, { askBeforeLinks: false, activity: false }, 'beside what the account had');
+  assert.equal(await question(again).count(), 0, 'still nobody is asked');
+  assert.deepEqual(lookedUp(asked), [], 'and still no link was looked up');
+  await asked.context.close();
+  step('an answer given on an unverified device holds there and becomes the account’s');
+};
+
+/**
+ * A device that had an earlier version, with a keyword of its own, is updated
+ * while the account has others it cannot read: until something is answered or
+ * the device is verified its own word marks messages, and counts.
+ */
+const updatedUnverified = async (me, friend, first) => {
+  const room = await me.createRoom({ name: 'Coast', preset: 'public_chat' });
+  await friend.join(room);
+  const old = await openDevice('private-updated');
+  await signIn(old, accounts[2]);
+  const row = old.page.locator(`[data-room-id="${room}"]`).first();
+  await row.waitFor(PATIENCE);
+  await updatedFrom(old.page, { notificationSettings: { keywords: ['lighthouse'] } });
+  await row.waitFor(PATIENCE);
+  await eventually(async () => {
+    const { locked } = await infoOf(old.page, 'encryptedPreviews');
+    return locked === 'unverified';
+  }, PATIENCE);
+  await shows(old.page, { keywords: ['lighthouse'] }, 'the word it had');
+
+  await friend.send(room, 'a teapot on the table');
+  await friend.send(room, 'the lighthouse is lit tonight');
+  const badge = row.getByTestId('unread-badge');
+  await eventually(async () => (await badge.getAttribute('data-highlight')) === 'true', PATIENCE);
+  assert.equal((await badge.innerText()).trim(), '1', 'its own word counts, and no other');
+  await row.click(PATIENCE);
+  const marks = (text) =>
+    old.page.getByTestId('timeline').locator('[data-item-id]').filter({ hasText: text });
+  await marks('is lit tonight').waitFor(PATIENCE);
+  assert.deepEqual(await marks('is lit tonight').locator('mark').allInnerTexts(), ['lighthouse']);
+  assert.deepEqual(await marks('on the table').locator('mark').allInnerTexts(), []);
+  assert.ok(
+    (await shown(first.page, ['keywords'])).keywords.includes('teapot'),
+    'the account has its own'
+  );
+  await old.context.close();
+  step('an updated device goes by its own keywords until something is answered');
+};
+
 /** What the homeserver must not read: two devices of an account with encryption. */
-const encrypted = async (me) => {
+const encrypted = async (me, friend) => {
   const first = await openDevice('private-first');
   await watchActivity(first.page, me.userId);
   await signIn(first, accounts[2]);
@@ -631,12 +761,7 @@ const encrypted = async (me) => {
   const always = await activityOf(second.page);
   assert.ok(always.length > 0 && always.every(({ shown: on }) => !on), JSON.stringify(always));
 
-  await second.page.getByTestId('recovery-tab').click(PATIENCE);
-  const verify = second.page.getByTestId('recovery-dialog');
-  await verify.locator('input[name="keyInput"]').fill(key, PATIENCE);
-  await verify.getByRole('button', { name: 'Verify', exact: true }).click();
-  await verify.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
-  await verify.getByRole('button', { name: 'Done', exact: true }).click();
+  await verifyWith(second.page, key);
   await shows(second.page, mine, 'once verified it has them');
   assert.deepEqual(
     await shown(second.page, Object.keys(here)),
@@ -669,6 +794,9 @@ const encrypted = async (me) => {
   await shows(second.page, servers, 'the second device has all that was added');
   await shows(first.page, servers, 'and so has the first');
   step('servers added apart come together');
+
+  await answeredUnverified(me, first, second, key);
+  await updatedUnverified(me, friend, first);
   await Promise.all([first, second].map(({ context }) => context.close()));
 };
 
@@ -695,7 +823,7 @@ try {
   const [{ first, second, merged }] = await Promise.all([
     oneAccount(me),
     twoAtOnce(other),
-    encrypted(third),
+    encrypted(third, other),
   ]);
   await first.context.close();
   await startedOver(second, me.userId, merged);
