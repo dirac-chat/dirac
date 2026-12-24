@@ -65,6 +65,8 @@ object DiracNotifications {
   const val EXTRA_EVENT_ID = "chat.dirac.extra.EVENT_ID"
   /** Which picture of its sender a shown message has ([mark]); none for the initial. */
   private const val EXTRA_PICTURE = "chat.dirac.extra.PICTURE"
+  /** When a shown message was sent ([sentAt]). */
+  private const val EXTRA_SENT = "chat.dirac.extra.SENT"
   /** `room`, `invites`, `verification` or `account`. */
   const val EXTRA_OPENS = "chat.dirac.extra.OPENS"
   /** Which tap this is: one taken is not taken again (`TapsTaken`). */
@@ -703,6 +705,10 @@ object DiracNotifications {
     }
   }
 
+  /** By what a room's messages are ordered: the time shown can differ ([MessageTime], [pictured]). */
+  private fun sentAt(message: NotificationCompat.MessagingStyle.Message) =
+    message.extras.getLong(EXTRA_SENT, message.timestamp)
+
   private fun postMessage(context: Context, request: JSONObject): Boolean {
     val account = request.getString("account")
     val accountName = request.optString("accountName", account)
@@ -719,10 +725,9 @@ object DiracNotifications {
     // Which account, when more than one is signed in.
     val label = request.optString("accountLabel").takeIf { request.has("accountLabel") && it.isNotBlank() && it != "null" }
     val replaces = request.optBoolean("replaces")
-    val time = MessageTime.of(
-      if (request.isNull("ts")) null else request.optLong("ts"),
-      System.currentTimeMillis(),
-    )
+    val now = System.currentTimeMillis()
+    val sent = if (request.isNull("ts")) null else request.optLong("ts")
+    val time = MessageTime.of(sent, now)
     val tag = roomTag(account, room)
     val title = roomName ?: senderName
 
@@ -750,6 +755,7 @@ object DiracNotifications {
     style.isGroupConversation = !direct
     val message = NotificationCompat.MessagingStyle.Message(text, time, sender)
     message.extras.putString(EXTRA_EVENT_ID, event)
+    message.extras.putLong(EXTRA_SENT, MessageTime.order(sent, now))
     message.extras.putString(
       EXTRA_PICTURE,
       if (senderPicture != null) mark(request) else earlier?.extras?.getString(EXTRA_PICTURE),
@@ -765,11 +771,20 @@ object DiracNotifications {
       val before = style.messages[replaced]
       val again = NotificationCompat.MessagingStyle.Message(text, before.timestamp, sender)
       again.extras.putAll(message.extras)
+      again.extras.putLong(EXTRA_SENT, sentAt(before))
       style.messages[replaced] = again
     } else {
-      style.addMessage(message)
+      // By when they were sent: one can come after newer ones (what waited
+      // for a connection, or failed at first). What just came is shown in
+      // any case; the oldest of the others goes for it.
+      style.messages.add(style.messages.indexOfLast { sentAt(it) <= sentAt(message) } + 1, message)
+      while (style.messages.size > KEEP_MESSAGES) {
+        style.messages.removeAt(if (style.messages[0] === message) 1 else 0)
+      }
     }
-    while (style.messages.size > KEEP_MESSAGES) style.messages.removeAt(0)
+    // What the notification says while it is folded, and what a tap opens.
+    val latest = style.messages.last()
+    val latestEvent = latest.extras.getString(EXTRA_EVENT_ID) ?: event
 
     val unread = Unread.of(request.optInt("unread", 1), style.messages.size)
     val public = NotificationCompat.Builder(context, channel)
@@ -778,10 +793,10 @@ object DiracNotifications {
       .setContentText(Unread.words(unread))
       .setNumber(unread)
       .setGroup(group(account))
-      .setContentIntent(tap(context, tag, "room", account, room, event))
+      .setContentIntent(tap(context, tag, "room", account, room, latestEvent))
       .build()
-    // An older message told anew leaves the newest one's pictures.
-    val older = replaced >= 0 && replaced != style.messages.lastIndex
+    // An older message leaves the newest one's pictures.
+    val older = latestEvent != event
     val notification = NotificationCompat.Builder(context, channel)
       .setSmallIcon(R.drawable.dirac_notification)
       .setStyle(style)
@@ -793,7 +808,7 @@ object DiracNotifications {
         if (older) previous?.notification?.getLargeIcon() else conversationIcon.toIcon(context),
       )
       .setContentTitle(title)
-      .setContentText(text)
+      .setContentText(latest.text)
       .setNumber(unread)
       .setWhen(style.messages.maxOf { it.timestamp })
       .setShowWhen(true)
@@ -803,11 +818,11 @@ object DiracNotifications {
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(public)
       .setGroup(group(account))
-      .setContentIntent(tap(context, tag, "room", account, room, event))
+      .setContentIntent(tap(context, tag, "room", account, room, latestEvent))
       .setAutoCancel(true)
       // A replacement changes what is shown; it is not news.
       .setSilent(replaces)
-      .addExtras(extras(account, room, event, title))
+      .addExtras(extras(account, room, latestEvent, title))
       .build()
     makeRoom(context, listed, tag, ID_ROOM, account)
     if (!send(context, tag, ID_ROOM, notification)) return false

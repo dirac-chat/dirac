@@ -96,4 +96,32 @@ class DiracNotificationsTest {
     post(message("a", "4", now, unread = 9))
     assertEquals("9 new messages", text(room("a").publicVersion))
   }
+
+  /** Which message a tap opens. */
+  private fun opens(room: String) =
+    shadowOf(room(room).contentIntent).savedIntent.getStringExtra(DiracNotifications.EXTRA_EVENT_ID)
+
+  @Test
+  fun aRoomKeepsItsNewestMessagesInWhateverOrderTheyCome() {
+    post(message("a", "newest", now - minute))
+    for (i in 1..6) post(message("a", "older $i", now - hour + i * minute))
+    assertEquals((2..6).map { "says older $it" } + "says newest", says("a"))
+    assertEquals("says newest", text(room("a")))
+    assertEquals("newest", opens("a"))
+    assertEquals(now - minute, room("a").`when`)
+  }
+
+  @Test
+  fun aMessageThatComesLateIsShownThoughNewerOnesFillTheRoom() {
+    for (i in 1..6) post(message("a", "$i", now - hour + i * minute))
+    post(message("a", "late", now - 2 * hour))
+    assertEquals(listOf("says late") + (2..6).map { "says $it" }, says("a"))
+  }
+
+  @Test
+  fun messagesOfWeeksAgoKeepTheirOrder() {
+    val day = 24 * hour
+    for (i in 1..3) post(message("a", "$i days", now - (20 + i) * day))
+    assertEquals(listOf("says 3 days", "says 2 days", "says 1 days"), says("a"))
+  }
 }
