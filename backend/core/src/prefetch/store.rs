@@ -196,13 +196,25 @@ impl Store {
             Self::open_with(dir, key, budgets, db_key)
         };
         match open() {
-            // Only copies are kept here, and the settings, which say to
-            // fetch nothing until they are made again: nothing worth going
-            // without the pre-fetch, or a server not starting, for good.
+            // Only copies are kept here, and what the user chose, which is
+            // taken over where it can be read. Without it nothing is fetched
+            // until it is chosen again: nothing worth going without the
+            // pre-fetch, or a server not starting, for good.
             Err(error) if error.contains(DAMAGED) => {
-                tracing::error!(%error, "the media cache is begun anew");
+                let left = readable(&dir.join(DATABASE), db_key);
+                let read: Vec<&str> = left.iter().map(|(table, ..)| *table).collect();
+                tracing::error!(%error, ?read, "the media cache is begun anew");
                 remove_database(&dir.join(DATABASE))?;
-                open()
+                let store = open()?;
+                {
+                    let mut inner = store.inner.lock().unwrap();
+                    let adding = inner.db.transaction().map_err(sql)?;
+                    for (table, columns, rows) in left {
+                        add_rows(&adding, table, columns, rows).map_err(sql)?;
+                    }
+                    adding.commit().map_err(sql)?;
+                }
+                Ok(store)
             }
             opened => opened,
         }
@@ -999,6 +1011,60 @@ fn remove_database(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The tables that hold more than what is known of the media, with their
+/// columns: a database that takes another's place takes them over.
+const CARRIED: [(&str, &str); 4] = [
+    ("usage", "hour, bytes"),
+    ("setting", "name, value"),
+    ("room_choice", "account, room_id, choice"),
+    ("slot_account", "slot, account"),
+];
+
+type Rows = Vec<Vec<rusqlite::types::Value>>;
+
+fn rows_of(db: &Connection, table: &str, columns: &str) -> rusqlite::Result<Rows> {
+    let count = columns.split(',').count();
+    db.prepare(&format!("SELECT {columns} FROM {table}"))?
+        .query_map([], |row| (0..count).map(|column| row.get(column)).collect())?
+        .collect()
+}
+
+fn add_rows(db: &Connection, table: &str, columns: &str, rows: Rows) -> rusqlite::Result<()> {
+    let places = vec!["?"; columns.split(',').count()].join(", ");
+    let mut adding = db.prepare(&format!(
+        "INSERT INTO {table} ({columns}) VALUES ({places})"
+    ))?;
+    for row in rows {
+        adding.execute(rusqlite::params_from_iter(row))?;
+    }
+    Ok(())
+}
+
+/// The `CARRIED` tables of a damaged database that are still whole. The
+/// settings only with the rooms' choices: they may say to fetch, and would
+/// from rooms it was said never to.
+fn readable(path: &Path, db_key: Option<&[u8; 32]>) -> Vec<(&'static str, &'static str, Rows)> {
+    let db_key = db_key.filter(|_| !matches!(kept_in(path), Ok(Kept::Clear)));
+    let read = |table, columns| {
+        // Each through a connection of its own: SQLCipher reads nothing more
+        // through one that met a damaged page.
+        let db = Connection::open(path).map_err(sql)?;
+        if let Some(db_key) = db_key {
+            apply_key(&db, db_key)?;
+        }
+        check_table(&db, table).map_err(sql)?;
+        rows_of(&db, table, columns).map_err(sql)
+    };
+    let mut left: Vec<_> = CARRIED
+        .into_iter()
+        .filter_map(|(table, columns)| Some((table, columns, read(table, columns).ok()?)))
+        .collect();
+    if !left.iter().any(|(table, ..)| *table == "room_choice") {
+        left.retain(|(table, ..)| *table != "setting");
+    }
+    left
+}
+
 /// Puts a database encrypted with `key` in the place of the one in the clear
 /// in `dir`, with all of it but the media and their rows.
 fn carry_over(dir: &Path, key: &[u8; 32]) -> Result<(), String> {
@@ -1010,30 +1076,9 @@ fn carry_over(dir: &Path, key: &[u8; 32]) -> Result<(), String> {
         apply_key(&new, key)?;
         set_up(&new).map_err(sql)?;
         let adding = new.transaction().map_err(sql)?;
-        for (table, columns) in [
-            ("usage", "hour, bytes"),
-            ("setting", "name, value"),
-            ("room_choice", "account, room_id, choice"),
-            ("slot_account", "slot, account"),
-        ] {
-            let count = columns.split(',').count();
-            let places = vec!["?"; count].join(", ");
-            let mut rows = old
-                .prepare(&format!("SELECT {columns} FROM {table}"))
-                .map_err(sql)?;
-            let mut rows = rows.query([]).map_err(sql)?;
-            while let Some(row) = rows.next().map_err(sql)? {
-                let values = (0..count)
-                    .map(|column| row.get::<_, rusqlite::types::Value>(column))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(sql)?;
-                adding
-                    .execute(
-                        &format!("INSERT INTO {table} ({columns}) VALUES ({places})"),
-                        rusqlite::params_from_iter(values),
-                    )
-                    .map_err(sql)?;
-            }
+        for (table, columns) in CARRIED {
+            let rows = rows_of(&old, table, columns).map_err(sql)?;
+            add_rows(&adding, table, columns, rows).map_err(sql)?;
         }
         adding.commit().map_err(sql)?;
         // One file, whole, before it takes the other's place.
@@ -1131,12 +1176,22 @@ fn set_up(db: &Connection) -> rusqlite::Result<()> {
 /// Reads what a start reads besides the entries, so that damage to it is
 /// found where the database can still be begun anew.
 fn check_settings(db: &Connection) -> rusqlite::Result<()> {
-    for table in ["usage", "setting", "room_choice", "slot_account"] {
-        let mut rows = db.prepare(&format!("SELECT * FROM {table} NOT INDEXED"))?;
-        let mut rows = rows.query([])?;
-        while rows.next()?.is_some() {}
+    CARRIED
+        .iter()
+        .try_for_each(|(table, _)| check_table(db, table))
+}
+
+/// Fails for a table that is not whole, or whose index is not.
+fn check_table(db: &Connection, table: &str) -> rusqlite::Result<()> {
+    let check = format!("PRAGMA integrity_check({table})");
+    let said: String = db.query_row(&check, [], |r| r.get(0))?;
+    if said == "ok" {
+        return Ok(());
     }
-    Ok(())
+    Err(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+        Some(said),
+    ))
 }
 
 /// Keys the database for SQLCipher, and fails where SQLite is not SQLCipher.
@@ -1794,6 +1849,75 @@ mod tests {
             // One that is whole is kept.
             assert_eq!(open().unwrap().usage()[Pool::Full as usize].entries, 200);
             std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// What the user chose stays when the damage is elsewhere. Settings that
+    /// say to fetch do not come without the rooms' choices, which may say
+    /// not to.
+    #[test]
+    fn choices_outlive_a_damaged_database_where_they_can_be_read() {
+        use std::io::{Seek, SeekFrom, Write};
+        let key = StoreKey::generate().unwrap();
+        let budgets = Budgets::new(1000 * MB, 0);
+        let choice = ["@me:example.org", "!r:x", "never"].map(str::to_owned);
+        let key = cfg!(feature = "sqlcipher").then_some(&key);
+        // Without a key, with one, and at the start that first has one.
+        for (before, key) in [(None, None), (key, key), (None, key)] {
+            for (spoiled, setting, chosen) in [
+                (["entry", "entry_pool"], true, true),
+                (["setting", "usage"], false, true),
+                (["sqlite_autoindex_setting_1", "entry_sender"], false, true),
+                (["room_choice", "slot_account"], false, false),
+                (["entry", "sqlite_autoindex_room_choice_1"], false, false),
+            ] {
+                let carried = before.is_none() && key.is_some();
+                if carried && spoiled.iter().any(|name| name.contains("autoindex")) {
+                    continue; // Not read then.
+                }
+                let dir = dir();
+                let store = Store::open(&dir, before, budgets).unwrap();
+                let m = meta(Pool::Full, "!r:x", "$1", "mxc://x/1", 1);
+                store.put(&m, b"picture", 1).unwrap();
+                store.set_setting("settings", "fetch").unwrap();
+                store
+                    .set_room_choice(&choice[0], &choice[1], Some(&choice[2]))
+                    .unwrap();
+                store.note_slot("slot", &choice[0]).unwrap();
+                store.add_usage("2026-12-10T10", 5, "2026-11").unwrap();
+                let pages = spoiled.map(|name| {
+                    let inner = store.inner.lock().unwrap();
+                    let page: u64 = inner
+                        .db
+                        .query_row(
+                            "SELECT rootpage FROM sqlite_master WHERE name = ?1",
+                            [name],
+                            |r| r.get::<_, i64>(0).map(|page| page as u64),
+                        )
+                        .unwrap();
+                    page
+                });
+                drop(store);
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(dir.join(DATABASE))
+                    .unwrap();
+                for page in pages {
+                    file.seek(SeekFrom::Start((page - 1) * 4096)).unwrap();
+                    file.write_all(&[0xff; 4096]).unwrap();
+                }
+                drop(file);
+                // Twice: what is taken over is there to stay.
+                for _ in 0..2 {
+                    let store = Store::open(&dir, key, budgets).unwrap();
+                    let kept = store.setting("settings").unwrap();
+                    assert_eq!(kept.is_some(), setting, "{spoiled:?}");
+                    let rooms = store.room_choices().unwrap();
+                    assert_eq!(rooms.len(), usize::from(chosen), "{spoiled:?}");
+                    assert_eq!(store.usage()[Pool::Full as usize].entries, 0);
+                }
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
         }
     }
 
