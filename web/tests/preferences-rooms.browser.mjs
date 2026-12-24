@@ -1325,6 +1325,53 @@ check('Notifications of a room: muted, its own levels, and @room', async (view) 
   await done();
 });
 
+check(
+  'A room muted in another app is muted on a device that shares no rooms, too',
+  async (view) => {
+    const { page, settings, done } = await open(view, {
+      at: at(ASTRO, 'mine-notifications'),
+      stored: { settings: { syncRoomNotificationOverrides: false } },
+    });
+    const mute = settings.getByRole('switch', { name: 'Mute this room' });
+    const here = () =>
+      page.evaluate((id) => localStorage.getItem(`roomNotificationOverrides${id}`), MIKA);
+    const elsewhere = (muted) =>
+      inWorld(page, 'world.mute(value.id, value.room, value.muted);', {
+        id: MIKA,
+        room: ASTRO,
+        muted,
+      });
+    await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
+    const before = await here();
+    await elsewhere(true);
+    await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    assert.equal(
+      await settings.getByRole('switch', { name: 'Let @room notify you' }).isDisabled(),
+      true
+    );
+    assert.equal(await here(), before, 'none of this device’s own');
+    // What the backend is handed stays this device's own, or the mute would never end.
+    const rules = await asked(page, 'notifications.setRules');
+    assert.ok(rules.every(({ rooms }) => rooms.every(({ muted }) => !muted)));
+    await elsewhere(false);
+    await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
+
+    await elsewhere(true);
+    await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    await mute.click();
+    await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
+    await eventually(
+      () => asked(page, 'notifications.muteRoom'),
+      [{ roomId: ASTRO, muted: false }]
+    );
+    // A mute made here goes nowhere.
+    await mute.click();
+    await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    assert.equal((await asked(page, 'notifications.muteRoom')).length, 1);
+    await done();
+  }
+);
+
 check('Media & Search of a room: hidden media, fetching ahead, the index', async (view) => {
   const { page, settings, heading, done } = await open(view, { at: at(ASTRO, 'mine-media') });
   await settings.getByRole('switch', { name: 'Load media in this room' }).click();

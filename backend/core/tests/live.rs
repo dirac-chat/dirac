@@ -33136,6 +33136,7 @@ async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
+    let _taken = joined_elsewhere::INVITED_CALLS.lock().await;
     let ours = joined_elsewhere::INVITED_CALL_ACCOUNTS;
     assert!(
         accounts.len() >= ours.end,

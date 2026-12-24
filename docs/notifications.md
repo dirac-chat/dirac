@@ -243,7 +243,8 @@ Mute this room is the standard Matrix mute rule, stored in `m.push_rules` under 
 - No other push rule is read, written or deleted. This includes `room`-kind rules written by other clients.
 - Mute writes the rule above. Unmute deletes the rule only if a mute-shaped rule with that ID exists.
 - A mute made in Dirac shows in Element and Cinny, and the reverse. The homeserver stops email notifications and stops counting unread notifications for that room.
-- With sync off, mute is local only. No rule is written and rules written elsewhere are ignored on this device. Email still follows the account's rules.
+- With sync off, a mute made here is local: no rule is written. A mute the account has counts here all the same, wherever it was made. The homeserver sends no push for such a room, so a device could not notify of it whatever it showed; the room shows as muted, counts nothing and lets no call ring. Unmuting it here deletes the account's rule. Nothing else of the room's settings on the account is taken.
+- The backend adds the account's mutes to the rules the page hands it (`Rules::with_settings`), from its store at a start and with every change of `m.push_rules`, for every account signed in and for a push without a window. The page shows a room as muted where the backend says so, but hands back only what this device has of its own (`mutesOfAccount.ts`).
 
 ### Write order
 
@@ -272,7 +273,7 @@ A device has joined once the local storage key `roomNotificationsSyncJoined<user
 | has a picture | unset | empty, or equal to the account | adopt; with changes made before the gate opened, make them to it and push; set marker |
 | has a picture | unset | non-empty and different | pending join: ask the user |
 
-While a join is pending the device behaves exactly as if sync were off. What the per-room menu says of Mute this room names this device when sync is off or pending.
+While a join is pending the device behaves exactly as if sync were off. If the user then keeps this device's settings, the account keeps the mutes this device showed. What the per-room menu says of Mute this room names this device when sync is off or pending, but not where the mute is the account's (`useMuteStaysHere`): unmuting ends that one everywhere.
 
 ### Prompts
 

@@ -3890,6 +3890,11 @@ impl Inner {
                     self.load_unread_rules().await,
                     &settings.current(),
                     Arc::new(stored_blocked.users),
+                    Arc::new(
+                        notifications::account_mutes(&client)
+                            .await
+                            .unwrap_or_default(),
+                    ),
                 )
                 // A fresh sign-in knows the list once its first sync is in.
                 .with_blocked_known(stored_blocked.any),
@@ -4054,6 +4059,7 @@ impl Inner {
         )));
         active.elsewhere.follow(&client).await;
         active.follow_blocked_mentions();
+        active.follow_mutes();
         let (live, handle) = notifications::live_updates(
             &client,
             active.sync.room_list_service().state(),

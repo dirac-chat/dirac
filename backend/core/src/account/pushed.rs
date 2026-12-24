@@ -2571,6 +2571,9 @@ impl Active {
         let current = fresh.is_some() && account_data == AccountData::Current;
         if current && let Some(room) = &fresh {
             self.take_settings_from(&room.client()).await;
+            if let Some(muted) = super::notifications::account_mutes(&room.client()).await {
+                self.rules_follow_mutes(|_| muted);
+            }
         }
         Fresh::Event {
             raw,

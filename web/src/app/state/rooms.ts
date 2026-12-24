@@ -21,25 +21,31 @@ export const CALL_ROOM_TYPE = 'org.matrix.msc3417.call';
 export const isCallRoom = (room: RoomSummary | undefined): boolean =>
   room?.roomType === CALL_ROOM_TYPE;
 
-const encryptedOf = new WeakMap<readonly RoomSummary[], ReadonlySet<string>>();
-let lastEncrypted: ReadonlySet<string> = new Set();
-
 /**
- * The rooms that are encrypted. The set keeps its identity until a room
- * turns encryption on or the encrypted rooms are otherwise different, so it
- * can key a memo; it is worked out once per version of the room list.
+ * The rooms that `are` something. The set keeps its identity until others
+ * are, so it can key a memo; it is worked out once per version of the room
+ * list.
  */
-export const encryptedRoomIds = (rooms: Pick<Rooms, 'all'>): ReadonlySet<string> => {
-  const all = rooms.all();
-  const known = encryptedOf.get(all);
-  if (known) return known;
-  const ids = new Set(all.filter((room) => room.encrypted).map((room) => room.roomId));
-  const same =
-    ids.size === lastEncrypted.size && [...ids].every((roomId) => lastEncrypted.has(roomId));
-  if (!same) lastEncrypted = ids;
-  encryptedOf.set(all, lastEncrypted);
-  return lastEncrypted;
+const roomIdsThat = (are: (room: RoomSummary) => boolean) => {
+  const setOf = new WeakMap<readonly RoomSummary[], ReadonlySet<string>>();
+  let last: ReadonlySet<string> = new Set();
+  return (rooms: Pick<Rooms, 'all'>): ReadonlySet<string> => {
+    const all = rooms.all();
+    const known = setOf.get(all);
+    if (known) return known;
+    const ids = new Set(all.filter(are).map((room) => room.roomId));
+    const same = ids.size === last.size && [...ids].every((roomId) => last.has(roomId));
+    if (!same) last = ids;
+    setOf.set(all, last);
+    return last;
+  };
 };
+
+/** The rooms that are encrypted. */
+export const encryptedRoomIds = roomIdsThat((room) => room.encrypted);
+
+/** The rooms the backend holds muted: by this device's rules, or by the account's mute. */
+export const mutedRoomIds = roomIdsThat((room) => room.unread.muted);
 
 /** The room a canonical alias belongs to, among the rooms the account is in. */
 export const roomIdForAlias = (rooms: Rooms, alias: string): string | undefined =>

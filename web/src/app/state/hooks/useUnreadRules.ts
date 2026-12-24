@@ -3,11 +3,12 @@ import { useAccount, useBackend, useCommand, useStreamItems } from '../../../bac
 import {
   globalNotificationSettingsOf,
   subscribeToNotificationSettings,
-  useNotificationSettings,
+  useGlobalNotificationSettings,
 } from '../../hooks/useNotificationSettings';
 import { unreadRulesOf } from '../../notifications/unreadRules';
 import { settings as allSettings } from '../preferences';
 import { storedRoomNotificationOverrides } from '../roomNotificationOverrides';
+import { useOwnRoomNotificationOverrides } from './roomNotificationSync';
 
 const warn = (error: unknown) => {
   // eslint-disable-next-line no-console
@@ -27,13 +28,14 @@ export const useUnreadRules = () => {
   const command = useCommand();
   const backend = useBackend();
   const account = useAccount();
-  const settings = useNotificationSettings();
+  const settings = useGlobalNotificationSettings();
+  const roomOverrides = useOwnRoomNotificationOverrides();
   const keptByAccount = useSyncExternalStore(subscribeToNotificationSettings, () =>
     allSettings.keptBy(account ?? '')
   );
   const rules = useMemo(
-    () => JSON.stringify(unreadRulesOf(settings, keptByAccount)),
-    [settings, keptByAccount]
+    () => JSON.stringify(unreadRulesOf({ ...settings, roomOverrides }, keptByAccount)),
+    [settings, roomOverrides, keptByAccount]
   );
 
   useEffect(() => {
