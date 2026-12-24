@@ -272,6 +272,16 @@ struct Kept {
     session_id: Option<String>,
 }
 
+impl Kept {
+    /// Whether one of these keys, by room and session, may read it: any of
+    /// its room, where the session of its own is not known.
+    fn read_by(&self, keys: &[(OwnedRoomId, String)]) -> bool {
+        keys.iter().any(|(room_id, session)| {
+            *room_id == self.room_id && self.session_id.as_ref().is_none_or(|own| own == session)
+        })
+    }
+}
+
 /// The session whose key reads an encrypted event.
 fn session_of(event: &Raw<AnySyncTimelineEvent>) -> Option<String> {
     #[derive(Deserialize)]
@@ -943,12 +953,12 @@ impl Pushes {
     }
 
     /// The events kept of the rooms `of` accepts.
-    fn kept_of(&self, of: impl Fn(&OwnedRoomId) -> bool) -> Vec<Kept> {
+    fn kept_of(&self, of: impl Fn(&Kept) -> bool) -> Vec<Kept> {
         self.unread
             .lock()
             .unwrap()
             .iter()
-            .filter(|k| of(&k.room_id))
+            .filter(|k| of(k))
             .cloned()
             .collect()
     }
@@ -3427,13 +3437,15 @@ pub(super) async fn unread_task(active: Arc<Active>) {
                 let Some(received) = received else {
                     return;
                 };
-                let rooms: Option<Vec<OwnedRoomId>> = received
-                    .ok()
-                    .map(|keys| keys.iter().map(|key| key.room_id.clone()).collect());
-                // Missed keys could be of any room.
+                let keys: Option<Vec<(OwnedRoomId, String)>> = received.ok().map(|keys| {
+                    (keys.into_iter())
+                        .map(|key| (key.room_id, key.session_id))
+                        .collect()
+                });
+                // Missed keys could be of any event.
                 let pending = active
                     .pushes
-                    .kept_of(|room| rooms.as_ref().is_none_or(|rooms| rooms.contains(room)));
+                    .kept_of(|kept| keys.as_ref().is_none_or(|keys| kept.read_by(keys)));
                 {
                     let mut unreadable = active.pushes.unreadable.lock().unwrap();
                     for kept in &pending {
@@ -3467,6 +3479,26 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A room key has the events it reads looked at again, not the others of
+    /// their room.
+    #[test]
+    fn a_key_reads_the_events_of_its_session() {
+        let kept = |session: Option<&str>| Kept {
+            room_id: room_id!("!hall:example.org").to_owned(),
+            event_id: event_id!("$event").to_owned(),
+            shown: true,
+            session_id: session.map(str::to_owned),
+        };
+        let key = |room: &matrix_sdk::ruma::RoomId, session: &str| {
+            [(room.to_owned(), session.to_owned())]
+        };
+        let hall = key(room_id!("!hall:example.org"), "one");
+        assert!(kept(Some("one")).read_by(&hall));
+        assert!(kept(None).read_by(&hall));
+        assert!(!kept(Some("two")).read_by(&hall));
+        assert!(!kept(Some("one")).read_by(&key(room_id!("!yard:example.org"), "one")));
+    }
 
     /// A retry of `id` while a notifier listens: the take-down it sends is
     /// acknowledged, and only then may the retry end. Returns its outcome
