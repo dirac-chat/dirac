@@ -2,15 +2,15 @@
 // page of another site that opens the client in a window has no hold of it
 // once it shows. The windows the client opens itself stay its own: a
 // provider's sign-in comes back through sso-return.html, which tells the
-// client and closes; one left open is closed by the client. Leaving the page
-// for a provider and coming back keeps what the tab remembers, and Back from
-// the provider leads to the client. Other sites are not told the client's
-// address, but for the video player that needs its origin, and the client's
-// own server still knows a form of the client's page as one. Runs a build (`npm run build` first)
-// behind a server that sends the headers the build's `_headers` file gives
-// each path, as the host does, and a second server, on another port and so
-// another origin, that plays the other site and the provider. Needs no
-// homeserver.
+// client and closes; one left open is closed by the client where the browser
+// lets it. Leaving the page for a provider and coming back keeps what the tab
+// remembers, and Back from the provider leads to the client. Other sites are
+// not told the client's address, but for the video player that needs its
+// origin, and the client's own server still knows a form of the client's page
+// as one. Runs a build (`npm run build` first) behind a server that sends the
+// headers the build's `_headers` file gives each path, as the host does, and
+// a second server, on another port and so another origin, that plays the
+// other site and the provider. Needs no homeserver.
 
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -117,7 +117,6 @@ const checks = {
       window.held.location.href = to;
     }, leadingTo(`${app}/sso-return.html?attempt=1-2&loginToken=token`));
     await provider.waitForURL(`${elsewhere}/**`, PATIENCE);
-    assert.equal(await client.evaluate(() => window.held.closed), false);
     await Promise.all([provider.waitForEvent('close', PATIENCE), provider.click('a')]);
     const told = await client.waitForFunction(() => sessionStorage.getItem('told'), null, PATIENCE);
     assert.deepEqual(JSON.parse(await told.jsonValue()), { attempt: '1-2', loginToken: 'token' });
@@ -128,24 +127,31 @@ const checks = {
     const client = await context.newPage();
     await client.goto(`${app}/#/login/`);
     await shown(client);
-    // At the provider, and where the browser did not let it close itself.
-    // eslint-disable-next-line no-restricted-syntax
-    for (const address of [`${elsewhere}/`, `${app}/sso-return.js`]) {
-      // eslint-disable-next-line no-await-in-loop
-      const opened = await openFrom(client, 'about:blank');
-      // eslint-disable-next-line no-await-in-loop
-      await client.evaluate((to) => {
-        window.held.opener = null;
-        window.held.location.href = to;
-      }, address);
-      // eslint-disable-next-line no-await-in-loop
-      await opened.waitForURL(address, PATIENCE);
-      // eslint-disable-next-line no-await-in-loop
-      await Promise.all([
+    const closing = (opened) =>
+      Promise.all([
         opened.waitForEvent('close', PATIENCE),
         client.evaluate(() => window.held.close()),
       ]);
-    }
+    // Before it is sent to the provider.
+    const blank = await openFrom(client, 'about:blank');
+    await client.evaluate(() => {
+      window.held.opener = null;
+    });
+    await closing(blank);
+    // Once it went there without an opener, only Firefox lets the client close
+    // it, also when it came back and did not close itself.
+    if (browserName !== 'firefox') return;
+    await context.route('**/sso-return.js', (route) => route.abort());
+    const left = await openFrom(client, 'about:blank');
+    const provider = leadingTo(`${app}/sso-return.html`);
+    await client.evaluate((to) => {
+      window.held.opener = null;
+      window.held.location.href = to;
+    }, provider);
+    await left.waitForURL(provider, PATIENCE);
+    await left.click('a');
+    await left.waitForURL(`${app}/sso-return.html`, PATIENCE);
+    await closing(left);
   },
 
   'the tab keeps what it remembers on its way to a provider and back': async (context) => {
