@@ -1,4 +1,4 @@
-import { CallControlState } from './CallControlState';
+import type { CallPreferences } from '../../state/callPreferences';
 import { CallDevice } from './CallDevice';
 import type { ElementMediaStateDetail, ElementMediaStatePayload } from './types';
 
@@ -6,20 +6,12 @@ type DeviceName = 'microphone' | 'video';
 type CallLayout = 'spotlight' | 'grid';
 
 /** The parts of Element Call's page that the app reads and presses. */
-const FOOTER = '[data-testid="footer-container"]';
 const SHARE = '[data-testid="incall_screenshare"]';
-const LEAVE = '[data-testid="incall_leave"]';
+export const LEAVE = '[data-testid="incall_leave"]';
 const SETTINGS = ['settings-bottom-left', 'settings-bottom-center'];
 const layoutInput = (layout: CallLayout) => `input[type="radio"][value="${layout}"]`;
 
 const FIELD = { microphone: 'audio_enabled', video: 'video_enabled' } as const;
-
-/** Whether Share shows: the call offers it, goes on, and Element Call has its own button. */
-export const screenshareAvailable = (
-  offered: boolean,
-  leaving: boolean,
-  buttonThere: boolean
-): boolean => offered && !leaving && buttonThere;
 
 /** What the buttons of a call show. */
 export type CallControlSnapshot = {
@@ -28,6 +20,8 @@ export type CallControlSnapshot = {
   sound: boolean;
   /** Whether the screen is shared; undefined where there is no Share. */
   sharing?: boolean;
+  /** Whether one person has the most room, rather than all the same. */
+  spotlight: boolean;
 };
 
 /**
@@ -50,6 +44,9 @@ export class CallControl {
 
   private leaving = false;
 
+  /** Element Call has reported its devices once. */
+  private reported = false;
+
   private snapshot: CallControlSnapshot;
 
   private readonly listeners = new Set<() => void>();
@@ -57,18 +54,18 @@ export class CallControl {
   private stopObserving: (() => void) | undefined;
 
   constructor(
-    state: CallControlState,
+    begins: CallPreferences,
     call: { send: (action: string, data: Record<string, unknown>) => Promise<unknown> },
     iframe: HTMLIFrameElement
   ) {
     this.devices = {
-      microphone: new CallDevice(state.microphone),
-      video: new CallDevice(state.video),
+      microphone: new CallDevice(begins.microphone),
+      video: new CallDevice(begins.video),
     };
-    this.hears = state.sound;
+    this.hears = begins.sound;
     this.call = call;
     this.iframe = iframe;
-    this.snapshot = { microphone: state.microphone, video: state.video, sound: state.sound };
+    this.snapshot = { ...begins, spotlight: false };
   }
 
   get microphone(): boolean {
@@ -93,7 +90,7 @@ export class CallControl {
   };
 
   /** How the same call begins in a new frame. */
-  mediaChoices(): CallControlState {
+  mediaChoices(): CallPreferences {
     const { microphone, video } = this.devices;
     return { microphone: microphone.choice, video: video.choice, sound: this.hears };
   }
@@ -103,21 +100,23 @@ export class CallControl {
     this.dispose();
     const page = this.iframe.contentDocument;
     if (!page) return;
-    const onKeyDown = (event: Event) => {
-      const { key } = event as KeyboardEvent;
-      if (key === 'm' || key === ' ') this.devices.microphone.key();
-      else if (key === 'v') this.devices.video.key();
+    const onKey = (event: Event) => {
+      const { type, key, altKey, ctrlKey, metaKey, shiftKey } = event as KeyboardEvent;
+      // With one of these it is a shortcut of something else, which Element Call leaves alone.
+      if (altKey || ctrlKey || metaKey || shiftKey) return;
+      // The space bar is held to talk: letting go of it means something too.
+      if (key === ' ' || (key === 'm' && type === 'keydown')) this.devices.microphone.key();
+      else if (key === 'v' && type === 'keydown') this.devices.video.key();
     };
-    // Letting go of the space bar ends push-to-talk.
-    const onKeyUp = (event: Event) => {
-      if ((event as KeyboardEvent).key === ' ') this.devices.microphone.key();
-    };
-    page.addEventListener('keydown', onKeyDown, true);
-    page.addEventListener('keyup', onKeyUp, true);
+    page.addEventListener('keydown', onKey, true);
+    page.addEventListener('keyup', onKey, true);
     const look = () => {
-      this.applySound();
+      // Someone who comes brings a sound of their own, which is not heard either.
+      if (!this.hears) this.applySound();
       this.changed();
     };
+    // A radio button that is chosen changes nothing that an observer sees.
+    page.addEventListener('change', look, true);
     const observer = new MutationObserver(look);
     observer.observe(page, {
       childList: true,
@@ -127,8 +126,9 @@ export class CallControl {
     });
     this.stopObserving = () => {
       observer.disconnect();
-      page.removeEventListener('keydown', onKeyDown, true);
-      page.removeEventListener('keyup', onKeyUp, true);
+      page.removeEventListener('keydown', onKey, true);
+      page.removeEventListener('keyup', onKey, true);
+      page.removeEventListener('change', look, true);
     };
     look();
   }
@@ -140,25 +140,32 @@ export class CallControl {
 
   /** Element Call says what the devices do now. */
   onMediaState(event: CustomEvent<ElementMediaStateDetail>): void {
+    if (!this.reported) {
+      // Its first word comes before it has looked for devices, and says that
+      // all are off. That is no news of them: it is told how they shall be.
+      this.reported = true;
+      const { microphone, video } = this.devices;
+      this.tell({ audio_enabled: microphone.asked, video_enabled: video.asked });
+      this.applySound();
+      return;
+    }
     const data: ElementMediaStatePayload = event.detail.data ?? {};
     const refused: ElementMediaStatePayload = {};
+    const spoke = this.microphone;
     (['microphone', 'video'] as const).forEach((name) => {
       const on = data[FIELD[name]];
       if (typeof on !== 'boolean') return;
       if (this.devices[name].report(on)) refused[FIELD[name]] = false;
     });
-    // The microphone turned on with its key brings the sound back, as its button does.
-    if (data.audio_enabled && this.microphone && !this.hears && this.devices.microphone.choice) {
-      this.hear(true);
-    }
     if (Object.keys(refused).length > 0) this.tell(refused);
+    // Who begins to speak hears again. That the microphone is still on, said
+    // on the occasion of something else, brings no sound back.
+    if (this.microphone && !spoke) this.hear(true);
     this.changed();
   }
 
   async toggleMicrophone(): Promise<void> {
-    const on = !this.microphone;
-    if (on) this.hear(true);
-    await this.turn('microphone', on);
+    await this.turn('microphone', !this.microphone);
   }
 
   async toggleVideo(): Promise<void> {
@@ -168,8 +175,7 @@ export class CallControl {
   /** Who hears nobody is not heard either; hearing again leaves the microphone off. */
   toggleSound(): void {
     this.hear(!this.hears);
-    const { microphone } = this.devices;
-    if (!this.hears && (microphone.on || microphone.choice)) this.turn('microphone', false);
+    if (!this.hears && this.microphone) this.turn('microphone', false);
   }
 
   setScreenshareOffered(offered: boolean): void {
@@ -185,12 +191,6 @@ export class CallControl {
 
   toggleScreenshare(): void {
     this.find(SHARE)?.click();
-  }
-
-  /** How the people in the call are laid out now, where that can be chosen. */
-  get layout(): CallLayout | undefined {
-    if (this.find<HTMLInputElement>(layoutInput('spotlight'))?.checked) return 'spotlight';
-    return this.find<HTMLInputElement>(layoutInput('grid'))?.checked ? 'grid' : undefined;
   }
 
   setLayout(layout: CallLayout): void {
@@ -245,24 +245,17 @@ export class CallControl {
   }
 
   private changed() {
-    const share = this.find(`${FOOTER} ${SHARE}`);
+    // There is Share only where the call offers it, goes on, and Element Call has it itself.
+    const share = this.shareOffered && !this.leaving ? this.find(SHARE) : undefined;
     const next: CallControlSnapshot = {
       microphone: this.microphone,
       video: this.video,
       sound: this.hears,
-      sharing: screenshareAvailable(this.shareOffered, this.leaving, !!share)
-        ? share?.dataset.kind === 'primary'
-        : undefined,
+      sharing: share ? share.dataset.kind === 'primary' : undefined,
+      spotlight: this.find<HTMLInputElement>(layoutInput('spotlight'))?.checked ?? false,
     };
-    const before = this.snapshot;
-    if (
-      before.microphone === next.microphone &&
-      before.video === next.video &&
-      before.sound === next.sound &&
-      before.sharing === next.sharing
-    ) {
-      return;
-    }
+    const parts = Object.keys(next) as (keyof CallControlSnapshot)[];
+    if (parts.every((part) => this.snapshot[part] === next[part])) return;
     this.snapshot = next;
     this.listeners.forEach((listener) => listener());
   }

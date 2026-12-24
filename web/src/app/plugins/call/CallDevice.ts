@@ -10,11 +10,6 @@ export class CallDevice {
 
   private wanted: boolean;
 
-  /** It was on, and went off without the user: unplugged, or taken by another app. */
-  private lost = false;
-
-  private wasOn = false;
-
   /** When the user pressed Element Call's own key for it. */
   private keyAt: number | undefined;
 
@@ -23,15 +18,19 @@ export class CallDevice {
     this.wanted = on;
   }
 
-  /** Whether the call's next frame begins with it on. */
+  /** What the user has it at, whether or not Element Call has come to it yet. */
+  get asked(): boolean {
+    return this.wanted;
+  }
+
+  /** Whether the call's next frame begins with it on: one that is gone, or was never confirmed, is off. */
   get choice(): boolean {
-    return this.wanted && !this.lost;
+    return this.wanted && this.on;
   }
 
   /** The user turns it on or off here. */
   ask(on: boolean): void {
     this.wanted = on;
-    this.lost = false;
     this.keyAt = undefined;
   }
 
@@ -40,16 +39,14 @@ export class CallDevice {
     this.keyAt = Date.now();
   }
 
-  /** Takes Element Call's report; true when it is on though the user has it off. */
+  /** Takes Element Call's report; true when it came on though the user has it off. */
   report(on: boolean): boolean {
+    if (on === this.on) return false;
     const byKey = this.keyAt !== undefined && Date.now() - this.keyAt < KEY_PATIENCE_MS;
+    this.keyAt = undefined;
     if (on && !this.wanted && !byKey) return true;
-    if (on !== this.on) {
-      if (byKey) this.ask(on);
-      this.on = on;
-      this.lost = !on && this.wanted && this.wasOn;
-    }
-    this.wasOn ||= on;
+    if (byKey) this.wanted = on;
+    this.on = on;
     return false;
   }
 }
