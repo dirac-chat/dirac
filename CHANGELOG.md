@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A Dirac server knows a browser by the last address its proxy gives, also when the proxy adds a line of its own, as HAProxy does. The server's README says what a proxy has to do.
 - Signing out of a Dirac server closes every tab of that browser, also one that is just connecting, and ends the call that browser is in.
 - When the disk of a Dirac server is full as you sign out, the server says that it could not write that down yet, and does so once it can. The same goes for a sign-in, which then lasts across a restart.
+- The example `compose.yaml` now keeps the newest 50 MB of each service's log and runs the Dirac server without privileges it does not need. To have this on your server, take over the new lines (`cap_drop`, `security_opt` and `logging`).
 
 ### Everything else
 
