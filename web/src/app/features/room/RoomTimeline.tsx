@@ -1639,6 +1639,8 @@ export function RoomTimeline({
   // scrollbar, keys pressed in it: what can move it), and where the view
   // last was at the bottom.
   const scrollInputAtRef = useRef(-Infinity);
+  /** Whether that was a wheel turned down, which moves no view up. */
+  const wheeledDownRef = useRef(false);
 
   // A load that failed is not asked again by itself before its wait
   // (`loadFailure`) is over: what asks for more (the view not
@@ -1848,8 +1850,9 @@ export function RoomTimeline({
   useEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return undefined;
-    return watchTimelineScrollInput(scroll, () => {
+    return watchTimelineScrollInput(scroll, (event) => {
       scrollInputAtRef.current = performance.now();
+      wheeledDownRef.current = event.type === 'wheel' && (event as WheelEvent).deltaY > 0;
       // At the very top or bottom a scroll moves nothing, and nothing else
       // asks again for what failed to load.
       if (backFailureRef.current || forwardFailureRef.current) checkLoadOlderRef.current();
@@ -1918,10 +1921,11 @@ export function RoomTimeline({
       // Moved up from the bottom by the user, if only a little (to read a
       // line the bottom cuts off): the view stops following, and follows
       // again only once scrolled back to the very bottom.
-      const movedUp =
+      const isUp =
         performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS &&
         !!pinned &&
         scroll.scrollTop < pinned.top - 1;
+      const movedUp = isUp && !wheeledDownRef.current;
       // The bottom of the mounted rows is the newest message only when the
       // window reaches the newest loaded row.
       const atBottom =
@@ -1941,7 +1945,15 @@ export function RoomTimeline({
         followingRef.current &&
         rangeRef.current.end === allRowsRef.current.length &&
         (scrolled ? keptPlace && resized : resized || (keptPlace && grew));
-      if (pushedOff) {
+      // Firefox moves the view up once more by what the rows got shorter as
+      // the wheel is turned down at their end.
+      const takenUp =
+        isUp &&
+        !atMountedEnd(scroll, 2) &&
+        wheeledDownRef.current &&
+        followingRef.current &&
+        rangeRef.current.end === allRowsRef.current.length;
+      if (pushedOff || takenUp) {
         pinToBottom(scroll);
       } else if (atBottom !== followingRef.current) setFollowingState(atBottom);
       if (atBottom) notePinned(scroll);

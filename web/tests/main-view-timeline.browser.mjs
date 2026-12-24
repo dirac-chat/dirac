@@ -333,6 +333,48 @@ await mainViewSuite((check) => {
         );
       }
     );
+
+    // Firefox moves the view up a second time by what the rows got shorter, if
+    // the wheel is turned meanwhile. Any browser is made to do so here.
+    check(
+      `the wheel turned down at the newest message leaves the view there${on}`,
+      { screen },
+      async (view) => {
+        await view.openRoom('Trail Notes');
+        await view.sees(view.message('Trail note 260'));
+        await view.settled('Trail note');
+        const left = () =>
+          view.timeline.evaluate((scroll) =>
+            Math.round(
+              scroll.firstElementChild.getBoundingClientRect().bottom -
+                scroll.getBoundingClientRect().bottom
+            )
+          );
+        const moveUp = (by) =>
+          view.timeline.evaluate(
+            (scroll, px) => scroll.scrollBy({ top: -px, behavior: 'instant' }),
+            by
+          );
+        assert.equal(await left(), 0);
+        await view.wheel(300);
+        await moveUp(38);
+        await eventually(left, 0, 'back at the newest message');
+        await view.wheel(300);
+        await moveUp(120);
+        await eventually(left, 0, 'back there from further up');
+        await view.world('push', TRAIL, {
+          id: '$last',
+          sender: '@ada:example.org',
+          text: 'The last',
+        });
+        await view.sees(view.message('The last'), 'the view still follows');
+        await eventually(left, 0, 'nothing is left below it');
+        // Turned up, the view goes where the wheel takes it.
+        await view.wheel(-30);
+        await view.settled('Trail note');
+        assert.ok((await left()) > 2, 'the view stays where the wheel brought it');
+      }
+    );
   });
 
   // WebKit on a Mac (the app there, and Safari) tells the page what it

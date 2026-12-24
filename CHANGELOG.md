@@ -101,6 +101,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
 - A text file or PDF that cannot be opened says so below its button. The button only turned red, and a hint said why if you moved the pointer away and back. The button also keeps the focus of the keyboard, so Enter tries again.
 - What the menu of a message offers holds still while it is open. When the message was sent, or got its first reaction, at that moment, another item moved under your pointer: a reaction stood where "Cancel Sending" had been. The menu closes when the message is deleted.
+- In Firefox, a message that arrives as you scroll down to the newest one is shown whole, and the chat goes on following. It could stop one line short.
 - The list of who reacted to a message follows its reactions while it is open. It kept showing those from when you opened it.
 - "View Source" opens at once and says that it is loading. It opened whenever your homeserver had answered, also over what you had opened meanwhile, such as the question whether to delete another message with the reason you were typing.
 - "Copy All" of a file or a source, and the ID of an event with the developer tools, say so when nothing was copied. They said "Copied".
