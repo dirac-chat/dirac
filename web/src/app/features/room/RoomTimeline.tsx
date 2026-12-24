@@ -1592,8 +1592,8 @@ export function RoomTimeline({
     };
   }, []);
   const pinToBottom = useCallback(
-    (scroll: HTMLElement) => {
-      place.toEnd();
+    (scroll: HTMLElement, keepsScroll = false) => {
+      place.toEnd(keepsScroll);
       notePinned(scroll);
     },
     [notePinned, place]
@@ -1658,7 +1658,11 @@ export function RoomTimeline({
     if (followingRef.current) {
       // Counted from the bottom the view stays there by itself, and a finger
       // that begins to move it is not to be held up.
-      if (!(place.fromBottom && place.moving)) pinToBottom(scroll);
+      // Nor is a turn of the wheel up, which the browser can have begun before
+      // it tells the page.
+      const wheeledDown =
+        wheeledDownRef.current && performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS;
+      if (!(place.fromBottom && place.moving)) pinToBottom(scroll, !wheeledDown && !place.unsure);
       return;
     }
     const eventAnchor = eventAnchorRef.current;

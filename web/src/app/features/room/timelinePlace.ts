@@ -282,13 +282,21 @@ export class TimelinePlace {
     return -scroll.scrollTop - this.space;
   }
 
-  toEnd() {
+  /**
+   * To the end of the rows. With `keepsScroll` only by as much as they grew or
+   * shrank: what the user has begun to scroll meanwhile, and the browser has
+   * not told yet, goes on.
+   */
+  toEnd(keepsScroll = false) {
     const { scroll } = this;
     if (!scroll) return;
     if (!this.fromBottom) {
       const from = scroll.scrollTop;
+      const by = scroll.scrollHeight - scroll.clientHeight - from;
+      if (keepsScroll && Math.abs(by) < 1) return;
       this.forgetMove();
-      scrollToBottom(scroll, 'instant');
+      if (keepsScroll) scrollWithRows(scroll, by);
+      else scrollToBottom(scroll, 'instant');
       this.watchMove(from);
       return;
     }

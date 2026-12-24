@@ -267,7 +267,11 @@ await mainViewSuite((check) => {
       await view.world('delayRows', TRAIL, null);
       await view.openRoom('Trail Notes');
       await view.sees(view.message('Trail note 260'));
-      await view.wheel(-20_000);
+      // What Playwright turns as the room takes in its rows is lost in Firefox.
+      await eventually(async () => {
+        await view.wheel(-20_000);
+        return (await older.count()) === 0 || view.inSight(older);
+      }, true);
       await older.waitFor({ state: 'detached' });
       assert.equal((await view.asked('timeline.paginate')).length, 3, 'nothing is asked again');
     });
@@ -519,6 +523,48 @@ await mainViewSuite((check) => {
     await view.page.waitForTimeout(300);
     assert.ok((await left()) > 5, `not by the wheel: ${await left()}`);
   });
+
+  // Firefox begins to scroll before it tells the page of the wheel, and drops
+  // that if the page sets the position meanwhile. Any browser is made to do so here.
+  [true, false].forEach((told) =>
+    check(
+      `a wheel turned up as a message comes is not lost, ${told ? 'told' : 'not told'} of before`,
+      {},
+      async (view) => {
+        await view.openRoom('Trail Notes');
+        await view.sees(view.message('Trail note 260'));
+        await view.settled('Trail note');
+        const turn = () =>
+          view.timeline.evaluate((scroll) =>
+            scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true }))
+          );
+        await view.timeline.evaluate((element) => {
+          const scroll = element;
+          const { scrollTo } = scroll;
+          scroll.scrollTo = (...to) => {
+            scroll.setAttribute('data-turn', 'lost');
+            scrollTo.apply(scroll, to);
+          };
+          scroll.setAttribute('data-turn', 'begun');
+        });
+        if (told) await turn();
+        const push = (id, text) =>
+          view.world('push', TRAIL, { id, sender: '@ada:example.org', text });
+        await push('$new', 'Just now');
+        await view.message('Just now').waitFor({ state: 'attached' });
+        assert.equal(await view.timeline.getAttribute('data-turn'), 'begun', 'the turn goes on');
+        if (!told) await turn();
+        await view.timeline.evaluate((scroll) =>
+          scroll.scrollBy({ top: -300, behavior: 'instant' })
+        );
+        await view.button('Jump to Latest').waitFor();
+        const before = await view.settled('Trail note');
+        await push('$next', 'And now');
+        await view.message('And now').waitFor({ state: 'attached' });
+        assert.deepEqual(await view.settled('Trail note'), before, 'what is read does not move');
+      }
+    )
+  );
 
   // WebKit on a Mac (the app there, and Safari) tells the page what it
   // scrolled before the page moved the view only after that, and corrects this
