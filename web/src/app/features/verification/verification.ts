@@ -1,5 +1,6 @@
 import { BackendError } from '../../../backend/client';
 import { DeviceOnly, Verification } from '../../../backend/protocol.gen';
+import { nameInWords } from '../../utils/nameInWords';
 
 /** Under way: not done, in full or for the device only, nor canceled. */
 export const isLive = (verification: Pick<Verification, 'phase'>): boolean =>
@@ -44,6 +45,6 @@ export const otherDeviceLabel = (
   verification: Pick<Verification, 'otherDeviceId' | 'otherDeviceName'>
 ): string => {
   const { otherDeviceId, otherDeviceName } = verification;
-  if (otherDeviceName && otherDeviceId) return `${otherDeviceName} (${otherDeviceId})`;
+  if (otherDeviceName && otherDeviceId) return `${nameInWords(otherDeviceName)} (${otherDeviceId})`;
   return otherDeviceName ?? otherDeviceId ?? 'Your other device';
 };

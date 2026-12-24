@@ -119,9 +119,60 @@ const withInlineVoidDeleteFix = (editor: Editor): Editor => {
   return editor;
 };
 
+/**
+ * A piece, such as an emoji or a mention, is a stop of its own for the arrow
+ * keys, and Slate drops what is written on one. It is written beside it, where
+ * the caret is seen: before an emoji or a mention, and behind a command.
+ */
+const withWritingBesidePieces = (editor: Editor): Editor => {
+  const { insertText, insertNode, insertFragment, insertBreak, insertSoftBreak, insertData } =
+    editor;
+  const stepOffPiece = () => {
+    const { selection, marks } = editor;
+    if (!selection || !Range.isCollapsed(selection)) return;
+    const piece = Editor.void(editor, { at: selection });
+    if (!piece || !editor.isInline(piece[0])) return;
+    const [element, path] = piece;
+    const beside =
+      element.type === BlockType.Command
+        ? Editor.start(editor, Path.next(path))
+        : Editor.end(editor, Path.previous(path));
+    Transforms.select(editor, beside);
+    // A format chosen on the piece is for what is written now.
+    editor.marks = marks;
+  };
+  editor.insertText = (text, options) => {
+    if (!options?.at) stepOffPiece();
+    insertText(text, options);
+  };
+  editor.insertNode = (node, options) => {
+    if (!options?.at) stepOffPiece();
+    insertNode(node, options);
+  };
+  editor.insertFragment = (fragment, options) => {
+    if (!options?.at) stepOffPiece();
+    insertFragment(fragment, options);
+  };
+  editor.insertBreak = () => {
+    stepOffPiece();
+    insertBreak();
+  };
+  editor.insertSoftBreak = () => {
+    stepOffPiece();
+    insertSoftBreak();
+  };
+  editor.insertData = (data) => {
+    stepOffPiece();
+    insertData(data);
+  };
+  return editor;
+};
+
 const createRoomEditor = (): Editor =>
   withMentionServers(
-    withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))))
+    withWritingBesidePieces(
+      withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))))
+    )
   );
 
 export const useEditor = (scope?: string): Editor => {

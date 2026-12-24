@@ -84,17 +84,6 @@ export const Blurred = style({
   selectors: { '&[data-colorless=true]': { opacity: 0.5, filter: 'blur(22px)' } },
 });
 
-export const Banner = style({
-  ...fill,
-  inset: 0,
-  width: '100%',
-  height: '100%',
-  objectFit: 'cover',
-  opacity: 0,
-  selectors: { '&[data-drawn=true]': { opacity: 1 } },
-  '@media': { [moves]: { transition: 'opacity 150ms ease-out' } },
-});
-
 export const Plates = style({
   position: 'absolute',
   top: toRem(8),

@@ -305,6 +305,9 @@ export default defineConfig(({ mode }) => ({
     }),
   ],
   optimizeDeps: {
+    // Without this, every HTML file below this directory is an entry, also that
+    // of another checkout kept there, whose packages then get mixed with ours.
+    entries: ['index.html', 'tests/*.html'],
     // Found late, inside a worker and in generated styles. Naming them here
     // keeps the dev server from reloading the page when they are first used.
     include: [

@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dirac_protocol::settings::{SettingsNote, SettingsPart, part_of};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -89,20 +90,39 @@ impl Reader {
     }
 }
 
+/// Whether an entry can stand in `part`. One of another version may be there
+/// that knew the name elsewhere, or not at all; it must not take an encrypted
+/// setting into an open event, nor what stood in an open one into those.
+fn belongs(name: &str, part: SettingsPart) -> bool {
+    part_of(name).is_none_or(|its| its == part)
+}
+
 impl Record {
+    /// The record of a device that lost the one it had.
+    pub fn started_over() -> Self {
+        Self {
+            note: Some(SettingsNote::StartedOver),
+            ..Self::default()
+        }
+    }
+
     /// Reads what was stored of a record, and says whether that was all of
     /// it.
     pub fn read(stored: Value) -> (Self, bool) {
+        if !stored.is_object() {
+            return (Self::started_over(), false);
+        }
         let mut reader = Reader { whole: true };
         let from = &mut reader.object(Some(stored));
         let private = from.remove("private").map(|seen| reader.one(seen));
-        let record = Self {
+        let mut record = Self {
             known: reader.each(from.remove("known"), Reader::doc),
             device: reader.each(from.remove("device"), Reader::device),
             waiting: reader.each(from.remove("waiting"), Reader::one),
             repairs: reader.each(from.remove("repairs"), Reader::one),
             offered: reader.set(from.remove("offered")),
             giving: reader.set(from.remove("giving")),
+            ours: reader.set(from.remove("ours")),
             private: match private {
                 // Something was seen of them, and what is not known.
                 Some(seen) => seen.unwrap_or(Seen::Shut),
@@ -112,6 +132,14 @@ impl Record {
             new_here: reader.field(from, "new_here"),
             reset: reader.field(from, "reset"),
         };
+        for doc in record.known.values_mut() {
+            for (part, entries) in &mut doc.parts {
+                entries.retain(|name, _| belongs(name, *part));
+            }
+        }
+        for (part, device) in &mut record.device {
+            device.entries.retain(|name, _| belongs(name, *part));
+        }
         (record, reader.whole && from.is_empty())
     }
 }

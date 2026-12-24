@@ -15,8 +15,10 @@
 //!   push or the app's return is the next try.
 //! - The app coming to the front during it just goes on with it.
 //! - A completed one is followed by no other for [`BETWEEN`].
-//! - It never runs without a position: the homeserver would put everything
-//!   together from the start, and go on with that after the sync ended.
+//! - It never asks without a position (`RoomListService::may_start_over`):
+//!   the homeserver would put everything together from the start, and go on
+//!   with that after the sync ended. The encryption sync may: that costs
+//!   little.
 //! - It tells the user nothing ([`Active::syncs_in_front`]): what is news is
 //!   for the pushes to say, each by its own event. What was read elsewhere
 //!   is still taken down. Nor does it do what an open app does with a sync:
@@ -46,11 +48,6 @@ const ROOMS: usize = 20;
 /// an answer, not of a request that failed.
 #[cfg(not(target_family = "wasm"))]
 const LOOK_EVERY: Duration = Duration::from_millis(100);
-
-/// The SDK waits this long at least for the answer to a request without a
-/// position (240 s), and never as long for any other (150 s at most).
-#[cfg(not(target_family = "wasm"))]
-const WITHOUT_POSITION: Duration = Duration::from_secs(180);
 
 /// A brief sync whose request has not gone out after this long is held back:
 /// the homeserver asked to be left alone, or may still be at work on an
@@ -271,6 +268,11 @@ pub(super) async fn follow(active: Arc<Active>, background: watch::Receiver<bool
                     // Before the first request, so that its answer counts.
                     active.client.was_away();
                 }
+                // Before it starts: one that may not start over sends nothing
+                // without a position, also where the SDK starts it again by
+                // itself.
+                let room_list = active.sync.room_list_service();
+                room_list.may_start_over(doing == Doing::Front);
                 if doing == Doing::Front {
                     active.briefly.named.lock().unwrap().clear();
                     active.timelines.subscribe_also_no_more();
@@ -593,7 +595,7 @@ mod native {
                 // found fault with, and says so in its state a moment later.
                 let ends =
                     was_turned_down(&health.room_list, &before[0], since) && !self.ended.get();
-                if ends && self.position_unknown() {
+                if health.room_list.lacks_position || (ends && self.position_unknown()) {
                     return BriefSync::NoPosition;
                 }
                 match state {
@@ -621,12 +623,6 @@ mod native {
                 let held_back = ran.is_some_and(|at: Instant| at.elapsed() > HELD_BACK);
                 if held_back && !ends && health.room_list.phase == SyncPhase::Stopped {
                     return BriefSync::Failed;
-                }
-                if health.room_list.acts_by.is_some_and(|by| {
-                    health.room_list.phase == SyncPhase::Waiting
-                        && by.saturating_duration_since(Instant::now()) > WITHOUT_POSITION
-                }) {
-                    return BriefSync::NoPosition;
                 }
                 while let Some(rooms) = next_update(&mut updates) {
                     for (room_id, update) in rooms.joined {
@@ -1096,6 +1092,9 @@ mod tests {
             asked: Vec<(bool, Value)>,
             /// Whether the encryption sync's position is known no more.
             forgot: bool,
+            /// Whether the room list's is, until it is asked without one: a
+            /// homeserver that keeps them in memory was started again.
+            forgot_rooms: bool,
             /// Whether the encryption sync, with nothing to be told, is
             /// answered only once its long poll is over.
             quiet: bool,
@@ -1155,6 +1154,13 @@ mod tests {
                     server
                         .asked
                         .push((position.is_some(), request.body.clone()));
+                    if server.forgot_rooms && position.is_some() {
+                        return Some((
+                            400,
+                            json!({ "errcode": "M_UNKNOWN_POS", "error": "no such position" }),
+                        ));
+                    }
+                    server.forgot_rooms = false;
                 } else if position.is_none() {
                     server.forgot = false;
                 } else if server.forgot {
@@ -1354,7 +1360,10 @@ mod tests {
                     "beside the sync: {request}"
                 );
             }
-            // No other so soon, whatever comes, and nothing runs on.
+            // No other so soon, whatever comes, and nothing runs on. The last
+            // request of the one that ended, given up with it, may only now
+            // reach the homeserver.
+            matrix_sdk::sleep::sleep(Duration::from_millis(500)).await;
             let asked = signed.asked();
             signed.pushed("$third").await;
             assert_eq!(signed.sync().await, BriefSync::Recent);
@@ -1463,20 +1472,33 @@ mod tests {
             signed.end().await;
         }
 
-        /// Without a position only the open app syncs.
+        /// Without a position only the open app syncs: the homeserver would
+        /// put everything together from the start, for every device that gets
+        /// a push after it was started again. Not even one such request goes
+        /// out from the background.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_lost_position_waits_for_the_app() {
             let signed = away().await;
             signed.pushed("$second").await;
-            signed.server.lock().unwrap().refuses = Some((
-                400,
-                json!({ "errcode": "M_UNKNOWN_POS", "error": "no such position" }),
-            ));
-            assert_eq!(signed.sync().await, BriefSync::NoPosition);
-            signed.server.lock().unwrap().refuses = None;
+            signed.server.lock().unwrap().forgot_rooms = true;
             let asked = signed.asked();
+            let with_position = || {
+                let server = signed.server.lock().unwrap();
+                server.asked[asked..]
+                    .iter()
+                    .map(|(has, _)| *has)
+                    .collect::<Vec<_>>()
+            };
             assert_eq!(signed.sync().await, BriefSync::NoPosition);
-            assert_eq!(signed.asked(), asked, "asked again without a position");
+            assert_eq!(with_position(), [true], "asked without a position");
+            assert!(signed.active.lost_position().await);
+            assert_eq!(signed.sync().await, BriefSync::NoPosition);
+            // Nor where nothing says that the position was lost: the process
+            // ended before that was written.
+            let store = signed.active.client.state_store();
+            store.remove_custom_value(LOST_POSITION).await.unwrap();
+            assert_eq!(signed.sync().await, BriefSync::NoPosition);
+            assert_eq!(with_position(), [true], "asked without a position");
             assert!(signed.active.lost_position().await);
 
             signed.account.set_background(false);
@@ -1484,11 +1506,79 @@ mod tests {
                 !signed.active.lost_position().await
             })
             .await;
-            assert!(!signed.server.lock().unwrap().asked[asked].0);
+            assert_eq!(with_position()[..2], [true, false]);
+            // It has a position from the answer on, which is taken in after.
+            until("the message", async || signed.has("$second").await).await;
             signed.leave().await;
             signed.pushed("$third").await;
             assert_eq!(signed.sync().await, BriefSync::Completed);
             assert!(signed.has("$third").await);
+            signed.end().await;
+        }
+
+        /// The app opened while a brief sync has no position asks at once.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_app_opens_into_one_without_a_position() {
+            let signed = away().await;
+            signed.pushed("$second").await;
+            signed.server.lock().unwrap().forgot_rooms = true;
+            let asked = signed.asked();
+            let syncing = spawn({
+                let active = signed.active.clone();
+                async move {
+                    active
+                        .sync_briefly(Instant::now() + Duration::from_secs(10))
+                        .await
+                }
+            });
+            until("a request", async || signed.asked() > asked).await;
+            signed.account.set_background(false);
+            let outcome = syncing.await.unwrap();
+            assert!(
+                matches!(outcome, BriefSync::InFront | BriefSync::NoPosition),
+                "{outcome:?}"
+            );
+            until("the message", async || signed.has("$second").await).await;
+            assert_eq!(signed.doing(), Doing::Front);
+            signed.end().await;
+        }
+
+        /// A position the homeserver does not know is counted as a failure
+        /// a moment before the state of the room list's sync says what it
+        /// was. A look in between is no word of an ordinary failure, after
+        /// which the next push would try again.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_lost_position_is_no_failure_before_the_sync_says_why() {
+            let signed = away().await;
+            signed.pushed("$second").await;
+            signed.server.lock().unwrap().forgot_rooms = true;
+            let failed = || signed.active.sync.health().room_list.failed;
+            let before = failed();
+            // While this is read, the sync cannot say anything.
+            let state = signed.active.sync.room_list_service().state();
+            let read = state.read();
+            let syncing = spawn({
+                let active = signed.active.clone();
+                async move {
+                    active
+                        .sync_briefly(Instant::now() + Duration::from_secs(10))
+                        .await
+                }
+            });
+            // This thread runs no other task, and what waits for the state
+            // meanwhile may hold up the timers.
+            let until = Instant::now() + Duration::from_secs(8);
+            while failed() == before {
+                assert!(Instant::now() < until, "nothing failed");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // Many looks long.
+            std::thread::sleep(LOOK_EVERY * 10);
+            let early = syncing.is_finished();
+            drop(read);
+            assert_eq!(syncing.await.unwrap(), BriefSync::NoPosition);
+            assert!(!early, "it was known before the sync said why");
+            assert!(signed.active.lost_position().await);
             signed.end().await;
         }
 

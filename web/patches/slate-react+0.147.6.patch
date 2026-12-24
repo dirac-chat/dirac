@@ -1,39 +1,112 @@
 diff --git a/node_modules/slate-react/dist/index.es.js b/node_modules/slate-react/dist/index.es.js
-index a847c87..cbc103d 100644
+index a847c87..77edf91 100644
 --- a/node_modules/slate-react/dist/index.es.js
 +++ b/node_modules/slate-react/dist/index.es.js
-@@ -3084,10 +3084,30 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3084,10 +3084,103 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
      isDraggingInternally: false,
      isTabbing: false,
      pendingSelection: null,
 +    seenDomSelection: null,
++    shownSelection: null,
++    nativeInsertion: null,
++    replacedDuringInsertion: false,
      isUpdatingSelection: false,
      latestElement: null,
      hasMarkPlaceholder: false
    }), []);
-+  // Dirac patch: a selection the user changed since the last drawing, of which
-+  // `selectionchange` has not told yet, is kept as if it had: this drawing would
-+  // put the old one back. Read here, before the drawing touches the page.
-+  if (!IS_ANDROID && !readOnly && ref.current && EDITOR_TO_ELEMENT.get(editor) === ref.current && previousSelection.current === editor.selection && previousChildren.current === editor.children && deferredOperations.current.length === 0 && !state.isDraggingInternally && !ReactEditor.isComposing(editor) && !IS_NODE_MAP_DIRTY.get(editor)) {
++  // Dirac patch: what the user selected on the page since the editor last looked
++  // at it, of which `selectionchange` has not told yet, if anything. Only while
++  // the page shows the editor's text and had shown its selection.
++  const readMovedSelection = () => {
++    if (IS_ANDROID || readOnly || !ref.current || EDITOR_TO_ELEMENT.get(editor) !== ref.current || state.shownSelection !== editor.selection || previousChildren.current !== editor.children || deferredOperations.current.length > 0 || state.isDraggingInternally || ReactEditor.isComposing(editor)) {
++      return null;
++    }
 +    const root = ReactEditor.findDocumentOrShadowRoot(editor);
 +    const domSelection = root.activeElement === ref.current ? getSelection(root) : null;
-+    if (domSelection && !isSameDomSelection(state.seenDomSelection, domSelection) && ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) && ReactEditor.hasTarget(editor, domSelection.focusNode)) {
-+      const range = ReactEditor.toSlateRange(editor, domSelection, {
-+        exactMatch: false,
-+        suppressThrow: true
-+      });
-+      if (range && !(editor.selection && Range.equals(range, editor.selection))) {
-+        state.pendingSelection = {
-+          range,
-+          basedOn: editor.selection
-+        };
-+      }
++    if (!domSelection || isSameDomSelection(state.seenDomSelection, domSelection) || !ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) || !ReactEditor.hasTarget(editor, domSelection.focusNode)) {
++      return null;
 +    }
++    const range = ReactEditor.toSlateRange(editor, domSelection, {
++      exactMatch: false,
++      suppressThrow: true
++    });
++    return range && !(editor.selection && Range.equals(range, editor.selection)) ? {
++      range,
++      points: domSelectionPoints(domSelection)
++    } : null;
++  };
++  // Dirac patch: whether the page shows the text the editor holds: as drawn last,
++  // or with letters the browser has put in itself since.
++  const isShownAsHeld = () => previousChildren.current === editor.children || !!state.nativeInsertion && state.nativeInsertion.children === editor.children;
++  // Dirac patch: gives the editor the letter the browser put on the page itself.
++  const settleNativeInsertion = () => {
++    const shownBefore = isShownAsHeld();
++    const operations = deferredOperations.current;
++    deferredOperations.current = [];
++    const nativeInsertion = lastNativeInsertion.current;
++    lastNativeInsertion.current = null;
++    for (const op of operations) {
++      op();
++    }
++    if (!nativeInsertion) {
++      return;
++    }
++    const {
++      point,
++      text,
++      domNode,
++      domOffset,
++      domText,
++      char
++    } = nativeInsertion;
++    const node = Node.getIf(editor, point.path);
++    if (Text$1.isText(node) && node.text === text && domNode.isConnected && domNode.data === domText.slice(0, domOffset) + char + domText.slice(domOffset)) {
++      domNode.deleteData(domOffset, char.length);
++      if (editor.selection && Range.isCollapsed(editor.selection) && Point.equals(editor.selection.anchor, point)) {
++        var _getSelection;
++        (_getSelection = getSelection(ReactEditor.findDocumentOrShadowRoot(editor))) === null || _getSelection === void 0 || _getSelection.collapse(domNode, domOffset);
++      }
++      return;
++    }
++    if (shownBefore && Text$1.isText(node) && node.text === text.slice(0, point.offset) + char + text.slice(point.offset)) {
++      state.nativeInsertion = {
++        children: editor.children,
++        domNode,
++        path: point.path
++      };
++    }
++  };
++  const settleNative = useRef(null);
++  settleNative.current = {
++    isShownAsHeld,
++    settleNativeInsertion
++  };
++  const takeMovedSelection = useRef(null);
++  takeMovedSelection.current = () => {
++    const moved = readMovedSelection();
++    if (moved) {
++      state.pendingSelection = null;
++      state.seenDomSelection = moved.points;
++      const isNodeMapDirty = IS_NODE_MAP_DIRTY.get(editor);
++      Transforms.select(editor, moved.range);
++      // Selecting what the page shows leaves the map of it as good as it was.
++      IS_NODE_MAP_DIRTY.set(editor, isNodeMapDirty);
++      state.shownSelection = editor.selection;
++    }
++  };
++  // It is kept as if the page had told of it: this drawing would put the old one
++  // back. Read here, before the drawing touches the page.
++  const movedBeforeDrawing = readMovedSelection();
++  if (movedBeforeDrawing) {
++    state.pendingSelection = {
++      range: movedBeforeDrawing.range,
++      basedOn: editor.selection
++    };
 +  }
    // The autoFocus TextareaHTMLAttribute doesn't do anything on a div, so it
    // needs to be manually focused.
    //
-@@ -3153,6 +3173,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3153,6 +3246,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        if (!domSelection) {
          return Transforms.deselect(editor);
        }
@@ -41,7 +114,25 @@ index a847c87..cbc103d 100644
        const {
          anchorNode,
          focusNode
-@@ -3219,11 +3240,16 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3172,6 +3266,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+               restoreDomSelection(editor, domSelection, state);
+             } else {
+               Transforms.select(editor, range);
++              state.shownSelection = editor.selection;
+             }
+           } else {
+             androidInputManager === null || androidInputManager === void 0 || androidInputManager.handleUserSelect(range);
+@@ -3186,6 +3281,9 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+   }, 100), [editor, readOnly, state]);
+   const scheduleOnDOMSelectionChange = useMemo(() => debounce(onDOMSelectionChange, 0), [onDOMSelectionChange]);
+   const flushDOMSelectionChange = useCallback(() => {
++    // Dirac patch: also right after the editor itself moved the caret, where
++    // `onDOMSelectionChange` does not look at the page.
++    takeMovedSelection.current();
+     const root = ReactEditor.toDOMNode(editor, editor).getRootNode();
+     scheduleOnDOMSelectionChange.flush();
+     if (!(IS_WEBKIT && root instanceof ShadowRoot)) {
+@@ -3219,11 +3317,16 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
      const scrollForNavigation = pendingNavigationScroll.current;
      pendingNavigationScroll.current = false;
      const selectionChangedByInput = (scrollForInput && previousChildren.current !== editor.children || scrollForNavigation) && !!selection && (!previousSelection.current || !Range.equals(previousSelection.current, selection));
@@ -59,7 +150,7 @@ index a847c87..cbc103d 100644
        return;
      }
      const setDomSelection = forceChange => {
-@@ -3232,6 +3258,20 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3232,6 +3335,26 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        if (!selection && !hasDomSelection) {
          return;
        }
@@ -77,10 +168,16 @@ index a847c87..cbc103d 100644
 +          return;
 +        }
 +      }
++      // Dirac patch: see `selectionWithinText`.
++      const within = selection && !IS_ANDROID && ReactEditor.hasRange(editor, selection) ? selectionWithinText(editor, selection) : selection;
++      if (within !== selection) {
++        Transforms.select(editor, within);
++        return;
++      }
        // Get anchorNode and focusNode
        const focusNode = domSelection.focusNode;
        let anchorNode;
-@@ -3327,6 +3367,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3327,6 +3450,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
            if (!el) {
              return;
            }
@@ -93,19 +190,88 @@ index a847c87..cbc103d 100644
            el.focus();
            setDomSelection(forceChange);
          };
-@@ -3351,6 +3397,11 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3351,6 +3480,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        }
      };
    });
-+  // Dirac patch: see `seenDomSelection` above.
++  // Dirac patch: see `readMovedSelection`.
 +  useIsomorphicLayoutEffect(() => {
++    state.shownSelection = editor.selection;
 +    const domSelection = ref.current && getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
 +    state.seenDomSelection = domSelection ? domSelectionPoints(domSelection) : null;
 +  });
    // Listen on the native `beforeinput` event to get real "Level 2" events. This
    // is required because React's `beforeinput` is fake and never really attaches
    // to the real event sadly. (2019/11/01)
-@@ -3948,7 +3999,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3392,6 +3527,16 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+       if (androidInputManagerRef.current) {
+         return androidInputManagerRef.current.handleDOMBeforeInput(event);
+       }
++      // Dirac patch: a letter the browser is putting in is on the page already
++      // when a replacement by the system comes before its `input` event. Drawn at
++      // once, which changes nothing on the page, the place it names is known.
++      if (deferredOperations.current.length > 0) {
++        settleNative.current.settleNativeInsertion();
++        state.replacedDuringInsertion = event.inputType === 'insertReplacementText';
++      }
++      if (previousChildren.current !== editor.children && settleNative.current.isShownAsHeld() && !ReactEditor.isComposing(editor)) {
++        ReactDOM.flushSync(forceRender);
++      }
+       // Some IMEs/Chrome extensions like e.g. Grammarly set the selection immediately before
+       // triggering a `beforeinput` expecting the change to be applied to the immediately before
+       // set selection.
+@@ -3911,28 +4056,29 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+       // and we can correctly compare DOM text values in components
+       // to stop rendering, so that browser functions like autocorrect
+       // and spellcheck work as expected.
+-      for (const op of deferredOperations.current) {
+-        op();
++      settleNative.current.settleNativeInsertion();
++      // Dirac patch: after a replacement of its own during an insertion, WebKit
++      // puts the caret back by counting letters, and miscounts beside an emoji.
++      // It is where the editor has it; not drawn yet, the drawing sees to that.
++      if (state.replacedDuringInsertion) {
++        state.replacedDuringInsertion = false;
++        const domSelection = getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++        const range = editor.selection && previousChildren.current === editor.children ? ReactEditor.resolveDOMRange(editor, editor.selection) : null;
++        if (domSelection && range && range.collapsed && !(domSelection.isCollapsed && domSelection.anchorNode === range.startContainer && domSelection.anchorOffset === range.startOffset)) {
++          domSelection.collapse(range.startContainer, range.startOffset);
++          state.seenDomSelection = domSelectionPoints(domSelection);
++        }
+       }
+-      deferredOperations.current = [];
+-      const nativeInsertion = lastNativeInsertion.current;
+-      lastNativeInsertion.current = null;
+-      if (nativeInsertion) {
+-        const {
+-          point,
+-          text,
+-          domNode,
+-          domOffset,
+-          domText,
+-          char
+-        } = nativeInsertion;
+-        const node = Node.getIf(editor, point.path);
+-        if (Text$1.isText(node) && node.text === text && domNode.isConnected && domNode.data === domText.slice(0, domOffset) + char + domText.slice(domOffset)) {
+-          domNode.deleteData(domOffset, char.length);
+-          if (editor.selection && Range.isCollapsed(editor.selection) && Point.equals(editor.selection.anchor, point)) {
+-            var _getSelection;
+-            (_getSelection = getSelection(ReactEditor.findDocumentOrShadowRoot(editor))) === null || _getSelection === void 0 || _getSelection.collapse(domNode, domOffset);
+-          }
++      // Dirac patch: a system that corrects what is written may change the page
++      // without telling beforehand. What is shown is what counts. An undo
++      // without the focus is repeated in the editor below.
++      const undoneBelow = !ReactEditor.isFocused(editor) && /^history/.test(event.nativeEvent.inputType);
++      if (!undoneBelow && !ReactEditor.isComposing(editor) && !event.nativeEvent.isComposing && settleNative.current.isShownAsHeld()) {
++        if (previousChildren.current !== editor.children) {
++          adoptShownText(editor, state.nativeInsertion.domNode, state.nativeInsertion.path);
++        } else {
++          const domSelection = getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++          if (domSelection) adoptShownText(editor, domSelection.anchorNode);
+         }
+       }
+       // COMPAT: Since `beforeinput` doesn't fully `preventDefault`,
+@@ -3948,7 +4094,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
          isEventHandled(event, attributes.onBlur);
          return;
        }
@@ -117,32 +283,94 @@ index a847c87..cbc103d 100644
          return;
        }
        // COMPAT: If the current `activeElement` is still the previous
-@@ -4355,6 +4409,21 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -4355,6 +4504,19 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
          if (ReactEditor.isComposing(editor) && (nativeEvent.isComposing === false || isDeletingInVoid(editor, nativeEvent))) {
            setComposing(false);
          }
-+        // Dirac patch: a key acts on what is selected on the page now, not on
-+        // what was up to a tenth of a second ago (see `onDOMSelectionChange`).
-+        const root = ReactEditor.findDocumentOrShadowRoot(editor);
-+        const domSelection = getSelection(root);
-+        if (!IS_ANDROID && domSelection && root.activeElement === ref.current && previousSelection.current === editor.selection && previousChildren.current === editor.children && !state.isUpdatingSelection && !state.isDraggingInternally && !ReactEditor.isComposing(editor) && !IS_NODE_MAP_DIRTY.get(editor) && !isSameDomSelection(state.seenDomSelection, domSelection) && ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) && ReactEditor.hasTarget(editor, domSelection.focusNode)) {
-+          const range = ReactEditor.toSlateRange(editor, domSelection, {
-+            exactMatch: false,
-+            suppressThrow: true
-+          });
-+          if (range && !(editor.selection && Range.equals(range, editor.selection))) {
-+            state.pendingSelection = null;
-+            state.seenDomSelection = domSelectionPoints(domSelection);
-+            Transforms.select(editor, range);
++        // Dirac patch: a key acts on what is on the page and selected there now.
++        // Keys without a pause between them come before the change of the last
++        // one is drawn, and before the page tells what it selected.
++        if (!IS_ANDROID && !ReactEditor.isComposing(editor)) {
++          const domSelection = getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++          // Nor does a field without a caret on the page take anything.
++          const lostCaret = !!editor.selection && !!domSelection && domSelection.rangeCount === 0;
++          if (previousChildren.current !== editor.children || state.shownSelection !== editor.selection || lostCaret) {
++            ReactDOM.flushSync(forceRender);
++          } else {
++            takeMovedSelection.current();
 +          }
 +        }
          if (isEventHandled(event, attributes.onKeyDown) || ReactEditor.isComposing(editor)) {
            return;
          }
-@@ -4665,6 +4734,19 @@ const isInSlateText = node => {
+@@ -4665,6 +4827,83 @@ const isInSlateText = node => {
    var _node$parentElement2;
    return isDOMNode(node) && node.nodeType === node.TEXT_NODE && !!((_node$parentElement2 = node.parentElement) !== null && _node$parentElement2 !== void 0 && _node$parentElement2.closest('[data-slate-string], [data-slate-zero-width]'));
  };
++// Dirac patch: a selection no further than the text it is in. One beyond it
++// cannot be put on the page, which leaves the field without a caret: WebKit and
++// Firefox then send it nothing but bare keys.
++const selectionWithinText = (editor, selection) => {
++  const within = point => {
++    const node = Node.getIf(editor, point.path);
++    return Text$1.isText(node) && point.offset > node.text.length ? {
++      path: point.path,
++      offset: node.text.length
++    } : point;
++  };
++  const anchor = within(selection.anchor);
++  const focus = within(selection.focus);
++  return anchor === selection.anchor && focus === selection.focus ? selection : {
++    anchor,
++    focus
++  };
++};
++// Dirac patch: takes over what the browser made of a text on its own, without
++// telling of it beforehand, as the system does when it corrects a word. Only
++// for a text that is on the page in one piece, and never in a box that is inert:
++// that one takes nothing, though Firefox lets a script write into it.
++const adoptShownText = (editor, domNode, knownPath) => {
++  const element = isTextDOMNode(domNode) && domNode.isConnected && domNode.parentElement && domNode.parentElement.closest('[data-slate-node="text"]');
++  if (!element || element.closest('[inert]') || !ReactEditor.hasDOMNode(editor, element, {
++    editable: true
++  }) || element.querySelectorAll('[data-slate-string], [data-slate-zero-width]').length !== 1 || !isInSlateText(domNode)) return;
++  const path = knownPath || ReactEditor.findPath(editor, ReactEditor.toSlateNode(editor, element));
++  const node = Node.getIf(editor, path);
++  if (!Text$1.isText(node) || Editor.void(editor, {
++    at: path
++  })) return;
++  const held = node.text;
++  let shown = domNode.parentElement.textContent.replace(/\uFEFF/g, '');
++  // The last line break of a text is drawn twice.
++  if (shown === `${held}\n` || shown.endsWith('\n') && !held.endsWith('\n')) shown = shown.slice(0, -1);
++  if (shown === held) return;
++  let start = 0;
++  while (start < held.length && start < shown.length && held[start] === shown[start]) start += 1;
++  let end = 0;
++  while (end < held.length - start && end < shown.length - start && held[held.length - 1 - end] === shown[shown.length - 1 - end]) end += 1;
++  const removed = held.slice(start, held.length - end);
++  const inserted = shown.slice(start, shown.length - end);
++  const domSelection = getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++  const caret = domSelection && domSelection.isCollapsed && domSelection.anchorNode === domNode ? Math.min(domSelection.anchorOffset, shown.length) : null;
++  Editor.withoutNormalizing(editor, () => {
++    if (removed) editor.apply({
++      type: 'remove_text',
++      path,
++      offset: start,
++      text: removed
++    });
++    if (inserted) editor.apply({
++      type: 'insert_text',
++      path,
++      offset: start,
++      text: inserted
++    });
++    if (caret !== null) Transforms.select(editor, {
++      path,
++      offset: caret
++    });
++  });
++};
 +// Dirac patch: where the page's selection was when the editor last looked at it.
 +const domSelectionPoints = ({
 +  anchorNode,

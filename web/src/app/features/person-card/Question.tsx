@@ -19,7 +19,7 @@ export function Question({
   onAnswer,
   onClose,
 }: {
-  title: ReactNode;
+  title: string;
   /** What one could not know and has to, if anything. */
   children?: ReactNode;
   /** Whether a reason is asked for, and must be given. */

@@ -178,6 +178,17 @@ export const nativeWithin = (src: string, maxBytes: number): string => {
   }
 };
 
+/** The query parameter of the one below (`backend/core/src/media_http.rs`). */
+const HEAD = 'head';
+
+/** The address at which the apps' backend answers only the first `bytes` of the file at `src`. */
+export const nativeHead = (src: string, bytes: number): string => {
+  if (!isNativeMediaSrc(src)) return src;
+  const url = new URL(src);
+  url.searchParams.set(HEAD, String(bytes));
+  return url.href;
+};
+
 /** The query parameters of the two below (`backend/host-tauri/src/media.rs`). */
 const PACK = 'pack';
 const KEPT = 'kept';

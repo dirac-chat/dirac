@@ -503,6 +503,25 @@ try {
     page = await attach(watcher(target));
   };
 
+  /**
+   * The room opened at `since` read by the user, for what comes next: a room
+   * opens at its first new message. A touch says that somebody is there. The
+   * first one also has the app keep the account online, with a request that
+   * reads nothing, in any room.
+   */
+  const read = async (id, since) => {
+    await until('the messages read', () => {
+      shell('input tap 1050 1000');
+      return proxy.requests.some(
+        ({ at, method, path }) =>
+          at >= since &&
+          method === 'POST' &&
+          /\/(receipt|read_markers)\b/.test(path) &&
+          decodeURIComponent(path).includes(`/rooms/${id}/`)
+      );
+    });
+  };
+
   const cases = ['alive', 'closed'].flatMap((state) =>
     ['plain', 'encrypted'].flatMap((kind) =>
       ['list', 'tap'].map((way) => ({ name: `${state}-${kind}-${way}`, state, kind, way }))
@@ -559,16 +578,7 @@ try {
       await sleep(3_000);
       await quiet();
       const opened = spent(opening);
-      // Read by the user, for the next round: a room opens at its first new
-      // message. A touch says that somebody is there.
-      const touched = Date.now();
-      await until('the messages read', () => {
-        shell('input tap 1050 1000');
-        return proxy.requests.some(
-          ({ at, method, path }) =>
-            at >= touched && method === 'POST' && /\/(receipt|read_markers)\b/.test(path)
-        );
-      });
+      await read(id, opening);
       const after = (what, origin) => (times[what] ? times[what] - origin : undefined);
       say({
         name,
@@ -621,7 +631,11 @@ try {
         trace: made.trace,
       },
     });
+    await page.evaluate(watch, { room: sealed, count: 1, ...said });
+    const opening = Date.now();
     start(launcher);
+    await until('the room opens', () => openRow(page, sealed));
+    await read(sealed, opening);
     await sleep(5_000);
   }
 

@@ -13,6 +13,7 @@ import { Act } from '../../components/act';
 import type { Rights, Standing as RoomStanding } from './rules';
 import { useDoing } from './useDoing';
 import * as css from './card.css';
+import { nameInWords } from '../../utils/nameInWords';
 
 function Notice({
   title,
@@ -22,7 +23,7 @@ function Notice({
   problem,
   children,
 }: {
-  title: ReactNode;
+  title: string;
   tone?: 'critical';
   facts?: ReactNode;
   act?: ReactNode;
@@ -101,19 +102,10 @@ function Facts({ roomId, member }: { roomId: string; member: Member }) {
   const name = useMember(roomId, by ?? '')?.displayName ?? by;
   const when =
     ts === undefined ? undefined : timeDateAndTime(ts, dateFormatString, hour24Clock, zone);
+  const facts = [name && `By ${nameInWords(name)}`, when].filter(Boolean).join(', ');
   return (
     <>
-      {(name || when) && (
-        <Text size="T200">
-          {name && (
-            <>
-              By <bdi>{name}</bdi>
-            </>
-          )}
-          {name && when && ', '}
-          {when}
-        </Text>
-      )}
+      {facts && <Text size="T200">{facts}</Text>}
       {typeof reason === 'string' && reason !== '' && (
         <Text size="T200">
           “<bdi>{reason}</bdi>”
@@ -132,7 +124,7 @@ function InviteNotice({
 }: {
   roomId: string;
   userId: string;
-  title: ReactNode;
+  title: string;
   facts?: ReactNode;
 }) {
   const command = useCommand();
@@ -216,11 +208,7 @@ export function Standing({
     return (
       <>
         <Notice
-          title={
-            <>
-              {banned ? 'Banned from' : 'Invited to'} <bdi>{roomName}</bdi>
-            </>
-          }
+          title={`${banned ? 'Banned from' : 'Invited to'} ${nameInWords(roomName)}`}
           tone={banned ? 'critical' : undefined}
           facts={facts}
           problem={problem}
@@ -238,11 +226,7 @@ export function Standing({
   }
   // An invitation is also what lets someone in who asked.
   const words = { kicked: 'Kicked from', asking: 'Asked to join', away: 'Not in' }[standing];
-  const title = (
-    <>
-      {words} <bdi>{roomName}</bdi>
-    </>
-  );
+  const title = `${words} ${nameInWords(roomName)}`;
   return rights.invite ? (
     <InviteNotice roomId={roomId} userId={userId} title={title} facts={facts} />
   ) : (

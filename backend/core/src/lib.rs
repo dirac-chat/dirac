@@ -467,6 +467,20 @@ impl Backend {
         account.media_content_within(request, limit, budget).await
     }
 
+    /// The first `bytes` of a file of an account, named by its MXID, that is
+    /// not encrypted. The homeserver's transfer ends there; the media cache
+    /// is read, and not written.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn media_head(
+        &self,
+        account: &str,
+        request: &matrix_sdk::media::MediaRequestParameters,
+        bytes: usize,
+    ) -> Result<Vec<u8>> {
+        let account = self.inner.account(Some(account))?;
+        account.media_head(request, bytes).await
+    }
+
     /// Whether an account, named by its MXID, is logged in or being
     /// restored: what a host checks before it answers from what it keeps
     /// for the account.

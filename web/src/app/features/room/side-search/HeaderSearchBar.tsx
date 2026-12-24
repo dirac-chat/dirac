@@ -67,6 +67,7 @@ import { BESIDE_PARAM, besideOf, withBeside } from '../beside/besideAddress';
 import type { HeaderSearchBarMenu as HeaderSearchBarMenuComponent } from './HeaderSearchBarMenu';
 import { LazyPartBoundary, lazyPart } from '../../../components/lazy-part';
 import { TouchReach } from '../../../styles/TouchReach.css';
+import { nameInWords } from '../../../utils/nameInWords';
 
 /** What of the address the bar edits before a search is sent: its scope, filters and order. */
 const DRAFT_PARAMS = ['rooms', 'global', 'order', ...FILTER_PARAMS];
@@ -377,7 +378,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     const emoji = (predicate.reactions ?? [])
       .map((reaction) => reaction.reactionUnicode ?? reaction.shortcode ?? '')
       .join(' ');
-    const by = predicate.sender ? ` by ${nameOf(predicate.sender)}` : '';
+    const by = predicate.sender ? ` by ${nameInWords(nameOf(predicate.sender))}` : '';
     chips.push({
       label: `reacted: ${emoji || 'any'}${by}`,
       remove: () => {

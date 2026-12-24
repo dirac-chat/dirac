@@ -2010,6 +2010,7 @@ async fn erase_stored(
         for key in [
             super::settings::record_key(slot),
             super::settings::aside_key(slot),
+            super::settings::damaged_key(slot),
         ] {
             host.remove(&key)
                 .await

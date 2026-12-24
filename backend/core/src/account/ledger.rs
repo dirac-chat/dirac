@@ -2378,20 +2378,45 @@ impl Book {
         if let Some(marked) = self.marks.of(room_id) {
             restored.counting.marked_unread = Some(marked);
         }
+        if self.published(room_id).is_some() {
+            return None;
+        }
+        if !restored.server_read.is_empty() {
+            self.server_read
+                .lock()
+                .unwrap()
+                .entry(room_id.to_owned())
+                .or_default()
+                .extend(restored.server_read);
+        }
+        let server_read = self.server_read(room_id);
+        memory.server_read_seen = server_read.len();
+        // While one is on its way the record is not written (`count`), and
+        // what a sync brought since, as one after a push does, is not in it.
+        // So the room is counted from the stores as well. Where they hold the
+        // last sync of the run before in part, its receipts are there before
+        // its events: that counts too little, and never what is read.
+        if (self.own.of(room_id).sending() || self.marks.sending(room_id))
+            && applied.state.settled()
+            && let Some(counted) = self
+                .count_into(room, rules, &mut memory, &server_read, None)
+                .await
+        {
+            restored.counting = Counting {
+                provisional: true,
+                marked_unread: restored.counting.marked_unread,
+                ..counted
+            };
+        }
         {
             let mut published = self.published.lock().unwrap();
-            if published.contains_key(room_id) {
+            // Left, or the rules changed, while it was counted.
+            if published.contains_key(room_id)
+                || self.outdated(rules)
+                || self.forgotten.lock().unwrap().contains(room_id)
+            {
                 return None;
             }
-            if !restored.server_read.is_empty() {
-                self.server_read
-                    .lock()
-                    .unwrap()
-                    .entry(room_id.to_owned())
-                    .or_default()
-                    .extend(restored.server_read);
-            }
-            memory.server_read_seen = self.server_read(room_id).len();
             self.restored.lock().unwrap().insert(room_id.to_owned());
             published.insert(room_id.to_owned(), restored.counting);
         }
@@ -2528,8 +2553,8 @@ impl Book {
             // No sync of this run is taken in yet: the stores may hold one
             // of the run before in part (the event cache and the record lag
             // behind the room infos when it ended between them). A room
-            // shows its record until one is, and a room without one shows
-            // nothing yet.
+            // shows its record until one is (`restore_room`), and a room
+            // without one shows nothing yet.
             let (kept, ended) = {
                 let mut published = self.published.lock().unwrap();
                 match published.get_mut(room_id) {

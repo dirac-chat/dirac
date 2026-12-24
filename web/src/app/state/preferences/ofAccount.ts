@@ -80,10 +80,20 @@ export const readAccount = (raw: unknown): AccountKept => {
 export const accountHeard = (kept: AccountKept, settings: AccountSettings): AccountKept => {
   // Not yet: it says what is in force only once it has this device's own.
   if (kept.offer) return kept;
+  // It has lost what it knew, and nothing of the account is here yet: what
+  // this page knew goes on until then.
+  const lost = (part: AccountPart) =>
+    settings[part].kept === 'unknown' && settings[part].state === 'together';
+  const valuesOf = (part: AccountPart) =>
+    lost(part)
+      ? Object.fromEntries(
+          Object.entries(kept.values).filter(([name]) => partOf(name as SettingName) === part)
+        )
+      : settings[part].values;
   const next: AccountKept = {
     ...kept,
-    values: { ...settings.account.values, ...settings.accountPrivate.values },
-    keywords: settings.keywords,
+    values: { ...valuesOf('account'), ...valuesOf('accountPrivate') },
+    keywords: lost('accountPrivate') ? kept.keywords : settings.keywords,
     careful: settings.accountPrivate.careful,
   };
   return sameValue(next, kept) ? kept : next;

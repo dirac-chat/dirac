@@ -935,6 +935,7 @@ export class WebTransport implements Transport {
   private trackAccounts(message: Extract<Down, { t: 'snap' | 'diff' }>) {
     const previouslyListed = new Set(this.registered.values());
     const learn = (summary: AccountSummary) => {
+      const moved = this.slots.get(summary.account) !== summary.slot;
       this.registered.set(summary.account, summary.slot);
       // By the registry's key, never by the user a worker reports: a slot
       // whose login switched to another account may still name that user,
@@ -942,8 +943,10 @@ export class WebTransport implements Transport {
       if (!summary.account.startsWith(PENDING_PREFIX)) {
         this.slots.set(summary.account, summary.slot);
       }
+      // A hub that just started lists an account before it knows its sign-in:
+      // the one known goes on (`keepAccounts`).
       if (summary.signIn) this.signIns.set(summary.account, summary.signIn);
-      else this.signIns.delete(summary.account);
+      else if (moved || summary.phase !== 'restoring') this.signIns.delete(summary.account);
       // Every account syncs while any tab is open, whichever one a tab shows.
       if (summary.phase !== 'pending') this.port(ACCOUNT_PREFIX + summary.slot);
     };

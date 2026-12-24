@@ -249,9 +249,10 @@ const run = async (page, restore) => {
       .first()
       .click();
   const profile = page.getByTestId('user-profile');
-  const bannerSource = () =>
+  const shownBanner = () =>
     page.evaluate(
-      () => document.querySelector('[data-testid="profile-banner"]')?.getAttribute('src') ?? null
+      () =>
+        document.querySelector('[data-testid="profile-banner"] img')?.getAttribute('src') ?? null
     );
   /**
    * Waits until a banner other than `before` is drawn, and says how wide the
@@ -262,8 +263,9 @@ const run = async (page, restore) => {
       (old) => {
         const all = document.querySelectorAll('[data-testid="profile-banner"]');
         const [only] = all;
-        const done = all.length === 1 && only.getAttribute('data-drawn') === 'true';
-        return done && only.getAttribute('src') !== old ? only : null;
+        if (all.length !== 1 || only.getAttribute('data-drawn') !== 'true') return null;
+        const image = [...only.querySelectorAll('img')].at(-1);
+        return image && image.getAttribute('src') !== old ? image : null;
       },
       before,
       PATIENCE
@@ -279,7 +281,7 @@ const run = async (page, restore) => {
     return [kept[ACCEPTED], kept[UNSTABLE]];
   };
   const setBanner = async (button, color) => {
-    const before = await bannerSource();
+    const before = await shownBanner();
     const chooser = page.waitForEvent('filechooser');
     await profile.getByRole('button', { name: button, exact: true }).click(PATIENCE);
     const buffer = drawnPicture(1200, 900, () => color);

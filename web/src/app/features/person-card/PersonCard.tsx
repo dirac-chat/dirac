@@ -1,4 +1,4 @@
-import React, { ReactNode, RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Avatar, Icon, Icons, Text } from 'folds';
 import {
   useAccount,
@@ -63,6 +63,7 @@ import {
 import { useDoing } from './useDoing';
 import type { WayOut } from './useWaysOut';
 import * as css from './card.css';
+import { nameInWords } from '../../utils/nameInWords';
 
 /** What the lower half of the card asks or says in place of what it has. */
 type Asked =
@@ -309,11 +310,7 @@ export function PersonCard({
       const words = asked.ban ? 'Ban' : 'Kick';
       return (
         <Question
-          title={
-            <>
-              {words} <bdi>{name}</bdi> from <bdi>{roomName}</bdi>?
-            </>
-          }
+          title={`${words} ${nameInWords(name)} from ${nameInWords(roomName)}?`}
           reason="optional"
           act={words}
           onAnswer={(reason) =>
@@ -326,11 +323,7 @@ export function PersonCard({
     if (asked.t === 'report') {
       return (
         <Question
-          title={
-            <>
-              Report <bdi>{name}</bdi>?
-            </>
-          }
+          title={`Report ${nameInWords(name)}?`}
           reason="required"
           act="Report"
           why={userReportFailure}
@@ -346,16 +339,13 @@ export function PersonCard({
       );
     }
     const { choice, resign } = asked;
-    const title: ReactNode = resign ? (
-      `Become ${choice.tag.name}?`
-    ) : (
-      <>
-        Make <bdi>{name}</bdi> your equal?
-      </>
-    );
     return (
       <Question
-        title={title}
+        title={
+          resign
+            ? `Become ${nameInWords(choice.tag.name)}?`
+            : `Make ${nameInWords(name)} your equal?`
+        }
         act={`${resign ? 'Become' : 'Make'} ${choice.tag.name}`}
         tone={resign ? 'Critical' : 'Primary'}
         onAnswer={() => setRole(choice.level)}

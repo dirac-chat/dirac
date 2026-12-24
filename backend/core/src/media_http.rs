@@ -31,6 +31,10 @@ pub struct MediaUrl {
     /// as a tile of the gallery strip, is skipped rather than read whole
     /// when the file is larger.
     pub within: Option<u64>,
+    /// Only so many of the first bytes are wanted (`head`), at most
+    /// [`HEAD_MOST`]: what tells whether a picture moves, and its first
+    /// frame. The homeserver's transfer ends there, and nothing is kept.
+    pub head: Option<usize>,
     /// The name of a download, which streams the whole file as an attachment
     /// on the server host.
     pub download: Option<String>,
@@ -46,6 +50,11 @@ pub struct MediaUrl {
     /// homeserver is not asked, and a file that is not kept is a 404.
     pub kept: bool,
 }
+
+/// The most first bytes of a file that are answered (`head`). A look at
+/// whether a picture moves asks for 64 KiB; the first frame of a moving one
+/// too large to load needs more.
+pub const HEAD_MOST: usize = 2 * 1024 * 1024;
 
 /// The `mxc://` address of a media source.
 pub fn mxc_of(source: &MediaSource) -> &MxcUri {
@@ -171,6 +180,24 @@ pub fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String> {
     if download.is_some() && !matches!(request.format, MediaFormat::File) {
         return Err("only a whole file downloads".to_owned());
     }
+    let head = params
+        .get("head")
+        .map(|value| match value.parse::<usize>() {
+            Ok(bytes @ 1..=HEAD_MOST) => Ok(bytes),
+            _ => Err(format!("not a number of first bytes: {value}")),
+        })
+        .transpose()?;
+    if head.is_some() {
+        if matches!(request.source, MediaSource::Encrypted(_)) {
+            return Err("encrypted media has no head".to_owned());
+        }
+        if ["within", "download", "kept"]
+            .iter()
+            .any(|other| params.contains_key(*other))
+        {
+            return Err("a head is asked for by itself".to_owned());
+        }
+    }
     let owner = MediaOwner::from_query(
         params.get("room").map(String::as_str),
         params.get("event").map(String::as_str),
@@ -181,6 +208,7 @@ pub fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String> {
         account: account.clone(),
         request,
         within,
+        head,
         download,
         owner,
         pack,
@@ -332,6 +360,31 @@ mod tests {
             .is_err()
         );
         assert!(parse("/only/three/parts", None).is_err());
+    }
+
+    #[test]
+    fn a_head_is_a_number_of_first_bytes_or_refused() {
+        let file = "/%40a%3Ab.c/download/b.c/xyz";
+        assert_eq!(parse(file, Some("head=65536")).unwrap().head, Some(65536));
+        assert_eq!(parse(file, None).unwrap().head, None);
+        let most = format!("head={HEAD_MOST}");
+        assert_eq!(parse(file, Some(&most)).unwrap().head, Some(HEAD_MOST));
+        for refused in [
+            "head",
+            "head=",
+            "head=0",
+            "head=-1",
+            "head=64k",
+            "head=2097153",
+            "head=64&within=128",
+            "head=64&kept=true",
+            "head=64&download=a.gif",
+        ] {
+            assert!(parse(file, Some(refused)).is_err(), "{refused}");
+        }
+        let thumbnail = "/%40a%3Ab.c/thumbnail/b.c/xyz";
+        let query = "width=800&height=600&animated=true&head=64";
+        assert_eq!(parse(thumbnail, Some(query)).unwrap().head, Some(64));
     }
 
     #[test]

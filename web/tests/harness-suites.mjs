@@ -5,6 +5,14 @@
 //
 //   node tests/harness-suites.mjs [suite...]
 //
+// Several machines share the suites out with `--part 3/12`: the third of twelve
+// parts that take about as long as each other (`support/suiteParts.mjs`).
+// `--repeat 10` runs every suite ten times, spread over the parts as well.
+// `--again` runs a suite that failed once more, by itself, after the others,
+// and counts it as passed when it passes then, naming it; a repeated suite is
+// not run again. `--results <folder>` leaves there what became of every suite
+// (`results.json`), and the output and pictures of those that failed.
+//
 // HARNESS_BROWSER is the browser channel for every suite (default `msedge`;
 // `chrome`, or `chromium`, `firefox` and `webkit` for Playwright's own builds;
 // in the last two the few steps that need Chromium's protocol are left out,
@@ -16,11 +24,14 @@
 // when a suite fails.
 
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { serveHarnesses } from './support/harnessBuild.mjs';
+import { namesIn, readPart, secondsOf, shareOut } from './support/suiteParts.mjs';
 
 /**
  * Each suite, its `*_TEST_URL`/`*_TEST_BROWSER` prefix, and the harness HTML
@@ -71,6 +82,7 @@ const SUITES = {
   'notifications-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'invites-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'profile-card': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'moving-banner': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'new-chat': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'start-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-threads': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -187,7 +199,16 @@ const concurrency = Math.max(
 const deadline =
   Number(process.env.HARNESS_SUITE_SECONDS ?? (/^(firefox|webkit)$/.test(browser) ? 900 : 300)) *
   1000;
-const asked = process.argv.slice(2);
+const { values: options, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    part: { type: 'string', default: '1/1' },
+    repeat: { type: 'string', default: '1' },
+    again: { type: 'boolean', default: false },
+    results: { type: 'string' },
+  },
+});
+const asked = namesIn(positionals);
 const unknown = asked.filter((name) => !Object.hasOwn(SUITES, name));
 if (unknown.length > 0) {
   console.error(`Not a harness suite here: ${unknown.join(', ')}`);
@@ -199,6 +220,32 @@ const skipped = Object.entries(WAITING).filter(([name]) => !suites.includes(name
 for (const [name, reason] of skipped) {
   console.log(`Skipping ${name} until ${reason} lands.`);
 }
+const { part, parts } = readPart(options.part);
+const repeat = Number(options.repeat);
+if (!Number.isInteger(repeat) || repeat < 1) {
+  console.error(`Not a number of times: ${options.repeat}`);
+  process.exit(2);
+}
+/** The suites this part runs, a repeated one as often as it does. */
+const planned = shareOut(suites, parts, {
+  repeat,
+  seconds: (name) => secondsOf(name, browser),
+})[part - 1];
+if (parts > 1) console.log(`Part ${part} of ${parts}: ${planned.join(', ') || 'nothing to run'}`);
+
+const results = options.results && path.resolve(options.results);
+/** Every run that ended, in that order: its suite, seconds and, failed, why. */
+const runs = [];
+const writeResults = () => {
+  if (!results) return;
+  fs.mkdirSync(results, { recursive: true });
+  fs.writeFileSync(
+    path.join(results, 'results.json'),
+    `${JSON.stringify({ browser, part, parts, planned, runs }, null, 2)}\n`
+  );
+};
+writeResults();
+if (planned.length === 0) process.exit(0);
 
 const windows = process.platform === 'win32';
 /** The suites running now, to stop with everything they started. */
@@ -259,9 +306,9 @@ const launchSharedBrowser = async () => {
 
 /**
  * Runs one suite, buffering output when concurrent so logs stay readable;
- * resolves to { result, output }.
+ * resolves to { result, output }. Its pages leave pictures in `pictures`.
  */
-const run = (name, base, wsEndpoint, bufferOutput) =>
+const run = (name, base, wsEndpoint, bufferOutput, pictures) =>
   new Promise((resolve) => {
     const { prefix } = SUITES[name];
     const child = spawn(process.execPath, [path.join('tests', `${name}.browser.mjs`)], {
@@ -273,6 +320,7 @@ const run = (name, base, wsEndpoint, bufferOutput) =>
         [`${prefix}_TEST_URL`]: base,
         [`${prefix}_TEST_BROWSER`]: browser,
         HARNESS_BROWSER_WS: wsEndpoint,
+        ...(pictures ? { HARNESS_PICTURES: pictures } : {}),
       },
     });
     active.add(child);
@@ -306,13 +354,15 @@ const run = (name, base, wsEndpoint, bufferOutput) =>
 /** The pages of the requested suites that want this build of React. */
 const pagesOf = (development) => [
   ...new Set(
-    suites
+    planned
       .filter((name) => !!SUITES[name].development === development)
       .flatMap((name) => SUITES[name].html)
   ),
 ];
 
 const failed = [];
+/** Those of `failed` that passed when they ran again. */
+const passedAgain = [];
 const [builtServer, shared] = await Promise.all([
   serveHarnesses(web, pagesOf(false), port, pagesOf(true)),
   launchSharedBrowser(),
@@ -321,46 +371,79 @@ server = builtServer;
 browserServer = shared;
 try {
   const base = `http://127.0.0.1:${port}`;
-  const wsEndpoint = browserServer.wsEndpoint();
-  const workers = Math.min(concurrency, suites.length);
-  const bufferOutput = workers > 1;
-  let next = 0;
+  const workers = Math.min(concurrency, planned.length);
+  const bufferOutput = workers > 1 || !!results;
 
-  const worker = async () => {
-    while (next < suites.length && !stoppedBy) {
-      const name = suites[next];
-      next += 1;
-      if (!bufferOutput) console.log(`\n=== ${name}`);
-      const started = Date.now();
-      // eslint-disable-next-line no-await-in-loop
-      const { result, output } = await run(name, base, wsEndpoint, bufferOutput);
-      if (stoppedBy) return;
-      const seconds = Math.round((Date.now() - started) / 1000);
-      if (bufferOutput) {
-        console.log(`\n=== ${name}`);
-        if (output) process.stdout.write(output.endsWith('\n') ? output : `${output}\n`);
-      }
-      if (result === 0) {
-        console.log(`=== ${name}: passed (${seconds} s)`);
-      } else {
-        const why = typeof result === 'number' ? `with exit code ${result}` : result;
-        console.log(`=== ${name}: FAILED ${why} (${seconds} s)`);
-        failed.push(name);
-      }
+  let count = 0;
+  /** Runs a suite, tells and notes what became of it, and whether it passed. */
+  const runAndTell = async (name, again) => {
+    if (!bufferOutput) console.log(`\n=== ${name}`);
+    count += 1;
+    const kept = results && path.join(results, `${name}-${count}`);
+    if (kept) fs.mkdirSync(kept, { recursive: true });
+    const started = Date.now();
+    const { result, output } = await run(
+      name,
+      base,
+      browserServer.wsEndpoint(),
+      bufferOutput,
+      kept
+    );
+    if (stoppedBy) return false;
+    const seconds = Math.round((Date.now() - started) / 1000);
+    if (bufferOutput) {
+      console.log(`\n=== ${name}`);
+      if (output) process.stdout.write(output.endsWith('\n') ? output : `${output}\n`);
     }
+    const passed = result === 0;
+    const why = typeof result === 'number' ? `with exit code ${result}` : result;
+    console.log(`=== ${name}: ${passed ? 'passed' : `FAILED ${why}`} (${seconds} s)`);
+    runs.push({
+      suite: name,
+      seconds,
+      ...(passed ? {} : { failed: why }),
+      ...(again && { again }),
+    });
+    writeResults();
+    if (kept && passed) fs.rmSync(kept, { recursive: true });
+    else if (kept) fs.writeFileSync(path.join(kept, 'output.log'), output);
+    return passed;
   };
 
+  let next = 0;
+  const worker = async () => {
+    while (next < planned.length && !stoppedBy) {
+      const name = planned[next];
+      next += 1;
+      // eslint-disable-next-line no-await-in-loop
+      if (!(await runAndTell(name)) && !stoppedBy) failed.push(name);
+    }
+  };
   await Promise.all(Array.from({ length: workers }, worker));
+
+  if (options.again && repeat === 1 && failed.length > 0 && !stoppedBy) {
+    // In a new browser: the first may be what failed them.
+    await browserServer.close();
+    browserServer = await launchSharedBrowser();
+    for (const name of failed) {
+      if (stoppedBy) break;
+      console.log(`\nRunning ${name} once more, by itself.`);
+      // eslint-disable-next-line no-await-in-loop
+      if (await runAndTell(name, true)) passedAgain.push(name);
+    }
+  }
 } finally {
   await browserServer?.close();
   await server.close();
 }
 
+const lost = failed.filter((name) => !passedAgain.includes(name));
 console.log(
-  `\n${suites.length - failed.length} of ${suites.length} harness suites passed` +
-    (failed.length > 0 ? `; failed: ${failed.join(', ')}` : '') +
+  `\n${planned.length - lost.length} of ${planned.length} harness suites passed` +
+    (lost.length > 0 ? `; failed: ${lost.join(', ')}` : '') +
+    (passedAgain.length > 0 ? `; passed the second time: ${passedAgain.join(', ')}` : '') +
     (skipped.length > 0
       ? `; waiting: ${skipped.map(([name, reason]) => `${name} (for ${reason})`).join(', ')}`
       : '')
 );
-process.exit(failed.length > 0 ? 1 : 0);
+process.exit(lost.length > 0 ? 1 : 0);

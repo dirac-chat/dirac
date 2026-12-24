@@ -9,6 +9,7 @@ import {
   StateEvent,
 } from '../../../types/matrix/room';
 import { readPowerLevel } from '../../hooks/usePowerLevels';
+import { nameInWords } from '../../utils/nameInWords';
 
 export type ParsedStateEventResult = {
   icon: IconSrc;
@@ -399,7 +400,10 @@ export const makeStateEventParser = (context: StateEventParserContext): StateEve
             {action}
           </>
         ),
-        details: name && prevName ? `${prevName} → ${name}` : name || prevName || undefined,
+        details:
+          name && prevName
+            ? `${nameInWords(prevName)} → ${nameInWords(name)}`
+            : name || prevName || undefined,
       };
     }
 
@@ -525,15 +529,19 @@ export const makeStateEventParser = (context: StateEventParserContext): StateEve
               <b>{powerName(change.to)}</b>
             </>
           ),
-          details: `${powerName(change.from)} → ${powerName(change.to)}`,
+          details: `${nameInWords(powerName(change.from))} → ${nameInWords(powerName(change.to))}`,
         };
       }
 
       const memberLines = userChanges.map(
-        (change) => `${getDisplayName(change.userId)} → ${powerName(change.to)}`
+        (change) =>
+          `${nameInWords(getDisplayName(change.userId))} → ${nameInWords(powerName(change.to))}`
       );
       const settingLines = settingChanges.map(
-        (change) => `${change.label}: ${powerName(change.from)} → ${powerName(change.to)}`
+        (change) =>
+          `${change.label}: ${nameInWords(powerName(change.from))} → ${nameInWords(
+            powerName(change.to)
+          )}`
       );
 
       let action = ' updated room permissions';
