@@ -6154,6 +6154,44 @@ async fn what_the_homeserver_lists_counts_by_the_rules() {
     driver.abort();
 }
 
+/// What someone wrote before the account ignored them counts no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_someone_ignored_since_wrote_counts_no_more() {
+    let mut lab = Lab::new().await;
+    let me = lab.me();
+    let ping = lab.message_from(
+        OTHER,
+        "$ping",
+        json!({ "msgtype": "m.text", "body": "psst", "m.mentions": { "user_ids": [me] } }),
+    );
+    let hello = lab.message("$hello");
+    lab.sync(vec![ping, hello], (0, 0)).await;
+    assert_eq!(lab.count().await.counts.mentions, 1);
+    lab.pos += 1;
+    lab.server
+        .mock_sync()
+        .ok_json(json!({
+            "next_batch": format!("s{}", lab.pos),
+            "account_data": { "events": [{
+                "type": "m.ignored_user_list",
+                "content": { "ignored_users": { OTHER: {} } },
+            }] },
+        }))
+        .mock_once()
+        .mount()
+        .await;
+    lab.client.sync_once(SyncSettings::default()).await.unwrap();
+    let mut counting = lab.count().await;
+    for _ in 0..100 {
+        if counting.counts.mentions == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        counting = lab.count().await;
+    }
+    assert_eq!(ids(&counting), ["$hello"], "{counting:?}");
+}
+
 /// A receipt of another device reads what the homeserver listed: up to a
 /// message listed what is not newer, in its own scope, and on one that
 /// neither this device nor the homeserver knows nothing. The receipt known

@@ -3091,9 +3091,9 @@ impl Book {
             if peeked.unsigned.redacted_because.is_some() {
                 continue;
             }
-            if candidate.listed
-                && let Some(sender) = candidate.event.sender()
-            {
+            // Also of someone ignored since it came: the event cache lets go
+            // of their messages, and no list shows them any more.
+            if let Some(sender) = candidate.event.sender() {
                 let ignored = match ignored.get(&sender) {
                     Some(ignored) => *ignored,
                     None => {

@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- What someone wrote before you ignored them no longer counts as unread, a mention of you included.
 ## [v2.0.0-alpha.20] - 2026-12-23
 
 ### Messages and pictures
