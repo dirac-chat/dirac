@@ -266,6 +266,64 @@ fn signs_often_left_out_do_not_matter() {
     assert_eq!(find(&index, filter("شكراً")), ids(&["$thanks"]));
 }
 
+/// The same word typed in another way is the same word: only another vowel
+/// sign makes it another one.
+#[test]
+fn a_word_with_vowel_signs_is_found_however_it_was_typed() {
+    let mut missed = Vec::new();
+    for (said, terms) in [
+        // Characters that are not seen, in the message or in the search:
+        // keyboards put them between the words of Khmer and Thai.
+        ("ខ្ញុំ\u{200b}រៀន\u{200b}ភាសា\u{200b}ខ្មែរ", "ភាសាខ្មែរ"),
+        ("ខ្ញុំរៀនភាសាខ្មែរ", "ភាសា\u{200b}ខ្មែរ"),
+        ("ฉันชอบ\u{200b}กินข้าว", "ชอบกินข้าว"),
+        ("ฉันชอบ\u{2060}กินข้าว", "ชอบกินข้าว"),
+        ("ฉันชอบ\u{feff}กิน\u{ad}ข้าว", "ชอบกินข้าว"),
+        // Punctuation at a word or in it.
+        ("यह सही है", "है।"),
+        ("यह सही है।", "है"),
+        ("वह (है) कहाँ", "«है»"),
+        ("धीरे धीरे चलो", "धीरे-धीरे"),
+        ("ང་བོད་ཤིས", "ཤིས་"),
+        ("बिल्ली,कुत्ता", "बिल्ली,कुत्ता!"),
+        // Marks in another order, which look the same.
+        ("กี\u{e48}บาท", "ก\u{e48}ีบาท"),
+        ("សម\u{17d2}ប\u{17bb}\u{17c6}", "សម\u{17d2}ប\u{17c6}\u{17bb}"),
+        (
+            "မြန\u{103a}မာ\u{1037}ပု\u{1036}\u{1037}",
+            "ပ\u{1036}ု\u{1037}",
+        ),
+        ("ទៅលេងម\u{17c1}\u{17b8}ល", "មើល"),
+        // Marks many leave out, or put in where they do not belong.
+        ("ขอบคุณนะคะ ไปโรงพยาบาลค่ะ", "คุณน\u{e48}ะคะ"),
+        ("ดูโทรทัศน", "โทรทัศน์"),
+        ("सुख दुख में", "दुःख"),
+        ("घर मे है", "में"),
+        ("डाक्टर आया", "डॉक्टर"),
+        ("আমার বাড়ি", "বাড়ী"),
+    ] {
+        let mut index = Index::in_memory().unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message("$1", ROOM, ALICE, 1, said))],
+        );
+        let query = text::query(terms).unwrap();
+        let hits: i64 = index
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM fts WHERE fts MATCH ?1",
+                [&query],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1, "the word index finds {terms} in {said}");
+        if find(&index, filter(terms)).is_empty() {
+            missed.push((said, terms));
+        }
+    }
+    assert_eq!(missed, []);
+}
+
 /// A custom emoji is found by its name also where the name begins with a
 /// capital outside ASCII, before and after the names are gathered anew.
 #[test]
