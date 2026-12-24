@@ -11,7 +11,10 @@
 use std::path::Path;
 
 pub use dirac_core::store_conversion::MARKER;
-use dirac_core::{store_conversion::Marker, store_key::StoreKey};
+use dirac_core::{
+    store_conversion::{Marker, write_marker},
+    store_key::StoreKey,
+};
 
 /// Reads the store key from `path`.
 pub fn read(path: &Path) -> Result<StoreKey, String> {
@@ -49,16 +52,18 @@ pub fn check(
 ) -> Result<bool, String> {
     let marker_path = data_dir.join(MARKER);
     let marker = match std::fs::read_to_string(&marker_path) {
-        Ok(text) => Some(
-            serde_json::from_str::<Marker>(&text)
-                .map_err(|e| format!("could not read {}: {e}", marker_path.display()))?,
-        ),
+        Ok(text) => match serde_json::from_str::<Marker>(&text) {
+            Ok(marker) => Some(marker),
+            // A first start that was cut off, by a full disk or a crash,
+            // may have left a part of it: nothing was kept under it.
+            Err(_) if !has_data(data_dir) => None,
+            Err(e) => return Err(format!("could not read {}: {e}", marker_path.display())),
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("could not read {}: {e}", marker_path.display())),
     };
     let key_file = key_file.map_or_else(|| "the key file".to_owned(), |f| f.display().to_string());
     let data = data_dir.display();
-    let recorded = marker.is_some();
     let fresh = key.map_or_else(Marker::plain, |key| Marker::keyed(key, false));
     let (marker, record) = match marker {
         // A folder that holds nothing yet may start being encrypted.
@@ -117,9 +122,7 @@ pub fn check(
         _ => {}
     }
     if record {
-        let text = serde_json::to_string(&marker).expect("plain data serializes");
-        crate::auth::write_private(&marker_path, &format!("{text}\n"), !recorded)
-            .map_err(|e| format!("could not write {}: {e}", marker_path.display()))?;
+        write_marker(data_dir, &marker)?;
     }
     Ok(marker.keyed && (marker.scheme == 0 || marker.from_scheme_0))
 }
@@ -212,6 +215,34 @@ mod tests {
         assert!(none.contains("none is given"), "{none}");
         check(&dir, Some(&key), None).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The first start was cut off as it wrote the record: the next one takes
+    /// what it brings, as an empty folder does. With data beside it, how
+    /// that was made is not guessed. What cannot be written leaves nothing.
+    #[test]
+    fn a_first_start_that_was_cut_off_starts_the_next_time() {
+        let dir = folder("cut-off");
+        let key = StoreKey::generate().unwrap();
+        for left in ["", "\n", "{\"keyed\":fal"] {
+            for key in [None, Some(&key)] {
+                std::fs::write(dir.join(MARKER), left).unwrap();
+                check(&dir, key, None).unwrap();
+                let recorded = dirac_core::store_conversion::read_marker(&dir).unwrap();
+                assert_eq!(recorded.unwrap().keyed, key.is_some());
+            }
+        }
+        std::fs::create_dir_all(dir.join("backend/stores/slot")).unwrap();
+        std::fs::write(dir.join(MARKER), "").unwrap();
+        let why = check(&dir, None, None).unwrap_err();
+        assert!(why.contains("could not read"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Something is in the way of the copy it is written to first.
+        let full = folder("full");
+        std::fs::create_dir_all(full.join(format!("{MARKER}.tmp"))).unwrap();
+        assert!(check(&full, None, None).is_err());
+        assert!(!full.join(MARKER).exists());
+        std::fs::remove_dir_all(&full).unwrap();
     }
 
     /// Data the server kept before it recorded how is taken as made without
