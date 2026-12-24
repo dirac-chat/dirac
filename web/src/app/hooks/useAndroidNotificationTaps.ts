@@ -35,7 +35,7 @@ export const useAndroidNotificationTaps = (ready: boolean, active: string | unde
         if (!tap) return;
         const opened =
           tap.opens === 'verification'
-            ? openVerification(tap.account, { notified: true })
+            ? openVerification(tap.account)
             : switchRef.current(tap.account, tapDestination(tap), { notified: true });
         opened.then((outcome) => {
           if (outcome?.status === 'failed') failed(outcome.message);

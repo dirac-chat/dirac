@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemoryRouter, redirect } from 'react-router-dom';
 import type { Path } from 'react-router-dom';
 import type { RoomSummary, SpaceNode } from '../../backend/protocol.gen';
 import {
@@ -7,12 +8,16 @@ import {
   destinationPath,
   dropPendingSwitch,
   endPendingSwitch,
+  followForSwitch,
   getPendingSwitch,
+  leaveSwitch,
+  putRightState,
   samePath,
   startPendingSwitch,
   subscribePendingSwitch,
   switchState,
   switchedAccount,
+  waitForSwitch,
 } from './accountSwitch';
 import {
   getDirectRoomPath,
@@ -239,4 +244,120 @@ test('a space never opened on a desktop opens at its lobby, on a phone at its li
     destinationPath(phone, { kind: 'space', spaceId: studio.roomId }),
     getSpacePath(studio.roomId)
   );
+});
+
+/** A followed router whose space page leads on to the space's lobby. */
+const routerAt = (start: string) => {
+  const lead = { path: '/space/', loader: () => redirect('/space/lobby/') };
+  const pages = ['/home/', '/home/room/', '/space/lobby/', '/space/room/', '/other/room/'];
+  const router = createMemoryRouter([lead, ...pages.map((page) => ({ path: page }))], {
+    initialEntries: ['/home/', start],
+  });
+  followForSwitch(router);
+  return router;
+};
+type TestRouter = ReturnType<typeof routerAt>;
+const putRight = (router: TestRouter, to: string) =>
+  router.navigate(to, { replace: true, state: putRightState() });
+const pathOf = (router: TestRouter) => router.state.location.pathname;
+/** A switch that waits from now on, and whether the user has left it. */
+const waits = () => {
+  const told = { left: false, arrived: () => undefined as void };
+  told.arrived = waitForSwitch(() => {
+    told.left = true;
+  });
+  return told;
+};
+
+test('a switch that waits ends when the user goes elsewhere, though they come back', async () => {
+  const router = routerAt('/home/room/');
+  const one = waits();
+  await router.navigate('/space/room/');
+  assert.equal(one.left, true);
+  await router.navigate(-1);
+  assert.equal(pathOf(router), '/home/room/');
+});
+
+test('a switch that waits ends at the press on a page that leads on to another', async () => {
+  const router = routerAt('/home/room/');
+  const one = waits();
+  const gone = router.navigate('/space/');
+  assert.equal(one.left, true, 'at once');
+  await gone;
+  assert.equal(pathOf(router), '/space/lobby/');
+});
+
+test('a switch goes on where the address is put right, however often and wherever it leads', async () => {
+  const router = routerAt('/home/room/');
+  const one = waits();
+  await putRight(router, '/space/room/');
+  await putRight(router, '/other/room/');
+  assert.equal(one.left, false);
+  await putRight(router, '/space/');
+  assert.equal(pathOf(router), '/space/lobby/');
+  assert.equal(one.left, false);
+  await router.navigate('/home/');
+  assert.equal(one.left, true);
+});
+
+test('a switch asked for between two corrections of the address goes on', async () => {
+  const router = routerAt('/home/room/');
+  await putRight(router, '/space/room/');
+  const one = waits();
+  await putRight(router, '/other/room/');
+  assert.equal(one.left, false);
+});
+
+test('Back to an address that was put right once is the way elsewhere', async () => {
+  const router = routerAt('/home/room/');
+  await putRight(router, '/space/');
+  await router.navigate('/home/');
+  const one = waits();
+  await router.navigate(-1);
+  assert.equal(pathOf(router), '/space/lobby/');
+  assert.equal(one.left, true);
+  await putRight(router, '/space/room/');
+  await router.navigate('/home/');
+  const two = waits();
+  await router.navigate(-1);
+  assert.equal(pathOf(router), '/space/room/');
+  assert.equal(two.left, true);
+});
+
+test('a press while the address is put right is the way elsewhere', async () => {
+  const router = routerAt('/home/room/');
+  const one = waits();
+  await Promise.all([putRight(router, '/space/'), router.navigate('/home/')]);
+  assert.equal(pathOf(router), '/home/');
+  assert.equal(one.left, true);
+});
+
+test('a switch goes on where a new router starts, also at a page that leads on', async () => {
+  routerAt('/home/room/');
+  const one = waits();
+  const router = routerAt('/space/');
+  assert.equal(router.state.initialized, false);
+  await new Promise<void>((resolve) => {
+    router.subscribe((state) => {
+      if (state.initialized) resolve();
+    });
+  });
+  assert.equal(pathOf(router), '/space/lobby/');
+  assert.equal(one.left, false);
+  await router.navigate('/home/');
+  assert.equal(one.left, true);
+});
+
+test('a switch that arrived hears of no address, one that is left hears it once', async () => {
+  const router = routerAt('/home/room/');
+  const one = waits();
+  one.arrived();
+  await router.navigate('/space/room/');
+  assert.equal(one.left, false);
+  const two = waits();
+  leaveSwitch();
+  assert.equal(two.left, true);
+  two.left = false;
+  await router.navigate('/home/');
+  assert.equal(two.left, false);
 });

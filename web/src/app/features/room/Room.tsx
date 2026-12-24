@@ -256,14 +256,11 @@ function CanonicalRoom({
   parents: RoomToParents;
 }) {
   const thread = useSelectedThread();
-  const location = useLocation();
-  const { search, hash } = location;
-  const from = useRef(location);
-  from.current = location;
+  const { search, hash } = useLocation();
   const { navigateRoom } = useRoomNavigate(parents);
   useEffect(() => {
     // The rest of the address (via servers, a fragment) goes along.
-    const options = { replace: true, state: putRightState(from.current) };
+    const options = { replace: true, state: putRightState() };
     navigateRoom(roomId, eventId, options, thread, { search, hash });
   }, [roomId, eventId, thread, search, hash, navigateRoom]);
   return null;

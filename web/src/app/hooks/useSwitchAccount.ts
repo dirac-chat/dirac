@@ -13,12 +13,12 @@ import {
   destinationPath,
   dropPendingSwitch,
   endPendingSwitch,
-  putRightFrom,
   reportSwitchFailure,
   samePath,
   setAccountRecovery,
   startPendingSwitch,
   switchState,
+  waitForSwitch,
 } from '../state/accountSwitch';
 import { threadOfMessage } from '../state/messagePlace';
 import { readNavToActivePath } from '../state/navToActivePath';
@@ -246,25 +246,28 @@ export const useSwitchAccount = () => {
       dropPendingSwitch();
       setAccountRecovery(undefined);
       const signal: { aborted: boolean; onAbort?: () => void } = { aborted: false };
-      abortLatest = () => {
+      const abort = () => {
         signal.aborted = true;
         signal.onAbort?.();
       };
+      abortLatest = abort;
+      const arrived = waitForSwitch(abort);
       const currentKey = () => (options?.history ? here.current.key : entryKey(here.current.key));
-      const startKey = currentKey();
-      const superseded = () =>
-        signal.aborted ||
-        attempt !== latest ||
-        (currentKey() !== startKey && putRightFrom(window.history.state?.usr) !== startKey);
+      const superseded = () => signal.aborted || attempt !== latest;
       const wait = options?.notified ? NOTIFIED_WAIT_MS : READY_WAIT_MS;
       const deadline = performance.now() + wait;
       let held: StreamStore[] = [];
-      const known = chooseRoom(
-        account,
-        destination.kind === 'room' || destination.kind === 'message'
-          ? destination.roomId
-          : undefined
-      );
+      let known: (() => void) | undefined;
+      const choose = () => {
+        known ??= chooseRoom(
+          account,
+          destination.kind === 'room' || destination.kind === 'message'
+            ? destination.roomId
+            : undefined
+        );
+      };
+      // The room on the screen stays usable for the longer wait.
+      if (!options?.notified) choose();
       try {
         const first = backend.accounts.get(account);
         const signIn = options?.history?.signIn ?? first?.signIn;
@@ -295,7 +298,7 @@ export const useSwitchAccount = () => {
               account: now.account,
               signIn: now.signIn,
               slot: now.slot,
-              fromKey: startKey,
+              fromKey: currentKey(),
             });
             return { status: 'attention' };
           }
@@ -359,6 +362,7 @@ export const useSwitchAccount = () => {
         if (waited === 'invalid' || (waited === 'timeout' && switching)) {
           return unavailableOrRecovery();
         }
+        choose();
         let place: AccountPlace;
         if (destination.kind === 'message') {
           const { roomId, eventId } = destination;
@@ -380,6 +384,7 @@ export const useSwitchAccount = () => {
         const target = summary.account;
         const path = destinationPath(accountView(summary, rail, mobile), place);
         const state = switchState(target, summary.signIn);
+        arrived();
         if (!switching) {
           const replace = options?.replace || samePath(path, here.current.path);
           if (options?.history) options.history.proceed();
@@ -409,7 +414,8 @@ export const useSwitchAccount = () => {
         if (!shown || attempt !== latest) return { status: 'superseded' };
         return { status: 'opened', account: target, path };
       } finally {
-        known();
+        arrived();
+        known?.();
         held.forEach((store) => backend.replica.release(store));
         if (attempt === latest) abortLatest = undefined;
       }

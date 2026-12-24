@@ -8,6 +8,7 @@ import { createNavigationGate } from '../utils/navigationGate';
 import { useAccount, useReadStreamValue } from '../../backend/hooks';
 import { RoomDetails } from '../../backend/protocol.gen';
 import { aliasOrRoomId, roomIdForAlias } from '../state/rooms';
+import { isPutRight, leaveSwitch } from '../state/accountSwitch';
 import { chooseRoom, forgetChoice } from '../state/leftRoom';
 import { sideSearchKept } from '../features/room/side-search/sideSearch';
 import { useRooms } from './useRooms';
@@ -105,6 +106,8 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
           navigateIn(orphanParents.length === 1 ? orphanParents[0] : (spaceSelectedId as string));
           return;
         }
+        // The address comes only once its space is found: left as of now.
+        if (!isPutRight(opts?.state)) leaveSwitch();
         const ids = [roomId, ...orphanParents];
         const known = account ? chooseRoom(account, roomId) : undefined;
         Promise.all(ids.map((id) => readValue('room', { roomId: id }, account)))

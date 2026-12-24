@@ -188,7 +188,7 @@ function InviteNotifications() {
       noti.onclick = () => {
         if (!window.closed) {
           window.focus();
-          switchTo(account, { kind: 'invites' }).catch(notificationFailed);
+          switchTo(account, { kind: 'invites' }, { notified: true }).catch(notificationFailed);
         }
         noti.close();
       };
@@ -362,7 +362,9 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
         noti.onclick = () => {
           if (!window.closed) {
             window.focus();
-            switchTo(account, notifiedPlace(roomId, eventId)).catch(notificationFailed);
+            switchTo(account, notifiedPlace(roomId, eventId), { notified: true }).catch(
+              notificationFailed
+            );
           }
           noti.close();
           if (notifRef.current === noti) notifRef.current = undefined;

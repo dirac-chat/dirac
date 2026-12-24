@@ -755,7 +755,7 @@ function useShellNotifications(active: string | undefined) {
       if (opens === 'call' && account === activeRef.current) return;
       const open = () => {
         const notified = { notified: true };
-        if (opens === 'verification') return openVerification(account, notified);
+        if (opens === 'verification') return openVerification(account);
         if (opens === 'call') return switchTo(account, { kind: 'home' }, notified);
         if (opens === 'room' && roomId) {
           return switchTo(account, notifiedPlace(roomId, eventId), notified);

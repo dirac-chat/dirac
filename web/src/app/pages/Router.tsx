@@ -40,7 +40,7 @@ import {
 } from './pathUtils';
 import { LEGACY_ROUTE_PATHS, toCurrentAppPath } from './pathCompat';
 import { followAddress } from '../state/leftRoom';
-import { EntryOwner, switchState, switchedOwner } from '../state/accountSwitch';
+import { EntryOwner, followForSwitch, switchState, switchedOwner } from '../state/accountSwitch';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
 import { Invites, Notifications } from './client/inbox';
@@ -423,6 +423,7 @@ export const createRouter = (
   started = router.state.initialized;
   routerRef = router;
   followAddress(router);
+  followForSwitch(router);
   router.subscribe((state) => {
     if (state.initialized) started = true;
     // Only a settled navigation: on Back the browser shows the old entry's
