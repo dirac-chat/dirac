@@ -18,14 +18,21 @@ type EncryptionNoticeProps = {
  */
 export function EncryptionNotice({ server, baseUrl, children }: EncryptionNoticeProps) {
   const backend = useAppBackend();
-  const [asking, setAsking] = useState(() =>
-    asksAboutEncryption(server, baseUrl, backend.accounts.all())
-  );
+  const asks = () => asksAboutEncryption(server, baseUrl, backend.accounts.all());
+  const [asking, setAsking] = useState(asks);
+  // Looked up again, the same name may lead to another homeserver.
+  const [askedFor, setAskedFor] = useState(baseUrl);
+  if (askedFor !== baseUrl) {
+    setAskedFor(baseUrl);
+    setAsking(asks());
+  }
   const page = useRef<HTMLDivElement>(null);
   const goesOn = useRef(false);
   useEffect(() => {
     // The button that had the focus is gone.
-    if (!asking && goesOn.current) page.current?.querySelector('input')?.focus();
+    if (asking || !goesOn.current) return;
+    goesOn.current = false;
+    page.current?.querySelector('input')?.focus();
   }, [asking]);
 
   if (!asking) return <div ref={page}>{children}</div>;
@@ -37,7 +44,7 @@ export function EncryptionNotice({ server, baseUrl, children }: EncryptionNotice
           ? `The connection to ${host} is not encrypted. Others on the way there can read your password, and every message that is not end-to-end encrypted.`
           : `${
               new URL(server).host
-            } was looked up without encryption, as you typed http://, and led to ${host}. Others on the way there could have changed that, and would get your password.`}
+            } was looked up without encryption and led to ${host}. Someone on the network could have changed that to get your password.`}
       </Text>
       <Button
         variant="Critical"
