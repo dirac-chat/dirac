@@ -98,7 +98,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A mention of a room shows the room's own name, or its address if you are not in it. A link to a room or a message with words of its own shows as a link.
 - The title of a code block is the name of its file, in the letters of code, or its language.
 - A link whose words are one address and that leads to another shows where it leads and asks before it opens.
-- The preview of a link shows the site that the link leads to, however the link is written.
+- The preview of a link shows the site that the link leads to, and always the end of it where a card has no room for all.
 - Where you turn link previews on, Dirac says that it asks FxTwitter for posts on X, and what FxTwitter learns.
 - The ending of a file name shows, however long the name is, and the kind of file beside it is that ending.
 - In a message with more than a hundred different custom emoji or pictures in its text, the others show their names.
