@@ -162,6 +162,8 @@ pub(crate) struct Checks {
     retrying: HashSet<OwnedRoomId>,
     /// The turns of the questions about invitations ([`INVITATIONS_AT_ONCE`]).
     invitations: Arc<Semaphore>,
+    /// What the passes left unsettled, to be asked about again.
+    unsettled: Unsettled,
     #[cfg(test)]
     clock: Option<Instant>,
 }
@@ -209,6 +211,7 @@ impl Default for Checks {
             apart: APART,
             retrying: HashSet::new(),
             invitations: Arc::new(Semaphore::new(INVITATIONS_AT_ONCE)),
+            unsettled: Unsettled::default(),
             #[cfg(test)]
             clock: None,
         }
@@ -262,6 +265,13 @@ impl Checks {
         if self.limited_until.is_none_or(|known| known < until) {
             self.limited_until = Some(until);
         }
+    }
+
+    /// When the next pass starts after one that ended with `pass`, and whether
+    /// it asks urgently ([`Unsettled::after`]).
+    fn after(&mut self, pass: &Result<Pass>, was_urgent: bool) -> (Duration, bool) {
+        let (limited_for, now) = (self.limited_for(), self.now());
+        self.unsettled.after(pass, was_urgent, limited_for, now)
     }
 
     /// Whether the homeserver asked, for now, not to be asked.
@@ -689,8 +699,10 @@ impl Active {
         let server = self.joined_on_server().await?;
         self.witness(&server);
         let mut pass = Pass::default();
+        let mut unsettled = HashSet::new();
         for (room, state) in &rooms {
-            let listed = server.contains(room.room_id());
+            let room_id = room.room_id();
+            let listed = server.contains(room_id);
             let differs = if *state == RoomState::Joined {
                 !listed
             } else {
@@ -699,29 +711,50 @@ impl Active {
             if !differs && room.membership_doubt().is_none() {
                 continue;
             }
-            // A join, leave or forget of this client's is on its way: its
-            // answer settles the room, and the list may predate it.
-            if self.membership_actions(room.room_id()) % 2 == 1 {
-                tracing::debug!(room = %room.room_id(), "leaving a room this client is changing to its answer, for now");
+            // Asked about in vain before, and not to be asked about yet.
+            let waits = {
+                let checks = self.checks();
+                checks.unsettled.waits(room_id, checks.now())
+            };
+            if waits {
                 pass.deferred += 1;
+                unsettled.insert(room_id);
                 continue;
             }
-            match self.settle(room, false, urgent).await {
-                Ok(Settled::Recorded(before, after)) if before == after => {}
-                Ok(Settled::Recorded(RoomState::Joined, _)) => pass.marked += 1,
-                Ok(Settled::Recorded(_, RoomState::Joined)) => pass.restored += 1,
-                Ok(Settled::Recorded(..)) => {}
-                // Being asked about, by the UI or a refused command, or the
-                // membership kept changing: compared again soon, as the
-                // answer under way may predate what made the room differ.
-                Ok(Settled::NotAsked | Settled::KeptChanging) => pass.deferred += 1,
-                Err(error) if ends_pass(&error) => return Err(error),
-                Err(error) => {
-                    tracing::warn!(room = %room.room_id(), %error.message, "could not settle the room's membership");
-                    pass.deferred += 1;
+            // A join, leave or forget of this client's is on its way: its
+            // answer settles the room, and the list may predate it.
+            let settled = if self.membership_actions(room_id) % 2 == 1 {
+                tracing::debug!(room = %room_id, "leaving a room this client is changing to its answer, for now");
+                false
+            } else {
+                match self.settle(room, false, urgent).await {
+                    Ok(Settled::Recorded(before, after)) => {
+                        if before != after {
+                            pass.marked += usize::from(before == RoomState::Joined);
+                            pass.restored += usize::from(after == RoomState::Joined);
+                        }
+                        true
+                    }
+                    // Being asked about, by the UI or a refused command, or the
+                    // membership kept changing: compared again soon, as the
+                    // answer under way may predate what made the room differ.
+                    Ok(Settled::NotAsked | Settled::KeptChanging) => false,
+                    Err(error) if ends_pass(&error) => return Err(error),
+                    Err(error) => {
+                        tracing::warn!(room = %room_id, %error.message, "could not settle the room's membership");
+                        false
+                    }
                 }
+            };
+            if !settled {
+                pass.deferred += 1;
+                unsettled.insert(room_id);
+                let mut checks = self.checks();
+                let now = checks.now();
+                checks.unsettled.left(room_id, now);
             }
         }
+        (self.checks().unsettled.rooms).retain(|room_id, _| unsettled.contains(&**room_id));
         self.bring_in(&server).await;
         Ok(pass)
     }
@@ -1058,38 +1091,71 @@ fn after_pass(pass: &Result<Pass>, was_urgent: bool, limited_for: Duration) -> (
     }
 }
 
-/// How many passes in a row asked the homeserver and left something
-/// unsettled. Each has the next one wait twice as long, up to `INTERVAL`: a
-/// homeserver that never answers a question about a room, or gives no list of
-/// rooms, is not asked every few seconds for as long as the app runs.
+/// What the passes left unsettled. Each room waits twice as long every time it
+/// stays so, up to `INTERVAL`, and so does the list of rooms: a homeserver that
+/// never answers a question about a room, or gives no list, is not asked every
+/// few seconds for as long as the app runs. Each room has its own wait: one
+/// that never settles holds up no other.
 #[derive(Default)]
-struct Unsettled(u32);
+struct Unsettled {
+    /// How many times in a row there was no list.
+    lists: u32,
+    /// How many times in a row each room stayed unsettled, and when it is to
+    /// be asked about again.
+    rooms: HashMap<OwnedRoomId, (u32, Instant)>,
+}
 
 impl Unsettled {
+    /// How long to wait after so many tries in vain.
+    fn longer(times: u32) -> Duration {
+        DEFERRED.saturating_mul(1 << times.min(16)).min(INTERVAL)
+    }
+
+    /// Whether the room is not to be asked about yet.
+    fn waits(&self, room_id: &RoomId, now: Instant) -> bool {
+        self.rooms.get(room_id).is_some_and(|(_, due)| now < *due)
+    }
+
+    /// The room was not settled now.
+    fn left(&mut self, room_id: &RoomId, now: Instant) {
+        let (times, due) = self.rooms.entry(room_id.to_owned()).or_insert((0, now));
+        *due = now + Self::longer(*times);
+        *times += 1;
+    }
+
     /// [`after_pass`], by how the passes before it went.
     fn after(
         &mut self,
         pass: &Result<Pass>,
         was_urgent: bool,
         limited_for: Duration,
+        now: Instant,
     ) -> (Duration, bool) {
         let (wait, again) = after_pass(pass, was_urgent, limited_for);
         if !again {
-            self.0 = 0;
+            self.lists = 0;
             return (wait, again);
         }
-        // Nothing was asked: the next pass is as soon as it can be.
-        if pass.as_ref().is_ok_and(|pass| pass.held_back) {
-            return (wait, again);
+        match pass {
+            // Nothing was asked: the next pass is as soon as it can be.
+            Ok(pass) if pass.held_back => (wait, again),
+            // As soon as the first of the rooms is to be asked about.
+            Ok(_) => {
+                self.lists = 0;
+                let due = self.rooms.values().map(|(_, due)| *due).min();
+                let wait = due.map_or(DEFERRED, |due| due.saturating_duration_since(now));
+                (wait.max(limited_for), again)
+            }
+            Err(_) => {
+                self.lists += 1;
+                (wait.max(Self::longer(self.lists - 1)), again)
+            }
         }
-        let longer = DEFERRED.saturating_mul(1 << self.0.min(16));
-        self.0 += 1;
-        (wait.max(longer.min(INTERVAL)), again)
     }
 
     /// Something changed: what was left unsettled may have an answer now.
     fn look_anew(&mut self) {
-        self.0 = 0;
+        *self = Self::default();
     }
 }
 
@@ -1131,7 +1197,6 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
     active.witness_now().await;
     let mut urgent = rooms_missing(&active, count, None);
     let mut next = Instant::now() + if urgent { NUDGE } else { SETTLE };
-    let mut unsettled = Unsettled::default();
     loop {
         let wait = next.saturating_duration_since(Instant::now());
         tokio::select! {
@@ -1151,8 +1216,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                         tracing::debug!(%error.message, "could not compare joined rooms with the homeserver");
                     }
                 }
-                let limited_for = active.checks().limited_for();
-                let (wait, again) = unsettled.after(&pass, was_urgent, limited_for);
+                let (wait, again) = active.checks().after(&pass, was_urgent);
                 urgent = again;
                 next = Instant::now() + wait;
             }
@@ -1167,7 +1231,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                 if rooms_missing(&active, count, before) {
                     tracing::debug!(?before, ?count, "the room list's count says that rooms are missing");
                     urgent = true;
-                    unsettled.look_anew();
+                    active.checks().unsettled.look_anew();
                     // A homeserver that limited the last pass asked to be
                     // left alone until then: the pass waits that long.
                     let limited_for = active.checks().limited_for();
@@ -1183,7 +1247,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                     return;
                 };
                 if back_online(&mut offline, &state) {
-                    unsettled.look_anew();
+                    active.checks().unsettled.look_anew();
                     let limited_for = active.checks().limited_for();
                     next = next.min(Instant::now() + SETTLE.max(limited_for));
                 }
@@ -1193,7 +1257,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                     return;
                 };
                 if answered_again(&mut unanswered, reach) {
-                    unsettled.look_anew();
+                    active.checks().unsettled.look_anew();
                     let limited_for = active.checks().limited_for();
                     next = next.min(Instant::now() + SETTLE.max(limited_for));
                 }
@@ -2052,6 +2116,7 @@ mod tests {
         );
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         // The one the count asks for does not.
+        f.active.checks().unsettled.look_anew();
         assert_eq!(
             f.active.compare_joined_rooms(true).await.unwrap(),
             marked(1)
@@ -2082,8 +2147,9 @@ mod tests {
         assert_eq!(after_pass(&pass, false, Duration::ZERO), (DEFERRED, true));
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         assert_eq!(f.asked(), ["joined_rooms"]);
-        // Once answered, a pass asks as ever.
+        // Once answered, the next pass asks as ever.
         f.active.note_membership_action(&hall());
+        sleep(DEFERRED).await;
         assert_eq!(
             f.active.compare_joined_rooms(true).await.unwrap(),
             marked(1)
@@ -2192,13 +2258,14 @@ mod tests {
             }] } } } }))
         };
         let f = account_in(&[HALL], unclear, |_| listing(&[])).await;
-        let mut unsettled = Unsettled::default();
         let hour = Duration::from_secs(60 * 60);
+        let began = Instant::now();
         let (mut passed, mut passes, mut urgent) = (Duration::ZERO, 0, true);
         while passed < hour {
+            f.active.checks().clock = Some(began + passed);
             let pass = f.active.compare_joined_rooms(urgent).await;
             assert_eq!(pass.as_ref().unwrap(), &deferred(1));
-            let (wait, again) = unsettled.after(&pass, urgent, Duration::ZERO);
+            let (wait, again) = f.active.checks().after(&pass, urgent);
             assert!(again && wait <= INTERVAL, "{wait:?}");
             if passes == 0 {
                 assert_eq!(wait, DEFERRED);
@@ -2208,12 +2275,60 @@ mod tests {
         }
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         // Once something changed, the next is as soon as the first.
-        unsettled.look_anew();
+        f.active.checks().unsettled.look_anew();
         let pass = f.active.compare_joined_rooms(true).await;
-        assert_eq!(
-            unsettled.after(&pass, true, Duration::ZERO),
-            (DEFERRED, true)
-        );
+        assert_eq!(f.active.checks().after(&pass, true), (DEFERRED, true));
+        f.end().await;
+    }
+
+    /// A room the homeserver never settles does not hold up another that it
+    /// cannot settle for a moment, nor is it asked about with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_room_that_is_never_settled_holds_up_no_other() {
+        let kicked = Arc::new(AtomicBool::new(false));
+        let answers = Arc::new(AtomicBool::new(false));
+        let (out, answered) = (kicked.clone(), answers.clone());
+        let f = account_in(
+            &[HALL, YARD],
+            move |name| match name == "yard" && answered.load(SeqCst) {
+                true => nothing(),
+                false => (500, json!({ "errcode": "M_UNKNOWN", "error": "down" })),
+            },
+            move |_| match out.load(SeqCst) {
+                true => listing(&[]),
+                false => listing(&[YARD]),
+            },
+        )
+        .await;
+        let pass = async |at: Instant| {
+            f.active.checks().clock = Some(at);
+            let pass = f.active.compare_joined_rooms(true).await;
+            let (wait, again) = f.active.checks().after(&pass, true);
+            assert!(again);
+            (pass.unwrap(), wait)
+        };
+        let about_hall = || f.asked().iter().filter(|line| *line == "ask hall").count();
+        let mut now = Instant::now();
+        for _ in 0..8 {
+            let (made, wait) = pass(now).await;
+            assert_eq!(made, deferred(1));
+            now += wait;
+        }
+        assert_eq!(about_hall(), 8);
+
+        // The hall was just asked about, and waits for long: then the account
+        // is removed from the yard.
+        let (_, wait) = pass(now).await;
+        assert!(wait > DEFERRED * 100, "{wait:?}");
+        now += DEFERRED;
+        kicked.store(true, SeqCst);
+        assert_eq!(pass(now).await, (deferred(2), DEFERRED));
+        answers.store(true, SeqCst);
+        now += DEFERRED;
+        let (made, _) = pass(now).await;
+        assert_eq!((made.marked, made.deferred), (1, 1));
+        assert_eq!(f.room(YARD).state(), RoomState::Left);
+        assert_eq!(about_hall(), 9, "asked about with the yard");
         f.end().await;
     }
 
