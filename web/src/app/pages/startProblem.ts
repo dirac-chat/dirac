@@ -77,6 +77,11 @@ export const startProblem = (reason: string, message: string): StartProblem => {
         reload: false,
         restart: true,
       };
+    case 'notLoaded':
+      return {
+        text: "Part of Dirac couldn't be loaded. Check your connection and try again.",
+        reload: false,
+      };
     default:
       return { text: 'Failed to start the app.', detail: message, reload: false };
   }

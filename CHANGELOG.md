@@ -123,6 +123,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - After some weeks of use, Dirac no longer halts for a moment with every message that comes into the open room, and writes far less to the disk while people write. Slow phones and computers notice it most.
 - The first time you open Settings or a search, what is in it shows as soon as it has loaded. It stayed empty for about a third of a second, however fast your device or connection was.
 - Settings open and close faster over a room, most of all on slow devices: the messages under them are no longer drawn again for it.
+- The sign-in page shows sooner: it loads a third of the app's code, and the rest while you sign in.
 
 ### On a bad network
 

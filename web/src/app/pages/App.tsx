@@ -16,9 +16,10 @@ import { BackendLoadError, ConfigConfigError, ConfigConfigLoading } from './Conf
 import { BridgeStatus } from './client/SyncStatus';
 import { BelowTopBanner } from '../components/TopBanner';
 import { BackendLoader } from '../components/BackendLoader';
-import { AppBackend } from '../state/backend';
+import { AppBackend, BackendStartError, loggedInAccounts } from '../state/backend';
 import { FeatureCheck } from './FeatureCheck';
 import { createRouter } from './Router';
+import { loadSignedIn, loadSignedInAhead } from './signedIn';
 import { ScreenSize, ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { BrowserHttpsQuestion } from '../components/BrowserHttpsQuestion';
@@ -41,6 +42,17 @@ function ClientDisplayNameSync({ clientConfig }: { clientConfig: ClientConfig })
   return null;
 }
 
+/** How long the sign-in page is left alone before the rest of the app loads. */
+const SIGNED_IN_AHEAD_MS = 300;
+
+/** The start waits for the signed-in client where an account is signed in. */
+const clientOfAccounts = (backend: AppBackend): Promise<void> | undefined =>
+  loggedInAccounts(backend.accounts.all()).length > 0
+    ? loadSignedIn()?.catch((error: unknown) => {
+        throw new BackendStartError('notLoaded', String(error));
+      })
+    : undefined;
+
 type AppRouterProps = {
   clientConfig: ClientConfig;
   screenSize: ScreenSize;
@@ -52,6 +64,11 @@ function AppRouter({ clientConfig, screenSize, backend }: AppRouterProps) {
     [clientConfig, screenSize, backend]
   );
   useEffect(() => () => router.dispose(), [router]);
+  // Once the sign-in page shows, so that signing in finds the client loaded.
+  useEffect(() => {
+    const timer = window.setTimeout(loadSignedInAhead, SIGNED_IN_AHEAD_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
   useEffect(() => {
     const store = getDefaultStore();
     const accountIds = () => new Set(backend.accounts.all().map(({ account }) => account));
@@ -111,6 +128,7 @@ function App() {
                           <BackendLoader
                             fallback={(wait) => <ConfigConfigLoading wait={wait} />}
                             error={(err, retry) => <BackendLoadError error={err} retry={retry} />}
+                            before={clientOfAccounts}
                           >
                             {(backend) => (
                               <AppRouter

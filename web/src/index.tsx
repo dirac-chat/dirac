@@ -10,6 +10,7 @@ import { trimTrailingSlash } from './app/utils/common';
 import { revalidateRestoredSso } from './app/pages/auth/authHistory';
 import { handleAndroidBack } from './app/pages/client/androidBack';
 import App from './app/pages/App';
+import { loadSignedInForAccounts } from './app/pages/signedIn';
 
 import { AppErrorBoundary } from './app/components/error-boundary';
 import { setUpdateReload, startWebUpdateChecks } from './app/state/webUpdate';
@@ -79,3 +80,4 @@ const mountApp = () => {
 };
 
 whenStorageIsWhole(mountApp);
+loadSignedInForAccounts(backendRuns() === 'page').catch(() => undefined);

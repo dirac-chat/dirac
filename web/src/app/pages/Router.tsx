@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Outlet,
   Route,
   createBrowserRouter,
   createHashRouter,
@@ -41,57 +40,31 @@ import {
 import { LEGACY_ROUTE_PATHS, toCurrentAppPath } from './pathCompat';
 import { followAddress } from '../state/leftRoom';
 import { EntryOwner, switchState, switchedOwner } from '../state/accountSwitch';
-import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
-import { Home } from './client/home';
-import { Invites, Notifications } from './client/inbox';
-import { ExploreRooms } from '../features/explore-rooms';
-import { SpacePage } from '../features/space-rooms';
-import { CreateBox } from '../features/create';
-import { NewChat } from '../features/new-chat';
-import { StartPage } from '../features/start-page';
-import { ClientCapabilities } from './client/ClientCapabilities';
-import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
-import { CallEmbedProvider, CallFrame } from '../components/CallEmbedProvider';
-import { CallStatusRenderer } from './CallStatusRenderer';
-import { IncomingCalls } from '../features/call/IncomingCalls';
-import { SettingsLayer } from '../features/preferences/SettingsLayer';
-import { PersonCardRenderer } from '../features/person-card';
-import { OutboxManager } from '../features/outbox';
-import { RestoreMovedTexts } from '../features/room/message/RestoreMovedTexts';
-import { OwnPresence } from '../features/presence/OwnPresence';
-import { RoomInFront } from '../features/presence/RoomInFront';
-import { ShareTargetManager } from '../features/share/ShareTargetManager';
-import { SearchModalRenderer } from '../features/search';
-import { SignInVerification } from '../features/recovery/SignInVerification';
-import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
-import { ConnectionStateBinder } from '../state/hooks/connectionState';
-import { RouteSpaceProvider, Space } from './client/space';
 import { setAfterLoginRedirectPath } from './afterLoginRedirectPath';
 import { takeSsoReturnPath } from './auth/authHistory';
 import { isStaleClientEntry } from './client/clientHistory';
 import { adoptLegacyLastActivePath, getLastActivePath } from './lastActivePath';
-import { SidebarNav } from './client/SidebarNav';
-import { PageRoot } from '../components/page';
 import { ScreenSize } from '../hooks/useScreenSize';
 import { changeAddressUnderSurfaces } from '../hooks/useModalHistoryClose';
-import { MobileFriendlyPageNav, MobileFriendlyClientNav } from './MobileFriendly';
-import { ClientInitStorageAtom } from './client/ClientInitStorageAtom';
-import { AuthRouteThemeManager, UnAuthRouteThemeManager } from './ThemeManager';
-import { ClientRoomsNotificationPreferences } from './client/ClientRoomsNotificationPreferences';
+import { UnAuthRouteThemeManager } from './ThemeManager';
 import { AppBackend, loggedInAccounts, pickActiveAccount } from '../state/backend';
-import { Room } from '../features/room';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
-import { AddAccount } from './auth/AddAccount';
 import { captureSsoReturn } from './auth/ssoReturn';
-import { MediaAutoLoadPrompt } from '../features/media-auto-load/MediaAutoLoadPrompt';
-import { SyncJoinPrompt } from '../features/sync-across-devices/SyncJoinPrompt';
-import {
-  FeatureErrorBoundary,
-  PanelErrorBoundary,
-  RouteErrorScreen,
-} from '../components/error-boundary';
+import { RouteErrorScreen } from '../components/error-boundary';
 import { LazyPartBoundary, lazyPlace } from '../components/lazy-part';
+import { loadSignedIn, signedInPage } from './signedIn';
+import { ConfigConfigLoading } from './ConfigConfig';
 
+const SignedInClient = signedInPage('SignedInClient');
+const HomePages = signedInPage('HomePages');
+const SpacePages = signedInPage('SpacePages');
+const StartPage = signedInPage('StartPage');
+const Notifications = signedInPage('Notifications');
+const Invites = signedInPage('Invites');
+const NewChat = signedInPage('NewChat');
+const Room = signedInPage('Room');
+const SpacePage = signedInPage('SpacePage');
+const ExploreRooms = signedInPage('ExploreRooms');
 const HomeSearch = lazyPlace<object>(() =>
   import('./client/home/Search').then((module) => module.HomeSearch)
 );
@@ -171,7 +144,8 @@ export const createRouter = (
   const mobile = screenSize === ScreenSize.Mobile;
 
   const routes = createRoutesFromElements(
-    <Route errorElement={<RouteErrorScreen />}>
+    // Until the first address is known, the splash of the start stays in sight.
+    <Route errorElement={<RouteErrorScreen />} hydrateFallbackElement={<ConfigConfigLoading />}>
       <Route
         index
         loader={() => {
@@ -238,105 +212,14 @@ export const createRouter = (
             if (afterLoginPath && !isStaleClientEntry()) setAfterLoginRedirectPath(afterLoginPath);
             return redirect(getLoginPath());
           }
-          return null;
+          // The page that is open stays until the client is loaded.
+          return loadSignedIn()?.then(() => null) ?? null;
         }}
-        element={
-          <AuthRouteThemeManager>
-            <ClientRoot>
-              <ClientInitStorageAtom>
-                <ClientBindAtoms>
-                  <ClientRoomsNotificationPreferences>
-                    <ClientCapabilities>
-                      <ConnectionStateBinder />
-                      <CallEmbedProvider>
-                        <ClientLayout
-                          nav={
-                            <MobileFriendlyClientNav>
-                              <PanelErrorBoundary label="Sidebar" variant="icon">
-                                <SidebarNav />
-                              </PanelErrorBoundary>
-                            </MobileFriendlyClientNav>
-                          }
-                          over={<SettingsLayer />}
-                          call={<CallFrame />}
-                        >
-                          <PanelErrorBoundary label="This page">
-                            <Outlet />
-                          </PanelErrorBoundary>
-                        </ClientLayout>
-                        <FeatureErrorBoundary label="Call status">
-                          <CallStatusRenderer />
-                        </FeatureErrorBoundary>
-                        <FeatureErrorBoundary label="Incoming calls">
-                          <IncomingCalls />
-                        </FeatureErrorBoundary>
-                      </CallEmbedProvider>
-                      {/* Each client feature gets its own boundary, so one that
-                          crashes can't take the rest of the client down with it. */}
-                      <FeatureErrorBoundary label="Notifications">
-                        <ClientNonUIFeatures />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Sign-in verification">
-                        <SignInVerification />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Search index">
-                        <OldSearchIndex />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Message sending">
-                        <OutboxManager />
-                        <RestoreMovedTexts />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Presence">
-                        <OwnPresence />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Other devices' notifications">
-                        <RoomInFront />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Search">
-                        <SearchModalRenderer />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Sharing">
-                        <ShareTargetManager />
-                      </FeatureErrorBoundary>
-                      {/* Client-level, not per-room: the media auto-load
-                          question has to be asked before the first room is
-                          opened, and it is not about any one room. */}
-                      <FeatureErrorBoundary label="Media auto-load prompt">
-                        <MediaAutoLoadPrompt />
-                      </FeatureErrorBoundary>
-                      {/* Same chain: yields while the question above is up, and
-                          the encrypted link-preview prompt yields to it. */}
-                      <FeatureErrorBoundary label="Sync prompt">
-                        <SyncJoinPrompt />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Creating a room or space">
-                        <CreateBox />
-                      </FeatureErrorBoundary>
-                      <PersonCardRenderer />
-                    </ClientCapabilities>
-                  </ClientRoomsNotificationPreferences>
-                </ClientBindAtoms>
-              </ClientInitStorageAtom>
-            </ClientRoot>
-            <AddAccount />
-          </AuthRouteThemeManager>
-        }
+        element={<SignedInClient />}
       >
         {/* Explore Rooms has the Home list beside it: one element for both, so
             that the list stays as it is on the way there and back. */}
-        <Route
-          element={
-            <PageRoot
-              nav={
-                <MobileFriendlyPageNav>
-                  <Home />
-                </MobileFriendlyPageNav>
-              }
-            >
-              <Outlet />
-            </PageRoot>
-          }
-        >
+        <Route element={<HomePages />}>
           <Route path={HOME_PATH}>
             {mobile ? null : <Route index element={<StartPage />} />}
             <Route path={_CREATE_PATH} loader={createLoader('room')} element={null} />
@@ -361,22 +244,7 @@ export const createRouter = (
         {LEGACY_ROUTE_PATHS.map((path) => (
           <Route key={path} path={path} loader={aliasLoader} element={null} />
         ))}
-        <Route
-          path={SPACE_PATH}
-          element={
-            <RouteSpaceProvider>
-              <PageRoot
-                nav={
-                  <MobileFriendlyPageNav>
-                    <Space />
-                  </MobileFriendlyPageNav>
-                }
-              >
-                <Outlet />
-              </PageRoot>
-            </RouteSpaceProvider>
-          }
-        >
+        <Route path={SPACE_PATH} element={<SpacePages />}>
           {mobile ? null : (
             <Route
               index

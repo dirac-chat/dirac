@@ -34,6 +34,7 @@ import { tellInView } from './inView';
  * `unsupported`: this browser has neither shared workers nor Web Locks, so
  * nothing keeps a second tab from running the same accounts. `pageStorage`:
  * the desktop app could not load what the page keeps (`pageStorage.ts`).
+ * `notLoaded`: the backend runs, and the app's own code did not load.
  */
 export type BackendStartReason =
   | 'otherTab'
@@ -43,6 +44,7 @@ export type BackendStartReason =
   | 'storage'
   | 'unsupported'
   | 'pageStorage'
+  | 'notLoaded'
   | StoreProblem;
 
 /**

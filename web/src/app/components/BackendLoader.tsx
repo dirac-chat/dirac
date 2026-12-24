@@ -45,11 +45,16 @@ type BackendLoaderProps = {
   /** Shown while the backend starts, with why it waits if it does. */
   fallback: (wait: StartWait | undefined) => ReactNode;
   error: (error: BackendStartError | Error, retry: () => void) => ReactNode;
+  /**
+   * What the app needs besides the backend before it renders, if anything:
+   * waited for under the same fallback. One that fails fails the start.
+   */
+  before?: (backend: AppBackend) => Promise<void> | undefined;
   children: (backend: AppBackend) => ReactNode;
 };
 
 /** Starts the backend and renders the app once it answers. */
-export function BackendLoader({ fallback, error, children }: BackendLoaderProps) {
+export function BackendLoader({ fallback, error, before, children }: BackendLoaderProps) {
   const [state, setState] = useState<
     | { status: 'loading' }
     | { status: 'ready'; backend: AppBackend }
@@ -58,12 +63,17 @@ export function BackendLoader({ fallback, error, children }: BackendLoaderProps)
 
   const load = useCallback(() => {
     setState({ status: 'loading' });
-    startBackend().then(
-      (backend) => setState({ status: 'ready', backend }),
-      (err) =>
-        setState({ status: 'error', error: err instanceof Error ? err : new Error(String(err)) })
-    );
-  }, []);
+    startBackend()
+      .then((backend) => {
+        const wait = before?.(backend);
+        return wait ? wait.then(() => backend) : backend;
+      })
+      .then(
+        (backend) => setState({ status: 'ready', backend }),
+        (err) =>
+          setState({ status: 'error', error: err instanceof Error ? err : new Error(String(err)) })
+      );
+  }, [before]);
 
   useEffect(load, [load]);
 

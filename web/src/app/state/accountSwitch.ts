@@ -12,7 +12,7 @@ import {
   joinPathComponent,
 } from '../pages/pathUtils';
 import { HOME_PATH, HOME_ROOM_PATH, SPACE_ROOM_PATH } from '../pages/paths';
-import { getOrphanParents } from '../utils/room';
+import { getOrphanParents } from '../utils/roomParents';
 import { Rooms, aliasOrRoomId, roomIdForAlias, roomToParentsOf } from './rooms';
 
 /**

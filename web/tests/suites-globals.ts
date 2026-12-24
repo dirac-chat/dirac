@@ -138,6 +138,8 @@ declare global {
     /** What the app asked of the browser, for the app-speed suite. */
     countedWork: { frames: number; timers: number; held: number };
     watchedElements: () => Element[];
+    /** Frames that showed nothing after the page had shown something, for the app-start suite. */
+    emptyFrames: number;
     composerCopy: any;
     deletionWaits: any;
     deleteMention: any;

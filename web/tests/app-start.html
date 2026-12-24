@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>The start of the app</title>
+  </head>
+  <body id="appBody">
+    <script>
+      window.global ||= window;
+      localStorage.setItem(
+        'settings',
+        JSON.stringify({ mediaAutoLoadDecided: true, timeZone: 'UTC' })
+      );
+    </script>
+    <div id="root"></div>
+    <div id="portalContainer"></div>
+    <script type="module" src="./app-start.harness.tsx"></script>
+  </body>
+</html>

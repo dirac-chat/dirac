@@ -2,9 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Box, Button, Dialog, Header, Overlay, OverlayBackdrop, Text, config } from 'folds';
 import { OverlayCenter } from './OverlayCenter';
 import { DialogTrap } from './DialogTrap';
-import { onSessionLeft } from '../utils/accountRemoval';
 import { usePromptTurn } from '../state/surfacesAbove';
-import { SessionLeft, sessionLeftText, sessionLeftTitle } from '../utils/sessionLeft';
+import {
+  SessionLeft,
+  onSessionLeft,
+  sessionLeftText,
+  sessionLeftTitle,
+} from '../utils/sessionLeft';
 
 /**
  * Says so when the homeserver did not take the end of a removed account's
