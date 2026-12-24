@@ -376,6 +376,9 @@ fn members(devices: &[CallDevice]) -> Vec<CallMember> {
 /// runs out by the clock, with nothing in the room changing.
 const CALL_RECHECK: Duration = Duration::from_secs(60);
 
+/// How many rooms are summarized at once.
+const SUMMARIES_AT_ONCE: usize = 8;
+
 /// Something that may have changed rooms.
 enum Change {
     /// The set of rooms changed.
@@ -387,21 +390,19 @@ enum Change {
 }
 
 impl Active {
-    async fn rooms_snapshot(
-        &self,
-        sent: &mut HashMap<OwnedRoomId, RoomSummary>,
-    ) -> Vec<RoomSummary> {
-        sent.clear();
-        let rules = self.rules();
-        let mut summaries = Vec::new();
-        for room in self.client.rooms() {
-            if listed(&room) {
-                let summary = summarize(&room, &rules, &self.book, &self.members_told).await;
-                sent.insert(room.room_id().to_owned(), summary.clone());
-                summaries.push(summary);
-            }
-        }
-        summaries
+    /// What each of the rooms shows, in their order. Each reads the store a
+    /// few times, so several are worked out at once.
+    async fn summaries(&self, rooms: Vec<Room>) -> Vec<(OwnedRoomId, RoomSummary)> {
+        let rules = &self.rules();
+        stream::iter(rooms.into_iter().map(|room| {
+            Box::pin(async move {
+                let summary = summarize(&room, rules, &self.book, &self.members_told).await;
+                (room.room_id().to_owned(), summary)
+            })
+        }))
+        .buffered(SUMMARIES_AT_ONCE)
+        .collect()
+        .await
     }
 
     pub(super) async fn rooms_stream(&self, emitter: &Emitter) -> Result<()> {
@@ -419,8 +420,10 @@ impl Active {
 
         // What was sent of each room, so that a room is sent again only
         // when it changed: many things touch a room without changing it.
-        let mut sent = HashMap::new();
-        emitter.snap(&self.rooms_snapshot(&mut sent).await);
+        let rooms = self.client.rooms().into_iter().filter(listed).collect();
+        let rooms = self.summaries(rooms).await;
+        emitter.snap(&rooms.iter().map(|(_, summary)| summary).collect::<Vec<_>>());
+        let mut sent: HashMap<OwnedRoomId, RoomSummary> = rooms.into_iter().collect();
 
         while let Some(first) = changes.next().await {
             // Sync responses touch many rooms at once; gather everything that
@@ -471,23 +474,19 @@ impl Active {
 
             let started = matrix_sdk::ruma::time::Instant::now();
             if reset {
-                emitter.snap(&self.rooms_snapshot(&mut sent).await);
-                tracing::debug!(target: "dirac_core::reads_trace", rooms = sent.len(), took = ?started.elapsed(), "rooms: snapshot again");
-                continue;
+                // Every room is looked at again, those no longer there too,
+                // and sent only if it is not as it was sent: a sync that
+                // touches a few hundred rooms is enough to come here.
+                let rooms = self.client.rooms();
+                touched.extend(rooms.iter().map(|room| room.room_id().to_owned()));
+                touched.extend(sent.keys().cloned());
             }
 
-            let rules = self.rules();
-            let mut ops = Vec::with_capacity(touched.len());
+            let mut rooms = Vec::with_capacity(touched.len());
+            let mut ops = Vec::new();
             for room_id in touched {
                 match self.client.get_room(&room_id).filter(listed) {
-                    Some(room) => {
-                        let summary =
-                            summarize(&room, &rules, &self.book, &self.members_told).await;
-                        if sent.get(&room_id) != Some(&summary) {
-                            sent.insert(room_id, summary.clone());
-                            ops.push(KeyedOp::Upsert { value: summary });
-                        }
-                    }
+                    Some(room) => rooms.push(room),
                     None => {
                         if sent.remove(&room_id).is_some() {
                             ops.push(KeyedOp::Remove {
@@ -497,10 +496,16 @@ impl Active {
                     }
                 }
             }
+            for (room_id, summary) in self.summaries(rooms).await {
+                if sent.get(&room_id) != Some(&summary) {
+                    sent.insert(room_id, summary.clone());
+                    ops.push(KeyedOp::Upsert { value: summary });
+                }
+            }
             if !ops.is_empty() {
                 emitter.diff(&ops);
             }
-            tracing::debug!(target: "dirac_core::reads_trace", ops = ops.len(), took = ?started.elapsed(), "rooms: touched");
+            tracing::debug!(target: "dirac_core::reads_trace", ops = ops.len(), all = reset, took = ?started.elapsed(), "rooms: touched");
         }
         Ok(())
     }
@@ -509,6 +514,93 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::{CallDevice, members};
+
+    /// When every room is looked at again (other rules, or more changes in
+    /// one sync than were kept for this stream), the rooms that are as they
+    /// were are not sent again: the list of a large account is megabytes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_whole_list_is_sent_once() {
+        use std::sync::Arc;
+
+        use dirac_protocol::Down;
+        use serde_json::json;
+
+        let homeserver = |received: &crate::account::fake::Received| {
+            if !received.path.ends_with("simplified_msc3575/sync") {
+                return None;
+            }
+            let first = !received.target.contains("pos=");
+            if !first {
+                // Nothing new, as a long poll says it.
+                std::thread::sleep(super::Duration::from_millis(200));
+            }
+            let room = |name: &str| {
+                json!({
+                    "name": name, "initial": true,
+                    "required_state": [{
+                        "type": "m.room.name", "state_key": "", "sender": "@ann:example.org",
+                        "event_id": format!("${name}"), "origin_server_ts": 1,
+                        "content": { "name": name },
+                    }],
+                })
+            };
+            let rooms = match first && received.body["conn_id"] == "room-list" {
+                true => {
+                    json!({ "!hall:example.org": room("Hall"), "!yard:example.org": room("Yard") })
+                }
+                false => json!({}),
+            };
+            Some((
+                200,
+                json!({ "pos": "1", "lists": { "all_rooms": { "count": 2 } }, "rooms": rooms }),
+            ))
+        };
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(homeserver).await;
+        let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let connection = crate::conn::Connection::new(Arc::new(move |message| {
+            let _ = sender.send(message);
+        }));
+        let stream = tokio::spawn({
+            let active = active.clone();
+            async move {
+                let emitter = crate::conn::Emitter::new(connection, 1);
+                active.rooms_stream(&emitter).await
+            }
+        });
+        let mut shown = std::collections::BTreeSet::new();
+        let mut snapshots = 0;
+        let mut take = |message: Down, shown: &mut std::collections::BTreeSet<String>| {
+            let rooms: Vec<serde_json::Value> = match message {
+                Down::Snap { data, .. } => {
+                    snapshots += 1;
+                    serde_json::from_value(data).unwrap()
+                }
+                Down::Diff { ops, .. } => ops.iter().map(|op| op["value"].clone()).collect(),
+                _ => Vec::new(),
+            };
+            let names = rooms.iter().filter_map(|room| room["name"].as_str());
+            shown.extend(names.map(str::to_owned));
+            snapshots
+        };
+        tokio::time::timeout(super::Duration::from_secs(10), async {
+            while shown.len() < 2 {
+                take(sent.recv().await.expect("the stream runs"), &mut shown);
+            }
+        })
+        .await
+        .expect("both rooms are listed");
+
+        let quiet = super::Duration::from_secs(1);
+        for _ in 0..3 {
+            active.unread_rules.send_modify(|_| ());
+            while let Ok(Some(message)) = tokio::time::timeout(quiet, sent.recv()).await {
+                assert_eq!(take(message, &mut shown), 1, "the whole list came again");
+            }
+        }
+        stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// An invite carries no time: the one it was seen at is shown with it, and
     /// says how recent the room is until something is written there.

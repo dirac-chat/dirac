@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Signing in to an account with many rooms, and catching up with it, is faster.
 - In an account with many rooms, Dirac takes far less processor time and battery for every message that comes in, and while nothing happens at all. With 2,000 rooms, each answer of the homeserver kept a processor core busy for seconds.
+- The room list of an account with many rooms is there sooner after a start.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 
