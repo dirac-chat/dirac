@@ -39,19 +39,24 @@ fn life() -> MutexGuard<'static, Life> {
     LIFE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Opens it for a question asked just now, or brings it to the front.
+/// Opens it for a question asked just now, or brings it to the front. Its
+/// callers hold locks the main thread takes, too: what waits for that thread,
+/// as every look at a window does, is left to it.
 pub(crate) fn raise(app: &AppHandle) {
     open_if_gone(app);
-    if *life() != Life::There {
-        return;
-    }
-    if let Some(window) = app.get_webview_window(LABEL) {
-        // One not measured yet shows once it is (`question_window_fits`).
-        if window.is_visible().unwrap_or(false) {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
+    let raised_by = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if *life() != Life::There {
+            return;
         }
-    }
+        if let Some(window) = raised_by.get_webview_window(LABEL) {
+            // One not measured yet shows once it is (`question_window_fits`).
+            if window.is_visible().unwrap_or(false) {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }
+    });
 }
 
 fn open_if_gone(app: &AppHandle) {
