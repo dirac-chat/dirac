@@ -229,7 +229,9 @@ try {
           return box.top >= frame.top && box.bottom <= frame.bottom;
         })
         .catch(() => false);
-      if (!shown) await page.mouse.wheel(0, 300);
+      // In small steps near the end, not past the message to it.
+      const near = (await view()).fromBottom < 600;
+      if (!shown) await page.mouse.wheel(0, near ? 60 : 300);
       return shown;
     }, PATIENCE).catch(() => assert.fail('the own message did not come into view'));
     await pause(SETTLE);
