@@ -74,6 +74,10 @@ export const getMessageEditInitialValue = (item: EventItem, isMarkdown: boolean)
     : plainToEditorInput(typeof body === 'string' ? body : '', isMarkdown);
 };
 
+/** What an edit of the message starts from: it tells whether the message was changed since. */
+export const editedTextOf = (item: EventItem): string =>
+  JSON.stringify(getEditableText(messageContent(item) ?? {}));
+
 /** What an edit sends: the new content, and who the edit itself notifies. */
 export type MessageEdit = {
   content: Content;

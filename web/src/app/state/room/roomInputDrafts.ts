@@ -99,7 +99,7 @@ export const draftKey = (
   `${accountDraftPrefix(account)}${JSON.stringify([roomId, threadRootId ?? null, signIn ?? null])}`;
 
 /** The sign-in a draft key names (`draftKey`), if any. */
-const signInOfDraft = (key: string): string | undefined => {
+export const signInOfDraft = (key: string): string | undefined => {
   try {
     const parts: unknown = JSON.parse(key.slice(key.indexOf(' [') + 1));
     return Array.isArray(parts) && typeof parts[2] === 'string' ? parts[2] : undefined;
@@ -143,6 +143,8 @@ export type RoomIdToMsgAction =
 
 const textDraftPrefix = 'dirac.draft.text:';
 const replyDraftPrefix = 'dirac.draft.reply:';
+const editDraftPrefix = 'dirac.draft.edit:';
+const draftPrefixes = [textDraftPrefix, replyDraftPrefix, editDraftPrefix];
 
 const draftStorage = <T>(key: string) =>
   createJSONStorage<T>(() => {
@@ -208,6 +210,32 @@ export type TReplyDraftAtom = ReturnType<typeof createReplyDraftAtom>;
 export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(
   createReplyDraftAtom
 );
+
+/** A message being edited when its view was left, with the words written so far. */
+export type IEditDraft = {
+  eventId?: string;
+  /** Names a message that was still on its way. */
+  txnId?: string;
+  /** What the message said when the edit began (`editedTextOf`). */
+  before: string;
+  text: Descendant[];
+};
+const createEditDraftsAtom = (key: string) =>
+  atomWithStorage<IEditDraft[]>(`${editDraftPrefix}${key}`, [], draftStorage<IEditDraft[]>(key), {
+    getOnInit: true,
+  });
+/** The edits left open in the view of the draft key, the last one left at the end. */
+export const roomIdToEditDraftsAtomFamily = atomFamily<
+  string,
+  ReturnType<typeof createEditDraftsAtom>
+>(createEditDraftsAtom);
+
+/** Writes down an edit on screen, as `keepLiveMsgDraft` does the words of a composer. */
+export const keepLiveEditDrafts = (key: string, edits: IEditDraft[]): void => {
+  const storage = draftStorage<IEditDraft[]>(key);
+  if (edits.length === 0) storage.removeItem(`${editDraftPrefix}${key}`);
+  else storage.setItem(`${editDraftPrefix}${key}`, edits);
+};
 
 /**
  * Whether anything waits in the draft `key`: words, a reply, or files. The
@@ -285,6 +313,10 @@ export const clearRoomInputDrafts = (store: ReturnType<typeof createStore>, acco
     store.set(roomIdToReplyDraftAtomFamily(key), undefined);
     roomIdToReplyDraftAtomFamily.remove(key);
   });
+  owned(roomIdToEditDraftsAtomFamily.getParams()).forEach((key) => {
+    store.set(roomIdToEditDraftsAtomFamily(key), []);
+    roomIdToEditDraftsAtomFamily.remove(key);
+  });
 };
 
 /**
@@ -296,6 +328,7 @@ export const forgetDrafts = (signIn: string | undefined): void => {
   const families = [
     roomIdToMsgDraftAtomFamily,
     roomIdToReplyDraftAtomFamily,
+    roomIdToEditDraftsAtomFamily,
     roomIdToUploadItemsAtomFamily,
     roomIdToHandedFilesAtomFamily,
   ] as const;
@@ -309,11 +342,12 @@ export const forgetDrafts = (signIn: string | undefined): void => {
   });
 };
 
+const prefixOf = (storageKey: string): string | undefined =>
+  draftPrefixes.find((prefix) => storageKey.startsWith(prefix));
+
 const storedDrafts = (): string[] => {
   try {
-    return Object.keys(window.localStorage).filter(
-      (key) => key.startsWith(textDraftPrefix) || key.startsWith(replyDraftPrefix)
-    );
+    return Object.keys(window.localStorage).filter((key) => prefixOf(key) !== undefined);
   } catch {
     return [];
   }
@@ -329,7 +363,7 @@ onSignInRecovered(({ account, signIn, previous }) => {
     return draftKey(account, room, thread ?? undefined, signIn);
   };
   storedDrafts().forEach((storageKey) => {
-    const prefix = storageKey.startsWith(textDraftPrefix) ? textDraftPrefix : replyDraftPrefix;
+    const prefix = prefixOf(storageKey) ?? '';
     const next = targetKey(storageKey.slice(prefix.length));
     if (!next) return;
     try {
@@ -366,7 +400,7 @@ onSignInsChanged(({ ended }) =>
   ended.forEach(({ signIn }) => {
     forgetDrafts(signIn);
     storedDrafts().forEach((key) => {
-      const prefix = key.startsWith(textDraftPrefix) ? textDraftPrefix : replyDraftPrefix;
+      const prefix = prefixOf(key) ?? '';
       if (signInOfDraft(key.slice(prefix.length)) !== signIn) return;
       try {
         window.localStorage.removeItem(key);
