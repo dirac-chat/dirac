@@ -1882,9 +1882,13 @@ fn take_fetched(
                 if known.edits_asked.remove(&id).is_some() {
                     known.edits_told.insert(id);
                 }
-                if !edits.is_empty() {
-                    known.edits_fetched.extend(edits);
-                    changes.dirty.insert(root);
+                for edit in edits {
+                    let id = event_id_of(&edit);
+                    if id.is_some() {
+                        known.edits_fetched.retain(|had| event_id_of(had) != id);
+                    }
+                    known.edits_fetched.push(edit);
+                    changes.dirty.insert(root.clone());
                 }
             }
         }
@@ -2422,8 +2426,13 @@ mod tests {
                     let asked = edits_to_ask(&mut threads, Bundles::default());
                     assert_eq!(asked.len(), 1, "{asked:?}");
                     let edits = vec![edit.clone()];
-                    let answer = Fetched::Edits(root_id.clone(), first.clone(), edits);
-                    take_fetched(answer, &mut threads, &mut Changes::default());
+                    // Asked for again after a gap, the same edit is kept once.
+                    for _ in 0..3 {
+                        let edits = edits.clone();
+                        let answer = Fetched::Edits(root_id.clone(), first.clone(), edits);
+                        take_fetched(answer, &mut threads, &mut Changes::default());
+                    }
+                    assert_eq!(threads[&root_id].edits_fetched.len(), 1);
                 }
                 "a newer reply" => {
                     threads.get_mut(&root_id).unwrap().seen = Some(held(&second).await);
