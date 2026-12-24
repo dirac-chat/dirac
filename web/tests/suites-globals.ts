@@ -108,6 +108,8 @@ declare global {
     diracSwitchAccount: import('../src/app/hooks/useSwitchAccount').SwitchAccount;
     /** Hands a development build a share, as the Android app takes one. */
     diracTestShare: (files: File[], text?: string, receivedAt?: number) => void;
+    /** The editor-caret suite's: names the places of a selection as the browser does again. */
+    nameRightly: () => void;
     /** The bundles suite's handle on the `accounts` stream. */
     accountsHandle?: number;
     /** The stand-ins of the apps' own commands, for the preferences suite. */
