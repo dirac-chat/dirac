@@ -1007,6 +1007,13 @@ fn after_pass(pass: &Result<Pass>, was_urgent: bool, limited_for: Duration) -> (
     }
 }
 
+/// The shortest wait before a pass that takes up what `before` passes in a
+/// row left: twice as long each time, up to `INTERVAL`. What the homeserver
+/// never settles is not asked about every moment.
+fn taken_up_after(before: u32) -> Duration {
+    DEFERRED.saturating_mul(1 << before.min(20)).min(INTERVAL)
+}
+
 /// Compares this device's rooms with the homeserver's list of joined rooms
 /// (`Active::reconcile_joined_rooms`): `SETTLE` after the room list loads,
 /// then every `INTERVAL`, `SETTLE` after the sync comes back online or is
@@ -1045,6 +1052,8 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
     active.witness_now().await;
     let mut urgent = rooms_missing(&active, count, None);
     let mut next = Instant::now() + if urgent { NUDGE } else { SETTLE };
+    // How many passes in a row left something to the next.
+    let mut left = 0;
     loop {
         let wait = next.saturating_duration_since(Instant::now());
         tokio::select! {
@@ -1067,6 +1076,13 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                 let limited_for = active.checks().limited_for();
                 let (wait, again) = after_pass(&pass, was_urgent, limited_for);
                 urgent = again;
+                let wait = if again {
+                    left += 1;
+                    wait.max(taken_up_after(left - 1))
+                } else {
+                    left = 0;
+                    wait
+                };
                 next = Instant::now() + wait;
             }
             state = loading.next() => {
@@ -1080,6 +1096,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                 if rooms_missing(&active, count, before) {
                     tracing::debug!(?before, ?count, "the room list's count says that rooms are missing");
                     urgent = true;
+                    left = 0;
                     // A homeserver that limited the last pass asked to be
                     // left alone until then: the pass waits that long.
                     let limited_for = active.checks().limited_for();
@@ -2088,6 +2105,14 @@ mod tests {
                 "{pass:?} {urgent}"
             );
         }
+    }
+
+    #[test]
+    fn what_stays_unsettled_is_taken_up_less_and_less_often() {
+        assert_eq!(taken_up_after(0), DEFERRED);
+        assert_eq!(taken_up_after(1), DEFERRED * 2);
+        assert_eq!(taken_up_after(4), DEFERRED * 16);
+        assert_eq!(taken_up_after(u32::MAX), INTERVAL);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
