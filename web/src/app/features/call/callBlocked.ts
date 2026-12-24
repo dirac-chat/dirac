@@ -52,15 +52,63 @@ export const CALL_BLOCK_HINT: Record<CallBlock, string> = {
   unsupported: 'Your homeserver does not support calling',
 };
 
-/** The reason as a voice room says it. */
-export const CALL_BLOCK_LINE: Record<CallBlock, string> = {
-  server: 'Calls are off on this Dirac server.',
-  settings: 'Calls are disabled in Desktop settings.',
-  engine: "This system's web engine cannot make calls.",
-  permission: "You don't have permission to join!",
-  busy: 'Already in another call — End the current call to join!',
-  elsewhere: 'You are in a call in another window — End it there to join here!',
-  asking: 'Asking your homeserver whether it supports calling…',
-  unsupported:
-    'Your homeserver does not support calling. You can still join calls others start here.',
+/** What a voice room says under its buttons, and how much it matters. */
+export type RoomLine = { text: string; tone?: 'Warning' | 'Critical' };
+
+const warning = (text: string): RoomLine => ({ text, tone: 'Warning' });
+
+const LINES = {
+  engine: warning("This system's web engine cannot make calls: it was built without WebRTC."),
+  elsewhere: warning('You are in a call in another window — End it there to join here!'),
+  ended: warning('This call has ended.'),
+  busy: warning('Already in another call — End the current call to join!'),
+  permission: { text: "You don't have permission to join!" },
+  asking: { text: CALL_BLOCK_HINT.asking },
+  unsupported: {
+    text: 'Your homeserver does not support calling. But you can still join call started by others.',
+    tone: 'Critical',
+  },
+  empty: { text: 'Voice chat’s empty — Be the first to hop in!' },
+} satisfies Record<string, RoomLine>;
+
+/**
+ * Why there is no call in a voice room, or that nobody is in it; `relay` for
+ * what takes more than a line. That calls are off is said beside this, by
+ * `addressLine`. `refused` is what became of the last try.
+ */
+export const roomLine = (
+  facts: CallFacts,
+  refused?: 'elsewhere' | 'ended' | 'relay'
+): RoomLine | 'relay' | undefined => {
+  if (facts.webrtcMissing) return LINES.engine;
+  if (facts.inOtherWindow) return LINES.elsewhere;
+  if (refused) return refused === 'relay' ? refused : LINES[refused];
+  if (facts.inOtherCall) return LINES.busy;
+  if (!facts.canCall) return LINES.permission;
+  if (facts.ongoing) return undefined;
+  if (facts.livekit) return LINES.empty;
+  return facts.livekit === undefined ? LINES.asking : LINES.unsupported;
+};
+
+/** What decides who learns this device's address from a call. */
+export type AddressFacts = {
+  /** How the Dirac server's owner has calls connect; undefined without such a server. */
+  owner: string | undefined;
+  /** As the desktop app's settings have it, once they are read. */
+  disabled: boolean;
+  proxied: boolean;
+};
+
+/** What a call from here tells of this device's address, or that calls are off for it. */
+export const addressLine = ({ owner, disabled, proxied }: AddressFacts): string | undefined => {
+  if (owner === 'off') return 'Calls are off on this Dirac server.';
+  if (owner === 'direct') {
+    return "This call connects from this device directly: the call's server sees its IP address.";
+  }
+  if (disabled) {
+    return 'Calls are disabled in Desktop settings to prevent WebRTC from revealing your IP address.';
+  }
+  return proxied
+    ? 'You are using a proxy, but calls use WebRTC, which connects directly and may reveal your IP address to call servers and participants.'
+    : undefined;
 };

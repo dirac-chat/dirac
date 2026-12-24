@@ -1,64 +1,42 @@
 import { style } from '@vanilla-extract/css';
-import { color, config, toRem } from 'folds';
+import { config, toRem } from 'folds';
 
-/** Around a strip of buttons, and what is above it, to the edges of the call. */
+/** Under the screen of a call: its buttons, or what became of it. */
 export const Foot = style({
   containerType: 'inline-size',
   flexShrink: 0,
   padding: config.space.S400,
 });
 
-/** The buttons of a call: in a row, and in two where they would not fit. */
-export const Strip = style({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  justifyContent: 'center',
-  gap: config.space.S400,
-  width: 'fit-content',
-  maxWidth: '100%',
-  margin: '0 auto',
-  padding: config.space.S300,
-  borderRadius: config.radii.R500,
-  backgroundColor: color.SurfaceVariant.Container,
-  color: color.SurfaceVariant.OnContainer,
-  '@container': {
-    // A call less than 500 pixels wide, without the padding of `Foot`.
-    '(max-width: 467px)': { flexDirection: 'column' },
-  },
+/** A call less than 500 pixels wide, without the padding of `Foot`. */
+const NARROW = '(max-width: 467.98px)';
+
+/** Around the buttons of a call, and around what is under a list of people. */
+export const Strip = style({ padding: config.space.S300 });
+
+/** One of the two halves of the strip: in a narrow call its parts lie over one another. */
+export const StripHalf = style({
+  flexGrow: 1,
+  '@container': { [NARROW]: { flexDirection: 'column' } },
 });
 
-export const StripLine = style({ height: toRem(24) });
+const line = style({ height: toRem(24) });
+export const StripLine = line;
+/** A line that is there only where the parts it divides are side by side. */
+export const WideLine = style([line, { '@container': { [NARROW]: { display: 'none' } } }]);
 
 /** Where the call's screen lies: the frame itself is in the layer of the page. */
 export const Place = style({ flexGrow: 1, minHeight: 0, minWidth: 0 });
 
-/** The view of a voice room before one joins its call. */
-export const Before = style({
-  flexGrow: 1,
-  minWidth: 0,
-  minHeight: 0,
-  overflowY: 'auto',
-  display: 'flex',
-  flexDirection: 'column',
+/** What stands in the middle of the place of a call that is not there yet. */
+export const Middle = style({
+  minHeight: '100%',
   padding: config.space.S400,
+  // The scroll container leaves this for its bar.
+  paddingRight: 0,
 });
 
-export const BeforeColumn = style({
-  width: '100%',
-  maxWidth: toRem(382),
-  margin: 'auto',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: config.space.S400,
-});
+export const Member = style({ padding: config.space.S300 });
 
-export const Member = style({
-  width: '100%',
-  height: toRem(48),
-  display: 'flex',
-  alignItems: 'center',
-  gap: config.space.S300,
-  padding: `0 ${config.space.S300}`,
-  textAlign: 'left',
-});
+/** Around the reason under the buttons. */
+export const Reason = style({ padding: config.space.S200 });

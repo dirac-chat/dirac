@@ -1,13 +1,18 @@
 const MOST_NAMES = 3;
 
+/** A piece of what is said: who, which stands out, or what is between. */
+export type SpokenPart = { text: string; who: boolean };
+
 /** Who speaks, in words: up to three by name. Nothing while nobody does. */
-export const speakingText = (names: readonly string[]): string | undefined => {
-  if (names.length === 0) return undefined;
-  if (names.length === 1) return `${names[0]} is speaking…`;
+export const speakingText = (names: readonly string[]): SpokenPart[] => {
+  if (names.length === 0) return [];
   const others = names.length - MOST_NAMES;
-  const said =
-    others > 0
-      ? [...names.slice(0, MOST_NAMES), `${others} ${others === 1 ? 'other' : 'others'}`]
-      : names;
-  return `${said.slice(0, -1).join(', ')} and ${said[said.length - 1]} are speaking…`;
+  const said = others > 0 ? [...names.slice(0, MOST_NAMES), `${others} others`] : names;
+  const last = said.length - 1;
+  const parts = said.flatMap((name, index): SpokenPart[] => {
+    const who = { text: name, who: true };
+    if (index === 0) return [who];
+    return [{ text: index === last ? ' and ' : ', ', who: false }, who];
+  });
+  return [...parts, { text: ` ${last === 0 ? 'is' : 'are'} speaking...`, who: false }];
 };

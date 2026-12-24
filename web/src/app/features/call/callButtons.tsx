@@ -1,6 +1,5 @@
 import React, { ReactNode, useState } from 'react';
 import {
-  Box,
   Button,
   Chip,
   Icon,
@@ -44,7 +43,8 @@ export function CallIconButton({
   return (
     <TooltipProvider
       position="Top"
-      delay={500}
+      // The strip lies where the pointer passes on its way to the call.
+      delay={small ? undefined : 500}
       tooltip={
         <Tooltip>
           <Text size="T200">{label}</Text>
@@ -71,11 +71,14 @@ export function CallIconButton({
   );
 }
 
+/**
+ * Each device as it is off, and as it is on. What is usual looks quiet; what
+ * others would wonder about stands out, with a filled icon too.
+ */
 const DEVICES = {
   microphone: {
     names: ['Turn On Microphone', 'Turn Off Microphone'],
     icons: [Icons.MicMute, Icons.Mic],
-    // What is usual looks quiet; what others would wonder about stands out.
     variants: ['Warning', 'Surface'],
   },
   sound: {
@@ -111,7 +114,7 @@ export function DeviceButton({ device, on, small, disabled, onClick }: DeviceBut
       label={names[now]}
       icon={icons[now]}
       variant={variants[now]}
-      filled={on}
+      filled={variants[now] !== 'Surface'}
       small={small}
       disabled={disabled}
       onClick={onClick}
@@ -165,52 +168,30 @@ export function PictureButtons({
   );
 }
 
-/** End, which turns from the press until the call is gone. */
-export function EndButton({ callEmbed, small }: { callEmbed: CallEmbed; small?: boolean }) {
+/** The strip's End, which turns from the press until the call is gone. */
+export function EndButton({ callEmbed }: { callEmbed: CallEmbed }) {
   const [pressed, setPressed] = useState<CallEmbed>();
-  // Also when it was the other End that was pressed.
-  const hungUp = useCallState(callEmbed, (embed) => embed.hungUp);
-  const ending = hungUp || pressed === callEmbed;
-  const end = () => {
-    setPressed(callEmbed);
-    callEmbed.hangup();
-  };
-  const mark = (size: '50' | '200') =>
-    ending ? (
-      <Spinner size={size} variant="Critical" fill="Solid" />
-    ) : (
-      <Icon size={size} src={Icons.PhoneDown} filled />
-    );
-  if (small) {
-    return (
-      <Chip
-        as="button"
-        type="button"
-        variant="Critical"
-        radii="Pill"
-        before={mark('50')}
-        disabled={ending}
-        onClick={end}
-      >
-        <Text as="span" size="L400">
-          End
-        </Text>
-      </Chip>
-    );
-  }
+  const ending = pressed === callEmbed;
   return (
     <Button
       type="button"
       variant="Critical"
       fill="Solid"
       style={{ minWidth: toRem(88) }}
-      before={mark('200')}
+      before={
+        ending ? (
+          <Spinner size="200" variant="Critical" fill="Solid" />
+        ) : (
+          <Icon size="200" src={Icons.PhoneDown} filled />
+        )
+      }
       disabled={ending}
-      onClick={end}
+      onClick={() => {
+        setPressed(callEmbed);
+        callEmbed.hangup();
+      }}
     >
-      <Text as="span" size="B400">
-        End
-      </Text>
+      <Text size="B400">End</Text>
     </Button>
   );
 }
@@ -220,32 +201,111 @@ export const useCallMessage = (callEmbed: CallEmbed | undefined) => {
   const attempt = useCallAttempt(callEmbed?.roomId);
   const error = useCallError(callEmbed);
   const title = useCallState(callEmbed, ({ errorTitle }) => errorTitle);
+  const why = error === 'timeout' ? "Call couldn't connect" : title ?? 'Call failed';
   return {
-    message: getCallAttemptMessage(attempt) ?? (error && (title ?? 'Call failed')),
+    message: getCallAttemptMessage(attempt) ?? (error && why),
     /** The next try comes by itself. */
     trying: attempt?.phase === 'retrying',
     /** The tries are used up. */
     failed: attempt?.phase === 'failed',
-    /** Element Call's own page says why, and how to go on. */
-    told: attempt?.phase !== 'retrying' && attempt?.phase !== 'failed' && title !== undefined,
   };
 };
 
-/** The ways out of a call that did not connect, or failed. */
-export function CallWaysOut({ callEmbed }: { callEmbed: CallEmbed }) {
+/** Starts the call that failed over again, as the user has set it by now. */
+const useRetry = (callEmbed: CallEmbed) => {
   const retry = useCallRetry();
-  const { trying, failed } = useCallMessage(callEmbed);
-  const way = (name: string, act: () => void, variant: 'Secondary' | 'Critical'): ReactNode => (
-    <Chip as="button" type="button" variant={variant} radii="Pill" onClick={act}>
-      <Text as="span" size="L400">
-        {name}
-      </Text>
+  return () => retry.retry(reconnectParams(callEmbed));
+};
+
+type WayProps = { name: string; variant: 'Secondary' | 'Critical'; onClick: () => void };
+
+/** A way out of a call that did not connect, as a button in the call's own place. */
+export function WayOut({ name, variant, onClick }: WayProps) {
+  return (
+    <Button type="button" variant={variant} fill="Soft" size="300" radii="Pill" onClick={onClick}>
+      <Text size="B300">{name}</Text>
+    </Button>
+  );
+}
+
+/** Retry, once the tries are used up, and Close: Element Call's own page may be stuck. */
+export function WaysOut({ callEmbed }: { callEmbed: CallEmbed }) {
+  const { failed } = useCallMessage(callEmbed);
+  const again = useRetry(callEmbed);
+  return (
+    <>
+      {failed && <WayOut name="Retry" variant="Secondary" onClick={again} />}
+      <WayOut name="Close" variant="Critical" onClick={() => callEmbed.close()} />
+    </>
+  );
+}
+
+type BarButtonProps = WayProps & {
+  before: ReactNode;
+  /** On a phone there is room for the icon alone. */
+  compact: boolean;
+  disabled?: boolean;
+};
+function BarButton({ name, compact, ...props }: BarButtonProps) {
+  return (
+    <Chip
+      as="button"
+      type="button"
+      fill="Soft"
+      radii="Pill"
+      outlined
+      aria-label={compact ? name : undefined}
+      {...props}
+    >
+      {!compact && (
+        <Text as="span" size="L400">
+          {name}
+        </Text>
+      )}
     </Chip>
   );
+}
+
+type BarEndProps = { callEmbed: CallEmbed; compact: boolean };
+
+/** The bar's way out of the call, by the name of what it does now, and Retry before it. */
+export function BarEnd({ callEmbed, compact }: BarEndProps) {
+  const { trying, failed } = useCallMessage(callEmbed);
+  const error = useCallError(callEmbed);
+  // Also when it was the other End that was pressed, or Element Call's own.
+  const leaving = useCallState(callEmbed, (embed) => embed.leaving);
+  const again = useRetry(callEmbed);
+  // Nobody answers a goodbye then.
+  const atOnce = trying || error !== undefined;
+  const ending = leaving && !atOnce;
+  let name = 'End';
+  if (error) name = 'Close';
+  if (trying) name = 'Cancel';
   return (
-    <Box shrink="No" alignItems="Center" gap="200">
-      {failed && way('Retry', () => retry.retry(reconnectParams(callEmbed)), 'Secondary')}
-      {way(trying ? 'Cancel' : 'Close', () => callEmbed.hangup(), 'Critical')}
-    </Box>
+    <>
+      {failed && (
+        <BarButton
+          name="Retry"
+          variant="Secondary"
+          before={<Icon size="50" src={Icons.Reload} />}
+          compact={compact}
+          onClick={again}
+        />
+      )}
+      <BarButton
+        name={name}
+        variant="Critical"
+        before={
+          ending ? (
+            <Spinner size="50" variant="Critical" fill="Soft" />
+          ) : (
+            <Icon size="50" src={Icons.PhoneDown} filled />
+          )
+        }
+        compact={compact}
+        disabled={ending}
+        onClick={() => (atOnce ? callEmbed.close() : callEmbed.hangup())}
+      />
+    </>
   );
 }

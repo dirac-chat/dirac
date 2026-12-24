@@ -1,18 +1,21 @@
 import React, { useMemo } from 'react';
 import classNames from 'classnames';
-import { Box, Chip, Spinner, Text, color, toRem } from 'folds';
-import { useAccount, useStreamItems } from '../../../backend/hooks';
+import { useAtomValue } from 'jotai';
+import { Box, Chip, Icon, Icons, Spinner, Text, color } from 'folds';
 import { Announced } from '../../components/Announced';
+import { RoomIcon } from '../../components/room-avatar';
 import { useRoomCall } from '../../hooks/useCall';
-import { useCallState } from '../../hooks/useCallEmbed';
+import { useCallError, useCallState } from '../../hooks/useCallEmbed';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import type { CallEmbed } from '../../plugins/call';
 import { useCallSpeakers } from '../../plugins/call/hooks';
-import { roomToParentsOf } from '../../state/rooms';
+import { mDirectAtom } from '../../state/mDirectList';
+import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { ContainerColor } from '../../styles/ContainerColor.css';
+import { getOrphanParents } from '../../utils/room';
 import { useCallMessage } from '../call/callButtons';
 import { CallControl } from './CallControl';
 import { LiveCount, PeoplePictures } from './CallPeople';
@@ -21,41 +24,66 @@ import { callEntries, speakingKeys, speakingUsers } from './entries';
 import { speakingText } from './speakingText';
 import * as css from './styles.css';
 
-/** The room of the call, and the space it is in; a press leads to it. */
-function CallRoomName({ roomId }: { roomId: string }) {
-  const room = useRoomSummary(roomId);
-  const spaces = useStreamItems('spaces', {}, useAccount());
-  const parents = useMemo(() => roomToParentsOf(spaces), [spaces]);
-  const [spaceId] = parents.get(roomId) ?? [];
-  const space = useRoomSummary(spaceId ?? '');
+/** What a room is called; its ID while nothing is known of it. */
+function RoomName({ roomId, as }: { roomId: string; as: 'b' | 'span' }) {
+  return React.createElement(as, null, useRoomSummary(roomId)?.name ?? roomId);
+}
+
+/** The space a press on the room's name opens it in; a direct chat is in none. */
+const useSpaceOf = (roomId: string): string | undefined => {
+  const parents = useAtomValue(roomToParentsAtom);
+  const direct = useAtomValue(mDirectAtom);
+  return direct.has(roomId) ? undefined : getOrphanParents(parents, roomId)[0];
+};
+
+/** The room of the call; a press leads back to it. */
+function CallRoom({ roomId }: { roomId: string }) {
+  const { roomType, joinRule = 'restricted' } = useRoomSummary(roomId) ?? {};
+  const spaceId = useSpaceOf(roomId);
   const { navigateRoom } = useRoomNavigate();
+  const icon = <RoomIcon roomType={roomType} joinRule={joinRule} filled size="200" />;
   return (
     <Chip
       as="button"
       type="button"
-      variant="Background"
-      radii="Pill"
-      style={{ minWidth: 0, flexShrink: 1 }}
       onClick={() => navigateRoom(roomId)}
+      before={icon}
+      radii="Pill"
+      variant="Background"
     >
-      <Text as="span" size="L400" truncate>
-        {room?.name ?? roomId}
+      <Text truncate size="L400">
+        <RoomName as="span" roomId={roomId} />
+        {spaceId && (
+          <Text priority="300" size="T200" as="span">
+            {' • '}
+            <RoomName as="b" roomId={spaceId} />
+          </Text>
+        )}
       </Text>
-      {space && (
-        <Text as="span" size="T200" priority="300" truncate>
-          {space.name}
-        </Text>
-      )}
     </Chip>
   );
 }
 
 function SpeakingNames({ roomId, users }: { roomId: string; users: string[] }) {
   const lookup = useMembersOf(roomId, users);
+  const names = users.map((userId) => memberName(lookup(userId), userId));
   return (
-    <Text as="span" size="T200" priority="300" truncate>
-      {speakingText(users.map((userId) => memberName(lookup(userId), userId)))}
-    </Text>
+    <Box alignItems="Center" gap="100">
+      <Icon size="100" src={Icons.Mic} filled />
+      <Text size="T200" truncate>
+        {speakingText(names).map(({ text, who }, index) => {
+          // Two may have the same name: only its place tells one piece from another.
+          const key = `${index}`;
+          return who ? (
+            <b key={key}>{text}</b>
+          ) : (
+            <Text key={key} as="span" size="Inherit" priority="300">
+              {text}
+            </Text>
+          );
+        })}
+      </Text>
+    </Box>
   );
 }
 
@@ -64,51 +92,72 @@ export function CallStatus({ callEmbed }: { callEmbed: CallEmbed }) {
   const { roomId } = callEmbed;
   const compact = useScreenSizeContext() === ScreenSize.Mobile;
   const joined = useCallState(callEmbed, (embed) => embed.joined) ?? false;
+  const error = useCallError(callEmbed);
   const { message, trying } = useCallMessage(callEmbed);
   const call = useRoomCall(roomId);
   const entries = useMemo(() => callEntries(call), [call]);
-  const speakers = useCallSpeakers(callEmbed, joined && !message);
+  const speakers = useCallSpeakers(callEmbed, joined);
   const users = Array.from(speakingUsers(entries, speakers));
 
-  const waiting = trying || (!joined && !message);
+  const people = joined && !message && entries.length > 0;
+  const waiting = trying || (!message && !people);
+  const room = <CallRoom roomId={roomId} />;
   return (
     <Box
       className={classNames(ContainerColor({ variant: 'Background' }), css.CallStatus)}
       shrink="No"
       direction={compact ? 'Column' : 'Row'}
       alignItems={compact ? undefined : 'Center'}
-      gap={compact ? '400' : '300'}
+      gap="400"
     >
-      <Box
-        grow="Yes"
-        shrink="Yes"
-        alignItems="Center"
-        gap="200"
-        style={{ minWidth: 0, height: toRem(compact ? 24 : 26) }}
-      >
+      <Box grow="Yes" alignItems="Center" gap="200">
+        {people && (
+          <Box shrink="No">
+            <LiveCount roomId={roomId} entries={entries} />
+          </Box>
+        )}
         {waiting && <Spinner size="200" variant="Secondary" />}
-        {joined && !message && <LiveCount roomId={roomId} entries={entries} />}
-        {!compact && (waiting || !message) && <StatusDivider />}
-        <CallRoomName roomId={roomId} />
         <Announced>
           {message && (
-            <Text as="span" size="T200" truncate style={{ color: color.Critical.Main }}>
+            <Text
+              as="span"
+              size="L400"
+              truncate
+              style={{ color: trying ? color.Warning.Main : color.Critical.Main }}
+            >
               {message}
             </Text>
           )}
         </Announced>
-        {!message && users.length > 0 && <SpeakingNames roomId={roomId} users={users} />}
-        <Box grow="Yes" />
-        {joined && !message && (
-          <PeoplePictures
-            roomId={roomId}
-            entries={entries}
-            speaking={speakingKeys(entries, speakers)}
-          />
+        <Box grow="Yes" alignItems="Center" gap="200">
+          {!compact && room}
+          {!compact && users.length > 0 && (
+            <>
+              <StatusDivider />
+              <span />
+              <SpeakingNames roomId={roomId} users={users} />
+            </>
+          )}
+        </Box>
+        {people && (
+          <Box shrink="No">
+            <PeoplePictures
+              roomId={roomId}
+              entries={entries}
+              speaking={speakingKeys(entries, speakers)}
+            />
+          </Box>
         )}
       </Box>
-      {!compact && <StatusDivider />}
-      <CallControl callEmbed={callEmbed} compact={compact} callJoined={joined} />
+      {people && !compact && <StatusDivider />}
+      <Box shrink="No" alignItems="Center" gap="400">
+        {compact && <Box grow="Yes">{room}</Box>}
+        <CallControl
+          callEmbed={callEmbed}
+          compact={compact}
+          running={joined && !trying && error === undefined}
+        />
+      </Box>
     </Box>
   );
 }

@@ -1,34 +1,42 @@
 import { style } from '@vanilla-extract/css';
 import { RecipeVariants, recipe } from '@vanilla-extract/recipes';
-import { ContainerColor, color, config } from 'folds';
+import { ContainerColor, color, config, toRem } from 'folds';
 
-/** Each picture lies a little over the one before it, set apart by a line in the color below. */
-const overlap = (by: string) =>
-  style({ selectors: { '& + &': { marginLeft: `calc(0px - ${by})` } } });
+/**
+ * Each picture lies a few pixels over the one before it, set apart by a line
+ * around it, which takes no room of its own.
+ */
+const overlap = (pixels: number, line: keyof typeof config.borderWidth) =>
+  style({
+    outlineWidth: config.borderWidth[line],
+    selectors: { '&:not(:first-child)': { marginLeft: toRem(-pixels) } },
+  });
 
-const line = (role: ContainerColor) => ({
-  backgroundColor: color[role].Container,
-  color: color[role].OnContainer,
-  border: `${config.borderWidth.B300} solid ${color[role].Container}`,
-});
+/** The line has the color of what the pictures lie on. */
+const on = (role: ContainerColor) => style({ outlineColor: color[role].Container });
 
 export const StackedAvatar = recipe({
+  base: style({
+    outlineStyle: 'solid',
+    backgroundColor: color.Surface.Container,
+    selectors: { 'button&': { cursor: 'pointer' } },
+  }),
   variants: {
     size: {
-      '200': overlap(config.space.S200),
-      '300': overlap(config.space.S300),
-      '400': overlap(config.space.S400),
-      '500': overlap(config.space.S500),
+      '200': overlap(6, 'B300'),
+      '300': overlap(9, 'B400'),
+      '400': overlap(10.5, 'B500'),
+      '500': overlap(13, 'B600'),
     },
     variant: {
-      Background: line('Background'),
-      Surface: line('Surface'),
-      SurfaceVariant: line('SurfaceVariant'),
-      Primary: line('Primary'),
-      Secondary: line('Secondary'),
-      Success: line('Success'),
-      Warning: line('Warning'),
-      Critical: line('Critical'),
+      Background: on('Background'),
+      Surface: on('Surface'),
+      SurfaceVariant: on('SurfaceVariant'),
+      Primary: on('Primary'),
+      Secondary: on('Secondary'),
+      Success: on('Success'),
+      Warning: on('Warning'),
+      Critical: on('Critical'),
     },
   },
   defaultVariants: { size: '400', variant: 'Surface' },

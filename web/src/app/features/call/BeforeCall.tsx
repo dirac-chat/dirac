@@ -1,150 +1,165 @@
-import React, { MouseEventHandler, useState } from 'react';
+import React, { ReactNode, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
-import { Avatar, Box, Button, Icon, Icons, Line, Spinner, Text, color, toRem } from 'folds';
+import {
+  Badge,
+  Box,
+  Button,
+  Header,
+  Icon,
+  Icons,
+  Line,
+  Scroll,
+  Spinner,
+  Text,
+  color,
+  toRem,
+} from 'folds';
 import { ownerCallMode } from '../../../backend/serverHost';
 import type { CallMember } from '../../../backend/protocol.gen';
 import { SequenceCard } from '../../components/sequence-card';
-import { UserAvatar } from '../../components/user-avatar';
 import { useRoomCall } from '../../hooks/useCall';
-import { useCallStart } from '../../hooks/useCallEmbed';
-import { useLaunchProxy } from '../../hooks/useLaunchProxy';
-import { useMediaUrl } from '../../hooks/useMediaClient';
+import { useCallEmbed, useCallStart, useCallState } from '../../hooks/useCallEmbed';
+import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { callRefusedAtom } from '../../state/callEmbed';
-import type { CallPreferences } from '../../state/callPreferences';
+import { CallPreferences, turned } from '../../state/callPreferences';
 import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
-import { useOpenPersonCard } from '../../state/personCard';
-import { LiveChipText } from '../call-status/styles.css';
-import { CALL_BLOCK_LINE, CallBlock } from './callBlocked';
+import { addressLine, callBlocked, roomLine } from './callBlocked';
 import { CallChatButton } from './CallControls';
 import { RelayUnreachableMessage } from './CallEndedNotice';
 import { DeviceButton } from './callButtons';
-import { useCallBlocked } from './useCallBlocked';
+import { PersonAvatar, useOpenProfile } from './person';
+import { useCallFacts } from './useCallBlocked';
 import * as css from './call.css';
 
-const FIRST_SHOWN = 4;
+/** A page of its own in the middle of the call's place, no wider than its buttons need. */
+function Narrow({ children }: { children: ReactNode }) {
+  return (
+    <Scroll hideTrack variant="Surface">
+      <Box className={css.Middle} justifyContent="Center" alignItems="Center">
+        <Box style={{ maxWidth: toRem(382), width: '100%' }} gap="100" direction="Column">
+          {children}
+        </Box>
+      </Box>
+    </Scroll>
+  );
+}
 
-/** One device in the call, as a card that opens the person's profile. */
-function CallMemberCard({ roomId, member }: { roomId: string; member: CallMember }) {
-  const { userId, audioOnly } = member;
-  const person = useMember(roomId, userId);
-  const mediaUrl = useMediaUrl();
-  const openPersonCard = useOpenPersonCard();
-  const name = memberName(person, userId);
-  const openProfile: MouseEventHandler<HTMLButtonElement> = (evt) =>
-    openPersonCard(roomId, userId, evt.currentTarget.getBoundingClientRect());
-
+type RowProps = {
+  onClick: React.MouseEventHandler<HTMLButtonElement>;
+  text: string;
+  /** Around the text. */
+  before?: ReactNode;
+  after?: ReactNode;
+  /** Whose row it is, for the suites to find. */
+  userId?: string;
+};
+/** A row over the buttons, of one run with them. */
+function Row({ onClick, text, before, after, userId }: RowProps) {
   return (
     <SequenceCard
       as="button"
       type="button"
-      className={css.Member}
-      variant="SurfaceVariant"
-      radii="500"
+      onClick={onClick}
       data-call-member={userId}
-      onClick={openProfile}
+      className={css.Member}
+      radii="500"
+      variant="SurfaceVariant"
+      gap="300"
+      alignItems="Center"
     >
-      <Avatar size="200" radii="400">
-        <UserAvatar
-          userId={userId}
-          src={mediaUrl(person?.avatarUrl, 48)}
-          alt={name}
-          renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-        />
-      </Avatar>
-      <Box grow="Yes" style={{ minWidth: 0 }}>
-        <Text as="span" size="L400" truncate>
-          {name}
+      {before}
+      <Box grow="Yes">
+        <Text truncate size="L400">
+          {text}
         </Text>
       </Box>
-      {audioOnly && <Icon size="200" src={Icons.VideoCameraMute} />}
+      {after}
     </SequenceCard>
   );
 }
 
-function CallMembers({ roomId, members }: { roomId: string; members: readonly CallMember[] }) {
-  const [all, setAll] = useState(false);
-  const more = members.length - FIRST_SHOWN;
-  const shown = all ? members : members.slice(0, FIRST_SHOWN);
+/** One device in the call; a press opens the person's profile. */
+function MemberRow({ roomId, who }: { roomId: string; who: CallMember }) {
+  const { userId } = who;
+  const member = useMember(roomId, userId);
+  const openProfile = useOpenProfile(roomId, 'Right');
   return (
-    <Box direction="Column" gap="100">
-      <Box alignItems="Center" justifyContent="SpaceBetween" gap="200">
-        <Text size="L400">Participant</Text>
-        <Text as="span" size="L400" className={LiveChipText}>
-          {members.length} Live
-        </Text>
-      </Box>
-      <Box direction="Column">
-        {shown.map((member) => (
-          <CallMemberCard
-            key={`${member.userId}|${member.deviceId}`}
-            roomId={roomId}
-            member={member}
-          />
-        ))}
-        {more > 0 && (
-          <SequenceCard
-            as="button"
-            type="button"
-            className={css.Member}
-            variant="SurfaceVariant"
-            radii="500"
-            aria-expanded={all}
-            onClick={() => setAll(!all)}
-          >
-            <Icon size="200" src={all ? Icons.ChevronTop : Icons.ChevronBottom} />
-            <Text as="span" size="L400">
-              {all ? 'Show Less' : `${more} More`}
-            </Text>
-          </SequenceCard>
-        )}
-      </Box>
-    </Box>
+    <Row
+      userId={userId}
+      onClick={openProfile(userId)}
+      before={<PersonAvatar userId={userId} member={member} />}
+      text={memberName(member, userId)}
+      after={who.audioOnly && <Icon src={Icons.VideoCameraMute} size="100" />}
+    />
   );
 }
 
-const OFF: ReadonlySet<CallBlock | undefined> = new Set(['server', 'settings', 'engine'] as const);
+const FIRST_SHOWN = 4;
 
-/** What the network learns of a call from here, where that is not what one would expect. */
-const useCallWarning = (): string | undefined => {
-  const proxy = useLaunchProxy();
-  if (proxy.state === 'known' && proxy.proxied) {
-    return 'Calls do not use your proxy: call servers can see your IP address.';
-  }
-  if (ownerCallMode() === 'direct') {
-    return 'Calls connect from this device directly: call servers can see its IP address.';
-  }
-  return undefined;
-};
-
-/** Why there is no call, or what one would find in it. */
-function BeforeLine({ roomId, block }: { roomId: string; block: CallBlock | undefined }) {
-  const empty = useRoomCall(roomId) === undefined;
-  const refusal = useAtomValue(callRefusedAtom);
-  const warning = useCallWarning();
-  const off = OFF.has(block);
-  const refused = refusal?.roomId === roomId ? refusal.reason : undefined;
-  if (refused === 'relay' && !off) return <RelayUnreachableMessage port={refusal?.port} />;
-
-  let line: string | undefined;
-  if (block && !off) line = CALL_BLOCK_LINE[block];
-  else if (refused === 'elsewhere') line = CALL_BLOCK_LINE.elsewhere;
-  else if (refused === 'ended') line = 'This call has ended.';
-  else if (empty && !off) line = 'Voice chat’s empty — Be the first to hop in!';
-  const under = off && block ? CALL_BLOCK_LINE[block] : warning;
+/** Who is in the call: the first few, and the others on request. */
+function CallMembers({ roomId, members }: { roomId: string; members: readonly CallMember[] }) {
+  const [all, setAll] = useState(false);
+  if (members.length === 0) return null;
+  const others = members.length - FIRST_SHOWN;
   return (
-    <Box direction="Column" gap="200">
-      {line && (
-        <Text size="T200" align="Center" priority={block || refused ? undefined : '300'}>
-          {line}
-        </Text>
+    <>
+      <Header size="300">
+        <Box grow="Yes">
+          <Text size="L400">Participant</Text>
+        </Box>
+        <Badge fill="Solid" size="400" variant="Critical">
+          <Text truncate size="L400" as="span">
+            {members.length} Live
+          </Text>
+        </Badge>
+      </Header>
+      {members.slice(0, all ? undefined : FIRST_SHOWN).map((who) => (
+        <MemberRow key={`${who.userId}|${who.deviceId}`} roomId={roomId} who={who} />
+      ))}
+      {others > 0 && (
+        <Row
+          onClick={() => setAll(!all)}
+          text={all ? 'Collapse' : `+${others} ${others === 1 ? 'Other' : 'Others'}`}
+          after={<Icon src={all ? Icons.ChevronTop : Icons.ChevronBottom} size="100" />}
+        />
       )}
-      {under && (
-        <Text size="T200" align="Center" style={{ color: color.Warning.Main }}>
-          {under}
-        </Text>
-      )}
-    </Box>
+    </>
+  );
+}
+
+type JoinProps = { off: boolean; waiting: boolean; turning: boolean; onClick: () => void };
+/** The way in: gray where there is none, and turning while one is on it. */
+function JoinButton({ off, waiting, turning, onClick }: JoinProps) {
+  return (
+    <Button
+      type="button"
+      onClick={onClick}
+      disabled={off || waiting}
+      fill={off ? 'Soft' : 'Solid'}
+      variant={off ? 'Secondary' : 'Success'}
+      before={
+        turning ? (
+          <Spinner fill="Solid" variant="Success" size="200" />
+        ) : (
+          <Icon filled src={Icons.Phone} size="200" />
+        )
+      }
+    >
+      <Text size="B400">Join</Text>
+    </Button>
+  );
+}
+
+/** Whether there can be a call here, and what became of the last one. */
+function RoomLine({ line, port }: { line: ReturnType<typeof roomLine>; port?: number }) {
+  if (line === 'relay') return <RelayUnreachableMessage port={port} />;
+  if (!line) return null;
+  const tone = line.tone && color[line.tone].Main;
+  return (
+    <Text align="Center" size="L400" style={{ color: tone, margin: 'auto' }}>
+      {line.text}
+    </Text>
   );
 }
 
@@ -152,59 +167,69 @@ type BeforeCallProps = {
   roomId: string;
   direct: boolean;
   canCall: boolean;
-  /** Its call is on its way here. */
-  joining: boolean;
 };
 
-/** A voice room one is not in: who is, how one would join, and the way in. */
-export function BeforeCall({ roomId, direct, canCall, joining }: BeforeCallProps) {
+/** The call of a room one is not in yet: who is, how one would join, and the way in. */
+export function BeforeCall({ roomId, direct, canCall }: BeforeCallProps) {
   const members = useRoomCall(roomId)?.members ?? [];
-  const block = useCallBlocked(roomId, canCall);
-  const startCall = useCallStart(direct);
+  const facts = useCallFacts(roomId, canCall);
+  const settings = useDesktopSettings();
+  const start = useCallStart(direct);
   const [preferences, setPreferences] = useAtom(useCallPreferencesAtom());
-  const turn = (what: keyof CallPreferences) => () =>
-    setPreferences({ ...preferences, [what]: !preferences[what] });
   const { microphone, sound, video } = preferences;
+  const turn = (what: keyof CallPreferences) => () => setPreferences(turned(preferences, what));
+
+  // Its call is on its way here, or on its way out, when it cannot be joined again yet.
+  const running = useCallEmbed();
+  const here = running?.roomId === roomId;
+  const leaving = useCallState(running, (embed) => embed.leaving);
+
+  const last = useAtomValue(callRefusedAtom);
+  const refused = !running && last?.roomId === roomId ? last : undefined;
+  const address = addressLine({
+    owner: ownerCallMode(),
+    disabled: settings?.callsDisabled === true,
+    proxied: !!settings?.activeProxyUrl,
+  });
 
   return (
-    <div className={css.Before}>
-      <div className={css.BeforeColumn}>
-        {members.length > 0 && <CallMembers roomId={roomId} members={members} />}
-        <div className={css.Strip}>
-          <Box shrink="No" alignItems="Center" gap="300">
-            <DeviceButton device="microphone" on={microphone} onClick={turn('microphone')} />
-            <DeviceButton device="sound" on={sound} onClick={turn('sound')} />
-            <Line
-              variant="SurfaceVariant"
-              size="300"
-              direction="Vertical"
-              className={css.StripLine}
-            />
-            <DeviceButton device="camera" on={video} onClick={turn('video')} />
-            <CallChatButton />
-          </Box>
-          <Button
-            type="button"
-            variant="Success"
-            fill="Solid"
-            style={{ minWidth: toRem(88) }}
-            disabled={joining || block !== undefined}
-            onClick={() => startCall(roomId, members.length > 0, preferences)}
-            before={
-              joining ? (
-                <Spinner size="200" variant="Success" fill="Solid" />
-              ) : (
-                <Icon size="200" src={Icons.Phone} filled />
-              )
-            }
-          >
-            <Text as="span" size="B400">
-              Join
-            </Text>
-          </Button>
-        </div>
-        <BeforeLine roomId={roomId} block={block} />
-      </div>
-    </div>
+    <Narrow>
+      <CallMembers roomId={roomId} members={members} />
+      <SequenceCard
+        className={css.Strip}
+        variant="SurfaceVariant"
+        radii="500"
+        gap="400"
+        justifyContent="SpaceBetween"
+        alignItems="Center"
+        wrap="Wrap"
+      >
+        <Box shrink="No" gap="200" alignItems="Center">
+          <DeviceButton device="microphone" on={microphone} onClick={turn('microphone')} />
+          <DeviceButton device="sound" on={sound} onClick={turn('sound')} />
+        </Box>
+        <Line className={css.StripLine} direction="Vertical" size="300" variant="SurfaceVariant" />
+        <Box shrink="No" gap="200" alignItems="Center">
+          <DeviceButton device="camera" on={video} onClick={turn('video')} />
+          <CallChatButton />
+        </Box>
+        <Box direction="Column" grow="Yes">
+          <JoinButton
+            off={callBlocked(facts) !== undefined}
+            waiting={here}
+            turning={here && !leaving}
+            onClick={() => start(roomId, members.length > 0, preferences)}
+          />
+        </Box>
+      </SequenceCard>
+      {address && (
+        <Text align="Center" size="T200" style={{ color: color.Warning.Main }}>
+          {address}
+        </Text>
+      )}
+      <Box className={css.Reason} alignItems="Center">
+        <RoomLine line={roomLine(facts, refused?.reason)} port={refused?.port} />
+      </Box>
+    </Narrow>
   );
 }

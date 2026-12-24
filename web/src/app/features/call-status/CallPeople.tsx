@@ -1,30 +1,9 @@
-import React, { useState } from 'react';
-import { FocusTrap } from 'focus-trap-react';
-import {
-  Avatar,
-  Box,
-  Chip,
-  Icon,
-  Icons,
-  Menu,
-  MenuItem,
-  RectCords,
-  Scroll,
-  Text,
-  config,
-  toRem,
-} from 'folds';
-import {
-  drawerAwareAllowOutsideClick,
-  drawerAwareClickOutsideDeactivates,
-} from '../../components/drawer/focusTrap';
-import { PopOut } from '../../components/popout';
+import React, { ReactNode } from 'react';
+import { Badge, Box, Chip, Icon, Icons, MenuItem, Scroll, Text, config, toRem } from 'folds';
 import { StackedAvatar } from '../../components/stacked-avatar';
-import { UserAvatar } from '../../components/user-avatar';
-import { useMediaUrl } from '../../hooks/useMediaClient';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
-import { useOpenPersonCard } from '../../state/personCard';
-import { stopPropagation } from '../../utils/keyboard';
+import { CallMenu } from '../call/CallMenu';
+import { PersonAvatar, PersonPicture, useOpenProfile } from '../call/person';
 import type { CallEntry } from './entries';
 import * as css from './styles.css';
 
@@ -33,145 +12,109 @@ type PeopleProps = {
   entries: CallEntry[];
 };
 
-/** Each device in the call as a row that opens the person's profile. */
-function PeopleList({ roomId, entries, close }: PeopleProps & { close: () => void }) {
+/** The people behind `entries` with what the room knows of them. */
+const usePeople = (roomId: string, entries: CallEntry[]) => {
   const lookup = useMembersOf(
     roomId,
     entries.map(({ userId }) => userId)
   );
-  const mediaUrl = useMediaUrl();
-  const openPersonCard = useOpenPersonCard();
+  return entries.map((entry) => {
+    const member = lookup(entry.userId);
+    return { ...entry, member, name: memberName(member, entry.userId) };
+  });
+};
+
+/** As many as there are may be in a call: the list scrolls rather than leave the window. */
+const LIST_SIZE = { display: 'flex', maxWidth: toRem(300), maxHeight: '75vh' };
+const scrolling = (items: ReactNode) => (
+  <Box grow="Yes">
+    <Scroll visibility="Hover" size="0" hideTrack>
+      {items}
+    </Scroll>
+  </Box>
+);
+
+/** How many devices are in the call; a press lists them, each leading to the person's profile. */
+export function LiveCount({ roomId, entries }: PeopleProps) {
+  // Followed also while the list is closed, so that it opens with its names.
+  const people = usePeople(roomId, entries);
+  const openProfile = useOpenProfile(roomId, 'Right');
   return (
-    <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-      {entries.map(({ key, userId }) => {
-        const member = lookup(userId);
-        const name = memberName(member, userId);
-        return (
+    <CallMenu
+      align="Start"
+      style={LIST_SIZE}
+      scroll={scrolling}
+      button={(open, press) => (
+        <Chip
+          as="button"
+          type="button"
+          aria-expanded={open}
+          onClick={press}
+          radii="Pill"
+          fill="Soft"
+          variant="Surface"
+          before={<Badge fill="Solid" size="200" variant="Critical" />}
+          after={<Icon src={open ? Icons.ChevronBottom : Icons.ChevronTop} size="50" />}
+        >
+          <Text className={css.LiveChipText} truncate size="L400" as="span">
+            {entries.length} Live
+          </Text>
+        </Chip>
+      )}
+    >
+      {() =>
+        people.map(({ key, userId, member, name }) => (
           <MenuItem
             key={key}
             type="button"
-            size="300"
+            onClick={openProfile(userId)}
+            before={<PersonAvatar userId={userId} member={member} />}
+            size="400"
             radii="300"
-            before={
-              <Avatar size="200" radii="400">
-                <UserAvatar
-                  userId={userId}
-                  src={mediaUrl(member?.avatarUrl, 48)}
-                  alt=""
-                  renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-                />
-              </Avatar>
-            }
-            onClick={(evt: React.MouseEvent<HTMLButtonElement>) => {
-              const beside = evt.currentTarget.getBoundingClientRect();
-              close();
-              openPersonCard(roomId, userId, beside);
-            }}
+            variant="Surface"
+            style={{ paddingLeft: config.space.S200 }}
           >
-            <Text as="span" size="T300" truncate>
+            <Text truncate size="T300">
               {name}
             </Text>
           </MenuItem>
-        );
-      })}
-    </Box>
-  );
-}
-
-/** How many devices are in the call; a press lists them. */
-export function LiveCount({ roomId, entries }: PeopleProps) {
-  const [anchor, setAnchor] = useState<RectCords>();
-  const close = () => setAnchor(undefined);
-  return (
-    <PopOut
-      anchor={anchor}
-      position="Top"
-      align="Start"
-      content={
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: close,
-            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-            allowOutsideClick: drawerAwareAllowOutsideClick,
-            isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-            isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-            escapeDeactivates: stopPropagation,
-          }}
-        >
-          <Menu style={{ display: 'flex', width: toRem(240), maxHeight: 'min(60vh, 25rem)' }}>
-            <Scroll size="300" hideTrack visibility="Hover">
-              <PeopleList roomId={roomId} entries={entries} close={close} />
-            </Scroll>
-          </Menu>
-        </FocusTrap>
+        ))
       }
-    >
-      <Chip
-        as="button"
-        type="button"
-        variant="Background"
-        radii="Pill"
-        aria-pressed={anchor !== undefined}
-        disabled={entries.length === 0}
-        onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
-          setAnchor(evt.currentTarget.getBoundingClientRect())
-        }
-      >
-        <Text as="span" size="L400" className={css.LiveChipText}>
-          {entries.length} Live
-        </Text>
-      </Chip>
-    </PopOut>
+    </CallMenu>
   );
 }
 
 const PICTURES = 6;
 
-/** The first few in the call, with a ring around who speaks. */
-export function PeoplePictures({
-  roomId,
-  entries,
-  speaking,
-}: PeopleProps & { speaking: ReadonlySet<string> }) {
-  const shown = entries.slice(0, PICTURES);
-  const lookup = useMembersOf(
-    roomId,
-    shown.map(({ userId }) => userId)
-  );
-  const mediaUrl = useMediaUrl();
-  const more = entries.length - shown.length;
+type PicturesProps = PeopleProps & {
+  /** The keys of the entries of those who speak now. */
+  speaking: ReadonlySet<string>;
+};
+/** The first few in the call, with a ring around who speaks; a press opens their profile. */
+export function PeoplePictures({ roomId, entries, speaking }: PicturesProps) {
+  const people = usePeople(roomId, entries.slice(0, PICTURES));
+  const openProfile = useOpenProfile(roomId, 'Top');
+  const unseen = entries.length - people.length;
   return (
-    <Box shrink="No" alignItems="Center" gap="100">
-      <Box shrink="No" alignItems="Center">
-        {shown.map(({ key, userId }) => {
-          const member = lookup(userId);
-          const name = memberName(member, userId);
-          const speaks = speaking.has(key);
-          return (
-            <StackedAvatar
-              key={key}
-              size="200"
-              variant="Background"
-              radii="Pill"
-              title={name}
-              className={speaks ? css.SpeakerAvatarOutline : undefined}
-              // The ring lies over the picture beside it.
-              style={speaks ? { zIndex: 1 } : undefined}
-            >
-              <UserAvatar
-                userId={userId}
-                src={mediaUrl(member?.avatarUrl, 48)}
-                alt={name}
-                renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-              />
-            </StackedAvatar>
-          );
-        })}
-      </Box>
-      {more > 0 && (
-        <Text as="span" size="L400">
-          +{more}
+    <Box alignItems="Center">
+      {people.map(({ key, userId, member, name }) => (
+        <StackedAvatar
+          key={key}
+          as="button"
+          type="button"
+          title={name}
+          onClick={openProfile(userId)}
+          className={speaking.has(key) ? css.SpeakerAvatarOutline : undefined}
+          radii="Pill"
+          size="200"
+          variant="Background"
+        >
+          <PersonPicture userId={userId} member={member} />
+        </StackedAvatar>
+      ))}
+      {unseen > 0 && (
+        <Text style={{ paddingLeft: config.space.S100 }} size="L400">
+          +{unseen}
         </Text>
       )}
     </Box>
