@@ -411,8 +411,17 @@ await mainViewSuite((check) => {
     // Only what lies under the pointer is meant: between two tiles nothing is.
     await view.world('setAccountData', 'in.cinny.spaces', { sidebar: [] }, null, ROBIN);
     await eventually(own, TREES);
+    // They slide to where they belong.
+    await view.page.waitForTimeout(400);
     const { x, y } = await tile(view, 'Cedar').boundingBox();
-    await drag(view, 'Alder', 'Cedar', 'above', () => view.page.mouse.move(x + 21, y - 6));
+    const marks = view.page.locator(
+      ['above', 'below', 'child'].map((kind) => `[data-drop-${kind}="true"]`).join()
+    );
+    await drag(view, 'Alder', 'Cedar', 'above', async () => {
+      // Nearer to the tile than the line, which is a part of it.
+      await view.page.mouse.move(x + 21, y - 2);
+      await eventually(() => marks.count(), 0);
+    });
     await view.page.waitForTimeout(200);
     assert.deepEqual(await own(), TREES);
   });
