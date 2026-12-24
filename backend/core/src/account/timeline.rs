@@ -1166,6 +1166,25 @@ fn previous_contents(item: &EventTimelineItem, earlier: &Earlier) -> Vec<Json> {
         .unwrap_or_default()
 }
 
+/// How much of the earlier edits of one message is shown with it, as JSON:
+/// all of it goes out with every change of the message's row.
+const EARLIER_SHOWN: usize = 512 * 1024;
+
+/// The earlier versions of a message to show, oldest first: what it said
+/// first, and of its `edits`, given oldest first, the newest, as many as
+/// `EARLIER_SHOWN` takes.
+fn shown_versions(original: Option<Value>, mut edits: Vec<Value>) -> Vec<Value> {
+    let mut size = 0;
+    let kept = (edits.iter().rev())
+        .take_while(|edit| {
+            size += edit.to_string().len();
+            size <= EARLIER_SHOWN
+        })
+        .count();
+    edits.drain(..edits.len() - kept);
+    original.into_iter().chain(edits).collect()
+}
+
 /// Finds what the edited messages among the items said before their latest
 /// edit: the original content, and the earlier edits by the same sender
 /// that the room's event cache holds. A message is looked up once for each
@@ -1269,7 +1288,7 @@ async fn look_up_earlier(
             .into_iter()
             .map(|(_, id, content)| (id, content))
             .unzip();
-        let contents = original.into_iter().chain(edits).collect();
+        let contents = shown_versions(original, edits);
         earlier.insert(event_id.to_owned(), (edit_id, contents, ids));
         looked_up.insert(event_id.to_owned());
     }
@@ -4897,6 +4916,23 @@ fn pagination_dropped(error: &matrix_sdk_ui::timeline::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The earlier versions of a message are what it said first and the
+    /// newest of its edits, as many as go out with each change of its row.
+    #[test]
+    fn a_messages_earlier_versions_are_shown_up_to_a_size() {
+        let version = |n: usize| json!({ "body": format!("{n} {}", "x".repeat(50_000)) });
+        let few: Vec<Value> = (1..=5).map(version).collect();
+        let shown = shown_versions(Some(version(0)), few);
+        assert_eq!(shown, (0..=5).map(version).collect::<Vec<_>>());
+        let many: Vec<Value> = (1..=1_000).map(version).collect();
+        let shown = shown_versions(Some(version(0)), many);
+        assert_eq!(shown[0], version(0));
+        assert_eq!(shown.last(), Some(&version(1_000)));
+        let size: usize = shown[1..].iter().map(|v| v.to_string().len()).sum();
+        assert!(size <= EARLIER_SHOWN, "{size}");
+        assert_eq!(shown[1], version(1_002 - shown.len()));
+    }
 
     mod kept {
         use matrix_sdk::{
