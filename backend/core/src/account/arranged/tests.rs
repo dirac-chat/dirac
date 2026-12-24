@@ -408,6 +408,16 @@ impl Lab {
             .unwrap()
     }
 
+    /// Waits until no record of a move is left: it is let go of a moment
+    /// after the move was made, or the user was told.
+    async fn forgotten(&self) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while self.record().await.is_some() {
+            assert!(Instant::now() < until, "a record is left");
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     async fn restart(self) -> Self {
         let Self {
             server,
@@ -450,7 +460,7 @@ async fn a_move_shows_at_once_and_is_written_once() {
     assert_eq!(lab.server.has(PINNED), Some(pinned(&[A])));
     assert_eq!(lab.server.asked.load(Ordering::SeqCst), 0);
     assert_eq!(lab.shows(ArrangedList::Spaces).await, json!([C, A, B]));
-    assert_eq!(lab.record().await, None);
+    lab.forgotten().await;
     // As it is, a move of what is not there is refused.
     assert!(lab.moves(room(B, before(A))).await.is_err());
 
@@ -494,7 +504,7 @@ async fn moves_not_taken_are_made_to_the_lists_as_they_are_then() {
     );
     assert_eq!(lab.server.has(PINNED), Some(pinned(&[C, B, A])));
     assert_eq!(lab.writes().len(), 2);
-    assert_eq!(lab.record().await, None);
+    lab.forgotten().await;
 
     // Once is enough.
     let lab = lab.restart().await;
@@ -524,7 +534,7 @@ async fn a_move_of_what_was_left_is_dropped() {
     assert!(lab.writes().is_empty());
     assert_eq!(lab.shows(ArrangedList::Spaces).await, json!([A, B]));
     assert!(lab.active.dropped.get().is_empty());
-    assert_eq!(lab.record().await, None);
+    lab.forgotten().await;
     lab.ends().await;
 }
 
@@ -554,7 +564,7 @@ async fn moves_refused_for_good_are_told() {
         lab.shows(ArrangedList::Spaces).await,
         json!([A, folder("F", &[B]), C])
     );
-    assert_eq!(lab.record().await, None);
+    lab.forgotten().await;
     lab.ends().await;
 }
 
@@ -582,7 +592,7 @@ async fn old_moves_are_given_up() {
     assert_eq!(dropped.len(), 1);
     assert_eq!(dropped[0].what, DroppedSendKind::SpaceOrder);
     assert!(dropped[0].gave_up);
-    assert_eq!(lab.record().await, None);
+    lab.forgotten().await;
     assert!(lab.writes().is_empty());
     lab.ends().await;
 }
