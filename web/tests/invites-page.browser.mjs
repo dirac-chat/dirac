@@ -381,6 +381,156 @@ await mainViewSuite((check) => {
     });
   });
 
+  // The page's notifications are written down, not shown.
+  const told = (view) => view.page.evaluate(() => Reflect.get(window, 'told'));
+  const note = (page) =>
+    page.addInitScript(() => {
+      const made = [];
+      Reflect.set(window, 'told', made);
+      class RecordedNotification {
+        static permission = 'granted';
+
+        constructor(title, { body }) {
+          made.push(`${title}: ${body}`);
+        }
+
+        close = () => undefined;
+      }
+      Reflect.set(window, 'Notification', RecordedNotification);
+    });
+  const noting = { before: ({ page }) => note(page) };
+  const ONE = 'Invitation: You have 1 new invitation request.';
+  /** Whatever would tell of something once more has had the time to. */
+  const toldOnly = async (view, ...expected) => {
+    await eventually(() => told(view), expected, 'told');
+    await view.page.waitForTimeout(1500);
+    assert.deepEqual(await told(view), expected);
+  };
+
+  check(
+    'an invitation is told of, also one that comes while the list of rooms is interrupted',
+    { ...noting, world: [['addRoom', QUIZ]] },
+    async (view) => {
+      await view.page.getByTestId('home-invites').waitFor();
+      // The one that was there is no news.
+      await toldOnly(view);
+      await view.world('addRoom', KITS);
+      await toldOnly(view, ONE);
+      await view.world('setRoomListLoaded', false);
+      await view.page.waitForTimeout(300);
+      await view.world('addRoom', ZOES);
+      await view.page.waitForTimeout(300);
+      await view.world('setRoomListLoaded', true);
+      await toldOnly(view, ONE, ONE);
+      // Drawn anew for another width, the page tells nothing again.
+      await view.page.setViewportSize({ width: 390, height: 780 });
+      await toldOnly(view, ONE, ONE);
+    }
+  );
+
+  check(
+    'an invitation that comes as another is accepted is told of',
+    { ...noting, world: [['addRoom', QUIZ]] },
+    async (view) => {
+      await view.page.getByTestId('home-invites').waitFor();
+      await toldOnly(view);
+      await view.page.evaluate(
+        ([accepted, next]) => {
+          window.world.change(accepted.roomId, { membership: 'joined' });
+          window.world.addRoom(next);
+        },
+        [QUIZ, KITS]
+      );
+      await toldOnly(view, ONE);
+    }
+  );
+
+  check(
+    'the invitations of the first list of rooms are no news',
+    { ...noting, world: [['setRoomListLoaded', false]] },
+    async (view) => {
+      await view.page.getByTestId('home-invites').waitFor();
+      await view.world('addRoom', QUIZ);
+      await view.page.waitForTimeout(300);
+      await view.world('setRoomListLoaded', true);
+      await toldOnly(view);
+      await view.world('addRoom', KITS);
+      await toldOnly(view, ONE);
+    }
+  );
+
+  check(
+    'one that went and came again is news, one a list that starts again has late is not',
+    { ...noting, world: [['addRoom', QUIZ]] },
+    async (view) => {
+      await view.page.getByTestId('home-invites').waitFor();
+      await toldOnly(view);
+      await view.world('setRoomListLoaded', false);
+      await view.world('forget', QUIZ.roomId);
+      await view.page.waitForTimeout(300);
+      await view.world('setRoomListLoaded', true);
+      await view.page.waitForTimeout(300);
+      await view.world('addRoom', QUIZ);
+      await toldOnly(view);
+      await view.world('forget', QUIZ.roomId);
+      await view.page.waitForTimeout(300);
+      await view.world('addRoom', QUIZ);
+      await toldOnly(view, ONE);
+      // Also when it was told of a moment before.
+      await view.page.waitForTimeout(5000);
+      await view.world('forget', QUIZ.roomId);
+      await view.page.waitForTimeout(300);
+      await view.world('addRoom', QUIZ);
+      await toldOnly(view, ONE, ONE);
+    }
+  );
+
+  check('invitations that come together are told of together', noting, async (view) => {
+    await view.page.getByTestId('home-invites').waitFor();
+    await toldOnly(view);
+    await view.page.evaluate(
+      (all) => all.forEach((one) => window.world.addRoom(one)),
+      [QUIZ, KITS]
+    );
+    await toldOnly(view, 'Invitation: You have 2 new invitation request.');
+  });
+
+  check('of two tabs one tells of an invitation, however late the other', noting, async (view) => {
+    const { page, context } = view;
+    const other = await context.newPage();
+    await note(other);
+    await other.addInitScript(() => {
+      Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' });
+      document.hasFocus = () => false;
+    });
+    await other.goto(page.url());
+    await page.bringToFront();
+    const add = (tab, ...all) =>
+      tab.evaluate((rooms) => rooms.forEach((one) => window.world.addRoom(one)), all);
+    const everywhere = async () => [
+      ...(await told(view)),
+      ...(await other.evaluate(() => Reflect.get(window, 'told'))),
+    ];
+    for (const tab of [page, other]) await tab.getByTestId('home-invites').waitFor();
+    await page.waitForTimeout(1500);
+    // The tab in front hears of one after the other, the hidden one of both at once.
+    await add(page, QUIZ);
+    await page.waitForTimeout(400);
+    await add(page, KITS);
+    await add(other, QUIZ, KITS);
+    await eventually(everywhere, [ONE, ONE], 'told');
+    await page.waitForTimeout(2500);
+    assert.deepEqual(await everywhere(), [ONE, ONE]);
+    // The hidden one hears of the next long after.
+    await add(page, ZOES);
+    await eventually(everywhere, [ONE, ONE, ONE], 'told');
+    await page.waitForTimeout(6000);
+    await add(other, ZOES);
+    await page.waitForTimeout(2500);
+    assert.deepEqual(await everywhere(), [ONE, ONE, ONE]);
+    await other.close();
+  });
+
   check('on a phone the arrow leads to the list', { phone: true, at: AT }, async (view) => {
     await pageOf(view).getByText('No invitations', { exact: true }).waitFor();
     await view.button('Back').click();

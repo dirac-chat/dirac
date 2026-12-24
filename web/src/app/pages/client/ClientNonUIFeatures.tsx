@@ -151,17 +151,31 @@ const notificationFailed = (error: unknown) => {
   console.error('showing a notification failed:', error);
 };
 
+/**
+ * The rooms each sign-in is known to be invited to, from its first list on,
+ * and when it saw an invitation go. Kept while its list is interrupted or the
+ * client is drawn anew, as when the window grows past a phone's width: what
+ * comes meanwhile is news.
+ */
+const knownInvites = new Map<string, { rooms: Set<string>; gone: Map<string, number> }>();
+
+/** Invitations that come together are told of together. */
+const INVITES_TOGETHER_MS = 50;
+
 function InviteNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const account = useAccount();
-  const count = useStreamItems('rooms', {}, account).filter(
-    (room) => room.membership === 'invited'
-  ).length;
+  const signIn = useSignIn();
+  const replica = useReplica();
+  const invited = useStreamItems('rooms', {}, account)
+    .filter((room) => room.membership === 'invited')
+    .map((room) => room.roomId)
+    .sort()
+    .join('\n');
   const session = useStreamValue('session', {}, account);
   // The invitations that were there when the account came up are not news.
   const roomsStatus = useStreamStatus('rooms', {}, account);
   const live = session?.roomListLoaded === true && roomsStatus === 'ready';
-  const knownCountRef = useRef<number>(undefined);
 
   const switchTo = useSwitchAccount();
   const alive = useAlive();
@@ -203,22 +217,57 @@ function InviteNotifications() {
     audioElement.play().catch(() => undefined);
   }, []);
 
+  const togetherRef = useRef(0);
+  const tell = useCallback(() => {
+    togetherRef.current += 1;
+    if (togetherRef.current > 1) return;
+    setTimeout(() => {
+      const count = togetherRef.current;
+      togetherRef.current = 0;
+      if (!alive()) return;
+      if (showNotifications && mayNotify()) notify(count);
+      if (notificationSound) playSound();
+    }, INVITES_TOGETHER_MS);
+  }, [alive, showNotifications, notificationSound, notify, playSound]);
+
+  // The invitations of the last list, while it is not interrupted.
+  const listedRef = useRef<ReadonlySet<string>>(undefined);
   useEffect(() => {
     if (!live) {
-      knownCountRef.current = undefined;
+      listedRef.current = undefined;
       return;
     }
-    const known = knownCountRef.current;
-    knownCountRef.current = count;
-    if (known === undefined || count <= known) return;
-
-    claimNotification(`invites:${account}:${count}`, () => {
-      if (!alive()) return;
-      if (showNotifications && mayNotify()) notify(count - known);
-      if (notificationSound) playSound();
-      return true;
-    }).catch(notificationFailed);
-  }, [account, live, count, showNotifications, notificationSound, notify, playSound, alive]);
+    const listed = new Set(invited ? invited.split('\n') : []);
+    const before = listedRef.current;
+    listedRef.current = listed;
+    const key = `${account}\n${signIn ?? ''}`;
+    const known = knownInvites.get(key);
+    if (!known) {
+      knownInvites.set(key, { rooms: new Set(listed), gone: new Map() });
+      return;
+    }
+    // A list that starts again, as after Clear Cache, comes in parts: a room
+    // it does not have yet is no invitation that went.
+    const rooms = replica.store('rooms', {}, account, signIn);
+    known.rooms.forEach((roomId) => {
+      if (listed.has(roomId) || !(before?.has(roomId) || rooms.has(roomId))) return;
+      known.rooms.delete(roomId);
+      known.gone.set(roomId, Date.now());
+    });
+    listed.forEach((roomId) => {
+      if (known.rooms.has(roomId)) return;
+      known.rooms.add(roomId);
+      // Each by itself: another tab may hear of several at once, or late.
+      claimNotification(`invites:${account}:${roomId}`, (already, confirm) => {
+        if (!alive()) return;
+        // Told of, unless it went and came again since.
+        if ((already.desktopDeliveredAt ?? 0) > (known.gone.get(roomId) ?? 0)) return true;
+        tell();
+        confirm('desktopDeliveredAt', Date.now());
+        return true;
+      }).catch(notificationFailed);
+    });
+  }, [account, signIn, replica, live, invited, tell, alive]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption
