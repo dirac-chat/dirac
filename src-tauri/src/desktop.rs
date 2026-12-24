@@ -23,7 +23,7 @@ use tauri::{
 use crate::linux_notifications::LinuxNotifications as ShellNotifications;
 #[cfg(target_os = "macos")]
 use crate::mac_notifications::MacNotifications as ShellNotifications;
-use crate::shell_notifications::{Clicked, Clicks};
+use crate::shell_notifications::{Click, Clicks};
 use crate::updates;
 #[cfg(windows)]
 use crate::windows_notifications::WindowsNotifications as ShellNotifications;
@@ -515,15 +515,27 @@ pub async fn hide_call_notification(
     Ok(())
 }
 
-/// The page listens for clicks on notifications (`CLICKED_EVENT`) from now
-/// on. Answers with one that came before it did.
+/// The click on a notification that no page said it opened, for a page that
+/// follows them (`CLICKED_EVENT`) from now on.
 #[tauri::command]
-pub fn notification_clicks_followed(
+pub fn notification_click_waiting(
     webview: tauri::Webview,
     clicks: State<'_, Clicks>,
-) -> Result<Option<Clicked>, String> {
+) -> Result<Option<Click>, String> {
     from_main_window(&webview)?;
-    Ok(clicks.listens())
+    Ok(clicks.waiting())
+}
+
+/// The page opened the click `id`, and stays.
+#[tauri::command]
+pub fn notification_click_opened(
+    webview: tauri::Webview,
+    clicks: State<'_, Clicks>,
+    id: u32,
+) -> Result<(), String> {
+    from_main_window(&webview)?;
+    clicks.opened(id);
+    Ok(())
 }
 
 /// Whether the system lets the app show its own notifications, named as the
@@ -1117,17 +1129,14 @@ pub fn page_load<R: tauri::Runtime>(
 }
 
 /// The main window's page went, and with it what it was preparing to send:
-/// quitting loses nothing more, and asks nothing. Nor does it hear of clicks
-/// on notifications any more. The next page tells of its own.
+/// quitting loses nothing more, and asks nothing. The next page tells of its
+/// own.
 fn forget_page<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     if webview.label() != MAIN_WINDOW_LABEL {
         return;
     }
     if let Some(state) = webview.try_state::<DesktopState>() {
         state.sends_in_hand.store(false, Ordering::SeqCst);
-    }
-    if let Some(clicks) = webview.try_state::<Clicks>() {
-        clicks.page_gone();
     }
 }
 

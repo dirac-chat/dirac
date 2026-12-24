@@ -2562,15 +2562,50 @@ const run = async () => {
     });
     await waitFor(`[data-room-id="${talk}"]`);
 
-    // A click while the page is loaded again waits until it listens.
-    before = daemon.notifications.length;
-    const whileLoading = await mentionMe('while the page is loaded again');
-    const early = await newNotification(before);
-    await js('location.reload()');
-    daemon.click(early.id);
-    await openAt(whileLoading, 'the message clicked before the page was there');
-    await js("location.hash = '#/home/'");
-    await waitFor(`[data-room-id="${talk}"]`);
+    // A click while the page is loaded again opens in the page that comes,
+    // also one the page that goes still hears of.
+    const loadedAgain = () =>
+      eventually(
+        () =>
+          js(
+            `return (!window.diracEarlier && !!document.querySelector(arguments[0])) || null`,
+            `[data-room-id="${talk}"]`
+          ),
+        { ...PATIENCE, what: 'the page after the reload' }
+      );
+    for (const wait of [0, 5, 60]) {
+      before = daemon.notifications.length;
+      // eslint-disable-next-line no-await-in-loop
+      const whileLoading = await mentionMe(`clicked ${wait} ms after a reload`);
+      // eslint-disable-next-line no-await-in-loop
+      const early = await newNotification(before);
+      // eslint-disable-next-line no-await-in-loop
+      await js('window.diracEarlier = true; location.reload();');
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, wait);
+      });
+      daemon.click(early.id);
+      // eslint-disable-next-line no-await-in-loop
+      await loadedAgain();
+      // eslint-disable-next-line no-await-in-loop
+      await openAt(whileLoading, `the message clicked ${wait} ms after a reload`);
+      // What the user does there says that the click is opened, and no later
+      // page opens it again.
+      // eslint-disable-next-line no-await-in-loop
+      await session.click((await session.find('body'))[0]);
+      // eslint-disable-next-line no-await-in-loop
+      await js("location.hash = '#/home/'; window.diracEarlier = true; location.reload();");
+      // eslint-disable-next-line no-await-in-loop
+      await loadedAgain();
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1_500);
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const at = await js('return decodeURIComponent(location.hash)');
+      assert.ok(!at.includes(whileLoading), 'a click opened twice');
+    }
 
     // What the app shows goes as it quits: nothing would answer a click on
     // it.

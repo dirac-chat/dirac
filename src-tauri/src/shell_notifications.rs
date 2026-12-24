@@ -50,53 +50,52 @@ impl Clicked {
     }
 }
 
-/// The clicks, on their way to the page. One that comes while no page
-/// listens waits for the next that does: the app was only just started (on
-/// macOS by that very click), or the page is loaded again.
+/// The clicks, on their way to the page. Each is kept until the page says it
+/// opened it, for the page that asks next: none may listen yet, as the app
+/// was only just started (on macOS by that very click), and one that hears of
+/// it may be about to go, since the page is loaded again.
 #[derive(Default)]
-pub struct Clicks(Mutex<Listener>);
+pub struct Clicks(Mutex<Kept>);
 
 #[derive(Default)]
-struct Listener {
-    listens: bool,
-    waiting: Option<Clicked>,
+struct Kept {
+    last: u32,
+    click: Option<Click>,
+}
+
+/// A click with the number the page answers for it by, and knows it again.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Click {
+    id: u32,
+    #[serde(flatten)]
+    clicked: Clicked,
 }
 
 impl Clicks {
-    /// Tells the page of `clicked`, now or once it listens; of two that wait
-    /// the later one is meant.
+    /// Tells the page of `clicked`.
     pub fn tell(app: &AppHandle, clicked: Clicked) {
-        let now = match app.try_state::<Clicks>() {
-            Some(clicks) => clicks.pass(clicked),
-            None => Some(clicked),
-        };
-        if let Some(clicked) = now {
-            if let Err(error) = app.emit_to("main", CLICKED_EVENT, clicked) {
-                eprintln!("failed to tell the page about a notification click: {error}");
-            }
+        let click = app.state::<Clicks>().keep(clicked);
+        if let Err(error) = app.emit_to("main", CLICKED_EVENT, click) {
+            eprintln!("failed to tell the page about a notification click: {error}");
         }
     }
 
-    /// What to tell the page now.
-    fn pass(&self, clicked: Clicked) -> Option<Clicked> {
-        let mut listener = self.0.lock().unwrap();
-        if listener.listens {
-            return Some(clicked);
-        }
-        listener.waiting = Some(clicked);
-        None
+    /// Of two that no page opened, the later one is meant.
+    fn keep(&self, clicked: Clicked) -> Click {
+        let mut kept = self.0.lock().unwrap();
+        kept.last += 1;
+        let id = kept.last;
+        kept.click.insert(Click { id, clicked }).clone()
     }
 
-    /// The page listens from now on: the click that waited for it.
-    pub fn listens(&self) -> Option<Clicked> {
-        let mut listener = self.0.lock().unwrap();
-        listener.listens = true;
-        listener.waiting.take()
+    /// The click no page said it opened.
+    pub fn waiting(&self) -> Option<Click> {
+        self.0.lock().unwrap().click.clone()
     }
 
-    /// The page that listened is gone.
-    pub fn page_gone(&self) {
-        self.0.lock().unwrap().listens = false;
+    /// The page opened the click `id`: no other page is to.
+    pub fn opened(&self, id: u32) {
+        self.0.lock().unwrap().click.take_if(|click| click.id == id);
     }
 }
 
@@ -330,8 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn a_click_waits_for_a_page_that_listens() {
-        let click = |room_id: &str| {
+    fn a_click_is_kept_until_a_page_says_it_opened_it() {
+        let clicked = |room_id: &str| {
             let key = Key::Room {
                 account: "@ana:example.org".to_owned(),
                 room_id: room_id.to_owned(),
@@ -339,15 +338,23 @@ mod tests {
             Clicked::new(&key, None)
         };
         let clicks = Clicks::default();
-        assert_eq!(clicks.pass(click("!a")), None);
-        assert_eq!(clicks.pass(click("!b")), None);
-        assert_eq!(clicks.listens(), Some(click("!b")));
-        // Told once, and from then on at once.
-        assert_eq!(clicks.listens(), None);
-        assert_eq!(clicks.pass(click("!c")), Some(click("!c")));
-        clicks.page_gone();
-        assert_eq!(clicks.pass(click("!d")), None);
-        assert_eq!(clicks.listens(), Some(click("!d")));
+        let first = clicks.keep(clicked("!a"));
+        let second = clicks.keep(clicked("!b"));
+        // The page that was told goes: the next one is handed the same.
+        assert_eq!(clicks.waiting(), Some(second.clone()));
+        assert_eq!(clicks.waiting(), Some(second.clone()));
+        // A late word about the one before leaves it.
+        clicks.opened(first.id);
+        assert_eq!(clicks.waiting(), Some(second.clone()));
+        clicks.opened(second.id);
+        assert_eq!(clicks.waiting(), None);
+        assert!(clicks.keep(clicked("!c")).id > second.id);
+        assert_eq!(
+            serde_json::to_value(&first).unwrap(),
+            serde_json::json!({
+                "id": 1, "account": "@ana:example.org", "opens": "room", "roomId": "!a"
+            })
+        );
     }
 
     fn told(text: &str, direct: bool) -> Shown {
