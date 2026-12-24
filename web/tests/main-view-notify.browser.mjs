@@ -134,6 +134,10 @@ await mainViewSuite((check) => {
     await option('Any message', 'Silent').click();
     await option('Any message', 'Silent').and(page.locator('[aria-checked=true]')).waitFor();
     await eventually(says, 'Notifications Silent');
+    await option('Any message', 'Usual').click();
+    await eventually(says, 'Notifications');
+    await option('Mentions and keywords', 'Nothing').click();
+    await eventually(says, 'Notifications Custom');
     await menu.getByRole('menuitemcheckbox', { name: 'Mute this room' }).click();
     await eventually(says, 'Notifications Muted');
     // Muted, the room has no use for the rest.

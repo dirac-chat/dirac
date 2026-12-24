@@ -68,4 +68,4 @@ export const TABLE: Record<Level, string> = {
 };
 
 /** On the row "Notifications" of a room's menu, where only mentions or @room are set apart there. */
-export const CHANGED = 'Changed';
+export const CHANGED = 'Custom';
