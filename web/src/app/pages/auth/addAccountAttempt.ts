@@ -113,6 +113,9 @@ const givenUp = new Set<string>();
 /** Pending keys this tab is removing. */
 const ending = new Set<string>();
 
+/** What ends the page sign-ins that were given up, for as long as it runs. */
+const endings = new Set<Promise<void>>();
+
 /** Tokens of this tab's attempts, by pending key, should storage fail. */
 const tokensHere = new Map<string, string>();
 
@@ -241,12 +244,13 @@ export const giveUpPageSignIns = (): void => {
 };
 
 /**
- * Ends the page sign-ins that were given up, now or once each is answered.
+ * Ends the page sign-ins that were given up, now or once each is answered:
+ * nobody waits for that, as a homeserver may take its time to sign one out.
  * One whose account the later sign-in switched to (`kept`, a user: the same
  * person signed in twice) stays, as what the later one signed in to; returns
  * whether there was one.
  */
-export const endGivenUp = async (backend: AppBackend, kept?: string): Promise<boolean> => {
+export const endGivenUp = (backend: AppBackend, kept?: string): boolean => {
   const before = Array.from(givenUp);
   givenUp.clear();
   const keptKey = before.find((key) => {
@@ -258,9 +262,12 @@ export const endGivenUp = async (backend: AppBackend, kept?: string): Promise<bo
     writeClaim(keptKey, { ...readClaims()[keptKey], state: 'open', at: Date.now() });
     pageSignIns.set(keptKey, new Set());
   }
-  await Promise.all(
-    before.filter((key) => key !== keptKey).map((key) => endCanceled(backend, key))
-  );
+  before
+    .filter((key) => key !== keptKey)
+    .forEach((key) => {
+      const run = endCanceled(backend, key).finally(() => endings.delete(run));
+      endings.add(run);
+    });
   return keptKey !== undefined;
 };
 
@@ -270,14 +277,16 @@ export const pageSignInsOver = (): void => {
   pageSignIns.clear();
 };
 
-/** Before the page goes: ends what was given up, waiting `ms` at most for its answer. */
-export const settleGivenUp = (backend: AppBackend, ms: number): Promise<unknown> =>
-  Promise.race([
-    Promise.allSettled([endGivenUp(backend), ...pageRuns]),
+/** Before the page goes: ends what was given up, and waits `ms` at most until it is. */
+export const settleGivenUp = (backend: AppBackend, ms: number): Promise<unknown> => {
+  endGivenUp(backend);
+  return Promise.race([
+    Promise.allSettled([...endings, ...pageRuns]),
     new Promise((resolve) => {
       window.setTimeout(resolve, ms);
     }),
   ]);
+};
 
 /** Records with the claim on `key` the session its own sign-in made. */
 const recordMade = (key: string, made: MadeSession): void => {
@@ -329,7 +338,7 @@ const runThere = async <T>(
       throw new CanceledSignIn();
     }
     free();
-    if (page) await endGivenUp(backend);
+    if (page) endGivenUp(backend);
     throw error;
   }
   done();
@@ -344,7 +353,7 @@ const runThere = async <T>(
   if (page && isLoggedInAs(result)) {
     const kept = result.switched ? result.account : undefined;
     // Not an account from before: the one given up a moment ago made it.
-    if (await endGivenUp(backend, kept)) return { ...result, switched: false };
+    if (endGivenUp(backend, kept)) return { ...result, switched: false };
   }
   return result;
 };

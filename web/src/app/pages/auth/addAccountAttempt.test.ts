@@ -410,7 +410,8 @@ test('of the sign-ins the pages send, the one sent last stays', async () => {
   assert.deepEqual(removals(), [{ account: first, reason: 'abandonedLogin', token: true }]);
   pageSignInsOver();
   giveUpPageSignIns();
-  await endGivenUp(backend);
+  endGivenUp(backend);
+  await settled();
   settleClaims(backend);
   await settled();
   assert.equal(removals().length, 1);
@@ -454,7 +455,8 @@ test('the same person signing in twice stays signed in, as the later sign-in', a
   assert.deepEqual(removals(), []);
   // Until it opens, another may still take its place.
   giveUpPageSignIns();
-  await endGivenUp(backend);
+  endGivenUp(backend);
+  await settled();
   assert.deepEqual(removals(), [{ account: first, reason: 'abandonedLogin', token: true }]);
   assert.equal(accounts.has('@robin:example.org'), false);
 });

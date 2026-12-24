@@ -194,7 +194,7 @@ export const usablePendingAccount = async (
     try {
       return await freshPendingAccount(backend, server);
     } catch (error) {
-      await endGivenUp(backend);
+      endGivenUp(backend);
       throw error;
     }
   }

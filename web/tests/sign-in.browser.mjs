@@ -535,6 +535,33 @@ await signInSuite((check) => {
   );
 
   check(
+    'a sign-in opens while the one before it is still being signed out',
+    { start: { servers } },
+    async (view) => {
+      await view.play('hold', 'accounts.remove');
+      await view.play('hold', 'auth.loginPassword example.org');
+      await view.play('hold', 'auth.loginPassword other.example');
+      await view.logIn('robin');
+      await view.page.getByRole('status', { name: 'Signing in' }).waitFor();
+      await view.server.fill('other.example');
+      await view.server.press('Enter');
+      await eventually(() => view.button('Login').isEnabled(), true);
+      await view.logIn('wren');
+      await eventually(async () => (await view.asked('auth.loginPassword')).length, 2);
+      await view.play('release', 'auth.loginPassword example.org');
+      await view.page.waitForTimeout(200);
+      await view.play('release', 'auth.loginPassword other.example');
+      await view.inside();
+      assert.equal((await view.asked('accounts.remove')).length, 1);
+      await view.play('release', 'accounts.remove');
+      await eventually(
+        async () => (await view.play('listed')).filter((one) => !one.startsWith('pending:')),
+        ['@wren:example.org']
+      );
+    }
+  );
+
+  check(
     'Back and Forward go through the pages, and out of the app once signed in',
     { start: { servers } },
     async (view) => {
