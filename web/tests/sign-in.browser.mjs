@@ -497,7 +497,7 @@ await signInSuite((check) => {
       await view.confirm.waitFor();
       await view.link('Login').click();
       await view.button('Login').waitFor();
-      // The first is not answered yet, and the second is refused at first.
+      // The first is not answered yet, and the account of the second still starts.
       await view.play('hold', 'auth.loginPassword example.org');
       await view.logIn('robin');
       await page.getByRole('status', { name: 'Signing in' }).waitFor();
@@ -505,16 +505,15 @@ await signInSuite((check) => {
       await view.server.press('Enter');
       await eventually(() => view.at(), '/login/other.example');
       await eventually(() => view.button('Login').isEnabled(), true);
-      await view.logIn('wren', 'horse');
-      await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+      await view.play('hold', 'started');
+      await view.logIn('wren');
+      await eventually(async () => (await view.asked('auth.loginPassword')).length, 2);
+      await page.waitForTimeout(200);
       await view.play('release', 'auth.loginPassword example.org');
       await eventually(ended, ['abandonedLogin']);
       await page.waitForTimeout(200);
       assert.equal(await view.at(), '/login/other.example');
-      // The second is answered, its account still starts: a registration is sent.
-      await view.play('hold', 'started');
-      await view.logIn('wren');
-      await eventually(async () => (await view.asked('auth.loginPassword')).length, 3);
+      // A registration is sent after both.
       await page.goBack();
       await page.goBack();
       await eventually(() => view.at(), '/register/example.org');
@@ -531,6 +530,50 @@ await signInSuite((check) => {
         (await view.play('listed')).filter((one) => !one.startsWith('pending:')),
         ['@fern:example.org']
       );
+    }
+  );
+
+  check(
+    'a sign-in opens once the one sent after it was refused',
+    { start: { servers } },
+    async (view) => {
+      const { page } = view;
+      const [first, second] = ['example.org', 'other.example'].map(
+        (server) => `auth.loginPassword ${server}`
+      );
+      // The first is answered before the second, and after it.
+      for (const order of [
+        [first, second],
+        [second, first],
+      ]) {
+        await view.play('hold', first);
+        await view.play('hold', second);
+        await view.logIn('robin');
+        await page.getByRole('status', { name: 'Signing in' }).waitFor();
+        await view.server.fill('other.example');
+        await view.server.press('Enter');
+        await eventually(() => view.at(), '/login/other.example');
+        await eventually(() => view.button('Login').isEnabled(), true);
+        await view.logIn('wren', 'horse');
+        await eventually(async () => (await view.asked('auth.loginPassword')).length, 2);
+        await view.play('release', order[0]);
+        if (order[0] === second) {
+          await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+        } else await page.waitForTimeout(200);
+        assert.equal(await view.at(), '/login/other.example');
+        await view.play('release', order[1]);
+        await view.inside();
+        assert.deepEqual(await view.asked('accounts.remove'), []);
+        assert.deepEqual(
+          (await view.play('listed')).filter((one) => !one.startsWith('pending:')),
+          ['@robin:example.org']
+        );
+        // Anew, as nobody signed in here yet.
+        await page.evaluate(() => window.localStorage.clear());
+        await view.open('/login/example.org');
+        await page.reload();
+        await view.username.waitFor();
+      }
     }
   );
 

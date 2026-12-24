@@ -6,15 +6,17 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { LoggedIn } from '../../../backend/protocol.gen';
 import { useAlive } from '../../hooks/useAlive';
 
-export type LeftLogin = Pick<LoggedIn, 'account' | 'switched'> & { sessionLeft?: boolean };
+export type LeftLogin = Pick<LoggedIn, 'account' | 'switched'> & {
+  sessionLeft?: boolean;
+  /** Tells one handed over from another of the same account. */
+  times?: number;
+};
 
-const listeners = new Set<(login: LeftLogin | undefined) => void>();
+const listeners = new Set<(login: LeftLogin) => void>();
+let times = 0;
 
-/**
- * Hears of each login that came through after its form went, and, with
- * nothing, that another was sent, which opens instead.
- */
-export const onLeftLogin = (listener: (login: LeftLogin | undefined) => void): (() => void) => {
+/** Hears of each login that came through after its form went. */
+export const onLeftLogin = (listener: (login: LeftLogin) => void): (() => void) => {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -23,12 +25,8 @@ export const onLeftLogin = (listener: (login: LeftLogin | undefined) => void): (
 
 /** Hands over a login whose form is gone. */
 export const tellLeftLogin = (login: LeftLogin): void => {
-  listeners.forEach((listener) => listener(login));
-};
-
-/** Another sign-in is sent: no account left before it opens any more. */
-export const dropLeftLogin = (): void => {
-  listeners.forEach((listener) => listener(undefined));
+  times += 1;
+  listeners.forEach((listener) => listener({ ...login, times }));
 };
 
 /** Accounts whose login came through with its form still there, until that waits for them. */

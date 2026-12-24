@@ -21,7 +21,7 @@ import type { JsonValue, Registered, UiaAnswer, UiaAsk } from '../../../../backe
 import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
 import { AuthWaiting } from '../AuthWaiting';
 import { useAuthFlow } from '../authFlow';
-import { pendingAccountUsed, usablePendingAccount, useLoginComplete } from '../login/loginUtil';
+import { pendingAccountUsed, slotToSendOn, useLoginComplete } from '../login/loginUtil';
 import { runOnSlot } from '../addAccountAttempt';
 import {
   RegisterError,
@@ -128,7 +128,7 @@ export function PasswordRegisterForm({
           return undefined;
         };
         try {
-          const target = await usablePendingAccount(backend, account, server);
+          const target = await slotToSendOn(backend, account, server);
           const registered = await runOnSlot(
             backend,
             target,

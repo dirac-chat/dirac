@@ -5,8 +5,6 @@ import type { AppBackend } from '../../state/backend';
 import {
   AddAccountAttempt,
   CanceledSignIn,
-  endGivenUp,
-  giveUpPageSignIns,
   isCanceled,
   isClaimed,
   pageSignInsOver,
@@ -15,6 +13,7 @@ import {
   wasVoided,
 } from './addAccountAttempt';
 import { pendingAccount, pendingAccountUsed } from './login/pendingAccount';
+import { turnOf } from './pageSignIns';
 
 // The claims are kept in the browser's storage, which these tests stand in
 // for (read when used, not when the module loads).
@@ -369,19 +368,49 @@ test('an attempt that ends at an account signed in already ends what it still ha
   assert.deepEqual(Array.from(accounts.keys()), ['@robin:example.org']);
 });
 
-test('a sign-in that is sent takes the place of a sign-on still awaited', async () => {
+test('a sign-in that went through takes the place of a sign-on still awaited', async () => {
   stored.clear();
   const { backend } = fakeBackend();
   const attempt = new AddAccountAttempt(backend);
   const key = await attempt.slot();
   assert.equal(attempt.depart('window', 'example.org', key), true);
   const { login, answer } = heldLogin(backend, key);
-  assert.equal(attempt.arrive('window'), undefined);
-  assert.equal(wasVoided('window'), true);
+  assert.equal(wasVoided('window'), false);
   answer({ account: '@wren:example.org', deviceId: 'NEWDEVICE', switched: false });
   await login;
+  assert.equal(attempt.arrive('window'), undefined);
+  assert.equal(wasVoided('window'), true);
   attempt.finish();
   assert.equal(isClaimed(key), false);
+});
+
+test('a sign-on that comes back meanwhile counts once the sign-in sent after it was refused', async () => {
+  stored.clear();
+  const { backend } = fakeBackend();
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  attempt.depart('window', 'example.org', key);
+  let refuse = () => {};
+  const refused = runOnSlot(
+    backend,
+    key,
+    () =>
+      new Promise<Result>((_, reject) => {
+        refuse = () => reject(new Error('no'));
+      }),
+    madeBy
+  );
+  let idle = false;
+  attempt.idle().then(() => {
+    idle = true;
+  });
+  await settled();
+  assert.equal(idle, false);
+  refuse();
+  await assert.rejects(refused, { message: 'no' });
+  await settled();
+  assert.equal(idle, true);
+  assert.deepEqual(attempt.arrive('window'), { server: 'example.org', slot: key });
 });
 
 test('of the sign-ins the pages send, the one sent last stays', async () => {
@@ -395,28 +424,53 @@ test('of the sign-ins the pages send, the one sent last stays', async () => {
   assert.equal(isClaimed(first), true);
   const second = await pendingAccount(backend);
   assert.notEqual(second, first);
-  giveUpPageSignIns();
-  await assert.rejects(login, { name: 'CanceledSignIn', replaced: true });
-  assert.deepEqual(removals(), [], 'not before it is answered');
   const later = heldLogin(backend, second);
-  signIn(first, '@robin:example.org');
-  answer({ account: '@robin:example.org', deviceId: 'NEWDEVICE', switched: false });
-  await settled();
-  settleClaims(backend);
-  assert.deepEqual(removals(), [], 'nor before the later one is');
   signIn(second, '@wren:example.org', 'LATER');
   later.answer({ account: '@wren:example.org', deviceId: 'LATER', switched: false });
   await later.login;
+  await assert.rejects(login, { name: 'CanceledSignIn', replaced: true });
+  await settled();
+  assert.deepEqual(removals(), [], 'not before it is answered');
+  signIn(first, '@robin:example.org');
+  answer({ account: '@robin:example.org', deviceId: 'NEWDEVICE', switched: false });
+  await settled();
   assert.deepEqual(removals(), [{ account: first, reason: 'abandonedLogin', token: true }]);
   pageSignInsOver();
-  giveUpPageSignIns();
-  endGivenUp(backend);
-  await settled();
   settleClaims(backend);
   await settled();
   assert.equal(removals().length, 1);
   assert.deepEqual(Array.from(accounts.keys()), ['@wren:example.org']);
   assert.equal(stored.size, 0);
+});
+
+test('a sign-in of the pages stands until one sent after it signed in', async () => {
+  stored.clear();
+  pendingAccountUsed();
+  const { backend, signIn, removals } = fakeBackend();
+  const first = await pendingAccount(backend);
+  const { login, answer } = heldLogin(backend, first);
+  const refused = runOnSlot(
+    backend,
+    await pendingAccount(backend),
+    () => Promise.reject(new Error('no')),
+    madeBy
+  );
+  await assert.rejects(refused, { message: 'no' });
+  signIn(first, '@robin:example.org');
+  const robin = { account: '@robin:example.org', deviceId: 'NEWDEVICE', switched: false };
+  answer(robin);
+  assert.deepEqual(await login, robin);
+  assert.equal(await turnOf(robin.account).comes(), true);
+  // Answered already, it still goes for a later one.
+  const third = await pendingAccount(backend);
+  const later = heldLogin(backend, third);
+  signIn(third, '@wren:example.org', 'LATER');
+  later.answer({ account: '@wren:example.org', deviceId: 'LATER', switched: false });
+  await later.login;
+  await settled();
+  assert.deepEqual(removals(), [{ account: first, reason: 'abandonedLogin', token: true }]);
+  assert.equal(await turnOf(robin.account).comes(), false);
+  pageSignInsOver();
 });
 
 test('a sign-in of the pages that is refused leaves its slot for the next', async () => {
@@ -427,7 +481,6 @@ test('a sign-in of the pages that is refused leaves its slot for the next', asyn
   const refused = runOnSlot(backend, key, () => Promise.reject(new Error('no')), madeBy);
   await assert.rejects(refused, { message: 'no' });
   assert.equal(isClaimed(key), false);
-  giveUpPageSignIns();
   assert.equal(await pendingAccount(backend), key);
   // Another tab, or this one after a reload, picks it up as well.
   pendingAccountUsed();
@@ -442,21 +495,23 @@ test('the same person signing in twice stays signed in, as the later sign-in', a
   const first = await pendingAccount(backend);
   const { login, answer } = heldLogin(backend, first);
   const second = await pendingAccount(backend);
-  giveUpPageSignIns();
-  await assert.rejects(login, CanceledSignIn);
   const later = heldLogin(backend, second);
   signIn(first, '@robin:example.org');
   answer({ account: '@robin:example.org', deviceId: 'NEWDEVICE', switched: false });
-  await settled();
+  await login;
   // The backend finds the account here already.
   const robin = { account: '@robin:example.org', deviceId: 'NEWDEVICE' };
   later.answer({ ...robin, switched: true });
   assert.deepEqual(await later.login, { ...robin, switched: false });
   assert.deepEqual(removals(), []);
   // Until it opens, another may still take its place.
-  giveUpPageSignIns();
-  endGivenUp(backend);
+  const third = await pendingAccount(backend);
+  const last = heldLogin(backend, third);
+  signIn(third, '@wren:example.org', 'LATER');
+  last.answer({ account: '@wren:example.org', deviceId: 'LATER', switched: false });
+  await last.login;
   await settled();
   assert.deepEqual(removals(), [{ account: first, reason: 'abandonedLogin', token: true }]);
   assert.equal(accounts.has('@robin:example.org'), false);
+  pageSignInsOver();
 });

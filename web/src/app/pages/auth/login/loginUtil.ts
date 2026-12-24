@@ -16,17 +16,25 @@ import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
 import { useAuthFlow } from '../authFlow';
-import { LeftLogin, dropLeftLogin, takeLogin, tellLeftLogin } from '../leftLogin';
+import { LeftLogin, takeLogin, tellLeftLogin } from '../leftLogin';
 import {
   CanceledSignIn,
-  endGivenUp,
-  giveUpPageSignIns,
   isCanceled,
   isClaimed,
   isPageSlot,
+  pageSignInEnded,
+  pageSignInFailed,
   pageSignInsOver,
   runOnSlot,
 } from '../addAccountAttempt';
+import {
+  announceSignIn,
+  sentAgain,
+  signInOn,
+  signInOver,
+  signInsSent,
+  turnOf,
+} from '../pageSignIns';
 import type { MadeSession } from '../addAccountAttempt';
 import { pathWithoutAddAccount } from '../addAccountPath';
 import { accountSignedIn } from '../../../plugins/message-cache';
@@ -60,7 +68,7 @@ export enum LoginError {
   AlreadySignedIn = 'AlreadySignedIn',
   /** Single sign-on in the browser was given up, or took too long. */
   Cancelled = 'Cancelled',
-  /** Another sign-in was sent after it, which opens instead: nothing to say. */
+  /** Another that was sent after it opens instead: nothing to say. */
   Replaced = 'Replaced',
   /** The app's sign-in window cannot open on this system; `detail` says why. */
   InAppUnavailable = 'InAppUnavailable',
@@ -176,9 +184,8 @@ const freshPendingAccount = async (backend: AppBackend, server: string): Promise
  * The pending account a login or registration runs on: the page's, unless
  * a login in another tab has used it up since. Then a fresh one, pointed at
  * the same server, so that this login goes through as a login of its own
- * (and switches to the account if it is the one that tab signed in). A
- * sign-in the pages sent before and whose account is not open yet is given
- * up: the one sent last is the one that opens.
+ * (and switches to the account if it is the one that tab signed in), as when
+ * one that the pages sent before is still on it.
  */
 export const usablePendingAccount = async (
   backend: AppBackend,
@@ -186,17 +193,8 @@ export const usablePendingAccount = async (
   server: string
 ): Promise<string> => {
   if (isPageSlot(account)) {
-    giveUpPageSignIns();
-    dropLeftLogin();
-    if (usableForLogin(backend, account) && !isClaimed(account) && !isCanceled(account)) {
-      return account;
-    }
-    try {
-      return await freshPendingAccount(backend, server);
-    } catch (error) {
-      endGivenUp(backend);
-      throw error;
-    }
+    const free = usableForLogin(backend, account) && !isClaimed(account) && !isCanceled(account);
+    return free ? account : freshPendingAccount(backend, server);
   }
   // A canceled Add Account attempt signs in nowhere, also once its slot
   // is gone (a token the desktop's sign-in window brings back late).
@@ -206,6 +204,27 @@ export const usablePendingAccount = async (
   // all: never on another, which may be another tab's.
   if (isClaimed(account)) throw new LoginFailure(LoginError.Expired, undefined, ENDED);
   return freshPendingAccount(backend, server);
+};
+
+/**
+ * `usablePendingAccount` for a sign-in that is sent: of the pages' own, the
+ * one sent last counts from here on (`pageSignIns`).
+ */
+export const slotToSendOn = async (
+  backend: AppBackend,
+  account: string,
+  server: string
+): Promise<string> => {
+  if (!isPageSlot(account)) return usablePendingAccount(backend, account, server);
+  const signIn = announceSignIn();
+  try {
+    signIn.key = await usablePendingAccount(backend, account, server);
+    if (!signInsSent().includes(signIn)) throw new CanceledSignIn(true);
+    return signIn.key;
+  } catch (error) {
+    signInOver(signIn);
+    throw error;
+  }
 };
 
 /**
@@ -276,7 +295,7 @@ export const loginWithPassword = async (
   { server, user, password, deviceName, otherServer }: PasswordLogin
 ): Promise<LoggedIn> => {
   try {
-    const account = await usablePendingAccount(backend, pageAccount, server);
+    const account = await slotToSendOn(backend, pageAccount, server);
     const result = await runOnSlot(
       backend,
       account,
@@ -318,11 +337,11 @@ export const loginWithToken = async (
 ): Promise<LoggedIn> => {
   try {
     if (attempt !== undefined && isCanceled(attempt)) throw new CanceledSignIn();
+    if (attempt !== undefined && !attemptToUse(backend, attempt)) pageSignInEnded(attempt);
     if (ssoAttemptExpired(backend, attempt)) {
       throw new LoginFailure(LoginError.Expired, undefined, EXPIRED_SSO);
     }
-    const target =
-      attemptToUse(backend, attempt) ?? (await usablePendingAccount(backend, account, server));
+    const target = attemptToUse(backend, attempt) ?? (await slotToSendOn(backend, account, server));
     const result = await runOnSlot(
       backend,
       target,
@@ -347,7 +366,7 @@ export const loginWithQr = async (
   onSlot: (slot: string) => void
 ): Promise<LoggedIn> => {
   try {
-    const target = await usablePendingAccount(backend, account, params.server);
+    const target = await slotToSendOn(backend, account, params.server);
     onSlot(target);
     const result = await runOnSlot(
       backend,
@@ -382,7 +401,9 @@ export const loginWithSso = async (
     const before = inBrowser;
     const again =
       before?.server === server && usableForLogin(backend, before.slot) && !isCanceled(before.slot);
-    const target = again ? before.slot : await usablePendingAccount(backend, account, server);
+    const target = again ? before.slot : await slotToSendOn(backend, account, server);
+    const signIn = again && signInOn(target);
+    if (signIn) sentAgain(signIn);
     const wait = { slot: target, server };
     inBrowser = wait;
     const result = await runOnSlot(
@@ -420,7 +441,7 @@ export const loginWithSsoInApp = async (
   let token: string;
   let attempt: string;
   try {
-    attempt = await usablePendingAccount(backend, account, server);
+    attempt = await slotToSendOn(backend, account, server);
     const slot = attempt;
     // The window's token is redeemed only if the attempt still stands
     // when it comes (`loginWithToken` checks again).
@@ -459,7 +480,8 @@ export const loginWithSsoInApp = async (
  * say. In Add Account the dialog opens the account itself (`AuthFlow`).
  */
 export const useLoginComplete = (
-  done?: Pick<LoggedIn, 'account' | 'switched' | 'recovery'> & { sessionLeft?: boolean },
+  done?: Pick<LoggedIn, 'account' | 'switched' | 'recovery'> &
+    Pick<LeftLogin, 'sessionLeft' | 'times'>,
   ssoAttempt?: string
 ): string | undefined => {
   const navigate = useNavigate();
@@ -467,6 +489,7 @@ export const useLoginComplete = (
   const account = done?.account;
   const switched = done?.switched ?? false;
   const recovery = done?.recovery;
+  const times = done?.times;
   const sessionLeft = done?.sessionLeft ?? false;
   const [switchFailure, setSwitchFailure] = useState<string>();
   const { openAccount } = useAuthFlow();
@@ -490,9 +513,11 @@ export const useLoginComplete = (
     }
     let alive = true;
     waitsFor.current = { account, switched, sessionLeft };
+    // One the pages sent after it may still be under way, and open instead.
+    const turn = turnOf(account);
     const open = () => {
-      if (!alive) return;
       waitsFor.current = undefined;
+      if (!turn.take()) return;
       pageSignInsOver();
       backend.lastActive = account;
       // Add Account, asked for while nobody was signed in, is not opened
@@ -505,40 +530,39 @@ export const useLoginComplete = (
       // that Back on its first page leaves it. Going back over them may
       // unmount this page; the navigation happens all the same.
       leaveAuthHistory(() => navigate(afterLoginRedirectUrl ?? getHomePath(), { replace: true }));
+      if (switched) tellAlreadySignedIn({ account, sessionLeft });
     };
-    if (switched) {
-      backend.client.request('accounts.setActive', { account }).then(
-        () => {
-          open();
-          if (alive) tellAlreadySignedIn({ account, sessionLeft });
-        },
-        (error: unknown) => {
-          if (!alive) return;
-          waitsFor.current = undefined;
-          pageSignInsOver();
-          const why = error instanceof Error ? error.message : String(error);
-          setSwitchFailure(
-            `${account} is already signed in on this device, but Dirac could not switch to it: ${why}`
-          );
-        }
+    /** Whether it is still this page's to go on with the account. */
+    const inTurn = async (): Promise<boolean> => {
+      const comes = await turn.comes();
+      if (alive && !comes) waitsFor.current = undefined;
+      return alive && comes;
+    };
+    const run = async () => {
+      if (switched) {
+        if (!(await inTurn())) return;
+        await backend.client.request('accounts.setActive', { account });
+      } else await waitForAccount(backend, account);
+      if (!(await inTurn())) return;
+      if (!switched) {
+        backend.client.request('accounts.setActive', { account }).catch(() => undefined);
+      }
+      open();
+    };
+    run().catch(async (error: unknown) => {
+      if (!(await inTurn())) return;
+      waitsFor.current = undefined;
+      pageSignInFailed(account);
+      const why = error instanceof Error ? error.message : String(error);
+      setSwitchFailure(
+        switched
+          ? `${account} is already signed in on this device, but Dirac could not switch to it: ${why}`
+          : why
       );
-    } else {
-      waitForAccount(backend, account).then(
-        () => {
-          backend.client.request('accounts.setActive', { account }).catch(() => undefined);
-          open();
-        },
-        (error: unknown) => {
-          if (!alive) return;
-          waitsFor.current = undefined;
-          pageSignInsOver();
-          setSwitchFailure(error instanceof Error ? error.message : String(error));
-        }
-      );
-    }
+    });
     return () => {
       alive = false;
     };
-  }, [account, switched, sessionLeft, backend, navigate, ssoAttempt, openAccount, recovery]);
+  }, [account, switched, sessionLeft, times, backend, navigate, ssoAttempt, openAccount, recovery]);
   return switchFailure;
 };

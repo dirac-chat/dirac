@@ -167,7 +167,7 @@ await signInSuite((check) => {
   );
 
   check(
-    'one way in at a time, and the last one sent',
+    'one way in at a time, and a sign-on counts again once a password was refused',
     {
       at: adding,
       start: {
@@ -190,17 +190,14 @@ await signInSuite((check) => {
       for (const one of [view.button('Cancel'), view.server, view.link('Register')]) {
         await one.click({ trial: true });
       }
-      // The sign-on begun before is over.
-      await pick(popup, 'Robin');
-      await page
-        .getByText('This sign-in was canceled or replaced by another. Start it again.')
-        .waitFor();
+      // The sign-on begun before comes back, and waits for the answer.
+      await pick(popup, 'Wren');
+      await page.waitForTimeout(200);
+      assert.deepEqual(await view.alerts(), []);
       assert.deepEqual(await view.asked('auth.loginToken'), []);
-      await view.play('release', 'auth.loginPassword');
-      await page.getByText('Invalid Username or Password.').waitFor();
-      await eventually(usable, [true, true, true]);
       await view.play('hold', 'auth.loginToken');
-      await pick(await signOnWindow(view), 'Wren');
+      await view.play('release', 'auth.loginPassword');
+      await eventually(async () => (await view.asked('auth.loginToken')).length, 1);
       await eventually(usable, [false, false, false]);
       await view.username.press('Enter');
       await view.play('release', 'auth.loginToken');
@@ -551,13 +548,32 @@ await signInSuite((check) => {
       await out.waitFor();
       await view.play('hold', 'auth.loginPassword');
       await view.logIn('wren');
-      await out.waitFor({ state: 'detached' });
-      assert.deepEqual(await view.alerts(), []);
-      await view.play('release', 'auth.loginSso');
+      await page.getByRole('status', { name: 'Signing in' }).waitFor();
+      // Until the password is accepted, the sign-on stands.
+      assert.equal(await out.count(), 1);
       await view.play('release', 'auth.loginPassword');
       await view.inside();
+      await view.play('release', 'auth.loginSso');
       await eventually(async () => (await view.asked('accounts.remove')).length, 1);
       await eventually(() => signedIn(view), [WREN]);
+    }
+  );
+
+  check(
+    'a sign-on the browser is still out for opens after a password was refused',
+    { start: { servers, capabilities: ['ssoLoopback'] } },
+    async (view) => {
+      const out = view.page.getByTestId('sso-in-browser');
+      await view.play('hold', 'auth.loginSso');
+      await view.button('Continue with Lantern').click();
+      await out.waitFor();
+      await view.logIn('wren', 'horse');
+      await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+      assert.equal(await out.count(), 1);
+      await view.play('release', 'auth.loginSso');
+      await view.inside();
+      assert.deepEqual(await view.asked('accounts.remove'), []);
+      assert.deepEqual(await signedIn(view), [ROBIN]);
     }
   );
 

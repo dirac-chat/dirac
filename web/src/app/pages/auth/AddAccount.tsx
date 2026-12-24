@@ -280,13 +280,19 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
     channel.onmessage = (event: MessageEvent) => {
       const data = event.data as { attempt?: unknown; loginToken?: unknown } | null;
       if (typeof data?.attempt !== 'string' || typeof data.loginToken !== 'string') return;
-      const awaited = attempt.current?.arrive(data.attempt);
-      if (!awaited) {
-        if (wasVoided(data.attempt)) setFailure(CANCELED_OR_REPLACED);
-        return;
-      }
-      setFailure(undefined);
-      setSsoToken({ token: data.loginToken, departure: data.attempt, slot: awaited.slot });
+      const { attempt: departure, loginToken: token } = data;
+      const { current } = attempt;
+      const take = () => {
+        const awaited = attempt.current?.arrive(departure);
+        if (awaited) {
+          setFailure(undefined);
+          setSsoToken({ token, departure, slot: awaited.slot });
+        } else if (wasVoided(departure) && !attempt.current?.succeeded) {
+          setFailure(CANCELED_OR_REPLACED);
+        }
+      };
+      if (current) current.idle().then(take);
+      else take();
     };
     return () => channel.close();
   }, []);

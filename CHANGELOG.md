@@ -17,7 +17,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When a server names an address without encryption for its homeserver, Dirac says so and does not sign in there. The Android app did so already.
 - When you type a full Matrix ID of another homeserver to sign in, the page says at which homeserver it signs in.
 - A homeserver typed with a slash at its end is shown without it. When you add an account, you can pause after typing `https://`: the address was changed under your hands.
-- When you leave the page of a sign-in that is still on its way, by Back or by choosing another homeserver, Dirac opens your account once it is signed in. The sign-in page stayed as if nothing had come of it. When you send another sign-in or a registration instead, only that one opens, and the one before is signed out again.
+- When you leave the page of a sign-in that is still on its way, by Back or by choosing another homeserver, Dirac opens your account once it is signed in. The sign-in page stayed as if nothing had come of it. When you send another sign-in or a registration as well, only that one opens, and the one before is signed out again. If the later one is refused, the one before opens after all, also a single sign-on your browser is still out for.
 - When you add an account and choose another homeserver while the window of a single sign-on is open, what you typed stays. It was lost.
 - When your homeserver asks for a step on a page of its own, such as a CAPTCHA, and you closed that page too early, you can open it again. Once you come back from that page, Dirac goes on by itself if you are done there, or when you press Continue.
 - In a browser that blocks all site data, Dirac no longer stays an empty page.

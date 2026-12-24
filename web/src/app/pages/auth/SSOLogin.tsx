@@ -1,7 +1,8 @@
 import { Avatar, Box, Button, Text, color } from 'folds';
 import React, { useEffect, useRef, useState } from 'react';
 import { useAppBackend } from '../../components/BackendLoader';
-import { settleGivenUp } from './addAccountAttempt';
+import { leaveForSignOn } from './addAccountAttempt';
+import { announceSignIn, signInOver } from './pageSignIns';
 import { CanceledSignIn } from './canceledSignIn';
 import { LoginFailure } from './login/loginUtil';
 import { ProviderIcon } from './ProviderIcon';
@@ -96,6 +97,8 @@ export function SSOLogin({
       opened.opener = null;
       window_.current = opened;
     }
+    // Sent, as any other of the page: those before it wait for what it comes to.
+    const signIn = popup ? undefined : announceSignIn();
     let url: string | undefined;
     try {
       url = await ssoUrl(attempt, providerId);
@@ -107,8 +110,8 @@ export function SSOLogin({
         setFailure(`The sign-in could not start. ${why}`);
       }
     }
-    // The page goes, and with it what ends a sign-in given up for this one.
-    if (!popup) await settleGivenUp(backend, ANSWER_PATIENCE_MS);
+    if (url && signIn) await leaveForSignOn(backend, signIn, ANSWER_PATIENCE_MS);
+    if (signIn) signInOver(signIn);
     if (!url) {
       opened?.close();
       return;

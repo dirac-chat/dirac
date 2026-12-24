@@ -2,6 +2,16 @@ import type { AccountSummary, ResumeLogin } from '../../../backend/protocol.gen'
 import type { AppBackend } from '../../state/backend';
 import { isLoggedIn } from '../../state/backend';
 import { CanceledSignIn } from './canceledSignIn';
+import {
+  PageSignIn,
+  announceSignIn,
+  signInAnswered,
+  signInOn,
+  signInOver,
+  signInReplaced,
+  signInsBefore,
+  signInsSent,
+} from './pageSignIns';
 
 export { CanceledSignIn };
 
@@ -22,8 +32,8 @@ export { CanceledSignIn };
  * signed in already, is never touched.
  *
  * The sign-in pages keep their blank login here too, for the token it was
- * begun with. A sign-in they send takes it as an attempt does, so that one
- * sent after it can give it up the same way (`giveUpPageSignIns`).
+ * begun with. A sign-in they send takes it as an attempt does, and is given
+ * up the same way once one that was sent after it signed in (`pageSignIns`).
  */
 const CLAIMS = 'dirac.addAccountClaims';
 
@@ -98,17 +108,14 @@ const pageSlots = new Set<string>();
 /** Whether `key` is a slot of the sign-in pages. */
 export const isPageSlot = (key: string): boolean => pageSlots.has(key) || !!readClaims()[key]?.page;
 
-/** The sign-ins this tab's pages sent, by slot, until their account opens: how each hears that another was sent. */
-const pageSignIns = new Map<string, Set<() => void>>();
-
-/** What those still run, for as long as they do. */
+/** What the sign-ins of this tab's pages still run, for as long as they do. */
 const pageRuns = new Set<Promise<unknown>>();
 
 /** This tab's attempts, by pending key. */
-const attemptsHere = new Map<string, { sent: () => void }>();
+const attemptsHere = new Map<string, { signedIn: () => void }>();
 
-/** Slots of this tab's page sign-ins that were given up, until the later one came to something. */
-const givenUp = new Set<string>();
+/** Who waits until no request is on its way on a pending key. */
+const idleWaiters = new Set<{ key: string; goOn: () => void }>();
 
 /** Pending keys this tab is removing. */
 const ending = new Set<string>();
@@ -154,7 +161,7 @@ const isMade = (summary: AccountSummary, made: MadeSession | undefined): boolean
  * request's own end does it, once the homeserver answered.
  */
 const endCanceled = async (backend: AppBackend, key: string): Promise<void> => {
-  if ((inFlight.get(key) ?? 0) > 0 || ending.has(key) || givenUp.has(key)) return;
+  if ((inFlight.get(key) ?? 0) > 0 || ending.has(key)) return;
   const slot = key.slice('pending:'.length);
   const summary = backend.accounts.all().find((each) => each.slot === slot);
   const made = readClaims()[key]?.made ?? madeHere.get(key);
@@ -197,7 +204,6 @@ export const cancelClaim = (backend: AppBackend, key: string): Promise<void> => 
 
 /** The page's sign-in on `key` came to nothing, or to no session there: the slot is blank again. */
 const freePageSlot = (key: string): void => {
-  pageSignIns.delete(key);
   writeClaim(key, {
     state: 'blank',
     at: Date.now(),
@@ -229,57 +235,55 @@ export const pageSlot = async (backend: AppBackend): Promise<string> => {
 };
 
 /**
- * Another sign-in of this tab's pages is about to be sent: those before it
- * are given up, answered or not. What they made is signed out again once the
- * later one came to something (`endGivenUp`).
+ * Gives sign-ins of the pages up: what they made is signed out again, now or
+ * once each is answered. Nobody waits for that, as a homeserver may take its
+ * time to sign one out.
  */
-export const giveUpPageSignIns = (): void => {
-  const before = Array.from(pageSignIns);
-  pageSignIns.clear();
-  before.forEach(([key, hear]) => {
-    givenUp.add(key);
-    markCanceled(key);
-    hear.forEach((replaced) => replaced());
+const giveUp = (backend: AppBackend, signIns: PageSignIn[]): void =>
+  signIns.forEach((signIn) => {
+    signInReplaced(signIn);
+    if (signIn.key === undefined) return;
+    const run = cancelClaim(backend, signIn.key).finally(() => endings.delete(run));
+    endings.add(run);
   });
+
+const madeOn = (key: string): MadeSession | undefined =>
+  readClaims()[key]?.made ?? madeHere.get(key);
+
+/** The account of a sign-in of the pages opens, or could not start: its slot is no one's any more. */
+const leaveSlot = (signIn: PageSignIn): void => {
+  signInOver(signIn);
+  if (signIn.key === undefined) return;
+  if (inFlight.has(signIn.key) || madeOn(signIn.key)) releaseClaim(signIn.key);
+  else freePageSlot(signIn.key);
 };
+
+/** An account of the pages opened, or the pages are gone: nothing is left to give up. */
+export const pageSignInsOver = (): void => signInsSent().forEach(leaveSlot);
+
+/** The sign-in of the pages on `key` ended before it was sent. */
+export const pageSignInEnded = (key: string): void => {
+  const signIn = signInOn(key);
+  if (signIn) leaveSlot(signIn);
+};
+
+/** The account `account` that the pages signed in to could not be opened: it stays, and is said. */
+export const pageSignInFailed = (account: string): void =>
+  signInsSent()
+    .filter((one) => one.account === account)
+    .forEach(leaveSlot);
 
 /**
- * Ends the page sign-ins that were given up, now or once each is answered:
- * nobody waits for that, as a homeserver may take its time to sign one out.
- * One whose account the later sign-in switched to (`kept`, a user: the same
- * person signed in twice) stays, as what the later one signed in to; returns
- * whether there was one.
+ * The page goes for `signIn`, a sign-on that comes back to a new one: those
+ * before it cannot open here any more, so they are given up. Waits `ms` at
+ * most until they are signed out.
  */
-export const endGivenUp = (backend: AppBackend, kept?: string): boolean => {
-  const before = Array.from(givenUp);
-  givenUp.clear();
-  const keptKey = before.find((key) => {
-    const made = readClaims()[key]?.made ?? madeHere.get(key);
-    return kept !== undefined && made?.userId === kept;
-  });
-  if (keptKey !== undefined) {
-    canceledHere.delete(keptKey);
-    writeClaim(keptKey, { ...readClaims()[keptKey], state: 'open', at: Date.now() });
-    pageSignIns.set(keptKey, new Set());
-  }
-  before
-    .filter((key) => key !== keptKey)
-    .forEach((key) => {
-      const run = endCanceled(backend, key).finally(() => endings.delete(run));
-      endings.add(run);
-    });
-  return keptKey !== undefined;
-};
-
-/** The account of the pages' sign-in opened, or the pages are gone: nothing is left to give up. */
-export const pageSignInsOver = (): void => {
-  pageSignIns.forEach((_, key) => releaseClaim(key));
-  pageSignIns.clear();
-};
-
-/** Before the page goes: ends what was given up, and waits `ms` at most until it is. */
-export const settleGivenUp = (backend: AppBackend, ms: number): Promise<unknown> => {
-  endGivenUp(backend);
+export const leaveForSignOn = (
+  backend: AppBackend,
+  signIn: PageSignIn,
+  ms: number
+): Promise<unknown> => {
+  giveUp(backend, signInsBefore(signIn));
   return Promise.race([
     Promise.allSettled([...endings, ...pageRuns]),
     new Promise((resolve) => {
@@ -304,29 +308,36 @@ const recordMade = (key: string, made: MadeSession): void => {
 const isLoggedInAs = (result: unknown): result is { account: string; switched: boolean } =>
   typeof result === 'object' && result !== null && 'account' in result && 'switched' in result;
 
-/** Runs `run` for `runOnSlot`. */
+/** Runs `run` for `runOnSlot`; `signIn` is the pages' one it is for, if it is one of theirs. */
 const runThere = async <T>(
   backend: AppBackend,
   key: string,
   run: () => Promise<T>,
-  made: (result: T) => MadeSession | undefined
+  made: (result: T) => MadeSession | undefined,
+  signIn?: PageSignIn
 ): Promise<T> => {
   if (isCanceled(key)) throw new CanceledSignIn();
-  const page = isPageSlot(key);
-  if (page) {
+  if (signIn) {
     const token = readClaims()[key]?.token ?? tokensHere.get(key);
     writeClaim(key, { state: 'open', at: Date.now(), page: true, token });
   }
-  attemptsHere.get(key)?.sent();
   inFlight.set(key, (inFlight.get(key) ?? 0) + 1);
   const done = () => {
     const left = (inFlight.get(key) ?? 1) - 1;
-    if (left > 0) inFlight.set(key, left);
-    else inFlight.delete(key);
+    if (left > 0) {
+      inFlight.set(key, left);
+      return;
+    }
+    inFlight.delete(key);
+    idleWaiters.forEach((waiter) => {
+      if (waiter.key === key) waiter.goOn();
+    });
   };
   /** Nothing of the page's is on the slot any more, or never was. */
   const free = () => {
-    if (page && !inFlight.has(key) && pageSignIns.has(key)) freePageSlot(key);
+    if (!signIn || inFlight.has(key) || !signInsSent().includes(signIn)) return;
+    signInOver(signIn);
+    freePageSlot(key);
   };
   let result: T;
   try {
@@ -338,7 +349,6 @@ const runThere = async <T>(
       throw new CanceledSignIn();
     }
     free();
-    if (page) endGivenUp(backend);
     throw error;
   }
   done();
@@ -349,13 +359,27 @@ const runThere = async <T>(
     await endCanceled(backend, key);
     throw new CanceledSignIn();
   }
-  if (!session) free();
-  if (page && isLoggedInAs(result)) {
-    const kept = result.switched ? result.account : undefined;
-    // Not an account from before: the one given up a moment ago made it.
-    if (endGivenUp(backend, kept)) return { ...result, switched: false };
+  if (!isLoggedInAs(result)) {
+    // A window's token is still to be redeemed on the slot.
+    if (typeof result !== 'string') free();
+    return result;
   }
-  return result;
+  attemptsHere.get(key)?.signedIn();
+  if (!signIn || !signInsSent().includes(signIn)) return result;
+  const { account, switched } = result;
+  const before = signInsBefore(signIn);
+  // The same person signed in twice: the session of the first is the one the
+  // second came to, not one from before, and stays.
+  const kept = before.find(
+    (one) => switched && one.key !== undefined && madeOn(one.key)?.userId === account
+  );
+  if (kept || (!session && !switched)) free();
+  else signInAnswered(signIn, account);
+  giveUp(
+    backend,
+    before.filter((one) => one !== kept)
+  );
+  return kept ? { ...result, switched: false } : result;
 };
 
 /**
@@ -364,8 +388,8 @@ const runThere = async <T>(
  * signs out the session it made (`made` names it from the request's
  * result: the user and device of a session the sign-in made anew, nothing
  * for one that switched to an account signed in already) and ends as
- * `CanceledSignIn`. One of the sign-in pages is given up by the next one they
- * send, and ends then as one that was replaced.
+ * `CanceledSignIn`. One of the sign-in pages is given up once one they sent
+ * after it signed in, and ends then as one that was replaced.
  */
 export const runOnSlot = <T>(
   backend: AppBackend,
@@ -374,12 +398,11 @@ export const runOnSlot = <T>(
   made: (result: T) => MadeSession | undefined
 ): Promise<T> => {
   if (!isPageSlot(key) || isCanceled(key)) return runThere(backend, key, run, made);
-  const hear = pageSignIns.get(key) ?? new Set();
-  pageSignIns.set(key, hear);
+  const signIn = signInOn(key) ?? announceSignIn(key);
   const replaced = new Promise<never>((_, reject) => {
-    hear.add(() => reject(new CanceledSignIn(true)));
+    signIn.replaced.add(() => reject(new CanceledSignIn(true)));
   });
-  const running = runThere(backend, key, run, made);
+  const running = runThere(backend, key, run, made, signIn);
   pageRuns.add(running);
   const over = () => pageRuns.delete(running);
   running.then(over, over);
@@ -517,17 +540,44 @@ export class AddAccountAttempt {
     return { server: awaited.server, slot: awaited.slot };
   }
 
-  /** A sign-in was sent on this attempt's slot: it takes the place of a sign-on still awaited. */
-  sent(): void {
+  /** A sign-in on this attempt's slot went through. */
+  succeeded = false;
+
+  /** It takes the place of a sign-on still awaited. */
+  signedIn(): void {
+    this.succeeded = true;
+    this.voidDeparture();
+  }
+
+  private voidDeparture(): void {
     if (this.departure) voided.add(this.departure.id);
     this.departure = undefined;
+  }
+
+  /**
+   * Waits until no request of this attempt is on its way: a sign-on that
+   * comes back while one is counts once that one was refused.
+   */
+  async idle(): Promise<void> {
+    const key = this.taken;
+    if (key === undefined || !inFlight.has(key)) return;
+    await new Promise<void>((resolve) => {
+      const waiter = {
+        key,
+        goOn: () => {
+          idleWaiters.delete(waiter);
+          resolve();
+        },
+      };
+      idleWaiters.add(waiter);
+    });
   }
 
   /** Gives the attempt up: nothing it started may sign in any more. */
   cancel(): void {
     if (this.canceled) return;
     this.canceled = true;
-    this.sent();
+    this.voidDeparture();
     if (this.taken) cancelClaim(this.backend, this.taken).catch(() => undefined);
   }
 
