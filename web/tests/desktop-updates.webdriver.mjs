@@ -341,8 +341,14 @@ const signIn = async (server, { user, password }) => {
       ),
     { ...PATIENCE, what: "the homeserver's login form" }
   );
-  await session.type(await find('input[name="usernameInput"]'), user);
-  await session.type(await find('input[name="passwordInput"]'), password);
+  // The form is drawn anew when the homeserver has answered.
+  const type = (css, text) =>
+    eventually(async () => session.type(await find(css), text).then(() => true), {
+      ...PATIENCE,
+      what: `typing in ${css}`,
+    });
+  await type('input[name="usernameInput"]', user);
+  await type('input[name="passwordInput"]', password);
   await session.click(await find('button[type="submit"]'));
   await find('[data-testid="account-tab"]');
 };
