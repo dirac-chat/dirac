@@ -30,10 +30,13 @@ use dirac_protocol::{
 use eyeball_im::VectorDiff;
 use futures_util::{FutureExt, StreamExt, pin_mut, stream};
 use matrix_sdk::{
-    Room, RoomMemberships, RoomState,
+    Room, RoomState,
     latest_events::LatestEventValue,
     notification_settings::RoomNotificationMode,
-    ruma::{OwnedRoomId, events::room::member::MembershipState},
+    ruma::{
+        OwnedRoomId,
+        events::{StateEventType, room::member::MembershipState},
+    },
 };
 use serde_json::Value;
 
@@ -199,7 +202,10 @@ fn local_latest(
 /// the one who has been a member longest; of several, the first by their ID.
 /// The account's direct list can name someone who left, or several people.
 pub(super) async fn dm_partner(room: &Room, told: &MembersTold) -> Option<String> {
-    let stored = room.members_no_sync(RoomMemberships::all()).await.ok()?;
+    // The events alone, without anyone's name or picture: this is read with
+    // every change of the room, however many are in it.
+    let members = room.get_state_events(StateEventType::RoomMember);
+    let stored = members.await.ok()?;
     told.memberships(room.room_id(), &stored)
         .into_iter()
         .filter(|(user_id, _)| user_id != room.own_user_id())

@@ -13,7 +13,7 @@ use std::{
 use dirac_protocol::rooms::{Member, Membership};
 use matrix_sdk::{
     Room, RoomMemberships,
-    deserialized_responses::TimelineEvent,
+    deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent},
     room::RoomMember,
     ruma::{
         OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
@@ -235,30 +235,48 @@ impl MembersTold {
         Some(told.event.content.displayname.clone())
     }
 
-    /// Of the room's `stored` members and those told of: the membership each
-    /// has now, and since when.
+    /// Of the room's `stored` member events and what was told since: the
+    /// membership each member has now, and since when.
     pub(super) fn memberships(
         &self,
         room_id: &RoomId,
-        stored: &[RoomMember],
+        stored: &[RawAnySyncOrStrippedState],
     ) -> HashMap<OwnedUserId, (MembershipState, Option<u64>)> {
+        #[derive(serde::Deserialize)]
+        struct Stored {
+            state_key: OwnedUserId,
+            #[serde(default)]
+            event_id: Option<OwnedEventId>,
+            #[serde(default)]
+            origin_server_ts: Option<u64>,
+            content: Content,
+        }
+        #[derive(serde::Deserialize)]
+        struct Content {
+            membership: MembershipState,
+        }
+
         let mut told = self.in_room(room_id);
-        let mut now = HashMap::new();
-        for member in stored {
+        let mut now = HashMap::with_capacity(stored.len());
+        for event in stored {
+            let json = match event {
+                RawAnySyncOrStrippedState::Sync(raw) => raw.json(),
+                RawAnySyncOrStrippedState::Stripped(raw) => raw.json(),
+            };
+            let Ok(member) = serde_json::from_str::<Stored>(json.get()) else {
+                continue;
+            };
             let told = told
-                .remove(member.user_id())
-                .filter(|told| told.over.as_deref() == member.event().event_id());
+                .remove(&member.state_key)
+                .filter(|told| told.over == member.event_id);
             let membership = match told {
                 Some(told) => (
                     told.event.content.membership.clone(),
                     told.event.origin_server_ts,
                 ),
-                None => (
-                    member.membership().clone(),
-                    member.event().timestamp().map(u64::from),
-                ),
+                None => (member.content.membership, member.origin_server_ts),
             };
-            now.insert(member.user_id().to_owned(), membership);
+            now.insert(member.state_key, membership);
         }
         for (user_id, told) in told {
             if told.over.is_none() {
