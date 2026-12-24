@@ -12,12 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WEB, buildCopy, copyApp } from './support/screenBuilds.mjs';
-import {
-  compareBuilds,
-  findBrowser,
-  groupDifferences,
-  planScreens,
-} from './support/screenRun.mjs';
+import { compareBuilds, findBrowser, groupDifferences, planScreens } from './support/screenRun.mjs';
 
 const RUNS = 5;
 
