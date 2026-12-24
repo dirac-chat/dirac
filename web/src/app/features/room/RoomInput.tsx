@@ -502,9 +502,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     });
 
     // How many times files given to a draft are still being read, and the
-    // message that was sent meanwhile: it goes once they are on the board.
+    // message that was sent meanwhile: it goes once they are on the board, and
+    // once the room is known to take it.
     const readingRef = useRef(new Map<string, number>());
-    const sendWhenReadRef = useRef<{ draftId: string; children: Descendant[] }>(undefined);
+    const sendWhenReadyRef = useRef<{ draftId: string; children: Descendant[] }>(undefined);
     const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
     const handleFiles = useCallback(
       async (files: File[], folders: string[] = []) => {
@@ -528,7 +529,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         reading.set(draftId, (reading.get(draftId) ?? 1) - 1);
         const fileItems = built.filter((item) => item !== undefined);
         // The message was to go with a file that it does not get.
-        if (fileItems.length === 0) sendWhenReadRef.current = undefined;
+        if (fileItems.length === 0) sendWhenReadyRef.current = undefined;
         fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
         setSelectedFiles({
           type: 'PUT',
@@ -1018,7 +1019,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const submit = useCallback(() => {
       // The desktop app is installing an update, which closes it: the
       // composer keeps what was typed.
-      if (!canSend || isInstallingUpdate()) return;
+      if (isInstallingUpdate()) return;
+      if (!canSend) {
+        // The box looks ready before what the room allows is known.
+        if (permissionsComing) sendWhenReadyRef.current = { draftId, children: editor.children };
+        return;
+      }
       if (editing && editItem) {
         if (editSaveRef.current) return;
         // The edit is what the editor holds now; leaving the edit may put
@@ -1086,7 +1092,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
 
       if (readingRef.current.get(draftId)) {
-        sendWhenReadRef.current = { draftId, children: editor.children };
+        sendWhenReadyRef.current = { draftId, children: editor.children };
         return;
       }
 
@@ -1289,6 +1295,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       sendTypingStatus(false);
     }, [
       canSend,
+      permissionsComing,
       draftId,
       ownUserId,
       jotaiStore,
@@ -1322,11 +1329,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     // Not when the person left, or wrote on: then it waits for the next Enter.
     useEffect(() => {
-      const waiting = sendWhenReadRef.current;
-      if (!waiting || readingRef.current.get(waiting.draftId)) return;
-      sendWhenReadRef.current = undefined;
+      const waiting = sendWhenReadyRef.current;
+      if (!waiting || !canSend || readingRef.current.get(waiting.draftId)) return;
+      sendWhenReadyRef.current = undefined;
       if (waiting.draftId === draftId && waiting.children === editor.children) submit();
-    }, [selectedFiles, draftId, editor, submit]);
+    }, [selectedFiles, draftId, editor, canSend, submit]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
       (evt) => {

@@ -426,6 +426,21 @@ composerSuite((check) => {
     await composer.sent([TRAIL, 'Already here']);
   });
 
+  check('Enter as a room opens sends once the room takes it', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('holdRoom', TRAIL);
+    await view.openRoom('Trail Notes');
+    // At once: after a second without the permissions the box takes a draft only.
+    await eventually(() => view.title.innerText(), 'Trail Notes');
+    await composer.box.focus();
+    await composer.keys.insertText('Sent at once');
+    await composer.keys.press('Enter');
+    assert.deepEqual(await composer.went(), []);
+    await view.world('releaseRoom', TRAIL);
+    await composer.sent([TRAIL, 'Sent at once']);
+    await eventually(async () => (await composer.written()).trim(), '');
+  });
+
   check('files given to it meanwhile are attached once it is there', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('holdRoom', TRAIL);
