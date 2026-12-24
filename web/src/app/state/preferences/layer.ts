@@ -114,7 +114,9 @@ const previewsIn = (kept: ofAccount.AccountKept) =>
 
 /**
  * Whether a no in the old store is an older version's: this one writes there
- * what the account says (`keep`), once it says something.
+ * what the account says (`keep`), once it says something. An account that
+ * signs in again finds nothing of its last time there: the sign-out clears it
+ * (`forgetEncUrlPreview`), or a no from then would count as a new one.
  */
 const isNoOfOlder = (kept: ofAccount.AccountKept): boolean =>
   previewsIn(kept).value === true || isUnsaid(kept, 'encryptedPreviews');
