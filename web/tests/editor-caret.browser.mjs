@@ -121,6 +121,30 @@ try {
     assert.equal(await page.evaluate(() => window.editorTests.snapshot().selection), null);
   });
 
+  // WebKit can name a place beyond the end of a text that was just cut short,
+  // as when something other than a key changes it. Made up here for every browser.
+  await check('a selection beyond the end of its text harms nothing', async (page, field) => {
+    await field.click();
+    await page.keyboard.type('one two');
+    await holds(page, 'one two');
+    await page.waitForTimeout(200);
+    await page.evaluate(async () => {
+      const names = ['anchorOffset', 'focusOffset'];
+      const real = names.map((name) => Object.getOwnPropertyDescriptor(Selection.prototype, name));
+      names.forEach((name) =>
+        Object.defineProperty(Selection.prototype, name, { configurable: true, get: () => 99 })
+      );
+      window.editorTests.redraw();
+      document.dispatchEvent(new Event('selectionchange'));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200);
+      });
+      names.forEach((name, i) => Object.defineProperty(Selection.prototype, name, real[i]));
+    });
+    await page.keyboard.type(' and');
+    await holds(page, 'one two and');
+  });
+
   assert.deepEqual(errors, []);
   assert.deepEqual(failures, []);
 } finally {
