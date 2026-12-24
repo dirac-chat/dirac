@@ -250,9 +250,20 @@ const WELL_KNOWN_MAX_BYTES: usize = 64 * 1024;
 /// How long a call's start waits for the room's member list.
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The account's place in a room: the ID of its member event as stored,
-/// a new one at every join.
-async fn own_place(room: &matrix_sdk::Room) -> Option<String> {
+/// The account's own member event in a room it is joined to.
+#[derive(Clone, Debug, PartialEq)]
+struct OwnJoin {
+    event_id: String,
+    /// It changed the account's name or picture there, and nothing else: the
+    /// event it took the place of was a join too.
+    renames: bool,
+    /// The event it took the place of, where the homeserver says so.
+    replaces: Option<String>,
+}
+
+/// The account's place in a room: its member event as stored, a new one at
+/// every join.
+async fn own_place(room: &matrix_sdk::Room) -> Option<OwnJoin> {
     let found = room
         .get_state_event(StateEventType::RoomMember, room.own_user_id().as_str())
         .await
@@ -260,10 +271,17 @@ async fn own_place(room: &matrix_sdk::Room) -> Option<String> {
     let matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw) = found else {
         return None;
     };
-    place_of(
+    let event_id = place_of(
         raw.get_field::<String>("event_id").ok().flatten(),
         raw.get_field::<Value>("content").ok().flatten(),
-    )
+    )?;
+    let unsigned = raw.get_field::<Value>("unsigned").ok().flatten();
+    let unsigned = unsigned.unwrap_or_default();
+    Some(OwnJoin {
+        event_id,
+        renames: unsigned["prev_content"]["membership"] == "join",
+        replaces: unsigned["replaces_state"].as_str().map(str::to_owned),
+    })
 }
 
 /// A member event's place: its ID, if it is a join. A leave the sync had
@@ -278,23 +296,30 @@ fn place_of(event_id: Option<String>, content: Option<Value>) -> Option<String> 
 /// The account's place in a call's room: the one it had when the call
 /// started. Some homeservers leave the account's own member event out of the
 /// sync, and it is fetched later (`reconcile::own_membership_task`): a call
-/// that started without it takes the first place read after.
+/// that started without it takes the first place read after. A new name or
+/// picture of the account is a new member event of the same place.
 #[derive(Clone, Debug)]
 struct Place(Arc<Mutex<Option<String>>>);
 
 impl Place {
-    fn new(at_start: Option<String>) -> Self {
-        Self(Arc::new(Mutex::new(at_start)))
+    fn new(at_start: Option<OwnJoin>) -> Self {
+        Self(Arc::new(Mutex::new(at_start.map(|join| join.event_id))))
     }
 
     /// Whether `now` is still the call's place.
-    fn is(&self, now: Option<String>) -> bool {
+    fn is(&self, now: Option<OwnJoin>) -> bool {
         let mut known = self.0.lock().unwrap();
-        if known.is_none() && now.is_some() {
-            *known = now;
-            return true;
+        let Some(now) = now else {
+            return known.is_none();
+        };
+        let same = known.as_ref().is_none_or(|known| {
+            *known == now.event_id
+                || now.renames && now.replaces.as_ref().is_none_or(|before| before == known)
+        });
+        if same {
+            *known = Some(now.event_id);
         }
-        *known == now
+        same
     }
 }
 
@@ -1429,16 +1454,66 @@ mod tests {
         let late = Place::new(None);
         assert!(late.is(None));
         // The account's own member event came in after the call started.
-        assert!(late.is(Some("$join".to_owned())));
-        assert!(late.is(Some("$join".to_owned())));
+        assert!(late.is(join("$join")));
+        assert!(late.is(join("$join")));
         // A leave and a join again since.
-        assert!(!late.is(Some("$again".to_owned())));
+        assert!(!late.is(join("$again")));
         assert!(!late.is(None));
 
-        let known = Place::new(Some("$join".to_owned()));
-        assert!(known.is(Some("$join".to_owned())));
-        assert!(!known.is(Some("$again".to_owned())));
+        let known = Place::new(join("$join"));
+        assert!(known.is(join("$join")));
+        assert!(!known.is(join("$again")));
         assert!(!known.is(None));
+    }
+
+    fn join(event_id: &str) -> Option<OwnJoin> {
+        Some(OwnJoin {
+            event_id: event_id.to_owned(),
+            renames: false,
+            replaces: None,
+        })
+    }
+
+    /// A call goes on when the account changes its name or picture meanwhile.
+    #[tokio::test]
+    async fn a_new_name_is_the_same_place() {
+        use matrix_sdk::{
+            config::SyncSettings, ruma::room_id, test_utils::mocks::MatrixMockServer,
+        };
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!call:example.org");
+        let me = client.user_id().unwrap().to_string();
+        let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+        let now = async |event_id: &str, unsigned: Value| {
+            server
+                .mock_sync()
+                .ok_json(json!({
+                    "next_batch": event_id,
+                    "rooms": { "join": { room_id: { "timeline": { "events": [{
+                        "type": "m.room.member", "state_key": me, "sender": me,
+                        "event_id": event_id, "origin_server_ts": 1,
+                        "content": { "membership": "join", "displayname": event_id },
+                        "unsigned": unsigned,
+                    }] } } } },
+                }))
+                .mock_once()
+                .mount()
+                .await;
+            client.sync_once(SyncSettings::default()).await.unwrap();
+            own_place(&room).await
+        };
+        let was = |membership: &str| json!({ "prev_content": { "membership": membership } });
+        let place = Place::new(now("$join", was("invite")).await);
+        assert!(place.is(now("$named", was("join")).await));
+        let mut again = was("join");
+        again["replaces_state"] = json!("$named");
+        assert!(place.is(now("$renamed", again.clone()).await));
+        // Not after a join that was not seen here, nor after a leave.
+        again["replaces_state"] = json!("$rejoined");
+        assert!(!place.is(now("$later", again).await));
+        assert!(!place.is(now("$back", was("leave")).await));
     }
 
     #[tokio::test]
