@@ -286,6 +286,8 @@ await check('a search of this room suggests the people of this room', async () =
         .calls()
         .filter((call) => call.method === 'search.suggest')
         .map((call) => Object(call.params))
+        // Those of the other boxes are got ready as well.
+        .filter(({ kind }) => kind === 'senders')
         .map(({ kind, rooms }) => ({ kind, rooms: [...rooms].sort() }))
     );
   const menu = page.getByTestId('header-search-filters');

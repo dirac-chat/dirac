@@ -3,6 +3,8 @@ import React, {
   MouseEvent,
   MouseEventHandler,
   ReactNode,
+  Ref,
+  RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -401,19 +403,37 @@ export type PickRowData = {
 };
 export type PickRows = { heading?: string; rows: PickRowData[] };
 
+/** For a list, and which of its rows are on screen or were scrolled past, by key. */
+export const useInSight = (): [RefObject<HTMLDivElement | null>, () => string[]] => {
+  const list = useRef<HTMLDivElement>(null);
+  const inSight = useCallback(() => {
+    if (!list.current) return [];
+    const end = Math.min(list.current.getBoundingClientRect().bottom, window.innerHeight);
+    return rowsOf(list.current)
+      .filter((row) => row.getBoundingClientRect().top < end)
+      .map((row) => row.dataset.pickRow ?? '');
+  }, []);
+  return [list, inSight];
+};
+
 const PART = 60;
 
 /** The rows, with what is wrong beside them and never instead of them. */
 export function PickList({
+  list,
   groups,
   nothing,
   loading,
+  coming,
   failed,
 }: {
+  list?: Ref<HTMLDivElement>;
   groups: PickRows[];
   nothing?: string;
   /** Nothing is known yet, not even that there is nothing. */
   loading?: boolean;
+  /** The first of the others are looked for, to stand below those there. */
+  coming?: boolean;
   failed?: string;
 }) {
   const [shown, setShown] = useState(PART);
@@ -432,19 +452,25 @@ export function PickList({
   // A row pressed with the mouse leaves the keyboard in the field.
   const keepFocus = (evt: MouseEvent) => evt.preventDefault();
   let left = shown;
+  // A heading can come twice, and rows never go from one part to another.
+  const met = new Map<string, number>();
+  const keyOf = (heading = '') => {
+    met.set(heading, (met.get(heading) ?? 0) + 1);
+    return `${heading} ${met.get(heading)}`;
+  };
   return (
-    <div className={css.Scroll}>
+    <div ref={list} className={css.Scroll}>
       {failed && (
         <Text size="T200" priority="300" role="status" className={css.Note}>
           {failed}
         </Text>
       )}
-      {groups.map(({ heading, rows }, index) => {
+      {groups.map(({ heading, rows }) => {
         const part = rows.slice(0, Math.max(0, left));
         left -= rows.length;
         return (
           part.length > 0 && (
-            <div key={heading ?? `part ${index}`} role="group" aria-label={heading}>
+            <div key={keyOf(heading)} role="group" aria-label={heading}>
               {heading && (
                 <Text as="h3" size="L400" className={css.Heading} aria-hidden>
                   {heading}
@@ -487,7 +513,7 @@ export function PickList({
         );
       })}
       {more && <div ref={end} style={{ height: 1 }} />}
-      {all === 0 && loading && (
+      {((all === 0 && loading) || coming) && (
         <div role="status" aria-label="Loading">
           {[52, 38, 60, 44, 34].map((width) => (
             <div key={width} className={css.Ghost}>

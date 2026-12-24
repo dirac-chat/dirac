@@ -252,6 +252,13 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         }
     }
 
+    // Whom the filters of the search offer first.
+    let ready = active.clone();
+    active.tasks.spawn_tracked(async move {
+        after_page_work().await;
+        ready.ready_first_people().await;
+    });
+
     loop {
         if failed.is_empty() {
             retry_at = None;

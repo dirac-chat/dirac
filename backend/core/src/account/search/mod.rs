@@ -1191,7 +1191,7 @@ impl SearchIndex {
     }
 
     /// The revision a read is stamped with (`targets::Revision`).
-    fn revision(&self) -> u64 {
+    pub(super) fn revision(&self) -> u64 {
         self.revision.narrowings()
     }
 
@@ -1806,12 +1806,13 @@ impl Active {
         params: SuggestParams,
     ) -> Result<Suggestions> {
         if params.kind != SuggestKind::Domains {
-            let (people, stamp) = self
+            let ((people, partial), stamp) = self
                 .gate(&params.rooms, |rooms| self.people_lately(&params, rooms))
                 .await?;
             return Ok(Suggestions {
                 items: people.iter().map(|one| one.user_id.clone()).collect(),
                 people: Some(people),
+                partial,
                 stamp,
             });
         }
@@ -1833,6 +1834,7 @@ impl Active {
         Ok(Suggestions {
             items,
             people: None,
+            partial: false,
             stamp,
         })
     }
@@ -6375,6 +6377,8 @@ mod tests {
                         rooms,
                         query: String::new(),
                         limit: 30,
+                        patience_ms: None,
+                        ahead: false,
                     })
                     .await
                     .unwrap();

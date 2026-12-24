@@ -1,17 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useAccount, useCommand, useStreamItem } from '../../../../backend/hooks';
 import { Member, SuggestKind, Suggestions, UserRef } from '../../../../backend/protocol.gen';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
-import { useKeptRead } from '../../../hooks/useKeptRead';
+import { keptReadKey, latestOfView, useKeptRead } from '../../../hooks/useKeptRead';
 import { userIdName } from '../../../hooks/useMembers';
 import { useRoomSummary } from '../../../hooks/useRooms';
 import { stampKey, useSearchIndexState } from '../searchIndex';
-import { Person, keepOrder, matching } from './pickOrder';
+import { Person, Run, added, keepOrder, matching, runsWith } from './pickOrder';
 
 export type PeopleKind = Exclude<SuggestKind, 'domains'>;
 
-/** How long a box waits for the newest order before it shows the last one. */
+/** Whose members a box offers beside what the backend suggests, while it is open. */
+export type Beside = {
+  roomId?: string;
+  members: readonly Member[];
+  /** Whether all of them are known: whoever is missing left. */
+  complete: boolean;
+};
+
+/** How long the emoji of a rooms' words are waited for before others show. */
 const PATIENCE = 300;
+/** How long the backend reads for the first part of an answer, and for each later one. */
+const FIRST_PART = 120;
+const NEXT_PART = 1000;
+/** How long an answer got ready ahead is not asked for again. */
+const AHEAD_FRESH = 30_000;
+/** How long the boxes can be opened before their lists are got ready. */
+const RESTED = 200;
 /** How long typing rests before the backend is asked for the words. */
 const TYPING = 200;
 const MOST = 100;
@@ -39,25 +55,92 @@ export const useWaited = (what: string): boolean => {
 
 /**
  * What the backend suggests for the words, kept for the next time the box
- * opens. Until other rooms or words are answered (`ready`), the answer is the
- * last one: what a box shows stays. It is `waiting` before the first one.
+ * opens. It comes in parts where the backend has much to read: each adds to
+ * what there is, until the whole answer takes its place. Until other rooms or
+ * words are answered (`ready`), the answer is the last one: what a box shows
+ * stays. It is `waiting` before anything is known.
+ *
+ * Asked `ahead` of a box, it is one part, which the box goes on from: the
+ * rest is read for nobody.
  */
-export const useSuggestions = (kind: SuggestKind, rooms: string[], asked: string) => {
+export const useSuggestions = (
+  kind: SuggestKind,
+  rooms: string[],
+  asked: string,
+  /** Asked before the box is open, which asks again for the newest: whether to do so yet. */
+  ahead?: { now: boolean }
+) => {
   const command = useCommand();
   const account = useAccount();
+  const client = useQueryClient();
   const words = usePaused(asked.trim(), TYPING);
-  const read = useKeptRead({
-    view: ['search.suggest', account, kind, rooms, words],
-    revision: stampKey(useSearchIndexState()),
-    read: () => command('search.suggest', { kind, rooms, query: words, limit: MOST }),
-    enabled: rooms.length > 0,
+  const view = useMemo(
+    () => ['search.suggest', account, kind, rooms, words],
+    [account, kind, rooms, words]
+  );
+  const revision = stampKey(useSearchIndexState());
+  const read = useKeptRead<Suggestions>({
+    view,
+    revision,
+    read: async (tell) => {
+      // By an open box, and not only by what gets its list ready.
+      const wanted = () =>
+        !!client
+          .getQueryCache()
+          .find({ queryKey: keptReadKey(view, revision) })
+          ?.observers.some((one) => one.options.staleTime !== AHEAD_FRESH);
+      let known = latestOfView<Suggestions>(client, view);
+      const ask = (patienceMs: number) =>
+        command('search.suggest', {
+          kind,
+          rooms,
+          query: words,
+          limit: MOST,
+          patienceMs,
+          ahead: !!ahead,
+        });
+      let answer = await ask(FIRST_PART);
+      while (answer.partial) {
+        known = added(answer, known);
+        // Closed meanwhile, or not open yet: what is known serves the next time.
+        if (!wanted()) return known;
+        if (known.items.length > 0) tell(known);
+        // eslint-disable-next-line no-await-in-loop
+        answer = await ask(NEXT_PART);
+      }
+      return answer;
+    },
+    enabled: rooms.length > 0 && (ahead?.now ?? true),
+    fresh: ahead ? AHEAD_FRESH : undefined,
   });
-  const waited = useWaited('opened');
-  const ready = read.current || !!read.error || rooms.length === 0 || (waited && !!read.data);
+  // A part with nothing in it does not say that there is nothing.
+  const told = !!read.data && !(read.data.partial && read.data.items.length === 0);
+  const ready = told || !!read.error || rooms.length === 0;
   const last = useRef<{ answer?: Suggestions; any: boolean }>({ any: false });
   if (ready) last.current = { answer: read.data ?? last.current.answer, any: true };
   const { answer, any } = last.current;
-  return { answer, ready, waiting: !any, failed: !!read.error, words };
+  return {
+    answer,
+    ready,
+    waiting: !any,
+    /** More may come for these words. */
+    reading: read.refreshing || !ready,
+    failed: !!read.error,
+    words,
+  };
+};
+
+/**
+ * Has the backend get ready what a box will ask for, before it is opened. Not
+ * at once: whoever types a search right away does not wait behind it.
+ */
+export const useSuggestionsReady = (kind: SuggestKind, rooms: string[]) => {
+  const [now, setNow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setNow(true), RESTED);
+    return () => clearTimeout(timer);
+  }, []);
+  useSuggestions(kind, rooms, '', { now });
 };
 
 /** An order that nothing on screen moves in while the box is open. */
@@ -84,10 +167,10 @@ export const usePickPeople = (
   scope: string[],
   asked: string,
   /** The room whose members are offered as well, and they. */
-  roomId: string | undefined,
-  members: readonly Member[],
-  /** Whether all of them are known: whoever is missing left. */
-  complete: boolean
+  { roomId, members, complete }: Beside,
+  /** The rows on screen now, by key, those that stand on top (`top`) among them. */
+  inSight: () => string[],
+  top: readonly string[] = none
 ) => {
   const account = useAccount();
   const own = useStreamItem('accounts', {}, undefined, account ?? '');
@@ -141,29 +224,48 @@ export const usePickPeople = (
     ),
     (one) => one.userId
   );
-  // Who was active first stands above the others of the room. Whoever is
-  // active only while the box is open stays where they are.
-  const above = useRef<string[]>([]);
+  // Who was active first, then the others of the room: in this order as far
+  // as it does not move what is on screen.
   const ids = lately.answer?.items ?? none;
-  if (above.current.length === 0) above.current = ids;
-  else {
-    const among = new Set([...above.current, ...inRoom.map((one) => one.userId)]);
-    const added = ids.filter((userId) => !among.has(userId));
-    if (added.length > 0) above.current = [...above.current, ...added];
+  const shown = useRef<{ from?: unknown[]; runs: Run[]; named: boolean }>({
+    runs: [],
+    named: false,
+  });
+  // "Mentions you" is a filter of its own: there oneself is one of the room.
+  const aside = kind === 'mentioned' ? top : [account, ...top];
+  if (shown.current.from?.[0] !== ids || shown.current.from[1] !== inRoom) {
+    const runs = runsWith(
+      shown.current.runs,
+      ids,
+      inRoom.map((one) => one.userId),
+      // Words typed show another list: this one can be put in order.
+      asked.trim() ? none : inSight().filter((userId) => !aside.includes(userId))
+    );
+    shown.current = { ...shown.current, from: [ids, inRoom], runs };
   }
+  // A heading that shows while the others are waited for stays.
+  if (lately.waiting) shown.current.named = true;
 
   // Until the words typed last are answered, those found before that fit.
-  const found = useRef<string[]>([]);
-  if (typed.ready && typed.answer && typed.words) found.current = typed.answer.items;
+  const found = useRef<{ words: string; ids: string[] }>({ words: '', ids: [] });
+  if (typed.ready && typed.answer && typed.words) {
+    const before = found.current.words === typed.words ? found.current.ids : none;
+    found.current = { words: typed.words, ids: keepOrder(before, typed.answer.items) };
+  }
   const texts = (one: Person) => [one.name, one.userId];
   return {
     you: personOf(account ?? ''),
-    lately: above.current.map(personOf),
-    room: inRoom,
+    runs: shown.current.runs.map((run) => ({
+      lately: run.lately,
+      people: run.ids.map(personOf),
+    })),
     roomName: room?.name,
-    more: asked.trim() ? matching(found.current.map(personOf), asked, texts) : [],
+    named: shown.current.named,
+    more: asked.trim() ? matching(found.current.ids.map(personOf), asked, texts) : [],
     waiting: lately.waiting,
-    looking: !!asked.trim() && (typed.words !== asked.trim() || !typed.ready),
+    /** Nobody but oneself can be shown yet. */
+    coming: lately.waiting && !asked.trim() && inRoom.length === 0,
+    looking: !!asked.trim() && (typed.words !== asked.trim() || typed.reading),
     failed: lately.failed || typed.failed,
     personOf,
   };

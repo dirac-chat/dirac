@@ -62,7 +62,11 @@ const becomes = (ask, wanted, what) =>
 /** Nothing more comes, what a late answer would still change. */
 const settled = () => page.waitForTimeout(400);
 
-const open = async (address, view, { held = false } = {}) => {
+const open = async (
+  address,
+  view,
+  { held = false, part = /** @type {any} */ (undefined) } = {}
+) => {
   await page?.close();
   // One context for each window: it keeps the client's files between checks.
   if (!contexts.has(view)) contexts.set(view, await browser.newContext(view));
@@ -74,7 +78,7 @@ const open = async (address, view, { held = false } = {}) => {
   await page.goto(`${base}/tests/whole-app.html#/home/`);
   await page.waitForFunction(() => window.wholeApp, undefined, { timeout: 30_000 });
   await page.evaluate(
-    ({ ids, hold }) => {
+    ({ ids, hold, first }) => {
       const app = window.wholeApp;
       const [ALICE_ID, CAROL_ID, ADA_ID, OTHER_ID, GONE_ID] = ids;
       app.member({ userId: GONE_ID, displayName: 'Dora', membership: 'left' });
@@ -90,9 +94,9 @@ const open = async (address, view, { held = false } = {}) => {
       app.suggest('reactionSenders', lately[3]);
       app.suggest('domains', { userId: 'example.org' }, { userId: 'news.example.com' });
       app.reactedWith('\u{1F389}', '\u{1F44D}');
-      if (hold) app.holdSuggestions();
+      if (hold) app.holdSuggestions(first);
     },
-    { ids: [ALICE, CAROL, ADA, OTHER_ADA, GONE], hold: held }
+    { ids: [ALICE, CAROL, ADA, OTHER_ADA, GONE], hold: held, first: part }
   );
   await page.evaluate((to) => {
     window.location.hash = `#${to}`;
@@ -133,12 +137,22 @@ const callsOf = (method) =>
 
 const HERE_PAGE = `/home/${encodeURIComponent(HERE)}/`;
 const menuRow = (name) => menu().getByRole('button', { name });
+/** The menu has got ready what its boxes list, by the time one is opened. */
+const gotReady = async (choose) => {
+  const before = await callsOf('search.suggest');
+  await choose();
+  await until(
+    () => callsOf('search.suggest'),
+    (count) => count >= before + 4,
+    'the boxes are got ready'
+  );
+};
 /** The search bar's menu, over this room or over all of them. */
 const openMenu = async (view = desktop, options = {}) => {
   await open(HERE_PAGE, view, options);
   await page.getByRole('textbox', { name: 'Search messages' }).click();
   await menu().waitFor();
-  await menuRow('All of Home').click();
+  await gotReady(() => menuRow('All of Home').click());
 };
 /** Waits until the box of that name has the keyboard: a key pressed before goes elsewhere. */
 const boxHasKeyboard = (name) =>
@@ -207,13 +221,8 @@ await besideMenu(desktop, 'high');
 await besideMenu({ viewport: { width: 1300, height: 600 } }, 'low');
 
 await check('people: oneself, those active lately, then the room; nobody moves', async () => {
-  await openMenu(desktop, { held: true });
+  await openMenu();
   await openBox('From a person');
-  await becomes(focused, 'From a person', 'the field has the keyboard');
-  await settled();
-  assert.deepEqual(await rows(), [], 'no other order shows first');
-  await box().getByRole('status', { name: 'Loading' }).waitFor();
-  await page.evaluate(() => window.wholeApp.releaseSuggestions());
   const all = [ME, CAROL, ADA, GONE, ALICE, OTHER_ADA, BOB];
   await becomes(rows, all, 'the order');
   await becomes(headings, ['Lately', 'Also in Harbor'], 'the headings');
@@ -231,6 +240,112 @@ await check('people: oneself, those active lately, then the room; nobody moves',
   await settled();
   assert.deepEqual(await rows(), more);
 });
+
+await check('the people of the room are there at once, before the backend answers', async () => {
+  await openMenu(desktop, { held: true });
+  // Every list the box shows, from its first frame on.
+  await page.evaluate(() => {
+    /** @type {string[]} */
+    const lists = [];
+    Object.assign(window, { pickLists: lists });
+    const look = () => {
+      const place = document.querySelector('[data-testid="search-pick"]');
+      if (place) {
+        const list = [...place.querySelectorAll('[data-pick-row], h3')]
+          .map((one) => one.getAttribute('data-pick-row') ?? one.textContent)
+          .join(' ');
+        if (lists.at(-1) !== list) lists.push(list);
+      }
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await openBox('From a person');
+  const room = [ME, ALICE, BOB, CAROL];
+  await becomes(rows, room, 'the room by name');
+  await settled();
+  assert.deepEqual(await rows(), room, 'the backend has not answered');
+  assert.deepEqual(
+    await page.evaluate(() => Reflect.get(window, 'pickLists')),
+    [[ME, 'In Harbor', ALICE, BOB, CAROL].join(' ')],
+    'from the first frame'
+  );
+  assert.equal(await box().getByRole('status', { name: 'Loading' }).count(), 0);
+  const places = () =>
+    box()
+      .locator('[data-pick-row]')
+      .evaluateAll((all) => all.slice(0, 4).map((one) => one.getBoundingClientRect().top));
+  const before = await places();
+  await page.evaluate(() => window.wholeApp.releaseSuggestions());
+  await becomes(rows, [...room, ADA, GONE, OTHER_ADA], 'the others below');
+  await becomes(headings, ['In Harbor', 'Lately'], 'the headings');
+  assert.deepEqual(await places(), before, 'nobody moved');
+});
+
+await check('people come in parts, and each adds to those there', async () => {
+  const part = [
+    { userId: ADA, displayName: 'Ada' },
+    { userId: '@early:example.org', displayName: 'Early' },
+  ];
+  await openMenu(desktop, { held: true, part });
+  await openBox('From a person');
+  // The room stands in sight below them, and stays there.
+  const first = [ME, ADA, '@early:example.org', ALICE, BOB, CAROL];
+  await becomes(rows, first, 'those known so far');
+  await settled();
+  assert.deepEqual(await rows(), first);
+  // Words are not answered with "nobody" while more is read.
+  await type('dora');
+  await settled();
+  assert.equal(await box().getByText('Nobody found').count(), 0);
+  await press('Escape');
+  await page.evaluate(() => window.wholeApp.releaseSuggestions());
+  await row(GONE).waitFor();
+  await settled();
+  // Carol and Alice stand with the room already.
+  assert.deepEqual(await rows(), [...first, GONE, OTHER_ADA]);
+  await becomes(headings, ['Lately', 'Also in Harbor', 'Also lately'], 'the headings');
+});
+
+await check(
+  'the menu gets one part of each list ready, and nothing for a search typed at once',
+  async () => {
+    await openMenu(desktop, { held: true, part: [{ userId: CAROL, displayName: 'Carol' }] });
+    const kinds = () =>
+      page.evaluate(() =>
+        window.mockBackend
+          .calls()
+          .filter((call) => call.method === 'search.suggest')
+          .map((call) => /** @type {any} */ (call.params))
+          .filter((params) => params.kind === 'senders' && params.rooms.length > 1)
+          .map((params) => params.ahead)
+      );
+    await page.waitForTimeout(1500);
+    assert.deepEqual(await kinds(), [true], 'once, however long the menu is open');
+    await openBox('From a person');
+    await until(kinds, (asked) => asked.length > 1, 'the open box asks for the others');
+    assert.equal((await kinds()).at(-1), false);
+
+    // Done before the menu has rested, as far as this machine is that quick.
+    let quick = false;
+    for (let tries = 0; !quick && tries < 5; tries += 1) {
+      /* eslint-disable no-await-in-loop */
+      await open(HERE_PAGE, desktop);
+      const bar = page.getByRole('textbox', { name: 'Search messages' });
+      await bar.waitFor();
+      const from = Date.now();
+      await bar.click();
+      await bar.fill('lantern');
+      await press('Enter');
+      await menu().waitFor({ state: 'detached' });
+      quick = Date.now() - from < 200;
+      await settled();
+      if (quick) assert.equal(await callsOf('search.suggest'), 0, 'the search goes first');
+      /* eslint-enable no-await-in-loop */
+    }
+    if (!quick) console.log('  (too slow here to type a search before the menu asks)');
+  }
+);
 
 await check('a list that shows stays while other rooms are asked about', async () => {
   await openMenu();
@@ -413,14 +528,25 @@ await check('of one room: who left it says so; of mentions: not oneself', async 
 });
 
 await check('what cannot be read is said above the list, which stays', async () => {
+  const refuse = () =>
+    page.evaluate(() =>
+      window.wholeApp.answer('search.suggest', { error: { code: 'internal', message: 'no' } })
+    );
+  // Known before: it all stays.
   await openMenu();
-  await page.evaluate(() =>
-    window.wholeApp.answer('search.suggest', { error: { code: 'internal', message: 'no' } })
-  );
+  await refuse();
+  await openBox('From a person');
+  await box().getByText('Some people may be missing.').waitFor();
+  assert.deepEqual(await rows(), [ME, CAROL, ADA, GONE, ALICE, OTHER_ADA, BOB]);
+  // Never answered: the people of the room are there.
+  await open(HERE_PAGE, desktop);
+  await refuse();
+  await page.getByRole('textbox', { name: 'Search messages' }).click();
+  await menu().waitFor();
+  await menuRow('All of Home').click();
   await openBox('From a person');
   await box().getByText('Some people may be missing.').waitFor();
   await becomes(rows, [ME, ALICE, BOB, CAROL], 'the room by name');
-  assert.deepEqual(await headings(), [], 'alone it needs no heading');
   await openBox('Links to a site');
   await box().getByText('Some sites may be missing.').waitFor();
   await page.evaluate(() => {

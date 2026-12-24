@@ -6,9 +6,12 @@
 //! In a room the search index keeps, the index says who. The other rooms'
 //! latest events are in the SDK's event store: they are read from there the
 //! first time a room is asked for, and what the sync brings is added from
-//! then on. The first list needs only the rooms with the latest messages;
-//! the others, and everyone's names, are read behind it, before words are
-//! typed.
+//! then on. A list needs only the rooms with the latest messages, and some
+//! of those are read in quiet time after the start; the others, with
+//! everyone's names, are read behind the first list, before words are typed.
+//!
+//! An answer waits for what is not read yet only as long as it was asked to:
+//! it then has what is known, and says that it is not all.
 //!
 //! A person is shown as they were in the room they were last active in, as a
 //! message of theirs there is: by the profile stored for the room, which
@@ -18,21 +21,26 @@ use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use dirac_index::model::{LastActive, Op, Reply};
 use dirac_protocol::{
+    BackendError,
     common::UserRef,
     search::{SuggestKind, SuggestParams},
 };
 use futures_util::{StreamExt, stream};
 use matrix_sdk::{
     linked_chunk::{ChunkContent, LinkedChunkId},
-    ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId},
+    ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, time::Instant},
+    sleep::sleep,
     sync::{RoomUpdates, State},
+    timeout::timeout,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use tokio::sync::watch;
 use unicode_normalization::UnicodeNormalization;
 
 use super::Active;
@@ -44,9 +52,20 @@ const LATEST: usize = 100;
 const MOST_PARTS: usize = 4;
 /// How many rooms, and how many parts of a room's profiles, are read at once.
 const AT_ONCE: usize = 8;
-/// How many profiles are read in one go: between two of them others have
-/// their turn, as in the browser, where all of it runs on one thread.
+/// How many people's names are read in one go: between two of them others
+/// have their turn, as in the browser, where all of it runs on one thread.
 const PROFILES: usize = 250;
+/// How many people fill a list before it is scrolled: their names come first.
+const FIRST: usize = 32;
+/// How many rooms are read in one go when nobody waits for them.
+const QUIETLY: usize = 2;
+/// Of how many people the names are ready after the start, and how many
+/// rooms are read for that at most.
+const READY_PEOPLE: usize = 100;
+const READY_ROOMS: usize = 48;
+/// For how long the index's answer serves whoever asks the same again: the
+/// next part of a list, or other words.
+const ANSWER_KEPT: Duration = Duration::from_secs(3);
 /// How many people are kept in memory over all rooms before all are let go.
 const MOST_KEPT: usize = 100_000;
 
@@ -81,13 +100,26 @@ struct Kept {
     /// Raised when a stored profile may have changed: what was read before
     /// is not kept.
     changes: u64,
+    /// Rooms whose stored events are being read, for whoever waits for them.
+    under_way: HashSet<String>,
+    /// Those that could not be read: not tried again for the same answer.
+    failed: HashSet<String>,
     /// The rest is being read behind a list.
     preparing: bool,
+    /// What the index was asked just now, and its answers.
+    asked: Vec<(Asked, watch::Receiver<Option<InIndex>>)>,
 }
+
+/// The kind, the rooms, how many people at most, and the index's revision:
+/// an answer from before what may be shown narrowed is not used.
+type Asked = (SuggestKind, Vec<String>, Option<usize>, u64);
+type InIndex = Result<Vec<LastActive>>;
 
 #[derive(Default)]
 pub(crate) struct People {
     kept: Mutex<Kept>,
+    /// Told of every room read.
+    read: watch::Sender<()>,
 }
 
 #[derive(Deserialize)]
@@ -224,12 +256,35 @@ impl People {
     /// Lets go of everything, when part of what the syncs brought was missed.
     pub(super) fn forget(&self) {
         let mut kept = self.kept.lock().unwrap();
-        let (changes, preparing) = (kept.changes + 1, kept.preparing);
-        *kept = Kept {
-            changes,
-            preparing,
-            ..Kept::default()
-        };
+        kept.changes += 1;
+        kept.rooms.clear();
+        kept.faces.clear();
+        kept.asked.clear();
+    }
+}
+
+/// How long an answer may still wait: without end when it has to be whole.
+#[derive(Clone, Copy)]
+struct Patience(Option<Instant>);
+
+impl Patience {
+    fn new(ms: Option<u32>) -> Self {
+        Self(ms.map(|ms| Instant::now() + Duration::from_millis(ms.into())))
+    }
+
+    fn is_over(self) -> bool {
+        self.0.is_some_and(|end| Instant::now() >= end)
+    }
+
+    /// What `work` comes to, unless the patience ends before.
+    async fn wait<T>(self, work: impl Future<Output = T>) -> Option<T> {
+        match self.0 {
+            None => Some(work.await),
+            Some(end) => {
+                let left = end.saturating_duration_since(Instant::now());
+                timeout(work, left).await.ok()
+            }
+        }
     }
 }
 
@@ -254,26 +309,63 @@ fn each_once(mut seen: Vec<LastActive>) -> Vec<LastActive> {
 }
 
 impl Active {
-    /// The people `params` asks for in `rooms`, which the account may read.
+    /// The people `params` asks for in `rooms`, which the account may read,
+    /// and whether they are only those known in the time it gives.
     pub(super) async fn people_lately(
         self: &Arc<Self>,
         params: &SuggestParams,
         rooms: Vec<String>,
-    ) -> Result<Vec<UserRef>> {
+    ) -> Result<(Vec<UserRef>, bool)> {
         let limit = params.limit.clamp(1, 200) as usize;
         let words = plain(&params.query);
         let opened = words.is_empty();
-        let mut people = self
-            .seen_lately(params.kind, &rooms, opened.then_some(limit))
-            .await?;
+        self.people.kept.lock().unwrap().failed.clear();
+        let most = opened.then_some(limit);
+        let patience = Patience::new(params.patience_ms);
+        let (indexed, others): (Vec<_>, Vec<_>) =
+            rooms.iter().cloned().partition(|room| self.in_index(room));
+        // Right after the start the index takes its time to open: the first
+        // rooms out of it are read meanwhile.
+        let answer = self.ask_index(params.kind, &rooms, most);
+        let (answer, _) = futures_util::future::join(
+            patience.wait(answer),
+            self.read_stored(params.kind, &others, most, &[], patience, AT_ONCE),
+        )
+        .await;
+        let known = answer.is_some();
+        let indexed = match answer.unwrap_or_else(|| Ok(Vec::new())) {
+            Ok(people) => people,
+            // An index that cannot be read holds nothing of the others.
+            Err(_) if indexed.is_empty() => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let mut whole = self
+            .read_stored(params.kind, &others, most, &indexed, patience, usize::MAX)
+            .await
+            && known;
+        let mut people = self.all_seen(params.kind, indexed, &others);
         if opened {
             people.truncate(limit);
-            self.prepare(params.kind, rooms);
         } else if params.query.trim().starts_with('@') && words.contains(':') {
             // An address says who is meant: nobody else's name is read.
             people.retain(|one| plain(&one.user_id).contains(&words));
         }
-        let mut faces = self.faces_of(&people, opened).await;
+        // The names in parts, those shown first before the others.
+        let mut faces = Vec::with_capacity(people.len());
+        while faces.len() < people.len() {
+            if !faces.is_empty() && patience.is_over() {
+                people.truncate(faces.len());
+                whole = false;
+                break;
+            }
+            let part = if faces.is_empty() { FIRST } else { PROFILES };
+            let part = part.min(people.len() - faces.len());
+            let part = &people[faces.len()..][..part];
+            faces.extend(self.faces_of(part, opened).await);
+        }
+        if opened && whole && !params.ahead {
+            self.prepare(params.kind, rooms);
+        }
         if !opened {
             // Where the name or the ID begins with the words first.
             let mut begin = Vec::new();
@@ -289,7 +381,7 @@ impl Active {
             }
             (people, faces) = begin.into_iter().chain(hold).take(limit).unzip();
         }
-        Ok(people
+        let people = people
             .into_iter()
             .zip(faces)
             .map(|(one, face)| UserRef {
@@ -297,50 +389,67 @@ impl Active {
                 display_name: face.as_ref().and_then(|face| face.name.clone()),
                 avatar_url: face.as_ref().and_then(|face| face.avatar.clone()),
             })
-            .collect())
+            .collect();
+        Ok((people, !whole))
     }
 
-    /// Who was active in `rooms`, the latest first; with `most`, at least
-    /// the latest so many of them.
-    async fn seen_lately(
-        &self,
+    /// Who was active in `rooms` as the index says, the latest `most` of
+    /// them. A question goes on when whoever asked stops waiting, and those
+    /// who ask the same soon after have its answer.
+    async fn ask_index(
+        self: &Arc<Self>,
         kind: SuggestKind,
         rooms: &[String],
         most: Option<usize>,
-    ) -> Result<Vec<LastActive>> {
-        let (indexed, others): (Vec<_>, Vec<_>) =
-            rooms.iter().cloned().partition(|room| self.in_index(room));
-        // A room picked for the index is in it encrypted or not.
-        let asked = Op::People {
-            kind,
-            rooms: rooms.to_vec(),
-            limit: most.map(|most| most as u32),
+    ) -> InIndex {
+        let asked: Asked = (kind, rooms.to_vec(), most, self.search.revision());
+        let mut told = {
+            let mut kept = self.people.kept.lock().unwrap();
+            if let Some((_, told)) = kept.asked.iter().find(|(before, _)| *before == asked) {
+                told.clone()
+            } else {
+                let (tell, told) = watch::channel(None);
+                kept.asked.push((asked.clone(), told.clone()));
+                let active = self.clone();
+                self.tasks.spawn_tracked(async move {
+                    // A room picked for the index is in it encrypted or not.
+                    let op = Op::People {
+                        kind,
+                        rooms: asked.1.clone(),
+                        limit: most.map(|most| most as u32),
+                    };
+                    let answer = match active.search.run(op).await {
+                        Ok(Reply::People(people)) => Ok(people),
+                        Ok(_) => Err(super::search::unexpected()),
+                        Err(error) => Err(error.into()),
+                    };
+                    let good = answer.is_ok();
+                    tell.send_replace(Some(answer));
+                    if good {
+                        sleep(ANSWER_KEPT).await;
+                    }
+                    let mut kept = active.people.kept.lock().unwrap();
+                    kept.asked.retain(|(before, _)| *before != asked);
+                });
+                told
+            }
         };
-        let mut seen = match self.search.run(asked).await {
-            Ok(Reply::People(people)) => people,
-            Ok(_) => return Err(super::search::unexpected()),
-            // An index that cannot be read holds nothing of the others.
-            Err(_) if indexed.is_empty() => Vec::new(),
-            Err(error) => return Err(error.into()),
-        };
-        self.read_stored(kind, others.clone(), most, &seen).await;
-        seen.extend(self.active_in(kind, &others));
-        Ok(each_once(seen))
+        match told.wait_for(Option::is_some).await {
+            Ok(answer) => answer.clone().expect("waited for"),
+            Err(_) => Err(BackendError::internal("the account is closing")),
+        }
     }
 
-    /// Reads what a list left out, and the names of everyone, for the words
-    /// typed next: a part at a time, behind everything else.
-    fn prepare(self: &Arc<Self>, kind: SuggestKind, rooms: Vec<String>) {
-        if std::mem::replace(&mut self.people.kept.lock().unwrap().preparing, true) {
-            return;
-        }
-        let active = self.clone();
-        self.tasks.spawn_tracked(async move {
-            if let Ok(people) = active.seen_lately(kind, &rooms, None).await {
-                active.faces_of(&people, true).await;
-            }
-            active.people.kept.lock().unwrap().preparing = false;
-        });
+    /// Those the index told of and those of `rooms`, as far as these were
+    /// read, the latest first.
+    fn all_seen(
+        &self,
+        kind: SuggestKind,
+        mut indexed: Vec<LastActive>,
+        rooms: &[String],
+    ) -> Vec<LastActive> {
+        indexed.extend(self.active_in(kind, rooms));
+        each_once(indexed)
     }
 
     /// Whether the index keeps what is said in the room, picked or not.
@@ -352,69 +461,207 @@ impl Active {
                 .is_some_and(|room| room.encryption_state().is_encrypted())
     }
 
-    /// Reads the stored events of those of `rooms` that were not read yet.
-    /// With `most`, those with the latest messages first, and no further
-    /// once so many people were active after all that is left, `seen`
-    /// among them. Reactions are not told by the latest message: for them
-    /// every room is read.
+    /// Reads the rooms of `rooms` that can add to the latest `most` people,
+    /// `seen` among them, or all of them without `most`, and no more than
+    /// `most_rooms`. Whether that was done before the patience ended; the
+    /// rooms begun with are read on.
     async fn read_stored(
-        &self,
+        self: &Arc<Self>,
         kind: SuggestKind,
-        rooms: Vec<String>,
+        rooms: &[String],
         most: Option<usize>,
         seen: &[LastActive],
-    ) {
-        let mut unread: Vec<String> = {
-            let kept = self.people.kept.lock().unwrap();
-            let read = |room: &String| kept.rooms.get(room).is_some_and(|room| room.read);
-            rooms.iter().filter(|room| !read(room)).cloned().collect()
-        };
-        let most = most.filter(|_| kind != SuggestKind::ReactionSenders);
-        let mut latest = HashMap::new();
-        if most.is_some() {
-            // Of a room whose latest message is not known, anything can be.
-            for room in &unread {
-                let ts = RoomId::parse(room.as_str())
-                    .ok()
-                    .and_then(|room_id| self.client.get_room(&room_id)?.latest_event_timestamp())
-                    .map_or(u64::MAX, |ts| ts.0.into());
-                latest.insert(room.clone(), ts);
-            }
-            unread.sort_by_key(|room| Reverse(latest[room]));
-        }
+        patience: Patience,
+        most_rooms: usize,
+    ) -> bool {
+        let mut unread = self.unread(rooms);
+        unread.truncate(most_rooms);
         for part in unread.chunks(AT_ONCE) {
-            if let Some(most) = most {
-                let left = latest[&part[0]];
+            if most.is_some_and(|most| self.enough(kind, rooms, most, seen, part[0].0)) {
+                break;
+            }
+            if patience.wait(self.read_rooms(part)).await.is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Those of `rooms` whose stored events were not read yet, the latest
+    /// message first, each with its time. Where that is not known, it is at
+    /// most that of the rooms the homeserver puts before this one.
+    fn unread(&self, rooms: &[String]) -> Vec<(u64, String)> {
+        let mut unread: Vec<_> = {
+            let kept = self.people.kept.lock().unwrap();
+            let read = |room: &String| {
+                kept.failed.contains(room) || kept.rooms.get(room).is_some_and(|room| room.read)
+            };
+            (rooms.iter().filter(|room| !read(room)))
+                .map(|room| (None, None, room.clone()))
+                .collect()
+        };
+        for (stamp, at, room) in &mut unread {
+            if let Ok(room_id) = RoomId::parse(room.as_str())
+                && let Some(room) = self.client.get_room(&room_id)
+            {
+                *stamp = room.recency_stamp();
+                *at = room.latest_event_timestamp().map(|ts| u64::from(ts.0));
+            }
+        }
+        unread.sort_by_key(|(stamp, at, _)| Reverse((*stamp, *at)));
+        let mut before = u64::MAX;
+        let mut unread: Vec<(u64, String)> = unread
+            .into_iter()
+            .map(|(_, at, room)| {
+                before = before.min(at.unwrap_or(before));
+                (at.unwrap_or(before), room)
+            })
+            .collect();
+        unread.sort_by_key(|(at, _)| Reverse(*at));
+        unread
+    }
+
+    /// Whether `most` people were active in `rooms` or `seen` after `left`,
+    /// the latest message of the rooms not read. Reactions are not told by
+    /// it: for them every room is read.
+    fn enough(
+        &self,
+        kind: SuggestKind,
+        rooms: &[String],
+        most: usize,
+        seen: &[LastActive],
+        left: u64,
+    ) -> bool {
+        if kind == SuggestKind::ReactionSenders || left == u64::MAX {
+            return false;
+        }
+        let kept = self.people.kept.lock().unwrap();
+        let after: HashSet<&str> = rooms
+            .iter()
+            .filter_map(|room| kept.rooms.get(room)?.of(kind))
+            .flatten()
+            .map(|(user_id, ts)| (user_id.as_str(), *ts))
+            .chain(seen.iter().map(|one| (one.user_id.as_str(), one.ts)))
+            .filter(|(_, ts)| *ts > left)
+            .map(|(user_id, _)| user_id)
+            .collect();
+        after.len() >= most
+    }
+
+    /// Reads the stored events of these rooms, each once however many wait
+    /// for it. Someone who stops waiting does not stop it.
+    async fn read_rooms(self: &Arc<Self>, rooms: &[(u64, String)]) {
+        let mut read = self.people.read.subscribe();
+        for (_, room) in rooms {
+            {
+                let mut kept = self.people.kept.lock().unwrap();
+                if kept.rooms.get(room).is_some_and(|room| room.read)
+                    || !kept.under_way.insert(room.clone())
+                {
+                    continue;
+                }
+            }
+            let (active, room) = (self.clone(), room.clone());
+            self.tasks.spawn_tracked(async move {
+                let events = active.stored_events(&room).await;
+                {
+                    let mut kept = active.people.kept.lock().unwrap();
+                    kept.under_way.remove(&room);
+                    if let Some(events) = events {
+                        let latest = kept.rooms.entry(room).or_default();
+                        latest.read = true;
+                        for event in events {
+                            latest.note(&event);
+                        }
+                    } else {
+                        kept.failed.insert(room);
+                    }
+                }
+                active.people.read.send_replace(());
+            });
+        }
+        loop {
+            read.mark_unchanged();
+            {
                 let kept = self.people.kept.lock().unwrap();
-                let known = rooms
-                    .iter()
-                    .filter_map(|room| kept.rooms.get(room)?.of(kind))
-                    .flatten()
-                    .map(|(user_id, ts)| (user_id.as_str(), *ts))
-                    .chain(seen.iter().map(|one| (one.user_id.as_str(), one.ts)));
-                let after: HashSet<&str> = known
-                    .filter(|(_, ts)| *ts > left)
-                    .map(|(user_id, _)| user_id)
-                    .collect();
-                if after.len() >= most {
+                if !rooms.iter().any(|(_, room)| kept.under_way.contains(room)) {
                     return;
                 }
             }
-            let mut reads = stream::iter(part.to_vec())
-                .map(|room| async move { (self.stored_events(&room).await, room) })
-                .buffer_unordered(AT_ONCE);
-            while let Some((events, room)) = reads.next().await {
-                let Some(events) = events else {
-                    continue;
-                };
-                let mut kept = self.people.kept.lock().unwrap();
-                let latest = kept.rooms.entry(room).or_default();
-                latest.read = true;
-                for event in events {
-                    latest.note(&event);
-                }
+            if read.changed().await.is_err() {
+                return;
             }
         }
+    }
+
+    /// Reads what a list left out, and the names of everyone, for the words
+    /// typed next: a part at a time, behind everything else.
+    fn prepare(self: &Arc<Self>, kind: SuggestKind, rooms: Vec<String>) {
+        if std::mem::replace(&mut self.people.kept.lock().unwrap().preparing, true) {
+            return;
+        }
+        let active = self.clone();
+        self.tasks.spawn_tracked(async move {
+            active.ready_people(kind, &rooms, None, usize::MAX).await;
+            active.people.kept.lock().unwrap().preparing = false;
+        });
+    }
+
+    /// Gets ready whom the first list of all rooms shows.
+    pub(super) async fn ready_first_people(self: &Arc<Self>) {
+        let rooms: Vec<String> = super::warm::recent_rooms(&self.client, usize::MAX)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        self.ready_people(
+            SuggestKind::Senders,
+            &rooms,
+            Some(READY_PEOPLE),
+            READY_ROOMS,
+        )
+        .await;
+    }
+
+    /// Reads, a little at a time, what the latest `most` people of `rooms`
+    /// are known by, or all of them, from so many rooms at most.
+    async fn ready_people(
+        self: &Arc<Self>,
+        kind: SuggestKind,
+        rooms: &[String],
+        most: Option<usize>,
+        most_rooms: usize,
+    ) {
+        let mut others = rooms.to_vec();
+        others.retain(|room| !self.in_index(room));
+        let asked = self.ask_index(kind, rooms, most);
+        let Ok(indexed) = self.gently(asked).await else {
+            return;
+        };
+        let mut unread = self.unread(&others);
+        unread.truncate(most_rooms);
+        for part in unread.chunks(QUIETLY) {
+            if most.is_some_and(|most| self.enough(kind, &others, most, &indexed, part[0].0)) {
+                break;
+            }
+            self.gently(self.read_rooms(part)).await;
+        }
+        let mut people = self.all_seen(kind, indexed, &others);
+        people.truncate(most.unwrap_or(usize::MAX));
+        for part in people.chunks(FIRST) {
+            self.gently(self.faces_of(part, true)).await;
+        }
+    }
+
+    /// Does a part of the work nobody waits for: only with the app in front
+    /// and while the user does not write, and then rests for as long as it
+    /// took, so that others have their turn.
+    async fn gently<T>(&self, work: impl Future<Output = T>) -> T {
+        self.until_in_front().await;
+        self.after_foreground().await;
+        let started = Instant::now();
+        let done = work.await;
+        sleep(started.elapsed()).await;
+        done
     }
 
     /// Who was active in `rooms`, as far as their events were read.
@@ -714,8 +961,11 @@ mod tests {
             rooms: rooms.iter().map(|room| (*room).to_owned()).collect(),
             query: query.to_owned(),
             limit: 100,
+            patience_ms: None,
+            ahead: false,
         };
         let found = active.search_suggest(params).await.unwrap();
+        assert!(!found.partial, "all of it without a limit of time");
         let people = found.people.expect("the kind lists people");
         assert_eq!(
             found.items,
@@ -949,25 +1199,31 @@ mod tests {
             store_events(&active, room, vec![vec![message(ANN, 20), message(BO, 30)]]).await;
             latest_at(&active, room, 30).await;
         }
-        let all = || rooms.iter().map(|room| (*room).to_owned()).collect();
+        let all = || -> Vec<String> { rooms.iter().map(|room| (*room).to_owned()).collect() };
         let read = |room: &str| {
             let kept = active.people.kept.lock().unwrap();
             kept.rooms.get(room).is_some_and(|room| room.read)
         };
 
         let senders = SuggestKind::Senders;
-        active.read_stored(senders, all(), Some(2), &[]).await;
+        let rooms_read = async |kind, most| {
+            let whole = Patience(None);
+            assert!(
+                active
+                    .read_stored(kind, &all(), Some(most), &[], whole, usize::MAX)
+                    .await
+            );
+        };
+        rooms_read(senders, 2).await;
         assert!(
             new.iter().all(|room| read(room)) && !read(old),
             "two were active after the last of the old one"
         );
-        active.read_stored(senders, all(), Some(3), &[]).await;
+        rooms_read(senders, 3).await;
         assert!(read(old), "a third is only there");
 
         active.people.forget();
-        active
-            .read_stored(SuggestKind::ReactionSenders, all(), Some(2), &[])
-            .await;
+        rooms_read(SuggestKind::ReactionSenders, 2).await;
         assert!(read(old), "a reaction can be later than any message");
 
         active.people.forget();
@@ -978,86 +1234,223 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// How long the answer takes with 10,000 people and 200 rooms, half of
-    /// them in the index, each with 50 messages of each kind of room.
+    /// An answer that may not wait has what is known and says that it is not
+    /// all; asked again it has more, until it is whole. Nobody asking again,
+    /// no more is read than was begun with. What is read after the start is
+    /// bounded as well.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_comes_in_parts_and_reads_only_what_is_asked_for() {
+        let rooms: &'static [&'static str] = (0..3 * AT_ONCE)
+            .map(|n| &*format!("!r{n}:example.org").leak())
+            .collect::<Vec<_>>()
+            .leak();
+        let (account, active, dir, _) = in_rooms(rooms).await;
+        // Each room someone of its own, the first the latest.
+        let user = |n: usize| format!("@user{n}:example.org");
+        for (n, room) in rooms.iter().enumerate() {
+            let ts = 1_000 - n as u64;
+            store_events(&active, room, vec![vec![message(&user(n), ts)]]).await;
+            store_names(&active, room, &[(user(n), format!("Person {n}"))]).await;
+            latest_at(&active, room, ts).await;
+        }
+        let all: Vec<String> = rooms.iter().map(|room| (*room).to_owned()).collect();
+        let read = || {
+            let kept = active.people.kept.lock().unwrap();
+            assert!(kept.under_way.len() <= AT_ONCE, "too many at once");
+            (0..rooms.len())
+                .filter(|n| kept.rooms.get(rooms[*n]).is_some_and(|room| room.read))
+                .collect::<Vec<_>>()
+        };
+        let ask = async |query: &str, patience_ms| {
+            let params = SuggestParams {
+                kind: SuggestKind::Senders,
+                rooms: all.clone(),
+                query: query.to_owned(),
+                limit: 100,
+                patience_ms: Some(patience_ms),
+                ahead: false,
+            };
+            active.search_suggest(params).await.unwrap()
+        };
+        let idle = async || {
+            while !active.people.kept.lock().unwrap().under_way.is_empty() {
+                sleep(Duration::from_millis(1)).await;
+            }
+        };
+
+        assert!(ask("", 0).await.partial);
+        idle().await;
+        assert_eq!(read(), (0..AT_ONCE).collect::<Vec<_>>(), "the latest rooms");
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(read().len(), AT_ONCE, "nobody asked again");
+
+        let mut shown = 0;
+        let mut asks = 0;
+        let last = loop {
+            let answer = ask("", 0).await;
+            assert!(answer.items.len() >= shown, "a part takes nothing away");
+            shown = answer.items.len();
+            if !answer.partial {
+                break answer;
+            }
+            idle().await;
+            asks += 1;
+            assert!(asks <= 3, "each time it has more");
+        };
+        assert_eq!(
+            last.items,
+            (0..rooms.len()).map(user).collect::<Vec<_>>(),
+            "in the end all, the latest first"
+        );
+        let names = last.people.unwrap();
+        assert_eq!(names[20].display_name.as_deref(), Some("Person 20"));
+
+        // Words typed before everything was read are answered in parts too.
+        prepared(&active).await;
+        active.people.forget();
+        let oldest = format!("person {}", rooms.len() - 1);
+        assert!(ask(&oldest, 0).await.partial);
+        assert_eq!(ask(&oldest, 10_000).await.items, [user(rooms.len() - 1)]);
+
+        idle().await;
+        active.people.forget();
+        let some = Some(100);
+        active
+            .ready_people(SuggestKind::Senders, &all, some, 4)
+            .await;
+        assert_eq!(read(), [0, 1, 2, 3], "after the start only a few");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Right after the start the index can take seconds to answer: those in
+    /// the other rooms are told meanwhile, and it is asked only once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_index_that_takes_its_time_holds_nobody_back() {
+        let (account, active, dir, _) = in_rooms(&[HALL, YARD]).await;
+        store_events(&active, YARD, vec![vec![message(BO, 1)]]).await;
+        let rooms = vec![HALL.to_owned(), YARD.to_owned()];
+        let (tell, told) = watch::channel(None);
+        let asked = (
+            SuggestKind::Senders,
+            rooms.clone(),
+            Some(100),
+            active.search.revision(),
+        );
+        let slow = || (asked.clone(), told.clone());
+        active.people.kept.lock().unwrap().asked.push(slow());
+        let ask = async |patience_ms| {
+            let params = SuggestParams {
+                kind: SuggestKind::Senders,
+                rooms: rooms.clone(),
+                query: String::new(),
+                limit: 100,
+                patience_ms: Some(patience_ms),
+                ahead: false,
+            };
+            active.search_suggest(params).await.unwrap()
+        };
+        let first = ask(200).await;
+        assert!(first.partial);
+        assert_eq!(first.items, [BO]);
+        assert_eq!(active.people.kept.lock().unwrap().asked.len(), 1);
+
+        tell.send_replace(Some(Ok(vec![LastActive {
+            user_id: ANN.to_owned(),
+            room_id: HALL.to_owned(),
+            ts: 5,
+        }])));
+        let all = ask(10_000).await;
+        assert!(!all.partial);
+        assert_eq!(all.items, [ANN, BO]);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How long the answer takes with 8,000 people and 1,000 rooms of 500
+    /// messages each: 700 out of the index, 200 in it, 100 with nothing said.
     /// Run by hand: `cargo test --release -p dirac-core --lib people_of_many_rooms -- --ignored --nocapture`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "a measurement"]
     async fn people_of_many_rooms_cost() {
-        let rooms: &'static [&'static str] = (0..200)
+        const EVENTS: usize = 500;
+        let rooms: &'static [&'static str] = (0..1_000)
             .map(|n| &*format!("!r{n}:example.org").leak())
             .collect::<Vec<_>>()
             .leak();
-        let user = |n: usize| format!("@user{n}:example.org");
         let (account, active, dir, _) = in_rooms(rooms).await;
-        let names: Vec<_> = (0..10_000)
-            .map(|n| (user(n), format!("Person {n}")))
-            .collect();
-        // One room everyone is in and writes in, and the others.
-        store_names(&active, rooms[0], &names).await;
+        // Thirty people write in each room, some of them in many.
+        let user = |at: usize, k: usize| match k % 30 {
+            k @ 0..5 => format!("@user{}:example.org", (at * 3 + k) % 200),
+            k => format!("@user{}:example.org", (at * 25 + k * 7) % 8_000),
+        };
         let seen = active.search.seen();
-        let mut n = 0;
         for (at, room) in rooms.iter().enumerate() {
-            let count = if at == 0 { 20_000 } else { 100 };
-            store_names(&active, room, &names[at * 50..at * 50 + 50]).await;
-            if at % 2 == 0 {
-                let changes = (0..count)
-                    .map(|_| {
-                        n += 1;
-                        let by = if at == 0 {
-                            n % 10_000
-                        } else {
-                            at * 50 + n % 50
-                        };
-                        written(n, room, user(by))
-                    })
-                    .collect::<Vec<_>>();
-                for part in changes.chunks(2_000) {
+            let names: Vec<_> = (0..30)
+                .map(|k| (user(at, k), format!("Person {}", user(at, k))))
+                .collect();
+            store_names(&active, room, &names).await;
+            // An hour between two messages, and forty minutes from the
+            // latest of a room to that of the next.
+            let ts = |k: usize| (3_000_000 - at * 40 - (EVENTS - k) * 60) as u64 * 60_000;
+            match at * 617 % 10 {
+                0..7 => {
+                    let events: Vec<_> =
+                        (0..EVENTS).map(|k| message(&user(at, k), ts(k))).collect();
+                    let parts = events.chunks(128).map(<[_]>::to_vec).collect();
+                    store_events(&active, room, parts).await;
+                    latest_at(&active, room, ts(EVENTS - 1)).await;
+                }
+                7..9 => {
+                    let changes = (0..EVENTS)
+                        .map(|k| match written(at * EVENTS + k, room, user(at, k)) {
+                            Change::Message(said) => Change::Message(Message { ts: ts(k), ..said }),
+                            change => change,
+                        })
+                        .collect();
+                    let search = &active.search;
                     assert!(
-                        active
-                            .search
-                            .apply(part.to_vec(), Vec::new(), None, Vec::new(), seen, None)
+                        search
+                            .apply(changes, Vec::new(), None, Vec::new(), seen, None)
                             .await
                     );
                 }
-            } else {
-                let events = (0..count)
-                    .map(|k| message(&user(at * 50 + k % 50), 1_000 + (at * 100 + k) as u64))
-                    .collect();
-                store_events(&active, room, vec![events]).await;
-                latest_at(&active, room, 1_000 + (at * 100 + count) as u64).await;
+                _ => {}
             }
         }
-        for query in ["", "person 77", "person 77", "nobody", ""] {
-            // Typing begins a moment after the box opened.
-            let waited = std::time::Instant::now();
-            prepared(&active).await;
-            eprintln!("prepared behind it after {:?}", waited.elapsed());
+        let ask = async |what: &str, kind, query: &str| {
             let started = std::time::Instant::now();
-            let found = asked(&active, SuggestKind::Senders, rooms, query).await;
-            eprintln!(
-                "all rooms, {query:?}: {:?}, {} found",
-                started.elapsed(),
-                found.len()
-            );
+            let found = asked(&active, kind, rooms, query).await;
+            eprintln!("{what}: {:?}, {} found", started.elapsed(), found.len());
+        };
+        for kind in [
+            SuggestKind::Senders,
+            SuggestKind::Mentioned,
+            SuggestKind::ReactionSenders,
+        ] {
+            for _ in 0..3 {
+                prepared(&active).await;
+                active.people.forget();
+                ask(&format!("{kind:?}, nothing kept"), kind, "").await;
+            }
         }
-        for (n, query) in ["", "person 99", "nobody", "@user99:example.org"]
-            .into_iter()
-            .enumerate()
-        {
+        for query in ["person @user77", "nobody", "@user99:example.org"] {
             prepared(&active).await;
             active.people.forget();
-            let started = std::time::Instant::now();
-            let found = asked(&active, SuggestKind::Senders, rooms, query).await;
-            eprintln!(
-                "nothing kept ({n}), {query:?}: {:?}, {} found",
-                started.elapsed(),
-                found.len()
-            );
+            ask(
+                &format!("{query:?}, nothing kept"),
+                SuggestKind::Senders,
+                query,
+            )
+            .await;
         }
+        ask("the first list", SuggestKind::Senders, "").await;
         let started = std::time::Instant::now();
-        asked(&active, SuggestKind::Senders, &rooms[..1], "").await;
-        eprintln!("the room of 10,000: {:?}", started.elapsed());
+        prepared(&active).await;
+        eprintln!("the rest behind it: {:?}", started.elapsed());
+        for query in ["", "person @user77", "nobody"] {
+            ask(&format!("{query:?}, all kept"), SuggestKind::Senders, query).await;
+        }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -3139,3 +3139,47 @@ fn long_reads_come_last_newest_room_first() {
     assert!(next.as_ref().unwrap().is_long());
     assert_eq!(job_room(next), THIRD, "the newest room first");
 }
+
+/// Who was active last is the same whether the newest messages tell it or
+/// all of them are gone through.
+#[test]
+fn the_latest_people_are_the_same_read_either_way() {
+    let mut index = Index::in_memory().unwrap();
+    let room = |n: usize| format!("!r{n}:example.org");
+    let user = |n: usize| format!("@u{n:03}:example.org");
+    // Several at the same time each; room 9 has only the oldest, room 10 none.
+    let changes = (0..NEWEST + 500)
+        .map(|n| {
+            let at = if n < 300 { 9 } else { n * 7 % 9 };
+            let mut said = message(
+                &format!("$m{n}"),
+                &room(at),
+                &user(n * 31 % 170),
+                1_000 + n as u64 / 3,
+                "hi",
+            );
+            if n % 4 == 0 {
+                said.body.mentioned = vec![user(n * 17 % 90)];
+            }
+            Change::Message(said)
+        })
+        .collect();
+    apply(&mut index, changes);
+    let all: Vec<String> = (0..11).map(room).collect();
+    for kind in [SuggestKind::Senders, SuggestKind::Mentioned] {
+        for rooms in [&all[..], &all[2..5], &all[3..4], &all[9..10], &all[9..]] {
+            for limit in [1, 7, 100, 200] {
+                let mut whole = index.people(kind, rooms, None).unwrap();
+                whole.truncate(limit);
+                let quick = index.people(kind, rooms, Some(limit as u32)).unwrap();
+                assert_eq!(quick, whole, "{kind:?} of {} rooms, {limit}", rooms.len());
+            }
+        }
+    }
+    let newest = |rooms| {
+        let people = index.people_among_newest(SuggestKind::Senders, rooms, 100);
+        people.unwrap()
+    };
+    assert!(newest(&all[..]).is_some(), "a small part tells them");
+    assert!(newest(&all[9..]).is_none(), "too few among the newest");
+}

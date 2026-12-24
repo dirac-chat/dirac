@@ -147,6 +147,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In browser tabs of the desktop app, posts on X (Twitter) are looked up by the app and no longer by the tab.
 - When a picture from another website cannot be saved in a browser tab of the desktop app, the notice shows the whole reason and has a button that opens the picture.
 - In what opens from the bottom of a phone, buttons have one height, with an icon or without and also while they work, and so have the rows of a menu.
+- The filters of the search show people at once, also right after the start and with many rooms: those of the room beside first, and the others as they are found, without moving anyone you see.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 - A large moving profile picture shows on every homeserver, standing still. On some only initials stood there, with reduced motion for every moving picture.

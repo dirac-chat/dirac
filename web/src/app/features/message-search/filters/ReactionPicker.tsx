@@ -12,11 +12,19 @@ import {
   stampKey,
   useSearchIndexState,
 } from '../searchIndex';
-import { PickField, PickFrame, PickList, PickRowData, Picker, PickerTrigger } from './PickBox';
+import {
+  PickField,
+  PickFrame,
+  PickList,
+  PickRowData,
+  Picker,
+  PickerTrigger,
+  useInSight,
+} from './PickBox';
 import { Emoji, EmojiPicture, PersonPicture } from './pictures';
 import { chosenFrom, keepOrder, matching } from './pickOrder';
-import { Beside, WithMembers, peopleRows } from './pickers';
-import { usePickPeople, useWaited } from './usePickPeople';
+import { WithMembers, peopleRows } from './pickers';
+import { Beside, usePickPeople, useSuggestionsReady, useWaited } from './usePickPeople';
 import * as css from './pick.css';
 
 const FOUND = 24;
@@ -112,14 +120,8 @@ function ReactionBox({
   const [picked, setPicked] = useState<Emoji[]>([]);
   const [sender, setSender] = useState<string>();
   const found = useEmojiFor(emojiAsked, scope);
-  const people = usePickPeople(
-    'reactionSenders',
-    scope,
-    personAsked,
-    beside.roomId,
-    beside.members,
-    beside.complete
-  );
+  const [list, inSight] = useInSight();
+  const people = usePickPeople('reactionSenders', scope, personAsked, beside, inSight);
   const has = (emoji: Emoji) => picked.some((one) => one.canonicalKey === emoji.canonicalKey);
   const without = (key: string) => picked.filter((one) => one.canonicalKey !== key);
   const add = () => {
@@ -204,6 +206,7 @@ function ReactionBox({
       ) : (
         <PickList
           key="person"
+          list={list}
           groups={peopleRows(
             people,
             'reactionSenders',
@@ -217,6 +220,7 @@ function ReactionBox({
           )}
           nothing="Nobody found"
           loading={people.waiting || people.looking}
+          coming={people.coming}
           failed={people.failed ? 'Some people may be missing.' : undefined}
         />
       )}
@@ -232,6 +236,7 @@ function ReactionBox({
 }
 
 export function ReactionPicker({ trigger, ...props }: ReactionProps & { trigger?: PickerTrigger }) {
+  useSuggestionsReady('reactionSenders', props.scope);
   return (
     <Picker title={FILTER_NAMES.reactions} trigger={trigger}>
       {(close) => (

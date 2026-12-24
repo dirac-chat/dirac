@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  added,
   chosenFrom,
   keepOrder,
   matching,
   peopleGroups,
   pickIn,
   placeOf,
+  runsWith,
   siteGroups,
   toggled,
 } from './pickOrder';
@@ -17,6 +19,9 @@ const ADA = one('@ada:a.example', 'Ada Brook');
 const ADA2 = one('@ada_b:b.example', 'Ada Brook');
 const JUN = one('@jun:a.example', 'Jun Park');
 const ZOE = one('@zoe:a.example', 'Zoe Adams');
+type People = Parameters<typeof peopleGroups>[0]['runs'][number]['people'];
+const lately = (...people: People) => ({ lately: true, people });
+const room = (...people: People) => ({ lately: false, people });
 const names = (groups: ReturnType<typeof peopleGroups>) =>
   groups.map((group) => [group.heading, ...group.items.map((item) => item.userId.split(':')[0])]);
 
@@ -26,8 +31,7 @@ test('nothing typed: oneself, who was active lately, the rest of the room', () =
       peopleGroups({
         asked: '',
         you: YOU,
-        lately: [JUN, YOU, ADA],
-        room: [ADA, ADA2, YOU, ZOE],
+        runs: [lately(JUN, YOU, ADA), room(ADA, ADA2, YOU, ZOE)],
         roomName: 'General',
       })
     ),
@@ -41,13 +45,71 @@ test('nothing typed: oneself, who was active lately, the rest of the room', () =
 
 test('nobody active lately: the room alone, without a heading', () => {
   assert.deepEqual(
-    names(peopleGroups({ asked: ' ', lately: [], room: [ADA, ZOE], roomName: 'General' })),
+    names(peopleGroups({ asked: ' ', runs: [room(ADA, ZOE)], roomName: 'General' })),
     [[undefined, '@ada', '@zoe']]
   );
 });
 
+test('the room shows first: its heading stays, and what comes later goes on below', () => {
+  const shown = { asked: '', roomName: 'General', named: true };
+  assert.deepEqual(names(peopleGroups({ ...shown, runs: [room(ADA, ZOE)] })), [
+    ['In General', '@ada', '@zoe'],
+  ]);
+  assert.deepEqual(
+    names(peopleGroups({ ...shown, runs: [room(ADA), lately(JUN), room(ZOE), lately(ADA2)] })),
+    [
+      ['In General', '@ada'],
+      ['Lately', '@jun'],
+      ['Also in General', '@zoe'],
+      ['Also lately', '@ada_b'],
+    ]
+  );
+});
+
+test('what is in sight stays, and what is new goes below it', () => {
+  const of = (...runs: [string, string][]) =>
+    runs.map(([kind, ids]) => ({ lately: kind === 'lately', ids: ids.split(' ') }));
+  const all = ['a', 'b', 'c', 'd'];
+  // Opened with everything known.
+  assert.deepEqual(runsWith([], ['x', 'b'], all, []), of(['lately', 'x b'], ['room', 'a c d']));
+  // The room first: the two in sight stay, and who was active comes next.
+  const first = runsWith([], [], all, []);
+  assert.deepEqual(first, of(['room', 'a b c d']));
+  assert.deepEqual(
+    runsWith(first, ['x', 'b', 'c'], all, ['a', 'b']),
+    of(['room', 'a b'], ['lately', 'x c'], ['room', 'd'])
+  );
+  // More of them, with the room in sight below the first, and out of sight.
+  const known = of(['lately', 'x'], ['room', 'a b c d']);
+  assert.deepEqual(
+    runsWith(known, ['x', 'y'], all, ['x', 'a']),
+    of(['lately', 'x'], ['room', 'a'], ['lately', 'y'], ['room', 'b c d'])
+  );
+  assert.deepEqual(
+    runsWith(known, ['y', 'x'], all, ['x']),
+    of(['lately', 'x y'], ['room', 'a b c d'])
+  );
+  // Who joins goes to the end, who leaves goes, and nobody else moves.
+  assert.deepEqual(
+    runsWith(known, ['x'], ['a', 'b', 'd', 'e'], ['x', 'a', 'b', 'c', 'd']),
+    of(['lately', 'x'], ['room', 'a b d e'])
+  );
+});
+
+test('a part of an answer adds to what was known', () => {
+  const stamp = { revision: 1, session: 's' };
+  const all = (...items: string[]) => ({
+    items,
+    people: items.map((userId) => ({ userId })),
+    stamp,
+  });
+  const part = { ...all('b', 'c'), partial: true };
+  assert.deepEqual(added(part, all('a', 'b')), { ...all('b', 'c', 'a'), partial: true });
+  assert.deepEqual(added(part), part);
+});
+
 test('typed: names and IDs that begin with it first, lately before the others', () => {
-  const people = { lately: [JUN, ADA], room: [ADA2, ZOE], roomName: 'General' };
+  const people = { runs: [room(ADA2, ZOE), lately(JUN, ADA)], roomName: 'General' };
   assert.deepEqual(names(peopleGroups({ ...people, asked: 'ada' })), [
     [undefined, '@ada', '@ada_b', '@zoe'],
   ]);
@@ -56,17 +118,16 @@ test('typed: names and IDs that begin with it first, lately before the others', 
 });
 
 test('what the backend finds comes after what is known here, each person once', () => {
-  assert.deepEqual(
-    names(peopleGroups({ asked: 'a', lately: [ADA], room: [], more: [ADA, ADA2] })),
-    [[undefined, '@ada', '@ada_b']]
-  );
+  assert.deepEqual(names(peopleGroups({ asked: 'a', runs: [lately(ADA)], more: [ADA, ADA2] })), [
+    [undefined, '@ada', '@ada_b'],
+  ]);
 });
 
 test('a whole user ID can be chosen, also of someone unknown', () => {
-  assert.deepEqual(names(peopleGroups({ asked: '@sam:c.example', lately: [ADA], room: [] })), [
+  assert.deepEqual(names(peopleGroups({ asked: '@sam:c.example', runs: [lately(ADA)] })), [
     ['This address', '@sam'],
   ]);
-  assert.deepEqual(names(peopleGroups({ asked: ADA.userId, lately: [ADA], room: [] })), [
+  assert.deepEqual(names(peopleGroups({ asked: ADA.userId, runs: [lately(ADA)] })), [
     [undefined, '@ada'],
   ]);
 });
@@ -77,7 +138,7 @@ test('a list on screen keeps its order; what is new goes to the end', () => {
 });
 
 test('a whole ID typed is below a known one that begins with it', () => {
-  assert.deepEqual(names(peopleGroups({ asked: '@ada:a.ex', lately: [ADA], room: [] })), [
+  assert.deepEqual(names(peopleGroups({ asked: '@ada:a.ex', runs: [lately(ADA)] })), [
     [undefined, '@ada'],
     ['This address', '@ada'],
   ]);
@@ -139,7 +200,7 @@ test('from a chip: below, or above where there is more room', () => {
 
 test('those chosen are on top when a box opens; ticking moves nothing', () => {
   assert.deepEqual(
-    names(peopleGroups({ asked: '', top: [ZOE], you: YOU, lately: [JUN, ZOE], room: [ADA] })),
+    names(peopleGroups({ asked: '', top: [ZOE], you: YOU, runs: [lately(JUN, ZOE), room(ADA)] })),
     [
       [undefined, '@zoe', '@mika'],
       ['Lately', '@jun'],

@@ -234,10 +234,21 @@ usually('notifications.canDeliver', null);
 usually('account.listData', []);
 usually('devices.linkSupport', null);
 usually('search.emoji', { items: [], stamp: STAMP });
-/** Whom, or which sites, the search suggests; an answer waits while it is held. */
+/**
+ * Whom, or which sites, the search suggests. An answer waits while it is
+ * held; an ask that may not wait gets the part of it that is given.
+ */
 const suggested = new Map<SuggestKind, UserRef[]>();
-let held: { over: Promise<void>; release: () => void } | undefined;
-backend.handle('search.suggest', async ({ kind, query }) => {
+let held:
+  | { over: Promise<void>; release: () => void; part?: UserRef[]; told: Set<string> }
+  | undefined;
+backend.handle('search.suggest', async ({ kind, rooms, query, patienceMs }) => {
+  const { part, told } = held ?? {};
+  const asked = [kind, query, ...rooms].join(' ');
+  if (part && kind !== 'domains' && patienceMs !== undefined && !told?.has(asked)) {
+    told?.add(asked);
+    return { items: part.map((one) => one.userId), people: part, partial: true, stamp: STAMP };
+  }
   await held?.over;
   const given = answers.get('search.suggest');
   if (given) return give(given);
@@ -352,12 +363,13 @@ const api = {
     suggested.set(kind, found);
   },
   /** Lets what the search suggests wait until it is released. */
-  holdSuggestions() {
+  /** With `part`, what is asked is first answered with these, as not all. */
+  holdSuggestions(part?: UserRef[]) {
     let release = () => {};
     const over = new Promise<void>((resolve) => {
       release = resolve;
     });
-    held = { over, release };
+    held = { over, release, part, told: new Set() };
   },
   releaseSuggestions() {
     held?.release();
