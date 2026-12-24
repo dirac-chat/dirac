@@ -622,7 +622,12 @@ eventId?: string,
  * The homeserver did not refuse it, but it did not get through for as
  * long as Dirac tries.
  */
-gaveUp?: boolean, };
+gaveUp?: boolean,
+/**
+ * It was not sent, as somebody in the room has another identity than the
+ * one the user verified.
+ */
+identityReplaced?: boolean, };
 
 export type DroppedSendKind = "reaction" | "deletion" | "vote" | "pollEnd" | "pin" | "unpin" | "spaceOrder" | "pinnedRooms";
 
@@ -986,9 +991,10 @@ protocolVersion: number, };
 /**
  * What became of the keys of a room's encrypted history sent to a user, by
  * `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
- * `room.shareHistory` tries the others again.
+ * `room.shareHistory` tries the others again, and has what became of keys
+ * that waited (`identityReplaced`).
  */
-export type HistoryShare = { "t": "sent", devices: number, } | { "t": "noKeys" } | { "t": "sentInPart", devices: number, error: string, } | { "t": "failed", error: string, };
+export type HistoryShare = { "t": "sent", devices: number, } | { "t": "noKeys" } | { "t": "sentInPart", devices: number, error: string, } | { "t": "failed", error: string, } | { "t": "identityReplaced" };
 
 /**
  * How far a room's history is indexed.
@@ -4224,6 +4230,7 @@ export interface Streams {
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
   'replacedPeople': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'heldHistory': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'userRooms': { params: UserParams; shape: 'value'; item: UserRooms; snapshot: UserRooms; op: never };
   'readers': { params: ReadersParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
@@ -4421,6 +4428,7 @@ export const STREAMS = {
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
   'replacedPeople': { scope: 'account', shape: 'value' },
+  'heldHistory': { scope: 'account', shape: 'value' },
   'userRooms': { scope: 'account', shape: 'value' },
   'readers': { scope: 'account', shape: 'value' },
   'searchIndex': { scope: 'account', shape: 'value' },

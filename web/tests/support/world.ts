@@ -15,6 +15,8 @@ import type {
   ErrorCode,
   EventItem,
   EventSummary,
+  HistoryShare,
+  InviteResult,
   JsonValue,
   ListOp,
   ListedNotification,
@@ -299,6 +301,8 @@ export class World {
 
   /** By room: whom its messages are held for, as their identity was replaced. */
   private readonly replaced = new Map<string, string[]>();
+
+  private readonly heldHistory: Array<[roomId: string, userId: string]> = [];
 
   /** The rooms muted by the account's push rules. */
   private readonly muted = new Set<string>();
@@ -742,6 +746,10 @@ export class World {
     backend.onStream(
       'replacedPeople',
       ({ roomId }) => new ValueFixture<'replacedPeople'>(backend, this.replaced.get(roomId) ?? [])
+    );
+    backend.onStream(
+      'heldHistory',
+      ({ roomId }) => new ValueFixture<'heldHistory'>(backend, this.waitingIn(roomId))
     );
     backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
   }
@@ -1284,6 +1292,12 @@ export class World {
       return null;
     });
 
+    this.on('room.shareHistory', ({ roomId, userId }) => {
+      const share: HistoryShare = this.anywhereReplaced(userId)
+        ? { t: 'identityReplaced' }
+        : { t: 'sent', devices: 2 };
+      return share;
+    });
     this.on('user.giveUpVerification', ({ userIds }) => {
       [...this.replaced].forEach(([roomId, all]) =>
         this.setReplaced(
@@ -1373,7 +1387,12 @@ export class World {
     });
     this.on('room.invite', ({ roomId, userId, reason }) => {
       this.setMembership(roomId, userId, 'invited', ME, reason);
-      return {};
+      const done: InviteResult = {};
+      if (!this.anywhereReplaced(userId)) return done;
+      this.heldHistory.push([roomId, userId]);
+      this.setReplaced(roomId, [...(this.replaced.get(roomId) ?? []), userId]);
+      done.history = { t: 'identityReplaced' };
+      return done;
     });
     this.on('room.create', ({ request }) => {
       const {
@@ -1853,11 +1872,25 @@ export class World {
   setReplaced(roomId: string, userIds: string[]) {
     this.replaced.set(roomId, userIds);
     this.backend.fixture('replacedPeople', { roomId })?.set(userIds);
+    new Set(this.heldHistory.map(([room]) => room)).forEach((room) =>
+      this.backend.fixture('heldHistory', { roomId: room })?.set(this.waitingIn(room))
+    );
     if (userIds.length > 0) return;
     this.room(roomId).events.forEach(({ id, sendState }) => {
       if (sendState?.t !== 'failed' || sendState.reason.t !== 'identityReplaced') return;
       this.patch(roomId, id, { eventId: `$held-${id}`, sendState: { t: 'sent' } });
     });
+  }
+
+  private anywhereReplaced(userId: string): boolean {
+    return [...this.replaced.values()].some((all) => all.includes(userId));
+  }
+
+  /** For whom the keys of a room's history wait that were to go with an invitation. */
+  private waitingIn(roomId: string): string[] {
+    return this.heldHistory
+      .filter(([room, userId]) => room === roomId && this.anywhereReplaced(userId))
+      .map(([, userId]) => userId);
   }
 
   /** One person of a room joins, leaves or changes, as the sync brings it. */

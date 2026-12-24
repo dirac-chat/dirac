@@ -1,10 +1,13 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { memberNameWithId, useMembersOf } from '../../hooks/useMembers';
 import { hasCamera } from '../verification/qr';
 
 const NOBODY: string[] = [];
+
+/** What a new identity can mean: which it is, only the two can find out. */
+export const WHY = 'They may have reset encryption, or someone else may be signed in.';
 
 /**
  * Those in an encrypted room whom the user verified by hand and whose
@@ -20,6 +23,12 @@ export const useCalled = (roomId: string, userIds: string[] = NOBODY): string[] 
   const memberOf = useMembersOf(roomId, userIds);
   return userIds.map((userId) => memberNameWithId(memberOf(userId), userId));
 };
+
+/** Several names in a sentence. */
+export const listed = (names: string[]): string =>
+  names.length < 2
+    ? names.join()
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
 /** Asks somebody to verify each other again: the verification's own dialog follows. */
 export const useVerifyAgain = () => {
@@ -37,13 +46,21 @@ const putAwayAtom = atom<Record<string, string[]>>({});
 /** Whom the line above the message box names, and the way to put it away. */
 export const useLineOf = (roomId: string): { userId?: string; putAway: () => void } => {
   const key = `${useAccount()} ${roomId}`;
-  const replaced = useReplacedPeople(roomId) ?? NOBODY;
+  const known = useReplacedPeople(roomId);
+  const replaced = known ?? NOBODY;
   const away = useAtomValue(putAwayAtom)[key] ?? NOBODY;
   const setAway = useSetAtom(putAwayAtom);
   // Whoever is verified again, and replaced once more, is named anew.
-  const still = away.filter((userId) => replaced.includes(userId));
+  useEffect(() => {
+    if (known && away.some((userId) => !known.includes(userId))) {
+      setAway((all) => ({ ...all, [key]: away.filter((userId) => known.includes(userId)) }));
+    }
+  }, [known, away, key, setAway]);
+  const userId = replaced.find((one) => !away.includes(one));
   return {
-    userId: replaced.find((userId) => !still.includes(userId)),
-    putAway: () => setAway((all) => ({ ...all, [key]: replaced })),
+    userId,
+    putAway: () => {
+      if (userId) setAway((all) => ({ ...all, [key]: [...away, userId] }));
+    },
   };
 };

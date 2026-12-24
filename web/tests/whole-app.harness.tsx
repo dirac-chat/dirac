@@ -155,6 +155,12 @@ backend.onStream('mentionRecency', (params, account, b) =>
   b.value('mentionRecency', params, [], account)
 );
 backend.onStream('typing', (params, account, b) => b.value('typing', params, [], account));
+backend.onStream('replacedPeople', (params, account, b) =>
+  b.value('replacedPeople', params, [], account)
+);
+backend.onStream('heldHistory', (params, account, b) =>
+  b.value('heldHistory', params, [], account)
+);
 backend.onStream('eventChanges', (params, account, b) =>
   b.value('eventChanges', params, { seq: 0, recent: [], missed: 0 }, account)
 );

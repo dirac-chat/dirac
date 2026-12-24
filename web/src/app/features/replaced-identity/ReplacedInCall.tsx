@@ -7,9 +7,8 @@ import * as box from '../../components/app-question/appQuestion.css';
 import { DialogTrap } from '../../components/DialogTrap';
 import { OverlayCenter } from '../../components/OverlayCenter';
 import { callRefusedAtom } from '../../state/callEmbed';
-import { unwritten } from '../../utils/unwritten';
 import { useDoing } from '../person-card/useDoing';
-import { useCalled, useReplacedPeople, useVerifyAgain } from './useReplaced';
+import { WHY, listed, useCalled, useReplacedPeople, useVerifyAgain } from './useReplaced';
 
 function Question({
   roomId,
@@ -46,6 +45,7 @@ function Question({
         <DialogTrap requestClose={onClose} startAtFrame>
           <Dialog
             className={box.Frame}
+            style={{ overflowY: 'auto' }}
             variant="Surface"
             role="dialog"
             aria-modal
@@ -54,11 +54,12 @@ function Question({
             <div className={box.Body} data-testid="replaced-in-call">
               <Text as="h2" id={id} size="H4" className={box.Title}>
                 {names.length === 1
-                  ? unwritten('call.title.one', names[0])
-                  : unwritten('call.title.more', names.length, ...names)}
+                  ? `${names[0]}’s identity has changed since you verified them`
+                  : `The identities you verified for ${listed(names)} have changed`}
               </Text>
               <Text size="T300" className={box.Words}>
-                {unwritten('call.why')}
+                {WHY} You haven’t joined yet. After verifying, try the call again. Join Anyway marks
+                everyone listed as unverified in every room and may send messages on hold.
               </Text>
               {problem && (
                 <Text size="T200" role="alert" style={{ color: color.Critical.Main }}>
@@ -70,7 +71,7 @@ function Question({
                   Cancel
                 </Act>
                 <Act disabled={busy} onClick={joinAnyway}>
-                  {unwritten('call.anyway')}
+                  Join Anyway
                 </Act>
                 <Act tone="Primary" busy={busy} onClick={again}>
                   Verify Again

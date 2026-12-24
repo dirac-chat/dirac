@@ -1,4 +1,5 @@
 import { HistoryShare } from '../../backend/protocol.gen';
+import { unwritten } from '../utils/unwritten';
 import { onSignInsChanged } from './signIns';
 
 /**
@@ -138,7 +139,10 @@ onSignInsChanged(({ ended }) => ended.forEach(({ account }) => forgetHistoryShar
 
 const deviceCount = (devices: number): string => (devices === 1 ? 'one' : `${devices}`);
 
-/** What the page says about `share` for the invitee `userId`: what is known, no more. */
+/**
+ * What the page says about `share` for the invitee `userId`, their ID or what
+ * they are called: what is known, no more.
+ */
 export const historyShareText = (share: HistoryShare, userId: string): string => {
   switch (share.t) {
     case 'sent':
@@ -153,6 +157,8 @@ export const historyShareText = (share: HistoryShare, userId: string): string =>
       )} of ${userId}'s devices, then sending stopped: ${
         share.error
       }. Try again to send them to all of them.`;
+    case 'identityReplaced':
+      return unwritten('history.held', userId);
     default:
       return `The keys of the room's earlier messages could not be sent to ${userId}: ${share.error}`;
   }

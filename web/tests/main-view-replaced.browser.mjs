@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 
 const HARBOR = '!harbor:example.org';
+const LEDGER = '!ledger:example.org';
 const [ADA, CLEO, DOV] = ['ada', 'cleo', 'dov'].map((name) => `@${name}:example.org`);
 const PIER = 'See you at the pier';
 const TEXT = 'Yes, it hangs behind the door';
@@ -108,12 +109,27 @@ await mainViewSuite((check) => {
           .getByRole('button', { name: /^Profile of/ })
           .click();
         const card = view.page.getByTestId('user-profile');
-        await card.getByText('[[card.replaced]]').waitFor();
+        await card.getByText('The identity you verified has changed').waitFor();
         await picture(view, `${where}-card`);
         await card.getByRole('button', { name: 'Verify Again', exact: true }).click();
         await asksAgain(view);
       });
     }
+  }
+
+  for (const messageLayout of [0, 1]) {
+    check(
+      `everything can be reached on a narrow phone with large letters, layout ${messageLayout}`,
+      { at, phone: true, settings: { messageLayout, pageZoom: 130 } },
+      async (view) => {
+        await view.page.setViewportSize({ width: 320, height: 640 });
+        await replace(view, DOV);
+        await fits(view, lineOf(view, DOV));
+        await send(view, TEXT);
+        await names(held(view), 'Dov Ashby');
+        await fits(view, held(view));
+      }
+    );
   }
 
   check('verified again, the messages go by themselves', { at }, async (view) => {
@@ -166,7 +182,46 @@ await mainViewSuite((check) => {
     await lineOf(view, CLEO).getByRole('button', { name: 'Close', exact: true }).click();
     await view.world('setReplaced', HARBOR, [CLEO]);
     await eventually(() => lines(view), 0);
+    await view.world('setReplaced', HARBOR, []);
+    await held(view).waitFor({ state: 'detached' });
+    await view.world('setReplaced', HARBOR, [CLEO, DOV]);
+    await lineOf(view, CLEO).getByRole('button', { name: 'Close', exact: true }).click();
+    await names(lineOf(view, DOV), 'Dov Ashby');
+    await lineOf(view, DOV).getByRole('button', { name: 'Close', exact: true }).click();
+    await eventually(() => lines(view), 0);
   });
+
+  for (const phone of [false, true]) {
+    check(
+      `an invitation goes, the keys of the history wait: ${phone ? 'phone' : 'desktop'}`,
+      { at: `/home/${LEDGER}`, phone },
+      async (view) => {
+        await eventually(() => view.title.innerText(), 'Ledger');
+        await view.world('setReplaced', HARBOR, [DOV]);
+        await view.button('More options').first().click();
+        // On a phone the menu is a sheet, and the box a page of its own.
+        await view.page.getByText('Invite', { exact: true }).click();
+        const field = view.page.getByRole('combobox', { name: 'Invite to Ledger' });
+        await field.fill(DOV);
+        await field.press('Enter');
+        await view.page.getByRole('button', { name: 'Invite', exact: true }).last().click();
+        const notice = view.page.locator('[data-testid="history-share-notice"]');
+        await names(notice, 'Dov Ashby');
+        assert.equal(await notice.getAttribute('data-held'), 'true');
+        await fits(view, notice);
+        await picture(view, `${phone ? 'phone' : 'desktop'}-invited`);
+        assert.deepEqual(await view.asked('room.shareHistory'), [], 'nothing asks for them again');
+        await notice.getByRole('button', { name: 'Verify Again', exact: true }).click();
+        await asksAgain(view);
+
+        await notice.getByRole('button', { name: 'Send Anyway', exact: true }).click();
+        await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
+        await notice.getByText('were sent to 2 of').waitFor();
+        await view.askedFor('room.shareHistory', { roomId: LEDGER, userId: DOV });
+        assert.equal(await notice.getAttribute('data-held'), null);
+      }
+    );
+  }
 
   check('a held message can be deleted', { at }, async (view) => {
     await replace(view, DOV);

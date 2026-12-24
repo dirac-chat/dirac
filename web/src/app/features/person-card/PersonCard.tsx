@@ -434,6 +434,7 @@ export function PersonCard({
               member={member}
               standing={standing}
               rights={rights}
+              replaced={replaced === true}
             />
           )}
           <div className={css.Lines}>

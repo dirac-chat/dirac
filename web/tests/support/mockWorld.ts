@@ -1038,6 +1038,12 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   backend.onStream('eventChanges', (params, account, mock) =>
     mock.value('eventChanges', params, { seq: 0, recent: [], missed: 0 }, account)
   );
+  backend.onStream('replacedPeople', (params, account, mock) =>
+    mock.value('replacedPeople', params, [], account)
+  );
+  backend.onStream('heldHistory', (params, account, mock) =>
+    mock.value('heldHistory', params, [], account)
+  );
   backend.onStream('userVerification', (params, account, mock) =>
     mock.value(
       'userVerification',

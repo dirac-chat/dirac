@@ -1835,9 +1835,10 @@ impl Active {
         // Shares the keys of the room's history with the invitee once the
         // invite is taken, when the room's history is visible to them
         // (MSC4268). If only that part fails, the invite stands.
-        let history = match self
-            .room(&params.room_id)?
-            .invite_user_sharing_history(&user_id(&params.user_id)?, params.reason.as_deref())
+        let (room, invitee) = (self.room(&params.room_id)?, user_id(&params.user_id)?);
+        self.forget_history_outcome(room.room_id(), &invitee);
+        let history = match room
+            .invite_user_sharing_history(&invitee, params.reason.as_deref())
             .await
         {
             Ok(InviteHistory::Off | InviteHistory::NotShared(HistoryNotShared::NotVisible)) => None,
@@ -1854,32 +1855,34 @@ impl Active {
             }
             Err(error) => return Err(error).context("inviting"),
         };
+        if matches!(history, Some(HistoryShare::IdentityReplaced)) {
+            self.hold_history(room.room_id(), &invitee).await;
+        }
         Ok(InviteResult { history })
     }
 
     pub(super) async fn share_history(&self, params: MemberParams) -> Result<HistoryShare> {
-        let shared = self
-            .room(&params.room_id)?
-            .share_history_with(&user_id(&params.user_id)?)
-            .await;
-        if let Err(error) = &shared {
-            tracing::warn!(%error, "the room's history was not shared");
-        }
-        Ok(history_share(shared))
+        let room = self.room(&params.room_id)?;
+        self.share_history_now(room.room_id(), &user_id(&params.user_id)?)
+            .await
     }
 
     pub(super) async fn kick(&self, params: MemberActionParams) -> Result<()> {
-        self.room(&params.room_id)?
-            .kick_user(&user_id(&params.user_id)?, params.reason.as_deref())
+        let (room, user_id) = (self.room(&params.room_id)?, user_id(&params.user_id)?);
+        room.kick_user(&user_id, params.reason.as_deref())
             .await
-            .context("removing the member")
+            .context("removing the member")?;
+        self.let_history_go(room.room_id(), &user_id).await;
+        Ok(())
     }
 
     pub(super) async fn ban(&self, params: MemberActionParams) -> Result<()> {
-        self.room(&params.room_id)?
-            .ban_user(&user_id(&params.user_id)?, params.reason.as_deref())
+        let (room, user_id) = (self.room(&params.room_id)?, user_id(&params.user_id)?);
+        room.ban_user(&user_id, params.reason.as_deref())
             .await
-            .context("banning")
+            .context("banning")?;
+        self.let_history_go(room.room_id(), &user_id).await;
+        Ok(())
     }
 
     pub(super) async fn unban(&self, params: MemberActionParams) -> Result<()> {
@@ -2985,12 +2988,15 @@ fn membership_lock(
 }
 
 /// What became of the keys of a room's history, as the page is told.
-fn history_share(shared: matrix_sdk::Result<usize>) -> HistoryShare {
+pub(super) fn history_share(shared: matrix_sdk::Result<usize>) -> HistoryShare {
     match shared {
         Ok(devices) => HistoryShare::Sent {
             devices: crate::util::clamp_u32(devices),
         },
         Err(matrix_sdk::Error::HistoryNotShared(HistoryNotShared::NoKeys)) => HistoryShare::NoKeys,
+        Err(matrix_sdk::Error::HistoryNotShared(HistoryNotShared::IdentityReplaced)) => {
+            HistoryShare::IdentityReplaced
+        }
         Err(matrix_sdk::Error::HistorySentInPart { devices, error }) => HistoryShare::SentInPart {
             devices: crate::util::clamp_u32(devices),
             error: crate::error::sdk_message(&error),

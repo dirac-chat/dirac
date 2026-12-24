@@ -1244,6 +1244,12 @@ export const Message = as<'div', MessageProps>(
       </AvatarBase>
     );
 
+    const sendStatus = (unsent || failedToSend) && !hideSendState && (
+      <MessageSendStatus roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
+    );
+    // On a phone the compact layout leaves a message too narrow a column for
+    // what is said here and its buttons: it takes the whole width below.
+    const statusBelow = messageLayout === 'compact' && screenSize === ScreenSize.Mobile;
     const msgContentJSX = (
       <Box direction="Column" alignSelf="Start" style={{ maxWidth: '100%' }}>
         {reply}
@@ -1281,9 +1287,7 @@ export const Message = as<'div', MessageProps>(
           )}
         </div>
         <div data-copy="skip" style={{ display: 'contents' }}>
-          {(unsent || failedToSend) && !hideSendState && (
-            <MessageSendStatus roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
-          )}
+          {!statusBelow && sendStatus}
           {item.keyForwarder && <MessageKeyForwarder forwarder={item.keyForwarder} />}
           {isUploading(item) && !hideSendState && (
             <MessageUploading roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
@@ -1748,6 +1752,7 @@ export const Message = as<'div', MessageProps>(
             {msgContentJSX}
           </CompactLayout>
         )}
+        {statusBelow && sendStatus && <div data-copy="skip">{sendStatus}</div>}
         {messageLayout !== 'compact' && (
           <ModernLayout before={avatarJSX} onContextMenu={handleContextMenu} {...longPressHandlers}>
             {headerJSX}

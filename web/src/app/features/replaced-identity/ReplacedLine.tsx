@@ -1,9 +1,8 @@
 import React from 'react';
 import { Box, Icon, IconButton, Icons, Text, color, config, toRem } from 'folds';
 import { Act } from '../../components/act';
-import { unwritten } from '../../utils/unwritten';
 import { useDoing } from '../person-card/useDoing';
-import { useCalled, useLineOf, useVerifyAgain } from './useReplaced';
+import { WHY, useCalled, useLineOf, useVerifyAgain } from './useReplaced';
 
 function Line({
   roomId,
@@ -34,9 +33,12 @@ function Line({
           style={{ color: color.Warning.Main, flexShrink: 0 }}
         />
         <Box direction="Column" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-          <Text size="T300">{unwritten('replaced.line', name)}</Text>
+          <Text size="T300">
+            <b>{name}</b>’s identity has changed since you verified them. Sending is paused in this
+            room.
+          </Text>
           <Text size="T200" priority="300">
-            {unwritten('replaced.why')}
+            {WHY}
           </Text>
           {problem && (
             <Text size="T200" role="alert" style={{ color: color.Critical.Main }}>

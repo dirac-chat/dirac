@@ -106,6 +106,173 @@ fn state_of(r: &support::Replica, text: &str) -> Option<Value> {
     })
 }
 
+const MEMBERSHIP: &str = "org.matrix.msc3401.call.member";
+const CALL_KEY: &str = "io.element.call.encryption_keys";
+const WIDGET: &str = "replaced-call";
+
+/// A device in the call of a room, with its widget's messages.
+struct InCall {
+    account: String,
+    device_id: String,
+    room_id: String,
+    stream: u32,
+    call_id: String,
+}
+
+impl InCall {
+    async fn join(ui: &mut Ui, account: &str, room_id: &str) -> Self {
+        let whoami = raw_get(ui, account, "/_matrix/client/v3/account/whoami".to_owned()).await;
+        let device_id = whoami["device_id"].as_str().unwrap().to_owned();
+        let key = format!("_{account}_{device_id}_m.call");
+        let own = json!({
+            "application": "m.call", "call_id": "", "scope": "m.room",
+            "device_id": device_id, "membershipID": format!("{account}:{device_id}"),
+            "expires": 14_400_000,
+            "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+            "foci_preferred": [],
+        });
+        ui.request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/state/{MEMBERSHIP}/{}",
+                    urlencode(&key)
+                ),
+                query: None,
+                body: Some(own),
+            },
+        )
+        .await;
+        let stream = ui
+            .subscribe::<p::Call>(
+                Some(account),
+                p::calls::CallParams {
+                    room_id: room_id.to_owned(),
+                    widget_id: WIDGET.to_owned(),
+                    url: "https://call.example.org/".to_owned(),
+                    answering: None,
+                    launch: None,
+                },
+            )
+            .await;
+        let call_id = ui.replica(stream).values[0]["callId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let call = Self {
+            account: account.to_owned(),
+            device_id,
+            room_id: room_id.to_owned(),
+            stream,
+            call_id,
+        };
+        call.ask(ui, "loaded", "content_loaded", json!({})).await;
+        for (action, response) in [
+            (
+                "capabilities",
+                json!({ "capabilities": [
+                    format!("org.matrix.msc3819.send.to_device:{CALL_KEY}"),
+                    format!("org.matrix.msc3819.receive.to_device:{CALL_KEY}"),
+                    format!("org.matrix.msc2762.receive.state_event:{MEMBERSHIP}"),
+                    "org.matrix.msc2762.receive.state_event:m.room.member",
+                ] }),
+            ),
+            ("notify_capabilities", json!({})),
+        ] {
+            let mut reply = ui
+                .wait(stream, action, |r| {
+                    to_widget(r)
+                        .into_iter()
+                        .find(|m| m["api"] == "toWidget" && m["action"] == action)
+                })
+                .await;
+            reply["response"] = response;
+            call.say(ui, reply.to_string()).await;
+        }
+        call
+    }
+
+    async fn say(&self, ui: &mut Ui, message: String) {
+        ui.request::<p::CallFromWidget>(
+            Some(&self.account),
+            p::calls::FromWidgetParams {
+                call_id: self.call_id.clone(),
+                message,
+            },
+        )
+        .await;
+    }
+
+    async fn ask(&self, ui: &mut Ui, id: &str, action: &str, data: Value) {
+        let message = json!({
+            "api": "fromWidget", "widgetId": WIDGET, "requestId": id,
+            "action": action, "data": data,
+        });
+        self.say(ui, message.to_string()).await;
+    }
+
+    /// Sends the media key `index` to another device in the call, and says
+    /// whether it was left out.
+    async fn leaves_out(&self, ui: &mut Ui, other: &InCall, index: u64) -> bool {
+        let content = json!({
+            "room_id": self.room_id,
+            "member": { "claimed_device_id": self.device_id },
+            "keys": { "index": index, "key": "k" },
+        });
+        let id = format!("key-{index}");
+        let messages = json!({ &other.account: { &other.device_id: content } });
+        self.ask(
+            ui,
+            &id,
+            "send_to_device",
+            json!({ "type": CALL_KEY, "encrypted": true, "messages": messages }),
+        )
+        .await;
+        let answer = answer_to(ui, self.stream, &id).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+        answer["omitted"][&other.account] == json!([other.device_id])
+    }
+
+    fn has_key(r: &support::Replica, index: u64) -> bool {
+        to_widget(r).iter().any(|m| {
+            m["action"] == "send_to_device" && m["data"]["content"]["keys"]["index"] == index
+        })
+    }
+}
+
+/// An encrypted room of Alice's with one message from before anybody else came.
+async fn room_with_a_past(ui: &mut Ui, alice: &str) -> String {
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(alice),
+            CreateRoomParams {
+                request: json!({
+                    "name": "With a past",
+                    "initial_state": [{
+                        "type": "m.room.encryption", "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    super::joined_in_list(ui, alice, &room_id).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(alice), live_timeline(&room_id))
+        .await;
+    say(ui, alice, &room_id, "from before Bob").await;
+    ui.wait(timeline, "it to go", |r| {
+        state_of(r, "from before Bob")
+            .filter(Value::is_null)
+            .map(drop)
+    })
+    .await;
+    ui.unsubscribe(timeline);
+    room_id
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_is_held_for_somebody_whose_verified_identity_was_replaced() {
     let Some((homeserver, accounts)) = live() else {
@@ -190,7 +357,20 @@ async fn a_message_is_held_for_somebody_whose_verified_identity_was_replaced() {
                 .then_some(())
         }
     };
+    // In a call when it happens: the call goes on, and only Bob gets no key
+    // any more.
+    let alices_call = InCall::join(&mut ui, &alice, &room_id).await;
+    let bobs_call = InCall::join(&mut ui, &bob, &room_id).await;
+    let _ = alices_call.leaves_out(&mut ui, &bobs_call, 1).await;
+    ui.wait(bobs_call.stream, "a key from before", |r| {
+        InCall::has_key(r, 1).then_some(())
+    })
+    .await;
     reset(&mut ui).await;
+    assert!(
+        alices_call.leaves_out(&mut ui, &bobs_call, 2).await,
+        "a key went to Bob"
+    );
     say(&mut ui, &alice, &room_id, "the first held").await;
     ui.wait(timeline, "it to be held", held("the first held", &bob))
         .await;
@@ -221,6 +401,81 @@ async fn a_message_is_held_for_somebody_whose_verified_identity_was_replaced() {
     ui.wait(in_the_open, "it to go", sent("for everybody"))
         .await;
 
+    // An edit of what went before waits with them.
+    let (item_id, event_id) = {
+        let list = messages(&ui.replica(timeline).list);
+        let (item, _) = list
+            .iter()
+            .find(|(_, body)| *body == "to a new device too")
+            .unwrap();
+        let text = |field: &str| item[field].as_str().unwrap().to_owned();
+        (text("id"), text("eventId"))
+    };
+    let edited = ui
+        .request::<p::TimelineEdit>(
+            Some(&alice),
+            EditParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id,
+                content: json!({ "msgtype": "m.text", "body": "edited meanwhile" }),
+                mentions: None,
+                edit_id: None,
+            },
+        )
+        .await;
+    assert_eq!(edited.event_id, None, "the edit went out");
+
+    // An invitation goes, the keys of the room's past do not.
+    let past = room_with_a_past(&mut ui, &alice).await;
+    let held_history = ui
+        .subscribe::<p::HeldHistoryStream>(
+            Some(&alice),
+            RoomParams {
+                room_id: past.clone(),
+            },
+        )
+        .await;
+    let invited = ui
+        .request::<p::RoomInvite>(
+            Some(&alice),
+            MemberActionParams {
+                room_id: past.clone(),
+                user_id: bob.clone(),
+                reason: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(
+            invited.history,
+            Some(p::rooms::HistoryShare::IdentityReplaced)
+        ),
+        "{invited:?}"
+    );
+    ui.wait(held_history, "the past to wait for Bob", is(json!([bob])))
+        .await;
+    let member = MemberParams {
+        room_id: past.clone(),
+        user_id: bob.clone(),
+    };
+    let again = ui
+        .request::<p::RoomShareHistory>(Some(&alice), member.clone())
+        .await;
+    assert!(
+        matches!(again, p::rooms::HistoryShare::IdentityReplaced),
+        "{again:?}"
+    );
+    assert!(
+        !InCall::has_key(ui.replica(bobs_call.stream), 2),
+        "a call key went to Bob"
+    );
+    assert!(
+        ui.replica(alices_call.stream).ended.is_none(),
+        "the call goes on"
+    );
+
     // Alice sends them all the same: both go, in their order, and what comes
     // after them.
     ui.request::<p::UserGiveUpVerification>(
@@ -234,8 +489,41 @@ async fn a_message_is_held_for_somebody_whose_verified_identity_was_replaced() {
         ui.wait(timeline, text, sent(text)).await;
         ui.wait(bobs, text, sent(text)).await;
     }
+    ui.wait(bobs, "the edit", sent("edited meanwhile")).await;
     ui.wait(replaced, "nobody to be replaced", is(json!([])))
         .await;
+    // So do the key of the call and those of the room's past, by themselves.
+    ui.wait(bobs_call.stream, "the call key that waited", |r| {
+        InCall::has_key(r, 2).then_some(())
+    })
+    .await;
+    ui.unsubscribe(alices_call.stream);
+    ui.unsubscribe(bobs_call.stream);
+    ui.wait(held_history, "the past to wait for nobody", is(json!([])))
+        .await;
+    let went = ui
+        .request::<p::RoomShareHistory>(Some(&alice), member)
+        .await;
+    assert!(
+        matches!(went, p::rooms::HistoryShare::Sent { devices } if devices >= 1),
+        "{went:?}"
+    );
+    ui.request::<p::RoomJoin>(
+        Some(&bob),
+        JoinParams {
+            id_or_alias: past.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    super::joined_in_list(&mut ui, &bob, &past).await;
+    let bobs_past = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&past))
+        .await;
+    ui.wait(bobs_past, "Bob to read the past", |r| {
+        state_of(r, "from before Bob").map(drop)
+    })
+    .await;
     // They are as if never verified: another new identity holds nothing.
     let key = answer_passwords::<p::CryptoResetIdentity>(
         &mut ui,
@@ -258,6 +546,33 @@ async fn a_message_is_held_for_somebody_whose_verified_identity_was_replaced() {
     // The request goes through the very chat that is held.
     assert_eq!(verify(&mut ui, both, flows, true).await, room_id);
     reset(&mut ui).await;
+    // A vote shows no message of its own to be answered on: it is said not to
+    // have been sent, and holds nothing back.
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&alice), Empty {})
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&alice),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            content: json!({
+                "m.relates_to": { "rel_type": "m.reference", "event_id": event_id },
+                "org.matrix.msc3381.poll.response": { "answers": ["a"] },
+            }),
+            event_type: Some("org.matrix.msc3381.poll.response".to_owned()),
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    ui.wait(session, "the vote to be told of", |r| {
+        let dropped = r.value["dropped"].as_array()?;
+        (dropped.last()?["what"] == "vote" && dropped.last()?["identityReplaced"] == true)
+            .then_some(())
+    })
+    .await;
     say(&mut ui, &alice, &room_id, "the third held").await;
     ui.wait(timeline, "it to be held", held("the third held", &bob))
         .await;

@@ -152,6 +152,8 @@ export class SpaceWorld {
     backend.keyed('typingRooms', {}, []);
     backend.value('ownPresence', {}, { presence: 'online', disabled: false, untold: false });
     backend.onStream('typing', () => new ValueFixture<'typing'>(backend, []));
+    backend.onStream('replacedPeople', () => new ValueFixture<'replacedPeople'>(backend, []));
+    backend.onStream('heldHistory', () => new ValueFixture<'heldHistory'>(backend, []));
     backend.onStream('presence', () => new KeyedFixture<'presence'>(backend, 'userId', []));
     backend.onStream('room', ({ roomId }) => {
       const fixture = new ValueFixture<'room'>(backend, this.detailsOf(roomId));

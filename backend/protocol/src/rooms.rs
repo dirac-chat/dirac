@@ -579,7 +579,8 @@ pub struct InviteResult {
 
 /// What became of the keys of a room's encrypted history sent to a user, by
 /// `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
-/// `room.shareHistory` tries the others again.
+/// `room.shareHistory` tries the others again, and has what became of keys
+/// that waited (`identityReplaced`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
@@ -597,6 +598,11 @@ pub enum HistoryShare {
     /// Nothing was sent: why ("none of their devices can receive the keys",
     /// "the user is neither invited to nor in the room", ...).
     Failed { error: String },
+    /// The user verified this person by hand, and they have another identity
+    /// since: nothing was sent. The keys go by themselves once the person is
+    /// verified again or their verification given up
+    /// (`user.giveUpVerification`); `heldHistory` has for whom they wait.
+    IdentityReplaced,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

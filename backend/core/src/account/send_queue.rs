@@ -340,6 +340,17 @@ impl Waits {
         held_by.iter().any(|held| held.message == *message)
     }
 
+    /// Whether something of the room may be held for somebody's identity: also
+    /// what was held in an earlier run, whose reason is not kept here.
+    pub(super) fn waits_for_identity(&self, room_id: &RoomId) -> bool {
+        self.of(room_id).held_by.iter().any(|held| {
+            matches!(
+                held.reason,
+                None | Some(SendFailure::IdentityReplaced { .. })
+            )
+        })
+    }
+
     /// What the room's queue does now.
     pub(super) fn of(&self, room_id: &RoomId) -> RoomQueue {
         self.shown
@@ -627,6 +638,22 @@ fn waits_for_user(error: Option<&QueueWedgeError>) -> bool {
     )
 }
 
+/// Whether a send was refused because somebody in the room has another
+/// identity than the one the user verified (`replaced`).
+pub(super) fn waits_for_identity(error: &matrix_sdk::Error) -> bool {
+    matches!(
+        QueueWedgeError::from(error),
+        QueueWedgeError::IdentityViolations { .. }
+    )
+}
+
+/// Whether what failed with `error` and shows no message of its own stays in
+/// the queue: not for somebody's identity, as nothing on screen would say so
+/// or let the user answer.
+fn waits_unseen(error: Option<&QueueWedgeError>) -> bool {
+    waits_for_user(error) && !matches!(error, Some(QueueWedgeError::IdentityViolations { .. }))
+}
+
 /// What the queue holds from an earlier run: the content of each local echo
 /// of an event, and what each deletion deletes, by transaction ID, and the
 /// edits it holds: what each edits, the transaction ID of its own request
@@ -751,7 +778,7 @@ pub(super) async fn prepare(client: &Client) -> Queued {
         let mut failed = send_error.is_some_and(holds_room);
         if stale(handle.created_at, now) {
             if let Some(lost) = Lost::of(&room_id, &echo, true) {
-                if !waits_for_user(send_error) {
+                if !waits_unseen(send_error) {
                     match handle.abort().await {
                         Ok(true) => {
                             dropped += 1;
@@ -1379,6 +1406,8 @@ pub(super) struct Lost {
     pub event_id: Option<OwnedEventId>,
     /// It was tried until it was too old, rather than refused.
     pub gave_up: bool,
+    /// Somebody in the room has another identity than the verified one.
+    pub identity_replaced: bool,
 }
 
 impl Lost {
@@ -1395,6 +1424,13 @@ impl Lost {
             room_id: room_id.to_owned(),
             event_id,
             gave_up,
+            identity_replaced: matches!(
+                &echo.content,
+                LocalEchoContent::Event {
+                    send_error: Some(QueueWedgeError::IdentityViolations { .. }),
+                    ..
+                }
+            ),
         })
     }
 }
@@ -1428,7 +1464,11 @@ async fn drop_refused(active: &Active, queue: &matrix_sdk::send_queue::SendQueue
         let refused = send_error.is_some();
         let now = MilliSecondsSinceUnixEpoch::now();
         let lost = Lost::of(&room_id, &echo, !refused);
-        if waits_for_user(send_error.as_ref()) || (refused && lost.is_none()) {
+        let waits = match &lost {
+            Some(_) => waits_unseen(send_error.as_ref()),
+            None => refused || waits_for_user(send_error.as_ref()),
+        };
+        if waits {
             if send_error.as_ref().is_some_and(holds_room) {
                 held.entry(room_id)
                     .or_default()
@@ -1473,6 +1513,7 @@ pub(super) fn tell_dropped(active: &Active, lost: Lost) {
             room_id: lost.room_id.into(),
             event_id: lost.event_id.map(Into::into),
             gave_up: lost.gave_up,
+            identity_replaced: lost.identity_replaced,
         });
         if dropped.len() > MOST_DROPPED {
             dropped.remove(0);
@@ -2583,6 +2624,7 @@ mod tests {
                             room_id: "!hall:example.org".try_into().unwrap(),
                             event_id: None,
                             gave_up: false,
+                            identity_replaced: false,
                         };
                         together.wait();
                         tell_dropped(&active, lost);
@@ -2790,6 +2832,10 @@ mod tests {
             })
         );
         assert!(waits_for_user(Some(&replaced())));
+        // But for what shows no message to say so.
+        assert!(!waits_unseen(Some(&replaced())));
+        assert!(waits_unseen(Some(&QueueWedgeError::ExpiredAccessToken)));
+        assert!(waits_for_identity(&error()));
         assert!(holds_room(&replaced()));
         let waits = Waits::default();
         waits.hold(&room(), "m1".into(), failure(&error(), false));

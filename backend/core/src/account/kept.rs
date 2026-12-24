@@ -782,6 +782,7 @@ fn lost(pin: &KeptPin, gave_up: bool) -> Lost {
         room_id: pin.room.clone(),
         event_id: Some(pin.event.clone()),
         gave_up,
+        identity_replaced: false,
     }
 }
 

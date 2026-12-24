@@ -10,13 +10,16 @@
 //! they wait for nobody. A device of somebody's that is not verified holds
 //! nothing, and neither does anybody who never was verified by hand.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use futures_util::{StreamExt, future, stream};
+use futures_util::{FutureExt, StreamExt, stream};
 use matrix_sdk::{
-    QueueWedgeError, Room,
+    Client, QueueWedgeError, Room,
     encryption::identities::{IdentityUpdates, UserIdentity},
-    ruma::{OwnedUserId, UserId, events::StateEventType, serde::Raw},
+    ruma::{OwnedUserId, RoomId, UserId, events::StateEventType, serde::Raw},
     send_queue::{LocalEcho, LocalEchoContent},
     sync::{JoinedRoomUpdate, RoomUpdate, State},
 };
@@ -124,7 +127,8 @@ impl Active {
             loop {
                 let changed = tokio::select! {
                     update = identities.next() => match update {
-                        Some(update) => concerns(&update, &self.user_id, held),
+                        Some(Some(update)) => concerns(&update, &self.user_id, held),
+                        Some(None) => true,
                         None => return Ok(()),
                     },
                     update = updates.recv() => match update {
@@ -185,12 +189,44 @@ impl Active {
         Err(BackendError::bad_request(REPLACED))
     }
 
-    async fn identities(&self) -> Result<impl stream::Stream<Item = IdentityUpdates> + use<>> {
-        self.client
-            .encryption()
-            .user_identities_stream()
-            .await
-            .map_err(|e| BackendError::internal(format!("following the users' identities: {e}")))
+    /// Says, asked later and at once, whether nobody's identity was found
+    /// replaced since now.
+    pub(super) async fn no_identity_replaced(&self) -> Result<impl Fn() -> bool + use<>> {
+        let news = Mutex::new((Box::pin(identity_news(&self.client).await?), true));
+        Ok(move || {
+            let (identities, holds) = &mut *news.lock().unwrap();
+            while *holds && let Some(update) = identities.next().now_or_never() {
+                *holds = update.is_some_and(|update| {
+                    let mut all = update.new.values().chain(update.changed.values());
+                    !all.any(UserIdentity::was_replaced_after_verification)
+                });
+            }
+            *holds
+        })
+    }
+
+    /// What is learned of the users' identities from now on, for as long as
+    /// the account is logged in: `None` where something may have been missed,
+    /// as the store was opened anew.
+    pub(super) async fn identities(
+        &self,
+    ) -> Result<impl stream::Stream<Item = Option<IdentityUpdates>> + use<>> {
+        let news = Box::pin(identity_news(&self.client).await?);
+        let client = self.client.clone();
+        Ok(stream::unfold(
+            (client, news),
+            |(client, mut news)| async move {
+                if let Some(update) = news.next().await {
+                    return Some((Some(update), (client, news)));
+                }
+                loop {
+                    matrix_sdk::sleep::sleep(Duration::from_secs(1)).await;
+                    if let Ok(again) = identity_news(&client).await {
+                        return Some((None, (client, Box::pin(again))));
+                    }
+                }
+            },
+        ))
     }
 
     /// Has the messages held for an identity go again, in each room that
@@ -227,9 +263,22 @@ impl Active {
     }
 }
 
+/// What is learned of the users' identities from now on, until the store is
+/// opened anew.
+async fn identity_news(
+    client: &Client,
+) -> Result<impl stream::Stream<Item = IdentityUpdates> + use<>> {
+    client
+        .encryption()
+        .user_identities_stream()
+        .await
+        .map_err(|e| BackendError::internal(format!("following the users' identities: {e}")))
+}
+
 /// Sends what was held for somebody's identity once it waits for nobody any
-/// more: at the start, as the app may have closed just before, and whenever
-/// an identity changes. Runs for as long as the account is logged in.
+/// more: at the start, as the app may have closed just before, whenever an
+/// identity changes, and when somebody left. Runs for as long as the account
+/// is logged in.
 pub(super) async fn release_held(active: Arc<Active>) {
     // Before the first look, so that no change is missed.
     let identities = match active.identities().await {
@@ -239,22 +288,49 @@ pub(super) async fn release_held(active: Arc<Active>) {
             return;
         }
     };
+    let mut identities = std::pin::pin!(identities);
+    let mut rooms = active.client.subscribe_to_all_room_updates_shared();
+    let mut came = active.member_fetches.came.subscribe();
     if active.queue_gate.released().await.is_err() {
         return;
     }
-    active.send_what_was_held().await;
-    let own = active.user_id.clone();
-    // Whoever is verified again was replaced before, and a change of any of
-    // the others frees nothing.
-    let mut freed = std::pin::pin!(identities.filter(move |update| {
-        let known = |(user, identity): (&OwnedUserId, &UserIdentity)| {
-            *user == own || !identity.was_replaced_after_verification()
-        };
-        future::ready(update.new.iter().chain(&update.changed).any(known))
-    }));
-    while freed.next().await.is_some() {
+    let holds = |room_id: &RoomId| active.queue_gate.waits.waits_for_identity(room_id);
+    loop {
         active.send_what_was_held().await;
+        loop {
+            let freed = tokio::select! {
+                update = identities.next() => match update {
+                    Some(Some(update)) => frees(&update, &active.user_id),
+                    Some(None) => true,
+                    None => return,
+                },
+                update = rooms.recv() => match update {
+                    Ok(update) => update
+                        .joined
+                        .iter()
+                        .any(|(room_id, update)| changes_recipients(update) && holds(room_id)),
+                    Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Closed) => return,
+                },
+                of = came.recv() => match of {
+                    Ok(of) => holds(&of),
+                    Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Closed) => return,
+                },
+            };
+            if freed {
+                break;
+            }
+        }
     }
+}
+
+/// Whether what was learned of somebody's identity can free something: whoever
+/// is verified again was replaced before, and a change of any of the others
+/// frees nothing.
+fn frees(update: &IdentityUpdates, own: &UserId) -> bool {
+    let mut all = update.new.iter().chain(&update.changed);
+    all.any(|(user, identity)| user == own || !identity.was_replaced_after_verification())
 }
 
 #[cfg(test)]

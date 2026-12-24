@@ -325,11 +325,44 @@ await callSuite((check) => {
 
     await hold();
     await call.calls('refuse');
-    await question.getByRole('button', { name: '[[call.anyway]]', exact: true }).click();
+    await question.getByRole('button', { name: 'Join Anyway', exact: true }).click();
     await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
     await question.waitFor({ state: 'detached' });
     await call.joined();
   });
+
+  check(
+    'an identity replaced during a call leaves the call as it is',
+    inHarbor,
+    async (view, call) => {
+      const line = view.page.getByTestId('replaced-while-calling');
+      await call.calls('inCall', HARBOR, [ADA, BRAM]);
+      await call.start('Join Call');
+      const mark = await call.mark();
+      await view.world('setReplaced', HARBOR, [DOV]);
+      await view.page.waitForTimeout(300);
+      assert.equal(await line.count(), 0, 'Dov is not in the call');
+      await call.calls('inCall', HARBOR, [ADA, BRAM, DOV]);
+      await view.sees(line);
+      assert.ok((await line.innerText()).includes('Dov Ashby'));
+      await call.sees(true, 'the call is still seen');
+      await line.getByRole('button', { name: 'Verify Again', exact: true }).click();
+      await eventually(
+        async () => (await view.asked('verification.requestUser')).map(({ userId }) => userId),
+        [DOV]
+      );
+
+      // It goes along with the call to other rooms, above the bar.
+      await view.row('Garden Club').click();
+      await view.sees(view.message(RAIN));
+      await eventually(() => line.count(), 1);
+      await view.sees(line);
+      await line.getByRole('button', { name: '[[calling.anyway]]', exact: true }).click();
+      await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
+      await line.waitFor({ state: 'detached' });
+      assert.equal(await call.mark(), mark, 'it was one call all along');
+    }
+  );
 
   check('a call that cannot start says so', inHarbor, async (view, call) => {
     const trouble = view.page

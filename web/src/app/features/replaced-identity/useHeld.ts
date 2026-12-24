@@ -1,8 +1,7 @@
 import type { SendFailure } from '../../../backend/protocol.gen';
 import { useCommand } from '../../../backend/hooks';
-import { unwritten } from '../../utils/unwritten';
 import { useDoing } from '../person-card/useDoing';
-import { useCalled, useReplacedPeople } from './useReplaced';
+import { listed, useCalled, useReplacedPeople } from './useReplaced';
 
 const NOBODY: string[] = [];
 
@@ -23,8 +22,10 @@ export const useHeld = (roomId: string, reason: SendFailure | undefined) => {
   return {
     text:
       names.length === 1
-        ? unwritten('held.one', names[0])
-        : unwritten('held.more', names.length, ...names),
+        ? `Not sent. Dirac will send this once you verify ${names[0]}’s new identity. Send Anyway marks them as unverified in every room and may send other messages on hold.`
+        : `Not sent. Dirac will send this once you verify the new identities of ${listed(
+            names
+          )}. Send Anyway marks them all as unverified in every room and may send other messages on hold.`,
     problem,
     busy,
     sendAnyway: () => run(() => command('user.giveUpVerification', { userIds })),
