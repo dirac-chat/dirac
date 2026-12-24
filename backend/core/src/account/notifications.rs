@@ -862,14 +862,11 @@ async fn shield_known(
         }
     };
     let shield = now().await;
-    if shield != Some(Shield::Unsigned)
-        || !active
-            .told
-            .lock()
-            .unwrap()
-            .devices_asked
-            .insert(session.to_owned())
-    {
+    let ask = || {
+        let mut told = active.told.lock().unwrap();
+        told.asks_devices(sender, session, crate::util::now_ms())
+    };
+    if shield != Some(Shield::Unsigned) || !ask() {
         return shield;
     }
     // Finished also when it takes longer, for the next message.
@@ -1201,12 +1198,43 @@ pub(crate) struct Told {
     pub(crate) redacted: Recent<OwnedEventId>,
     /// The room keys whose senders' devices were asked for (`shield_known`).
     devices_asked: Recent<String>,
+    /// Whose devices were asked for in the last minute, and when.
+    askers: HashMap<OwnedUserId, u64>,
 }
 
 /// How many notifications `Told` keeps to send again.
 const SENT_KEPT: usize = 64;
 
+/// For how long someone's devices are not asked for again, whatever new keys
+/// they send with: notifications wait for the answer.
+const DEVICES_ASKED_MS: u64 = 60 * 1000;
+
 impl Told {
+    /// Whether the devices of `sender` are to be asked for now, for a message
+    /// under the key of `session`: once for each key, and once in
+    /// `DEVICES_ASKED_MS` for each person. Counts them as asked for if so.
+    fn asks_devices(&mut self, sender: &matrix_sdk::ruma::UserId, session: &str, now: u64) -> bool {
+        let lately = |at: &u64| *at <= now && now - at < DEVICES_ASKED_MS;
+        if self.askers.get(sender).is_some_and(lately)
+            || !self.devices_asked.insert(session.to_owned())
+        {
+            return false;
+        }
+        self.askers.retain(|_, at| lately(at));
+        self.askers.insert(sender.to_owned(), now);
+        true
+    }
+
+    /// Notes that an event of a room was redacted; whether that is news.
+    pub(crate) fn redact(&mut self, room_id: &RoomId, id: &EventId) -> bool {
+        self.redacted.insert((room_id.to_owned(), id.to_owned()))
+    }
+
+    /// Whether an event of a room is known redacted.
+    pub(crate) fn is_redacted(&self, room_id: &RoomId, id: &EventId) -> bool {
+        (self.redacted).contains(&(room_id.to_owned(), id.to_owned()))
+    }
+
     /// Whether a notification went out for the event.
     pub(crate) fn was_told(&self, id: &OwnedEventId) -> bool {
         self.told.contains(id)
@@ -2108,6 +2136,28 @@ mod tests {
         Newest, RoomId, Taken, Told, held_notification_was_read, is_mute, take_sent,
         take_sent_noting,
     };
+
+    /// Notifications wait for someone's devices once a minute at most, and
+    /// once for each of their keys.
+    #[test]
+    fn someones_devices_are_asked_for_now_and_then() {
+        use matrix_sdk::ruma::user_id;
+
+        let (ann, bo) = (user_id!("@ann:example.org"), user_id!("@bo:example.org"));
+        let mut told = Told::default();
+        let minute = super::DEVICES_ASKED_MS;
+        assert!(told.asks_devices(ann, "one", minute));
+        assert!(!told.asks_devices(ann, "one", minute));
+        for n in 0..100 {
+            assert!(!told.asks_devices(ann, &format!("new{n}"), minute + n));
+        }
+        assert!(told.asks_devices(bo, "bo", minute));
+        // A key left out then is asked for with a later message.
+        assert!(!told.asks_devices(ann, "one", 2 * minute));
+        assert!(told.asks_devices(ann, "new0", 2 * minute));
+        // The device's clock was set back.
+        assert!(told.asks_devices(ann, "back", 5));
+    }
 
     /// A banner waiting to be shown whose event left the cache is shown only
     /// for what the homeserver gives now: not for someone the account ignored
