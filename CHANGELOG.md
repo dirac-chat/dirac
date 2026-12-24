@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a room with many thousands of members, messages no longer slow Dirac down while the member list is open. It read the whole list again for every one.
 - A space no longer looks empty when Dirac cannot read which rooms are in it for a moment. It keeps the rooms it had, and is read again soon after.
 - A room's emoji packs are up to date again when Dirac missed part of the room right after you opened it. A change made meanwhile did not show until much later.
+- With many open invitations, Dirac asks your homeserver about a few of them at a time when it starts. It asked about all of them at once, which could hold up everything else.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

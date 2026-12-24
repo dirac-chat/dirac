@@ -67,7 +67,7 @@ use matrix_sdk::{
 use matrix_sdk_base::{QueueWedgeError, RoomInfoNotableUpdateReasons};
 use matrix_sdk_ui::{room_list_service::RoomListLoadingState, sync_service::State as SyncState};
 use serde_json::Value;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast::error::RecvError};
 
 use super::{Active, room::MembersFor, stall::Reach};
 use crate::error::{Context, Result};
@@ -141,6 +141,9 @@ const DOUBT_RETRIES: [Duration; 3] = [
 const INVITED: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const INVITED: Duration = Duration::from_millis(50);
+/// How many invitations the homeserver is asked about at a time: an account
+/// can have hundreds open, and each start asks about them all.
+const INVITATIONS_AT_ONCE: usize = 4;
 
 /// What the questions about the account's membership keep between them,
 /// whatever started them: the UI, a refused command, a doubt, or a pass.
@@ -157,6 +160,8 @@ pub(crate) struct Checks {
     /// Rooms a question is asked about again and again for
     /// (`Active::settle_retrying`): one such run per room.
     retrying: HashSet<OwnedRoomId>,
+    /// The turns of the questions about invitations ([`INVITATIONS_AT_ONCE`]).
+    invitations: Arc<Semaphore>,
     #[cfg(test)]
     clock: Option<Instant>,
 }
@@ -203,6 +208,7 @@ impl Default for Checks {
             limited_until: None,
             apart: APART,
             retrying: HashSet::new(),
+            invitations: Arc::new(Semaphore::new(INVITATIONS_AT_ONCE)),
             #[cfg(test)]
             clock: None,
         }
@@ -844,6 +850,14 @@ impl Active {
         };
         let mut waits = DOUBT_RETRIES.iter();
         while open(room) {
+            let turn = match swept {
+                true => self.invitation_turn(room).await,
+                false => None,
+            };
+            // Settled while it waited.
+            if !open(room) {
+                return;
+            }
             match self.settle(room, swept, false).await {
                 Ok(Settled::Recorded(..)) => return,
                 Ok(_) => {}
@@ -854,13 +868,35 @@ impl Active {
             let Some(wait) = waits.next() else {
                 return;
             };
+            drop(turn);
             sleep(*wait).await;
+        }
+    }
+
+    /// Waits for a question about the invitation to `room` to have its turn
+    /// ([`INVITATIONS_AT_ONCE`]), held for as long as what this returns. None
+    /// is needed once the room is in doubt: that is asked about at once.
+    async fn invitation_turn(&self, room: &Room) -> Option<OwnedSemaphorePermit> {
+        let turns = self.checks().invitations.clone();
+        let mut info = room.subscribe_info();
+        let in_doubt = async {
+            while room.membership_doubt().is_none() {
+                if info.next().await.is_none() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            () = in_doubt => None,
+            turn = turns.acquire_owned() => turn.ok(),
         }
     }
 
     /// Asks about every room in doubt, and every invitation: one may be a late
     /// sync response put over a join before rooms in doubt were kept. Each
-    /// room on its own, so that one slow answer holds up no other room, and
+    /// room on its own, so that one slow answer holds up no other room in
+    /// doubt, and the invitations a few at a time ([`INVITATIONS_AT_ONCE`]);
     /// each kept with the account's tasks, so that none outlives the session
     /// to record an answer after it ended.
     fn sweep_memberships(self: &Arc<Self>) {
@@ -3308,6 +3344,50 @@ mod tests {
         }
         assert_eq!(f.room(YARD).state(), RoomState::Invited);
         assert_eq!(f.asked(), ["ask yard"]);
+        f.end().await;
+    }
+
+    /// An account with many open invitations asks about each, but not about
+    /// all of them at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn many_invitations_are_asked_about_a_few_at_a_time() {
+        const GUESTS: usize = 20;
+        let (now, most) = (AtomicUsize::new(0), Arc::new(AtomicUsize::new(0)));
+        let asked = Arc::new(Mutex::new(BTreeSet::new()));
+        let (seen, counted) = (asked.clone(), most.clone());
+        let answers = move |received: &Received| {
+            let guest = (0..GUESTS).map(|n| format!("guest{n}")).find(|name| {
+                received.path.contains(&format!("{name}%3A"))
+                    || received.path.contains(&format!("{name}:"))
+            })?;
+            if !received.path.contains("/state/m.room.member/") {
+                return None;
+            }
+            counted.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(Duration::from_millis(40));
+            now.fetch_sub(1, SeqCst);
+            seen.lock().unwrap().insert(guest);
+            Some((
+                200,
+                json!({
+                    "type": "m.room.member", "sender": "@frank:example.org", "state_key": ME,
+                    "event_id": "$invite", "origin_server_ts": 5,
+                    "content": { "membership": "invite" },
+                }),
+            ))
+        };
+        let f = account_with(&[HALL], |_| nothing(), |_| listing(&[HALL]), answers).await;
+        for n in 0..GUESTS {
+            f.sync(&format!("!guest{n}:example.org"), invitation())
+                .await;
+        }
+        f.active.sweep_memberships();
+        until("every invitation to be asked about", || {
+            asked.lock().unwrap().len() == GUESTS
+        })
+        .await;
+        let most = most.load(SeqCst);
+        assert!(most <= INVITATIONS_AT_ONCE, "{most} at once");
         f.end().await;
     }
 
