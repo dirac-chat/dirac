@@ -271,6 +271,9 @@ export const say = async (page, text) => {
     await page.keyboard.type(text);
     typed = (await composer.innerText()).trim();
     if (typed === text) return true;
+    // A question may have come over it: a click answers that, where the suite
+    // says how, and gives the composer the focus again.
+    await composer.click({ timeout: 5_000 }).catch(() => {});
     // Part of it may have gone in: start over from an empty composer.
     await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.press('Backspace');
