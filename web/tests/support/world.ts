@@ -278,7 +278,7 @@ export class World {
 
   private searchIndex?: ValueFixture<'searchIndex'>;
   /** Searches asked while they are held back (`holdSearches`). */
-  private heldSearches?: (() => void)[];
+  private heldSearches?: { index: boolean; release: () => void }[];
   /** What each room's messages that changed since the start are told by. */
   private readonly changes = new Map<string, ValueFixture<'eventChanges'>>();
 
@@ -1001,17 +1001,17 @@ export class World {
     );
   }
 
-  private async searchReleased(): Promise<void> {
+  private async searchReleased(index: boolean): Promise<void> {
     const held = this.heldSearches;
     if (!held) return;
     await new Promise<void>((resolve) => {
-      held.push(resolve);
+      held.push({ index, release: resolve });
     });
   }
 
   /** What this device's index finds, in one page. */
   private async searchIndexed(rooms: string[], words: string): Promise<SearchPage> {
-    await this.searchReleased();
+    await this.searchReleased(true);
     const { stamp } = this.searchIndex!.get();
     return {
       results: this.said(rooms, words).map((event) => ({ event, reactions: [] })),
@@ -1020,7 +1020,7 @@ export class World {
   }
 
   private async search(body: JsonValue | undefined): Promise<JsonValue> {
-    await this.searchReleased();
+    await this.searchReleased(false);
     const { search_term: term, filter } = (
       body as {
         search_categories: { room_events: { search_term: string; filter: { rooms: string[] } } };
@@ -2188,7 +2188,12 @@ export class World {
   releaseSearches() {
     const held = this.heldSearches;
     this.heldSearches = undefined;
-    held?.forEach((release) => release());
+    held?.forEach(({ release }) => release());
+  }
+
+  /** The index answers; what the homeserver is asked stays held back. */
+  releaseIndexSearches() {
+    this.heldSearches?.forEach(({ index, release }) => index && release());
   }
 
   /** A room's timelines show what changes only so many ms later, `null`: never. */
@@ -2365,6 +2370,7 @@ export type WorldControl = Pick<
   | 'indexRooms'
   | 'holdSearches'
   | 'releaseSearches'
+  | 'releaseIndexSearches'
   | 'resume'
   | 'uploaded'
   | 'attachments'
@@ -2448,6 +2454,7 @@ export const controlOf = (world: World): WorldControl => ({
   indexRooms: world.indexRooms.bind(world),
   holdSearches: world.holdSearches.bind(world),
   releaseSearches: world.releaseSearches.bind(world),
+  releaseIndexSearches: world.releaseIndexSearches.bind(world),
   resume: world.resume.bind(world),
   uploaded: world.uploaded.bind(world),
   attachments: world.attachments.bind(world),
