@@ -38,10 +38,12 @@ const currentPath = (stored: unknown): Path | undefined => {
 export const currentNavToActivePath = (stored: unknown): NavToActivePath => {
   const paths: NavToActivePath = new Map();
   if (!isObject(stored)) return paths;
-  Object.entries({ home: stored.direct, ...stored }).forEach(([navId, value]) => {
+  Object.entries(stored).forEach(([navId, value]) => {
     const path = navId === 'direct' || navId === 'inbox' ? undefined : currentPath(value);
     if (path) paths.set(navId, path);
   });
+  const fromDirect = currentPath(stored.direct);
+  if (fromDirect && !paths.has('home')) paths.set('home', fromDirect);
   return paths;
 };
 
