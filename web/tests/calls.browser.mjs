@@ -77,11 +77,20 @@ await callSuite((check) => {
     await view.row('Garden Club').click();
     await view.sees(view.message(RAIN));
     const row = view.page.getByRole('link', { name: 'Voice Deck' });
-    await row.click();
+    const { x, y, width, height } = await row.boundingBox();
+    await view.page.mouse.move(x + width / 2, y + height / 2);
+    const press = async (clickCount) => {
+      await view.page.mouse.down({ clickCount });
+      await view.page.mouse.up({ clickCount });
+    };
+    await press(1);
     await view.sees(view.button('Join'));
-    await row.click({ clickCount: 2 });
+    await press(2);
+    await view.page.waitForTimeout(200);
+    assert.deepEqual(await call.calls('starts'), [], 'the second press joins nothing');
+    await press(1);
     await call.joined();
-    assert.equal((await call.calls('starts')).length, 1, 'the first press of the next one joins');
+    assert.equal((await call.calls('starts')).length, 1, 'a press on the open room joins');
   });
 
   check('the call of a room says what it does, by keyboard too', inHarbor, async (view, call) => {
@@ -214,8 +223,7 @@ await callSuite((check) => {
     await call.calls('inCall', HARBOR, [ADA, BRAM]);
     await call.start('Join Call');
     await call.on((screen, who) => screen.person(who), BRAM);
-    // The bar looks for new tiles when the people in the call change.
-    await call.calls('inCall', HARBOR, [ADA, BRAM, ME]);
+    // Nothing else changes: the call shows somebody later than the room knows of them.
     await call.on((screen, who) => screen.speak(who, true), BRAM);
     await view.sees(call.bar.getByText('Bram Tenfold', { exact: false }), 'Bram speaks');
     await call.on((screen, who) => screen.speak(who, false), BRAM);

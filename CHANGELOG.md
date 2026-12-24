@@ -140,6 +140,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a browser, closing or reloading the tab during a call asks first. It ended the call at once.
 - A double click on a voice room in the list only opens it. It also joined the room's call, with your microphone on.
 - When a call ends because your Dirac server's call relay cannot be reached, Dirac says so on whatever page you are. Only the call's own room did.
+- The call bar names everybody who speaks. Somebody whose picture came up a little after they joined could be missing.
+- A call that failed stays, with what went wrong and Retry, until you close it. It could vanish after a few seconds.
 
 ### Writing messages
 
