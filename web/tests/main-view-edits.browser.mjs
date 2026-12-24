@@ -100,6 +100,24 @@ const startPhoneEdit = async (view, more) => {
   await view.page.keyboard.insertText(more);
   await eventually(() => wordsIn(view.composer), `${PIER}${more}`);
 };
+/** Many messages come after those of the room, which are then further back than what is loaded. */
+const writeOn = async (view) => {
+  const more = Array.from({ length: 400 }, (_, index) => ({
+    id: `$later-${index}`,
+    sender: '@bram:example.org',
+    text: `Later ${index}`,
+  }));
+  const before = await view.page.evaluate(
+    (roomId) =>
+      /** @type {any} */ (window).world
+        .eventsOf(roomId)
+        .map(({ id, sender, isOwn, body, ts }) => ({ id, sender, isOwn, body, ts })),
+    HARBOR
+  );
+  await view.world('history', HARBOR, [...before, ...more], 30);
+  // The app loads what is further back by itself.
+  await view.world('hold', 'timeline.paginate');
+};
 const edits = async (view) =>
   (await view.asked('timeline.edit')).map(({ itemId, content }) => [itemId, content.body]);
 const stored = (view) =>
@@ -238,21 +256,7 @@ mainViewSuite((check) => {
     await opened(view, 'Harbor Plans');
     await startEdit(view, PIER, ' at two');
     await go(view, 'Trail Notes');
-    const more = Array.from({ length: 400 }, (_, index) => ({
-      id: `$later-${index}`,
-      sender: '@bram:example.org',
-      text: `Later ${index}`,
-    }));
-    const before = await page.evaluate(
-      (roomId) =>
-        /** @type {any} */ (window).world
-          .eventsOf(roomId)
-          .map(({ id, sender, isOwn, body, ts }) => ({ id, sender, isOwn, body, ts })),
-      HARBOR
-    );
-    await view.world('history', HARBOR, [...before, ...more], 30);
-    // The app loads what is further back by itself.
-    await view.world('hold', 'timeline.paginate');
+    await writeOn(view);
     await go(view, 'Harbor Plans');
     await waiting(view);
     await view.sees(view.message('Later 399'));
@@ -278,6 +282,55 @@ mainViewSuite((check) => {
     await view.world('release', 'timeline.paginate');
     assert.deepEqual(await stored(view), []);
   });
+
+  const GONE = 'The original message is no longer available.';
+  check('one whose message is gone from the homeserver gives its words', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    await go(view, 'Trail Notes');
+    await writeOn(view);
+    await view.world('remove', HARBOR, '$pier');
+    await go(view, 'Harbor Plans');
+    await waiting(view);
+    await view.button('Resume editing').click();
+    await page.getByText(`${GONE} Your text is now in the message box.`, { exact: true }).waitFor();
+    await eventually(() => wordsIn(view.composer), `${PIER} at two`);
+    await view.sees(view.message('Later 399'));
+    assert.equal(await waits(view).count(), 0);
+    assert.equal(await page.getByText('The message could not be found.').count(), 0);
+    assert.deepEqual(await stored(view), []);
+    await view.world('release', 'timeline.paginate');
+  });
+
+  /** An edit as it is stored, without a word in it. */
+  const wordless = [
+    `dirac.draft.edit:"${ME}" ${JSON.stringify([HARBOR, null, 'sign-in-1'])}`,
+    JSON.stringify([
+      {
+        eventId: '$lost',
+        before: '',
+        text: [{ type: 'paragraph', children: [{ text: ' ' }] }],
+      },
+    ]),
+  ];
+  check(
+    'and says nothing of them where there are none',
+    {
+      at,
+      before: ({ context }) =>
+        context.addInitScript(([key, value]) => localStorage.setItem(key, value), wordless),
+    },
+    async (view) => {
+      const { page } = view;
+      await opened(view, 'Harbor Plans');
+      await waiting(view);
+      await view.button('Resume editing').click();
+      await page.getByText(GONE, { exact: true }).waitFor();
+      assert.equal(await wordsIn(view.composer), '');
+      assert.equal(await waits(view).count(), 0);
+    }
+  );
 
   check('asked for where its message is, it takes the keys at once', { at }, async (view) => {
     const { page } = view;
