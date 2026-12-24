@@ -2145,6 +2145,12 @@ export class World {
     index?.set({ ...index.get(), withheld: rooms });
   }
 
+  /** This device indexes messages, and still opens its index: `indexRooms` ends that. */
+  openIndex() {
+    const index = this.searchIndex;
+    index?.set({ ...index.get(), enabled: true, unavailable: 'opening', roomsKnown: false });
+  }
+
   /** This device indexes messages, and has all of these rooms. */
   indexRooms(roomIds: string[]) {
     const index = this.searchIndex;
@@ -2160,6 +2166,8 @@ export class World {
     index?.set({
       ...index.get(),
       enabled: true,
+      unavailable: undefined,
+      roomsKnown: true,
       rooms: roomIds.map((roomId) => ({
         roomId,
         messages: this.room(roomId).events.length,
@@ -2353,6 +2361,7 @@ export type WorldControl = Pick<
   | 'refuseThreads'
   | 'interrupt'
   | 'withhold'
+  | 'openIndex'
   | 'indexRooms'
   | 'holdSearches'
   | 'releaseSearches'
@@ -2435,6 +2444,7 @@ export const controlOf = (world: World): WorldControl => ({
   refuseThreads: world.refuseThreads.bind(world),
   interrupt: world.interrupt.bind(world),
   withhold: world.withhold.bind(world),
+  openIndex: world.openIndex.bind(world),
   indexRooms: world.indexRooms.bind(world),
   holdSearches: world.holdSearches.bind(world),
   releaseSearches: world.releaseSearches.bind(world),

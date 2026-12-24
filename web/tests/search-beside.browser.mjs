@@ -735,6 +735,9 @@ const run = async () => {
     ].map((name) => menu.getByText(name, { exact: true }).waitFor(PATIENCE))
   );
   assert.equal(await menu.getByText(/encrypted rooms only/).count(), 0);
+  // The menu gets its people ready a moment after it opens, sooner than a
+  // person gets to them.
+  await p.waitForTimeout(1_000);
   await menu.getByText('From a person', { exact: true }).click();
   const picker = p.getByTestId('search-pick');
   await picker.waitFor(PATIENCE);

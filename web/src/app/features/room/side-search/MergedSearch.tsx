@@ -664,6 +664,25 @@ export function MergedSearch({
   // effects: a second render binds to it.
   const [bound, setBound] = useState(!restored);
   const holding = useRef(!!restored);
+  /** The row the list keeps where it stands on the screen as rows come in. */
+  const heldRow = useRef<PlaceAnchor | undefined>(undefined);
+  /** The row under the pointer, when it is over the list. */
+  const pointedRow = useRef<string | undefined>(undefined);
+  const rowToHold = (scroll: HTMLElement): PlaceAnchor | undefined => {
+    const pointed = pointedRow.current && rowOf(scroll, pointedRow.current);
+    if (pointed) {
+      return {
+        eventId: pointedRow.current as string,
+        offset: pointed.getBoundingClientRect().top - scroll.getBoundingClientRect().top,
+      };
+    }
+    return topRow(scroll);
+  };
+  /** The list is back on its place: that is what rows that come in now leave where it stands. */
+  const held = () => {
+    holding.current = false;
+    if (scrollRef.current) heldRow.current = rowToHold(scrollRef.current);
+  };
   // Stops a place being put back, when the search is asked again meanwhile.
   const stopHold = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
@@ -676,9 +695,7 @@ export function MergedSearch({
       holding.current = false;
       return undefined;
     }
-    stopHold.current = holdPlace(scroll, restored.scrollTop, restored.anchor, () => {
-      holding.current = false;
-    });
+    stopHold.current = holdPlace(scroll, restored.scrollTop, restored.anchor, held);
     return stopHold.current;
     // Once bound, as it mounts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -700,19 +717,22 @@ export function MergedSearch({
     if (!current.rows.some((row) => row.item.event.event_id === eventId)) {
       const side = released.next === undefined ? undefined : sides[released.next];
       if (side && side.hasNextPage && loadedPages < CURSOR_PAGES * 2) side.fetchNextPage();
-      else if (!side || answers[released.next as number] !== undefined) cursor.current = undefined;
+      // While the index still opens, the row may be one of those it will find.
+      else if (decided && (!side || answers[released.next as number] !== undefined)) {
+        cursor.current = undefined;
+      }
       return undefined;
     }
     const row = rowOf(scroll, eventId);
     if (!row) return undefined;
     holding.current = true;
     stopHold.current = holdPlace(scroll, undefined, { eventId, offset: 0 }, () => {
-      holding.current = false;
+      held();
       cursor.current = undefined;
     });
     return stopHold.current;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [released, shownVersion, loading, loadedPages, scrollRef, stale]);
+  }, [released, shownVersion, loading, loadedPages, scrollRef, stale, decided]);
 
   // Started again on the same words: read anew, a search still loading going
   // on, from its top; a place still being restored is given up. The rows
@@ -744,21 +764,6 @@ export function MergedSearch({
     if (publicOn) homeserver.refetch({ cancelRefetch: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [started, thisPlace]);
-
-  /** The row the list keeps where it stands on the screen as rows come in. */
-  const heldRow = useRef<PlaceAnchor | undefined>(undefined);
-  /** The row under the pointer, when it is over the list. */
-  const pointedRow = useRef<string | undefined>(undefined);
-  const rowToHold = (scroll: HTMLElement): PlaceAnchor | undefined => {
-    const pointed = pointedRow.current && rowOf(scroll, pointedRow.current);
-    if (pointed) {
-      return {
-        eventId: pointedRow.current as string,
-        offset: pointed.getBoundingClientRect().top - scroll.getBoundingClientRect().top,
-      };
-    }
-    return topRow(scroll);
-  };
 
   // Where the list is: written into the address as the cursor once
   // scrolling has rested, and kept for the way back to it.
@@ -878,9 +883,7 @@ export function MergedSearch({
     const kept = startedPlace.current === thisPlace ? undefined : placeOf(thisPlace);
     if (kept) {
       holding.current = true;
-      stopHold.current = holdPlace(scroll, kept.scrollTop, kept.anchor, () => {
-        holding.current = false;
-      });
+      stopHold.current = holdPlace(scroll, kept.scrollTop, kept.anchor, held);
     } else {
       holding.current = false;
       scroll.scrollTop = 0;

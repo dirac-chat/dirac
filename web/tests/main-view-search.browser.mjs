@@ -6,6 +6,7 @@ import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { message } from './support/mediaFiles.mjs';
 
 const TRAIL = '!trail:example.org';
+const HARBOR = '!harbor:example.org';
 const GUILD = '!guild:example.org';
 const at = `/home/${TRAIL}`;
 const inTrail = `rooms=${encodeURIComponent(TRAIL)}`;
@@ -70,6 +71,45 @@ const opened = async (view, world) => {
 };
 
 await mainViewSuite((check) => {
+  [
+    ['the homeserver found', 'note-200'],
+    ['the index found', 'pier-20'],
+  ].forEach(([who, id]) => {
+    check(
+      `opened at a row ${who}, the list is there also once the index has opened`,
+      {
+        at: `${at}?search=1&mode=unencrypted&term=note&at=%24${id}`,
+        world: [
+          ['change', HARBOR, { encrypted: true }],
+          ...Array.from({ length: 40 }, (_, index) => [
+            'push',
+            HARBOR,
+            message(`pier-${index + 1}`, { msgtype: 'm.text', body: `Pier note ${index + 1}` }),
+          ]),
+          ['openIndex'],
+        ],
+      },
+      async (view) => {
+        const { page } = view;
+        const row = page.locator(`[data-testid="search-result"][data-event-id="$${id}"]`);
+        const column = page.getByTestId('search-column');
+        const place = async () => (await view.atRest(row)).y - (await column.boundingBox()).y;
+        await page.getByTestId('search-result').first().waitFor();
+        await page.waitForTimeout(500);
+        const before = id === 'note-200' ? await place() : undefined;
+        await view.world('indexRooms', [HARBOR]);
+        await eventually(async () => (await rows(view)).includes('$pier-1'), true);
+        await view.sees(row);
+        await page.waitForTimeout(500);
+        const after = await place();
+        if (before !== undefined) {
+          assert.ok(Math.abs(after - before) <= 1, `from ${before} to ${after}`);
+        }
+        assert.ok(after > -2 && after < 300, `at the top of the list: ${after}`);
+      }
+    );
+  });
+
   [
     ['the homeserver searches', []],
     ['the index searches', indexed],
