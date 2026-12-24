@@ -15,6 +15,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room's emoji packs are up to date again when Dirac missed part of the room right after you opened it. A change made meanwhile did not show until much later.
 - With many open invitations, Dirac asks your homeserver about a few of them at a time when it starts. It asked about all of them at once, which could hold up everything else.
 - When your homeserver refuses to give out a room's missing messages, threads or members, Dirac no longer asks for them every minute while the room is open. It asks again once you have joined the room again.
+- Dirac uses less memory with many rooms: for the people the search offers you, it follows only the rooms you searched in, not every room.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

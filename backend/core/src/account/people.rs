@@ -6,9 +6,9 @@
 //! In a room the search index keeps, the index says who. The other rooms'
 //! latest events are in the SDK's event store: they are read from there the
 //! first time a room is asked for, and what the sync brings is added from
-//! then on. The first list needs only the rooms with the latest messages;
-//! the others, and everyone's names, are read behind it, before words are
-//! typed.
+//! then on; of a room nobody asked for nothing is kept. The first list needs
+//! only the rooms with the latest messages; the others, and everyone's names,
+//! are read behind it, before words are typed.
 //!
 //! A person is shown as they were in the room they were last active in, as a
 //! message of theirs there is: by the profile stored for the room, which
@@ -49,6 +49,12 @@ const AT_ONCE: usize = 8;
 const PROFILES: usize = 250;
 /// How many people are kept in memory over all rooms before all are let go.
 const MOST_KEPT: usize = 100_000;
+/// Of how many rooms it is kept who was active in them: those asked for
+/// longest ago go, and are read from the store again when asked for.
+#[cfg(not(test))]
+const MOST_ROOMS: usize = 2_000;
+#[cfg(test)]
+const MOST_ROOMS: usize = 250;
 
 /// Someone's name and picture in a room.
 #[derive(Debug, Default, PartialEq)]
@@ -64,6 +70,8 @@ struct Face {
 struct Latest {
     /// The room's stored events were read into it.
     read: bool,
+    /// The list it was last asked for, by `Kept::lists`.
+    asked: u64,
     wrote: HashMap<String, u64>,
     mentioned: HashMap<String, u64>,
     reacted: HashMap<String, u64>,
@@ -76,7 +84,10 @@ type Faces = HashMap<String, RoomFaces>;
 
 #[derive(Default)]
 struct Kept {
+    /// The rooms asked for ([`MOST_ROOMS`]).
     rooms: HashMap<String, Latest>,
+    /// How many lists were made.
+    lists: u64,
     faces: Faces,
     /// Raised when a stored profile may have changed: what was read before
     /// is not kept.
@@ -88,6 +99,8 @@ struct Kept {
 #[derive(Default)]
 pub(crate) struct People {
     kept: Mutex<Kept>,
+    /// Held by each list being made: no room is let go meanwhile.
+    listing: Arc<()>,
 }
 
 #[derive(Deserialize)]
@@ -172,6 +185,16 @@ impl Latest {
         raise(&mut self.wrote, said.sender, ts);
     }
 
+    /// When anyone was last active.
+    fn last(&self) -> u64 {
+        [&self.wrote, &self.mentioned, &self.reacted]
+            .into_iter()
+            .flat_map(HashMap::values)
+            .copied()
+            .max()
+            .unwrap_or_default()
+    }
+
     fn of(&self, kind: SuggestKind) -> Option<&HashMap<String, u64>> {
         match kind {
             SuggestKind::Senders => Some(&self.wrote),
@@ -207,8 +230,7 @@ impl People {
                     faces.remove(&member.state_key);
                 }
             }
-            if !timeline.is_empty() {
-                let latest = kept.rooms.entry(room_id.to_string()).or_default();
+            if let Some(latest) = kept.rooms.get_mut(room_id.as_str()) {
                 for event in timeline {
                     latest.note(event.raw().json().get());
                 }
@@ -230,6 +252,24 @@ impl People {
             preparing,
             ..Kept::default()
         };
+    }
+
+    /// Lets go of the rooms past [`MOST_ROOMS`] once a list is made, unless
+    /// another still is: the longest not asked for, then the longest quiet.
+    fn made(&self, listing: Arc<()>) {
+        let mut kept = self.kept.lock().unwrap();
+        drop(listing);
+        let over = kept.rooms.len().saturating_sub(MOST_ROOMS);
+        if over == 0 || Arc::strong_count(&self.listing) > 1 {
+            return;
+        }
+        let mut rooms: Vec<(u64, u64, String)> = (kept.rooms.iter())
+            .map(|(room, latest)| (latest.asked, latest.last(), room.clone()))
+            .collect();
+        rooms.sort_unstable();
+        for (_, _, room) in rooms.drain(..over) {
+            kept.rooms.remove(&room);
+        }
     }
 }
 
@@ -323,8 +363,10 @@ impl Active {
             Err(_) if indexed.is_empty() => Vec::new(),
             Err(error) => return Err(error.into()),
         };
+        let listing = self.people.listing.clone();
         self.read_stored(kind, others.clone(), most, &seen).await;
         seen.extend(self.active_in(kind, &others));
+        self.people.made(listing);
         Ok(each_once(seen))
     }
 
@@ -400,6 +442,13 @@ impl Active {
                     return;
                 }
             }
+            // What a sync brings while they are read is noted already.
+            {
+                let mut kept = self.people.kept.lock().unwrap();
+                for room in part {
+                    kept.rooms.entry(room.clone()).or_default();
+                }
+            }
             let mut reads = stream::iter(part.to_vec())
                 .map(|room| async move { (self.stored_events(&room).await, room) })
                 .buffer_unordered(AT_ONCE);
@@ -408,8 +457,11 @@ impl Active {
                     continue;
                 };
                 let mut kept = self.people.kept.lock().unwrap();
+                // Let go of meanwhile (`People::forget`): what came since is
+                // not in it, and it is read again the next time.
+                let whole = kept.rooms.contains_key(&room);
                 let latest = kept.rooms.entry(room).or_default();
-                latest.read = true;
+                latest.read = whole;
                 for event in events {
                     latest.note(&event);
                 }
@@ -419,7 +471,14 @@ impl Active {
 
     /// Who was active in `rooms`, as far as their events were read.
     fn active_in(&self, kind: SuggestKind, rooms: &[String]) -> Vec<LastActive> {
-        let kept = self.people.kept.lock().unwrap();
+        let mut kept = self.people.kept.lock().unwrap();
+        kept.lists += 1;
+        let list = kept.lists;
+        for room in rooms {
+            if let Some(latest) = kept.rooms.get_mut(room) {
+                latest.asked = list;
+            }
+        }
         rooms
             .iter()
             .filter_map(|room| Some((room, kept.rooms.get(room)?.of(kind)?)))
@@ -757,6 +816,56 @@ mod tests {
             .joined
             .insert(RoomId::parse(room_id).unwrap(), update);
         updates
+    }
+
+    /// Of a room nobody searched in nothing is collected, and only so many of
+    /// those searched in are kept, the latest asked for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_rooms_asked_for_are_kept_and_only_so_many() {
+        let (account, active, dir, _) = in_rooms(&[HALL, YARD]).await;
+        let kept = || {
+            let kept = active.people.kept.lock().unwrap();
+            kept.rooms.keys().cloned().collect::<Vec<String>>()
+        };
+        store_events(&active, HALL, vec![vec![message(CY, 10)]]).await;
+        for room in [HALL, YARD] {
+            let said = updates(room, Vec::new(), vec![message(ANN, 20)]);
+            active.people.take_in(&said);
+        }
+        assert!(kept().is_empty(), "nobody searched yet");
+
+        let senders = SuggestKind::Senders;
+        assert_eq!(asked(&active, senders, &[HALL], "").await, [CY]);
+        prepared(&active).await;
+        for room in [HALL, YARD] {
+            let said = updates(room, Vec::new(), vec![message(BO, 30)]);
+            active.people.take_in(&said);
+        }
+        assert_eq!(kept(), [HALL]);
+        assert_eq!(asked(&active, senders, &[HALL], "").await, [BO, CY]);
+        prepared(&active).await;
+
+        // More rooms than are kept: each is listed all the same, and the one
+        // asked for before them goes.
+        let many: Vec<String> = (0..MOST_ROOMS + 5)
+            .map(|n| format!("!r{n}:example.org"))
+            .collect();
+        for (n, room) in many.iter().enumerate() {
+            let said = message(&format!("@p{n}:example.org"), 100 + n as u64);
+            store_events(&active, room, vec![vec![said]]).await;
+        }
+        let found = active.seen_lately(senders, &many, None).await.unwrap();
+        assert_eq!(found.len(), many.len());
+        let left = kept();
+        assert_eq!(left.len(), MOST_ROOMS);
+        assert!(!left.iter().any(|room| room == HALL));
+        assert!(!left.contains(&many[0]), "the longest quiet went");
+        assert!(left.contains(&many[MOST_ROOMS]));
+        assert_eq!(asked(&active, senders, &[HALL], "").await, [CY]);
+
+        prepared(&active).await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Who wrote, was mentioned and reacted in a room the index does not
