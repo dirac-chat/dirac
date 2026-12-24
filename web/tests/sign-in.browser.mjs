@@ -338,6 +338,22 @@ await signInSuite((check) => {
   );
 
   check(
+    'a full Matrix ID signs in only at a homeserver with encryption',
+    {
+      start: {
+        servers: { 'example.org': {}, 'plain.example': { baseUrl: 'http://matrix.plain.example' } },
+      },
+    },
+    async (view) => {
+      await view.logIn('@robin:plain.example');
+      await eventually(() => view.alerts(), ['This server does not use a secure connection.']);
+      assert.deepEqual(await view.asked('auth.loginPassword'), []);
+      await view.logIn('@robin:example.org');
+      await view.inside();
+    }
+  );
+
+  check(
     'a homeserver looked up without encryption is signed in to once one chose to',
     { start: { servers } },
     async (view) => {

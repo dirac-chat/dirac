@@ -37,6 +37,7 @@ import {
 } from '../pageSignIns';
 import type { MadeSession } from '../addAccountAttempt';
 import { pathWithoutAddAccount } from '../addAccountPath';
+import { isWithoutEncryption } from '../withoutEncryption';
 import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerificationState';
 import {
@@ -284,6 +285,8 @@ const discoverOther = async (
     }
     throw new LoginFailure(LoginError.InvalidServer);
   }
+  // One without encryption is signed in to only where it was picked, and the user chose to.
+  if (isWithoutEncryption(info.baseUrl)) throw new LoginFailure(LoginError.NotSecure);
   if (!info.slidingSync) throw new LoginFailure(LoginError.UnsupportedServer);
 };
 
