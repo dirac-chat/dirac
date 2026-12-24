@@ -384,6 +384,16 @@ await check('a restart into the same version reloads nothing', TAB, async ({ pag
 await check('a dialog of the app that ended is gone', TAB, async ({ page, dialog, ask, until }) => {
   await ask({ kind: 'busy', title: 'Installing Dirac 2.1.0…', answered: true });
   await dialog.getByText('Installing Dirac 2.1.0…').waitFor();
+  await page.evaluate(() =>
+    window.playedApp.tell('updates-changed', {
+      label: 'Downloading Update…',
+      enabled: false,
+      version: '2.1.0',
+      downloading: true,
+    })
+  );
+  const tile = page.getByTestId('update-tab');
+  await until(() => tile.getAttribute('data-state'), 'downloading');
   await restart(page, true);
   // The app that starts answers its tab with an error at first.
   await page.evaluate(() => {
@@ -394,6 +404,8 @@ await check('a dialog of the app that ended is gone', TAB, async ({ page, dialog
   });
   await page.getByTestId('app-restart').waitFor({ state: 'detached' });
   await until(() => dialog.count(), 0);
+  // Not installed after all: the tile offers it again.
+  await until(() => tile.getAttribute('data-state'), 'available');
   // It hears that app again, and what it says.
   await page.waitForTimeout(2_500);
   await ask(OFFER);

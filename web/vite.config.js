@@ -151,9 +151,9 @@ process.env.VITE_BUILD_TIME = String(builtAt);
 const appBuild = !!process.env.TAURI_ENV_PLATFORM;
 const mobileBuild = ['android', 'ios'].includes(process.env.TAURI_ENV_PLATFORM ?? '');
 
-// Names the build to the pages that are open. The desktop app names only when
-// it was made, by which its browser tabs know that an update brought another
-// page (`src/app/state/appRestart.ts`); it has its own updates, not a site's.
+// Names the build to the pages that are open: a site's, a Dirac server's and
+// the desktop app's browser tabs, which so know that an update brought
+// another page (`src/app/state/appRestart.ts`, `webUpdate.ts`).
 function webBuildMetadata() {
   return {
     name: 'dirac-web-build',
@@ -162,17 +162,13 @@ function webBuildMetadata() {
       this.emitFile({
         type: 'asset',
         fileName: 'web-build.json',
-        source: JSON.stringify(
-          appBuild
-            ? { builtAt }
-            : {
-                commit: buildCommit,
-                version: appVersion,
-                protocol: PROTOCOL_VERSION,
-                builtAt,
-                retained: [],
-              }
-        ),
+        source: JSON.stringify({
+          commit: buildCommit,
+          version: appVersion,
+          protocol: PROTOCOL_VERSION,
+          builtAt,
+          retained: [],
+        }),
       });
     },
   };

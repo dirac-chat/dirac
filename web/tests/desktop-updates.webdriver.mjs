@@ -838,6 +838,10 @@ try {
     const reloaded = await page.evaluate(() => !('seenMeanwhile' in window));
     assert.equal(reloaded, now !== build, `the tab runs ${build}, the app has ${now}`);
     console.log(`the page the app serves is ${now === build ? 'the same' : 'another'}`);
+    // Nothing is left of the update, and the room is there.
+    await page.getByTestId('update-tab').waitFor({ state: 'detached', timeout: 30_000 });
+    await page.getByText('set the room name').first().waitFor(PATIENCE);
+    assert.equal(await page.getByTestId('not-loaded').count(), 0, 'part of the page is missing');
     if (shots) await page.screenshot({ path: join(shots, 'tab-after.png') });
     passed('the tab goes on by itself once the app is back, with what was typed in it');
   }

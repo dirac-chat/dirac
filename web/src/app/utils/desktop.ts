@@ -405,21 +405,26 @@ export type UpdatesItem = {
  */
 export const followUpdates = (onChange: (item: UpdatesItem) => void): (() => void) => {
   if (!appAnswers()) return () => undefined;
-  let heard = false;
+  let changes = 0;
   let stopped = false;
   const unlisten = appListen<UpdatesItem>('updates-changed', (payload) => {
-    heard = true;
+    changes += 1;
     onChange(payload);
   });
-  unlisten
-    .then(() => appCommand<UpdatesItem | null>('updates_item'))
-    .then((item) => {
-      // What came meanwhile is newer.
-      if (item && !heard && !stopped) onChange(item);
-    })
-    .catch(() => undefined);
+  const read = async () => {
+    const before = changes;
+    const item = await appCommand<UpdatesItem | null>('updates_item');
+    // What came meanwhile is newer.
+    if (item && changes === before && !stopped) onChange(item);
+  };
+  unlisten.then(read).catch(() => undefined);
+  // The app that started again says nothing of the update that ended it.
+  const stopMissed = onAppEventsMissed(() => {
+    read().catch(() => undefined);
+  });
   return () => {
     stopped = true;
+    stopMissed();
     unlisten.then((stop) => stop()).catch(() => undefined);
   };
 };
