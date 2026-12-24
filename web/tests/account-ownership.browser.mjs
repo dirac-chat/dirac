@@ -82,7 +82,8 @@ const step = async (name, body) => {
     const waiting = lines.find((line) => line.includes('waiting for')) ?? '';
     const now = mainPage ? await shown(mainPage).catch(() => ({})) : {};
     results.push(
-      `${name}: FAIL ${lines[0]} ${waiting.trim()} [page shows ${now.account} at ${now.path}]`
+      `${name}: FAIL ${lines.slice(0, 6).join(' ')} ${waiting.trim()} ` +
+        `[page shows ${now.account} at ${now.path}]`
     );
   }
 };
@@ -231,8 +232,11 @@ const run = async (context, page) => {
     await openMenu();
     await copyLink.click(PATIENCE);
     await copyLink.waitFor({ state: 'detached', ...PATIENCE });
-    const copied = await page.evaluate(() => Reflect.get(window, 'copiedSpace'));
-    assert.equal(copied?.split('?')[0], `https://matrix.to/#/${yard}`);
+    // The link names servers, which are asked for first.
+    await until(async () => {
+      const copied = await page.evaluate(() => Reflect.get(window, 'copiedSpace'));
+      assert.equal(copied?.split('?')[0], `https://matrix.to/#/${yard}`);
+    });
     await showsAccount(page, a.userId);
 
     await outsider.join(shed);
