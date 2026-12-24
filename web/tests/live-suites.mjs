@@ -91,6 +91,7 @@ const SUITES = {
   app: {},
   settings: {},
   'settings-sync': {},
+  'settings-views': {},
   'reply-keys': {},
   'backup-upload-retry': {},
   'timeline-details': {},
