@@ -1,5 +1,5 @@
 import type { AppBackend } from '../../../state/backend';
-import { isClaimed } from '../addAccountAttempt';
+import { isCanceled, isClaimed, pageSlot } from '../addAccountAttempt';
 
 let pending: Promise<string> | undefined;
 /** The account `pending` resolved to, once it did. */
@@ -19,25 +19,20 @@ export const usableForLogin = (backend: AppBackend, account: string): boolean =>
  * The pending account that logins run on. One is enough at a time: a login
  * that was started and abandoned is picked up again instead of piling up.
  * Asked again whenever the one held is no longer a blank login (another tab
- * signed in on it, or a sign-in on it failed and is being cleaned up).
+ * signed in on it, or a sign-in on it failed and is being cleaned up), or a
+ * sign-in is on its way there.
  */
 export const pendingAccount = (backend: AppBackend): Promise<string> => {
   if (
     pending &&
     pendingKey !== undefined &&
-    (!usableForLogin(backend, pendingKey) || isClaimed(pendingKey))
+    (!usableForLogin(backend, pendingKey) || isClaimed(pendingKey) || isCanceled(pendingKey))
   ) {
     pending = undefined;
     pendingKey = undefined;
   }
   if (!pending) {
-    const existing = backend.accounts
-      .all()
-      // Not one an Add Account attempt took: that is its own.
-      .find((account) => usableForLogin(backend, account.account) && !isClaimed(account.account));
-    const asked: Promise<string> = existing
-      ? Promise.resolve(existing.account)
-      : backend.client.request('accounts.beginLogin', {}).then((result) => result.account);
+    const asked = pageSlot(backend);
     pending = asked;
     asked.then(
       (account) => {

@@ -107,11 +107,13 @@
   "headers": {
     "app": {
       "X-Frame-Options": "DENY",
-      "X-Content-Type-Options": "nosniff"
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "same-origin"
     },
     "call": {
       "X-Frame-Options": "SAMEORIGIN",
-      "X-Content-Type-Options": "nosniff"
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "same-origin"
     }
   }
 }

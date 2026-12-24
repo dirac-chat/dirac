@@ -9,6 +9,7 @@ import {
   withOriginBaseUrl,
 } from '../pathUtils';
 import { withMoreSearchParams } from './addAccountPath';
+import { noteSsoDeparture } from './authHistory';
 import { rememberSsoAttempt } from './login/ssoAttempt';
 
 /** An account a login or registration signed in, or switched to. */
@@ -71,8 +72,9 @@ export const signInPagesFlow: AuthFlow = {
     // Back to the login page, which takes the token.
     returnUrl: (server, departure, hashRouter) =>
       appAddress(withMoreSearchParams(getLoginPath(server), { ssoAttempt: departure }), hashRouter),
-    depart: (departure, slot) => {
+    depart: (departure, slot, server) => {
       rememberSsoAttempt(slot);
+      noteSsoDeparture(departure, server);
       return true;
     },
     popup: false,

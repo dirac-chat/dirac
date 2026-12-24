@@ -191,6 +191,31 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - A room that got a new message after you read it shows as unread as soon as Dirac starts, also when your homeserver had not taken note of what you read before Dirac was closed. It looked read until Dirac was connected again, which takes a while on a poor connection.
 
+### Signing in
+
+- When you add an account by single sign-on, you can take as long as you need on the sign-in page. After ten minutes the sign-in was refused.
+- When you go back from a single sign-on page and then forward to it again, you can still finish the sign-in there. It was refused.
+- A single sign-on signs you in only at the homeserver you started it for. When the page it comes back to is for another one, Dirac says so.
+- When single sign-on cannot start, Dirac says why. The button did nothing.
+- When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
+- When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.
+- The email of a password reset, and the username, email and registration token of a registration link, no longer stay in the address and the history of your browser once they are in the form.
+- Before you sign in at a homeserver whose address does not use encryption, Dirac says so, and you choose whether to go on. It does the same when you type an address with `http://`, also if that leads to one that uses encryption. It asks once, and not for accounts you have. A homeserver on your own device is not asked about.
+- When a server names an address without encryption for its homeserver, Dirac says so and does not sign in there. The Android app did so already.
+- When you type a full Matrix ID of another homeserver to sign in, the page says at which homeserver it signs in.
+- A homeserver typed with a slash at its end is shown without it. When you add an account, you can pause after typing `https://`: the address was changed under your hands.
+- When you leave the page of a sign-in that is still on its way, by Back or by choosing another homeserver, Dirac opens your account once it is signed in. The sign-in page stayed as if nothing had come of it. When you send another sign-in or a registration as well, only that one opens, and the one before is signed out again. If the later one is refused, the one before opens after all, also a single sign-on your browser is still out for.
+- When you press a single sign-on button, it shows that the sign-on is starting, and nothing else on the page can be sent until your homeserver's page opens.
+- When you add an account and choose another homeserver while the window of a single sign-on is open, what you typed stays. It was lost.
+- When your homeserver asks for a step on a page of its own, such as a CAPTCHA, and you closed that page too early, you can open it again. Once you come back from that page, Dirac goes on by itself if you are done there, or when you press Continue.
+- In a browser that blocks all site data, Dirac no longer stays an empty page.
+- When the two passwords you typed to register or to reset your password differ, Dirac says so. The button did nothing.
+- On a phone, the keyboard no longer starts your username, a registration token or a password you have shown with a capital letter. A token pasted with spaces around it is taken, and password managers know the field in which your homeserver asks for your password again.
+- With the keyboard, you go on where you were when a sign-in, a registration or a password reset is refused or given up. The focus was lost.
+- The steps your homeserver asks for, such as a token or an email, can be gone through with the keyboard alone, and screen readers read out why a step was refused.
+- Screen readers name the dialogs of adding an account, of your homeserver's steps and of a password reset, and read out why a single sign-on was refused.
+- While an account you add is being signed in, also by single sign-on or a QR code, you can press Cancel or choose another homeserver. Only Escape and Back worked.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages

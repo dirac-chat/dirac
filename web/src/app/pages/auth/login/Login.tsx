@@ -24,6 +24,10 @@ import { TermsNotice } from '../TermsNotice';
 const NOT_HERE =
   'This sign-in was not started in this tab, or it ended. Start it again to sign in here.';
 
+/** What it says where the token is for another homeserver than the page's. */
+const NOT_THIS_SERVER =
+  'This sign-in was started at another homeserver. Start it again to sign in here.';
+
 const useLoginSearchParams = (searchParams: URLSearchParams): LoginPathSearchParams =>
   useMemo(
     () => ({
@@ -82,7 +86,12 @@ export function Login() {
 
   return (
     <Box direction="Column" gap="400">
-      {returned && <TokenLogin token={returned.token} ssoAttempt={returned.attempt} />}
+      {returned &&
+        (returned.server === lookedUpServer ? (
+          <TokenLogin token={returned.token} ssoAttempt={returned.attempt} />
+        ) : (
+          <LoginTokenError message={NOT_THIS_SERVER} />
+        ))}
       {refused && <LoginTokenError message={NOT_HERE} />}
       {info.passwordLogin && (
         <PasswordLoginForm

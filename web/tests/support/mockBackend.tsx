@@ -16,6 +16,8 @@ import {
 } from '../../src/backend/client';
 import {
   AccountSummary,
+  AskKind,
+  Asks,
   BackendError as BackendErrorData,
   Capability,
   Commands,
@@ -352,6 +354,11 @@ export class MockBackend {
 
   private nextFile = 1;
 
+  private nextAsk = 1;
+
+  /** What waits for the page's answer to a question, by the question's ID. */
+  private readonly asking = new Map<number, (answer: unknown) => void>();
+
   constructor(options: MockBackendOptions = {}) {
     this.account = options.account ?? '@me:example.org';
     this.latency = options.latency ?? 0;
@@ -549,6 +556,20 @@ export class MockBackend {
     return backendError('bad_request', `Not played here: ${what}`);
   }
 
+  /** Asks the page a question of the command `req`: its answer, or null when it gives up. */
+  ask<K extends AskKind>(
+    req: number,
+    kind: K,
+    data: Asks[K]['data'],
+  ): Promise<Asks[K]['answer'] | null> {
+    const id = this.nextAsk;
+    this.nextAsk += 1;
+    return new Promise((resolve) => {
+      this.asking.set(id, (answer) => resolve(answer as Asks[K]['answer'] | null));
+      this.deliver({ t: 'ask', id, req, kind, data });
+    });
+  }
+
   /** Sends a message to the page, as a real transport would: later, not now. */
   deliver(down: Down, client: Transport = this.transport) {
     setTimeout(() => {
@@ -602,6 +623,8 @@ export class MockBackend {
       }
       case 'answer':
         this.replies.push(up.result);
+        this.asking.get(up.id)?.(up.result);
+        this.asking.delete(up.id);
         break;
       case 'unsub': {
         const open = this.subscriptions.get(client)?.get(up.id);

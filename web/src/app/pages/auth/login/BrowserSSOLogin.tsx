@@ -6,6 +6,8 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
+import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
 import { SSOLogin, SSOProvider } from '../SSOLogin';
 import { LoginTokenError } from './TokenLogin';
 import type { LoggedIn, SsoAction } from '../../../../backend/protocol.gen';
@@ -34,6 +36,7 @@ const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.AlreadySignedIn]: undefined,
   [LoginError.UnsupportedServer]: 'Single sign-on in the browser is not available here.',
   [LoginError.Cancelled]: 'The sign-in in the browser did not finish. Try again.',
+  [LoginError.Replaced]: undefined,
   // Said with the reason, below.
   [LoginError.InAppUnavailable]: undefined,
   [LoginError.ServerNotAllowed]: undefined,
@@ -76,17 +79,20 @@ export function BrowserSSOLogin({
   // The provider picked while the user chooses where to sign on.
   const [choosing, setChoosing] = useState<{ idpId?: string }>();
 
+  const handOver = useHandOver();
   const [loginState, startLogin] = useAsyncCallback<
     LoggedIn,
     LoginFailure,
     [string | undefined, boolean]
   >(
     useCallback(
-      (idpId, inApp) =>
-        inApp
-          ? loginWithSsoInApp(backend, account, server, idpId, displayName, action)
-          : loginWithSso(backend, account, server, idpId, displayName, action),
-      [backend, account, server, displayName, action]
+      async (idpId, inApp) => {
+        const signOn = inApp ? loginWithSsoInApp : loginWithSso;
+        const result = await signOn(backend, account, server, idpId, displayName, action);
+        handOver(result);
+        return result;
+      },
+      [backend, account, server, displayName, action, handOver]
     )
   );
   const [inApp, setInApp] = useState(false);
@@ -99,6 +105,8 @@ export function BrowserSSOLogin({
   const switchFailure = useLoginComplete(
     loginState.status === AsyncStatus.Success ? loginState.data : undefined
   );
+  // While only the browser is waited for, another way may be taken.
+  useSignInUnderWay(loginState.status === AsyncStatus.Success && !switchFailure);
 
   let failure: string | undefined = switchFailure;
   if (loginState.status === AsyncStatus.Error) {
