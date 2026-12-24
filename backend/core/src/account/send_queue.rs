@@ -719,9 +719,11 @@ async fn waiting_edits(client: &Client) -> Vec<(OwnedRoomId, EditTarget, Option<
 }
 
 /// Holds the queue, keeps what is stale from being sent ([`STALE_AFTER`]),
-/// and returns what is left. Runs before anything opens a room's queue: a
-/// queue opened while the whole queue is enabled starts sending at once.
-pub(super) async fn prepare(client: &Client) -> Queued {
+/// and returns what is left, for [`take_over`]. Runs before anything opens a
+/// room's queue: a queue opened while the whole queue is enabled starts
+/// sending at once. None when the queue cannot be read: it stays held, and
+/// [`release`] reads it.
+pub(super) async fn prepare(client: &Client) -> Option<Queued> {
     let queue = client.send_queue();
     queue.set_enabled(false).await;
     queue.enable_upload_progress(true);
@@ -729,7 +731,7 @@ pub(super) async fn prepare(client: &Client) -> Queued {
     // Read before the echoes: an edit the queue puts into its message
     // meanwhile is then in that message's echo.
     let waiting = waiting_edits(client).await;
-    // Read again when that fails: unread, what is stale would be sent.
+    // Read again when that fails: mostly it passes at once.
     let mut again = READ_AGAIN.iter();
     let echoes = loop {
         match queue.local_echoes().await {
@@ -738,7 +740,7 @@ pub(super) async fn prepare(client: &Client) -> Queued {
                 tracing::warn!(%error, "could not read the send queue");
                 match again.next() {
                     Some(pause) => sleep(*pause).await,
-                    None => return Queued::default(),
+                    None => return None,
                 }
             }
         }
@@ -822,14 +824,53 @@ pub(super) async fn prepare(client: &Client) -> Queued {
     if dropped + given_up > 0 {
         tracing::info!(dropped, given_up, "queued requests older than seven days");
     }
-    kept
+    Some(kept)
 }
 
-/// Lets the queue send. The SDK only knows the rooms' state as the last run
-/// left it until the first sync tells, but it takes no member list from then
-/// as complete: what goes in an encrypted room asks for the room's members
-/// first, so that nobody removed meanwhile gets a key.
-pub(super) async fn release(active: Arc<Active>) {
+/// Makes what an earlier run left in the queue known to the account.
+pub(super) async fn take_over(active: &Active, queued: Queued) {
+    for (txn_id, content) in queued.events {
+        active.emoji.queued(&txn_id, content.clone());
+        active.timelines.was_queued(txn_id.as_str().into());
+        active.timelines.remember(&txn_id, content);
+    }
+    for (txn_id, redacts) in queued.redactions {
+        active.emoji.queued_redaction(&txn_id, &redacts);
+    }
+    for lost in queued.dropped {
+        tell_dropped(active, lost);
+    }
+    for (room_id, target, request, content) in queued.edits {
+        let known = match (&target, active.client.get_room(&room_id)) {
+            (EditTarget::Event(event_id), Some(room)) => edits_known_here(&room, event_id).await,
+            _ => HashSet::new(),
+        };
+        active.timelines.queue_edit(target, request, content, known);
+    }
+    for (txn_id, _) in queued.held_by.values().flatten() {
+        active.timelines.queued_edit_failed(txn_id.as_str(), true);
+    }
+    active.queue_gate.waits.hold_only(queued.held_by);
+}
+
+/// Lets the queue send, once it has been read when it could not be before
+/// (`unread`, see [`prepare`]): what is stale in it would go out. The SDK
+/// only knows the rooms' state as the last run left it until the first sync
+/// tells, but it takes no member list from then as complete: what goes in an
+/// encrypted room asks for the room's members first, so that nobody removed
+/// meanwhile gets a key.
+pub(super) async fn release(active: Arc<Active>, unread: bool) {
+    if unread {
+        let mut wait = Duration::from_secs(1);
+        let queued = loop {
+            sleep(wait).await;
+            if let Some(queued) = prepare(&active.client).await {
+                break queued;
+            }
+            wait = (wait * 2).min(Duration::from_secs(60));
+        };
+        take_over(&active, queued).await;
+    }
     // No wait for the run's first sync here: every message that would go in
     // plaintext asks the homeserver about its room first, and one to a room
     // the account left is refused by the homeserver. What older versions
@@ -2368,7 +2409,7 @@ mod tests {
             .await
             .expect("queued");
 
-        let queued = prepare(&active.client).await;
+        let queued = prepare(&active.client).await.expect("read");
         let held = queued.held_by[&hall]
             .iter()
             .map(|(message, since)| (message.as_str(), *since))
@@ -2568,13 +2609,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A queue that cannot be read at the first look of a start is read again,
-    /// so that what is in it from long ago is not taken for new.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_old_message_is_held_though_the_first_look_failed() {
+    /// An account that is closed, with a message from eight days ago in the
+    /// queue of a room, and its folder.
+    async fn with_an_old_message() -> (Arc<Active>, OwnedRoomId, std::path::PathBuf) {
         use matrix_sdk::{
-            ruma::{RoomId, events::room::message::RoomMessageEventContent},
-            store::SerializableEventContent,
+            ruma::events::room::message::RoomMessageEventContent, store::SerializableEventContent,
         };
         use serde_json::json;
 
@@ -2602,10 +2641,39 @@ mod tests {
             )
             .await
             .expect("queued");
+        (active, hall, dir)
+    }
+
+    /// A queue that cannot be read at the first look of a start is read again,
+    /// so that what is in it from long ago is not taken for new.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_old_message_is_held_though_the_first_look_failed() {
+        let (active, hall, dir) = with_an_old_message().await;
         active.client.send_queue().fail_next_reads(1);
-        let queued = prepare(&active.client).await;
+        let queued = prepare(&active.client).await.expect("read");
         assert_eq!(queued.held_by[&hall].len(), 1);
         assert_eq!(queued.events.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While it cannot be read at all, nothing is sent: it is released once
+    /// what is in it from long ago is held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_queue_is_not_released_before_it_was_read() {
+        let (active, hall, dir) = with_an_old_message().await;
+        let gate = &active.queue_gate;
+        gate.released.store(false, Ordering::SeqCst);
+        // Every look of the start, and the first of the next round.
+        let looks = READ_AGAIN.len() + 1;
+        active.client.send_queue().fail_next_reads(looks + 1);
+        let queued = prepare(&active.client).await;
+        let releasing = matrix_sdk::executor::spawn(release(active.clone(), queued.is_none()));
+        tokio::time::timeout(Duration::from_secs(20), gate.released())
+            .await
+            .expect("released in time")
+            .expect("the session goes on");
+        assert_eq!(gate.waits.of(&hall).held_by.len(), 1, "the old one goes");
+        releasing.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

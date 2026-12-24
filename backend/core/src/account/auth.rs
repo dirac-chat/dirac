@@ -3976,30 +3976,10 @@ impl Inner {
             return Err(shut_down());
         }
 
-        for (txn_id, content) in queued.events {
-            active.emoji.queued(&txn_id, content.clone());
-            active.timelines.was_queued(txn_id.as_str().into());
-            active.timelines.remember(&txn_id, content);
+        let unread = queued.is_none();
+        if let Some(queued) = queued {
+            super::send_queue::take_over(&active, queued).await;
         }
-        for (txn_id, redacts) in queued.redactions {
-            active.emoji.queued_redaction(&txn_id, &redacts);
-        }
-        for lost in queued.dropped {
-            super::send_queue::tell_dropped(&active, lost);
-        }
-        for (room_id, target, request, content) in queued.edits {
-            let known = match (&target, client.get_room(&room_id)) {
-                (super::timeline::EditTarget::Event(event_id), Some(room)) => {
-                    super::timeline::edits_known_here(&room, event_id).await
-                }
-                _ => std::collections::HashSet::new(),
-            };
-            active.timelines.queue_edit(target, request, content, known);
-        }
-        for (txn_id, _) in queued.held_by.values().flatten() {
-            active.timelines.queued_edit_failed(txn_id.as_str(), true);
-        }
-        active.queue_gate.waits.hold_only(queued.held_by);
         // Before sync starts, so that no journal it brings is missed.
         let emoji = super::emoji::listen(&active, snapshot).await;
 
@@ -4334,7 +4314,7 @@ impl Inner {
         active.keep(spawn(super::emoji::run(active.clone(), sends, emoji)));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::follow_sync(active.clone())));
-        active.keep(spawn(super::send_queue::release(active.clone())));
+        active.keep(spawn(super::send_queue::release(active.clone(), unread)));
         active.keep(spawn(super::send_queue::finish_encryption_writes(
             active.clone(),
         )));
