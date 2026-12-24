@@ -24,7 +24,30 @@ test('a page is told by its route', () => {
   assert.equal(pageOf(''), '');
 });
 
-test('a text keeps what went wrong and where in the app', () => {
+test('a text keeps the addresses of the app’s own files, and no other', (t) => {
+  setGlobal(t, 'window', { location: { origin: 'https://app.example' } });
+  [
+    'https://hs.example.org',
+    'https://hs.example.org:8448/',
+    'http://hs.example.org/.well-known/matrix/client',
+    'https://hs.example.org/_synapse/client/oidc',
+    'https://hs.example.org/_matrix/client/versions',
+    'wss://calls.example.org/rtc?access_token=x',
+    'https://matrix.to/#/!garden:example.org',
+    'http://dirac-media.localhost/slot/example.org/abc',
+    'https://app.example.org/assets/index.js',
+    'https://app.example/_dirac/media/slot/example.org/abc',
+    '/_matrix/media/v3/download/example.org/abc',
+    '/_dirac/media/slot/example.org/abc',
+  ].forEach((address) =>
+    assert.equal(withoutNames(`could not load ${address} (500)`), 'could not load <address> (500)')
+  );
+  const file = 'at Room (https://app.example/assets/index-Ab12.js:10:200)';
+  assert.equal(withoutNames(file), file);
+});
+
+test('a text keeps what went wrong and where in the app', (t) => {
+  setGlobal(t, 'window', { location: { origin: 'https://app.example' } });
   [
     ['No member @ada:example.org in !garden:example.org', 'No member <id> in <id>'],
     [`Event ${EVENT} is gone`, 'Event <id> is gone'],
@@ -32,7 +55,7 @@ test('a text keeps what went wrong and where in the app', () => {
     ['could not load mxc://example.org/abc', 'could not load <media>'],
     [
       'GET https://hs.example.org/_matrix/client/v3/rooms/%21garden%3Aexample.org/members: 500',
-      'GET <homeserver address> 500',
+      'GET <address> 500',
     ],
     ['at /home/%21garden%3Aexample.org/x', 'at /home/<id>/x'],
     ["Cannot read properties of undefined (reading 'map')"],
@@ -40,8 +63,8 @@ test('a text keeps what went wrong and where in the app', () => {
     ['RoomView@https://app.example/assets/index-Ab12.js:10:200'],
     ['RoomView@tauri://localhost/assets/index-Ab12.js:10:200'],
     [
-      'at Room (http://localhost:8080/src/Room.tsx?t=17:10:2)',
-      'at Room (http://localhost:8080/src/Room.tsx:10:2)',
+      'at Room (https://app.example/src/Room.tsx?t=17:10:2)',
+      'at Room (https://app.example/src/Room.tsx:10:2)',
     ],
     ['at x (/src/node_modules/@scope/pkg/index.js:1:2)'],
   ].forEach(([text, kept = text]) => assert.equal(withoutNames(text), kept));
@@ -51,6 +74,7 @@ test('error details name no room, person or message', (t) => {
   setGlobal(t, '__APP_VERSION__', '1.2.3');
   setGlobal(t, 'window', {
     location: {
+      origin: 'https://app.example',
       pathname: '/',
       hash: `#/home/!garden%3Aexample.org/${encodeURIComponent(EVENT)}/?thread=%24leaf`,
     },

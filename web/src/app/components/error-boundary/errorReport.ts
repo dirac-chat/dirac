@@ -44,8 +44,10 @@ export const pageOf = (path: string): string =>
     .map((part) => (!part || routeWords.has(part) ? part : '…'))
     .join('/');
 
-/** An address with a homeserver's API in it. */
-const HOMESERVER_ADDRESS = /\bhttps?:\/\/[^\s"'`)]*\/_matrix\/[^\s"'`)]*/gi;
+/** An address on the web, of a page, a request or a socket. */
+const WEB_ADDRESS = /\b(?:https?|wss?):\/\/[^\s"'`)]+/gi;
+/** What a homeserver or a Dirac server serves besides the app's own files. */
+const SERVED_PATH = /(?<![\w.%-])\/(?:_(?:matrix|synapse|dirac)|\.well-known)\/[^\s"'`)]*/gi;
 /** `mxc://server/id`. */
 const MEDIA_ADDRESS = /\bmxc:\/\/[^\s"'`)]+/gi;
 /**
@@ -59,10 +61,18 @@ const BARE_ID = /(?:[!$]|%2[14])[\w-]{20,}/gi;
 /** What follows an address's path; the line and column of a stack stay. */
 const ADDRESS_QUERY = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#"'`)]+)[?#][^\s:"'`)]*/gi;
 
-/** `text` without the people, rooms, messages and homeservers it names. */
+/** `address`, unless it leads elsewhere than to a file of the app, as a stack's lines do. */
+const ownFileOnly = (address: string): string => {
+  const own = `${window.location.origin}/`;
+  if (!address.startsWith(own)) return '<address>';
+  return address.slice(own.length - 1).search(SERVED_PATH) === 0 ? '<address>' : address;
+};
+
+/** `text` without the people, rooms, messages and servers it names. */
 export const withoutNames = (text: string): string =>
   text
-    .replace(HOMESERVER_ADDRESS, '<homeserver address>')
+    .replace(WEB_ADDRESS, ownFileOnly)
+    .replace(SERVED_PATH, '<address>')
     .replace(MEDIA_ADDRESS, '<media>')
     .replace(ADDRESS_QUERY, '$1')
     .replace(NAMED_ID, '<id>')
@@ -70,7 +80,8 @@ export const withoutNames = (text: string): string =>
 
 /**
  * Plain-text report for bug reports. Copied only when the user asks, and
- * meant for a public issue: it names no person, room, message or homeserver.
+ * meant for a public issue: it leaves out people, rooms, messages and the
+ * addresses of servers.
  */
 export const formatErrorDetails = (scope: string, error: unknown): string => {
   const { pathname, hash } = window.location;
