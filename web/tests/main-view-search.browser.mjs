@@ -50,6 +50,18 @@ const pageField = (view) => view.page.getByPlaceholder('Search for keyword');
 const result = (view, id) =>
   view.page.locator(`[data-testid="search-result"][data-event-id="$${id}"]`);
 
+/** Where the first row stands, with the list at its top. */
+const firstPlace = async (view) =>
+  (await view.atRest(view.page.getByTestId('search-result').first())).y;
+
+/** Waits until a result stands there: one above the list's top is not in sight. */
+const takes = (view, id, place) =>
+  eventually(
+    async () => Math.abs((await view.atRest(result(view, id))).y - place) <= 1,
+    true,
+    `${id} at the top of the list`
+  );
+
 /** The search is asked once more; its rows stay until the answer, and what is new shows at the top. */
 const asksAgain = async (view, field, id, count) => {
   const before = await rows(view);
@@ -60,9 +72,10 @@ const asksAgain = async (view, field, id, count) => {
   await eventually(() => asks(view), asked + 1, 'asked once more');
   assert.deepEqual(await rows(view), before, 'the rows stay while it is asked');
   await counts(view, count - 1);
+  const place = await firstPlace(view);
   await view.world('releaseSearches');
   await counts(view, count);
-  await view.sees(result(view, id));
+  await takes(view, id, place);
   assert.equal((await rows(view))[0], `$${id}`, 'the newest first');
   assert.equal(await asks(view), asked + 1, 'and not more than once');
 };
@@ -137,6 +150,7 @@ await mainViewSuite((check) => {
       async (view) => {
         const { page } = view;
         await counts(view, 11);
+        const place = await firstPlace(view);
         const pier = message('pier', { msgtype: 'm.text', body: 'Pier note 7' });
         await view.world('push', HARBOR, pier);
         await say(view, 'newest');
@@ -147,7 +161,7 @@ await mainViewSuite((check) => {
         await eventually(() => asks(view), asked + 2, 'both asked');
         await view.world('releaseIndexSearches');
         // The first answer: what is new is in sight.
-        await view.sees(result(view, 'pier'));
+        await takes(view, 'pier', place);
         if (touch) {
           await result(view, 'pier').hover();
           await page.mouse.move(1, 1);
@@ -159,7 +173,7 @@ await mainViewSuite((check) => {
         assert.deepEqual((await rows(view)).slice(0, 2), ['$newest', '$pier']);
         const after = await view.atRest(result(view, 'pier'));
         if (shows) {
-          await view.sees(result(view, 'newest'));
+          await takes(view, 'newest', place);
           assert.ok(after.y > y, `below the newest: ${y} ${after.y}`);
         } else assert.ok(Math.abs(after.y - y) <= 1, `from ${y} to ${after.y}`);
       }
