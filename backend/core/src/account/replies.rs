@@ -91,6 +91,10 @@ const AT_ONCE: usize = 3;
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
+/// The longest wait a homeserver is granted, as for every other request that
+/// it limits.
+const LONGEST_ASKED: Duration = Duration::from_secs(10 * 60);
+
 /// How often a failure that is not the homeserver's answer (this device's
 /// store, its crypto) is tried before the event counts as failed.
 const LOCAL_ATTEMPTS: u32 = 5;
@@ -1322,18 +1326,18 @@ pub(super) fn failure(error: &matrix_sdk::Error) -> Outcome {
     }
 }
 
-/// The delay a rate limit asks for.
+/// The delay a rate limit asks for, up to `LONGEST_ASKED`.
 fn retry_after(api: &matrix_sdk::ruma::api::error::Error) -> Option<Duration> {
-    match api.error_kind()? {
+    let asked = match api.error_kind()? {
         ErrorKind::LimitExceeded(limit) => match limit.retry_after.as_ref()? {
-            RetryAfter::Delay(delay) => Some(*delay),
-            RetryAfter::DateTime(when) => Some(
-                when.duration_since(matrix_sdk::ruma::time::SystemTime::now())
-                    .unwrap_or_default(),
-            ),
+            RetryAfter::Delay(delay) => *delay,
+            RetryAfter::DateTime(when) => when
+                .duration_since(matrix_sdk::ruma::time::SystemTime::now())
+                .unwrap_or_default(),
         },
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(asked.min(LONGEST_ASKED))
 }
 
 #[cfg(test)]
@@ -2272,6 +2276,19 @@ pub(super) mod tests {
         assert!(matches!(
             failure(&limited),
             Outcome::Retry { after: Some(after), local: false } if after == Duration::from_secs(7)
+        ));
+        // No longer than the app waits for any other request.
+        let limited = http_error(
+            429,
+            serde_json::json!({
+                "errcode": "M_LIMIT_EXCEEDED",
+                "error": "Too many requests",
+                "retry_after_ms": 9_007_199_254_740_991_u64,
+            }),
+        );
+        assert!(matches!(
+            failure(&limited),
+            Outcome::Retry { after: Some(after), .. } if after == LONGEST_ASKED
         ));
         // The context is asked for after any 403 or 404, whatever its code.
         assert!(refused(&error(404, "M_UNKNOWN")));
