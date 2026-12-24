@@ -244,7 +244,7 @@ export const dropPendingSwitch = (): void => {
   if (pendingSwitch) endPendingSwitch(pendingSwitch.seq, false);
 };
 
-const safeDecode = (value: string): string => {
+export const safeDecode = (value: string): string => {
   try {
     return decodeURIComponent(value);
   } catch {

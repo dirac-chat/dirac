@@ -7,6 +7,8 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomSummary } from '../../hooks/useRooms';
+import { _LOBBY_PATH } from '../../pages/paths';
+import { safeDecode } from '../../state/accountSwitch';
 import { CreateBoxRequest, createBoxAtom } from '../../state/createBox';
 import { BoxWindow } from './BoxWindow';
 import { CreateForm } from './CreateForm';
@@ -16,6 +18,17 @@ import { useCreating } from './useCreating';
 import { useNewPicture } from './useNewPicture';
 
 const SCOPE = 'create-box';
+
+/**
+ * The page an address shows. A phone has a space's rooms at the space's own
+ * address, a wider window leads on from there to its lobby: as the window
+ * grows, nobody goes elsewhere.
+ */
+const pageOf = (pathname: string) => {
+  // Addresses come encoded or not, with the slash at their end or without.
+  const whole = `${safeDecode(pathname).replace(/\/+$/, '')}/`;
+  return whole.endsWith(`/${_LOBBY_PATH}`) ? whole.slice(0, -_LOBBY_PATH.length) : whole;
+};
 
 function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: () => void }) {
   const { kind, spaceId, voice } = request;
@@ -28,9 +41,9 @@ function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: ()
 
   // Someone who goes elsewhere meanwhile, by a notification or an address,
   // sees that place and not the box over it.
-  const { pathname } = useLocation();
-  const [under] = useState(pathname);
-  const elsewhere = pathname !== under;
+  const here = pageOf(useLocation().pathname);
+  const [under] = useState(here);
+  const elsewhere = here !== under;
   useEffect(() => {
     if (elsewhere) onClose();
   }, [elsewhere, onClose]);
