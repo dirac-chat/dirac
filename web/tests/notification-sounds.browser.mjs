@@ -207,6 +207,32 @@ const run = async (page) => {
   await endCase('a new mention', 5_000);
   await portraitClicks('a room, after the new mention');
 
+  // Several messages in one answer of the server are all told, with one sound.
+  await page.locator(`[data-room-id="${rooms[10]}"]`).first().click();
+  await page.getByTestId('timeline').waitFor(PATIENCE);
+  const burstHold = { started: false, wait: holdRequests() };
+  roomSyncHold = burstHold;
+  const burst = [];
+  try {
+    await me.send(rooms[10], 'wake for several messages');
+    await eventually(() => burstHold.started, PATIENCE);
+    for (let message = 1; message <= 8; message += 1) {
+      burst.push(await friend.send(chat, `Message ${message} of eight`));
+    }
+  } finally {
+    roomSyncHold = undefined;
+    burstHold.wait.release();
+  }
+  await eventually(
+    async () =>
+      page.evaluate(
+        (tags) => tags.every((tag) => window.testNotifications.includes(tag)),
+        burst.map((event) => `${me.userId}:${event}`)
+      ),
+    PATIENCE
+  );
+  await endCase('several messages at once', 3_000);
+
   for (const offset of [-300_000, 300_000]) {
     const name = offset < 0 ? 'First room west' : 'First room east';
     const room = await friend.createRoom({ name, preset: 'private_chat', invite: [me.userId] });
@@ -286,7 +312,8 @@ const run = async (page) => {
 
   const report = cases.map(({ name, sounds: played }) => `${played.length}  ${name}`).join('\n');
   console.log(`SOUNDS\n${report}`);
-  const expected = (name) => (/^a new mention|^the invitation to/.test(name) ? 1 : 0);
+  const expected = (name) =>
+    /^a new mention|^several messages at once|^the invitation to/.test(name) ? 1 : 0;
   cases.forEach(({ name, sounds: played }) => {
     assert.equal(played.length, expected(name), `${name}: ${JSON.stringify(played)}\n${report}`);
   });

@@ -36,7 +36,7 @@ use super::{
     auth::shut_down,
     kept::Kept,
     ledger::{self, MarkHere, MarkToClear, ReadHere, Scope},
-    unread,
+    unread::{self, Threads},
 };
 use crate::{
     conn::Emitter,
@@ -193,14 +193,14 @@ impl Active {
                 self.book.mark_here(&room, false),
             ),
         };
-        // The threads with something unread that notifies, as the room's
-        // count found them: v1.9.3 marked those too from a room's own menu.
-        let notifying = match params.main_only {
+        let counting = match params.main_only {
             true => None,
-            false => Some(self.book.get(&room, &self.rules()).await.notifying),
+            false => Some(self.book.get(&room, &self.rules()).await),
         };
         tracing::debug!(target: "dirac_core::reads_trace", room_id = %params.room_id, "mark room read: counted");
-        let threads = notifying.as_deref().map(Vec::as_slice);
+        let threads = counting
+            .as_ref()
+            .map_or(Threads::Leave, |counting| counting.threads_to_read());
         let target = read_target(&room, threads, None).await;
         tracing::debug!(
             target: "dirac_core::reads_trace",
@@ -262,7 +262,9 @@ impl Active {
         let chosen: Vec<_> = stream::iter(rooms)
             .map(|(room, unread)| async move {
                 let newest = newest_held(&room).await;
-                let (target, found_main) = held_read_target(&room, None).await;
+                let counting = self.book.published(room.room_id());
+                let (target, found_main) =
+                    held_read_target(&room, threads_to_read(&counting)).await;
                 let written = !unread
                     && match &target {
                         Some(target) => read_is_written(&room, target, params.private).await,
@@ -283,7 +285,7 @@ impl Active {
                     mark,
                     clear,
                 };
-                (read, (!found_main).then_some(newest), written)
+                (read, (!found_main).then_some((newest, counting)), written)
             })
             .buffered(8)
             .collect()
@@ -297,14 +299,14 @@ impl Active {
         let written = chosen.into_iter().filter(|(.., written)| !written).map(
             |(mut read, look_from, _)| async move {
                 let room_id = read.room.room_id().to_string();
-                if let Some(newest) = look_from {
+                if let Some((newest, counting)) = look_from {
                     let _slot = lookups.acquire().await;
                     // Nothing was held when the user asked: what is now came
                     // since.
                     read.target = match newest.is_none() && newest_held(&read.room).await.is_some()
                     {
                         true => Ok(None),
-                        false => read_target(&read.room, None, newest).await,
+                        false => read_target(&read.room, threads_to_read(&counting), newest).await,
                     };
                     if let Ok(Some(target)) = &read.target {
                         let here = self.book.read_here(&read.room, Scope::All, target, None);
@@ -482,6 +484,13 @@ fn has_unread(count: &ledger::Counting) -> bool {
         || count.server.highlights.unwrap_or_default() > 0
 }
 
+/// The threads read with a room of a list, by what the list shows of it.
+fn threads_to_read(shown: &Option<ledger::Counting>) -> Threads<'_> {
+    shown
+        .as_ref()
+        .map_or(Threads::Held, ledger::Counting::threads_to_read)
+}
+
 /// How many rooms of a list have their latest message looked for at once.
 const LOOKUPS: usize = 4;
 
@@ -495,20 +504,15 @@ const MAIN_PAGE: u16 = 20;
 
 /// Marks the room as read as v1.9.3 did: its read receipt (private or
 /// public) and its fully-read marker together on one event
-/// (`unread::read_target_in`; `threads`: the threads considered, none when
-/// only the room's own timeline is, as v1.9.3 marked a whole list of
-/// rooms), whatever the room's count says, with nothing fetched first
+/// (`unread::read_target_in`; `threads`: the threads considered beside the
+/// room's own timeline), whatever the room's count says, with nothing fetched first
 /// unless no event of the room's own timeline is held. A receipt for the
 /// room as a whole on a thread reply reads the threads up to it too;
 /// threaded receipts are not sent, since Continuwuity keeps one receipt per
 /// user and would let the last of them replace this one. A room of which
 /// this device has no event at all is left as it is, as v1.9.3 left it.
 #[cfg(test)]
-pub(crate) async fn mark_read(
-    room: &Room,
-    private: bool,
-    threads: Option<&[OwnedEventId]>,
-) -> Result<()> {
+pub(crate) async fn mark_read(room: &Room, private: bool, threads: Threads<'_>) -> Result<()> {
     if let Some(target) = read_target(room, threads, None).await? {
         let writes = ReadWrites::for_one_room();
         write_markers(room, target, private, &writes).await?;
@@ -521,10 +525,7 @@ pub(crate) async fn mark_read(
 
 /// The target of `read_target` among the events held, nothing fetched, and
 /// whether an event of the room's own timeline was among them.
-async fn held_read_target(
-    room: &Room,
-    threads: Option<&[OwnedEventId]>,
-) -> (Option<OwnedEventId>, bool) {
+async fn held_read_target(room: &Room, threads: Threads<'_>) -> (Option<OwnedEventId>, bool) {
     match crate::util::room_event_cache(room).await {
         Some((cache, _handles)) => unread::read_target_in(room, &cache, threads, None).await,
         None => (None, true),
@@ -550,7 +551,7 @@ const LOOKING: &str = "looking for the room's latest message";
 /// newest event held when the user asked, if that was a while ago.
 async fn read_target(
     room: &Room,
-    threads: Option<&[OwnedEventId]>,
+    threads: Threads<'_>,
     asked_at: Option<OwnedEventId>,
 ) -> Result<Option<OwnedEventId>> {
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {

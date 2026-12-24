@@ -177,11 +177,14 @@ async fn a_mark_set_while_an_older_clear_waits_stays() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A room of which only thread replies are held, whose history does not
-/// come: it is told as not marked as read, though its manual mark goes.
+/// A room of which only an own reply in a thread is held, whose history does
+/// not come: it is told as not marked as read, though its manual mark goes.
+/// With a reply that is unread it is read up to that one, and so is all
+/// before it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_room_whose_latest_message_is_not_found_is_not_told_as_read() {
     const ROOM: &str = "!hall:example.org";
+    const THREAD: &str = "!thread:example.org";
     let found = Arc::new(AtomicBool::new(false));
     let (account, active, dir, log) = signed_in({
         let found = found.clone();
@@ -190,9 +193,12 @@ async fn a_room_whose_latest_message_is_not_found_is_not_told_as_read() {
                 let mut reply = message("$reply");
                 reply["content"]["m.relates_to"] =
                     json!({ "rel_type": "m.thread", "event_id": "$root" });
+                let thread = room(vec![reply.clone()]);
+                reply["sender"] = json!(ME);
                 let mut hall = room(vec![reply]);
+                hall["unread_notifications"]["notification_count"] = json!(0);
                 marked_unread(&mut hall);
-                return rooms(json!({ ROOM: hall }));
+                return rooms(json!({ ROOM: hall, THREAD: thread }));
             }
             if received.path.ends_with("/messages") {
                 return Some(match found.load(Ordering::SeqCst) {
@@ -208,7 +214,11 @@ async fn a_room_whose_latest_message_is_not_found_is_not_told_as_read() {
         }
     })
     .await;
-    brought(&active, &[ROOM]).await;
+    brought(&active, &[ROOM, THREAD]).await;
+    for room_id in [ROOM, THREAD] {
+        let room = active.room(room_id).unwrap();
+        active.book.get(&room, &active.rules()).await;
+    }
     assert_eq!(active.mark_rooms_read(list(&[ROOM])).await, [ROOM]);
     let asked = |what: &str| {
         let log = log.lock().unwrap();
@@ -216,9 +226,11 @@ async fn a_room_whose_latest_message_is_not_found_is_not_told_as_read() {
     };
     assert_eq!(asked("/read_markers"), 0);
     assert_eq!(asked(MARKED_UNREAD), 1, "the manual mark goes all the same");
+    assert!(active.mark_rooms_read(list(&[THREAD])).await.is_empty());
+    assert_eq!(asked("/read_markers"), 1);
     found.store(true, Ordering::SeqCst);
     assert!(active.mark_rooms_read(list(&[ROOM])).await.is_empty());
-    assert_eq!(asked("/read_markers"), 1);
+    assert_eq!(asked("/read_markers"), 2);
     account.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -283,6 +295,55 @@ async fn rooms_the_homeserver_does_not_take_hold_up_no_other() {
             .any(|line| line.contains("read%3A") || line.contains("!read:")),
         "a read the homeserver has is not written again: {asked:?}"
     );
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A hundred rooms marked as read as a list: those whose newest message is a
+/// reply in a thread are read up to that reply, or they would stay marked,
+/// with one request each, and those read already ask for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_of_rooms_is_read_with_its_threads_by_one_request_each() {
+    let unread: Vec<String> = (0..60).map(|n| format!("!unread{n}:example.org")).collect();
+    let read: Vec<String> = (0..40).map(|n| format!("!read{n}:example.org")).collect();
+    let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (account, active, dir, _) = signed_in({
+        let (unread, read, targets) = (unread.clone(), read.clone(), targets.clone());
+        move |received: &Received| {
+            if brings_rooms(received) {
+                let mut all = serde_json::Map::new();
+                for (n, room_id) in unread.iter().chain(&read).enumerate() {
+                    let (root, main) = (format!("$root{n}"), format!("$main{n}"));
+                    let mut reply = message(&format!("$reply{n}"));
+                    reply["origin_server_ts"] = json!(1_500);
+                    reply["content"]["m.relates_to"] =
+                        json!({ "rel_type": "m.thread", "event_id": root });
+                    let events = vec![message(&root), message(&main), reply];
+                    let mut brought = room(events);
+                    if read.contains(room_id) {
+                        read_to(&mut brought, &format!("$reply{n}"));
+                        brought["unread_notifications"]["notification_count"] = json!(0);
+                    }
+                    all.insert(room_id.clone(), brought);
+                }
+                return rooms(Value::Object(all));
+            }
+            received.path.ends_with("/read_markers").then(|| {
+                let target = received.body["m.read"].as_str().unwrap_or_default();
+                targets.lock().unwrap().push(target.to_owned());
+                (200, json!({}))
+            })
+        }
+    })
+    .await;
+    let all: Vec<&str> = unread.iter().chain(&read).map(String::as_str).collect();
+    brought(&active, &all).await;
+    assert!(active.mark_rooms_read(list(&all)).await.is_empty());
+    let mut asked = targets.lock().unwrap().clone();
+    asked.sort();
+    let mut replies: Vec<String> = (0..60).map(|n| format!("$reply{n}")).collect();
+    replies.sort();
+    assert_eq!(asked, replies);
     account.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }

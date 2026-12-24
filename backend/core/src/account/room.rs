@@ -911,7 +911,7 @@ impl Active {
             tokio::select! {
                 update = updates.recv() => match update {
                     Ok(RoomUpdate::Joined { updates, .. }) => {
-                        skipped |= updates.timeline.limited;
+                        skipped |= updates.skipped_events();
                     }
                     Err(RecvError::Lagged(_)) => skipped = true,
                     Ok(_) => {}
@@ -1049,7 +1049,7 @@ impl Active {
                         // of a busy room.
                         let now = MilliSecondsSinceUnixEpoch::now();
                         let waited = u64::from(now.0).saturating_sub(u64::from(fetched_at.0));
-                        if updates.timeline.limited && waited >= STATE_REFETCH_AFTER_MS {
+                        if updates.skipped_events() && waited >= STATE_REFETCH_AFTER_MS {
                             fetched_at = now;
                             match self
                                 .try_fetch_state_since(&room, &params.event_type, 0, true)
@@ -2892,8 +2892,8 @@ fn follow_states(
         )
         .filter(|event| state_key_of(event).is_some() || event["type"] == "m.room.redaction")
         .collect();
-    let limited = updates.timeline.limited;
-    if changes.is_empty() && !limited {
+    let skipped = updates.skipped_events();
+    if changes.is_empty() && !skipped {
         return false;
     }
     for ((_, event_type), entry) in cache.iter_mut().filter(|((id, _), _)| id == room_id) {
@@ -2904,7 +2904,7 @@ fn follow_states(
                 redact_state(&mut entry.1, event);
             }
         }
-        if limited {
+        if skipped {
             entry.0 = 0;
         }
     }

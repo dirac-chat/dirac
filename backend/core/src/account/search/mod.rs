@@ -3692,7 +3692,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                 // often does) leaves the others to be fetched, back to the
                 // head or to when this device was made.
                 let mut moves_head = true;
-                if update.timeline.limited {
+                if update.skipped_events() {
                     let brought = update
                         .timeline
                         .events

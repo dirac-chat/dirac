@@ -273,6 +273,12 @@ pub(super) async fn follow(active: Arc<Active>, background: watch::Receiver<bool
                 // itself.
                 let room_list = active.sync.room_list_service();
                 room_list.may_start_over(doing == Doing::Front);
+                // Messages that can be read come also while the homeserver
+                // fails over the keys.
+                active
+                    .sync
+                    .room_list_may_go_on_alone(doing == Doing::Brief)
+                    .await;
                 if doing == Doing::Front {
                     active.briefly.named.lock().unwrap().clear();
                     active.timelines.subscribe_also_no_more();
@@ -595,8 +601,20 @@ mod native {
                 // found fault with, and says so in its state a moment later.
                 let ends =
                     was_turned_down(&health.room_list, &before[0], since) && !self.ended.get();
-                if health.room_list.lacks_position || (ends && self.position_unknown()) {
+                if health.room_list.lacks_position {
                     return BriefSync::NoPosition;
+                }
+                if ends {
+                    if self.position_unknown() {
+                        return BriefSync::NoPosition;
+                    }
+                    // How the encryption sync fares meanwhile says nothing
+                    // of that.
+                    tokio::select! {
+                        _ = states.next() => {}
+                        () = matrix_sdk::sleep::sleep(LOOK_EVERY) => {}
+                    }
+                    continue;
                 }
                 match state {
                     SyncState::Running => {
@@ -611,23 +629,24 @@ mod native {
                     _ if self.position_unknown() => return BriefSync::NoPosition,
                     _ => return BriefSync::Failed,
                 }
-                let now = [health.room_list, health.encryption];
-                if now
-                    .iter()
-                    .zip(&before)
-                    .zip([ends, renews])
-                    .any(|((now, before), told)| !told && failed_since(now, before, since))
+                // The room list goes on without the keys: that ends only one
+                // that waits for a key.
+                let goes_on = !sealed
+                    && health.encryption.failure == Some(SyncFailure::Status(500))
+                    && matches!(state, SyncState::Running);
+                if failed_since(&health.room_list, &before[0], since)
+                    || (!renews && !goes_on && failed_since(&health.encryption, &before[1], since))
                 {
                     return BriefSync::Failed;
                 }
                 let held_back = ran.is_some_and(|at: Instant| at.elapsed() > HELD_BACK);
-                if held_back && !ends && health.room_list.phase == SyncPhase::Stopped {
+                if held_back && health.room_list.phase == SyncPhase::Stopped {
                     return BriefSync::Failed;
                 }
                 while let Some(rooms) = next_update(&mut updates) {
                     for (room_id, update) in rooms.joined {
                         sealed |= update.timeline.events.iter().any(|e| e.kind.is_utd());
-                        if update.timeline.limited {
+                        if update.skipped_events() {
                             skipped.insert(room_id);
                         }
                     }
@@ -1098,6 +1117,9 @@ mod tests {
             /// Whether the encryption sync, with nothing to be told, is
             /// answered only once its long poll is over.
             quiet: bool,
+            /// Whether it fails over every request of the encryption sync,
+            /// and answers the room list's a moment later.
+            fails_keys: bool,
         }
 
         type Shared = Arc<Mutex<Homeserver>>;
@@ -1172,6 +1194,12 @@ mod tests {
                 if let Some(refusal) = &server.refuses {
                     return Some(refusal.clone());
                 }
+                if server.fails_keys && !room_list {
+                    return Some((500, json!({ "errcode": "M_UNKNOWN", "error": "no keys" })));
+                }
+            }
+            if server.lock().unwrap().fails_keys {
+                std::thread::sleep(Duration::from_millis(300));
             }
             // As long as a homeserver holds a long poll, at most.
             for _ in 0..300 {
@@ -1597,6 +1625,24 @@ mod tests {
                 assert!(!server.forgot);
                 assert!(server.asked[asked..].iter().all(|(position, _)| *position));
             }
+            signed.end().await;
+        }
+
+        /// A homeserver that fails over the encryption sync alone keeps no
+        /// message from coming; one whose key is missing is not waited for.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_homeserver_that_fails_over_keys_ends_it_for_a_sealed_message_only() {
+            let signed = away().await;
+            signed.server.lock().unwrap().fails_keys = true;
+            for id in ["$second", "$third"] {
+                *signed.active.briefly.completed.lock().unwrap() = None;
+                signed.pushed_as(id, message(id)).await;
+                assert_eq!(signed.sync().await, BriefSync::Completed);
+                assert!(signed.has(id).await);
+            }
+            *signed.active.briefly.completed.lock().unwrap() = None;
+            signed.pushed_as("$sealed", sealed("$sealed")).await;
+            assert_eq!(signed.sync().await, BriefSync::Failed);
             signed.end().await;
         }
 

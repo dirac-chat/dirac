@@ -24,7 +24,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -61,7 +61,7 @@ use super::{
     walks::{Walk, page_config},
 };
 use crate::{
-    conn::Emitter,
+    conn::{Connection, Emitter},
     error::{Context, Result},
     util::{KeyedDiffer, in_own_task, raw_value, room_event_cache},
 };
@@ -113,6 +113,34 @@ const KEPT_ROOMS: usize = 16;
 pub(crate) struct KeptThreads {
     rooms: Mutex<VecDeque<(OwnedRoomId, Kept)>>,
     bundles: Mutex<Bundles>,
+    /// The streams that run, which keep theirs when they end.
+    running: Mutex<Vec<Running>>,
+}
+
+/// A stream of a room's threads, by its subscription.
+#[derive(Clone)]
+struct Running {
+    room_id: OwnedRoomId,
+    conn: Arc<Connection>,
+    sub: u32,
+}
+
+/// Takes a stream off those that run once it has kept its threads.
+struct Registered<'a> {
+    kept: &'a KeptThreads,
+    running: Running,
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        let this = &self.running;
+        let same = |other: &Running| other.sub == this.sub && Arc::ptr_eq(&other.conn, &this.conn);
+        self.kept
+            .running
+            .lock()
+            .unwrap()
+            .retain(|other| !same(other));
+    }
 }
 
 /// Of which events in its list of threads the homeserver gives the newest edit
@@ -173,6 +201,35 @@ struct Listed {
 }
 
 impl KeptThreads {
+    /// Registers a stream of the room, once those that were closed before it
+    /// have kept what they knew: a list closed and opened again at the same
+    /// moment goes on where it was.
+    async fn after_closed(&self, room_id: &OwnedRoomId, emitter: &Emitter) -> Registered<'_> {
+        let running = Running {
+            room_id: room_id.clone(),
+            conn: emitter.connection(),
+            sub: emitter.subscription(),
+        };
+        let before = {
+            let mut all = self.running.lock().unwrap();
+            let before: Vec<_> = all
+                .iter()
+                .filter(|r| r.room_id == *room_id)
+                .cloned()
+                .collect();
+            all.push(running.clone());
+            before
+        };
+        let registered = Registered {
+            kept: self,
+            running,
+        };
+        for stream in before {
+            stream.conn.closed_sub_ended(stream.sub).await;
+        }
+        registered
+    }
+
     /// What was kept of a room's threads, ready for a new stream: what was
     /// being asked when the last stream ended was dropped with it, so it is
     /// asked again.
@@ -1305,6 +1362,7 @@ impl Active {
             ignored: ignore_changes.next_now(),
         };
         let room_id = room.room_id().to_owned();
+        let _registered = self.kept_threads.after_closed(&room_id, emitter).await;
         let mut kept = self.kept_threads.take(&room_id);
         let newest = newest_held(&cache).await;
         let (held, missed_nothing) =
@@ -2975,6 +3033,102 @@ mod tests {
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(pages, [1; ROOMS], "pages asked for, room by room");
+    }
+
+    /// The list is closed and opened again at once, while the stream before is
+    /// still busy: the new one waits for what that one knew, and shows the
+    /// threads at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_list_opened_as_it_is_closed_goes_on_where_it_was() {
+        use std::sync::Arc;
+
+        use dirac_protocol::{Down, Subscribe, rooms::RoomParams};
+        use tokio::time::{Duration, timeout};
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|request| {
+            let path = &request.path;
+            if path.ends_with("/sync") {
+                std::thread::sleep(Duration::from_millis(100));
+                return Some((200, json!({ "pos": "1" })));
+            }
+            if path.contains("/join") {
+                return Some((200, json!({ "room_id": HALL })));
+            }
+            if path.contains("/threads") {
+                let text = json!({ "msgtype": "m.text", "body": "a question" });
+                let mut root = message("$root", 1, text);
+                let reply = message(
+                    "$reply",
+                    2,
+                    json!({
+                        "msgtype": "m.text", "body": "an answer",
+                        "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" },
+                    }),
+                );
+                root["unsigned"]["m.relations"]["m.thread"] = json!({
+                    "latest_event": reply, "count": 1, "current_user_participated": true,
+                });
+                return Some((200, json!({ "chunk": [root] })));
+            }
+            path.contains("/relations/")
+                .then(|| (200, json!({ "chunk": [] })))
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(room_id!("!hall:example.org"))
+            .await
+            .unwrap();
+        let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        let conn = crate::conn::Connection::new(Arc::new(move |message| {
+            let whole = matches!(
+                &message,
+                Down::Snap {
+                    sub: 1,
+                    partial: false,
+                    ..
+                }
+            );
+            let _ = sender.send(message);
+            if whole {
+                // The first stream is busy as it is closed.
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }));
+        let subscribe = |id| {
+            let params = RoomParams {
+                room_id: HALL.to_owned(),
+            };
+            account.subscribe(&conn, id, Subscribe::Threads(params), None);
+        };
+        // The first snapshot of a subscription that is complete, or any.
+        let mut snap = async |id: u32, complete: bool| {
+            let found = async {
+                loop {
+                    match messages.recv().await.expect("the connection is open") {
+                        Down::Snap {
+                            sub, data, partial, ..
+                        } if sub == id && !(partial && complete) => {
+                            break data;
+                        }
+                        _ => {}
+                    }
+                }
+            };
+            timeout(Duration::from_secs(10), found).await.expect("told")
+        };
+        subscribe(1);
+        snap(1, true).await;
+        conn.remove_sub(1);
+        subscribe(2);
+        let rows = snap(2, false).await;
+        assert!(rows.to_string().contains("an answer"), "{rows}");
+
+        conn.close();
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The SDK's state store below `dir`.

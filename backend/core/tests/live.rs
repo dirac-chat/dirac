@@ -66,6 +66,10 @@ mod key_ahead;
 #[path = "live/counted.rs"]
 mod counted;
 
+// Whether messages that come together are counted and told.
+#[path = "live/burst.rs"]
+mod burst;
+
 #[path = "live/many_rooms.rs"]
 mod many_rooms;
 
@@ -32900,7 +32904,9 @@ async fn a_request_read_back_is_not_offered_once_the_room_is_left() {
         "this test needs accounts of its own"
     );
     // Bob's reads of the direct chat's history go through a link that can
-    // hold the homeserver's answer.
+    // hold the homeserver's answer. Of that chat the sync brings the
+    // memberships only: it can bring the request with the join otherwise,
+    // while Bob is in the room.
     let reads = Hold::new("reads");
     let chat = Arc::new(std::sync::Mutex::new(String::new()));
     let holding = Arc::new(AtomicBool::new(false));
@@ -32915,6 +32921,21 @@ async fn a_request_read_back_is_not_offered_once_the_room_is_left() {
                 && room_in_path(seen.path).as_deref() == Some(room.as_str())
             {
                 return reads.answer(|_| true);
+            }
+            if seen.path.ends_with("/sync") {
+                // One asked for before the join can bring it.
+                let chat = chat.clone();
+                return Verdict::Edit(Box::new(move |status, mut body| {
+                    let room = chat.lock().unwrap().clone();
+                    if let Some(timeline) = body
+                        .pointer_mut("/rooms")
+                        .and_then(|rooms| rooms.get_mut(&room)?.get_mut("timeline"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        timeline.retain(|event| event["type"] == "m.room.member");
+                    }
+                    (status, body)
+                }));
             }
             Verdict::Forward
         })

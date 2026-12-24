@@ -12,6 +12,14 @@
 //! `KEY_AHEAD_LONG=1` adds the failures that go on after the message was sent.
 //! `KEY_AHEAD_NEWS=1` goes only through those of the sync.
 //!
+//! A homeserver may fail the encryption sync of its own accord while the other
+//! person signs in (Continuwuity answers 500 for some seconds). The user's app
+//! then hears of the new device only as the message goes, and the request that
+//! was to fail is made too late to. The message must be read all the same, and
+//! the case is tried again, up to `TRIES` times: it has shown nothing about
+//! its own failure. A case whose request never failed, without that reason or
+//! in every try, went wrong.
+//!
 //! Not covered: a homeserver that answers without the other person's own
 //! server. The message then goes after three tries, and a device not known by
 //! then cannot read it. Nor a device that signs in while the sync goes on
@@ -37,6 +45,8 @@ const WRITING: Duration = Duration::from_secs(3);
 const FAILS_ON: Duration = Duration::from_secs(12);
 /// How long the message and its key may take in all.
 const PATIENCE: Duration = Duration::from_secs(120);
+/// How often a case is tried whose failure the homeserver's own kept away.
+const TRIES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
@@ -73,6 +83,9 @@ enum Until {
 
 #[derive(Clone, Copy, Debug)]
 struct Case(Step, How, Until);
+
+/// The cases left, each with the number of times it was tried.
+type Left = Mutex<VecDeque<(Case, usize)>>;
 
 fn cases() -> VecDeque<Case> {
     use How::*;
@@ -122,6 +135,8 @@ struct News {
     told: usize,
     /// How many of the sync's requests were answered.
     answered: usize,
+    /// How many the homeserver itself failed.
+    refused: usize,
 }
 
 fn step_of(seen: &Seen<'_>, bob: &str) -> Option<Step> {
@@ -178,6 +193,7 @@ impl Link {
         let bob = bob.to_owned();
         Verdict::Edit(Box::new(move |status, body| {
             let mut news = news.lock().unwrap();
+            news.refused += usize::from(status >= 500);
             let changed = &body["extensions"]["e2ee"]["device_lists"]["changed"];
             let tells = changed
                 .as_array()
@@ -258,7 +274,7 @@ async fn pair(
     writer: &TestAccount,
     reader: &TestAccount,
     bob: String,
-    cases: &Mutex<VecDeque<Case>>,
+    cases: &Left,
 ) -> Vec<String> {
     // What was not read, and what says nothing as nothing failed.
     let mut unread = Vec::new();
@@ -276,7 +292,7 @@ async fn pair(
     let _shown = ui.window_in_use(&alice).await;
     let mut round = 0;
     loop {
-        let Some(case) = cases.lock().unwrap().pop_front() else {
+        let Some((case, tried)) = cases.lock().unwrap().pop_front() else {
             break;
         };
         let Case(step, how, until) = case;
@@ -375,6 +391,8 @@ async fn pair(
         let to_bob = (bob.clone(), device.clone());
         let keyed = link.lock().unwrap().keyed.clone();
         let ahead = keyed.lock().unwrap().contains(&to_bob);
+        // Up to here a sync the homeserver fails keeps Bob's device from her.
+        let refused = link.lock().unwrap().news.lock().unwrap().refused;
 
         // The message, and what went before it.
         let words = format!("the code is {n}-{round}");
@@ -431,8 +449,8 @@ async fn pair(
             (link.failed + news.lost, news.told)
         };
         let line = format!(
-            "KEY {n}-{round} {step:?} {how:?} {until:?}: failed {failed}, news {told}, ready ahead {ready}, \
-             key ahead {ahead}, out {out:?} with the key {with_key}, read {read:?}; {answers:?}"
+            "KEY {n}-{round} {step:?} {how:?} {until:?}: failed {failed}, news {told}, refused {refused}, \
+             ready ahead {ready}, key ahead {ahead}, out {out:?} with the key {with_key}, read {read:?}; {answers:?}"
         );
         eprintln!("{line}");
         if read.is_none() {
@@ -443,7 +461,12 @@ async fn pair(
             );
             unread.push(line);
         } else if step != Step::None && failed == 0 {
-            unread.push(format!("nothing failed: {line}"));
+            if refused > 0 && tried + 1 < TRIES {
+                eprintln!("KEY {n}-{round} is tried again: the homeserver failed the sync itself");
+                cases.lock().unwrap().push_back((case, tried + 1));
+            } else {
+                unread.push(format!("nothing failed: {line}"));
+            }
         }
         link.lock().unwrap().fails = None;
         ui.unsubscribe(timeline);
@@ -485,8 +508,9 @@ async fn a_message_can_be_read_whatever_failed_before_it() {
     };
     let pairs = number("KEY_AHEAD_PAIRS", 3);
     assert!(accounts.len() >= pairs * 2, "two accounts for each pair");
-    let left: VecDeque<Case> = (0..number("KEY_AHEAD_ROUNDS", 1))
+    let left: VecDeque<(Case, usize)> = (0..number("KEY_AHEAD_ROUNDS", 1))
         .flat_map(|_| cases())
+        .map(|case| (case, 0))
         .collect();
     let all = left.len();
     let left = Mutex::new(left);

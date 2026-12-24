@@ -23,7 +23,7 @@ use matrix_sdk::executor::JoinHandle;
 use matrix_sdk::ruma::time::Instant;
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::Instant;
 
@@ -40,11 +40,23 @@ struct Subs {
     open: HashMap<u32, JoinHandle<()>>,
     /// Subscriptions whose task was over before it was registered.
     finished_early: HashSet<u32>,
+    /// Subscriptions that were closed and whose task has yet to let go of
+    /// what it holds.
+    ending: HashSet<u32>,
+}
+
+impl Subs {
+    fn abort(&mut self, id: u32, task: JoinHandle<()>) {
+        self.ending.insert(id);
+        task.abort();
+    }
 }
 
 pub struct Connection {
     sink: Sink,
     subs: Mutex<Subs>,
+    /// Woken when a closed subscription has let go of everything.
+    ended: Notify,
     /// The questions put to this UI that wait for an answer, by ID. None
     /// once the connection is closed: nobody can answer any more, and a
     /// question asked then fails at once.
@@ -59,6 +71,7 @@ impl Connection {
         Arc::new(Self {
             sink,
             subs: Mutex::new(Subs::default()),
+            ended: Notify::new(),
             asks: Mutex::new(Some(HashMap::new())),
             next_ask: AtomicU32::new(1),
             closing: AtomicBool::new(false),
@@ -109,8 +122,31 @@ impl Connection {
     }
 
     pub fn remove_sub(&self, id: u32) {
-        if let Some(task) = self.subs.lock().unwrap().open.remove(&id) {
-            task.abort();
+        let mut subs = self.subs.lock().unwrap();
+        if let Some(task) = subs.open.remove(&id) {
+            subs.abort(id, task);
+        }
+    }
+
+    /// The task of a subscription let go of its stream.
+    fn sub_let_go(&self, id: u32) {
+        if self.subs.lock().unwrap().ending.remove(&id) {
+            self.ended.notify_waiters();
+        }
+    }
+
+    /// Waits for a subscription that was closed to let go of what its stream
+    /// holds: its task ends a moment after it was closed. Does not wait for
+    /// one that is open.
+    pub async fn closed_sub_ended(&self, id: u32) {
+        loop {
+            let ended = self.ended.notified();
+            let mut ended = std::pin::pin!(ended);
+            ended.as_mut().enable();
+            if !self.subs.lock().unwrap().ending.contains(&id) {
+                return;
+            }
+            ended.await;
         }
     }
 
@@ -138,8 +174,8 @@ impl Connection {
         self.closing.store(true, Ordering::SeqCst);
         let mut subs = self.subs.lock().unwrap();
         subs.closed = true;
-        for (_, task) in subs.open.drain() {
-            task.abort();
+        for (id, task) in std::mem::take(&mut subs.open) {
+            subs.abort(id, task);
         }
         subs.finished_early.clear();
         drop(subs);
@@ -260,6 +296,11 @@ impl Emitter {
         }
     }
 
+    /// The ID of the subscription.
+    pub fn subscription(&self) -> u32 {
+        self.sub
+    }
+
     /// The connection the stream goes to.
     pub fn connection(&self) -> Arc<Connection> {
         self.conn.clone()
@@ -315,6 +356,13 @@ impl Emitter {
             sub: self.sub,
             error,
         });
+    }
+}
+
+impl Drop for Emitter {
+    /// The stream it served is gone: it borrows this.
+    fn drop(&mut self) {
+        self.conn.sub_let_go(self.sub);
     }
 }
 
@@ -492,6 +540,30 @@ mod tests {
         assert!(abort.is_finished());
         conn.sub_finished(1);
         assert!(conn.subs.lock().unwrap().finished_early.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_closed_subscription_ends_once_its_stream_is_gone() {
+        let (conn, _received) = connection();
+        for id in [1, 2] {
+            let emitter = Emitter::new(conn.clone(), id);
+            let task = tokio::spawn(async move {
+                std::future::pending::<()>().await;
+                drop(emitter);
+            });
+            conn.add_sub(id, task);
+        }
+        // One that is open, or that there never was, is not waited for.
+        conn.closed_sub_ended(1).await;
+        conn.closed_sub_ended(3).await;
+        conn.remove_sub(1);
+        assert!(conn.subs.lock().unwrap().ending.contains(&1));
+        let ended = tokio::time::timeout(Duration::from_secs(5), conn.closed_sub_ended(1));
+        ended.await.expect("it lets go");
+        conn.close();
+        let ended = tokio::time::timeout(Duration::from_secs(5), conn.closed_sub_ended(2));
+        ended.await.expect("it lets go");
+        assert!(conn.subs.lock().unwrap().ending.is_empty());
     }
 
     #[tokio::test]
