@@ -23,7 +23,7 @@ mod pending;
 mod wake;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     pin::pin,
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
@@ -139,6 +139,14 @@ const READ_BACK: [Duration; 7] = [
 const REQUEST_LIFETIME: u64 = 10 * 60 * 1000;
 /// The most joins, requests and rooms remembered for looking through.
 const REMEMBERED: usize = 256;
+/// The most flow IDs kept, see `FlowIds`.
+const FLOW_IDS: usize = 1024;
+/// How long the end of a verification stays before a request that waited for
+/// it is shown, see `Verifications::follow_later`.
+#[cfg(not(test))]
+const END_SHOWN: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const END_SHOWN: Duration = Duration::from_millis(20);
 
 fn now() -> u64 {
     MilliSecondsSinceUnixEpoch::now().get().into()
@@ -244,6 +252,12 @@ impl Shown {
     }
 }
 
+/// Whether a request goes through a room the account is in.
+fn in_joined_room(client: &Client, request: &VerificationRequest) -> bool {
+    let room = request.room_id().and_then(|id| client.get_room(id));
+    room.is_some_and(|room| room.state() == matrix_sdk::RoomState::Joined)
+}
+
 /// Whether two requests are the same verification: the same flow ID, from
 /// the same user, through the same room or none. A flow ID alone is chosen by
 /// whoever asked.
@@ -270,19 +284,31 @@ fn flow_key(request: &VerificationRequest) -> FlowKey {
 /// took the same ID, from another user or through another room. The other
 /// one is not followed: a flow ID is chosen at random, or is the event ID of
 /// the request, so only someone who copies one takes it.
-struct FlowIds(HashMap<String, FlowKey>);
+///
+/// At most `FLOW_IDS` are kept, and the oldest go first: the one shown is
+/// among the latest.
+#[derive(Default)]
+struct FlowIds {
+    of: HashMap<String, FlowKey>,
+    /// In the order they came.
+    order: VecDeque<String>,
+}
 
 impl FlowIds {
     /// Takes the flow ID of `key` for it, unless another verification has
     /// it. Says whether it is the key's.
     fn claim(&mut self, key: FlowKey) -> bool {
-        match self.0.get(&key.0) {
-            Some(known) => *known == key,
-            None => {
-                self.0.insert(key.0.clone(), key);
-                true
-            }
+        if let Some(known) = self.of.get(&key.0) {
+            return *known == key;
         }
+        if self.order.len() >= FLOW_IDS
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.of.remove(&oldest);
+        }
+        self.order.push_back(key.0.clone());
+        self.of.insert(key.0.clone(), key);
+        true
     }
 }
 
@@ -573,6 +599,12 @@ impl Flow {
         self.request.is_done() || self.request.is_cancelled()
     }
 
+    /// Whether it is one between the account's own devices that goes on: it
+    /// is not over, nor went through.
+    fn between_own_devices(&self) -> bool {
+        self.request.is_self_verification() && !self.over() && !self.vouching
+    }
+
     fn handles(&self) -> Handles {
         Handles {
             request: self.request.clone(),
@@ -612,6 +644,9 @@ pub(crate) struct Verifications {
     shown: Mutex<Shown>,
     /// See `FlowIds`.
     flow_ids: Mutex<FlowIds>,
+    /// Another user's request that waits until the verification between the
+    /// account's own devices is over, see `follow_later`: the latest one.
+    waiting: Mutex<Option<VerificationRequest>>,
     /// The in-room requests from other users whose answers were read when
     /// they were taken in, by room and event ID, for as long as they could be
     /// answered, see `read_answers_once`.
@@ -633,7 +668,8 @@ impl Verifications {
             requests_handed: Mutex::new(Remembered::new()),
             look_again: Mutex::new(Remembered::new()),
             shown: Mutex::new(Shown(Remembered::new())),
-            flow_ids: Mutex::new(FlowIds(HashMap::new())),
+            flow_ids: Mutex::new(FlowIds::default()),
+            waiting: Mutex::new(None),
             answers_read: Mutex::new(Remembered::new()),
             pending: Mutex::new(None),
         })
@@ -670,13 +706,32 @@ impl Verifications {
         let mut requests = pin!(requests);
         while let Some(request) = requests.next().await {
             let this = self.clone();
+            let client = client.clone();
             self.keep(spawn(async move {
                 sleep(ANNOUNCED_SETTLE).await;
-                if !request.we_started() {
+                if !request.we_started() && this.is_asked_here(&client, &request).await {
                     this.follow_announced_request(request);
                 }
             }));
         }
+    }
+
+    /// Whether a request of another device is asked here. The account's own
+    /// devices ask from device to device; another user asks in a direct chat,
+    /// as Dirac, Element and Element X do, which the account is in still, and
+    /// is not ignored. One that is not asked is forgotten, and nobody is told.
+    async fn is_asked_here(&self, client: &Client, request: &VerificationRequest) -> bool {
+        let user = request.other_user_id();
+        let ignored = !request.is_self_verification() && client.is_user_ignored(user).await;
+        // Looked at last: the account can leave the room meanwhile.
+        let asked = request.is_self_verification() || !ignored && in_joined_room(client, request);
+        if !asked {
+            client
+                .encryption()
+                .forget_verification_request(request)
+                .await;
+        }
+        asked
     }
 
     /// Looks through the rooms in `look_again` again once keys of theirs
@@ -950,7 +1005,11 @@ impl Verifications {
                         .get_verification_request(&event.sender, &event.content.transaction_id)
                         .await;
                     match request {
-                        Some(request) => this.follow(request, true, false),
+                        Some(request) => {
+                            if this.is_asked_here(&client, &request).await {
+                                this.follow(request, true, false);
+                            }
+                        }
                         // The SDK sets a request from a device whose keys it
                         // has not seen aside, and a device that just logged in
                         // can ask before the homeserver has said that it
@@ -986,9 +1045,10 @@ impl Verifications {
         );
     }
 
-    /// Follows a request another user sent in a room. False when the SDK
-    /// does not know it: the keys of the device that sent it are not known
-    /// yet.
+    /// Follows a request another user sent in a room, unless it is not asked
+    /// here, see `is_asked_here`. False when the SDK does not know it, as the
+    /// keys of the device that sent it are not known yet, or when the account
+    /// left the room: it can be handed over again, as after another join.
     async fn take_room_request(
         self: &Arc<Self>,
         client: &Client,
@@ -1014,9 +1074,14 @@ impl Verifications {
         };
         // A request the sync brings again, long after it was answered or gave
         // up, is not asked anew.
-        if !request.is_done() && !request.is_cancelled() {
-            self.follow(request, true, false);
+        if request.is_done() || request.is_cancelled() {
+            return true;
         }
+        // The keys can take a while to come.
+        if !self.is_asked_here(client, &request).await {
+            return in_joined_room(client, &request);
+        }
+        self.follow(request, true, false);
         true
     }
 
@@ -1158,7 +1223,7 @@ impl Verifications {
             }
         }
         let mut look_again = self.look_again.lock().unwrap();
-        if unfinished {
+        if unfinished && still() {
             look_again.insert(room.room_id().to_owned(), now() + REQUEST_LIFETIME);
         } else {
             look_again.remove(&room.room_id().to_owned());
@@ -1263,6 +1328,16 @@ impl Verifications {
         }
         {
             let mut flow = self.flow.lock().unwrap();
+            // Nothing another user asks takes the place of a verification
+            // between the account's own devices: it is asked after that.
+            if incoming
+                && !request.is_self_verification()
+                && flow.as_ref().is_some_and(Flow::between_own_devices)
+            {
+                drop(flow);
+                self.follow_later(request);
+                return false;
+            }
             // A verification the user is in the middle of is not pushed
             // aside by another device, or another user, asking.
             if incoming && flow.as_ref().is_some_and(Flow::engaged) {
@@ -1454,6 +1529,46 @@ impl Verifications {
             }
         }));
         true
+    }
+
+    /// Whether a verification between the account's own devices goes on.
+    fn own_devices_verify(&self) -> bool {
+        let flow = self.flow.lock().unwrap();
+        flow.as_ref().is_some_and(Flow::between_own_devices)
+    }
+
+    /// `follow` for another user's request, once the verification between the
+    /// account's own devices is over and the user saw how it ended. One waits
+    /// at most, the latest.
+    fn follow_later(self: &Arc<Self>, request: VerificationRequest) {
+        if self.waiting.lock().unwrap().replace(request).is_some() {
+            return;
+        }
+        let this = self.clone();
+        // Subscribed before the flow is looked at, so that no change between
+        // the two is lost.
+        let mut state = self.state.subscribe();
+        self.keep(spawn(async move {
+            loop {
+                if !this.own_devices_verify() {
+                    break;
+                }
+                if state.changed().await.is_err() {
+                    return;
+                }
+            }
+            sleep(END_SHOWN).await;
+            let request = this.waiting.lock().unwrap().take();
+            let Some(request) = request else { return };
+            let active = this.active.get().and_then(Weak::upgrade);
+            let asked = match &active {
+                Some(active) => this.is_asked_here(&active.client, &request).await,
+                None => true,
+            };
+            if asked {
+                this.follow(request, true, false);
+            }
+        }));
     }
 
     /// Keeps a request another user sent in a room until it is answered.
@@ -3262,7 +3377,7 @@ mod tests {
     #[test]
     fn a_flow_id_names_one_verification_for_the_session() {
         let bob = user_id!("@bob:example.org").to_owned();
-        let mut ids = FlowIds(HashMap::new());
+        let mut ids = FlowIds::default();
         let first: FlowKey = (
             "$first".to_owned(),
             bob.clone(),
@@ -3403,6 +3518,8 @@ mod tests {
         sent: Arc<Mutex<matrix_sdk::test_utils::mocks::encryption::PendingToDeviceMessages>>,
         /// The message that is lost once.
         losing: Arc<Mutex<Option<Losing>>>,
+        /// Another user, where the two sides are devices of one account.
+        other_user: Option<Client>,
         _captures: Box<dyn std::any::Any>,
     }
 
@@ -3440,18 +3557,19 @@ mod tests {
                 })
                 .await;
             let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
-            let (smaller, larger) = if one_account {
+            let (smaller, larger, other_user) = if one_account {
                 let other = server
                     .set_up_new_device_for_encryption(&alice, device_id!("ZZZZ"), vec![])
                     .await;
-                (alice, other)
+                (alice, other, Some(bob))
             } else {
-                (alice, bob)
+                (alice, bob, None)
             };
             let between = Self {
                 server,
                 sent,
                 losing,
+                other_user,
                 _captures: Box::new(captures),
             };
             (between, Side::new(smaller), Side::new(larger))
@@ -4118,5 +4236,169 @@ mod tests {
         assert_eq!(insist_pauses().count(), 27);
         let lifetime = u32::try_from(REQUEST_LIFETIME / 1000).unwrap();
         assert!((lifetime..lifetime + 30).contains(&insist_pauses().sum::<u32>()));
+    }
+
+    /// A request from `from` to the device of `to`, which has come.
+    async fn asked(between: &Between, from: &Client, to: &Side) -> VerificationRequest {
+        let request = from
+            .encryption()
+            .get_device(to.client.user_id().unwrap(), to.client.device_id().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .request_verification_with_methods(methods(false))
+            .await
+            .unwrap();
+        between.bring(to).await;
+        request
+    }
+
+    /// From device to device only the account's own devices ask: a request of
+    /// another user that comes so is not shown, and nobody is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_own_devices_ask_from_device_to_device() {
+        let (between, a, b) = Between::new(true).await;
+        a.verifications.listen(&a.client);
+        let (following, client) = (a.verifications.clone(), a.client.clone());
+        let following = spawn(async move { following.follow_announced(&client).await });
+        sleep(Duration::from_millis(100)).await;
+
+        let other = between.other_user.clone().unwrap();
+        let theirs = asked(&between, &other, &a).await;
+        sleep(ANNOUNCED_SETTLE + Duration::from_millis(500)).await;
+        assert!(a.verifications.state.borrow().is_none());
+        let known = a
+            .client
+            .encryption()
+            .get_verification_request(theirs.own_user_id(), theirs.flow_id())
+            .await;
+        assert!(known.is_none());
+        assert_eq!(between.sends("cancel").await, 0);
+
+        let ours = asked(&between, &b.client, &a).await;
+        assert_eq!(a.shown().flow_id, ours.flow_id());
+        following.abort();
+    }
+
+    /// Another user asks while the account's own devices verify each other:
+    /// that goes on, and they are asked about after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_user_is_asked_about_after_own_devices() {
+        let (between, a, b) = Between::new(true).await;
+        let other = between.other_user.clone().unwrap();
+        let ours = asked(&between, &a.client, &b).await;
+        a.verifications.follow(ours.clone(), false, false);
+        let theirs = asked(&between, &other, &a).await;
+        let come = a
+            .client
+            .encryption()
+            .get_verification_request(theirs.own_user_id(), theirs.flow_id())
+            .await
+            .unwrap();
+        a.verifications.follow(come, true, false);
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(a.shown().flow_id, ours.flow_id());
+        assert!(!ours.is_cancelled());
+
+        ours.cancel().await.unwrap();
+        between
+            .until("asked", [&a, &b], || a.shown().flow_id == theirs.flow_id())
+            .await;
+        assert_eq!(a.shown().phase, VerificationPhase::Requested);
+    }
+
+    /// What a user asks in a direct chat is shown, unless they are ignored or
+    /// the account left the chat meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_user_asks_in_a_chat_the_account_is_in() {
+        use matrix_sdk::ruma::events::GlobalAccountDataEventType;
+
+        for (ignored, left) in [(false, false), (true, false), (false, true)] {
+            let (between, a, _) = Between::new(true).await;
+            let other = between.other_user.clone().unwrap();
+            let (own, theirs) = (a.client.user_id().unwrap(), other.user_id().unwrap());
+            let room_id = room_id!("!direct:example.org");
+            let members: Vec<serde_json::Value> = [own, theirs]
+                .into_iter()
+                .map(|user| {
+                    json!({
+                        "type": "m.room.member", "event_id": format!("${}", user.localpart()),
+                        "room_id": room_id, "sender": user, "state_key": user,
+                        "origin_server_ts": 1,
+                        "content": { "membership": "join" },
+                    })
+                })
+                .collect();
+            let server = &between.server;
+            server
+                .mock_room_state_encryption()
+                .expect_any_access_token()
+                .plain()
+                .mount()
+                .await;
+            let all = members
+                .iter()
+                .map(|member| serde_json::from_value(member.clone()).unwrap());
+            server.mock_get_members().ok(all.collect()).mount().await;
+            let room = crate::account::fake::sync_joined_room(server, &a.client, room_id).await;
+            if ignored {
+                let mut changes = matrix_sdk_base::StateChanges::default();
+                let list = json!({
+                    "type": "m.ignored_user_list",
+                    "content": { "ignored_users": { theirs.as_str(): {} } },
+                });
+                changes.account_data.insert(
+                    GlobalAccountDataEventType::IgnoredUserList,
+                    Raw::new(&list).unwrap().cast_unchecked(),
+                );
+                let store = a.client.state_store();
+                store.save_changes(&changes).await.unwrap();
+            }
+
+            let event = json!({
+                "type": "m.room.message", "event_id": "$asked", "sender": theirs,
+                "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
+                "content": {
+                    "msgtype": "m.key.verification.request", "body": "Verify?",
+                    "from_device": other.device_id(), "methods": ["m.sas.v1"], "to": own,
+                },
+            });
+            let taken: AnySyncMessageLikeEvent = serde_json::from_value(event.clone()).unwrap();
+            let encryption = a.client.encryption();
+            encryption
+                .receive_room_verification_event(room_id, &taken, None)
+                .await
+                .unwrap();
+            let known = || encryption.get_verification_request(theirs, "$asked");
+            assert!(known().await.is_some());
+            let event: OriginalSyncRoomMessageEvent = serde_json::from_value(event).unwrap();
+            if left {
+                let leaving = server.mock_room_leave().expect_any_access_token();
+                leaving.ok(room_id).mount().await;
+                room.leave().await.unwrap();
+            }
+            let taken = a.verifications.take_room_request(&a.client, &event).await;
+            assert_eq!(taken, !left, "after another join it can come again");
+            let asked = !ignored && !left;
+            assert_eq!(a.verifications.state.borrow().is_some(), asked);
+            assert_eq!(known().await.is_some(), asked);
+        }
+    }
+
+    /// The flow IDs of the oldest verifications make room.
+    #[test]
+    fn so_many_flow_ids_are_kept() {
+        let mut ids = FlowIds::default();
+        let key = |n: usize| {
+            (
+                format!("flow{n}"),
+                user_id!("@bob:example.org").to_owned(),
+                None,
+            )
+        };
+        for n in 0..FLOW_IDS + 5 {
+            assert!(ids.claim(key(n)));
+        }
+        assert_eq!((ids.of.len(), ids.order.len()), (FLOW_IDS, FLOW_IDS));
     }
 }
