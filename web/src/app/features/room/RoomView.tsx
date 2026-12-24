@@ -3,6 +3,7 @@ import { Box, Text, config, toRem } from 'folds';
 import { useLocation } from 'react-router-dom';
 import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
+import { flushSync } from 'react-dom';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
@@ -175,15 +176,33 @@ export function RoomView({
   // An edit belongs to the timeline it was picked from. Sidebar navigation
   // changes this scope too, without going through a room-view callback.
   const editScope = JSON.stringify([roomId, focus, eventId]);
-  const [edit, setEdit] = useState<{ scope: string; item?: EventItem; showHidden?: boolean }>({
+  const [edit, setEdit] = useState<{
+    scope: string;
+    item?: EventItem;
+    showHidden?: boolean;
+    /** It was left open and opened again without the user's asking. */
+    byItself?: boolean;
+  }>({
     scope: editScope,
   });
   const editItem = edit.scope === editScope ? edit.item : undefined;
   if (edit.scope !== editScope) setEdit({ scope: editScope });
   const setEditItem = useCallback(
-    (item?: EventItem) => setEdit({ scope: editScope, item, showHidden }),
+    (item?: EventItem, byItself?: boolean) =>
+      setEdit({ scope: editScope, item, showHidden, byItself }),
     [editScope, showHidden]
   );
+  const [editWaitsIn, setEditWaitsIn] = useState<string>();
+  const continueEdit = useCallback(() => timelineRef.current?.continueEdit(), []);
+  // On a phone or tablet the edit is in the message box. A key of an attached
+  // keyboard is a message of its own there: the edit waits again.
+  const setEditAside = useCallback(() => {
+    if (!mobileOrTablet()) return;
+    setEdit((now) => (now.item && now.byItself ? { scope: now.scope } : now));
+  }, []);
+  // Letters were put into the box, and it does not have the focus yet: a space
+  // goes on with them.
+  const begunRef = useRef(false);
   const handleJump = useCallback(
     (targetId?: string, follow?: TimelineLiveHandoff) => {
       // What a thread does not hold is shown in the room.
@@ -194,7 +213,6 @@ export function RoomView({
         }
         return;
       }
-      setEditItem(undefined);
       setJump({ roomId, eventId, threadRootId, targetId, liveHandoff: follow });
       // An explicit Jump to Latest clears the event address. A timeline
       // that reaches the live end by scrolling keeps the link that opened it.
@@ -202,19 +220,12 @@ export function RoomView({
       if (!targetId && eventId && !follow)
         navigateRoom(roomId, undefined, { replace: true, flushSync: true });
     },
-    [threadRootId, eventId, navigateRoom, roomId, setEditItem]
-  );
-  const handleOpenThread = useCallback(
-    (rootId: string) => {
-      setEditItem(undefined);
-      openThread(rootId);
-    },
-    [openThread, setEditItem]
+    [threadRootId, eventId, navigateRoom, roomId]
   );
   const handleSent = useCallback(
     (targetThreadId?: string) => {
       if (targetThreadId && targetThreadId !== threadRootId) {
-        handleOpenThread(targetThreadId);
+        openThread(targetThreadId);
       } else if (!threadRootId && (aroundEventId || eventId)) {
         handleJump(undefined);
       } else {
@@ -223,15 +234,14 @@ export function RoomView({
         timelineRef.current?.showSent();
       }
     },
-    [threadRootId, aroundEventId, eventId, handleOpenThread, handleJump]
+    [threadRootId, aroundEventId, eventId, openThread, handleJump]
   );
   // Back from a thread is the room at the message the thread starts at, in
   // place of the thread in the history, as in v1.9.3.
   const handleCloseThread = useCallback(() => {
-    setEditItem(undefined);
     if (threadRootId) navigateRoom(roomId, threadRootId, { replace: true });
     else clearThread();
-  }, [threadRootId, navigateRoom, roomId, clearThread, setEditItem]);
+  }, [threadRootId, navigateRoom, roomId, clearThread]);
   // The button that leads back goes with the thread: one writes on in the room.
   const shownThread = useRef({ roomId, threadRootId });
   useLayoutEffect(() => {
@@ -301,10 +311,18 @@ export function RoomView({
       if (sheetOpen()) return;
       // A paste into an already focused editor belongs there. Page-level
       // paste only redirects to the editor once its timeline has appeared.
-      if (shouldFocusMessageField(evt) || (view?.painted && isKeyHotkey('mod+v', evt))) {
+      if (
+        shouldFocusMessageField(evt) ||
+        (begunRef.current && isKeyHotkey('space', evt)) ||
+        (view?.painted && isKeyHotkey('mod+v', evt))
+      ) {
+        begunRef.current = false;
+        flushSync(setEditAside);
         ReactEditor.focus(editor);
-        // WebKit on an iPad now and then loses the key that moved the focus.
-        if (evt.key.length === 1 && !evt.ctrlKey && !evt.metaKey && onTouchWebKit()) {
+        // The box takes the focus a moment later where its words have just
+        // changed, and WebKit on an iPad now and then loses the key that moved it.
+        const late = document.activeElement !== ReactEditor.toDOMNode(editor, editor);
+        if (evt.key.length === 1 && !evt.ctrlKey && !evt.metaKey && (late || onTouchWebKit())) {
           evt.preventDefault();
           if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
           editor.insertText(evt.key);
@@ -317,11 +335,11 @@ export function RoomView({
       window.removeEventListener('keydown', onKeyDownFirst, true);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [editor, markAsRead, roomId, showsChat, visit]);
+  }, [editor, markAsRead, roomId, setEditAside, showsChat, visit]);
 
   // While another room is chosen and not drawn yet, this one takes nothing.
   const rooms = useRooms();
-  const { key: locationKey } = useLocation();
+  const { key: locationKey, pathname: path } = useLocation();
   useLayoutEffect(() => {
     const element = roomViewRef.current;
     if (!showsChat || !element || !account) return undefined;
@@ -329,22 +347,25 @@ export function RoomView({
       account,
       roomId,
       locationKey,
+      path,
       element,
       isNamedBy: (idOrAlias) => idOrAlias === roomId || roomIdForAlias(rooms, idOrAlias) === roomId,
       type: (text) => {
         if (!roomInputRef.current) return false;
+        setEditAside();
         Transforms.select(editor, Editor.end(editor, []));
         text.split('\n').forEach((line, index) => {
           if (index > 0) editor.insertBreak();
           if (line) editor.insertText(line);
         });
         // It would open the phone's keyboard.
-        if (mobileOrTablet()) return false;
+        begunRef.current = mobileOrTablet();
+        if (begunRef.current) return false;
         ReactEditor.focus(editor);
         return true;
       },
     });
-  }, [showsChat, account, roomId, locationKey, rooms, editor]);
+  }, [setEditAside, showsChat, account, roomId, locationKey, path, rooms, editor]);
 
   // A call with no chat shown is all there is of the room: Escape reads it
   // at once (there is no timeline to wait for), as in v1.9.3, unless
@@ -403,11 +424,12 @@ export function RoomView({
                           eventId={liveHandoff ? undefined : eventId}
                           onJump={handleJump}
                           liveHandoff={liveHandoff}
-                          onOpenThread={handleOpenThread}
+                          onOpenThread={openThread}
                           roomInputRef={roomInputRef}
                           editor={editor}
                           editId={edit.showHidden === showHidden ? editItem?.id : undefined}
                           onEdit={setEditItem}
+                          onEditWaits={setEditWaitsIn}
                           onHold={hold}
                           onReady={ready}
                           onPainted={handleFirstPaint}
@@ -449,6 +471,8 @@ export function RoomView({
                     editScope={editScope}
                     sendFocus={threadRootId ? focus : undefined}
                     onEdit={setEditItem}
+                    editWaitsIn={editWaitsIn}
+                    onContinueEdit={continueEdit}
                     onSent={handleSent}
                     onOutboxCardsChanged={handleOutboxCardsChanged}
                     onInlineEmojiOpenChange={setInlineEmojiOpen}

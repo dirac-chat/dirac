@@ -955,6 +955,8 @@ export type MessageProps = {
   collapse: boolean;
   highlight: boolean;
   edit?: boolean;
+  /** Whether an edit that opens with kept words may take the focus. */
+  mayEditTakeFocus?: () => boolean;
   canDelete?: boolean;
   canSendReaction?: boolean;
   canPinEvent?: boolean;
@@ -999,6 +1001,7 @@ export const Message = as<'div', MessageProps>(
       collapse,
       highlight,
       edit,
+      mayEditTakeFocus,
       canDelete,
       canSendReaction,
       canPinEvent,
@@ -1244,6 +1247,7 @@ export const Message = as<'div', MessageProps>(
               focus={focus}
               showHidden={showHidden}
               item={item}
+              mayTakeFocus={mayEditTakeFocus}
               onCancel={() => onEdit?.()}
             />
           ) : (
