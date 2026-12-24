@@ -1462,7 +1462,9 @@ impl Active {
         if !key_checks::is_recovery_key(&self.client, &store).await? {
             return Err(BackendError::new(
                 ErrorCode::BadRequest,
-                "this recovery key or passphrase could not be checked against your account",
+                "This Recovery Key or passphrase does not open your account's recovery. Check that \
+                 it is the newest one and try again, or make a new Recovery Key in Settings on a \
+                 verified device.",
             ));
         }
         if !self.holds_current_backup().await? {

@@ -2,9 +2,10 @@
 //! that making the key of it is work this device can do, and that the key is
 //! the one the account's recovery is kept under.
 
+use dirac_protocol::BackendError;
 use matrix_sdk::{
     Client,
-    encryption::secret_storage::SecretStore,
+    encryption::secret_storage::{ImportError, SecretStorageError, SecretStore},
     ruma::{
         events::{
             EventContentFromType, GlobalAccountDataEventType, secret::request::SecretName,
@@ -75,7 +76,8 @@ pub(super) async fn recovery_in_reach(client: &Client) -> Result<bool> {
 /// Whether `store` was opened with the key the account's recovery is kept
 /// under. A description may come without a check value, and any key then
 /// opens the store: the key is the right one if what the homeserver has now
-/// checks it, or if a secret kept under it opens.
+/// checks it, or if a secret kept under it opens. A secret that could not be
+/// read says nothing of the key: that is an error, unless another opens.
 pub(super) async fn is_recovery_key(client: &Client, store: &SecretStore) -> Result<bool> {
     if let Some((kind, mut content)) = description(client).await?
         && content["iv"].is_string()
@@ -97,17 +99,35 @@ pub(super) async fn is_recovery_key(client: &Client, store: &SecretStore) -> Res
             return Ok(true);
         }
     }
+    let mut unread = None;
     for secret in [
         SecretName::CrossSigningMasterKey,
         SecretName::CrossSigningSelfSigningKey,
         SecretName::CrossSigningUserSigningKey,
         SecretName::RecoveryKey,
     ] {
-        if let Ok(Some(_)) = store.get_secret(secret).await {
-            return Ok(true);
+        match store.get_secret(secret).await {
+            Ok(Some(_)) => return Ok(true),
+            Ok(None)
+            | Err(SecretStorageError::ImportError {
+                error: ImportError::Decryption(_),
+                ..
+            }) => {}
+            // The homeserver or the network: the next would fail as well.
+            Err(SecretStorageError::ImportError {
+                error: ImportError::Sdk(error),
+                ..
+            }) => {
+                return Err(error).context("reading what your account keeps with recovery");
+            }
+            Err(error) => {
+                unread = Some(BackendError::internal(format!(
+                    "reading what your account keeps with recovery: {error}"
+                )));
+            }
         }
     }
-    Ok(false)
+    unread.map_or(Ok(false), Err)
 }
 
 #[cfg(test)]
@@ -291,6 +311,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What the homeserver did not give says nothing of the key.
+    #[tokio::test]
+    async fn a_secret_that_could_not_be_read_is_not_a_wrong_key() {
+        let key = SecretStorageKey::new();
+        let master = "/account_data/m\\.cross_signing\\.master$";
+        let fails = |status: u16| {
+            Mock::given(method("GET"))
+                .and(path_regex(master))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                    "errcode": "M_FORBIDDEN", "error": "not now",
+                })))
+        };
+        let (server, client) = account(data(&key, without_check, None)).await;
+        fails(403).mount(server.server()).await;
+        let storage = client.encryption().secret_storage();
+        let store = storage.open_secret_store(&key.to_base58()).await.unwrap();
+        let error = is_recovery_key(&client, &store).await.unwrap_err();
+        assert_eq!(error.matrix.unwrap().status, 403);
+
+        // One that is no secret at all does not hide another that opens.
+        let mut kept = data(&key, without_check, Some(&key));
+        let broken = (
+            "m.cross_signing.master".to_owned(),
+            json!({ "encrypted": 1 }),
+        );
+        kept.push(broken.clone());
+        assert_eq!(tried(kept, &key.to_base58()).await, Some(true));
+        let mut kept = data(&key, without_check, None);
+        kept.push(broken);
+        let (_server, client) = account(kept).await;
+        let storage = client.encryption().secret_storage();
+        let store = storage.open_secret_store(&key.to_base58()).await.unwrap();
+        assert!(is_recovery_key(&client, &store).await.is_err());
+    }
+
     /// Setting up a backup and recovering look before they do anything.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_key_is_looked_at_before_any_work_is_done() {
@@ -312,7 +367,7 @@ mod tests {
         // A key that is not the account's: no backup is made.
         let other = SecretStorageKey::new().to_base58();
         let error = active.set_up_backup(typed(&other)).await.unwrap_err();
-        assert!(error.message.contains("could not be checked"), "{error:?}");
+        assert!(error.message.contains("does not open"), "{error:?}");
         let made = |line: &String| line.starts_with("POST") && line.contains("room_keys/version");
         assert!(!log.lock().unwrap().iter().any(made));
 
