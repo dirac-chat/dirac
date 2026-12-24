@@ -25,6 +25,7 @@ import {
   takesRule,
   withRule,
 } from './rules';
+import { nameInWords } from '../../../../utils/nameInWords';
 
 /** One this version does not know can be shown and replaced, not chosen. */
 type Rule = JoinRule | 'unsupported';
@@ -32,7 +33,7 @@ const RULES: JoinRule[] = ['invite', 'restricted', 'knock_restricted', 'knock', 
 
 /** "A", "A and B" or "A and 2 more". */
 const inWords = (names: string[]): string => {
-  const [first, ...others] = names;
+  const [first, ...others] = names.map(nameInWords);
   if (others.length === 0) return first;
   return others.length === 1 ? `${first} and ${others[0]}` : `${first} and ${others.length} more`;
 };
@@ -106,7 +107,7 @@ function RuleRow({ known }: { known: ReturnType<typeof useJoinRule> }) {
     <EditableProvider value={may}>
       <Row
         title={what === 'space' ? 'Space access' : 'Room access'}
-        note={long ? `Members of ${names.join(', ')} can join.` : undefined}
+        note={long ? `Members of ${names.map(nameInWords).join(', ')} can join.` : undefined}
         under={problem && <Problem>{problem}</Problem>}
         below
       >

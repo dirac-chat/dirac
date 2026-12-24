@@ -7,6 +7,7 @@ import { NoticeToastBar } from '../room/NoticeToasts';
 import { useSettingsAccounts } from './useSettingsAccounts';
 import { useOpenSettings, useSettingsAddress } from './useSettingsPlace';
 import * as css from './rows.css';
+import { nameInWords } from '../../utils/nameInWords';
 
 /**
  * What the user is told once, wherever they are, of the settings that follow
@@ -44,7 +45,9 @@ export function SettingsNews() {
     };
   } else if (other && holder) {
     news = {
-      message: `${nameOf(other)} has its own preferences. This device keeps ${nameOf(holder)}’s.`,
+      message: `${nameInWords(
+        nameOf(other)
+      )} has its own preferences. This device keeps ${nameInWords(nameOf(holder))}’s.`,
       action: { label: 'Switch', onClick: () => follow(other.account) },
       end: () => sawOther(other.account),
     };

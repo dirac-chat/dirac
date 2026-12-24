@@ -16,6 +16,7 @@ import {
 import { PendingShare, stageShareToRoom } from './stageShare';
 import { SharePicker, ShareTarget } from './SharePicker';
 import { ShareRefused } from './ShareRefused';
+import { nameInWords } from '../../utils/nameInWords';
 
 /**
  * Android share-target handler. Drains the native share queue (cold-start +
@@ -342,12 +343,13 @@ export function ShareTargetManager() {
               return;
             }
             if (outcome.status === 'failed') fail(outcome.message);
-            else if (outcome.status === 'attention') fail(`${target.name} needs attention first.`);
+            else if (outcome.status === 'attention')
+              fail(`${nameInWords(target.name)} needs attention first.`);
             else fail();
           },
           (error: unknown) =>
             fail(
-              `${target.name} could not be opened: ${
+              `${nameInWords(target.name)} could not be opened: ${
                 error instanceof Error ? error.message : error
               }`
             )

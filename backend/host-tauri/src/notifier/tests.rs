@@ -2639,3 +2639,17 @@ fn a_call_that_rings_is_shown_when_the_page_asks_and_goes_with_its_ring() {
         assert_eq!(shown(), shown_before);
     });
 }
+
+#[test]
+fn a_name_in_a_sentence_runs_its_own_way_and_ends_where_it_ends() {
+    assert_eq!(name_in_words("Ana 🎉"), "Ana 🎉");
+    assert_eq!(name_in_words("דוד"), "\u{2068}דוד\u{2069}");
+    assert_eq!(
+        name_in_words("a\u{2069}\u{202E}b"),
+        "\u{2068}a\u{202E}b\u{2069}"
+    );
+    assert_eq!(
+        name_in_words("a\u{2067}b"),
+        "\u{2068}a\u{2067}b\u{2069}\u{2069}"
+    );
+}

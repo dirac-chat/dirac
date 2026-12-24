@@ -2,6 +2,7 @@ import { rateLimitedActions } from '../../utils/matrix';
 import { isForbidden } from '../../utils/homeserverState';
 import { BackendError } from '../../../backend/client';
 import { ChildContent, isListed } from './spaceChildren';
+import { nameInWords } from '../../utils/nameInWords';
 
 type AllowEntry = { type?: unknown; room_id?: unknown; [key: string]: unknown };
 
@@ -117,9 +118,9 @@ export const moveRoom = async (
   }
 ): Promise<void> => {
   const { roomId, from, to, joined, joinRule, orders } = move;
-  const room = io.name(roomId);
-  const fromName = io.name(from);
-  const toName = io.name(to);
+  const room = nameInWords(io.name(roomId));
+  const fromName = nameInWords(io.name(from));
+  const toName = nameInWords(io.name(to));
   const read = async <T>(what: string, reading: () => Promise<T>): Promise<T> => {
     try {
       return await reading();

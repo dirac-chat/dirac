@@ -377,7 +377,7 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
                 <div className={classNames(css.Notice, css.Reach)}>
                   <Icon src={Icons.Sort} size="100" />
                   <Text className={rows.NoticeText} size="T300">
-                    Everyone in {name} sees the new order.
+                    Everyone in <bdi>{name}</bdi> sees the new order.
                   </Text>
                   <span className={css.OnlyRoomy}>{done}</span>
                 </div>

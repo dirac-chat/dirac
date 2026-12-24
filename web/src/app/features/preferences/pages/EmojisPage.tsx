@@ -12,6 +12,7 @@ import { RoomPackChoice, useRoomPackChoices } from '../packs/useRoomPackChoices'
 import { Row, Section, Spot, StateIcon } from '../rows';
 import { Problem } from '../useAct';
 import * as css from '../packs/packs.css';
+import { nameInWords } from '../../../utils/nameInWords';
 
 /** As many as a wide page holds in a row or two; the pack's page has them all. */
 const SHOWN = 16;
@@ -77,7 +78,7 @@ function RoomPackRow({
   let note = `${pictures.length.toLocaleString()} in ${where}`;
   if (!content && room) {
     title = 'A pack that was deleted';
-    note = `It was in ${room.name}.`;
+    note = `It was in ${nameInWords(room.name)}.`;
   } else if (!content) note = 'You are not in its room any more.';
   return (
     <Row

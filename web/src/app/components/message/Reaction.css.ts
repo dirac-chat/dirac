@@ -75,6 +75,15 @@ export const ReactionText = style([
   },
 ]);
 
+/** Between words and their count, from edge to edge as no letter is. */
+export const ReactionLine = style({
+  alignSelf: 'stretch',
+  flexShrink: 0,
+  width: config.borderWidth.B300,
+  marginBlock: toRem(-2),
+  backgroundColor: ContainerLine,
+});
+
 export const ReactionImg = style([
   DefaultReset,
   {

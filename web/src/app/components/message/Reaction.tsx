@@ -5,6 +5,7 @@ import { PackMedia } from '../PackMedia';
 import * as css from './Reaction.css';
 import { getHexcodeForEmoji, getShortcodeFor } from '../../plugins/emoji';
 import { useLongPress } from '../../hooks/useLongPress';
+import { NO_TEXT, reactionKind } from './reactionText';
 
 export const Reaction = as<
   'button',
@@ -24,9 +25,13 @@ export const Reaction = as<
       identity: reaction,
     }
   );
+  const kind = reactionKind(reaction);
   return (
     <Box
       as="button"
+      aria-label={
+        kind === 'emoji' ? undefined : `${kind === 'words' ? `“${reaction}”` : NO_TEXT}, ${count}`
+      }
       className={classNames(css.Reaction, className)}
       alignItems="Center"
       shrink="No"
@@ -56,10 +61,12 @@ export const Reaction = as<
           />
         ) : (
           <Text as="span" size="Inherit" truncate>
-            {reaction}
+            {kind === 'nothing' ? <i>{NO_TEXT}</i> : reaction}
           </Text>
         )}
       </Text>
+      {/* Words can end in a number, and the count is one. */}
+      {kind !== 'emoji' && <span className={css.ReactionLine} />}
       <Text as="span" size="T300">
         {count}
       </Text>
@@ -76,6 +83,7 @@ type ReactionTooltipMsgProps = {
 };
 
 export function ReactionTooltipMsg({ reaction, shortcode: sent, names }: ReactionTooltipMsgProps) {
+  const nothing = reactionKind(reaction) === 'nothing';
   const shortcode = sent ?? getShortcodeFor(getHexcodeForEmoji(reaction)) ?? reaction;
 
   return (
@@ -123,7 +131,13 @@ export function ReactionTooltipMsg({ reaction, shortcode: sent, names }: Reactio
       <Text as="span" size="Inherit" priority="300">
         {' reacted with '}
       </Text>
-      :<b>{shortcode}</b>:
+      {nothing ? (
+        NO_TEXT.toLowerCase()
+      ) : (
+        <>
+          :<b>{shortcode}</b>:
+        </>
+      )}
     </>
   );
 }

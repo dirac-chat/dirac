@@ -125,7 +125,7 @@ export function ForgetIndex({
       }}
       onClose={onClose}
     >
-      Messages of {name} are then not found any more on this device.
+      Messages of <bdi>{name}</bdi> are then not found any more on this device.
     </Question>
   );
 }

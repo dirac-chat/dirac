@@ -145,8 +145,10 @@ button {
   text-align: inherit;
 }
 
+/* A name in a sentence: it runs its own way, and the words around it theirs. */
 b {
   font-weight: 500;
+  unicode-bidi: plaintext;
 }
 
 /* A link shows its line under the pointer alone. */
