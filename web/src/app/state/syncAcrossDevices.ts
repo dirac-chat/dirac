@@ -8,6 +8,8 @@ import { mediaAutoLoadPromptOpenAtom } from './firstRunPrompts';
  * sync module owns its own wording in one place.
  */
 export type SyncPromptCopy = {
+  /** In the settings, on a device that keeps its own list. */
+  notSyncing: string;
   /** Title of the join ("turning sync on") prompt. */
   joinTitle: string;
   /**

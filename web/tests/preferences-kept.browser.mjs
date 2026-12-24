@@ -169,6 +169,21 @@ check('what becomes less careful is named before it is chosen', async (view) => 
     choice: 'together',
   });
   await done();
+
+  // In both directions.
+  const both = await open(view, {
+    at: 'settings=privacy',
+    here: { dateFormatString: 'YYYY/MM/DD' },
+    accounts: { [MIKA]: { activity: false, askBeforeLinks: false } },
+  });
+  await say(both.page, 'accountPrivate', { state: 'undecided', differs: ['activity'] });
+  await both.settings
+    .getByText(
+      'Syncing will turn on “Typing and read receipts” and turn off “Ask before opening a link.”',
+      { exact: false }
+    )
+    .waitFor();
+  await both.done();
 });
 
 check('outside of the settings it is told once, with the way there', async (view) => {

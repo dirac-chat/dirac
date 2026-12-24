@@ -31,10 +31,10 @@ export function JoinList({
     <div className={css.Notice}>
       <Icon src={Icons.Monitor} size="100" />
       <Text size="T300" className={css.NoticeText}>
-        {joining.problem ?? 'This device keeps its own list.'}
+        {joining.problem ?? copy.notSyncing}
       </Text>
       <Act busy={joining.busy} disabled={!controller.ready} onClick={join}>
-        Same as my others
+        Sync across devices
       </Act>
       {asking && (
         <DrawerOrModal

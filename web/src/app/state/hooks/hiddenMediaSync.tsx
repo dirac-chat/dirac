@@ -13,6 +13,7 @@ import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
 const entryCount = (count: number): string => `${count} ${count === 1 ? 'entry' : 'entries'}`;
 
 export const HIDDEN_MEDIA_SYNC_COPY: SyncPromptCopy = {
+  notSyncing: 'Your hidden media lists aren’t syncing on this device.',
   joinTitle: 'Sync hidden media lists?',
   joinLead: 'This device’s hidden media lists differ from your account’s.',
   joinBody: (counts: MirrorCounts) =>

@@ -502,10 +502,13 @@ check('a device with a list of its own can take the account’s', async (view) =
       [`hiddenMedia${MIKA}`]: [`user:${GALE}`],
     },
   });
-  await settings.getByText('This device keeps its own list.').waitFor();
-  await settings.getByRole('button', { name: 'Same as my others' }).click();
+  const own = settings.getByText('Your hidden media lists aren’t syncing on this device.', {
+    exact: true,
+  });
+  await own.waitFor();
+  await settings.getByRole('button', { name: 'Sync across devices', exact: true }).click();
   await page.getByRole('button', { name: 'Use account lists' }).click();
-  await settings.getByText('This device keeps its own list.').waitFor({ state: 'detached' });
+  await own.waitFor({ state: 'detached' });
   await eventually(
     () => settings.getByRole('button', { name: 'Rho: Media hidden' }).getAttribute('aria-pressed'),
     'true'

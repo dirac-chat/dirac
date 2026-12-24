@@ -32,6 +32,8 @@ import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
 const roomCount = (count: number): string => `${count} ${count === 1 ? 'room' : 'rooms'}`;
 
 export const ROOM_NOTIFICATION_SYNC_COPY: SyncPromptCopy = {
+  notSyncing:
+    'Room notification settings aren’t syncing on this device. Rooms muted on your account stay muted here.',
   joinTitle: 'Which room notification settings should sync?',
   joinLead: 'This device and your account have different settings.',
   joinBody: (counts: MirrorCounts) =>

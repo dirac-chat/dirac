@@ -198,7 +198,7 @@ Decrypted content used for these counts stays in memory. It is never written to 
 
 The per-room overrides sync as this section says. Global levels, keywords and the keyword matching mode are settings of the account and reach its devices with the others, see [settings.md](settings.md). The two device switches stay per device.
 
-Every device syncs them. One on which an earlier version was told not to (`syncRoomNotificationOverrides` false, a value of the device that never syncs) neither pushes nor adopts, and keeps its own overrides until the user presses "Same as my others" beside the list, in Settings, Notifications.
+Every device syncs them. One on which an earlier version was told not to (`syncRoomNotificationOverrides` false, a value of the device that never syncs) neither pushes nor adopts, and keeps its own overrides until the user presses "Sync across devices" beside the list, in Settings, Notifications.
 
 The overrides travel in two places.
 

@@ -53,10 +53,6 @@ const titleOf = (name: SettingName): string | undefined => {
   return row && settingInfo(row).title;
 };
 
-/** Titles in quotation marks, with the end of the sentence inside the last. */
-const quoted = (titles: string[], end = ''): string =>
-  titles.map((title, at) => `“${title}${at === titles.length - 1 ? end : ''}”`).join(' and ');
-
 /**
  * What going by the other devices makes less careful, for the user to know
  * before pressing: such a setting has two sides, and the account's is the other.
@@ -64,16 +60,16 @@ const quoted = (titles: string[], end = ''): string =>
 function useLessCareful(names: readonly SettingName[]): string | undefined {
   // The one that is careful while it is on.
   const asks = useSetting('askBeforeLinks')[0];
-  const turns = (to: boolean) =>
-    names
-      .filter((name) => (name === 'askBeforeLinks' && asks) !== to)
-      .flatMap((name) => titleOf(name) ?? []);
-  const [on, off] = [turns(true), turns(false)];
-  if (on.length > 0 && off.length > 0) {
-    return `Syncing will turn on ${quoted(on)} and turn off ${quoted(off)}.`;
-  }
-  if (on.length > 0) return `Syncing will turn on ${quoted(on, '.')}`;
-  return off.length > 0 ? `Syncing will turn off ${quoted(off, '.')}` : undefined;
+  const turns = (on: boolean) => {
+    const titles = names
+      .filter((name) => (name === 'askBeforeLinks' && asks) !== on)
+      .map(titleOf)
+      .filter(Boolean);
+    return titles.length > 0 ? `turn ${on ? 'on' : 'off'} “${titles.join('” and “')}”` : undefined;
+  };
+  const words = [turns(true), turns(false)].filter(Boolean);
+  // The sentence ends inside the last quotation marks.
+  return words.length > 0 ? `Syncing will ${words.join(' and ')}`.replace(/”$/, '.”') : undefined;
 }
 
 /** Whether this device goes by settings of its own that are not those of the others. */

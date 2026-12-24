@@ -1349,6 +1349,12 @@ check(
       });
     await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
     assert.equal(await saysHere(), true, 'a mute made here would stay here');
+    await settings
+      .getByText(
+        'Room notification settings aren’t syncing on this device. Rooms muted on your account stay muted here.',
+        { exact: true }
+      )
+      .waitFor();
     const before = await here();
     await elsewhere(true);
     await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
