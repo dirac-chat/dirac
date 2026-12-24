@@ -4,253 +4,208 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
-### Browse Rooms, the page of a space
+### Home and new chats
 
-- The page of a space has a new look and a new name: Browse Rooms, formerly Lobby. It shows all rooms of the space and of the spaces in it, those you are in at once and the others as soon as your homeserver answers, and they stay while it is asked again.
-- Find a room in a space by its name or topic, or show only the rooms you have not joined.
-- "Arrange rooms" puts rooms and groups in order, by dragging or with arrows, also on phones and with the keyboard. A room can be moved into another group.
-- A room of the space you cannot see is listed only for those who manage the space, who can remove it.
-- An empty space offers right there to create or add its first room.
+- With no room open, Home shows unread and recent chats from all your spaces, each with its latest message.
+- On a new account, Home offers shortcuts to start a chat, find or create a room and set up your profile.
+- In New chat, search by name among people you know or expand the search to your server.
+- If you already have a direct chat with someone, New chat opens it for you.
+- New direct chats have encryption on by default. You can turn it off before you start.
+- Share your profile link from New chat.
 
-### Creating rooms and spaces
+### Notifications and invitations
 
-- Creating a room or a space opens one box, with the same questions wherever you open it, over the page you are on. In a space it says which one.
-- New rooms are encrypted from the start, chat and voice rooms alike, except public ones. You can turn it off before the room is created, and never after.
-- A new public room or space can be shown in Explore Rooms.
-- Give a room or space its picture when you create it.
-- An address that is taken is said while you type, and the address is made from the name.
-- If something goes wrong after a room was created, Dirac says what is missing and lets you try only that again.
-- On phones, a space can be created again from the add menu.
-- The add menu on the rail is shorter: each entry is its name, without a second line that says the same.
-- Leaving a room or space asks in one small question with its name, and says when you would need a new invitation to come back.
-
-### New chats, invitations and the start page
-
-- New chat finds people by their name: those you write with show at once, and one press looks for others on your homeserver. A whole address or a link to a person works as before.
-- Choosing someone you already have a chat with opens that chat instead of making a second one.
-- A new chat says before it starts whether its messages are encrypted. Encryption is on unless you turn it off.
-- You can copy the link to your own address on the New chat page, to send it to someone.
-- Invite people says which room or space it invites to, finds people by name, and invites several at once. It shows who is already there, invited or banned, and who could not be invited and why.
-- While no room is open, Home shows your unread rooms from all spaces and the ones active last, each with its last message.
-- With a new account, Home offers what to do first: write to someone, find or create a room, join one by its address, or set your name and picture.
-
-### Explore Rooms
-
-- Explore Rooms replaces Explore Community. It opens from your Home list, which stays beside it, and starts with your own server.
-- The servers are tabs: what you search for goes along from one to the next, a server you add stays until you remove it, and lists go on as you scroll.
-- You can also paste a room's address or link into its search field.
-
-### Notifications and Invites
-
-- Notifications lists every room once, with all that is new in it, and a click anywhere on a message opens it.
-- What arrives while you read Notifications moves nothing under your eyes. Refresh puts the room with the newest message on top again.
-- "Mark all as read" in Notifications marks every listed room at once, and "Mentions" lists only the messages that mention you.
-- A reply in a thread that mentions you, or has your name or one of your keywords in it, notifies you like any other message, on every device. Until now such a reply only marked the room. Other replies in threads stay quiet as before.
-- A press on the notification of a message in a thread opens the thread at that message.
-- If your notifications cannot be loaded, Dirac says why and what it knows stays on the screen, instead of saying that there are none.
-- Invites shows all your invitations on one page: those from people you know first, then those from people you share no room with, and likely spam folded at the end.
-- An invitation shows who sent it, when, and what they wrote. For someone you share no room with, their full address stands there, and no picture of theirs is loaded, which would tell them that you saw it.
-
-### Profiles
-
-- The profile that opens when you click a person is new: their picture, name, status, role and the rooms you share are on one card, and everything rarer is in its menu. On a phone it opens from the bottom.
-- Profiles have a banner, a wide picture at the top. You see the one a person has set, in Dirac or in another app that has them, and set your own with Add banner on your own profile. It is there if your homeserver takes one.
-- A banner can move: a GIF, WebP or PNG that moves does so for everyone who looks at it in Dirac, whatever homeserver they are on. You choose the part of it to show as with any other picture, and Dirac makes one that is too large smaller. With reduced motion it stands still.
-- Kick, Ban and Report ask first, on the card. Before you give up your own role, or make someone as powerful as you are, Dirac says that you cannot undo it.
-- For someone who was kicked, banned or invited, the profile says by whom, when and why.
-- With several accounts, a profile shows which of them you are looking with.
-- The dot on a person's picture says Online, Away or Offline.
-- For someone who asked to join a room, the profile says so.
-- Hide User's Media in the menu of a message is called Hide media, as on the profile.
+- On the Notifications page, messages are grouped by room. Select a message to open it in the conversation.
+- Rooms stay in place as you read. Choose Refresh to put the latest activity first.
+- Switch to "Mentions" to narrow the list. "Mark all as read" applies to every room listed.
+- If Dirac can't refresh the list, you can still read what's there.
+- Replies in threads now follow your notification settings for mentions, your name and keywords.
+- Open a notification from a thread to go straight to the reply.
+- On Android, you'll see fewer generic alerts while encrypted edits and thread replies load.
+- Invitations from people you share a room with come first. Likely spam stays in a collapsed section at the bottom.
+- Each invite shows the sender, time and any note. For unfamiliar senders, you see their full user ID without a picture.
+- Invite several people by name and see who's already there, invited or banned. If an invitation fails, you'll see why.
 
 ### Settings
 
-- The settings are new. They fill the window beside the rail instead of a box over it, on a phone the whole screen, and the chat under them stays as it was. The menu goes from your account to what all your accounts share and to this device.
-- Find a setting, over the menu, finds it by its name or by what it does, and leads to it.
-- With several accounts, you change the settings of any of them without switching to it.
-- What notifies you, and how loudly, is one table. Encrypted and other chats have one line together, as have the ways your name and @room can be written. With several accounts, you choose which of them notify on this device.
-- The people you blocked, whose media you hide and whose mentions stay quiet are one list, under Privacy.
-- Storage shows what takes the space on this device, and clears the cache of any of your accounts. Pictures fetched ahead and the search index are there too.
-- Appearance shows a chat that changes with what you choose. Your time zone can be set there without the developer tools.
-- Rooms and spaces have settings in the same form: first what is only for you, then what is for everyone. Permissions name who may do what in plain words, and without the right to change something you see it as text.
-- In a room or a space, what you change goes onto what is set there at that moment, also when somebody else changed it meanwhile.
-- The lists of hidden media and of rooms with their own notifications are the same on all your devices. A device that you had told to keep its own still does, and has a button to take over the others'.
-- Emoji, stickers and profile pictures are made smaller before upload by themselves, where nothing is lost by it.
-- The switches of the picture viewer are only in the viewer. Dirac has one light and one dark theme, so choosing which is which is gone.
-- A reload, or clearing the cache, leaves the settings open where they were.
+- Settings opens on its own page and keeps your place in the chat. Search by name or by what you want to do.
+- Change settings for any account without switching accounts. Shared settings and those for this device have their own sections.
+- Set alerts for direct chats, rooms, mentions, your name, @room and keywords in one table.
+- Choose which accounts can notify you on each device.
+- Manage blocked users, hidden media and silenced mentions in one list under Privacy.
+- See how much space each account uses in Storage. Clear its cache or manage saved pictures and the search index.
+- Preview changes in a sample chat under Appearance. You can also set your time zone there.
+- Choose System, Light or Dark under Appearance. Picture viewer options are in the viewer itself.
+- Room and space settings separate personal choices from changes everyone sees. You can view settings you can't edit.
+- Room alerts and hidden media lists sync across devices unless you've chosen to keep separate settings.
+- Offline changes to room alerts and hidden media sync when you reconnect, even after a restart.
+- If you change different settings in two windows, Dirac saves both changes.
+- After you sign out of your last account, old preferences stay cleared.
+- Reloading or clearing the cache brings you back to the same settings page.
 
-### Messages and pictures
+### Finding and creating rooms
 
-- When a room opens at one of its first messages, a click goes to the message under the pointer from the start. The messages stood in another place for a moment, and a quick click could go to the wrong one.
-- In the picture viewer, a pinch on a touchpad zooms smoothly and about the pointer in the app on macOS and in Safari. The app went in steps about the middle, and Safari zoomed the whole page.
-- A GIF in an encrypted room stands still too when your system is set to reduce motion. It moves while your pointer is on it, and in the picture viewer.
-- A spoiler that goes over several paragraphs, list items, table cells or a block of code reads "Spoiler" in a notification from its start to its end.
-- A message whose formatted text is empty or cannot be shown keeps its line breaks. All of it stood in one line.
-- Words between two colons, such as `: note to self :`, are as large as any other text. They were taken for a custom emoji and shown larger.
-- A table in a message has lines between its cells, keeps its words whole and scrolls sideways when it is too wide. On a phone its columns shrank to single letters.
-- Quotes and lists many levels deep, as some bridges and mailing lists make them, stay within their message on a phone. The words ran off the screen.
-- Messages in Arabic, Hebrew and other scripts that run from the right do, line by line, with their punctuation, lists and quotes on the right side.
-- The line above a reply keeps the words of a message with a spoiler and several paragraphs apart. The last word of one ran into the first of the next.
-- A link whose words are an address in bold or italics is one link. It was two, one inside the other.
-- Code within a line looks like code also when the app it comes from names its language.
-- A closed spoiler is one plain box, also with code, colors, pictures, emoji, links or a table in it, and in the line above a reply, pinned messages and threads. A screen reader says that it is a spoiler and what it is about, and reads it once you open it.
-- A mention of a room shows the room's own name, or its address if you are not in it. A link to a room or a message with words of its own shows as a link.
-- The title of a code block is the name of its file, in the letters of code, or its language.
-- A link whose words are one address and that leads to another shows where it leads and asks before it opens.
-- Words after a link or a name that runs from the right keep their own direction.
-- Custom emoji keep the proportions of their picture, and pictures within a text are never taller than a tall phone screenshot.
-- Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
-- A text file or PDF that cannot be opened says so below its button. The button only turned red, and a hint said why if you moved the pointer away and back. The button also keeps the focus of the keyboard, so Enter tries again.
-- What the menu of a message offers holds still while it is open. When the message was sent, or got its first reaction, at that moment, another item moved under your pointer: a reaction stood where "Cancel Sending" had been. The menu closes when the message is deleted.
-- A message that arrives as you scroll down to the newest one is shown whole, and the chat goes on following. It could stop one line short.
-- When you wait at the top of a room for older messages, they appear once they are here. At times they came only after you scrolled again, and on an iPhone or iPad the view jumped down.
-- When you scroll down from an old message to the newest ones, the last messages on the way are no longer skipped if they arrive a moment late.
-- On a computer, "View emojis" opens as a window in the middle. It slid up from the bottom, as on a phone.
-- The list of who reacted to a message follows its reactions while it is open. It kept showing those from when you opened it.
-- "View Source" opens at once and says that it is loading. It opened whenever your homeserver had answered, also over what you had opened meanwhile, such as the question whether to delete another message with the reason you were typing.
-- "Copy All" of a file or a source, and the ID of an event with the developer tools, say so when nothing was copied. They said "Copied".
-- A report that your homeserver refuses keeps the reason you typed. It was gone, and had to be typed again.
-- After midnight, the messages of the day before and the line above them say "Yesterday" by themselves. They stayed as if they were of today.
-- In Firefox, a right click on a message opens its menu every time. Just after a room had opened, it could open the browser's menu instead.
-- "Copy Text" and "Select Text" give the text of a message as it shows: lists with their numbers and marks, quotes, code, tables column by column, and no empty line at the end.
-- A name that runs from the right keeps to its own place in a sentence, and the words after it run their own way: in the lines about the room, who is typing or reacted, questions, notices and notifications.
-- A line stands between a reaction made of words and how many gave it. A reaction without any text says "No text"; it showed only a number.
-- An edit you leave open is kept like a draft: go to another room, a thread or a search result, or reload, and the message is open again with what you wrote. It was lost without a word. What you type goes into the message box until you go into the edit yourself, with the up arrow or a press on it. Where the edit does not open by itself, the message box says "Unsaved changes" and "Resume editing" opens it. If the message was deleted or can no longer be edited meanwhile, Dirac says so and puts your words into the message box, and it says so when the message was changed.
+- Browse Rooms replaces the Lobby. It lists rooms in a space and its subspaces. Rooms you've joined appear right away.
+- Search larger spaces by room name or topic, or show only rooms you haven't joined.
+- In "Arrange rooms" you can reorder rooms and groups by dragging or using arrows, even on a phone.
+- Move a room from one group to another without leaving the page.
+- Space managers can remove entries for rooms they can't open.
+- Add or create the first room right from an empty space.
+- Open Explore Rooms from Home to find public rooms, starting on your own server. It replaces Explore Community.
+- Switch tabs to try the same search on another server. Servers you add stay until you remove them.
+- Paste a room address or link into Explore Rooms, or scroll to load more results.
+- One form lets you create a room or space, choose a picture and see which space you're adding it to.
+- New chat and voice rooms are encrypted by default unless they're public. You can turn encryption off before creation.
+- For public rooms and spaces, Dirac suggests an address, checks it as you type and offers to list it in Explore Rooms.
+- If part of the setup fails after you create a room or space, retry just that step.
+- A newly created room shows that it's opening while you wait for your server.
+- The shorter add menu lets you create a space on a phone again.
+- Before you leave, Dirac names the room or space and tells you if you'll need an invitation to return.
 
-### The room's header, its members and its threads
+### Profiles and members
 
-- The list of a room's members stays still while you point at it or have scrolled down in it: whoever joins, leaves or gets a new name or role moves nobody there from their place.
-- While a room's members are still being read, the member list waits for them instead of saying that nobody is there, and a profile offers to invite or ban somebody once Dirac knows whether they are in the room.
-- A double click on Invite, Unban or another button of a profile does that one thing. The button that takes its place counts from half a second later.
-- When you change somebody's role, or the permissions of a room or space, it goes onto what your homeserver has at that moment. If Dirac cannot read that, it changes nothing and says so.
-- If a role could not be given, the profile says why right under the role.
-- The member list's filter also lists those who asked to join.
-- Escape closes the field that finds a member and lists everyone again. The room is not marked as read for it, and the keyboard stays at the button that opens the field.
-- Finding a member lists everyone found, also in a room of more than 1,000 people.
-- After you kick or ban somebody with the keyboard and close their profile, the member after them has the focus.
-- A screen reader tells who in the member list is online, away, offline or typing, and what the filter and order buttons are for. The room's name, the member count and the roles are headings, and a profile and a room's topic open as dialogs with the name of the person or the room.
-- Names and topics written from right to left run that way in a room's header, its topic, the member list and a profile: their punctuation stands at their end, and one too long for its place shows how it begins.
-- Threads last written in at the same moment keep their places in the list.
-- Back leaves a thread at once, also when you pressed it in the list more than once.
-- "Back to the room" in a thread puts the keyboard in the room's message box.
-- A thread names its room by the address where the room has no name, as the room's own header does.
-- A screen reader says "1 more filter", not "1 more filters", in the search bar.
-
-### Everything else
-
-- In the desktop app, everything about its updates shows in Dirac's own look, with what is new in the version: in the window, or in the browser tab where you pressed the update button. A tab used to bring the app's window to the front for it. Chosen in the tray menu while the window is away, it comes in a small window of its own, and Dirac's window stays where it is.
-- While the desktop app updates or restarts, its browser tabs say so and go on by themselves in the new version, with what you had typed. If Dirac's window was in the tray, it stays there.
-- The desktop app asks in its own look, too, whether to keep running when you close its window, and before you quit while a message is still being prepared. On a Mac, the old question could stay on the screen after Dirac had ended.
-- On a desktop that shows no tray icons, the first time you close the window Dirac says that this quits it, and that notifications stop.
-- When the window of the desktop app does not respond, an update can be installed all the same: Dirac asks first. It was put off each time.
-- For those who host the web client themselves: with the sample nginx files, signing in through a provider while adding an account now finishes. The sample files for nginx and Caddy also send the headers the client is meant to have; take them again if you use them.
-- In browser tabs of the desktop app, posts on X (Twitter) are looked up by the app and no longer by the tab.
-- When a picture from another website cannot be saved in a browser tab of the desktop app, the notice shows the whole reason and has a button that opens the picture.
-- In what opens from the bottom of a phone, buttons have one height, with an icon or without and also while they work, and so have the rows of a menu.
-- The filters of the search show people at once, also right after the start and with many rooms: those of the room beside first, and the others as they are found, without moving anyone you see.
-- Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
-- When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
-- A large moving profile picture shows on every homeserver, standing still. On some only initials stood there, with reduced motion for every moving picture.
-- With well over a hundred rooms, the desktop and Android apps come to rest after they start. They could go on counting unread messages for as long as they ran, which used up the battery and kept the computer or phone warm.
-- Dirac starts also when its stored settings are damaged, with the settings that can still be read.
-- Changing different settings in two windows or tabs at the same time keeps both changes.
-- After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
-- When Dirac cannot reach your homeserver as you change a room's notifications or whose media is hidden, it sends the change once it can, also after a restart. Such a change used to be undone at the next start.
-- The dialog that asks where to save a file opens in your Downloads folder the first time, and after that where you saved last.
-- On a Mac, Dirac says menu bar where it said tray.
-- Where calls are turned off, Dirac names the page of the settings that turns them on again.
-- On Windows and macOS, scroll bars are thin everywhere, and a list or a code block that fits its place shows none.
-
-### On a bad network
-
-- Large files go out over a slow network. Dirac gave a file five minutes, then started over, so that one too large for that never went out and held up the messages after it. A file now takes as long as it needs while it gets on, and goes on where it was when the network is gone for less than a minute. If it does have to start over, its progress starts over too.
-- Emoji, stickers, profile pictures and pictures from websites have as long as they need over a slow network too, instead of being given up in the middle and started over. On Android, so do large videos and files you open.
-
-### Calls
-
-- A microphone you muted while a call was still connecting stays muted when the call is tried again, by itself or with Retry. It came back on.
-- A call in a direct chat that did not connect rings the other person when you try it again. They never heard of it.
-- Starting a call in a room, or answering one, while you are in a call in another window says so there too. Only voice rooms did; elsewhere nothing happened.
-- A call that cannot start, or that is cut off because Dirac lost its side of it, says so on whatever page you are. It went away without a word, and you could go on talking to nobody.
-- On a phone, the call bar shows under the chat of a running call. While you wrote there nothing told you that the others still heard you, and there was no way to end the call.
-- On a phone, tapping the open voice room in the list only brings it back. It joined the room's call at once, with your microphone on; Join does that.
-- The sound you turn off in a call right after the camera stays off. It could come back by itself.
-- While your call to somebody has failed and its error still shows, you hear and see it when they call you back. That ring was hidden.
-- Dirac no longer says that your homeserver does not support calling while it has not answered yet or cannot be reached.
-- Updating Dirac in one browser tab no longer ends a call in another. That tab updates once the call is over.
+- A new profile card shows the person's picture, status, role and rooms you share. On a phone it slides up from the bottom.
+- With several accounts, you can see which one you're using to view a profile.
+- On servers that support profile banners, you can add and crop a still or animated picture.
+- Animated banners stay still with reduced motion.
+- Look for "Hide media" in both the message menu and the profile card.
+- On phones, the Members button appears in the room header when it fits. Otherwise it's in the menu.
+- Names stay in place while you browse the member list, even as people join or change names.
+- Member search finds all matches even in rooms with over 1,000 people. You can filter by requests to join too.
+- Profiles show requests to join, plus who invited, kicked or banned someone, when and why.
+- Profiles wait for membership details before offering actions like Invite or Ban.
+- A double-click or double tap on Invite, Cancel invite, Unban or Unblock counts once, even on a slow connection.
+- Review a kick, ban or report before confirming. Dirac warns you about role changes you can't undo.
+- Changes to roles, permissions and other room or space settings preserve recent edits to other fields.
+- If a role change fails, the reason appears beside the role.
 
 ### Writing messages
 
-- Underscores within a word stay as they are, as in `my_file_name.txt`. A part of the word went out in italics or underlined, without its underscores.
-- A row of signs such as `____` or `*****`, and a sum such as `2 * 3 * 4`, go out as you type them. Some of the signs were lost and turned the rest into italics. Bold within italics works, too: `*one **two** three*`.
-- A link you type to an address with brackets, such as `[Harbor](https://example.org/Harbor_(town))`, leads there. The address ended at the first closing bracket.
-- Bold, a spoiler, a link and other formatting can hold `code`. The signs around it went out as text, and what should have been a spoiler was open to everyone.
-- Code on one line can stand between three backticks, or any number of them, and then hold fewer. Three backticks on one line went out as code that said only "`".
-- Editing a message that you sent from another app keeps its lines, paragraphs, nested lists and table cells apart. Words ran into each other, and lists got empty items.
-- A bold or otherwise formatted word that holds a sign, such as **snake_case**, does not get a backslash when you edit its message.
-- A line that starts with a backslash and a sign, such as `\#`, keeps the backslash when you edit the message.
-- What you type while Dirac is busy for a moment stays in the message box when a dialog opens by itself just then, such as a request to verify a device.
-- What you type after `/poll` is the question of the new poll. It was lost.
-- A long text with thousands of signs such as `*`, `_` or `|`, for example a pasted log or table, can be sent, and changed later. Pressing Enter did nothing.
-- When a command such as `/invite` fails, what you typed is back in the message box to be corrected. If you have written something else there meanwhile, the notice says what it was and stays until you close it.
-- When you cancel a message, or remove one that failed, after you have begun another one, its words and files are kept above the message box. "Put back" returns them once the box is empty, also after you close Dirac. They were lost.
-- In a browser, a tab that is already open goes on when another tab loads a new version of Dirac. The whole page went blank for a moment and what you typed just then was lost.
+- Dirac saves edits when you leave a room or reload. Choose "Resume editing" if the edit stays closed.
+- If the original changes, Dirac lets you know. If you can't edit it anymore, your text goes into the message box.
+- When you cancel a send or remove a failed message mid-draft, "Put back" restores its text and files once the box is empty.
+- A failed command returns to the message box or, if you're typing there, stays in the error notice.
+- Text after `/poll` becomes the poll question.
+- What you type while Dirac is busy stays in the message box if a dialog opens on its own.
+- File names like `my_file_name.txt`, rows of asterisks and sums like `2 * 3 * 4` keep their punctuation.
+- Bold works inside italics, and inline code works inside links, spoilers and other formatting.
+- Inline code can contain backticks if you put more of them on either side.
+- Markdown links work with addresses that contain parentheses.
+- Editing a message from another app keeps line breaks, paragraphs, list items and table cells separate.
+- Editing formatted text preserves underscores and backslashes.
+- You can send and edit long logs and tables with thousands of punctuation marks.
 
-### Rooms and spaces
+### Reading messages
 
-- A room, chat or space you just made shows as opening when your homeserver takes long to deliver it. It showed as a room to join, under its ID.
-- In a space with many pinned or muted rooms, every room is in the list. Some of them left an empty gap instead, wherever you scrolled.
-- In the list of a space, an open room menu stays with its room when other rooms come, go or change places. It went over to the next room, so that Leave Room or Copy Link meant a room you had not chosen.
-- The menu of a chat no longer closes because someone writes in it while the list is scrolled down, and a room keeps the keyboard's focus when it moves up in the list or is scrolled away.
-- Spaces you have never arranged, rooms with the same name and chats with the same time keep their order. They could change places when Dirac loaded its lists again.
-- Copy Link in the menu of a space says when the link could not be copied, and offers Retry. The menu of a room in the list now says it also while no room is open.
-- What you choose in the menu of a space or of your picture on the rail no longer opens that space or Home too.
-- A closed folder on the rail counts a room once that is in several of its spaces.
-- A room you read stays open when its space is left, on another device for example. A "Join" page for the space took its place.
-- When Dirac starts or you switch accounts, every room is in its place from the first moment. Home used to show the rooms of all spaces, with none pinned, until the rest had loaded.
-- Pinned rooms with something unread stay in sight when the Pinned section is closed, as in every other section.
-- Mark as Read takes away the dot, and the count of mentions, of an unread reply in a thread too. On some homeservers they stayed.
-- After you leave a room with the keyboard, it goes on at the next one in the list, or at the page that takes the open room's place.
-- When a new order of your accounts made on the rail cannot be saved, a notice says so. The accounts only went back to where they were.
+- In message search, you can pick a name right away, even with hundreds of rooms. More names load below.
+- Repeating a search in a room now finds new messages, whether you press Enter again or reopen search.
+- Reloading Dirac keeps your place in the search results beside a room.
+- Scrolling up with the mouse wheel works even as new messages arrive.
+- Older messages appear as soon as they load, without another scroll or a jump down the page.
+- Scrolling down from an old message takes you through the latest replies and keeps up as new messages arrive.
+- As soon as a room opens, you can click or right-click a message, even near the start of the chat history.
+- A message menu stays in the same order while open and closes if the message disappears.
+- "Copy Text" and "Select Text" preserve lists, quotes, code and table columns.
+- Right-to-left text keeps its direction and punctuation in messages, lists, quotes, names, room topics and notifications.
+- Wide tables scroll sideways and have lines between cells. Deeply nested lists and quotes fit on phone screens.
+- Messages keep their line breaks when formatting can't be displayed. Reply previews keep paragraphs separate.
+- Spoilers stay covered in previews. Notifications show "Spoiler" even for spoilers spanning several paragraphs.
+- Room mentions show the room name or address. Links keep their custom text and formatting.
+- Dirac asks before opening a link whose text shows a different address from its destination.
+- Code blocks show the file name or language. Inline code keeps its style when a language is specified.
+- Dirac adjusts hard-to-read text colors for your theme and keeps the original hue.
+- Custom emoji keep their proportions. Ordinary text between colons stays at normal size.
+- The reaction list updates while it's open. A divider separates reactions written in words from their counts.
+- "View emojis" opens in the center of the window on a computer.
+- "View Source" opens immediately, even when the source takes time to load.
+- Dirac tells you if it can't copy file contents, message source or an event ID.
+- If a report fails, you can try again with the reason you already typed.
+- At midnight, the previous day's messages switch to "Yesterday" automatically.
+
+### Rooms, spaces and threads
+
+- After a burst of activity, the room list keeps showing the latest message in each room and sorting chats by activity.
+- Changes to your name and picture keep showing up even when many updates arrive together.
+- Rooms appear in the right spaces with pins in place as soon as you start Dirac or switch accounts.
+- Long lists of pinned and muted rooms show every room without gaps.
+- Collapsing the pinned section leaves unread rooms visible.
+- A closed folder counts a room only once, even if several spaces include it.
+- Unread messages show up at startup even while Dirac is reconnecting.
+- "Mark as Read" clears unread dots and mention counts for thread replies too.
+- Spaces keep their order. Rooms, chats and threads stay in order when names or times tie.
+- A room's menu and keyboard focus follow it when it moves in the list.
+- Using a menu on the sidebar no longer opens Home or a space along with it.
+- Dirac tells you if it can't copy a room or space link and lets you retry from the space menu.
+- Leaving a space keeps the room you're reading open if you're still a member.
+- Press Back once to leave a thread, even if you selected it twice. Threads in unnamed rooms show the room address.
+- Dirac reports each change it couldn't save, including a new order for your accounts.
+
+### Calls
+
+- On a phone, you can see and end the call from its chat.
+- Tapping the open voice room on a phone takes you back to it. Tap Join to enter the call.
+- If you mute your microphone while connecting, it stays muted through retries.
+- If you turn off the camera and then the sound, the sound stays off.
+- Retrying a direct call rings the other person again. You'll also hear a callback while the error is on screen.
+- You can see when a call fails, drops or is already open in another window, even outside the room.
+- Dirac shows when it's checking for calling support and where to enable calls if they're off.
+- A browser tab with an active call waits until you hang up to apply an update from another tab.
+
+### Pictures and files
+
+- Large uploads keep going on slow connections and can ride out brief interruptions. If one restarts, so does its progress.
+- Pictures, emoji and stickers have more time to load, as do large files and videos on Android.
+- Dirac shrinks emoji, stickers and profile pictures before upload when it can preserve their quality.
+- The old room or profile picture stays until the new one loads. Large animated avatars can display as still pictures.
+- On a Mac, pinch on the trackpad to zoom smoothly around the pointer in the picture viewer.
+- With reduced motion, GIFs in encrypted rooms stay still until you hover over them or open the viewer.
+- If a text file or PDF won't open, the reason appears below the button. Press Enter to retry.
+- The first time you save a file, the dialog opens in Downloads. After that it remembers the last folder you used.
+
+### Signing in and verification
+
+- When adding an account, you can cancel or switch servers even during QR sign-in or single sign-on.
+- You can take longer to finish single sign-on and use Back and Forward along the way.
+- Dirac shows when single sign-on starts and explains if it can't proceed.
+- The sign-in page identifies your server and lets you know when a connection is unencrypted.
+- If you leave the sign-in page, Dirac can still open the account when sign-in finishes.
+- Retry a server lookup or registration, or reopen a sign-in step you need to finish on another page.
+- Registration and password reset tell you when the passwords don't match.
+- Phone keyboards no longer capitalize usernames or codes automatically. You can paste a code with spaces around it.
+- If QR sign-in fails on the scanning device, both devices tell you.
+- Verification retries after a brief interruption. Other requests can wait until you finish verifying your own device.
+- Message backup and delivery to new devices work more reliably on a poor connection.
 
 ### Screen readers and the keyboard
 
-- The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
+- Press the Menu key or Shift+F10 to open the focused message's menu.
+- Escape closes member search and returns to its button without marking the room as read.
+- After you leave a room or remove a member, keyboard focus moves to the next item when there is one.
+- "Back to the room" returns the keyboard to the message box.
+- Screen readers announce member status, typing and list controls. Profiles and room topics open as named dialogs.
+- Screen readers announce a spoiler and its description, then read the contents when you open it.
+- More sign-in steps work with the keyboard. After an error, the form keeps focus and screen readers announce the problem.
 
-### When your homeserver is slow or refuses requests
+### Desktop and web
 
-- A room that got a new message after you read it shows as unread as soon as Dirac starts, also when your homeserver had not taken note of what you read before Dirac was closed. It looked read until Dirac was connected again, which takes a while on a poor connection.
-- Verifying a device or a person goes on when your homeserver refuses one of its steps or the connection drops for a moment. Dirac sends the step again by itself, and Try Again does so too. Before, one side could wait until the verification ran out. When your homeserver keeps refusing a step, the verification ends after a few seconds, and Dirac says so.
-- When another person asks you to verify while you verify one of your own devices, you are asked about it afterwards. People you ignore are not asked about.
-- When signing in with a QR code fails on the device that scanned the code, the other device says so too. It could go on asking for a number that was no longer shown.
-- When the answer to setting up your message backup is lost, trying again finishes it. Dirac said that your account has a message backup already until you restarted it.
-- When someone signs in on a new device while your homeserver has trouble, your next messages can be read there too.
-- When your homeserver refuses several of your changes at the same moment, such as a new order of your spaces and a pinned room, Dirac tells you of each. Now and then it told you of only one.
+- Desktop updates show what's new in the window or tab you used. Checking from the tray can open a small window of its own.
+- Browser tabs connected to the desktop app resume after an update with your drafts intact. A hidden app window stays hidden.
+- If the main window stops responding, you can still approve an update.
+- New desktop dialogs ask about running in the background or quitting while a message is in progress.
+- On desktops without a tray, Dirac explains on first close that quitting stops notifications.
+- On a Mac, desktop settings refer to the menu bar instead of the tray.
+- You can keep typing in an open web app tab while another tab updates.
+- If saving a picture from a website fails in a tab connected to the desktop app, you can open it from the error notice.
+- The web app can start in browsers that block site data.
+- If you host the web app, use the updated sample configuration files.
 
-### Signing in
+### Everything else
 
-- When you add an account by single sign-on, you can take as long as you need on the sign-in page. After ten minutes the sign-in was refused.
-- When you go back from a single sign-on page and then forward to it again, you can still finish the sign-in there. It was refused.
-- A single sign-on signs you in only at the homeserver you started it for. When the page it comes back to is for another one, Dirac says so.
-- When single sign-on cannot start, Dirac says why. The button did nothing.
-- When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
-- When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.
-- The email of a password reset, and the username, email and registration token of a registration link, no longer stay in the address and the history of your browser once they are in the form.
-- Before you sign in at a homeserver whose address does not use encryption, Dirac says so, and you choose whether to go on. It does the same when you type an address with `http://`, also if that leads to one that uses encryption. It asks once, and not for accounts you have. A homeserver on your own device is not asked about.
-- When a server names an address without encryption for its homeserver, Dirac says so and does not sign in there. The Android app did so already.
-- When you type a full Matrix ID of another homeserver to sign in, the page says at which homeserver it signs in.
-- A homeserver typed with a slash at its end is shown without it. When you add an account, you can pause after typing `https://`: the address was changed under your hands.
-- When you leave the page of a sign-in that is still on its way, by Back or by choosing another homeserver, Dirac opens your account once it is signed in. The sign-in page stayed as if nothing had come of it. When you send another sign-in or a registration as well, only that one opens, and the one before is signed out again. If the later one is refused, the one before opens after all, also a single sign-on your browser is still out for.
-- When you press a single sign-on button, it shows that the sign-on is starting, and nothing else on the page can be sent until your homeserver's page opens.
-- When you add an account and choose another homeserver while the window of a single sign-on is open, what you typed stays. It was lost.
-- When your homeserver asks for a step on a page of its own, such as a CAPTCHA, and you closed that page too early, you can open it again. Once you come back from that page, Dirac goes on by itself if you are done there, or when you press Continue.
-- In a browser that blocks all site data, Dirac no longer stays an empty page.
-- When the two passwords you typed to register or to reset your password differ, Dirac says so. The button did nothing.
-- On a phone, the keyboard no longer starts your username, a registration token or a password you have shown with a capital letter. A token pasted with spaces around it is taken, and password managers know the field in which your homeserver asks for your password again.
-- With the keyboard, you go on where you were when a sign-in, a registration or a password reset is refused or given up. The focus was lost.
-- The steps your homeserver asks for, such as a token or an email, can be gone through with the keyboard alone, and screen readers read out why a step was refused.
-- Screen readers name the dialogs of adding an account, of your homeserver's steps and of a password reset, and read out why a single sign-on was refused.
-- While an account you add is being signed in, also by single sign-on or a QR code, you can press Cancel or choose another homeserver. Only Escape and Back worked.
+- With hundreds of rooms, the desktop and Android apps use less power while idle.
+- Rotate a tablet or resize the window without losing your place or your draft.
+- Buttons and menu rows in panels that slide up on phones keep a consistent height.
+- On Windows and macOS, scroll bars are thinner and disappear when everything fits.
+- If some saved settings are damaged, Dirac starts with the ones it can read.
 
 ## [v2.0.0-alpha.20] - 2026-12-23
 
