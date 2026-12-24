@@ -1529,8 +1529,9 @@ where
     // Saved under the lock, so that two updates at once land on disk in the
     // order they were made, the later one last.
     let mut settings = state.settings.lock().unwrap();
+    let was_unread = settings.proxy_url.as_deref() == Some(UNREAD_PROXY);
     update(&mut settings);
-    save_settings(app, &settings)?;
+    save_settings(app, &settings, was_unread)?;
     Ok(settings.clone())
 }
 
@@ -1694,13 +1695,7 @@ fn kept_beside(path: &Path) -> PathBuf {
 
 fn load_settings_from_path(path: &Path) -> DesktopSettings {
     match fs::read(path) {
-        Ok(contents) => {
-            let contents = String::from_utf8_lossy(&contents);
-            serde_json::from_str(&contents).unwrap_or_else(|err| {
-                eprintln!("the desktop settings are damaged, reading each by itself: {err}");
-                each_setting(&contents)
-            })
-        }
+        Ok(contents) => settings_in(&contents),
         // With one kept beside it, this is no first start: it was moved there
         // and no new one was written.
         Err(err) if err.kind() == io::ErrorKind::NotFound && !kept_beside(path).exists() => {
@@ -1711,6 +1706,14 @@ fn load_settings_from_path(path: &Path) -> DesktopSettings {
             each_setting("")
         }
     }
+}
+
+fn settings_in(contents: &[u8]) -> DesktopSettings {
+    let contents = String::from_utf8_lossy(contents);
+    serde_json::from_str(&contents).unwrap_or_else(|err| {
+        eprintln!("the desktop settings are damaged, reading each by itself: {err}");
+        each_setting(&contents)
+    })
 }
 
 /// What can still be read of settings that do not read as a whole: each that
@@ -2142,38 +2145,53 @@ fn macos_major_version() -> Option<u32> {
     version.trim().split('.').next()?.parse().ok()
 }
 
-fn save_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
-    let path = settings_path(app)?;
-    let contents = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
-    write_settings(&path, &contents)?;
+fn save_settings(
+    app: &AppHandle,
+    settings: &DesktopSettings,
+    was_unread: bool,
+) -> tauri::Result<()> {
+    write_settings(&settings_path(app)?, settings, was_unread)?;
     Ok(())
 }
 
 /// Writes the settings. A file from which no proxy could be read is kept
-/// beside them first, as it may still say to a person what it was.
-fn write_settings(path: &Path, contents: &[u8]) -> io::Result<()> {
-    if validated_proxy_url(&load_settings_from_path(path)).as_deref() == Some(UNREAD_PROXY) {
-        let aside = kept_beside(path);
-        match fs::read(path) {
+/// beside them first, as it may still say to a person what it was. With
+/// `was_unread`, the app knew of no proxy until this change: one that can be
+/// read by now stays, or its file is kept, where the change is of the proxy.
+fn write_settings(path: &Path, settings: &DesktopSettings, was_unread: bool) -> io::Result<()> {
+    let aside = kept_beside(path);
+    let mut settings = settings.clone();
+    match fs::read(path) {
+        Ok(old) => {
+            let said = settings_in(&old);
+            if settings.proxy_url.as_deref() == Some(UNREAD_PROXY) {
+                settings.proxy_url = said.proxy_url.clone();
+            }
+            let proxy = validated_proxy_url(&said);
+            let lost = was_unread && proxy.is_some() && said.proxy_url != settings.proxy_url;
             // Written since, with the stand-in and nothing after it: it is
             // kept already.
-            Ok(old) if String::from_utf8_lossy(&old).contains(&format!("\"{UNREAD_PROXY}\"")) => {}
-            Ok(old) => write_private(&aside, &old)?,
-            // Moved aside before, and the new ones never came.
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            // One that cannot be read can still be given a second name, or,
-            // where the system refuses that for another user's, be moved.
-            Err(_) => {
-                let partial = partial_name(&aside);
-                let linked = fs::hard_link(path, &partial);
-                if linked.and_then(|()| fs::rename(&partial, &aside)).is_err() {
-                    let _ = fs::remove_file(&partial);
-                    fs::rename(path, &aside)?;
-                }
+            let kept = || String::from_utf8_lossy(&old).contains(&format!("\"{UNREAD_PROXY}\""));
+            if (lost || proxy.as_deref() == Some(UNREAD_PROXY)) && !kept() {
+                write_private(&aside, &old)?;
+            }
+        }
+        // The first ones, or the old ones were moved aside before and the new
+        // ones never came.
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        // One that cannot be read can still be given a second name, or, where
+        // the system refuses that for another user's, be moved.
+        Err(_) => {
+            let partial = partial_name(&aside);
+            let linked = fs::hard_link(path, &partial);
+            if linked.and_then(|()| fs::rename(&partial, &aside)).is_err() {
+                let _ = fs::remove_file(&partial);
+                fs::rename(path, &aside)?;
             }
         }
     }
-    write_private(path, contents)
+    let contents = serde_json::to_vec_pretty(&settings).map_err(io::Error::other)?;
+    write_private(path, &contents)
 }
 
 fn settings_path(app: &AppHandle) -> tauri::Result<PathBuf> {
@@ -2638,7 +2656,7 @@ mod tests {
         let path = dir.join(DESKTOP_SETTINGS_FILE);
         let aside = dir.join(format!("{DESKTOP_SETTINGS_FILE}.unreadable"));
         let save = |settings: &DesktopSettings| {
-            write_settings(&path, &serde_json::to_vec(settings).unwrap()).unwrap();
+            write_settings(&path, settings, false).unwrap();
         };
         // At the first start, and with settings that can be read, there is
         // nothing to keep.
@@ -2684,6 +2702,52 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A file that could not be read when the app started and can be when the
+    /// settings are saved: its proxy stays, or it is kept if the user chose
+    /// otherwise.
+    #[test]
+    fn a_proxy_that_can_be_read_again_is_not_lost() {
+        let dir = std::env::temp_dir().join(format!("dirac-settings-again-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DESKTOP_SETTINGS_FILE);
+        let aside = kept_beside(&path);
+        let save = |settings: &DesktopSettings| write_settings(&path, settings, true).unwrap();
+        // As read from a file that cannot be, with another setting changed.
+        let changed = DesktopSettings {
+            calls_disabled: true,
+            ..load_settings_from_path(&dir)
+        };
+        assert_eq!(changed.proxy_url.as_deref(), Some(UNREAD_PROXY));
+
+        let own = r#"{"closeToTrayEnabled":true,"closeWarningSeen":true,"closeToTrayToastSeen":true,"proxyUrl":"socks5h://127.0.0.1:9050"}"#;
+        fs::write(&path, own).unwrap();
+        for _ in 0..2 {
+            save(&changed);
+            let now = load_settings_from_path(&path);
+            assert_eq!(now.proxy_url.as_deref(), Some("socks5h://127.0.0.1:9050"));
+            assert!(now.calls_disabled && !aside.exists());
+        }
+        // The user connects without a proxy, or enters another.
+        for chosen in [None, Some("http://127.0.0.1:8080".to_owned())] {
+            fs::write(&path, own).unwrap();
+            let settings = DesktopSettings {
+                proxy_url: chosen.clone(),
+                ..Default::default()
+            };
+            save(&settings);
+            assert_eq!(load_settings_from_path(&path).proxy_url, chosen);
+            assert_eq!(fs::read_to_string(&aside).unwrap(), own);
+            fs::remove_file(&aside).unwrap();
+        }
+        // A file that is gone says nothing of a proxy.
+        fs::remove_file(&path).unwrap();
+        save(&changed);
+        let settings = load_settings_from_path(&path);
+        assert_eq!(settings.proxy_url.as_deref(), Some(UNREAD_PROXY));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Settings that can neither be read nor given a second name, as those of
     /// another user (here a folder in their place), are moved aside: the new
     /// ones are saved all the same.
@@ -2693,10 +2757,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join(DESKTOP_SETTINGS_FILE);
         fs::create_dir_all(path.join("old")).unwrap();
-        let contents = serde_json::to_vec(&DesktopSettings::default()).unwrap();
+        let new = DesktopSettings::default();
         let aside = dir.join(format!("{DESKTOP_SETTINGS_FILE}.unreadable"));
-        write_settings(&path, &contents).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), contents);
+        write_settings(&path, &new, true).unwrap();
+        assert_eq!(validated_proxy_url(&load_settings_from_path(&path)), None);
         assert!(aside.join("old").exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
 
@@ -2705,7 +2769,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
         let settings = load_settings_from_path(&path);
         assert_eq!(validated_proxy_url(&settings).as_deref(), Some(UNREAD_PROXY));
-        write_settings(&path, &contents).unwrap();
+        write_settings(&path, &new, true).unwrap();
         assert_eq!(validated_proxy_url(&load_settings_from_path(&path)), None);
         fs::remove_dir_all(&dir).unwrap();
     }
