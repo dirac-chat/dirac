@@ -84,6 +84,22 @@ await callSuite((check) => {
     assert.equal((await call.calls('starts')).length, 1, 'the first press of the next one joins');
   });
 
+  check('the call of a room says what it does, by keyboard too', inHarbor, async (view, call) => {
+    const hint = () => view.page.getByRole('tooltip').allInnerTexts();
+    const button = view.button('Start Call');
+    await view.sees(view.message(PIER));
+    await eventually(() => button.isEnabled(), true);
+    await button.focus();
+    await eventually(hint, ['Start Call']);
+    await button.blur();
+    await eventually(hint, []);
+    // Why it is off is said to a pointer.
+    await call.calls('inCall', HARBOR, [`${ME}|MOCKDEVICE`], true);
+    const { x, y, width, height } = await view.button('Join Call').boundingBox();
+    await view.page.mouse.move(x + width / 2, y + height / 2);
+    await eventually(hint, ['You are in this call in another window']);
+  });
+
   check('leaving the page during a call is asked about', inHarbor, async (view, call) => {
     // What the browser asks the page before it closes it or loads it again.
     const asks = () =>
