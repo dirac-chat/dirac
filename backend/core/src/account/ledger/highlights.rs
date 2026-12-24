@@ -29,7 +29,10 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast};
 
-use crate::account::unread::{Rules, listed_redacted};
+use crate::{
+    account::unread::{Rules, listed_redacted},
+    error::still_at_work,
+};
 
 /// How many pages of `/notifications?only=highlight` one lookup reads at
 /// most: a list longer than that proves nothing.
@@ -294,14 +297,18 @@ impl Highlights {
                 let _ = self.arrived.send(room_id);
             }
             if failed {
-                // The homeserver may still be at work on it: not asked again
-                // before as long has passed as the lookup ran.
-                let now = Instant::now();
-                let ran = now + now.saturating_duration_since(started);
-                let mut state = self.state.lock().unwrap();
-                state.next_try = state.next_try.max(Some(ran));
+                self.rest_since(started);
             }
         }
+    }
+
+    /// A lookup that began at `started` failed now. The homeserver may still
+    /// be at work on it: not asked again before that is over.
+    fn rest_since(&self, started: Instant) {
+        let now = Instant::now();
+        let rest = still_at_work(now.saturating_duration_since(started));
+        let mut state = self.state.lock().unwrap();
+        state.next_try = state.next_try.max(Some(now + rest));
     }
 
     /// Takes in a lookup's outcome for the rooms of `batch`, each for the
@@ -486,6 +493,18 @@ mod tests {
             by_room: [(room.to_owned(), rows)].into(),
             complete,
         }
+    }
+
+    /// A lookup under way as the computer went to sleep fails as it wakes, and
+    /// some clocks say that it ran all the while: the next does not wait for
+    /// as long.
+    #[test]
+    fn the_time_asleep_is_no_pause() {
+        let highlights = Highlights::default();
+        highlights.rest_since(Instant::now() - Duration::from_secs(10 * 60));
+        let next = highlights.state.lock().unwrap().next_try.expect("a pause");
+        let pause = next.saturating_duration_since(Instant::now());
+        assert!(pause <= Duration::from_secs(60), "{pause:?}");
     }
 
     /// Nothing waits for an answer; one is taken only for the generation it

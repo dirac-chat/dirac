@@ -810,6 +810,12 @@ async fn fetch(
     })
 }
 
+/// How long to wait after a page asked for at `asked` that came now: as long as
+/// it took, but not for as long as the computer slept meanwhile.
+fn page_rest(asked: Instant) -> Duration {
+    still_at_work(Instant::now().saturating_duration_since(asked))
+}
+
 async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk::Result<Fetched> {
     match job {
         Job::List(page) => {
@@ -828,7 +834,7 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
         Job::Replies(id) => {
             // Page by page, newest first, until a reply that is not removed
             // turns up or the thread has no more; the thread keeps its row
-            // meanwhile. After each page a pause as long as it took.
+            // meanwhile. After each page a pause (`page_rest`).
             let mut walk = Walk::of_replies(room.own_user_id(), room.room_id()).await;
             let mut from: Option<String> = None;
             let mut asked_from: HashSet<String> = HashSet::new();
@@ -848,7 +854,7 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
                 let page = room
                     .relations_with_config(id.clone(), options, page_config(&room.client()))
                     .await?;
-                let took = Instant::now().saturating_duration_since(asked);
+                let rest = page_rest(asked);
                 let alive: Vec<TimelineEvent> = page
                     .chunk
                     .into_iter()
@@ -868,7 +874,7 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
                     return Ok(Fetched::Replies(id.clone(), alive, !circle));
                 }
                 from = next;
-                sleep(took).await;
+                sleep(rest).await;
                 walk.answered();
             }
         }
@@ -2987,6 +2993,18 @@ mod tests {
                 .is_some_and(|name| name == "matrix-sdk-state.sqlite3")
                 .then_some(path)
         })
+    }
+
+    /// A page of replies that came as the computer woke took no longer than it
+    /// is waited for, whatever the clock says.
+    #[test]
+    fn the_time_asleep_is_no_pause_between_pages() {
+        use matrix_sdk::ruma::time::{Duration, Instant};
+
+        let rest = super::page_rest(Instant::now() - Duration::from_secs(10 * 60));
+        assert!(rest <= Duration::from_secs(60), "{rest:?}");
+        let rest = super::page_rest(Instant::now() - Duration::from_secs(5));
+        assert!(rest >= Duration::from_secs(5), "{rest:?}");
     }
 
     /// What failed is asked again, later each time; what did not reach the
