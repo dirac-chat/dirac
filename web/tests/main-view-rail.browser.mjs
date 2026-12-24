@@ -3,6 +3,7 @@
 // what is dragged there.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { mxc, picture } from './support/mediaFiles.mjs';
 import { fingerOn } from './support/touch.mjs';
 import {
   CRAFTS,
@@ -757,6 +758,32 @@ await mainViewSuite((check) => {
       // Not every browser can be told that it is on a phone, where nothing hovers.
       const moved = await view.page.evaluate(() => matchMedia('(any-hover: hover)').matches);
       await eventually(async () => (await styleOf(alder)).moved, moved);
+    }
+  );
+
+  check(
+    'a finger keeps the space it holds while a picture of it comes',
+    { world: grove, phone: true, pictures: { cedar: picture(32, 32) } },
+    async (view) => {
+      const { page } = view;
+      const cedar = tile(view, 'Cedar');
+      await cedar.waitFor();
+      const touch = await fingerOn(page);
+      const { x, y } = await middle(cedar);
+      await touch('touchStart', [x, y]);
+      await cedar.and(page.locator('[data-drag-source="true"]')).waitFor();
+      const pictured = { isSpace: true, avatarUrl: mxc('cedar') };
+      await view.world('addRooms', roomsNamed(['Cedar'], pictured));
+      await cedar.locator('img').waitFor({ state: 'attached' });
+      const { y: top } = await tile(view, 'Alder').boundingBox();
+      for (let step = 1; step <= 6; step += 1) {
+        await touch('touchMove', [x, y + ((top + 3 - y) * step) / 6]);
+        await page.waitForTimeout(16);
+      }
+      await page.waitForTimeout(80);
+      await touch('touchEnd');
+      const first = async () => (await listedTiles(view)).slice(0, 4);
+      await eventually(first, ['Cedar', 'Alder', 'Birch', 'Dogwood']);
     }
   );
 

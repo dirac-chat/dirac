@@ -99,6 +99,12 @@ export const SidebarItem = style([
   },
 ]);
 
+// What a finger came down on gets the rest of its touch, also once it is gone
+// from the page. A picture goes as it loads: the tile itself stays.
+globalStyle(`${SidebarItem} > *`, {
+  '@media': { '(pointer: coarse)': { pointerEvents: 'none' } },
+});
+
 /** The bar at the edge of the rail beside a tile pointed at, and a longer one beside the open one. */
 export const SidebarItemBar = style({
   display: 'none',
