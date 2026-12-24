@@ -25,6 +25,7 @@ import type {
   RoomStateEvent,
   RoomSummary,
   RoomThread,
+  SearchPage,
   Session,
   SpaceNode,
   TimelineItem,
@@ -276,6 +277,8 @@ export class World {
   private verification?: ValueFixture<'verification'>;
 
   private searchIndex?: ValueFixture<'searchIndex'>;
+  /** Searches asked while they are held back (`holdSearches`). */
+  private heldSearches?: (() => void)[];
   /** What each room's messages that changed since the start are told by. */
   private readonly changes = new Map<string, ValueFixture<'eventChanges'>>();
 
@@ -984,22 +987,46 @@ export class World {
   }
 
   /** The homeserver's search for words in the rooms the filter names. */
-  private search(body: JsonValue | undefined): JsonValue {
+  /** The messages of these rooms that have these words, the newest of each room first. */
+  private said(rooms: string[], words: string): JsonValue[] {
+    return rooms.flatMap((roomId) =>
+      this.room(roomId)
+        .events.filter(({ body: said }) => {
+          const { body: text = '' } =
+            said.t === 'message' ? (said.content as { body?: string }) : {};
+          return text.toLowerCase().includes(words.toLowerCase());
+        })
+        .reverse()
+        .map(({ id }) => this.raw(roomId, id))
+    );
+  }
+
+  private async searchReleased(): Promise<void> {
+    const held = this.heldSearches;
+    if (!held) return;
+    await new Promise<void>((resolve) => {
+      held.push(resolve);
+    });
+  }
+
+  /** What this device's index finds, in one page. */
+  private async searchIndexed(rooms: string[], words: string): Promise<SearchPage> {
+    await this.searchReleased();
+    const { stamp } = this.searchIndex!.get();
+    return {
+      results: this.said(rooms, words).map((event) => ({ event, reactions: [] })),
+      stamp,
+    };
+  }
+
+  private async search(body: JsonValue | undefined): Promise<JsonValue> {
+    await this.searchReleased();
     const { search_term: term, filter } = (
       body as {
         search_categories: { room_events: { search_term: string; filter: { rooms: string[] } } };
       }
     ).search_categories.room_events;
-    const results = filter.rooms.flatMap((roomId) =>
-      this.room(roomId)
-        .events.filter(({ body: said }) => {
-          const { body: text = '' } =
-            said.t === 'message' ? (said.content as { body?: string }) : {};
-          return text.toLowerCase().includes(term.toLowerCase());
-        })
-        .reverse()
-        .map(({ id }) => ({ rank: 1, result: this.raw(roomId, id) }))
-    );
+    const results = this.said(filter.rooms, term).map((result) => ({ rank: 1, result }));
     return {
       search_categories: {
         room_events: { count: results.length, results, highlights: [term] },
@@ -1439,6 +1466,7 @@ export class World {
     });
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
+    this.on('search.messages', ({ rooms, terms }) => this.searchIndexed(rooms, terms));
     this.on('search.suggest', () => ({ items: [], stamp: { revision: 1, session: 'mock' } }));
     this.on('raw.request', async ({ method, path, body, query }) => {
       if (path === '/_matrix/client/v1/media/preview_url') {
@@ -2117,6 +2145,52 @@ export class World {
     index?.set({ ...index.get(), withheld: rooms });
   }
 
+  /** This device indexes messages, and still opens its index: `indexRooms` ends that. */
+  openIndex() {
+    const index = this.searchIndex;
+    index?.set({ ...index.get(), enabled: true, unavailable: 'opening', roomsKnown: false });
+  }
+
+  /** This device indexes messages, and has all of these rooms. */
+  indexRooms(roomIds: string[]) {
+    const index = this.searchIndex;
+    const progress = {
+      headEvent: null,
+      headTs: null,
+      backToken: null,
+      failures: 0,
+      retryAt: null,
+      pendingGaps: 0,
+      nextGap: null,
+    };
+    index?.set({
+      ...index.get(),
+      enabled: true,
+      unavailable: undefined,
+      roomsKnown: true,
+      rooms: roomIds.map((roomId) => ({
+        roomId,
+        messages: this.room(roomId).events.length,
+        picked: true,
+        history: 'complete',
+        waitingForKeys: 0,
+        missing: 0,
+        progress,
+      })),
+    });
+  }
+
+  /** Searches asked from now on are answered only once `releaseSearches` is called. */
+  holdSearches() {
+    this.heldSearches = [];
+  }
+
+  releaseSearches() {
+    const held = this.heldSearches;
+    this.heldSearches = undefined;
+    held?.forEach((release) => release());
+  }
+
   /** A room's timelines show what changes only so many ms later, `null`: never. */
   delayRows(roomId: string, ms: number | null) {
     this.lateRows.set(roomId, ms);
@@ -2287,6 +2361,10 @@ export type WorldControl = Pick<
   | 'refuseThreads'
   | 'interrupt'
   | 'withhold'
+  | 'openIndex'
+  | 'indexRooms'
+  | 'holdSearches'
+  | 'releaseSearches'
   | 'resume'
   | 'uploaded'
   | 'attachments'
@@ -2366,6 +2444,10 @@ export const controlOf = (world: World): WorldControl => ({
   refuseThreads: world.refuseThreads.bind(world),
   interrupt: world.interrupt.bind(world),
   withhold: world.withhold.bind(world),
+  openIndex: world.openIndex.bind(world),
+  indexRooms: world.indexRooms.bind(world),
+  holdSearches: world.holdSearches.bind(world),
+  releaseSearches: world.releaseSearches.bind(world),
   resume: world.resume.bind(world),
   uploaded: world.uploaded.bind(world),
   attachments: world.attachments.bind(world),

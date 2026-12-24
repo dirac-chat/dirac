@@ -46,7 +46,7 @@ import {
 import { SearchHostProvider, useHostingSearch } from '../../message-search/filters/SearchHost';
 import { usePeopleNamed } from '../../message-search/filters/usePeopleNamed';
 import { SearchOrderBy, SearchOrderOldest } from '../../message-search/useMessageSearch';
-import { CURSOR_PARAM } from '../../message-search/searchPlace';
+import { CURSOR_PARAM, searchStart } from '../../message-search/searchPlace';
 import { takeEscape } from '../../../utils/escapeTaken';
 import { useTimeZone } from '../../../state/preferences';
 import { timeShortDate } from '../../../utils/time';
@@ -205,10 +205,13 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       const path = spaceId
         ? getSpaceSearchPath(aliasOrRoomId(roomStore, spaceId))
         : getHomeSearchPath();
-      navigate(`${path}?${fullPageSearch(next)}`);
+      navigate(`${path}?${fullPageSearch(next)}`, { state: searchStart() });
       return;
     }
-    navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
+    navigate(
+      { pathname: location.pathname, search: `?${next.toString()}` },
+      { replace: true, state: searchStart() }
+    );
   };
   // A filter chosen: a chip, and, once results show, a new search at once.
   const change = (next: URLSearchParams) => {

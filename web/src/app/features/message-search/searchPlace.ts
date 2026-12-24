@@ -73,6 +73,35 @@ export const keepPlace = (key: string, place: SearchPlace): void => {
   }
 };
 
+/** This run of the app: the history's entries outlast it, what was asked in it does not. */
+const RUN = `${Date.now()}-${Math.random()}`;
+let asks = 0;
+let asksTaken = 0;
+
+/**
+ * The state of the history entry a search is opened with when a person starts
+ * it (Enter, whatever the words): it is read anew, also where the same search
+ * is on screen or kept in memory. Going back to the entry later is no new
+ * start: each counts once (`takeSearchStart`).
+ */
+export const searchStart = (): { searchStart: { run: string; ask: number } } => {
+  asks += 1;
+  return { searchStart: { run: RUN, ask: asks } };
+};
+
+/** The start an entry's state holds, while no list took it yet. */
+export const newSearchStart = (state: unknown): number | undefined => {
+  const start = (state as { searchStart?: { run?: string; ask?: number } } | null)?.searchStart;
+  if (start?.run !== RUN || typeof start.ask !== 'number' || start.ask <= asksTaken) {
+    return undefined;
+  }
+  return start.ask;
+};
+
+export const takeSearchStart = (ask: number): void => {
+  asksTaken = Math.max(asksTaken, ask);
+};
+
 /** Forgets the places of an account's searches, or of one of its logins. */
 export const dropPlaces = (account: string, slot?: string): void => {
   [...places.entries()].forEach(([key, place]) => {

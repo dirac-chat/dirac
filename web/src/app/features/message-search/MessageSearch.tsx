@@ -2,7 +2,7 @@ import React, { RefObject, useEffect, useMemo, useRef } from 'react';
 import { Box, Button, Text, config } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { SearchInput } from './SearchInput';
-import { CURSOR_PARAM, shouldAutoFocusSearch } from './searchPlace';
+import { CURSOR_PARAM, searchStart, shouldAutoFocusSearch } from './searchPlace';
 import { HOMESERVER_NO_OLDEST, anyFilter, readFilters, withParam } from './filterValues';
 import {
   FiltersButton,
@@ -69,23 +69,23 @@ export function MessageSearch({
     })
   );
 
-  // The same words asked again: the search is read anew.
-  const [again, setAgain] = React.useState(0);
-  // New words are a new search: it starts at its top. The search of before
-  // is one step back.
+  // Words sent are a search started: it is read anew, from its top. After
+  // other words the search of before is one step back; the same words take
+  // the place of their entry.
   const setTerm = (next?: string) => {
-    if (next && next === term) {
-      setAgain((count) => count + 1);
-      return;
-    }
-    setParams((prev) => {
-      const changed = new URLSearchParams(prev);
-      changed.delete(CURSOR_PARAM);
-      changed.delete('mode');
-      changed.delete('term');
-      if (next) changed.set('term', next);
-      return changed;
-    });
+    const same = !!next && next === term;
+    setParams(
+      (prev) => {
+        const changed = new URLSearchParams(prev);
+        changed.delete(CURSOR_PARAM);
+        if (same) return changed;
+        changed.delete('mode');
+        changed.delete('term');
+        if (next) changed.set('term', next);
+        return changed;
+      },
+      { replace: same, state: next ? searchStart() : undefined }
+    );
   };
 
   // A filter changed is a new search, from its top; the one before is a
@@ -180,7 +180,6 @@ export function MessageSearch({
         defaultRoomsFilterName={defaultRoomsFilterName}
         scrollRef={scrollRef}
         asPage
-        again={again}
       />
     </Box>
   );

@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   dropPlaces,
   keepPlace,
+  newSearchStart,
   placeKey,
   placeOf,
+  searchStart,
   shouldAutoFocusSearch,
+  takeSearchStart,
   withCursor,
 } from './searchPlace';
 
@@ -74,4 +77,21 @@ test('the search box takes focus only on a fresh search without results or a sav
   assert.equal(shouldAutoFocusSearch({ hasFilters: true, restored: false }), false);
   assert.equal(shouldAutoFocusSearch({ hasFilters: false, restored: true }), false);
   assert.equal(shouldAutoFocusSearch({ hasFilters: false, restored: false, cursor: '$e1' }), false);
+});
+
+test('a search started counts once, and only in the run it was started in', () => {
+  const first = searchStart();
+  const ask = newSearchStart(first);
+  assert.equal(typeof ask, 'number');
+  // Until a list takes it, however often it is looked at.
+  assert.equal(newSearchStart(first), ask);
+  takeSearchStart(ask!);
+  assert.equal(newSearchStart(first), undefined, 'the way back to its entry is no new start');
+  const second = searchStart();
+  assert.ok(newSearchStart(second)! > ask!);
+  const { run, ask: next } = second.searchStart;
+  assert.equal(newSearchStart({ searchStart: { run: `${run}-before`, ask: next } }), undefined);
+  [undefined, null, {}, 'state', { searchStart: {} }].forEach((state) =>
+    assert.equal(newSearchStart(state), undefined)
+  );
 });
