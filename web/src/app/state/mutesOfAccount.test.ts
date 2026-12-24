@@ -117,3 +117,13 @@ test('a device that follows the account goes by its own alone', () => {
   here.change(OTHER, { muted: undefined });
   assert.deepEqual([here.shown(), here.asked], [{}, []], 'the sharing tells the account');
 });
+
+test('a mute taken back before the backend spoke of it hides no later one', async () => {
+  const { said, shown, change } = open({}, []);
+  change(QUIET, { muted: true });
+  change(QUIET, { muted: undefined });
+  await settle();
+  assert.equal(shown()[QUIET]?.muted, undefined);
+  said([QUIET]);
+  assert.equal(shown()[QUIET]?.muted, true);
+});

@@ -63,10 +63,12 @@ export const makeShownOverrides = (
       set(ownAtom, { type: 'UPDATE', roomId, updater: own });
       if (!wasMuted || next.muted) return;
       set(unmutingAtom, new Set(get(unmutingAtom)).add(roomId));
-      unmute(roomId).catch(() => {
+      const over = () => {
         const others = Array.from(get(unmutingAtom)).filter((one) => one !== roomId);
         set(unmutingAtom, new Set(others));
-      });
+      };
+      // Where the backend had not said that it is muted, no word of its end follows.
+      unmute(roomId).then(() => !get(saidAtom)?.has(roomId) && over(), over);
     }
   );
 
