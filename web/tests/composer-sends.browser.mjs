@@ -647,6 +647,8 @@ composerSuite((check) => {
       ['first', 'second']
     );
     assert.equal(files[0].txnId, before.txnId, 'the send queue knows it for the same message');
+    // That the send queue has them is written down a moment after it does.
+    await composer.page.waitForTimeout(300);
     await composer.page.reload();
     await composer.open('Attic');
     await composer.page.waitForTimeout(500);
