@@ -123,6 +123,90 @@ await mainViewSuite((check) => {
     );
   }
 
+  check(
+    'the members have a button while the name keeps its place beside it, else a row in the menu',
+    { at, phone: true },
+    async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      await view.world('change', HARBOR, { name: `Harbor ${'Plans '.repeat(30)}` });
+      const bar = page.locator('header').filter({ has: view.title });
+      const button = bar.getByRole('button', { name: 'Members', exact: true });
+      const item = page.getByTestId('room-menu-members');
+      const more = view.button('More options').first();
+      const shown = [];
+      for (const letters of [100, 130]) {
+        await page.evaluate((percent) => {
+          document.documentElement.style.fontSize = `${percent}%`;
+        }, letters);
+        for (const width of [320, 360, 390, 412]) {
+          const where = `at ${width} px, letters ${letters} %`;
+          await page.setViewportSize({ width, height: 780 });
+          await page.waitForTimeout(150);
+          const name = (await view.title.boundingBox()).width;
+          const size = await more.boundingBox();
+          const inHeader = (await button.count()) === 1;
+          shown.push([letters, width, inHeader]);
+          if (inHeader) {
+            assert.ok(name >= 99, `${name} px of the name ${where}`);
+            const own = await button.boundingBox();
+            const search = await view.button('Search in this room').boundingBox();
+            assert.deepEqual([own.width, own.height, own.y], [size.width, size.height, size.y]);
+            assert.ok(search.x < own.x && own.x < size.x, `between the two ${where}`);
+          } else {
+            assert.ok(name - size.width < 100, `${name} px of the name have room for it ${where}`);
+          }
+          await more.tap();
+          await page.getByTestId('room-menu-pinned').waitFor();
+          assert.equal(await item.count(), inHeader ? 0 : 1, `once, ${where}`);
+          await page.goBack();
+          await page.getByTestId('room-menu-pinned').waitFor({ state: 'detached' });
+        }
+      }
+      assert.deepEqual(
+        shown.filter(([letters]) => letters === 100).map(([, , inHeader]) => inHeader),
+        [false, true, true, true],
+        'in the header but for the narrowest'
+      );
+
+      // Both open the same page, and Back leads to the room.
+      const members = page.getByTestId('members-drawer');
+      const opens = async (press) => {
+        await press();
+        await view.sees(members.getByText('5 Members'));
+        await page.goBack();
+        await members.waitFor({ state: 'detached' });
+        await view.sees(view.message(PIER));
+      };
+      await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
+      await page.setViewportSize({ width: 390, height: 780 });
+      await opens(() => button.tap());
+      assert.equal(await button.getAttribute('aria-pressed'), 'false');
+      await page.setViewportSize({ width: 320, height: 780 });
+      await button.waitFor({ state: 'detached' });
+      await opens(async () => {
+        await more.tap();
+        await item.tap();
+      });
+    }
+  );
+
+  check(
+    'a header beside the search results has the members once, too',
+    { at: `${at}?search=1`, screen: { viewport: { width: 1130, height: 800 } } },
+    async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      const button = view.button('Members');
+      await view.button('Pinned messages').waitFor({ state: 'detached' });
+      const inHeader = (await button.count()) === 1;
+      await view.button('More options').first().click();
+      await page.getByTestId('room-menu-pinned').waitFor();
+      assert.equal(await page.getByTestId('room-menu-members').count(), inHeader ? 0 : 1);
+      assert.ok(inHeader, 'as a button, where the name has room');
+    }
+  );
+
   check('an encrypted room is searched by its own index', { at, phone: true }, async (view) => {
     const { page } = view;
     await view.world('change', HARBOR, { encrypted: true });

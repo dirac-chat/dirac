@@ -72,6 +72,7 @@ import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { getHomeSearchPath, getSpaceSearchPath, withSearchParam } from '../../pages/pathUtils';
 import { _SearchPathSearchParams } from '../../pages/paths';
 import type { BesideState } from './beside';
+import { useMembersFit } from './useMembersFit';
 import { HeaderSearchBar } from './side-search/HeaderSearchBar';
 import {
   COMPACT_HEADER_BELOW,
@@ -98,7 +99,8 @@ type PhoneMenuItems = {
   pinsOpen: boolean;
   mentionsOpen: boolean;
   pinCount: number;
-  onMembers: () => void;
+  /** Left out where the header has a button for them. */
+  onMembers?: () => void;
   onPinned: () => void;
   onMentions: () => void;
 };
@@ -164,18 +166,20 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
         {phoneItems && (
           <>
             <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-              <MenuItem
-                onClick={thenOpen(phoneItems.onMembers)}
-                size="300"
-                after={<Icon size="100" src={Icons.User} filled={phoneItems.membersOpen} />}
-                radii="300"
-                aria-pressed={phoneItems.membersOpen}
-                data-testid="room-menu-members"
-              >
-                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-                  Members
-                </Text>
-              </MenuItem>
+              {phoneItems.onMembers && (
+                <MenuItem
+                  onClick={thenOpen(phoneItems.onMembers)}
+                  size="300"
+                  after={<Icon size="100" src={Icons.User} filled={phoneItems.membersOpen} />}
+                  radii="300"
+                  aria-pressed={phoneItems.membersOpen}
+                  data-testid="room-menu-members"
+                >
+                  <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                    Members
+                  </Text>
+                </MenuItem>
+              )}
               <MenuItem
                 onClick={thenOpen(phoneItems.onPinned)}
                 size="300"
@@ -442,21 +446,30 @@ export function RoomViewHeader({
     return known?.pending ?? known?.servers ?? lookUpVia();
   }, [roomId, lookUpVia]);
 
-  // A phone's header keeps the call, the search and the menu beside the
-  // room's name; the menu offers the members, pins and mentions first.
-  // So does a header narrowed by a column beside the timeline.
+  // A phone's header keeps the call, the search, the members and the menu
+  // beside the room's name; the menu offers the pins and mentions first, and
+  // the members too where they would leave too little of the name. So does a
+  // header narrowed by a column beside the timeline.
   const besideWidth = sideSearch.shown
     ? Math.min(SEARCH_COLUMN_MAX, Math.max(SEARCH_COLUMN_MIN, roomWidth - TIMELINE_MIN))
     : 0;
   const narrowHeader = roomWidth > 0 && roomWidth - besideWidth < COMPACT_HEADER_BELOW;
   const phone = screenSize === ScreenSize.Mobile || narrowHeader;
+  const nameBoxRef = useRef<HTMLDivElement>(null);
+  const buttonsRef = useRef<HTMLDivElement>(null);
+  const membersInHeader = useMembersFit(
+    nameBoxRef,
+    buttonsRef,
+    phone,
+    JSON.stringify([roomId, callView, besideWidth])
+  );
   const phoneItems: PhoneMenuItems | undefined = phone
     ? {
         membersOpen,
         pinsOpen,
         mentionsOpen,
         pinCount: pinnedEventIds.length,
-        onMembers: onMembersToggle,
+        onMembers: membersInHeader ? undefined : onMembersToggle,
         onPinned: () => beside.toggle('pins'),
         onMentions: () => beside.toggle('mentions'),
       }
@@ -477,7 +490,7 @@ export function RoomViewHeader({
             </IconButton>
           </Box>
         )}
-        <Box grow="Yes" alignItems="Center" gap="300">
+        <Box ref={nameBoxRef} grow="Yes" alignItems="Center" gap="300">
           {/* A room without a picture shows its plain glyph, not a colored tile. */}
           {screenSize !== ScreenSize.Mobile && !avatarUrl && !direct && (
             <Box shrink="No" alignItems="Center" style={{ opacity: config.opacity.P400 }}>
@@ -556,7 +569,7 @@ export function RoomViewHeader({
             )}
           </Box>
         </Box>
-        <Box shrink="No">
+        <Box ref={buttonsRef} shrink="No">
           {!callView && !isCallRoom(room) && (
             <RoomCallButton key={roomId} roomId={room.roomId} direct={direct} canCall={canCall} />
           )}
@@ -678,7 +691,7 @@ export function RoomViewHeader({
               )}
             </TooltipProvider>
           )}
-          {!phone && (
+          {membersInHeader && (
             <TooltipProvider
               position="Bottom"
               offset={4}

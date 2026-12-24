@@ -177,8 +177,12 @@ const checkOver = async (page, view) => {
 
   // The members: a page of their own on a phone, a drawer on a tablet.
   if (page.viewportSize().width <= 1124) {
-    await page.getByRole('button', { name: 'More options', exact: true }).click();
-    await page.getByTestId('room-menu-members').click();
+    const button = page.getByRole('button', { name: 'Members', exact: true });
+    if ((await button.count()) > 0) await button.click();
+    else {
+      await page.getByRole('button', { name: 'More options', exact: true }).click();
+      await page.getByTestId('room-menu-members').click();
+    }
     const closeMembers = page.getByRole('button', { name: 'Close members', exact: true });
     await pressable(page, closeMembers, `${name}, the members' close button`);
     await pressable(page, page.getByText('Friend', { exact: true }), `${name}, a member`);

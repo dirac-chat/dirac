@@ -306,8 +306,8 @@ try {
       () => eventuallyOnScreen(timeline().getByText('Lounge on the phone'))
     )
   );
-  // The room's header on a phone: the whole name, the call, the search and
-  // the menu; the members, the pins and the mentions are in the menu.
+  // The room's header on a phone: the whole name, the call, the search, the
+  // members and the menu; the pins and the mentions are in the menu.
   const title = page.getByTestId('room-title');
   assert.equal(await title.innerText(), 'Phone Lounge');
   assert.ok(
@@ -331,7 +331,8 @@ try {
     assert.ok(geometry.centerOffset <= 1, 'the handle is centered in its sheet');
   };
   assert.equal(await header.getByRole('button', { name: 'Search in this room' }).count(), 1);
-  assert.equal(await header.getByRole('button', { name: 'Members' }).count(), 0);
+  const membersButton = header.getByRole('button', { name: 'Members', exact: true });
+  assert.equal(await membersButton.count(), 1);
   assert.equal(await header.getByRole('button', { name: 'Pinned messages' }).count(), 0);
   await header.getByRole('button', { name: 'More options' }).click();
   await page.getByTestId('room-menu-pinned').waitFor(PATIENCE);
@@ -356,7 +357,10 @@ try {
     if (vaulStyles?.sheet) vaulStyles.sheet.disabled = false;
     document.documentElement.style.removeProperty('--safe-area-left');
   });
-  await page.getByTestId('room-menu-members').click();
+  assert.equal(await page.getByTestId('room-menu-members').count(), 0, 'nothing twice');
+  await page.goBack({ waitUntil: 'commit' });
+  await page.getByTestId('room-menu-pinned').waitFor({ state: 'detached', ...PATIENCE });
+  await membersButton.tap();
   const memberCount = page.getByText(/^\d+ Members$/);
   await eventuallyOnScreen(memberCount);
   const members = page.getByTestId('members-drawer');
@@ -389,8 +393,7 @@ try {
 
   // A room chosen on the profile consumes the temporary history
   // entries, so Back returns to the previous room.
-  await header.getByRole('button', { name: 'More options' }).tap();
-  await page.getByTestId('room-menu-members').tap();
+  await membersButton.tap();
   await members.locator(`[data-user-id="${friend.userId}"]`).tap();
   await mutualRooms.tap();
   await profile.getByRole('button', { name: 'Phone Chat' }).tap();

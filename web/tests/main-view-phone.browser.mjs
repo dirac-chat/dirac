@@ -296,7 +296,6 @@ await mainViewSuite((define) => {
     await finger.settled();
     const items = (await finger.offered()).map((item) => item.replace(/\s+/g, ' '));
     assert.deepEqual(items, [
-      'Members',
       'Pinned Messages 1',
       'Recent Mentions',
       'Mark as Read',
@@ -308,7 +307,11 @@ await mainViewSuite((define) => {
       'Jump to Time',
       'Leave Room',
     ]);
-    await finger.pick('Members');
+    await page.goBack();
+    await finger.gone();
+
+    // The members have a button beside it.
+    await view.button('Members').tap();
     await finger.sheet.getByText('5 Members').waitFor();
     await view.sees(finger.sheet.getByRole('button', { name: 'Dov Ashby' }));
     await finger.sheet.getByRole('button', { name: 'Close members' }).tap();

@@ -2523,8 +2523,13 @@ const run = async () => {
     // with a client that tells no presence, are both listed as here.
     await friend.send(talk, 'here I am');
     await timeline.getByText('here I am').waitFor(PATIENCE);
-    await page.getByRole('button', { name: 'More options', exact: true }).first().click(PATIENCE);
-    await page.getByTestId('room-menu-members').click(PATIENCE);
+    // In the menu only where the name would keep too little.
+    const inHeader = page.getByRole('button', { name: 'Members', exact: true });
+    if ((await inHeader.count()) > 0) await inHeader.first().click(PATIENCE);
+    else {
+      await page.getByRole('button', { name: 'More options', exact: true }).first().click(PATIENCE);
+      await page.getByTestId('room-menu-members').click(PATIENCE);
+    }
     const members = page.getByTestId('members-drawer');
     await members.locator('[data-user-id]').first().waitFor(PATIENCE);
     await checkListedAsHere(() => page.evaluate(readMemberSections), [me.userId, friend.userId]);
