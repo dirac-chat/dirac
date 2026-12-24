@@ -24,8 +24,9 @@ const DIRECTION_CHARS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 // Characters that show nothing, without those that join letters or emoji.
 const INVISIBLE_CHARS = /\u00ad|\u200b|\u2060|\ufeff/g;
-// Blanks of every kind and lines; a few letters are drawn as blanks too.
-const BLANKS = /(?:\s|\u115f|\u1160|\u2800|\u3164|\uffa0)+/g;
+// Rows of blanks of any kind, some of them letters drawn as blanks, and new
+// lines. One blank alone stays the one it is.
+const BLANKS = /(?:\s|\u115f|\u1160|\u2800|\u3164|\uffa0){2,}|[\t-\r\u2028\u2029]/g;
 
 /**
  * A received file name as it is shown: in one line, and every character where
@@ -34,22 +35,12 @@ const BLANKS = /(?:\s|\u115f|\u1160|\u2800|\u3164|\uffa0)+/g;
 export const shownFileName = (name: string): string =>
   name.replace(DIRECTION_CHARS, '').replace(INVISIBLE_CHARS, '').replace(BLANKS, ' ').trim();
 
-/** The ending a file name has, in lower case: "zip" for "photos.zip". */
+/**
+ * The ending that says what a file is, by its shown name: "zip" for
+ * "photos.zip". Numbers alone say no kind: a version or a date may end a name.
+ */
 export const fileNameEnding = (name: string): string | undefined =>
-  shownFileName(name)
-    .match(/[^.]\.([a-z0-9]{1,12})$/i)?.[1]
-    .toLowerCase();
-
-/** A name this long can be cut where it shows; its last part then always does. */
-const LONG_NAME = 32;
-const LAST_PART = 14;
-
-/** A shown name as the part that may be cut and the last part, with the ending. */
-export const splitFileName = (name: string): [start: string, end: string] => {
-  const parts = Array.from(name);
-  if (parts.length <= LONG_NAME) return [name, ''];
-  return [parts.slice(0, -LAST_PART).join(''), parts.slice(-LAST_PART).join('')];
-};
+  name.match(/.\.(?=\d*[a-z])([a-z0-9]{1,12})$/i)?.[1];
 
 const MIME_EXTENSIONS: Record<string, string> = {
   'image/jpeg': 'jpg',

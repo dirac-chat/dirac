@@ -100,7 +100,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A link whose words are one address and that leads to another shows where it leads and asks before it opens.
 - The preview of a link shows the site that the link leads to, however the link is written.
 - Where you turn link previews on, Dirac says that it asks FxTwitter for posts on X, and what FxTwitter learns.
-- The end of a file name shows, however long the name is, and the kind of file beside it follows from that name.
+- The ending of a file name shows, however long the name is, and the kind of file beside it is that ending.
 - In a message with more than a hundred different custom emoji or pictures in its text, the others show their names.
 - In the browser, a video of more than 64 MB no longer loads by itself, however short it is. Watch plays it.
 - Words after a link or a name that runs from the right keep their own direction.

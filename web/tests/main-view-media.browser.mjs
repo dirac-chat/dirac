@@ -136,14 +136,65 @@ await mainViewSuite((check) => {
       file('short', 'Harbor plans.pdf')
     );
     const row = rowOf(view, 'long');
-    const end = row.getByText('plans 2024.txt', { exact: true });
-    const part = await end.boundingBox();
+    const part = await row.getByText('.txt', { exact: true }).boundingBox();
     const below = await row.getByRole('button', { name: /^Download/ }).boundingBox();
-    assert.ok(part.width > 40 && part.x + part.width <= below.x + below.width + 1);
-    assert.equal(await end.evaluate((one) => one.parentElement.textContent), long);
+    assert.ok(part.width > 10 && part.x + part.width <= below.x + below.width + 1);
+    assert.equal(await rowOf(view, 'short').getByText('.pdf', { exact: true }).count(), 0);
     const kind = (name, ending) => rowOf(view, name).getByText(ending, { exact: true }).waitFor();
     await Promise.all([kind('long', 'txt'), kind('blank', 'txt'), kind('short', 'pdf')]);
     await rowOf(view, 'blank').getByText('Harbor plans.pdf .txt', { exact: true }).waitFor();
+  });
+
+  check('a file name stands as it is written, in any script', { at }, async (view) => {
+    await view.message(TIDES).waitFor();
+    // Each is long and has room: letters from the right, joined ones, accents
+    // beside their letters, and an emoji of several parts.
+    const names = {
+      hebrew: 'תוכנית הנמל והמזח לשנה הבאה 24.pdf',
+      arabic: 'خطة الميناء والرصيف للسنة القادمة.pdf',
+      accents: 'Photos des fe\u0302tes d’e\u0301te\u0301 au port.pdf',
+      family: 'Harbor plans of us all 👩‍👩‍👧‍👦 .pdf',
+      version: 'Release notes for the harbor 2.0',
+    };
+    const written = (name, body) =>
+      message(name, {
+        msgtype: 'm.file',
+        body,
+        url: mxc(name),
+        info: { mimetype: 'application/pdf', size: 1000 },
+      });
+    const cut = `${names.hebrew.slice(0, -4)} ${names.hebrew}`;
+    await say(
+      view,
+      ...Object.entries(names).map(([name, body]) => written(name, body)),
+      written('cut', cut)
+    );
+    for (const [name, body] of Object.entries(names)) {
+      const line = rowOf(view, name).getByText(body, { exact: true });
+      // One text, all of it in sight, where the browser puts each letter.
+      const [pieces, needs, has] = await line.evaluate((one) => [
+        one.childNodes.length,
+        one.scrollWidth,
+        one.clientWidth,
+      ]);
+      assert.equal(pieces, 1, name);
+      assert.ok(needs <= has, `${name}: ${needs} in ${has}`);
+      assert.equal(await line.evaluate((one) => one.parentElement.textContent), body, name);
+      await rowOf(view, name).getByText('pdf', { exact: true }).waitFor();
+    }
+    // One without room keeps its text, and its ending stands after it.
+    const row = rowOf(view, 'cut');
+    const [text, ending] = await Promise.all([
+      row.getByText(cut, { exact: true }).boundingBox(),
+      row.getByText('.pdf', { exact: true }).boundingBox(),
+    ]);
+    assert.ok(ending.x >= text.x + text.width - 1);
+    // What is copied is the name, once.
+    const copied = await row.getByText(cut, { exact: true }).evaluate((one) => {
+      window.getSelection().selectAllChildren(one.parentElement);
+      return window.getSelection().toString().trim();
+    });
+    assert.equal(copied, cut);
   });
 
   check(

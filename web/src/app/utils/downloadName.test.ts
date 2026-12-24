@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  fileNameEnding,
-  namingType,
-  resolveDownloadName,
-  shownFileName,
-  splitFileName,
-} from './downloadName';
+import { fileNameEnding, namingType, resolveDownloadName, shownFileName } from './downloadName';
 
 test('downloads preserve long extensions from attachment filenames and message bodies', () => {
   ['My Modpack.mrpack', 'My Modpack.MRPACK', 'archive.torrent'].forEach((name) => {
@@ -45,8 +39,11 @@ test('a file name is shown in one line, without blanks in rows', () => {
   const blank = '\u3164\u2800\u00a0\u2003';
   const spread = ` notes\n\n${blank.repeat(50)}2024\u200b.t\u00adxt `;
   assert.equal(shownFileName(spread), 'notes 2024.txt');
-  const family = '👩‍👩‍👧 می‌خواهم.png';
-  assert.equal(shownFileName(family), family);
+  assert.equal(shownFileName('notes\n2024.txt'), 'notes 2024.txt');
+  // One blank is part of the name, whatever its kind.
+  ['👩‍👩‍👧 می‌خواهم.png', '報告書\u30002024.pdf', 'Screenshot 3.45\u202fPM.png'].forEach((name) =>
+    assert.equal(shownFileName(name), name)
+  );
   assert.equal(
     resolveDownloadName({ filename: `notes${blank.repeat(50)}.txt`, kind: 'file' }),
     'notes .txt'
@@ -55,23 +52,20 @@ test('a file name is shown in one line, without blanks in rows', () => {
 
 test('a file is known by the ending of its name', () => {
   const endings = [
-    ['photos.ZIP', 'zip'],
+    ['photos.ZIP', 'ZIP'],
     ['song.mp3', 'mp3'],
+    ['photos.7z', '7z'],
     ['notes.pdf.txt', 'txt'],
-    [`notes.pdf${' '.repeat(80)}.txt `, 'txt'],
+    ['notes..txt', 'txt'],
+    ['notes.pdf .txt', 'txt'],
+    ['תוכנית.pdf', 'pdf'],
     ['notes', undefined],
     ['.profile', undefined],
     ['Meeting of 24. December', undefined],
+    ['Release notes for 2.0', undefined],
+    ['Minutes 24.12', undefined],
   ] as const;
   endings.forEach(([name, ending]) => assert.equal(fileNameEnding(name), ending, name));
-});
-
-test('the last part of a long file name stands for itself', () => {
-  assert.deepEqual(splitFileName('notes.txt'), ['notes.txt', '']);
-  const long = `The plans of the harbor ${'and the pier '.repeat(20)}2024.txt`;
-  const [start, end] = splitFileName(long);
-  assert.equal(start + end, long);
-  assert.equal(end, 'pier 2024.txt'.padStart(14));
 });
 
 test('download suffixes stay before long extensions', () => {

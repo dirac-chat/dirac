@@ -5,19 +5,14 @@ import { mimeTypeToExt } from '../../utils/mimeTypes';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { mxcUrlToHttp } from '../../utils/matrix';
-import {
-  fileNameEnding,
-  mediaStableId,
-  shownFileName,
-  splitFileName,
-} from '../../utils/downloadName';
+import { fileNameEnding, mediaStableId, shownFileName } from '../../utils/downloadName';
+import { useLacksRoom } from '../../hooks/useLacksRoom';
 import { useMediaDownload } from '../../hooks/useMediaDownload';
 
 const badgeStyles = { maxWidth: toRem(100) };
 const nameStyles: CSSProperties = { display: 'flex', minWidth: 0 };
-// The two parts stand as one text, with a blank where they meet.
-const partStyles: CSSProperties = { whiteSpace: 'pre' };
-const endStyles: CSSProperties = { whiteSpace: 'pre', flexShrink: 0 };
+// The whole name is what is read out and copied.
+const endingStyles: CSSProperties = { flexShrink: 0, userSelect: 'none' };
 
 type FileDownloadButtonProps = {
   filename: string;
@@ -60,38 +55,42 @@ export type FileHeaderProps = {
   mimeType: string;
   after?: ReactNode;
 };
-/** The name of a file in one line. Where it has no room, its end shows, and with it what file it is. */
+
+const widthOfName = (line: HTMLElement): number => line.firstElementChild?.scrollWidth ?? 0;
+
+/** The name of a file in one line. Where it is cut, its ending stands after it once more. */
 function FileName({ name }: { name: string }) {
-  const [start, end] = splitFileName(shownFileName(name));
-  if (!end) {
-    return (
-      <Text size="T300" truncate>
-        {start}
-      </Text>
-    );
-  }
+  const [cut, lineRef] = useLacksRoom(widthOfName);
+  const ending = cut && fileNameEnding(name);
   return (
-    <Text as="span" size="T300" style={nameStyles}>
-      <Text as="span" size="Inherit" truncate style={partStyles}>
-        {start}
+    <Text as="span" size="T300" style={nameStyles} ref={lineRef}>
+      <Text as="span" size="Inherit" truncate>
+        {name}
       </Text>
-      <span style={endStyles}>{end}</span>
+      {ending && (
+        <span style={endingStyles} data-copy="skip" aria-hidden>
+          .{ending}
+        </span>
+      )}
     </Text>
   );
 }
 
-export const FileHeader = as<'div', FileHeaderProps>(({ body, mimeType, after, ...props }, ref) => (
-  <Box alignItems="Center" gap="200" grow="Yes" {...props} ref={ref}>
-    <Box data-copy="skip" shrink="No">
-      <Badge style={badgeStyles} variant="Secondary" radii="Pill">
-        <Text size="O400" truncate>
-          {fileNameEnding(body) ?? mimeTypeToExt(mimeType)}
-        </Text>
-      </Badge>
+export const FileHeader = as<'div', FileHeaderProps>(({ body, mimeType, after, ...props }, ref) => {
+  const name = shownFileName(body);
+  return (
+    <Box alignItems="Center" gap="200" grow="Yes" {...props} ref={ref}>
+      <Box data-copy="skip" shrink="No">
+        <Badge style={badgeStyles} variant="Secondary" radii="Pill">
+          <Text size="O400" truncate>
+            {fileNameEnding(name) ?? mimeTypeToExt(mimeType)}
+          </Text>
+        </Badge>
+      </Box>
+      <Box grow="Yes" style={{ minWidth: 0 }}>
+        <FileName key={name} name={name} />
+      </Box>
+      {after}
     </Box>
-    <Box grow="Yes" style={{ minWidth: 0 }}>
-      <FileName name={body} />
-    </Box>
-    {after}
-  </Box>
-));
+  );
+});
