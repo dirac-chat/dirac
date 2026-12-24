@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, adaptiveIcon, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
 import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, RESTART, START_RECEIVER } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
@@ -90,6 +91,14 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     assert.match(activity, /VERSION_CODES\.TIRAMISU\) \{\n\s+setRecentsScreenshotEnabled\(!privateScreen\)/);
     assert.match(activity, /override fun onPause\(\) \{\n\s+super\.onPause\(\)\n\s+keepFromRecents\(leaving = true\)/);
     assert.match(activity, /override fun onResume\(\) \{\n\s+super\.onResume\(\)\n.*\n\s+keepFromRecents\(leaving = false\)\n  \}/);
+    // Each page the window loads begins with nothing private on screen, and
+    // a frame in it says nothing.
+    const [, starts] = activity.match(/addDocumentStartJavaScript\(webView, "(.*diracPrivateScreen.*)", insetOrigins\)/);
+    const heard = [];
+    const page = { diracPrivateScreen: { postMessage: (message) => heard.push(message) } };
+    for (const top of [page, {}]) runInNewContext(starts, { window: page, top });
+    runInNewContext(starts, (() => { const bare = {}; return { window: bare, top: bare }; })());
+    assert.deepEqual(heard, ['off']);
     // A capture request is asked of the app when it comes, and again with
     // that request's own token right before the WebView receives a grant.
     assert.match(activity, /class GatedChromeClient/);

@@ -504,6 +504,11 @@ class MainActivity : TauriActivity() {
           keepFromRecents(leaving = false)
         }
       }
+      // A page that is loaded again, or anew after its process ended, never
+      // says that the one before no longer shows it.
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        WebViewCompat.addDocumentStartJavaScript(webView, "if(window===top)window.diracPrivateScreen?.postMessage('off')", insetOrigins)
+      }
       WebViewCompat.addWebMessageListener(webView, "__diracCapturePermissions", insetOrigins) {
         _, message, _, mainFrame, reply ->
         if (!mainFrame) return@addWebMessageListener
