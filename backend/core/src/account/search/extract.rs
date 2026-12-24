@@ -111,6 +111,31 @@ const WIDE_PUNCTUATION: [char; 24] = [
     '》', '〈', '〉', '“', '”', '‘', '’', '…',
 ];
 
+/// Where a word in Chinese, Japanese, Korean, Thai and the like begins that
+/// follows the host of `address` without a space ("https://a.org谢谢"). Not
+/// where it can be of the host: at the start of a part of it ("a.中国"), or
+/// where the host goes on in ASCII after it ("www.a中文.com").
+fn word_after_host(address: &str) -> Option<usize> {
+    let from = address.find("://")? + 3;
+    let host = &address[from..];
+    let host = &host[..host.find(['/', '?', '#']).unwrap_or(host.len())];
+    host.char_indices()
+        .filter(|&(_, c)| dirac_index::text::spaceless(c))
+        .map(|(at, _)| at)
+        .find(|&at| {
+            let (before, word) = host.split_at(at);
+            let ended = before
+                .ends_with(|c: char| c.is_ascii() && !matches!(c, '.' | '-' | '_' | '@'))
+                && before.contains(['.', ':']);
+            let goes_on = word
+                .split('.')
+                .skip(1)
+                .any(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric()));
+            ended && !goes_on
+        })
+        .map(|at| from + at)
+}
+
 /// The web addresses in a text: each `http://` or `https://` up to white
 /// space or a character an address does not end in where it is written. In
 /// scripts written without spaces it can follow a letter.
@@ -134,6 +159,7 @@ fn links_in(text: &str) -> Vec<url::Url> {
                     || WIDE_PUNCTUATION.contains(&c)
             })
             .unwrap_or(tail.len());
+        let end = word_after_host(&tail[..end]).unwrap_or(end);
         let candidate = tail[..end].trim_end_matches([
             '.', ',', ';', ':', '!', '?', '\'', ')', ']', '}', '*', '_', '~',
         ]);
@@ -503,6 +529,26 @@ mod tests {
         assert_eq!(
             hosts("https://münchen.example/ü"),
             ["xn--mnchen-3ya.example"]
+        );
+        // Nor between an address and a word.
+        for text in [
+            "请看https://a.org谢谢",
+            "请看https://a.org:8443谢谢",
+            "ดูhttps://a.orgนะครับ",
+            "https://a.org에서 봐",
+            "https://a.org,谢谢.再见",
+            "https://a.org/x谢谢",
+        ] {
+            assert_eq!(hosts(text), ["a.org"], "{text}");
+        }
+        assert_eq!(
+            hosts("https://a.org和https://b.org都行"),
+            ["a.org", "b.org"]
+        );
+        // A host with such letters stays whole.
+        assert_eq!(
+            hosts("https://例え.jp https://a.中国 https://www.a中文.com/x"),
+            ["xn--r8jz45g.jp", "a.xn--fiqs8s", "www.xn--a-lq6a406e.com"]
         );
     }
 

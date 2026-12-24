@@ -26,7 +26,7 @@ pub const TOKENIZER: &str = "unicode61 remove_diacritics 2";
 
 /// Whether a character belongs to a script that does not separate its words
 /// with spaces, or whose words are best matched by their parts.
-fn spaceless(c: char) -> bool {
+pub fn spaceless(c: char) -> bool {
     matches!(c as u32,
         // Thai, Lao
         0x0E00..=0x0EFF
