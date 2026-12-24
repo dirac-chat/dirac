@@ -306,10 +306,7 @@ await mainViewSuite((check) => {
         await view.sees(view.message('Trail note 40'), 'the linked message');
         const { page } = view;
         assert.equal(await view.message('Trail note 260').count(), 0);
-        await eventually(async () => {
-          await view.wheel(600);
-          return view.inSight(view.message('Trail note 70'));
-        }, true);
+        await goToNote(view, 70);
         const pages = (await view.asked('timeline.paginate')).filter(
           ({ focus }) => focus.t !== 'live'
         );
@@ -386,13 +383,15 @@ await mainViewSuite((check) => {
           text: 'The last',
         });
         await view.sees(view.message('The last'), 'at the newest message the view follows');
-        assert.equal(
-          await view.timeline.evaluate((scroll) =>
-            Math.round(
-              scroll.firstElementChild.getBoundingClientRect().bottom -
-                scroll.getBoundingClientRect().bottom
-            )
-          ),
+        // It can be in sight while the view still glides over the last pixels.
+        await eventually(
+          () =>
+            view.timeline.evaluate((scroll) =>
+              Math.round(
+                scroll.firstElementChild.getBoundingClientRect().bottom -
+                  scroll.getBoundingClientRect().bottom
+              )
+            ),
           0,
           'nothing is left below the newest message'
         );
@@ -475,6 +474,50 @@ await mainViewSuite((check) => {
       assert.equal(await left(), 38, 'moved up without shorter rows');
     }
   );
+
+  // A browser that scrolls smoothly goes to where the end was as the wheel was
+  // turned. Any browser is made to do so here.
+  check('a message that comes on the way down to the newest is followed', {}, async (view) => {
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    await view.settled('Trail note');
+    const left = () =>
+      view.timeline.evaluate((scroll) =>
+        Math.round(
+          scroll.firstElementChild.getBoundingClientRect().bottom -
+            scroll.getBoundingClientRect().bottom
+        )
+      );
+    // Up a little, then to `short` px above the end as it is now, with a message on the way.
+    const goDown = async (id, turned, short) => {
+      await view.wheel(-160);
+      await eventually(async () => (await left()) > 100, true);
+      await view.settled('Trail note');
+      await view.timeline.evaluate((scroll, wheel) => {
+        scroll.setAttribute('data-former-end', String(scroll.scrollHeight - scroll.clientHeight));
+        if (wheel) scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: 3, bubbles: true }));
+      }, turned);
+      const text = `On the way ${id}`;
+      await view.world('push', TRAIL, { id, sender: '@ada:example.org', text });
+      await view.message(text).waitFor({ state: 'attached' });
+      await view.timeline.evaluate((scroll, px) => {
+        const end = Number(scroll.getAttribute('data-former-end'));
+        scroll.scrollTo({ top: end - px, behavior: 'instant' });
+      }, short);
+    };
+    await goDown('$one', true, 0);
+    await eventually(left, 0, 'at the newest message');
+    // Not at the end that was, or not by a wheel turned down: it stays there.
+    await goDown('$two', true, 20);
+    await view.page.waitForTimeout(300);
+    assert.ok((await left()) > 20, `short of the end that was: ${await left()}`);
+    await view.wheel(3_000);
+    await eventually(left, 0);
+    await view.page.waitForTimeout(1_000);
+    await goDown('$three', false, 0);
+    await view.page.waitForTimeout(300);
+    assert.ok((await left()) > 5, `not by the wheel: ${await left()}`);
+  });
 
   // WebKit on a Mac (the app there, and Safari) tells the page what it
   // scrolled before the page moved the view only after that, and corrects this
