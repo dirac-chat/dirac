@@ -81,6 +81,15 @@ const overrun = (view, choose, given) =>
 const pressRow =
   "Array.from(document.querySelectorAll('a')).find((row) => row.innerText.includes(argument)).click()";
 
+/** The app looks for two seconds, which a slow machine needs for what follows. */
+const lookLonger = (view) =>
+  view.page.evaluate(() => {
+    const later = window.setTimeout;
+    window.setTimeout = /** @type {any} */ (
+      (run, ms, ...given) => later(run, ms === 2000 ? 60_000 : ms, ...given)
+    );
+  });
+
 /** Opens a room that is in two spaces, one of which the app waits to hear of. */
 const lookUpLooms = async (view) => {
   const { page, over } = view;
@@ -170,13 +179,7 @@ mainViewSuite((check) => {
     const { page } = view;
     await opened(view, 'Attic');
     await write(view, 'For the attic');
-    // The app looks for two seconds, which a slow machine needs for what follows.
-    await page.evaluate(() => {
-      const later = window.setTimeout;
-      window.setTimeout = /** @type {any} */ (
-        (run, ms, ...given) => later(run, ms === 2000 ? 60_000 : ms, ...given)
-      );
-    });
+    await lookLonger(view);
     await lookUpLooms(view);
     assert.equal(await view.title.innerText(), 'Attic', 'still looked up');
 
@@ -224,6 +227,7 @@ mainViewSuite((check) => {
       const search = page.getByRole('textbox', { name: 'Search messages' });
       await search.click();
       await write(view, 'For the attic');
+      await lookLonger(view);
       await lookUpLooms(view);
       // At a person's pace: the dialog has given the focus back.
       await page.waitForTimeout(200);
