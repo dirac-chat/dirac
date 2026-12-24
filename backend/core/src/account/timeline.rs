@@ -35,7 +35,8 @@ use matrix_sdk::{
     event_cache::{EventsOrigin, RoomEventCacheUpdate, ThreadEventCacheUpdate},
     room::Receipts,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UserId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, TransactionId,
+        UserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::{
             poll::start::PollKind,
@@ -57,7 +58,10 @@ use matrix_sdk_ui::timeline::{
     TimelineItemContent, TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{
+    broadcast::{self, error::TryRecvError},
+    watch,
+};
 
 use super::{
     Active,
@@ -3132,13 +3136,8 @@ impl Active {
         let txn_id = handle.transaction_id().to_string();
         self.timelines
             .keep_handle(timeline.room().room_id(), &handle);
-        while let Ok(update) = updates.try_recv() {
-            if let matrix_sdk::send_queue::RoomSendQueueUpdate::NewLocalEvent(echo) = update
-                && echo.transaction_id == handle.transaction_id()
-                && let Some(content) = super::send_queue::echo_content(&echo)
-            {
-                self.timelines.remember(&txn_id, content);
-            }
+        if let Some(content) = announced_content(&mut updates, handle.transaction_id()) {
+            self.timelines.remember(&txn_id, content);
         }
         Ok(Sent {
             txn_id,
@@ -3243,13 +3242,8 @@ impl Active {
         let txn_id = handle.transaction_id().to_string();
         self.timelines
             .keep_handle(timeline.room().room_id(), &handle);
-        while let Ok(update) = updates.try_recv() {
-            if let matrix_sdk::send_queue::RoomSendQueueUpdate::NewLocalEvent(echo) = update
-                && echo.transaction_id == handle.transaction_id()
-                && let Some(content) = super::send_queue::echo_content(&echo)
-            {
-                self.timelines.remember(&txn_id, content);
-            }
+        if let Some(content) = announced_content(&mut updates, handle.transaction_id()) {
+            self.timelines.remember(&txn_id, content);
         }
         Ok(Sent {
             txn_id,
@@ -4890,6 +4884,25 @@ pub(super) fn known_copy(raw: &Value, known: Value) -> Option<TimelineEvent> {
     ))
 }
 
+/// What the queue announced of the event just queued under `txn_id`: what
+/// its local echo shows. Announcements that came too fast to be kept are
+/// passed over, and the event is looked for among the later ones.
+fn announced_content(
+    updates: &mut broadcast::Receiver<RoomSendQueueUpdate>,
+    txn_id: &TransactionId,
+) -> Option<Value> {
+    let mut content = None;
+    loop {
+        match updates.try_recv() {
+            Ok(RoomSendQueueUpdate::NewLocalEvent(echo)) if echo.transaction_id == txn_id => {
+                content = super::send_queue::echo_content(&echo).or(content);
+            }
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return content,
+        }
+    }
+}
+
 /// Whether a timeline's page did not come because the connection to the
 /// homeserver dropped before its answer ([`crate::error::dropped`]).
 fn pagination_dropped(error: &matrix_sdk_ui::timeline::Error) -> bool {
@@ -5151,6 +5164,38 @@ mod tests {
             assert_eq!(kept_rooms(&timelines).await, vec![id.clone()]);
             assert_eq!(subscriptions.last(), vec![id]);
         }
+    }
+
+    /// The content of an event just queued is found although the queue
+    /// announced more than its channel holds before anyone listened.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_queued_event_is_found_behind_missed_announcements() {
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        let queue = room.send_queue();
+        queue.set_enabled(false);
+        let (_, mut updates) = queue.subscribe().await.expect("read");
+        let mut last = None;
+        for number in 0..40 {
+            let content = RoomMessageEventContent::text_plain(format!("word {number}"));
+            last = Some(queue.send(content.into()).await.expect("queued"));
+        }
+        let last = last.expect("some were queued");
+        let content = announced_content(&mut updates, last.transaction_id()).expect("announced");
+        assert_eq!(content["body"], "word 39");
+        // All were read.
+        assert!(announced_content(&mut updates, last.transaction_id()).is_none());
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
