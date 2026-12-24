@@ -131,7 +131,9 @@ mainViewSuite((check) => {
       for (const name of ['Clear', 'Filters']) {
         const button = view.button(name);
         await button.waitFor();
-        await page.evaluate(() => document.activeElement?.blur());
+        await page.evaluate(() => {
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        });
         const plain = await outlineOf(button);
         assert.match(plain, /^solid .* 1px$/, name);
         await page.keyboard.press('Shift');
@@ -306,12 +308,13 @@ mainViewSuite((check) => {
   /** Tells from now on what comes in by moving. */
   const watchMoves = (page) =>
     page.evaluate(() => {
-      window.moved = [];
+      const moved = [];
+      Object.assign(window, { moved });
       const moves = (animation) =>
         animation.effect.getKeyframes().some(({ transform }) => transform && transform !== 'none');
       document.addEventListener('animationstart', ({ target, animationName }) => {
-        const role = target.getAttribute('role') ?? target.className;
-        if (target.getAnimations().some(moves)) window.moved.push(`${role}: ${animationName}`);
+        if (!(target instanceof Element) || !target.getAnimations().some(moves)) return;
+        moved.push(`${target.getAttribute('role') ?? target.className}: ${animationName}`);
       });
     });
   [
@@ -342,7 +345,7 @@ mainViewSuite((check) => {
         }
         const moved = await page.evaluate(async () => {
           for (let frames = 0; frames < 3; frames += 1) await new Promise(requestAnimationFrame);
-          return window.moved;
+          return /** @type {any} */ (window).moved;
         });
         assert.deepEqual(moved, []);
       }
