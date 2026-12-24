@@ -14,6 +14,13 @@ use serde_json::Value;
 use super::{Active, auth::token_replaced};
 use crate::error::{Context, Result};
 
+/// The most read of one answer: several times the members of the largest
+/// rooms there are.
+#[cfg(not(test))]
+const LARGEST_ANSWER: usize = 256 * 1024 * 1024;
+#[cfg(test)]
+const LARGEST_ANSWER: usize = 1024 * 1024;
+
 /// What a homeserver with these versions and features offers.
 fn features_of(supported: &SupportedVersions) -> HomeserverFeatures {
     let since = |version: MatrixVersion| supported.versions.iter().any(|v| *v >= version);
@@ -426,10 +433,7 @@ impl Active {
             .headers()
             .get("retry-after")
             .map(|value| value.as_bytes().to_vec());
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| crate::error::from_reqwest(&e))?;
+        let bytes = crate::util::read_capped(response.bytes_stream(), LARGEST_ANSWER).await?;
         http.answered(
             &homeserver,
             sent,
@@ -528,6 +532,26 @@ mod tests {
             versions: versions.iter().copied().collect(),
             features: features.iter().map(|f| FeatureFlag::from(*f)).collect(),
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_is_read_up_to_its_limit() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            let size = match received.path.as_str() {
+                "/_matrix/client/v3/large" => LARGEST_ANSWER / 2,
+                "/_matrix/client/v3/too_large" => LARGEST_ANSWER,
+                _ => return None,
+            };
+            Some((200, serde_json::json!({ "text": "a".repeat(size) })))
+        })
+        .await;
+        let read = async |path: &str| active.send_raw(Method::GET, path, None, None).await;
+        let large = read("/_matrix/client/v3/large").await.unwrap();
+        assert_eq!(large["text"].as_str().unwrap().len(), LARGEST_ANSWER / 2);
+        assert!(read("/_matrix/client/v3/too_large").await.is_err());
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

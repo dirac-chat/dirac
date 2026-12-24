@@ -1355,7 +1355,7 @@ fn state_of(state: &SdkPresence) -> PresenceState {
     }
 }
 
-use crate::util::now_ms;
+use crate::util::{SMALL_ANSWER, now_ms, read_capped};
 
 fn known_of(response: get_presence::v3::Response) -> Known {
     let checked_ts = now_ms();
@@ -1523,12 +1523,9 @@ async fn send_admitted(
         .headers()
         .get("retry-after")
         .map(|value| value.as_bytes().to_vec());
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| crate::error::from_reqwest(&e))?;
+    let bytes = read_capped(response.bytes_stream(), SMALL_ANSWER).await?;
     let answer = if (200..300).contains(&status) {
-        Ok(bytes.to_vec())
+        Ok(bytes.clone())
     } else {
         Err(error_answer(status, retry_after.as_deref(), &bytes))
     };
@@ -2758,7 +2755,9 @@ async fn offers_as_synapse(active: &Active) -> bool {
     let ask = async {
         let request = active.client.http_client().raw().get(url);
         let response = crate::util::send_logged(request).await.ok()?;
-        let bytes = response.bytes().await.ok()?;
+        let bytes = read_capped(response.bytes_stream(), SMALL_ANSWER)
+            .await
+            .ok()?;
         crate::util::from_json_slice::<serde_json::Value>(&bytes).ok()
     };
     futures_util::pin_mut!(ask);
@@ -2870,7 +2869,9 @@ async fn server_named(active: &Active, path: &str, name: &str) -> Named {
                 .headers()
                 .get("retry-after")
                 .map(|value| value.as_bytes().to_vec());
-            let body = response.bytes().await.unwrap_or_default();
+            let body = read_capped(response.bytes_stream(), SMALL_ANSWER)
+                .await
+                .unwrap_or_default();
             return match outcome_of_error(error_answer(429, retry_after.as_deref(), &body)) {
                 Outcome::Limited(pause) => Named::Limited(pause),
                 _ => Named::Limited(LIMITED),
@@ -2881,7 +2882,8 @@ async fn server_named(active: &Active, path: &str, name: &str) -> Named {
         match status {
             404 | 405 if !redirected => Named::No,
             200..=299 if !redirected => {
-                let Ok(bytes) = response.bytes().await else {
+                let read = read_capped(response.bytes_stream(), SMALL_ANSWER).await;
+                let Ok(bytes) = read else {
                     return Named::Unsure;
                 };
                 match crate::util::from_json_slice::<serde_json::Value>(&bytes) {

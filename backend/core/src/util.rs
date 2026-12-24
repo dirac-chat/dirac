@@ -2,8 +2,8 @@
 
 use std::{collections::HashMap, pin::Pin};
 
-use dirac_protocol::KeyedOp;
-use futures_util::Stream;
+use dirac_protocol::{BackendError, ErrorCode, KeyedOp};
+use futures_util::{Stream, StreamExt};
 use matrix_sdk::{
     SendOutsideWasm,
     executor::{AbortOnDrop, spawn},
@@ -52,6 +52,33 @@ pub(crate) fn from_json_slice<T: serde::de::DeserializeOwned>(
 ) -> Result<T, serde_json::Error> {
     let text = std::str::from_utf8(bytes).map_err(serde::de::Error::custom)?;
     serde_json::from_str(text)
+}
+
+/// The most read of an answer that says one small thing: what a homeserver
+/// offers, what it is, one user's presence.
+pub(crate) const SMALL_ANSWER: usize = 1024 * 1024;
+
+/// The whole of `body`, refused as soon as it is longer than `cap`: no more
+/// than that is ever held. A body that stops coming is told in words: the
+/// HTTP client's text of it names the address.
+pub(crate) async fn read_capped<E: std::fmt::Display>(
+    body: impl Stream<Item = Result<impl AsRef<[u8]>, E>>,
+    cap: usize,
+) -> Result<Vec<u8>, BackendError> {
+    let mut body = std::pin::pin!(body);
+    let mut read = Vec::new();
+    while let Some(part) = body.next().await {
+        let part = part.map_err(|e| {
+            tracing::info!(error = %e, "a body stopped coming");
+            BackendError::new(ErrorCode::Network, crate::error::CONNECTION_LOST)
+        })?;
+        let part = part.as_ref();
+        if read.len() + part.len() > cap {
+            return Err(BackendError::bad_request("the answer is too large"));
+        }
+        read.extend_from_slice(part);
+    }
+    Ok(read)
 }
 
 /// Current wall-clock time in milliseconds since the Unix epoch.

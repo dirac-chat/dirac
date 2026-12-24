@@ -22,7 +22,10 @@ use dirac_protocol::{BackendError, ErrorCode};
 use matrix_sdk::{ClientBuilder, reqwest};
 use url::Url;
 
-use crate::error::Result;
+use crate::{
+    error::Result,
+    util::{SMALL_ANSWER, read_capped},
+};
 
 /// Whether cleartext to a homeserver off the device is refused here.
 pub(crate) const HTTPS_ONLY: bool = cfg!(target_os = "android");
@@ -247,7 +250,9 @@ pub(crate) async fn connect(
     let clients = clients_where(HTTPS_ONLY, proxy)?;
     let asked = async |client: &reqwest::Client| {
         let answer = client.get(url.clone()).timeout(wait).send().await.ok()?;
-        let body = answer.bytes().await.ok()?;
+        let body = read_capped(answer.bytes_stream(), SMALL_ANSWER)
+            .await
+            .ok()?;
         let body: serde_json::Value = crate::util::from_json_slice(&body).ok()?;
         body.get("versions").map(|_| ())
     };
@@ -1280,6 +1285,12 @@ mod tests {
         // What answers with a page of its own is not the homeserver.
         let (page, _) = keeps_connections("<!DOCTYPE html><html>Sign in</html>").await;
         assert!(connect(&page, None, wait).await.is_none());
+
+        // Nor what says far more than there is to say.
+        let long = "a".repeat(SMALL_ANSWER);
+        let long = format!(r#"{{"versions":["v1.11"],"more":"{long}"}}"#);
+        let (long, _) = keeps_connections(long.leak()).await;
+        assert!(connect(&long, None, wait).await.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

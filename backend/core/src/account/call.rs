@@ -28,7 +28,6 @@ use dirac_protocol::{
     calls::{CallParams, CallUpdate, FromWidgetParams, RtcTransports},
     rooms::Membership,
 };
-use futures_util::StreamExt;
 use matrix_sdk::{
     executor::{JoinHandle, spawn},
     reqwest::{self, Method},
@@ -1114,29 +1113,6 @@ fn too_large() -> BackendError {
     BackendError::bad_request("the avatar is too large")
 }
 
-/// The whole of `body`, refused as soon as it is longer than `cap`: no more
-/// than that is ever held. A body that stops coming is told in words: the
-/// HTTP client's text of it names the address.
-async fn read_capped<E: std::fmt::Display>(
-    body: impl futures_util::Stream<Item = std::result::Result<impl AsRef<[u8]>, E>>,
-    cap: usize,
-) -> Result<Vec<u8>> {
-    let mut body = std::pin::pin!(body);
-    let mut read = Vec::new();
-    while let Some(part) = body.next().await {
-        let part = part.map_err(|e| {
-            tracing::info!(error = %e, "a body stopped coming");
-            BackendError::new(ErrorCode::Network, crate::error::CONNECTION_LOST)
-        })?;
-        let part = part.as_ref();
-        if read.len() + part.len() > cap {
-            return Err(too_large());
-        }
-        read.extend_from_slice(part);
-    }
-    Ok(read)
-}
-
 /// A `.well-known` document: what `body` holds, given up past
 /// [`WELL_KNOWN_MAX_BYTES`] or once `patience` is over.
 async fn well_known_document<E: std::fmt::Display>(
@@ -1274,7 +1250,7 @@ fn error_response(message: &str) -> Value {
 }
 
 /// Now, in milliseconds since the epoch.
-use crate::util::now_ms;
+use crate::util::{now_ms, read_capped};
 
 /// The key a send writes this device's membership under, at once: one that
 /// is not the empty membership, which a leave has no need to clear.
@@ -1429,6 +1405,8 @@ impl CapabilitiesProvider for Provider {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::StreamExt;
+
     use super::*;
 
     #[test]
