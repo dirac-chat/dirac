@@ -30,7 +30,7 @@ import { readArguments, runSuites, stop, web } from './support/suiteRunner.mjs';
  * server serves (`server*`, `prefetch`, `preview-videos`), `qr-sign-in` (a
  * homeserver that offers it), what compares with an older version
  * (`dm-from-v193`, `long-timeline`) and what only measures
- * (`pack-media-latency`).
+ * (`pack-media-latency`). `phone-settings` goes with the settings it is about.
  */
 const SUITES = {
   'read-position': { minutes: 30 },
@@ -51,7 +51,6 @@ const SUITES = {
   'search-send': { minutes: 30 },
   'search-results-stable': { minutes: 30 },
   ipad: { minutes: 30, browser: 'webkit' },
-  'phone-settings': { minutes: 30 },
   'search-beside': { minutes: 30 },
   'add-account': { minutes: 30 },
   verification: {},
