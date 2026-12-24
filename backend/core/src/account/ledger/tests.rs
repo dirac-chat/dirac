@@ -3547,6 +3547,33 @@ async fn a_restored_row_edited_since_does_not_show() {
     );
 }
 
+/// An encrypted edit that mentions the account, of a message read before,
+/// counts on after a gap and a restart: how it came is looked up with it.
+#[tokio::test]
+async fn an_encrypted_edit_of_a_read_message_counts_after_a_restart() {
+    use crate::account::edits::testing::{import, seal};
+
+    let mut lab = Lab::on_disk("sealed", owned_room_id!("!sealed:example.org")).await;
+    let room_id = lab.room_id.to_string();
+    let (said, said_key) = seal(&room_id, lab.message("$said"));
+    let (edit, edit_key) = seal(&room_id, lab.edit("$edit", "$said"));
+    for key in [said_key, edit_key] {
+        import(&lab.client, key).await;
+    }
+    lab.sync(vec![said], (1, 0)).await;
+    let receipt = lab.receipt("$said", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.sync(vec![edit], (1, 1)).await;
+    assert_eq!(lab.count().await.counts, counts(1, 1));
+    lab.sync_with(vec![], (1, 1), Some("gap"), None).await;
+    assert_eq!(lab.count().await.counts, counts(1, 1));
+    assert!(lab.keep().await);
+    lab.restart().await;
+    lab.sync(vec![], (1, 1)).await;
+    assert_eq!(lab.count().await.counts, counts(1, 1));
+}
+
 /// A record's edit of a message the device does not hold reads as the
 /// edit's own event, looked up again by its ID (finding 3).
 #[tokio::test]

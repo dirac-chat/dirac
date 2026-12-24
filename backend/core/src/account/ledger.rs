@@ -2996,6 +2996,7 @@ impl Book {
                         .and_then(unread::full_content);
                     if let (Some(content), Some((author, _))) = (content, &counted.edit) {
                         counted.edit = Some((author.clone(), content));
+                        counted.sealed_edit = found.as_ref().is_some_and(super::edits::sealed);
                         memory.intros.insert(id, counted);
                         continue;
                     }
