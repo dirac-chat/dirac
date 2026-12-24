@@ -181,7 +181,7 @@ const run = async () => {
     await press(first, 'Close');
   });
 
-  // Refused each time: both sides are told at once.
+  // Refused each time: both sides are told after a while.
   await verify({ kind: 'mac', by: 'new', how: 'refused', left: Infinity }, async (other) => {
     await askFirst(other, first);
     await compare(other);
@@ -194,7 +194,8 @@ const run = async () => {
           .waitFor({ timeout: 30_000 })
       )
     );
-    assert.equal(sent.filter((step) => step === 'refused').length, 3);
+    const refused = sent.filter((step) => step === 'refused').length;
+    assert.ok(refused > 3 && refused < 8, `refused ${refused} times`);
     await press(first, 'Close');
   });
 

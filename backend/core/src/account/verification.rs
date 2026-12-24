@@ -113,9 +113,13 @@ const ANSWERS_AGAIN: Duration = Duration::from_millis(20);
 const INSIST: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const INSIST: Duration = Duration::from_millis(20);
-/// How often a message is sent that the homeserver refuses for good, before
-/// its verification is canceled.
-const REFUSALS: usize = 3;
+/// How long the homeserver refuses a message before its verification is
+/// canceled. In a room a refusal can be over a moment later, as when the
+/// account was only just allowed to write there.
+#[cfg(not(test))]
+const REFUSED_FOR: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const REFUSED_FOR: Duration = Duration::from_secs(1);
 /// The code of that cancel.
 const NOT_TAKEN: &str = "chat.dirac.not_taken";
 /// How long a request found that way waits at most for the next sync.
@@ -1493,7 +1497,7 @@ impl Verifications {
                                 // nobody is there to try again.
                                 Err(error) => {
                                     tracing::warn!(%error, "could not start the comparison");
-                                    let refused = refusals(&error);
+                                    let refused = Refused::by(&error);
                                     this.insist(this.handles(&request, None), refused);
                                 }
                             }
@@ -1852,7 +1856,7 @@ impl Verifications {
                     let _started = starting.lock().await;
                     if let Err(error) = sas.accept().await {
                         tracing::warn!(%error, "could not accept the comparison");
-                        let refused = refusals(&error);
+                        let refused = Refused::by(&error);
                         self.insist(self.handles(request, Some(sas)), refused);
                     }
                 }
@@ -2083,8 +2087,11 @@ impl Verifications {
         step: matrix_sdk::Result<()>,
     ) -> matrix_sdk::Result<()> {
         let Err(mut error) = step else { return Ok(()) };
-        let mut refused = refusals(&error);
+        let mut refused = Refused::by(&error);
         for pause in RESENDS {
+            if refused.for_good {
+                break;
+            }
             sleep(pause).await;
             match handles.send_unsent().await {
                 Ok(true) => return Ok(()),
@@ -2093,11 +2100,8 @@ impl Verifications {
                 // It failed before there was anything to send.
                 Ok(false) => return Err(error),
                 Err(again) => {
-                    refused += refusals(&again);
+                    refused.again(&again);
                     error = again;
-                    if refused >= REFUSALS {
-                        break;
-                    }
                 }
             }
         }
@@ -2110,29 +2114,30 @@ impl Verifications {
     /// with it, so the other side would wait for it until it gave up. It goes
     /// on beside a verification that takes this one's place.
     ///
-    /// What the homeserver `refused` for good, `REFUSALS` times by now or as
-    /// this goes on, will not be taken later either: the verification is
-    /// canceled then, so that both sides hear of it at once.
-    fn insist(self: &Arc<Self>, handles: Handles, mut refused: usize) {
+    /// What the homeserver has `refused` for `REFUSED_FOR`, by now or as this
+    /// goes on, will not be taken later either: the verification is canceled
+    /// then, rather than leaving both sides to wait.
+    fn insist(self: &Arc<Self>, handles: Handles, mut refused: Refused) {
         let this = self.clone();
         self.keep(spawn(async move {
             // One at a time: the next finds nothing left to send.
             let _insisting = handles.insisting.lock().await;
             for pause in insist_pauses() {
-                if refused >= REFUSALS {
+                if refused.for_good {
                     return this.give_up(&handles).await;
                 }
                 sleep(INSIST * pause).await;
                 match handles.send_unsent().await {
-                    Ok(sent) => {
-                        // The user's answer to the request is out by now.
-                        if sent && !handles.request.is_cancelled() {
+                    Ok(_) => {
+                        // The user's answer to the request is out by now,
+                        // whoever sent it.
+                        if !handles.request.is_cancelled() {
                             this.settle_soon(handles.request.flow_id());
                         }
                         return;
                     }
                     Err(error) => {
-                        refused += refusals(&error);
+                        refused.again(&error);
                         tracing::debug!(%error, "still cannot send a verification's message");
                     }
                 }
@@ -2189,6 +2194,8 @@ impl Verifications {
             Err(_) => comparison.is_some_and(theirs),
         };
         if under_way {
+            // Sent with it if it was not yet: the answer to the request.
+            self.settle_soon(flow_id);
             return Ok(());
         }
         if started.is_err() {
@@ -2236,24 +2243,46 @@ fn theirs(sas: SasVerification) -> bool {
     !matches!(sas.state(), SasState::Created { .. })
 }
 
-/// How far a failure to send a message counts towards `REFUSALS`: as one, if
-/// it is an answer of the homeserver that stays the same however often it is
-/// asked, and as all of them, if the account left the verification's room. The
-/// sign-in page of a plane's or a hotel's network, which answers for every
-/// address, does not count.
-fn refusals(error: &matrix_sdk::Error) -> usize {
-    match error.as_client_api_error() {
-        Some(answer) if by_homeserver(answer) && !passes(&from_sdk(error)) => 1,
-        None if matches!(error, matrix_sdk::Error::WrongRoomState(_)) => REFUSALS,
-        _ => 0,
+/// How long the homeserver has refused a message.
+#[derive(Clone, Copy, Debug, Default)]
+struct Refused {
+    since: Option<Instant>,
+    /// It has for `REFUSED_FOR`, or the account left the verification's room.
+    for_good: bool,
+}
+
+impl Refused {
+    fn by(error: &matrix_sdk::Error) -> Self {
+        let mut refused = Self::default();
+        refused.again(error);
+        refused
     }
+
+    /// The message failed once more, with `error`.
+    fn again(&mut self, error: &matrix_sdk::Error) {
+        if matches!(error, matrix_sdk::Error::WrongRoomState(_)) {
+            self.for_good = true;
+        } else if is_refusal(error) {
+            let since = self.since.get_or_insert_with(Instant::now);
+            self.for_good |= since.elapsed() >= REFUSED_FOR;
+        }
+    }
+}
+
+/// Whether a message failed with an answer of the homeserver that does not
+/// come from its state or the connection's. The sign-in page of a plane's or a
+/// hotel's network, which answers for every address, is none.
+fn is_refusal(error: &matrix_sdk::Error) -> bool {
+    error
+        .as_client_api_error()
+        .is_some_and(|answer| by_homeserver(answer) && !passes(&from_sdk(error)))
 }
 
 /// The pauses, in `INSIST`, between the sends of a message that fails: as long
 /// as a verification can take, and ever longer, as a comparison ends after a
 /// minute without a message.
 fn insist_pauses() -> impl Iterator<Item = u32> {
-    let often = [1, 2, 4, 8].into_iter().chain([10; 5]);
+    let often = [1, 2, 4, 6].into_iter().chain([10; 5]);
     often.chain([30; 18])
 }
 
@@ -2688,6 +2717,7 @@ impl Active {
                 .send_unsent()
                 .await
                 .context("accepting the verification")?;
+            self.verifications.settle_soon(&params.flow_id);
             // The request moves on to the scanned code, which `follow` reports
             // on.
             match request.scan_qr_code(data).await {
@@ -4104,8 +4134,114 @@ mod tests {
         assert_eq!(between.waiting("start"), 1);
     }
 
-    /// A message the homeserver refuses for good is tried a few times, and
-    /// then the verification ends, which the other side hears at once.
+    /// A message the homeserver refuses at first and then takes: both sides
+    /// finish.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_refused_for_a_moment_ends_nothing() {
+        let (between, a, b) = Between::new(true).await;
+        let flow_id = between.comparing([&a, &b]).await;
+        between.lose(Losing {
+            kind: "mac",
+            nth: 0,
+            what: Lost::Message,
+        });
+        a.verifications.confirm(&flow_id).await.unwrap_err();
+        assert_eq!(between.sends("mac").await, 3);
+        between.lose(None);
+        b.verifications.confirm(&flow_id).await.unwrap();
+        let (ours, theirs) = (a.sas(&flow_id), b.sas(&flow_id));
+        between
+            .until("done", [&a, &b], || ours.is_done() && theirs.is_done())
+            .await;
+    }
+
+    /// The keys to compare, which the sync sends, are refused for good: the
+    /// verification ends on both sides, and they are not sent any more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn keys_refused_for_good_end_the_verification() {
+        let (between, a, b) = Between::new(true).await;
+        let flow_id = between.agreed(&a, &b).await;
+        between.lose(Losing {
+            kind: "key",
+            nth: 0,
+            what: Lost::Message,
+        });
+        a.verifications.start_sas(&flow_id).await.unwrap();
+        let ended = || {
+            [&a, &b]
+                .iter()
+                .all(|side| side.shown().phase == VerificationPhase::Cancelled)
+        };
+        for _ in 0..60 {
+            between.bring(&a).await;
+            between.bring(&b).await;
+            if ended() {
+                break;
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+        assert!(ended());
+        let said = "The homeserver did not take a message of this verification.";
+        for side in [&a, &b] {
+            assert_eq!(side.shown().cancel_reason.as_deref(), Some(said));
+        }
+        let sends = between.sends("key").await;
+        for _ in 0..3 {
+            between.bring(&a).await;
+            between.bring(&b).await;
+        }
+        assert_eq!(between.sends("key").await, sends);
+    }
+
+    /// The answer to a request goes out with the comparison the user starts:
+    /// the request is not asked again by the next run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_sent_with_the_start_settles_the_request() {
+        let (between, a, b) = Between::new(true).await;
+        let ours = asked(&between, &a.client, &b).await;
+        a.verifications.follow(ours.clone(), false, false);
+        let flow_id = ours.flow_id();
+        let come = b
+            .client
+            .encryption()
+            .get_verification_request(a.client.user_id().unwrap(), flow_id)
+            .await
+            .unwrap();
+        b.verifications.follow(come, true, true);
+        let content = serde_json::from_value(json!({
+            "from_device": a.client.device_id(), "methods": ["m.sas.v1"],
+            "timestamp": MilliSecondsSinceUnixEpoch::now(), "transaction_id": flow_id,
+        }))
+        .unwrap();
+        b.verifications
+            .take_device_request(&b.client, &content)
+            .await;
+        let kept = || b.verifications.pending.lock().unwrap().is_some();
+        assert!(kept());
+
+        between.lose(Losing {
+            kind: "ready",
+            nth: 0,
+            what: Lost::Failed,
+        });
+        b.verifications.accept(flow_id, true).await.unwrap_err();
+        // What goes on sending is held back.
+        let insisting = b.verifications.request(flow_id).unwrap().insisting;
+        let _pause = insisting.lock().await;
+        assert!(kept());
+        between.lose(None);
+        b.verifications.start_sas(flow_id).await.unwrap();
+        for _ in 0..50 {
+            if !kept() {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the request is still kept");
+    }
+
+    /// A message the homeserver refuses for good is tried for a while, and
+    /// then the verification ends, which the other side hears.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_message_refused_for_good_ends_the_verification() {
         let (between, a, b) = Between::new(true).await;
@@ -4117,7 +4253,8 @@ mod tests {
         });
         a.verifications.confirm(&flow_id).await.unwrap_err();
         sleep(Duration::from_secs(15)).await;
-        assert_eq!(between.sends("mac").await, 3);
+        let sends = between.sends("mac").await;
+        assert!((4..=12).contains(&sends), "{sends} sends");
         between
             .until("canceled", [&a, &b], || {
                 [&a, &b]
@@ -4224,14 +4361,14 @@ mod tests {
             matrix_sdk::Error::Http(Box::new(HttpError::Api(Box::new(error))))
         };
         let refusal = br#"{"errcode":"M_FORBIDDEN","error":"no"}"#;
-        assert_eq!(refusals(&answered(403, refusal)), 1);
+        assert!(is_refusal(&answered(403, refusal)));
         let unknown = br#"{"errcode":"M_UNRECOGNIZED","error":"no"}"#;
-        assert_eq!(refusals(&answered(404, unknown)), 1);
-        assert_eq!(refusals(&answered(403, b"<!DOCTYPE html><html>")), 0);
+        assert!(is_refusal(&answered(404, unknown)));
+        assert!(!is_refusal(&answered(403, b"<!DOCTYPE html><html>")));
         for status in [429, 500, 502, 503, 504] {
-            assert_eq!(refusals(&answered(status, refusal)), 0, "{status}");
+            assert!(!is_refusal(&answered(status, refusal)), "{status}");
         }
-        assert_eq!(refusals(&matrix_sdk::Error::NoOlmMachine), 0);
+        assert!(!is_refusal(&matrix_sdk::Error::NoOlmMachine));
 
         assert_eq!(insist_pauses().count(), 27);
         let lifetime = u32::try_from(REQUEST_LIFETIME / 1000).unwrap();
@@ -4382,6 +4519,22 @@ mod tests {
             let asked = !ignored && !left;
             assert_eq!(a.verifications.state.borrow().is_some(), asked);
             assert_eq!(known().await.is_some(), asked);
+
+            if asked {
+                // The account leaves before the user accepts: nothing waits
+                // for the other side.
+                let leaving = server.mock_room_leave().expect_any_access_token();
+                leaving.ok(room_id).mount().await;
+                room.leave().await.unwrap();
+                a.verifications.accept("$asked", false).await.unwrap_err();
+                for _ in 0..50 {
+                    if a.shown().phase == VerificationPhase::Cancelled {
+                        break;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+                assert_eq!(a.shown().phase, VerificationPhase::Cancelled);
+            }
         }
     }
 

@@ -30,7 +30,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With the keyboard, pictures in messages and "Read more" in link previews open with Enter, and closing a menu with Escape goes back to where you were instead of to the top of the window.
 ### When your homeserver is slow or refuses requests
 
-- Verifying a device or a person goes on when your homeserver refuses one of its steps or the connection drops for a moment. Dirac sends the step again by itself, and Try Again does so too. Before, one side could wait until the verification ran out. A step that your homeserver does not take at all ends the verification on both sides at once, and Dirac says so.
+- Verifying a device or a person goes on when your homeserver refuses one of its steps or the connection drops for a moment. Dirac sends the step again by itself, and Try Again does so too. Before, one side could wait until the verification ran out. When your homeserver keeps refusing a step, the verification ends after a few seconds, and Dirac says so.
 - When another person asks you to verify while you verify one of your own devices, you are asked about it afterwards. People you ignore are not asked about.
 - When signing in with a QR code fails on the device that scanned the code, the other device says so too. It could go on asking for a number that was no longer shown.
 - When the answer to setting up your message backup is lost, trying again finishes it. Dirac said that your account has a message backup already until you restarted it.
