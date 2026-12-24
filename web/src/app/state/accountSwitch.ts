@@ -353,7 +353,9 @@ let followed: FollowedRouter | undefined;
  * result says that it waits no more.
  */
 export const waitForSwitch = (leave: () => void): (() => void) => {
-  const mine = { key: followed?.state.location.key ?? '', leave };
+  // The address on its way, if there is one, was asked for before the switch.
+  const at = followed?.state;
+  const mine = { key: (at?.navigation.location ?? at?.location)?.key ?? '', leave };
   waiting = mine;
   return () => {
     if (waiting === mine) waiting = undefined;

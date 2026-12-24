@@ -246,11 +246,12 @@ test('a space never opened on a desktop opens at its lobby, on a phone at its li
   );
 });
 
-/** A followed router whose space page leads on to the space's lobby. */
+/** A followed router whose space page leads on to the space's lobby, and one page loads first. */
 const routerAt = (start: string) => {
   const lead = { path: '/space/', loader: () => redirect('/space/lobby/') };
   const pages = ['/home/', '/home/room/', '/space/lobby/', '/space/room/', '/other/room/'];
-  const router = createMemoryRouter([lead, ...pages.map((page) => ({ path: page }))], {
+  const slow = { path: '/slow/', loader: () => null };
+  const router = createMemoryRouter([lead, slow, ...pages.map((page) => ({ path: page }))], {
     initialEntries: ['/home/', start],
   });
   followForSwitch(router);
@@ -306,6 +307,17 @@ test('a switch asked for between two corrections of the address goes on', async 
   const one = waits();
   await putRight(router, '/other/room/');
   assert.equal(one.left, false);
+});
+
+test('a switch asked for while an address is on its way stands on that one', async () => {
+  const router = routerAt('/home/');
+  const going = router.navigate('/slow/', { replace: true });
+  const one = waits();
+  await going;
+  assert.equal(pathOf(router), '/slow/');
+  assert.equal(one.left, false);
+  await router.navigate('/home/room/');
+  assert.equal(one.left, true);
 });
 
 test('Back to an address that was put right once is the way elsewhere', async () => {
