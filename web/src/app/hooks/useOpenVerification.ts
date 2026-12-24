@@ -14,10 +14,13 @@ export const useOpenVerification = (open: string | undefined) => {
   const openRef = useRef(open);
   openRef.current = open;
   return useCallback(
-    async (account: string): Promise<SwitchOutcome | undefined> => {
+    async (
+      account: string,
+      options?: { notified: boolean }
+    ): Promise<SwitchOutcome | undefined> => {
       setOpen({ account });
       if (openRef.current === account) return undefined;
-      return switchAccount(account, { kind: 'home' });
+      return switchAccount(account, { kind: 'home' }, options);
     },
     [switchAccount, setOpen]
   );

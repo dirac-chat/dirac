@@ -10,6 +10,7 @@
 
 import type { BackendError, CommandName } from '../../src/backend/client';
 import type {
+  AccountPhase,
   Commands,
   ErrorCode,
   EventItem,
@@ -2116,6 +2117,13 @@ export class World {
     else waiting.resolve(answer);
   }
 
+  /** How far an account of the app is with its start. */
+  setAccountPhase(account: string, phase: AccountPhase) {
+    const accounts = this.backend.fixture('accounts', {}, null);
+    const one = accounts?.get(account);
+    if (one) accounts?.upsert({ ...one, phase });
+  }
+
   /** Keeps the answers to a command back until `release`. */
   hold(method: CommandName) {
     this.held.set(method, deferred<void>());
@@ -2351,6 +2359,7 @@ export type WorldControl = Pick<
   | 'hide'
   | 'lookUp'
   | 'preview'
+  | 'setAccountPhase'
   | 'hold'
   | 'release'
   | 'delayRows'
@@ -2435,6 +2444,7 @@ export const controlOf = (world: World): WorldControl => ({
   hide: world.hide.bind(world),
   lookUp: world.lookUp.bind(world),
   preview: world.preview.bind(world),
+  setAccountPhase: world.setAccountPhase.bind(world),
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   delayRows: world.delayRows.bind(world),

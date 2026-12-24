@@ -13,6 +13,7 @@ import {
   destinationPath,
   dropPendingSwitch,
   endPendingSwitch,
+  putRightFrom,
   reportSwitchFailure,
   samePath,
   setAccountRecovery,
@@ -33,6 +34,12 @@ export type { AccountDestination, SwitchOutcome } from '../state/accountSwitch';
  * restoring after this is not switched to, and the open account stays.
  */
 const READY_WAIT_MS = 8000;
+
+/**
+ * How long one asked for by a notification does: the tap may have started the
+ * app, which on a slow phone is itself still getting ready.
+ */
+const NOTIFIED_WAIT_MS = 30_000;
 
 /** How long the switch waits for the client to show the account. */
 const SHOWN_WAIT_MS = 5000;
@@ -208,6 +215,8 @@ const entryKey = (fallback: string): string => {
 
 type SwitchOptions = {
   replace?: boolean;
+  /** A notification asked for it. */
+  notified?: boolean;
   /** Resumes a held Back or Forward navigation after its account is ready. */
   history?: { signIn: string | undefined; proceed: () => void };
 };
@@ -243,8 +252,12 @@ export const useSwitchAccount = () => {
       };
       const currentKey = () => (options?.history ? here.current.key : entryKey(here.current.key));
       const startKey = currentKey();
-      const superseded = () => signal.aborted || attempt !== latest || currentKey() !== startKey;
-      const deadline = performance.now() + READY_WAIT_MS;
+      const superseded = () =>
+        signal.aborted ||
+        attempt !== latest ||
+        (currentKey() !== startKey && putRightFrom(window.history.state?.usr) !== startKey);
+      const wait = options?.notified ? NOTIFIED_WAIT_MS : READY_WAIT_MS;
+      const deadline = performance.now() + wait;
       let held: StreamStore[] = [];
       const known = chooseRoom(
         account,
@@ -299,7 +312,7 @@ export const useSwitchAccount = () => {
               return opening === 'ready' ? 'ready' : 'invalid';
             },
             [],
-            READY_WAIT_MS,
+            wait,
             signal
           );
           if (superseded()) return { status: 'superseded' };
@@ -382,7 +395,7 @@ export const useSwitchAccount = () => {
             account: target,
             signIn: summary.signIn,
             path,
-            fromKey: startKey,
+            fromKey: currentKey(),
             settle: (ok) => {
               window.clearTimeout(timer);
               resolve(ok);

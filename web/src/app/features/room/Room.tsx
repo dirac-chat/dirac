@@ -9,15 +9,17 @@ import React, {
 } from 'react';
 import { Box, Line, Spinner } from 'folds';
 import { useAtomValue } from 'jotai';
-import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { RoomView } from './RoomView';
 import { RoomViewHeader } from './RoomViewHeader';
 import { MembersDrawer } from './MembersDrawer';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { useSetting } from '../../state/preferences';
 import { PanelErrorBoundary } from '../../components/error-boundary';
+import { PutRight } from '../../components/PutRight';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useRooms, useRoomSummary } from '../../hooks/useRooms';
+import { putRightState } from '../../state/accountSwitch';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useCallEmbed } from '../../hooks/useCallEmbed';
 import { callChatAtom } from '../../state/callEmbed';
@@ -254,11 +256,15 @@ function CanonicalRoom({
   parents: RoomToParents;
 }) {
   const thread = useSelectedThread();
-  const { search, hash } = useLocation();
+  const location = useLocation();
+  const { search, hash } = location;
+  const from = useRef(location);
+  from.current = location;
   const { navigateRoom } = useRoomNavigate(parents);
   useEffect(() => {
     // The rest of the address (via servers, a fragment) goes along.
-    navigateRoom(roomId, eventId, { replace: true }, thread, { search, hash });
+    const options = { replace: true, state: putRightState(from.current) };
+    navigateRoom(roomId, eventId, options, thread, { search, hash });
   }, [roomId, eventId, thread, search, hash, navigateRoom]);
   return null;
 }
@@ -290,7 +296,7 @@ export function Room({ scope }: { scope: 'home' | 'space' }) {
 
   const viewSpaceTimeline = developerTools && scope === 'space' && room.roomId === spaceId;
   if (room.isSpace && !viewSpaceTimeline) {
-    return <Navigate to={getSpacePath(aliasOrRoomId(rooms, room.roomId))} replace />;
+    return <PutRight to={getSpacePath(aliasOrRoomId(rooms, room.roomId))} />;
   }
   // A restored address can arrive before the first space snapshot.
   if (spacesStatus === 'loading') return null;

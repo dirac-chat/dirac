@@ -307,6 +307,21 @@ const ownerOf = (state: unknown): EntryOwner | undefined => {
 export const switchedAccount = (state: unknown): string | undefined => ownerOf(state)?.account;
 export const switchedOwner = (state: unknown): EntryOwner | undefined => ownerOf(state);
 
+/** The key of the entry whose address was put right, from the router's state. */
+export const putRightFrom = (state: unknown): string | undefined => {
+  const from = (state as { diracPutRight?: unknown } | null | undefined)?.diracPutRight;
+  return typeof from === 'string' ? from : undefined;
+};
+
+/**
+ * The router state of an address the app puts in place of the one that is
+ * open, because it names the same page better: a room that is in a space by
+ * now, say. The user went nowhere, and a switch on its way goes on.
+ */
+export const putRightState = ({ key, state }: { key: string; state: unknown }) => ({
+  diracPutRight: putRightFrom(state) ?? key,
+});
+
 /**
  * Whether the browser's current history entry is the one the router shows
  * as `key`. The first entry of a page load has no key of its own
