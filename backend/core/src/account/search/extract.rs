@@ -100,17 +100,17 @@ fn poll_texts(content: &Value) -> Vec<String> {
 /// space or a character an address does not end in where it is written.
 fn links_in(text: &str) -> Vec<url::Url> {
     let mut links = Vec::new();
-    let mut rest = text;
-    while let Some(start) = ["https://", "http://"]
-        .iter()
-        .filter_map(|scheme| {
-            rest.match_indices(scheme)
-                .map(|(i, _)| i)
-                .find(|&i| i == 0 || !rest[..i].ends_with(|c: char| c.is_alphanumeric()))
-        })
-        .min()
-    {
-        let tail = &rest[start..];
+    // Up to where the text was read. It is gone through once, however many
+    // addresses it holds.
+    let mut read = 0;
+    for (start, _) in text.match_indices("http") {
+        let tail = &text[start..];
+        if start < read
+            || !(tail.starts_with("https://") || tail.starts_with("http://"))
+            || text[..start].ends_with(|c: char| c.is_alphanumeric())
+        {
+            continue;
+        }
         let end = tail
             .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`'))
             .unwrap_or(tail.len());
@@ -122,7 +122,7 @@ fn links_in(text: &str) -> Vec<url::Url> {
         {
             links.push(url);
         }
-        rest = &tail[end.max(1)..];
+        read = start + end;
     }
     links
 }
@@ -470,5 +470,20 @@ mod tests {
         assert_eq!(hosts("(see https://a.org/x)."), ["a.org"]);
         assert_eq!(hosts("xhttps://b.org http://c.org"), ["c.org"]);
         assert!(hosts("https:// nothing").is_empty());
+        assert_eq!(
+            hosts("http https://a.org<http://b.org>http://c.org"),
+            ["a.org", "b.org", "c.org"]
+        );
+    }
+
+    /// A text is read once, however many addresses it holds.
+    #[test]
+    fn a_long_text_is_read_quickly() {
+        let text = "xhttp://a ".repeat(100_000);
+        let started = std::time::Instant::now();
+        assert!(links_in(&text).is_empty());
+        assert_eq!(links_in(&"http://a.org ".repeat(50_000)).len(), 50_000);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 }

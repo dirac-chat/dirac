@@ -186,19 +186,14 @@ fn strip_mx_reply(formatted: &str) -> &str {
 /// sentence punctuation and unmatched closing brackets.
 fn scan_http_urls(text: &str) -> Vec<String> {
     let mut urls = Vec::new();
+    // Up to where the text was read. It is gone through once, however many
+    // URLs it holds.
     let mut cursor = 0;
-    while cursor < text.len() {
-        let slice = &text[cursor..];
-        let next_http = slice.find("http://");
-        let next_https = slice.find("https://");
-        let start_rel = match (next_http, next_https) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => break,
-        };
-        let start = cursor + start_rel;
+    for (start, _) in text.match_indices("http") {
         let tail = &text[start..];
+        if start < cursor || !(tail.starts_with("https://") || tail.starts_with("http://")) {
+            continue;
+        }
         let end_rel = tail
             .find(|c: char| c.is_whitespace() || c == ')' || c == '<' || c == '>' || c == '"')
             .unwrap_or(tail.len());
@@ -215,7 +210,7 @@ fn scan_http_urls(text: &str) -> Vec<String> {
         {
             urls.push(trimmed.to_owned());
         }
-        cursor = start + end_rel.max(1);
+        cursor = start + end_rel;
     }
     urls
 }
@@ -587,6 +582,20 @@ mod tests {
             "> <@alice:example.org> see https://quoted.example/old\n\nCheck https://example.org/post., https://matrix.to/#/#room:example.org and https://x.com/user/status/123 and https://example.org/post",
         );
         assert_eq!(urls_of_message(&msg), vec!["https://example.org/post"]);
+    }
+
+    /// A text is read once, however many URLs it holds.
+    #[test]
+    fn a_long_text_is_read_quickly() {
+        assert_eq!(
+            scan_http_urls("http (https://a.org)http://b.org"),
+            ["https://a.org", "http://b.org"]
+        );
+        let text = "http://a.org/x ".repeat(50_000);
+        let started = std::time::Instant::now();
+        assert_eq!(scan_http_urls(&text).len(), 50_000);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     #[test]
