@@ -31,7 +31,7 @@ use matrix_sdk::{
     Room,
     deserialized_responses::RawAnySyncOrStrippedState,
     ruma::{
-        MilliSecondsSinceUnixEpoch, UInt, UserId,
+        UserId,
         events::{
             StateEventType,
             call::member::{Application, MembershipData, SessionMembershipData},
@@ -108,19 +108,20 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
         let Some(received) = event.get("origin_server_ts").and_then(Value::as_u64) else {
             continue;
         };
-        let origin = UInt::new(received).map(MilliSecondsSinceUnixEpoch);
         let membership = MembershipData::Session(&session);
-        if membership.is_expired(origin) {
+        // Reckoned in milliseconds: a system's own clock type holds only so
+        // much, and how much differs between systems.
+        let joined_ts = membership
+            .created_ts()
+            .map_or(received, |ts| u64::from(ts.0));
+        let lasts = u64::try_from(session.expires.as_millis()).unwrap_or(u64::MAX);
+        let expires_ts = joined_ts.saturating_add(lasts);
+        if joined_ts > received.saturating_add(CLOCKS_DIFFER_MS)
+            || expires_ts > received.saturating_add(MOST_AHEAD_MS)
+            || crate::util::now_ms() > expires_ts
+        {
             continue;
         }
-        let made = membership.created_ts().map(|ts| u64::from(ts.0));
-        let ends = membership.expires_ts(origin).map(|ts| u64::from(ts.0));
-        let Some(expires_ts) = ends.filter(|ends| {
-            made.is_none_or(|made| made <= received.saturating_add(CLOCKS_DIFFER_MS))
-                && *ends <= received.saturating_add(MOST_AHEAD_MS)
-        }) else {
-            continue;
-        };
         let Application::Call(call) = membership.application() else {
             continue;
         };
@@ -144,10 +145,6 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
         if !key_agrees(state_key, sender, &device_id, &membership) {
             continue;
         }
-        let joined_ts = membership
-            .created_ts()
-            .or(origin)
-            .map_or(0, |ts| u64::from(ts.0));
         let transports = foci
             .iter()
             .filter_map(|focus| livekit_transport(focus, sender))
@@ -490,7 +487,27 @@ mod tests {
     const BOB: &str = "@bob:example.org";
 
     fn now() -> u64 {
-        u64::from(MilliSecondsSinceUnixEpoch::now().0)
+        crate::util::now_ms()
+    }
+
+    /// Also on Windows, whose clock type holds less than the others'
+    /// (`backend-windows.yml` runs this there).
+    #[test]
+    fn how_long_a_membership_lasts_is_reckoned_on_every_system() {
+        let mut event = session(ALICE, &format!("_{ALICE}_PHONE_m.call"), "PHONE");
+        event["content"]["expires"] = json!(9_007_199_254_740_991_u64);
+        assert!(call_devices(&[event.clone()], everyone).is_empty());
+        // A call that goes on: made long ago, and its time drawn out.
+        let day = 24 * 3_600 * 1000;
+        let made = now() - day;
+        event["content"]["created_ts"] = json!(made);
+        event["content"]["expires"] = json!(day + DEFAULT_EXPIRES_MS);
+        let devices = call_devices(&[event.clone()], everyone);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].joined_ts, made);
+        assert_eq!(devices[0].expires_ts, made + day + DEFAULT_EXPIRES_MS);
+        event["content"]["expires"] = json!(day - 1);
+        assert!(call_devices(&[event], everyone).is_empty());
     }
 
     /// A session membership as Element Call writes it.

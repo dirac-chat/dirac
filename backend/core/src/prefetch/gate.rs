@@ -85,9 +85,11 @@ pub fn retry_after(value: &str, now: std::time::SystemTime) -> Option<Duration> 
         return Some(Duration::from_secs(seconds));
     }
     let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-    let at = std::time::SystemTime::UNIX_EPOCH
-        + Duration::from_millis(u64::try_from(date.timestamp_millis()).ok()?);
-    Some(at.duration_since(now).unwrap_or_default())
+    let at = Duration::from_millis(u64::try_from(date.timestamp_millis()).ok()?);
+    let now = now
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    Some(at.saturating_sub(now))
 }
 
 #[cfg(test)]
@@ -160,5 +162,10 @@ mod tests {
             Some(Duration::ZERO)
         );
         assert_eq!(retry_after("soon", now), None);
+        // Any date there is, also on Windows, whose clock type ends earlier.
+        assert!(
+            retry_after("Fri, 01 Jan 200000 00:00:00 GMT", now)
+                .is_none_or(|wait| { wait > Duration::from_secs(190_000 * 365 * 24 * 3_600) })
+        );
     }
 }
