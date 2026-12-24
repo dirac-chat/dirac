@@ -31,6 +31,8 @@ test('a link keeps an address with a scheme that may be opened, and no other', (
     getMatrixToRoom('!harbor:example.org', ['example.org']),
     getMatrixToRoomEvent('!harbor:example.org', '$message'),
   ].forEach((address) => assert.equal(href(address), address));
+  // A space before one is the browser's to leave out.
+  assert.equal(href(' https://example.org'), ' https://example.org');
   ['/public/a.html', '#/home/', 'a.html', '//example.org', 'file:///a', ''].forEach((address) =>
     assert.equal(href(address), undefined, address)
   );
@@ -88,6 +90,20 @@ test('of a tag’s attributes only those with a meaning for a message stay', () 
     sanitizeCustomHtml('<code class="big language-js">a</code>'),
     '<code class="language-js">a</code>'
   );
+  assert.equal(
+    sanitizeCustomHtml('<code class="language-js x language-ts">a</code>'),
+    '<code class="language-js language-ts">a</code>'
+  );
+  assert.equal(
+    sanitizeCustomHtml('<p data-md="*">a</p><b data-md="**">b</b><i data-md="*">c</i>'),
+    '<p>a</p><b>b</b><i data-md="*">c</i>'
+  );
+});
+
+test('formatting is taken off by how many tags stand in it, of whatever kind', () => {
+  const words = (count: number) => `<b><i><u>${'<sub>a</sub>'.repeat(count)}</u></i></b>`;
+  assert.equal(sanitizeCustomHtml(words(4900)), words(4900));
+  assert.equal(sanitizeCustomHtml(words(5100)), '<sub>a</sub>'.repeat(5100));
 });
 
 test('colors are taken as three or six digits only', () => {
@@ -110,17 +126,13 @@ test('a matrix: link is the link of the web that leads there', () => {
   assert.equal(sanitizeCustomHtml('<a href="matrix:x/ann">a</a>'), '<a>a</a>');
 });
 
-test('a picture from elsewhere is a link, but not within another', () => {
-  assert.match(
-    sanitizeCustomHtml('<img src="https://example.org/a.png" title="b">'),
-    /^<a href="https:\/\/example\.org\/a\.png" [^>]*>b<\/a>$/
-  );
-  assert.match(
-    sanitizeCustomHtml(
-      '<a href="https://example.org"><img src="https://example.org/a" alt="b"></a>'
-    ),
-    /^<a [^>]*><span>b<\/span><\/a>$/
-  );
+test('a picture from elsewhere is a link that says what it is, or its address', () => {
+  const link = /^<a href="https:\/\/example\.org\/a\.png" [^>]*>([^<]*)<\/a>$/;
+  const picture = (more: string) =>
+    link.exec(sanitizeCustomHtml(`<img src="https://example.org/a.png" ${more}>`))?.[1];
+  assert.equal(picture('alt="b" title="c"'), 'b');
+  assert.equal(picture('title="c"'), 'https://example.org/a.png');
+  assert.match(sanitizeCustomHtml('<img src="data:b">'), /^<a[^>]*>data:b<.a>$/);
 });
 
 test('cleaning what is clean changes nothing', () => {
