@@ -272,9 +272,9 @@ const touch = async (world) => {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(500);
 
-  await finger.tap(page.getByTestId('members-drawer').locator('button[data-user-id]').first());
+  await finger.tap(page.getByTestId('members-drawer').locator('button[data-user-id]').last());
   check(
-    await shows(drawer(page).getByText('Share', { exact: true })),
+    await shows(drawer(page).getByText('Message', { exact: true })),
     'a tapped member opens the profile'
   );
   await shot(page, 'touch-member');
