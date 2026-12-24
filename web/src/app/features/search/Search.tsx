@@ -516,7 +516,6 @@ export function Search({ maxHeight = 400, history = true, ...content }: SearchPr
       <FullScreenView
         title="Find Rooms"
         scope="search"
-        variant="Surface"
         requestClose={requestClose}
         manageHistory={false}
         escapeCloses={closesOnEscape}
