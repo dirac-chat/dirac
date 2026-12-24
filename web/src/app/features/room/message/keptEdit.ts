@@ -124,8 +124,10 @@ export const wordsToMessageBox = (
   text: Descendant[]
 ): boolean => {
   if (!text.some(saysSomething)) return false;
-  if (isEmptyEditor(editor)) store.set(textAtom, [...store.get(textAtom), ...text]);
-  else Transforms.insertNodes(editor, text, { at: [editor.children.length], select: false });
+  // One that was never shown has not even an empty line.
+  if (editor.children.length === 0 || isEmptyEditor(editor)) {
+    store.set(textAtom, [...store.get(textAtom), ...text]);
+  } else Transforms.insertNodes(editor, text, { at: [editor.children.length], select: false });
   return true;
 };
 

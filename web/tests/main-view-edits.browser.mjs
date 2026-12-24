@@ -361,6 +361,29 @@ mainViewSuite((check) => {
     assert.deepEqual(await stored(view), []);
   });
 
+  check('without a message box the words wait in the draft', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    await go(view, 'Trail Notes');
+    await view.world('patch', HARBOR, '$pier', deleted);
+    const level = (needed) =>
+      view.world(
+        'change',
+        HARBOR,
+        {},
+        { ownPowerLevel: 0, powerLevels: { users: {}, users_default: 0, events_default: needed } }
+      );
+    await level(50);
+    await view.openRoom('Harbor Plans');
+    await page.getByText('You do not have permission to post in this room').waitFor();
+    await eventually(() => stored(view), []);
+    assert.equal(await view.composer.count(), 0);
+    await level(0);
+    await view.composer.waitFor();
+    await eventually(() => wordsIn(view.composer), `${PIER} at two`);
+  });
+
   check('one that can no longer be edited gives its words as well', { at }, async (view) => {
     const { page } = view;
     await opened(view, 'Harbor Plans');
