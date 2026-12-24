@@ -386,7 +386,13 @@ const run = async () => {
   await tapInShade('New sign-in to verify', 'notification');
   page = await attach();
   await inPhase(page, 'requested').waitFor({ timeout: PATIENCE });
-  assert.equal(await activeAccount(page), otherUser.userId, 'the tap opens the asked account');
+  // The request shows over any account, often before its own is open: that one
+  // opens once its rooms are known.
+  await until(
+    'the tap to open the asked account',
+    async () => (await activeAccount(page)) === otherUser.userId,
+    20_000
+  );
   capture('tapped');
   await verify(page, next, 'tapped');
   await until('the notification to go', async () => signInRecords().length === 0);
