@@ -8,6 +8,7 @@ import {
   isDesktopApp,
   isTauriApp,
   onAppEventsMissed,
+  viewName,
 } from '../host/ways';
 import { NativeDestination, nativeSaveBytes } from './nativeSave';
 import type { DownloadSaveMode } from '../state/downloads';
@@ -295,9 +296,9 @@ export const setUnreadBadge = async (unread: boolean, ping: number): Promise<voi
 // Tells the desktop app whether quitting now would lose a message the web
 // client is still preparing, so that it asks first. No-op elsewhere.
 export const setSendsInHand = async (pending: boolean): Promise<void> => {
-  if (!isDesktopApp()) return;
+  if (!appAnswers()) return;
   try {
-    await invoke('set_sends_in_hand', { pending });
+    await appCommand('set_sends_in_hand', { pending, view: viewName() });
   } catch {
     // An older shell without the command quits without asking.
   }
@@ -310,23 +311,41 @@ const SETTLE_LIMIT_MS = 1_500;
 
 export { followSendsInHand, isInstallingUpdate } from './updateHold';
 
+/** The app installs an update (`true`), restarts, or goes on after all (`false`). */
+export type RestartWord = boolean | 'restart';
+
+const restartHearers = new Set<(word: RestartWord) => void>();
+
+/** Hears that the desktop app is about to end to come back, in its window and its tabs. */
+export const onAppRestart = (hear: (word: RestartWord) => void): (() => void) => {
+  if (!appAnswers()) return () => undefined;
+  restartHearers.add(hear);
+  const unlisten = appListen<RestartWord>(updateInstallingEvent, hear);
+  return () => {
+    restartHearers.delete(hear);
+    unlisten.then((stop) => stop()).catch(() => undefined);
+  };
+};
+
+/**
+ * The app is back, and the page goes on as it is: the app that said it would
+ * end cannot say that this is over.
+ */
+export const appIsBack = () => restartHearers.forEach((hear) => hear(false));
+
 /**
  * Follows the desktop app installing an update (see `followHold`): the app is
  * answered with whether a message would be lost, as the page knows it then.
- * No-op elsewhere.
+ * A tab says that all along (`setSendsInHand`), and only stops taking
+ * submissions. No-op elsewhere.
  */
 export const followUpdateInstall = (onChange: (installing: boolean) => void): (() => void) => {
-  if (!isDesktopApp()) return () => undefined;
+  if (!appAnswers()) return () => undefined;
   return followHold(
     {
-      listen: (onHold) => {
-        const unlisten = listen<boolean>(updateInstallingEvent, ({ payload }) => onHold(payload));
-        return () => {
-          unlisten.then((stop) => stop()).catch(() => undefined);
-        };
-      },
+      listen: (onHold) => onAppRestart((word) => onHold(!!word)),
       answer: (inHand) => {
-        invoke('update_install_blocked', { inHand }).catch(() => undefined);
+        if (isDesktopApp()) invoke('update_install_blocked', { inHand }).catch(() => undefined);
       },
       // A draft is kept a moment after its last key (`LIVE_DRAFT_MS`), and
       // the page's writes reach the app later still; the app waits a few
@@ -357,7 +376,9 @@ export const setProxyUrl = async (url: string | null): Promise<DesktopSettings> 
 export const setCallsDisabled = async (disabled: boolean): Promise<DesktopSettings> =>
   appCommand<DesktopSettings>('set_calls_disabled', { disabled });
 
-export const restartApp = async (): Promise<void> => appCommand('restart_app');
+/** Restarts the app; whether that would lose a message is asked in this view. */
+export const restartApp = async (): Promise<void> =>
+  appCommand('restart_app', { view: viewName() });
 
 /**
  * What the desktop app's menu says of updates, and whether it can be chosen
@@ -384,27 +405,36 @@ export type UpdatesItem = {
  */
 export const followUpdates = (onChange: (item: UpdatesItem) => void): (() => void) => {
   if (!appAnswers()) return () => undefined;
-  let heard = false;
+  let changes = 0;
   let stopped = false;
   const unlisten = appListen<UpdatesItem>('updates-changed', (payload) => {
-    heard = true;
+    changes += 1;
     onChange(payload);
   });
-  unlisten
-    .then(() => appCommand<UpdatesItem | null>('updates_item'))
-    .then((item) => {
-      // What came meanwhile is newer.
-      if (item && !heard && !stopped) onChange(item);
-    })
-    .catch(() => undefined);
+  const read = async () => {
+    const before = changes;
+    const item = await appCommand<UpdatesItem | null>('updates_item');
+    // What came meanwhile is newer.
+    if (item && changes === before && !stopped) onChange(item);
+  };
+  unlisten.then(read).catch(() => undefined);
+  // The app that started again says nothing of the update that ended it.
+  const stopMissed = onAppEventsMissed(() => {
+    read().catch(() => undefined);
+  });
   return () => {
     stopped = true;
+    stopMissed();
     unlisten.then((stop) => stop()).catch(() => undefined);
   };
 };
 
-/** Does what that menu item does. The app answers in a message box of its own. */
-export const chooseUpdates = (): Promise<void> => appCommand<void>('updates_choose');
+/**
+ * Does what that menu item does. What comes of it shows in this view
+ * (`appQuestions.ts`).
+ */
+export const chooseUpdates = (): Promise<void> =>
+  appCommand<void>('updates_choose', { view: viewName() });
 
 /** The app in browser tabs, as the desktop app reports it. */
 export type BrowserTabsStatus = {
@@ -672,7 +702,6 @@ export type ShellNotificationClick = {
   /** The event the notification was for, while the app knows it. */
   eventId?: string;
 };
-
 
 /**
  * Whether the system lets the desktop app show its own notifications: macOS

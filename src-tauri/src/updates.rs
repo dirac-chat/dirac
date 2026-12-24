@@ -1,12 +1,13 @@
 //! Updates of the app: looks for one when `update_checks` says so or the
 //! user asks, asks whether to install it, and installs it as `update` says.
 //! What is under way shows in the item of the tray menu (and of the app menu
-//! on macOS) and on the About page of Settings.
+//! on macOS) and on the About page of Settings; what is asked and answered
+//! shows where the user asked (`questions`), one question at a time.
 
 use std::{
     hash::{BuildHasher, Hasher, RandomState},
     sync::{Mutex, MutexGuard, PoisonError},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde::Serialize;
@@ -14,10 +15,10 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 #[cfg(windows)]
-use crate::update_window;
+use crate::{after_restart, update_window};
 use crate::{
     desktop,
-    message_box::{self, Manner, Question},
+    questions::{self, Kind, View, Words},
     store::{store, Store},
     update,
     update_checks::{By, Checks, Choice, Item, Pending, Show, Stage, EVERY},
@@ -36,9 +37,12 @@ pub(crate) struct Updates {
     checks: Mutex<Checks>,
     /// Something changed that says when to look next.
     changed: tokio::sync::Notify,
-    /// The update found last: the one asked about, and installed when the
-    /// user takes it.
+    /// The update found last.
     found: Mutex<Option<Update>>,
+    /// The question, answer or progress that is open, or was last.
+    question: Mutex<Option<u64>>,
+    /// What each revision of that question offered: taken is what was shown.
+    offered: Mutex<Vec<(u64, Update)>>,
 }
 
 impl Updates {
@@ -103,7 +107,7 @@ fn installed_to_update(app: &AppHandle) -> bool {
 }
 
 /// What a test build (the feature `update-test`) is told by its environment.
-fn told_to_test(name: &str) -> Option<String> {
+pub(crate) fn told_to_test(name: &str) -> Option<String> {
     cfg!(feature = "update-test")
         .then(|| std::env::var(name).ok())
         .flatten()
@@ -134,6 +138,8 @@ pub(crate) fn start(app: &AppHandle) {
         checks: Mutex::new(Checks::new(SystemTime::now(), every)),
         changed: tokio::sync::Notify::new(),
         found: Mutex::new(None),
+        question: Mutex::new(None),
+        offered: Mutex::new(Vec::new()),
     });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -147,7 +153,7 @@ pub(crate) fn start(app: &AppHandle) {
         loop {
             let wait = updates.checks().wait(SystemTime::now());
             if wait == Some(Duration::ZERO) {
-                look(&app, By::App).await;
+                look(&app).await;
                 continue;
             }
             let due = async {
@@ -177,45 +183,154 @@ pub(crate) fn tell_update_failed(app: &AppHandle) {
 
 #[cfg(windows)]
 async fn update_failed(app: &AppHandle) {
-    let question = Question {
-        title: "Could not install the update".to_owned(),
-        message: format!(
-            "The update could not be installed, so this is still Dirac {}, as it was \
-             before. Dirac offers the update again when it next looks for one.",
-            app.package_info().version
-        ),
-        warning: true,
-        buttons: Vec::new(),
-        update: false,
-    };
-    message_box::ask_user(app, question).await;
+    let asked_in = after_restart::asked_in();
+    // A tab that asked for the update finds the app again within seconds.
+    if let Some(View::Tab(name)) = &asked_in {
+        for _ in 0..40 {
+            if dirac_host_tauri::browser::tab_is_open(app, name) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    let views = questions::still_there(app, asked_in.as_slice());
+    let words = Words::tell(
+        Kind::Warning,
+        NOT_INSTALLED,
+        format!("This is still Dirac {}.", app.package_info().version),
+    );
+    let id = questions::ask(app, words, &views, true);
+    questions::answer_to(app, id).await;
 }
 
 /// The window is in use again: a look that came due while the computer
 /// slept is made now, where nothing else said that it woke up, and an update
 /// found while the window was away is asked about.
 pub(crate) fn in_use(app: &AppHandle) {
+    questions::sweep(app);
     if let Some(updates) = app.try_state::<Updates>() {
         updates.changed.notify_one();
         ask_due(app);
     }
 }
 
-/// The menu item was chosen, or the button in Settings.
-pub(crate) fn choose(app: &AppHandle) {
+/// The menu item was chosen, or the button in Settings or the tile on the
+/// rail pressed in `view`: what comes of it shows there. Without a view, in
+/// the system's box, for a page that shows no questions.
+pub(crate) fn choose(app: &AppHandle, view: Option<View>) {
     let Some(updates) = app.try_state::<Updates>() else {
         return;
     };
+    questions::sweep(app);
     let choice = updates.checks().choose();
     match choice {
-        Choice::Look => {
+        Choice::Show if show(app, view.as_ref()) => {}
+        // What was open is gone without a word: looked for anew.
+        Choice::Show | Choice::Look => {
+            if choice == Choice::Show {
+                change(app, Checks::closed);
+            }
+            if !change(app, |checks| checks.begin(By::User)) {
+                return;
+            }
+            let known = change(app, Checks::offer_known).and_then(|_| updates.found());
+            match known {
+                Some(update) => offer(app, update, view.as_slice(), false),
+                None => {
+                    present(app, looking(), view.as_slice(), false);
+                }
+            }
             let app = app.clone();
-            tauri::async_runtime::spawn(async move { look(&app, By::User).await });
+            tauri::async_runtime::spawn(async move { finish_look(&app).await });
         }
-        Choice::Show => message_box::raise(app),
-        Choice::Restart => desktop::ask_to_restart(app),
-        Choice::Nothing => {}
+        Choice::Restart => desktop::ask_to_restart(app, view),
+        // A look of the app's own answers now, or a download goes on.
+        Choice::Nothing => {
+            if !show(app, view.as_ref()) && updates.checks().looks() {
+                present(app, looking(), view.as_slice(), false);
+            }
+        }
     }
+}
+
+/// Shows what is open in `view` too. Whether anything is.
+fn show(app: &AppHandle, view: Option<&View>) -> bool {
+    let Some(id) = open_question(app) else {
+        return false;
+    };
+    match view {
+        Some(view) => questions::show_in(app, id, view.clone()),
+        None => questions::show_boxed(app, id),
+    }
+    true
+}
+
+fn open_question(app: &AppHandle) -> Option<u64> {
+    let updates = app.state::<Updates>();
+    let id = *updates
+        .question
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    id.filter(|id| questions::is_open(app, *id))
+}
+
+/// Says this in the question that is open, or opens one in `views` (none:
+/// in the system's box). Returns the revision.
+fn present(app: &AppHandle, words: Words, views: &[View], unasked: bool) -> u64 {
+    let updates = app.state::<Updates>();
+    let mut question = updates
+        .question
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(id) = question.filter(|id| questions::is_open(app, *id)) {
+        return questions::say(app, id, words);
+    }
+    let id = questions::ask(app, words, views, unasked);
+    *question = Some(id);
+    if views.is_empty() {
+        questions::show_boxed(app, id);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { attend(&app, id).await });
+    id
+}
+
+/// Offers `update`: in the question that is open, or in `views`.
+fn offer(app: &AppHandle, update: Update, views: &[View], unasked: bool) {
+    let updates = app.state::<Updates>();
+    // Held until the revision is noted, which an answer looks for.
+    let mut offered = updates
+        .offered
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let rev = present(app, offer_words(&update), views, unasked);
+    offered.push((rev, update));
+    // An answer is for the words before these at the oldest.
+    let old = offered.len().saturating_sub(8);
+    offered.drain(..old);
+}
+
+/// Waits for the answers to a question for as long as it is open, and does
+/// what they say.
+async fn attend(app: &AppHandle, id: u64) {
+    while let Some(rev) = questions::answer_to(app, id).await {
+        let update = app
+            .state::<Updates>()
+            .offered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(offered, _)| *offered == rev)
+            .map(|(_, update)| update.clone());
+        match update {
+            Some(update) => install(app, id, update).await,
+            None => questions::close(app, id),
+        }
+        if !questions::is_open(app, id) {
+            return;
+        }
+    }
+    closed(app);
 }
 
 /// What the item says now; `None` in an app that does not update itself.
@@ -284,7 +399,11 @@ pub fn updates_item(app: AppHandle) -> Option<UpdatesItem> {
 }
 
 #[tauri::command]
-pub fn updates_choose(app: AppHandle) {
+pub fn updates_choose(app: AppHandle, webview: tauri::Webview) {
+    updates_choose_in(&app, View::of(Some(webview.label()), None));
+}
+
+pub(crate) fn updates_choose_in(app: &AppHandle, view: Option<View>) {
     if let Some(store) = store() {
         use tauri_plugin_opener::OpenerExt;
         if let Err(err) = app.opener().open_url(store.updates, None::<&str>) {
@@ -292,7 +411,7 @@ pub fn updates_choose(app: AppHandle) {
         }
         return;
     }
-    choose(&app);
+    choose(app, view);
 }
 
 /// Changes what is under way, and shows it.
@@ -314,10 +433,15 @@ fn change<T>(app: &AppHandle, act: impl FnOnce(&mut Checks) -> T) -> T {
     done
 }
 
-async fn look(app: &AppHandle, by: By) {
-    if !change(app, |checks| checks.begin(by)) {
-        return;
+/// The app looks by itself.
+async fn look(app: &AppHandle) {
+    if change(app, |checks| checks.begin(By::App)) {
+        finish_look(app).await;
     }
+}
+
+/// Looks, and says what came of it where someone waits for it.
+async fn finish_look(app: &AppHandle) {
     let found = find(app).await;
     if let Err(error) = &found {
         eprintln!("failed to check for updates: {error}");
@@ -327,52 +451,48 @@ async fn look(app: &AppHandle, by: By) {
             .found
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(update.clone());
+        // The version that is offered already, as its file is described now.
+        for (_, offered) in app
+            .state::<Updates>()
+            .offered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter_mut()
+            .filter(|(_, offered)| offered.version == update.version)
+        {
+            *offered = update.clone();
+        }
     }
     let version = match &found {
         Ok(update) => Ok(update.as_ref().map(|update| update.version.as_str())),
         Err(_) => Err(()),
     };
     let chance = RandomState::new().build_hasher().finish() as f64 / u64::MAX as f64;
+    questions::sweep(app);
     let on_screen = desktop::main_window_on_screen(app);
     let show = change(app, |checks| {
         checks.looked(version, SystemTime::now(), chance, on_screen)
     });
     // What is shown stays open as long as the user leaves it, while the app
-    // goes on looking.
-    let app = app.clone();
+    // goes on looking. Someone who asked has a question open already, in
+    // which this shows; the app's own offer opens one in the window.
     match show {
         Show::Nothing => {}
-        Show::Newer(_) => {
+        Show::Newer(_) | Show::Offer { .. } => {
             if let Some(update) = app.state::<Updates>().found() {
-                message_box::retell(&app, prompt(&update));
+                offer(app, update, &[View::Window], true);
             }
         }
-        Show::Offer { asked, .. } => {
-            let manner = if on_screen {
-                Manner::Over { take_focus: asked }
-            } else {
-                Manner::InFront
-            };
-            tauri::async_runtime::spawn(async move { offer(&app, manner).await });
-        }
         Show::Answer => {
-            let manner = if on_screen {
-                Manner::Over { take_focus: true }
-            } else {
-                Manner::InFront
+            let words = match &found {
+                Ok(_) => Words::tell(
+                    Kind::Plain,
+                    "Dirac is up to date",
+                    format!("Version {}", app.package_info().version),
+                ),
+                Err(error) => Words::tell(Kind::Warning, NO_ANSWER, reason(error)),
             };
-            let (title, message, warning) = match &found {
-                Ok(_) => {
-                    let version = &app.package_info().version;
-                    let message = format!("You have the latest version, {version}.");
-                    ("Dirac is up to date", message, false)
-                }
-                Err(error) => ("Could not check for updates", reason(error), true),
-            };
-            tauri::async_runtime::spawn(async move {
-                tell(&app, title, message, warning, manner).await;
-                closed(&app);
-            });
+            present(app, words, &[questions::from_the_tray(app)], false);
         }
     }
 }
@@ -387,6 +507,7 @@ fn closed(app: &AppHandle) {
 /// away is asked about. Focus alone does not say it, for a window restored
 /// from the taskbar is focused while it is still minimized.
 pub(crate) fn window_back(app: &AppHandle) {
+    questions::sweep(app);
     let Some(updates) = app.try_state::<Updates>() else {
         return;
     };
@@ -400,10 +521,9 @@ pub(crate) fn window_back(app: &AppHandle) {
 fn ask_due(app: &AppHandle) {
     let on_screen = desktop::main_window_on_screen(app);
     if change(app, |checks| checks.due(on_screen)).is_some() {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            offer(&app, Manner::Over { take_focus: false }).await;
-        });
+        if let Some(update) = app.state::<Updates>().found() {
+            offer(app, update, &[View::Window], true);
+        }
     }
 }
 
@@ -427,52 +547,73 @@ async fn find(app: &AppHandle) -> tauri_plugin_updater::Result<Option<Update>> {
     updater.build()?.check().await
 }
 
-/// The question about an update.
-fn prompt(update: &Update) -> String {
-    let mut prompt = format!("Dirac {} is available.", update.version);
-    if let Some(body) = update
-        .body
-        .as_deref()
-        .map(str::trim)
-        .filter(|body| !body.is_empty())
-    {
-        prompt.push_str("\n\n");
-        prompt.push_str(body);
-    }
-    prompt.push_str("\n\nInstall this update now?");
-    prompt
+const NO_ANSWER: &str = "Could not check for updates";
+const NOT_INSTALLED: &str = "Could not install the update";
+
+fn looking() -> Words {
+    Words::busy("Checking for updates…", "Close")
 }
 
-/// Asks whether to install the update found last, and does it. A newer one
-/// found while the question is open takes its place there.
-async fn offer(app: &AppHandle, manner: Manner) {
-    let Some(update) = app.state::<Updates>().found() else {
-        closed(app);
-        return;
-    };
-    let question = Question {
-        title: "Update Available".to_owned(),
-        message: prompt(&update),
-        warning: false,
-        buttons: vec!["Install".to_owned(), "Later".to_owned()],
-        update: true,
-    };
-    // It may stay open for days.
-    if message_box::ask(app, question, manner).await != Some(0) {
-        closed(app);
+/// The question about an update.
+fn offer_words(update: &Update) -> Words {
+    Words {
+        kind: Kind::Plain,
+        title: format!("Dirac {} is available", update.version),
+        text: None,
+        notes: notes(&update.raw_json, update.body.as_deref()),
+        notes_in_box: update.body.as_deref().map(|body| cut(body.trim(), 600)),
+        yes: Some("Install".to_owned()),
+        also: None,
+        enter: false,
+        no: "Later".to_owned(),
+        progress: None,
+    }
+}
+
+/// The most of a release's notes that is shown: beyond any there were.
+const NOTES_LIMIT: usize = 64 * 1024;
+
+/// What the update file says of the new version: its whole notes, or, in a
+/// file without them, the line that says where they are. Shown as text.
+fn notes(file: &serde_json::Value, body: Option<&str>) -> Option<String> {
+    let text = file
+        .get("changes")
+        .and_then(|changes| changes.as_str())
+        .map(str::trim)
+        .filter(|changes| !changes.is_empty())
+        .or(body.map(str::trim))
+        .filter(|text| !text.is_empty())?;
+    Some(cut(text, NOTES_LIMIT))
+}
+
+fn cut(text: &str, longest: usize) -> String {
+    let end = (0..=longest.min(text.len()))
+        .rev()
+        .find(|at| text.is_char_boundary(*at));
+    text[..end.unwrap_or(0)].to_owned()
+}
+
+/// Installs the update that was taken, and says how it goes in the question
+/// it was taken in.
+async fn install(app: &AppHandle, id: u64, update: Update) {
+    if !change(app, Checks::download) {
+        questions::close(app, id);
         return;
     }
-    let Some(update) = app.state::<Updates>().found() else {
-        closed(app);
-        return;
-    };
-
-    change(app, Checks::download);
+    let asked_in = questions::views(app, id);
+    let version = update.version.clone();
+    questions::say(
+        app,
+        id,
+        Words::busy(format!("Downloading Dirac {version}…"), "Hide"),
+    );
     // Downloaded and checked first; then submissions stop and a message
     // still being prepared is asked about, right before what closes the app
     // (see `update`).
     let mut steps = AppUpdate {
         app: app.clone(),
+        id,
+        asked_in: asked_in.clone(),
         update,
         #[cfg(windows)]
         window: None,
@@ -480,47 +621,36 @@ async fn offer(app: &AppHandle, manner: Manner) {
         restart_after_tell: false,
     };
     match update::install(&mut steps, cfg!(target_os = "windows")).await {
-        Ok(update::Outcome::InstalledForNextStart) => change(app, Checks::installed),
+        Ok(update::Outcome::InstalledForNextStart) => {
+            change(app, Checks::installed);
+            questions::close(app, id);
+        }
         // The app ends.
         Ok(update::Outcome::Installing | update::Outcome::Restarted) => {}
         Ok(update::Outcome::Dropped) => {
             change(app, Checks::not_installed);
+            questions::close(app, id);
             ask_due(app);
         }
         Err(error) => {
             eprintln!("failed to install the update: {error}");
             change(app, Checks::install_failed);
-            let manner = if desktop::main_window_on_screen(app) {
-                Manner::Over { take_focus: true }
-            } else {
-                Manner::InFront
-            };
-            tell(
-                app,
-                "Could not install the update",
-                reason(&error),
-                true,
-                manner,
-            )
-            .await;
-            closed(app);
-            if steps.restart_after_tell {
-                app.restart();
+            // Where the update was asked for: in place of its progress, if
+            // that still shows there.
+            let views = questions::still_there(app, &asked_in);
+            if steps.restart_after_tell || questions::views(app, id) != views {
+                questions::close(app, id);
             }
+            let words = Words::tell(Kind::Warning, NOT_INSTALLED, reason(&error));
+            if steps.restart_after_tell {
+                let told = questions::ask(app, words, &views, false);
+                questions::answer_to(app, told).await;
+                desktop::restart(app, &asked_in);
+                return;
+            }
+            present(app, words, &views, false);
         }
     }
-}
-
-/// Shows an answer, and waits until it is closed.
-async fn tell(app: &AppHandle, title: &str, message: String, warning: bool, manner: Manner) {
-    let answer = Question {
-        title: title.to_owned(),
-        message,
-        warning,
-        buttons: Vec::new(),
-        update: true,
-    };
-    message_box::ask(app, answer, manner).await;
 }
 
 /// Why it failed, for someone who does not read logs.
@@ -563,6 +693,9 @@ fn reason(error: &Error) -> String {
 
 struct AppUpdate {
     app: AppHandle,
+    /// The question it was taken in, and where that showed.
+    id: u64,
+    asked_in: Vec<View>,
     update: Update,
     /// What the user sees of the update from Install on (Windows).
     #[cfg(windows)]
@@ -587,30 +720,46 @@ impl update::Steps for AppUpdate {
             .await
             .ok()
             .flatten();
-            let window = &mut self.window;
-            let mut done = 0u64;
-            // Checks the signature too.
-            let bytes = self
-                .update
-                .download(
-                    |chunk, total| {
-                        done += chunk as u64;
-                        if let Some(window) = window.as_mut() {
-                            window.got(done, total);
-                        }
-                    },
-                    || {},
-                )
-                .await;
-            if bytes.is_err() {
-                // The answer comes over the main window.
-                self.window = None;
+            if self.window.is_some() {
+                // It stands for the app's windows.
+                questions::leave_windows(&self.app, self.id);
             }
-            bytes
         }
-        #[cfg(not(windows))]
+        let mut done = 0u64;
+        let mut said = Instant::now();
         // Checks the signature too.
-        self.update.download(|_, _| {}, || {}).await
+        let bytes = self
+            .update
+            .download(
+                |chunk, total| {
+                    done += chunk as u64;
+                    #[cfg(windows)]
+                    if let Some(window) = self.window.as_mut() {
+                        window.got(done, total);
+                    }
+                    let whole = total.filter(|total| *total > 0);
+                    if let Some(whole) = whole {
+                        if said.elapsed() >= Duration::from_millis(200) || done == whole {
+                            said = Instant::now();
+                            let share = (done as f64 / whole as f64).min(1.0);
+                            questions::progress(&self.app, self.id, share);
+                        }
+                    }
+                },
+                || {},
+            )
+            .await;
+        #[cfg(windows)]
+        if bytes.is_err() {
+            // The answer comes over the main window.
+            self.window = None;
+        }
+        if bytes.is_ok() && questions::is_open(&self.app, self.id) {
+            let version = &self.update.version;
+            let words = Words::busy(format!("Installing Dirac {version}…"), "Hide");
+            questions::say(&self.app, self.id, words);
+        }
+        bytes
     }
 
     async fn hold_submissions(&mut self) -> Option<bool> {
@@ -626,21 +775,16 @@ impl update::Steps for AppUpdate {
         desktop::release_submissions(&self.app);
     }
 
-    fn postponed(&mut self, outcome: &update::Outcome) {
-        desktop::tell_update_postponed(
-            &self.app,
-            matches!(outcome, update::Outcome::InstalledForNextStart),
-        );
-    }
-
-    async fn confirm(&mut self) -> bool {
+    async fn confirm(&mut self, known: bool) -> bool {
         let _held = desktop::keep_holding(&self.app);
-        // Asked over the main window, which comes back for it.
+        // Asked where the update was: the main window comes back for it if
+        // it was open.
         #[cfg(windows)]
         if let Some(window) = self.window.as_mut() {
             window.hide();
         }
-        let go_on = desktop::confirm_losing_sends(&self.app, desktop::Leave::Restart).await;
+        let views = questions::still_there(&self.app, &self.asked_in);
+        let go_on = desktop::ask_before_restart(&self.app, &views, known).await;
         #[cfg(windows)]
         if go_on {
             if let Some(window) = self.window.as_mut() {
@@ -651,6 +795,14 @@ impl update::Steps for AppUpdate {
     }
 
     async fn end(&mut self) {
+        #[cfg(windows)]
+        {
+            let away = self.window.as_ref().map_or_else(
+                || !desktop::main_window_shown(&self.app),
+                update_window::Window::found_it_away,
+            );
+            after_restart::keep(&self.app, away, &self.asked_in);
+        }
         let _held = desktop::keep_holding(&self.app);
         let app = self.app.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || dirac_host_tauri::end(&app)).await;
@@ -704,7 +856,7 @@ impl update::Steps for AppUpdate {
             self.restart_after_tell = true;
             return;
         }
-        self.app.restart();
+        desktop::restart(&self.app, &self.asked_in);
     }
 }
 
@@ -729,6 +881,23 @@ mod tests {
                 "byStore": "Example Store",
             })
         );
+    }
+
+    #[test]
+    fn the_whole_notes_are_shown_where_the_update_file_has_them() {
+        let link = "Release notes: https://example.org/v2.1.0";
+        let file = serde_json::json!({ "notes": link, "changes": "\n- A new thing.\n" });
+        assert_eq!(notes(&file, Some(link)).as_deref(), Some("- A new thing."));
+        for file in [
+            serde_json::json!({ "notes": link }),
+            serde_json::json!({ "notes": link, "changes": " " }),
+            serde_json::json!({ "notes": link, "changes": 7 }),
+        ] {
+            assert_eq!(notes(&file, Some(link)).as_deref(), Some(link));
+        }
+        assert_eq!(notes(&serde_json::json!({}), Some(" ")), None);
+        let long = serde_json::json!({ "changes": "ä".repeat(NOTES_LIMIT) });
+        assert_eq!(notes(&long, None).unwrap().len(), NOTES_LIMIT);
     }
 
     #[test]

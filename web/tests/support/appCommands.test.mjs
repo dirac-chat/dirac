@@ -19,9 +19,10 @@ const NOT_FOR_TABS = {
   // What the window keeps of itself.
   set_unread_badge:
     "the taskbar's badge is the app's, set by its window for the same accounts; a tab marks its browser tab as any page does",
-  set_sends_in_hand:
-    "the app asks its window before it quits; a tab's sends wait in its browser's journal and go once the app runs again",
-  update_install_blocked: 'as set_sends_in_hand, before an update is installed',
+  update_install_blocked:
+    'the window answers that it holds submissions; a tab says all along whether it has any (set_sends_in_hand)',
+  question_window_fits:
+    "the tray's small window takes the height of its question; a tab has its browser's",
   set_appearance: "the window's frame follows the theme; a tab's frame is its browser's",
   [`${PLUGIN}|restart`]: 'the window restarts the app with what it carries; a tab reloads with it',
   [`${PLUGIN}|take_carry`]: 'as restart',
@@ -37,7 +38,7 @@ const NOT_FOR_TABS = {
   show_call_notification: 'as show_notification; a tab in front of the user rings itself',
   hide_call_notification: 'as show_call_notification',
   // The window's webview asks its shell; a browser asks the user itself.
-  capture_begin: "a browser grants camera, microphone and screen itself",
+  capture_begin: 'a browser grants camera, microphone and screen itself',
   capture_end: 'as capture_begin',
   capture_loaded: 'as capture_begin',
   // Files the app saves for the window; a tab's browser downloads them from its server.
@@ -73,12 +74,16 @@ const walk = (dir, keep) =>
     return keep(entry.name) ? [full] : [];
   });
 
-const sources = walk(path.join(webRoot, 'src'), (name) => /\.(ts|tsx)$/.test(name) && !/\.test\./.test(name));
+const sources = walk(
+  path.join(webRoot, 'src'),
+  (name) => /\.(ts|tsx)$/.test(name) && !/\.test\./.test(name)
+);
 
 /** Each command a page calls, with whether a call goes through `appCommand`. */
 const called = () => {
   const found = new Map();
-  const call = /\b(invoke|appCommand|tauriInvoke|invoke\?\.)\s*(?:<(?:[^()]|\([^()]*\))*?>)?\s*\(\s*([`'])([^`']+)\2/g;
+  const call =
+    /\b(invoke|appCommand|tauriInvoke|invoke\?\.)\s*(?:<(?:[^()]|\([^()]*\))*?>)?\s*\(\s*([`'])([^`']+)\2/g;
   sources.forEach((file) => {
     const text = readFileSync(file, 'utf8');
     for (const [, how, , raw] of text.matchAll(call)) {
@@ -101,7 +106,8 @@ const answered = () => {
   const names = new Set();
   files.forEach((file) => {
     const text = readFileSync(file, 'utf8');
-    for (const [, name] of text.matchAll(/tab_command(?:_of)?\(\s*app,\s*"([^"]+)"/g)) names.add(name);
+    for (const [, name] of text.matchAll(/tab_command(?:_of)?\(\s*app,\s*"([^"]+)"/g))
+      names.add(name);
   });
   return names;
 };

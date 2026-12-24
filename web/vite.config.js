@@ -145,6 +145,15 @@ const buildCommit = getBuildCommit();
 const builtAt = Date.now();
 process.env.VITE_BUILD_TIME = String(builtAt);
 
+// Tauri sets TAURI_ENV_PLATFORM for the commands it runs to build the
+// desktop and mobile apps, which run the backend natively: their bundle
+// leaves out the web host's workers and WebAssembly.
+const appBuild = !!process.env.TAURI_ENV_PLATFORM;
+const mobileBuild = ['android', 'ios'].includes(process.env.TAURI_ENV_PLATFORM ?? '');
+
+// Names the build to the pages that are open: a site's, a Dirac server's and
+// the desktop app's browser tabs, which so know that an update brought
+// another page (`src/app/state/appRestart.ts`, `webUpdate.ts`).
 function webBuildMetadata() {
   return {
     name: 'dirac-web-build',
@@ -206,11 +215,6 @@ function perfDumpEndpoint() {
     },
   };
 }
-
-// Tauri sets TAURI_ENV_PLATFORM for the commands it runs to build the
-// desktop and mobile apps, which run the backend natively: their bundle
-// leaves out the web host's workers and WebAssembly.
-const appBuild = !!process.env.TAURI_ENV_PLATFORM;
 
 // Exercise the deployed policy when previewing a production bundle. The Vite
 // development server injects its own bootstrap and keeps its development policy.
@@ -281,7 +285,7 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     compiledEmojiData(),
     deploymentHeaders(),
-    ...(!appBuild ? [webBuildMetadata()] : []),
+    ...(!mobileBuild ? [webBuildMetadata()] : []),
     perfDumpEndpoint(),
     viteStaticCopy(copyFiles),
     vanillaExtractPlugin(),

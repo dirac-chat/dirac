@@ -1,0 +1,21 @@
+{
+    "$schema": "../gen/schemas/desktop-schema.json",
+    "identifier": "questions-window",
+    "description": "Allows the desktop app's small window, which shows a question asked from the tray menu while the main window is away, to hear the app, be moved by its title, open safe external links in the system browser and share the page's storage (the theme, and whether links are asked about). It runs no backend of its own.",
+    "platforms": [
+        "linux",
+        "macOS",
+        "windows"
+    ],
+    "windows": [
+        "questions"
+    ],
+    "permissions": [
+        "core:event:default",
+        "core:window:allow-start-dragging",
+        "dirac-host-tauri:allow-page-storage-load",
+        "dirac-host-tauri:allow-page-storage-write",
+        "opener:allow-open-url",
+        "opener:allow-default-urls"
+    ]
+}

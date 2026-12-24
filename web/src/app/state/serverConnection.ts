@@ -22,6 +22,10 @@ const subscribe = (listener: () => void) => {
   };
 };
 
+/** Hears when the page loses its Dirac server or the desktop app, and when it is back. */
+export const onServerConnection = (hear: (now: ServerConnection) => void): (() => void) =>
+  subscribe(() => hear(state));
+
 /** Whether the page lost its Dirac server, which it tries to reach again. */
 export const useServerLost = (): boolean =>
   useSyncExternalStore(

@@ -321,14 +321,27 @@ const waitForSends = async () => {
   }
 };
 
+/** How long a restart waits for messages being sent: the way to the backend may be dead. */
+const RESTART_SENDS_MS = 1_500;
+
+/** Waits for messages being sent, but not for one that nothing carries any more. */
+const waitForSendsAMoment = (): Promise<unknown> =>
+  Promise.race([
+    waitForSends().catch(() => undefined),
+    new Promise((resolve) => {
+      setTimeout(resolve, RESTART_SENDS_MS);
+    }),
+  ]);
+
 /**
  * Reloads this tab into the deployed build, keeping what the user had open,
- * typed and attached.
+ * typed and attached. After a `restart` of the desktop app, which its user
+ * agreed to, a file it broke off is not waited for.
  */
-export async function carryOverAndReload() {
+export async function carryOverAndReload(restart = false) {
   if (reloading) return;
   setStage('reloading');
-  await waitForSends();
+  await (restart ? waitForSendsAMoment() : waitForSends());
   const store = getDefaultStore();
   const carry = collectCarry(store);
   const files = collectFiles(store);
@@ -383,9 +396,6 @@ export async function followUpdate() {
   await carryOverAndReload();
 }
 
-/** How long a restart waits for messages being sent: the way to the backend may be dead. */
-const RESTART_SENDS_MS = 1_500;
-
 /**
  * Starts the window again when its way to the backend stopped answering
  * (`bridgeHealth`), keeping what the user had open and typed as an update's
@@ -396,12 +406,7 @@ const RESTART_SENDS_MS = 1_500;
 export async function carryOverAndRestart(wholeApp: boolean) {
   if (reloading) return;
   setStage('reloading');
-  await Promise.race([
-    waitForSends().catch(() => undefined),
-    new Promise((resolve) => {
-      setTimeout(resolve, RESTART_SENDS_MS);
-    }),
-  ]);
+  await waitForSendsAMoment();
   const carry = JSON.stringify(collectCarry(getDefaultStore()));
   try {
     window.sessionStorage.setItem(CARRY_KEY, carry);

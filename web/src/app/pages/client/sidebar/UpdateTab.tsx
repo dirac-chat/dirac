@@ -103,8 +103,9 @@ const chooseDesktopUpdate = () => {
 /**
  * The desktop app's update (Windows, macOS, Linux): the tile shows while its
  * updater knows of a version the app does not run yet, and a click does what
- * the tray's item does then ("Install Update…" or "Restart to Update"). Nothing in browser tabs or on Android,
- * where `followUpdates` hears nothing.
+ * the tray's item does then ("Install Update…" or "Restart to Update"), and
+ * asks here. The app's browser tabs show it too; nothing where no app
+ * answers, and on Android.
  */
 export function DesktopUpdateTab() {
   const [item, setItem] = useState<UpdatesItem>();

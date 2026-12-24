@@ -78,14 +78,33 @@ const linux = () => {
       call(item.name, item.path, 'com.canonical.dbusmenu.Event', ...event);
     },
     shown: () => boxes().map(({ title }) => title),
+    windows: () => boxes().map(({ title }) => title),
+    /** The window of that title, for `x11.mjs`. */
+    idOf: (title) => Number(boxes().find((one) => one.title === title)?.id),
+    width: (title) => {
+      const box = boxes().find((one) => one.title === title);
+      if (!box) return 0;
+      return Number(/WIDTH=(\d+)/.exec(xdotool('getwindowgeometry', '--shell', box.id))?.[1]);
+    },
+    /** Presses the last button of the app's small window; Escape for the other. */
+    pressSmall: (title, last) => {
+      const box = boxes().find((one) => one.title === title);
+      if (!box) throw new Error(`no window "${title}"`);
+      const shape = xdotool('getwindowgeometry', '--shell', box.id);
+      const size = (name) => Number(new RegExp(`${name}=(\\d+)`).exec(shape)?.[1]);
+      const at = last ? [size('WIDTH') - 45, size('HEIGHT') - 36] : [size('WIDTH') / 2, 8];
+      xdotool('mousemove', '--window', box.id, ...at.map((one) => String(Math.round(one))));
+      xdotool('click', '1');
+      if (!last) xdotool('key', 'Escape');
+    },
     /** Presses the first button of the box, or the last. */
     press: (title, yes) => {
       const box = boxes().find((one) => one.title === title);
       if (!box) throw new Error(`no box "${title}"`);
       const shape = xdotool('getwindowgeometry', '--shell', box.id);
       const size = (name) => Number(new RegExp(`${name}=(\\d+)`).exec(shape)?.[1]);
-      // One or two buttons share the last row, each as wide as the other.
-      const x = Math.round(size('WIDTH') * (yes ? 0.25 : 0.75));
+      // Up to three buttons share the last row, each as wide as the others.
+      const x = Math.round(size('WIDTH') * (yes ? 0.15 : 0.85));
       const y = size('HEIGHT') - 15;
       xdotool('mousemove', '--window', box.id, String(x), String(y), 'click', '1');
     },
@@ -182,6 +201,11 @@ function Items($menu) {
   }
 }
 function CloseMenu { (New-Object -ComObject WScript.Shell).SendKeys('{ESC}'); Start-Sleep -Milliseconds 200 }
+# The windows on the screen that are the app's own, not a box of the system.
+function Windows {
+  $root.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) |
+    Where-Object { $_.Current.ClassName -notin '#32770', 'Shell_TrayWnd', 'Progman' -and $_.Current.Name -and -not $_.Current.IsOffscreen }
+}
 function Boxes {
   $box = Is $A::ClassNameProperty '#32770'
   $root.FindAll('Children', $box)
@@ -227,6 +251,30 @@ const windows = () => {
       );
     },
     shown: () => lines(powershell('Boxes | ForEach-Object { $_.Current.Name }')),
+    windows: () => lines(powershell('Windows | ForEach-Object { $_.Current.Name }')),
+    width: (title) =>
+      Number(
+        powershell(
+          `$one = Windows | Where-Object { $_.Current.Name -eq $given[0] } | Select-Object -First 1
+           if ($one) { [int]$one.Current.BoundingRectangle.Width } else { 0 }`,
+          title
+        )
+      ),
+    pressSmall: (title, last) => {
+      powershell(
+        `$one = Windows | Where-Object { $_.Current.Name -eq $given[0] } | Select-Object -First 1
+         if (-not $one) { throw 'no such window' }
+         $at = $one.Current.BoundingRectangle
+         if ($given[1]) { Click ($at.Right - 45) ($at.Bottom - 36) $false }
+         else {
+           Click ($at.X + $at.Width / 2) ($at.Y + 8) $false
+           Start-Sleep -Milliseconds 200
+           (New-Object -ComObject WScript.Shell).SendKeys('{ESC}')
+         }`,
+        title,
+        last
+      );
+    },
     press: (title, yes) => {
       powershell(
         `$box = Boxes | Where-Object { $_.Current.Name -eq $given[0] } | Select-Object -First 1

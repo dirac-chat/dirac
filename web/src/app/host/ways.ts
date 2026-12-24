@@ -35,6 +35,34 @@ export const isTauriApp = (): boolean => {
 /** The desktop app's own window (Android is a Tauri app but not desktop). */
 export const isDesktopApp = (): boolean => isTauriApp() && !mobileOrTablet();
 
+/**
+ * The desktop app's small window, which shows nothing but a question asked
+ * from its tray menu (`src-tauri/src/question_window.rs`).
+ */
+const QUESTION_WINDOW = 'questions';
+
+type WindowLabel = { metadata?: { currentWindow?: { label?: string } } };
+
+export const inQuestionWindow = (): boolean =>
+  isDesktopApp() &&
+  ((window as TauriWindow).__TAURI_INTERNALS__ as WindowLabel | undefined)?.metadata?.currentWindow
+    ?.label === QUESTION_WINDOW;
+
+/** The name a tab gives itself, for as long as its page lives. */
+const TAB_NAME: string =
+  typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : Math.random().toString(36).slice(2);
+
+/**
+ * Which of the desktop app's views this page is, as the app names them: what
+ * is asked for here shows here (`src-tauri/src/questions.rs`).
+ */
+export const viewName = (): string => {
+  if (desktopTabHost()) return TAB_NAME;
+  return inQuestionWindow() ? QUESTION_WINDOW : 'window';
+};
+
 /** Where the app answers a tab's commands and tells it its events. */
 const APP_BASE = `${SERVER_BASE}/app`;
 
@@ -77,10 +105,15 @@ type Hearing = (payload: unknown) => void;
 const hearings = new Map<string, Set<Hearing>>();
 const afterBehind = new Set<() => void>();
 let notices: EventSource | undefined;
+let heardBefore = false;
+const HEAR_AGAIN_MS = 2_000;
 
 const hearNotices = (): void => {
   if (notices) return;
-  notices = new EventSource(`${APP_BASE}/notices`, { withCredentials: true });
+  // By its name the app knows that this tab is open.
+  notices = new EventSource(`${APP_BASE}/notices?view=${encodeURIComponent(viewName())}`, {
+    withCredentials: true,
+  });
   notices.onmessage = ({ data }) => {
     let notice: Notice;
     try {
@@ -94,10 +127,16 @@ const hearNotices = (): void => {
   // again, as after a reconnect.
   const again = () => afterBehind.forEach((load) => load());
   notices.addEventListener('behind', again);
-  let opened = false;
   notices.onopen = () => {
-    if (opened) again();
-    opened = true;
+    if (heardBefore) again();
+    heardBefore = true;
+  };
+  // The browser connects again by itself, but gives up for good at an
+  // answer that is an error, as the app gives while it starts.
+  notices.onerror = () => {
+    if (notices?.readyState !== EventSource.CLOSED) return;
+    notices = undefined;
+    setTimeout(hearNotices, HEAR_AGAIN_MS);
   };
 };
 

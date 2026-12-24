@@ -60,6 +60,6 @@ test('the iOS app has scenes, no updater, and only its own capability', () => {
   assert.deepEqual(on('iOS'), ['ios-window.json']);
   assert.deepEqual(on('android'), ['mobile-window.json']);
   for (const platform of ['linux', 'macOS', 'windows']) {
-    assert.deepEqual(on(platform), ['main-window.json']);
+    assert.deepEqual(on(platform), ['main-window.json', 'questions-window.json']);
   }
 });

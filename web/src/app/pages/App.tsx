@@ -23,7 +23,7 @@ import { ScreenSize, ScreenSizeProvider, useScreenSize } from '../hooks/useScree
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { BrowserHttpsQuestion } from '../components/BrowserHttpsQuestion';
 import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
-import { DesktopUpdateInstall } from '../components/DesktopUpdateInstall';
+import { AppQuestions } from '../components/app-question';
 import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
 import { PWAInstallRenderer } from '../components/pwa-install';
 import { mobileOrTablet } from '../utils/user-agent';
@@ -80,6 +80,8 @@ function App() {
       <PopOutContainerProvider value={portalContainer}>
         <OverlayContainerProvider value={portalContainer}>
           <ScreenSizeProvider value={screenSize}>
+            {/* The app's updates are asked about whatever else can start. */}
+            <AppQuestions />
             <FeatureCheck>
               <ClientConfigLoader
                 fallback={() => <ConfigConfigLoading />}
@@ -99,7 +101,6 @@ function App() {
                       <JotaiProvider store={getDefaultStore()}>
                         <DesktopExternalLinkManager />
                         <BrowserHttpsQuestion />
-                        <DesktopUpdateInstall />
                         {/* Device-level, not session-level: the network is
                             metered or not regardless of who is logged in, so
                             the binder sits above the router with the other

@@ -15,6 +15,10 @@
 //! of the app's own says nothing unless it found an update it has not asked
 //! about in this run; one the user asked for always ends with an answer.
 //!
+//! Someone who asks while an update is known is offered that one at once, and
+//! the look goes on behind the question: a newer version takes its place
+//! there, and so does the answer that there is none any more.
+//!
 //! One question at a time, and it holds nothing up: the app goes on looking
 //! while one is open, and a newer version found meanwhile takes the place of
 //! the one asked about in the question that is open. An update the app
@@ -201,6 +205,18 @@ impl Checks {
         true
     }
 
+    /// Someone asks, and an update is known: it is offered while the look
+    /// goes on.
+    pub(crate) fn offer_known(&mut self) -> Option<String> {
+        if self.open.is_some() || self.installing.is_some() {
+            return None;
+        }
+        let version = self.known.clone()?;
+        self.waiting = None;
+        self.offer(&version, true);
+        Some(version)
+    }
+
     /// The look ended: with the version of an update, with none, or with an
     /// error. Says what is shown of it; the window is `on_screen` when it is
     /// neither minimized nor hidden. `chance` is a number between 0 and 1
@@ -230,7 +246,14 @@ impl Checks {
             if found.is_ok() {
                 self.waiting = None;
             }
-            if answers && self.open.is_none() {
+            // An offer someone asked for is not one any more when there is no
+            // update; when none could be found, it still stands.
+            let stands = match &self.open {
+                None => false,
+                Some(Open::Offer(_)) => found.is_err(),
+                Some(Open::Answer) => true,
+            };
+            if answers && !stands {
                 self.open = Some(Open::Answer);
                 return Show::Answer;
             }
@@ -282,22 +305,35 @@ impl Checks {
         Some(version)
     }
 
+    /// Whether a look is under way.
+    pub(crate) fn looks(&self) -> bool {
+        self.looking.is_some()
+    }
+
     /// Whether an update waits to be asked about.
     pub(crate) fn waits(&self) -> bool {
         self.waiting.is_some()
     }
 
-    /// The user took the update.
-    pub(crate) fn download(&mut self) {
+    /// The user took the update. Not twice.
+    pub(crate) fn download(&mut self) -> bool {
+        if self.installing.is_some() {
+            return false;
+        }
         self.open = None;
         self.waiting = None;
         self.installing = Some(Installing::Downloading);
         self.taken.clone_from(&self.known);
+        true
     }
 
-    /// The answer was read, or the update was left for later.
+    /// The answer was read, or the update was left for later: nobody waits
+    /// for a look any more.
     pub(crate) fn closed(&mut self) {
         self.open = None;
+        if let Some(answers) = &mut self.looking {
+            *answers = false;
+        }
     }
 
     /// The update was not installed after all.
@@ -623,6 +659,47 @@ mod tests {
         );
         checks.closed();
         assert_eq!(checks.due(true), None, "asked twice");
+    }
+
+    #[test]
+    fn a_known_update_is_offered_at_once_while_the_app_looks() {
+        let known = |found| {
+            let mut checks = checks();
+            looks(&mut checks, Ok(Some("2.1.0")), start());
+            checks.closed();
+            assert_eq!(checks.choose(), Choice::Look);
+            assert!(checks.begin(By::User));
+            assert_eq!(checks.offer_known(), Some("2.1.0".into()));
+            assert_eq!(checks.offer_known(), None, "two at once");
+            let show = checks.looked(found, start(), 0.0, true);
+            (show, checks)
+        };
+        // The same, a newer one, none any more, and no answer.
+        assert_eq!(known(Ok(Some("2.1.0"))).0, Show::Nothing);
+        assert_eq!(known(Ok(Some("2.2.0"))).0, Show::Newer("2.2.0".into()));
+        assert_eq!(known(Ok(None)).0, Show::Answer);
+        assert_eq!(known(Err(())).0, Show::Nothing);
+
+        // Left for later before the look ends: it does not come back.
+        let mut checks = checks();
+        looks(&mut checks, Ok(Some("2.1.0")), start());
+        checks.closed();
+        assert!(checks.begin(By::User));
+        checks.offer_known();
+        checks.closed();
+        assert_eq!(
+            checks.looked(Ok(Some("2.1.0")), start(), 0.0, true),
+            Show::Nothing
+        );
+        // Taken before it ends: once.
+        assert!(checks.begin(By::User));
+        checks.offer_known();
+        assert!(checks.download());
+        assert!(!checks.download(), "installed twice");
+        assert_eq!(
+            checks.looked(Ok(Some("2.2.0")), start(), 0.0, true),
+            Show::Nothing
+        );
     }
 
     #[test]

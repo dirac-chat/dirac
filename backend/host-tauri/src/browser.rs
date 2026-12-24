@@ -1043,6 +1043,16 @@ pub fn tab_bridge<R: Runtime>(app: &AppHandle<R>) -> Arc<AppBridge> {
     app.state::<TabBridge>().0.clone()
 }
 
+/// Whether the tab that named itself `view` is open.
+pub fn tab_is_open<R: Runtime>(app: &AppHandle<R>, view: &str) -> bool {
+    tab_bridge(app).is_open(view)
+}
+
+/// Whether `view` can be the name a tab gave itself.
+pub fn is_tab_name(view: &str) -> bool {
+    dirac_host_server::app::is_view_name(view)
+}
+
 /// Answers the tabs' `name` with `run`, given the app and the command's
 /// arguments, as the window's command of that name is answered.
 pub fn tab_command<R, F, Fut>(app: &AppHandle<R>, name: &str, run: F)
@@ -1076,6 +1086,7 @@ pub const TAB_EVENTS: &[&str] = &[
     "desktop-settings-changed",
     "updates-changed",
     "update-installing",
+    "questions-changed",
     "browser-tabs-changed",
 ];
 

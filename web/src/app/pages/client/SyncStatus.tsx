@@ -13,6 +13,7 @@ import { ReadFailuresContext } from '../../features/room/NoticeToasts';
 import { useAccount, useReplica, useSignIn, useStreamValue } from '../../../backend/hooks';
 import { unreachableText } from './unreachable';
 import { useReturnsFromAway } from '../../hooks/useReturnsFromAway';
+import { useAppRestart } from '../../state/appRestart';
 import { useServerLost } from '../../state/serverConnection';
 import { onPageStorageWriteProblem, pageStorageWriteProblem } from '../../../backend/pageStorage';
 import { bridgeFault, onBridgeFault } from '../../../backend/bridgeHealth';
@@ -104,7 +105,13 @@ function useSyncBanner(): ReactElement | null {
   const shown = useDownForAWhile(lost || busy, busy);
   // What the account's stream last said is not current while the page
   // cannot reach the Dirac server that runs it.
-  const serverLost = useDownForAWhile(useServerLost(), false, HIDE_AFTER_MS);
+  // Unless it ends to come back, which the page says itself.
+  const restart = useAppRestart();
+  const serverLost = useDownForAWhile(
+    useServerLost() && (!restart || restart === 'late'),
+    false,
+    HIDE_AFTER_MS
+  );
   // The desktop app could not keep the last change to the settings or a
   // draft; it tries again (`pageStorage.ts`).
   const notKept = useSyncExternalStore(

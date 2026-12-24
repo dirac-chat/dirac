@@ -136,6 +136,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Everything else
 
+- In the desktop app, everything about its updates shows in Dirac's own look, with what is new in the version: in the window, or in the browser tab where you pressed the update button. A tab used to bring the app's window to the front for it. Chosen in the tray menu while the window is away, it comes in a small window of its own, and Dirac's window stays where it is.
+- While the desktop app updates or restarts, its browser tabs say so and go on by themselves in the new version, with what you had typed. If Dirac's window was in the tray, it stays there.
+- The desktop app asks in its own look, too, whether to keep running when you close its window, and before you quit while a message is still being prepared. On a Mac, the old question could stay on the screen after Dirac had ended.
+- On a desktop that shows no tray icons, the first time you close the window Dirac says that this quits it, and that notifications stop.
+- When the window of the desktop app does not respond, an update can be installed all the same: Dirac asks first. It was put off each time.
 - For those who host the web client themselves: with the sample nginx files, signing in through a provider while adding an account now finishes. The sample files for nginx and Caddy also send the headers the client is meant to have; take them again if you use them.
 - In browser tabs of the desktop app, posts on X (Twitter) are looked up by the app and no longer by the tab.
 - When a picture from another website cannot be saved in a browser tab of the desktop app, the notice shows the whole reason and has a button that opens the picture.

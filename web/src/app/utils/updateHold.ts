@@ -81,6 +81,9 @@ export const noteSendsInHand = (owner: string, inHand: boolean) => {
   }
 };
 
+/** Whether any account of this page has a message in hand, as they last noted it. */
+export const someSendsInHand = (): boolean => sendingOwners.size > 0;
+
 /** Resolves once no tab of the app has a message in hand. */
 export const noSendsInAnyTab = async (): Promise<void> => {
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;

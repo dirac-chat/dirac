@@ -54,6 +54,8 @@ export const HOST_MODULES = {
   'src/app/state/updateCarry.ts':
     'the app restarts itself with what the page carries over; a page reloads with it in its session',
   'src/boot.ts': 'takes what the app carried over its restart; a reload finds it in the session',
+  'src/questionWindow.tsx':
+    "the page of the desktop app's small window, which only that app opens; every other view asks in AppQuestions",
   'src/app/utils/media/mediaClient.ts':
     "media comes from the backend under the app's own scheme, or a Dirac server's or the desktop app's /_dirac/media/, or through the web client's service worker",
   'src/app/state/storageCopy.ts':

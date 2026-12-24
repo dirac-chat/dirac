@@ -66,7 +66,7 @@ import {
   untilSessionBack,
 } from './sessionRefusal';
 import { followSendsInHand, setSendsInHand } from '../../utils/desktop';
-import { noteSendsInHand } from '../../utils/updateHold';
+import { noteSendsInHand, someSendsInHand } from '../../utils/updateHold';
 
 /**
  * In a browser the send queue keeps a file in IndexedDB until it is uploaded,
@@ -585,8 +585,10 @@ export function OutboxManager() {
       const now = inHand();
       if (now === reported) return;
       reported = now;
-      setSendsInHand(now);
       noteSendsInHand(account, now);
+      // The app is told for all accounts at once: one that is done says
+      // nothing about another.
+      setSendsInHand(someSendsInHand());
     };
 
     // Entries waiting behind another tab's earlier message to their room, and
@@ -762,8 +764,8 @@ export function OutboxManager() {
       if (recheckTimer !== undefined) clearInterval(recheckTimer);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('beforeunload', onBeforeUnload);
-      if (reported) setSendsInHand(false);
       noteSendsInHand(account, false);
+      if (reported) setSendsInHand(someSendsInHand());
       stopAnsweringInHand();
       // Client swap, logout or unmount: entries stay written down for the
       // session, which takes them up at its next start; the account's

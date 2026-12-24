@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Button, Icon, Icons, Text, color, config, toRem } from 'folds';
 import type { BackendClient } from '../../backend/client';
+import { useAppRestart } from '../state/appRestart';
 import { carryOverAndReload } from '../state/updateCarry';
 
 type BackendFrozenNoticeProps = {
@@ -18,7 +19,9 @@ type BackendFrozenNoticeProps = {
 export function BackendFrozenNotice({ client }: BackendFrozenNoticeProps) {
   const [frozen, setFrozen] = useState(false);
   useEffect(() => client.onFrozen(() => setFrozen(true)), [client]);
-  if (!frozen) return null;
+  // After a restart of the desktop app the tab reloads by itself.
+  const restart = useAppRestart();
+  if (!frozen || restart) return null;
   return (
     <Box
       role="status"

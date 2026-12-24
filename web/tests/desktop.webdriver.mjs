@@ -392,61 +392,6 @@ const answerSaveDialog = async (path) => {
   }
 };
 
-/** The names of the windows on the display, to say what is up when one is missing. */
-const windowNames = () => {
-  try {
-    return execFileSync(
-      xdotool,
-      ['search', '--onlyvisible', '--name', '.', 'getwindowname', '%@'],
-      { encoding: 'utf8' }
-    )
-      .trim()
-      .split('\n');
-  } catch {
-    return [];
-  }
-};
-
-/** Whether a window titled `title` is up. */
-const shown = (title) => {
-  try {
-    execFileSync(xdotool, ['search', '--onlyvisible', '--name', title], { stdio: 'ignore' });
-    return true;
-  } catch (e) {
-    if (e.code === 'ENOENT') throw new Error(`no xdotool at "${xdotool}" (set XDOTOOL)`);
-    return false;
-  }
-};
-
-/** Closes the native message box titled `title` with Escape, which declines it. */
-const declineMessageBox = async (title) => {
-  await eventually(() => shown(title) || undefined, {
-    ...PATIENCE,
-    what: `the message box "${title}"`,
-  }).catch((error) => {
-    throw new Error(`${error.message}; windows up: ${JSON.stringify(windowNames())}`);
-  });
-  try {
-    execFileSync(
-      xdotool,
-      ['search', '--onlyvisible', '--name', title, 'windowfocus', '--sync', '%1', 'key', 'Escape'],
-      { stdio: 'ignore' }
-    );
-  } catch {
-    // xdotool can fail on the window the key closed; whether it closed is
-    // checked below.
-  }
-  try {
-    execFileSync(xdotool, ['keyup', 'Escape'], { stdio: 'ignore' });
-  } catch {
-    // Nothing was held.
-  }
-  await eventually(() => !shown(title) || undefined, {
-    ...PATIENCE,
-    what: `the message box "${title}" to close`,
-  });
-};
-
 /** The files in the download folder. */
 const downloaded = () => readdirSync(downloads).filter((name) => !name.startsWith('.'));
 
@@ -1668,7 +1613,16 @@ const run = async () => {
        .catch((e) => done(String(e)));`
   );
   assert.equal(asked, true, `could not ask for a restart: ${asked}`);
-  await declineMessageBox('^Restart before the message is sent');
+  const ASKED = `[...document.querySelectorAll('[data-testid="app-question"]')]
+    .find((one) => one.innerText.startsWith('Restart before the message is sent?'))`;
+  await eventually(
+    () => js(`const cancel = ${ASKED}?.querySelector('button'); cancel?.click(); return !!cancel;`),
+    { ...PATIENCE, what: 'the question before a restart' }
+  );
+  await eventually(() => js(`return !${ASKED}`), {
+    ...PATIENCE,
+    what: 'the question before a restart to close',
+  });
   await new Promise((resolve) => {
     setTimeout(resolve, 2000);
   });
