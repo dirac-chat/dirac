@@ -68,6 +68,7 @@ test('a tab waits for the app and goes on in the new version', async () => {
 test('the same version is gone on with once the backend is reached', async () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
+    // eslint-disable-next-line no-restricted-syntax
     for (const served of [OWN, undefined]) {
       const { page, state, word, connection } = tab();
       word('restart');
