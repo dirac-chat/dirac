@@ -151,12 +151,25 @@ export const iosApp = async ({
     });
     await toPage();
   };
+  /**
+   * Types letters and spaces with those keys. The system begins a sentence
+   * with a capital, so compare without regard to case. The message box is
+   * typed into with this only: `type` writes into the page past the editor,
+   * which puts the words in the wrong order there.
+   */
+  const keys = (text) => {
+    if (!/^[a-z ]+$/.test(text)) throw new Error(`Letters and spaces only: ${text}`);
+    return press(
+      ...Array.from(text, (one) => (one === ' ' ? 0x2c : 0x04 + one.charCodeAt(0) - 97))
+    );
+  };
 
   return {
     session,
     js,
     hold,
     press,
+    keys,
     waitFor,
     click,
     clickText,

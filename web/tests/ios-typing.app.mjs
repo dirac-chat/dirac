@@ -83,7 +83,9 @@ const WATCH = `
   }
   return true;`;
 
-const KEY_A = 0x04; // By its number among the keys of a keyboard (USB HID).
+// By their numbers among the keys of a keyboard (USB HID).
+const KEY_A = 0x04;
+const KEY_BACKSPACE = 0x2a;
 
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
@@ -217,6 +219,13 @@ const run = async () => {
       await sleep(1_500);
     };
     await openHarbor();
+    if (attached) {
+      // Used last without a keyboard attached, iPadOS still brings up its own at
+      // the first tap, and puts it away at the first key.
+      await tap(COMPOSER);
+      await it.press(KEY_A, KEY_BACKSPACE);
+      await sleep(1_000);
+    }
     await it.js(WATCH);
 
     for (const way of ['PORTRAIT', 'LANDSCAPE']) {

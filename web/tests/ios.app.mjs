@@ -36,7 +36,6 @@ if (shots) mkdirSync(shots, { recursive: true });
 const { scrub } = scrubber(homeserver);
 
 const PATIENCE = { timeout: 90_000 };
-const ENTER = '\uE007';
 const COMPOSER = '[data-editable-name="RoomInput"]';
 // Keys by their number among those of a keyboard (USB HID).
 const KEY_1 = 0x1e;
@@ -81,26 +80,30 @@ const openRoom = async (it, roomId, name) => {
   await it.waitFor('[data-testid="room-title"]');
 };
 const say = async (it, text) => {
+  // It opens a moment after the first encrypted room, and takes the keys.
+  await sleep(1_500);
   await eventually(
     () => it.js(`return !document.body.innerText.includes('Show link previews here?')`),
     { ...PATIENCE, what: 'the question about link previews to be gone' }
   );
   await it.click(COMPOSER);
-  await it.type(COMPOSER, text);
+  // The simulator drops a key pressed while its keyboard still comes up.
+  await sleep(1_500);
+  await it.keys(text);
   // Enter makes a new line where the screen is touched: the button sends.
   const sent = await it.js(
     `const send = document.querySelector('button[aria-label="Send"], button[aria-label="Send message"]');
      if (send) send.click();
      return !!send;`
   );
-  if (!sent) await it.type(COMPOSER, ENTER);
+  if (!sent) await it.press(KEY_ENTER);
 };
 const shows = (it, text) =>
   eventually(
     () =>
       it.js(
         `return Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]'))
-           .some((row) => row.innerText.includes(arguments[0]))`,
+           .some((row) => row.innerText.toLowerCase().includes(arguments[0]))`,
         text
       ),
     { ...PATIENCE, what: `"${text}" in the timeline` }
@@ -137,7 +140,9 @@ const run = async () => {
   await say(pad, 'it finished a minute ago');
   await eventually(
     async () =>
-      (await friend.latest(talk, 5)).some((e) => e.content?.body === 'it finished a minute ago'),
+      (
+        await friend.latest(talk, 5)
+      ).some((e) => e.content?.body?.toLowerCase() === 'it finished a minute ago'),
     { ...PATIENCE, what: 'the message at the other account' }
   );
   await shot(pad, 'ipad-2-room');
@@ -184,8 +189,8 @@ const run = async () => {
   await openRoom(pad, vault, 'Vault');
   await say(pad, 'the key is under the mat');
   await shows(phone, 'the key is under the mat');
-  await say(phone, 'found it, thanks');
-  await shows(pad, 'found it, thanks');
+  await say(phone, 'found it thanks');
+  await shows(pad, 'found it thanks');
   const events = (await me.latest(vault, 20)).filter((event) => event.state_key === undefined);
   assert.ok(events.length >= 2);
   assert.ok(
@@ -199,7 +204,7 @@ const run = async () => {
   await pad.restart();
   await pad.waitFor(`[data-room-id="${vault}"]`, 'the room list after a restart');
   await openRoom(pad, vault, 'Vault');
-  await shows(pad, 'found it, thanks');
+  await shows(pad, 'found it thanks');
   assert.equal(
     await pad.js(`return !!document.querySelector('input[name="passwordInput"]')`),
     false
@@ -252,10 +257,10 @@ const run = async () => {
 
   await pad.js('window.__leftAs = 1');
   await pad.leaveFor(async () => {
-    await say(phone, 'are you still there?');
+    await say(phone, 'are you still there');
     await sleep(40_000);
   });
-  await shows(pad, 'are you still there?');
+  await shows(pad, 'are you still there');
   assert.equal(await pad.js('return window.__leftAs ?? null'), 1, 'the page was loaded again');
   await say(pad, 'back again');
   await shows(phone, 'back again');
