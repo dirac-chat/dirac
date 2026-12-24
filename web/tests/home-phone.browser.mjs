@@ -295,6 +295,8 @@ try {
     return [label, frames.join(' > ')];
   };
   const moves = [];
+  // WebKit can be here before it has drawn a frame.
+  await page.waitForFunction(() => /** @type {any} */ (window).__panelFrames.length > 0);
   moves.push([
     'start',
     (await page.evaluate(() => [.../** @type {any} */ (window).__panelFrames])).join(' > '),
