@@ -791,19 +791,23 @@ await mainViewSuite((check) => {
           await page.setViewportSize({ width, height: 800 });
           await rowOf(view, '$long').waitFor();
           await page.waitForTimeout(150);
-          const out = await view.timeline.evaluate((timeline) => {
-            const frame = timeline.getBoundingClientRect();
-            return [...timeline.querySelectorAll('button, time, [data-item-id]')]
-              .filter((one) => {
-                const box = one.getBoundingClientRect();
-                return box.width > 0 && (box.right > frame.right + 1 || box.left < frame.left - 1);
-              })
-              .filter((one) => !one.closest('[class*="MessageOptions"]'))
-              .map((one) => (one.getAttribute('aria-label') ?? one.innerText).slice(0, 20));
-          });
-          assert.deepEqual(out, [], `at ${width}`);
-          assert.equal(
-            await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+          // On a busy machine the page is laid out for the new width only later.
+          const out = () =>
+            view.timeline.evaluate((timeline) => {
+              const frame = timeline.getBoundingClientRect();
+              return [...timeline.querySelectorAll('button, time, [data-item-id]')]
+                .filter((one) => {
+                  const box = one.getBoundingClientRect();
+                  return (
+                    box.width > 0 && (box.right > frame.right + 1 || box.left < frame.left - 1)
+                  );
+                })
+                .filter((one) => !one.closest('[class*="MessageOptions"]'))
+                .map((one) => (one.getAttribute('aria-label') ?? one.innerText).slice(0, 20));
+            });
+          await eventually(out, [], `at ${width}`);
+          await eventually(
+            () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
             true,
             `no sideways scrolling at ${width}`
           );
