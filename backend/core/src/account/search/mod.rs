@@ -4387,7 +4387,7 @@ struct Walked {
 /// never by time: the times of a room's events need not follow its order.
 /// With `live_since` (a room not picked, `Job::Gap::live_only`) what was
 /// sent before it is left out as in the live feed, and the stretch ends with
-/// the page that reaches that far back.
+/// the page that reaches that far back: at least half of it does.
 fn walk(
     job: &Job,
     page: Vec<(Value, Option<Change>)>,
@@ -4405,7 +4405,9 @@ fn walk(
     }
     let mut changes = Vec::new();
     let mut reached = false;
-    let mut past = false;
+    // How many of the page were sent before `live_since`, and since. One
+    // among newer ones tells nothing: clocks differ.
+    let (mut before, mut since) = (0, 0);
     for (event, change) in page {
         if stop_event.is_some() && event.get("event_id").and_then(Value::as_str) == stop_event {
             reached = true;
@@ -4413,14 +4415,16 @@ fn walk(
         }
         if let Some(cutoff) = live_since {
             let ts = event.get("origin_server_ts").and_then(Value::as_u64);
-            if is_history(ts, cutoff) {
-                past = true;
+            match is_history(ts, cutoff) {
+                true => before += 1,
+                false => since += 1,
             }
             changes.extend(change.filter(|change| taken_live(change, ts, false, cutoff)));
         } else {
             changes.extend(change);
         }
     }
+    let past = before > 0 && before >= since;
     let done = reached || past || end.is_none();
     Ok(Walked {
         changes,
@@ -5032,6 +5036,16 @@ mod tests {
         .unwrap();
         assert_eq!(ids(&walked), ["$a"]);
         assert_eq!((walked.done, walked.token), (true, None));
+        // One old time among newer ones does not end it.
+        let walked = walk(
+            &gap,
+            page(&[("$c", 3_000), ("$odd", 5), ("$b", 2_000)]),
+            Some("t3".to_owned()),
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!(ids(&walked), ["$c", "$b"]);
+        assert_eq!((walked.done, walked.token.as_deref()), (false, Some("t3")));
     }
 
     #[tokio::test]
