@@ -52,6 +52,8 @@ const store = createStore();
 const drawerRef = React.createRef<HTMLDivElement>();
 const drawerPreview = atom<any>(undefined);
 let uploads: { size: number; type: string; url: string }[] = [];
+/** What was uploaded, for the server the suite plays, which gives it back. */
+const uploadedFiles = new Map<string, { type: string; file: Blob }>();
 let applied: { draft: PackContent; base: PackContent }[] = [];
 let packs = 0;
 let uploadFailure = false;
@@ -92,6 +94,7 @@ backend.handle('media.upload', async ({ file, mimeType, progress }) => {
   if (uploadFailure) throw backendError('network', 'Simulated upload failure');
   const url = `mxc://uploaded/${uploads.length}`;
   uploads.push({ size: staged.size, type: mimeType, url });
+  uploadedFiles.set(url, { type: mimeType, file: staged });
   return { url };
 });
 backend.handle('raw.request', async ({ method, path }) => {
@@ -223,6 +226,11 @@ const api = {
   },
   abortedUploads: () => abortedUploads,
   uploads: () => uploads,
+  uploadedFile: async (url: string) => {
+    const kept = uploadedFiles.get(url);
+    if (!kept) return undefined;
+    return { type: kept.type, bytes: Array.from(new Uint8Array(await kept.file.arrayBuffer())) };
+  },
   applied: () => applied,
   failUploads: (value: boolean) => {
     uploadFailure = value;
