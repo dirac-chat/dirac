@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { shownUrl, youTubeVideoId } from './shownUrl';
+import { shownParts, shownUrl, youTubeVideoId } from './shownUrl';
 
 test('an address is shown in readable letters', () => {
   const same = [
@@ -32,10 +32,14 @@ test('an address is shown with the site it leads to', () => {
     assert.equal(shownUrl(url), shown);
     assert.ok(shownUrl(url).startsWith(`https://${new URL(url).host}`), url);
   });
-  assert.equal(
-    shownUrl(`https://bay.example.${'tides.'.repeat(20)}harbor.example/noon`),
-    'https://…tides.tides.tides.harbor.example/noon'
-  );
+  // All of it, however long: a line without room for it cuts it itself.
+  const site = `bay.example.${'tides.'.repeat(20)}harbor.example`;
+  assert.equal(shownUrl(`https://${site}/noon`), `https://${site}/noon`);
+  assert.deepEqual(shownParts(`https://ann@${site}/noon`), {
+    scheme: 'https://',
+    site,
+    rest: '/noon',
+  });
   // A sign that only looks like the end of the site is told as what it is.
   const slash = 'https://bay\u2044tides.harbor.example/';
   assert.equal(shownUrl(slash), `https://${new URL(slash).host}/`);

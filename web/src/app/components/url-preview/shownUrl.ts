@@ -6,18 +6,17 @@ const UNSEEN = /[\p{Cc}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]
 /** A site as it is written: letters and numbers of any script, dots, and a port. */
 const SITE = /^[\p{L}\p{N}\p{M}._-]+(?::\d+)?$/u;
 
-/** So much of a site has its place in a card, which cuts a line at its end. */
-const LONGEST_SITE = 32;
+export type ShownParts = { scheme: string; site: string; rest: string };
 
 /**
  * A web address as a card shows it: with its site as it is, whatever is
  * written before that, and the rest in readable letters. What would turn or
  * break the text stays in code.
  */
-export const shownUrl = (url: string): string => {
+export const shownParts = (url: string): ShownParts => {
   const parts = /^\s*(https?:\/\/)([^/?#\\]*)([^]*)$/iu.exec(url);
-  const readable = tryDecodeURIComponent(parts?.[3] ?? url).replace(UNSEEN, encodeURIComponent);
-  if (!parts) return readable;
+  const rest = tryDecodeURIComponent(parts?.[3] ?? url).replace(UNSEEN, encodeURIComponent);
+  if (!parts) return { scheme: '', site: '', rest };
   const [, scheme, authority] = parts;
   const written = authority.slice(authority.lastIndexOf('@') + 1);
   let site = written;
@@ -28,9 +27,13 @@ export const shownUrl = (url: string): string => {
       site = written.replace(UNSEEN, encodeURIComponent);
     }
   }
-  // The end of a site says whose it is.
-  if (site.length > LONGEST_SITE) site = `…${site.slice(-LONGEST_SITE)}`;
-  return `${scheme}${site}${readable}`;
+  return { scheme, site, rest };
+};
+
+/** The whole of an address as {@link shownParts} has it. */
+export const shownUrl = (url: string): string => {
+  const { scheme, site, rest } = shownParts(url);
+  return `${scheme}${site}${rest}`;
 };
 
 /** The video that an address of YouTube shows. */

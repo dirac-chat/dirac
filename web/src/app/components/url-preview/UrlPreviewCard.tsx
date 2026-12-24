@@ -76,6 +76,7 @@ import {
   PreviewVideo,
   previewVideoDocument,
 } from './previewVideoDocument';
+import { LinkLine } from './LinkLine';
 import { shownUrl, youTubeVideoId } from './shownUrl';
 import {
   fxTwitterApiUrl,
@@ -92,18 +93,11 @@ import {
 
 const linkStyles = { color: color.Success.Main };
 
-/** What a page calls its site, for the line that its address follows. */
-function SiteName({ prev, unnamed }: { prev: UrlPreviewResponse; unnamed?: string }) {
+/** What a page calls its site. */
+const siteNameOf = (prev: UrlPreviewResponse): string | undefined => {
   const given = prev['og:site_name'];
-  const name = (typeof given === 'string' && given) || unnamed;
-  if (!name) return null;
-  return (
-    <>
-      <span className={urlPreviewCss.UrlPreviewSiteName}>{name}</span>
-      {' | '}
-    </>
-  );
-}
+  return typeof given === 'string' && given ? given : undefined;
+};
 
 /** The words that unfold a long text, as a button for the keyboard and a screen reader too. */
 const unfolds = (expanded: boolean, toggle: () => void) => ({
@@ -1500,19 +1494,7 @@ function TwitterEmbed({
 
     return (
       <UrlPreviewContent>
-        <Text
-          style={linkStyles}
-          truncate
-          as="a"
-          href={url}
-          target="_blank"
-          rel="noreferrer"
-          size="T200"
-          priority="300"
-        >
-          <SiteName prev={prev} unnamed="X" />
-          {shownUrl(url)}
-        </Text>
+        <LinkLine url={url} siteName={siteNameOf(prev) ?? 'X'} />
         <Box alignItems="Start" gap="200" style={{ marginTop: config.space.S100 }}>
           {mediaGated && fullImgUrl && <MediaAutoLoadGate onReveal={onRevealMedia} />}
           {!mediaGated && imgSrc && !imgErrored && (
@@ -1833,19 +1815,7 @@ function TwitterEmbed({
 
   return (
     <UrlPreviewContent>
-      <Text
-        style={linkStyles}
-        truncate
-        as="a"
-        href={url}
-        target="_blank"
-        rel="noreferrer"
-        size="T200"
-        priority="300"
-      >
-        <SiteName prev={prev} unnamed="X" />
-        {shownUrl(url)}
-      </Text>
+      <LinkLine url={url} siteName={siteNameOf(prev) ?? 'X'} />
       {authorNode ||
         (usefulTitle && (
           <Text truncate priority="400">
@@ -2335,18 +2305,7 @@ export const UrlPreviewCard = as<
           withoutContainer: false,
           node: (
             <UrlPreviewContent>
-              <Text
-                style={linkStyles}
-                truncate
-                as="a"
-                href={url}
-                target="_blank"
-                rel="noreferrer"
-                size="T200"
-                priority="300"
-              >
-                {shownUrl(url)}
-              </Text>
+              <LinkLine url={url} />
               <MediaAutoLoadGate onReveal={revealMedia} />
             </UrlPreviewContent>
           ),
@@ -2424,19 +2383,7 @@ export const UrlPreviewCard = as<
             />
           )}
           <UrlPreviewContent>
-            <Text
-              style={linkStyles}
-              truncate
-              as="a"
-              href={url}
-              target="_blank"
-              rel="noreferrer"
-              size="T200"
-              priority="300"
-            >
-              <SiteName prev={prev} />
-              {shownUrl(url)}
-            </Text>
+            <LinkLine url={url} siteName={siteNameOf(prev)} />
             {usefulTitle && (
               <Text truncate priority="400">
                 <b>{previewTitle}</b>
@@ -2502,18 +2449,7 @@ export const UrlPreviewCard = as<
       <UrlPreview className={urlPreviewCss.UrlPreviewCollapsed} {...props} ref={ref}>
         <Box className={urlPreviewCss.UrlPreviewCollapsedBar} alignItems="Center" gap="200">
           <Box grow="Yes" style={{ minWidth: 0 }}>
-            <Text
-              style={linkStyles}
-              truncate
-              as="a"
-              href={url}
-              target="_blank"
-              rel="noreferrer"
-              size="T200"
-              priority="300"
-            >
-              {shownUrl(url)}
-            </Text>
+            <LinkLine url={url} />
           </Box>
           <IconButton
             size="300"

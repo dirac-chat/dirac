@@ -27,11 +27,30 @@ export const UrlPreviewCollapsedBar = style([
   },
 ]);
 
-// What a page calls its site, before the address on one line. A long name is
-// cut so that the site in the address is still within the card.
-export const UrlPreviewSiteName = style({
+/** Words that are only measured, in the letters of the line they are put in. */
+export const LinkLineProbe = style({
+  position: 'absolute',
+  visibility: 'hidden',
+  whiteSpace: 'pre',
+});
+
+// A card is as wide as its words need. The line asks for the room of all of
+// its words, also while it shows them cut.
+export const LinkLine = style({
+  selectors: {
+    '&::before': {
+      content: 'attr(data-whole)',
+      display: 'block',
+      height: 0,
+      overflow: 'hidden',
+      visibility: 'hidden',
+    },
+  },
+});
+
+// What a page calls its site, before the address.
+export const LinkLineName = style({
   display: 'inline-block',
-  maxWidth: `calc(100% - ${toRem(150)})`,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   verticalAlign: 'bottom',

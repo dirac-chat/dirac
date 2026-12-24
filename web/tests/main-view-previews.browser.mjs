@@ -161,6 +161,54 @@ await mainViewSuite((check) => {
     }
   });
 
+  check('the names of a site and its page show whole where there is room', { at }, async (view) => {
+    await opened(view);
+    const LONG_NAME = 'The Harbor News of Today';
+    const team = 'harbor-plans-git-main-pier-team.example';
+    const words = { 'og:title': 'The harbor', 'og:description': 'Tides, berths and planks.' };
+    const cards = {
+      short: ['https://a.example/b', { ...PAGE, 'og:title': 'Port' }],
+      team: [`https://${team}/noon`, words],
+      named: [`https://www.${team}/noon`, { ...words, 'og:site_name': LONG_NAME }],
+      pictured: [`https://www.${team}/tides`, { ...PAGE, 'og:site_name': LONG_NAME }],
+    };
+    for (const [name, [url, answer]] of Object.entries(cards)) {
+      await view.world('preview', url, answer);
+      await say(view, link(name, url));
+    }
+    const line = (name) => rowOf(view, name).getByTestId('url-previews').getByRole('link').first();
+    await eventually(() => line('short').innerText(), 'Harbor News | https://a.example/b');
+    const cut = (name) =>
+      line(name).evaluate((one) =>
+        [one, ...one.children].some((part) => part.scrollWidth > part.clientWidth + 1)
+      );
+    assert.equal(await cut('short'), false, 'the name of a site before a short address');
+    await eventually(() => line('team').innerText(), `https://${team}/noon`);
+    // Without room for both, the end of the site shows after what there is of
+    // the name, in a card that is no narrower for it.
+    const shown = /^The Harbor News of Today\s\| https:\/\/…([\w.-]+)\/(?:noon|tides)$/;
+    for (const [name, width] of Object.entries({ named: 400, pictured: 400, phone: 280 })) {
+      if (name === 'phone') await view.page.setViewportSize({ width: 360, height: 800 });
+      const one = line(name === 'phone' ? 'named' : name);
+      await eventually(async () => shown.test(await one.innerText()), true, name);
+      const [, end] = (await one.innerText()).match(shown);
+      assert.ok(`www.${team}`.endsWith(end) && end.length > 10, end);
+      const { left, card } = await one.evaluate((element) => {
+        const words = element.lastChild;
+        const range = document.createRange();
+        range.setStart(words, 0);
+        range.setEnd(words, words.data.lastIndexOf('/'));
+        const own = element.getBoundingClientRect();
+        const whole = element.closest('[data-testid="url-previews"]').getBoundingClientRect();
+        return { left: own.right - range.getBoundingClientRect().right, card: whole.width };
+      });
+      assert.ok(left >= 0 && left < 60, `${name}: ${left} px left after the site`);
+      assert.ok(card >= width, `${name}: ${card} px`);
+    }
+    // A short site stays whole beside a picture on a phone, too.
+    await eventually(() => line('short').innerText(), 'Harbor News | https://a.example/b');
+  });
+
   check('what is read stays in place while previews come and go', { at }, async (view) => {
     const { page } = view;
     await opened(view);

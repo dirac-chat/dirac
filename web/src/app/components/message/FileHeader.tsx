@@ -6,7 +6,7 @@ import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { mxcUrlToHttp } from '../../utils/matrix';
 import { fileNameEnding, mediaStableId, shownFileName } from '../../utils/downloadName';
-import { useLacksRoom } from '../../hooks/useLacksRoom';
+import { useMeasured } from '../../hooks/useMeasured';
 import { useMediaDownload } from '../../hooks/useMediaDownload';
 
 const badgeStyles = { maxWidth: toRem(100) };
@@ -56,11 +56,12 @@ export type FileHeaderProps = {
   after?: ReactNode;
 };
 
-const widthOfName = (line: HTMLElement): number => line.firstElementChild?.scrollWidth ?? 0;
+const isCut = (line: HTMLElement): boolean =>
+  (line.firstElementChild?.scrollWidth ?? 0) > line.clientWidth;
 
 /** The name of a file in one line. Where it is cut, its ending stands after it once more. */
 function FileName({ name }: { name: string }) {
-  const [cut, lineRef] = useLacksRoom(widthOfName);
+  const [cut, lineRef] = useMeasured(isCut);
   const ending = cut && fileNameEnding(name);
   return (
     <Text as="span" size="T300" style={nameStyles} ref={lineRef}>
