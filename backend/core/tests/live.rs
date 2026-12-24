@@ -34451,6 +34451,18 @@ async fn a_thread_summary_survives_a_restart() {
     let timeline = ui
         .subscribe::<p::Timeline>(Some(&account), live_timeline(&room_id))
         .await;
+    // The timeline opens with the newest part of what the device holds, which
+    // can be the last message alone: older ones are paged in, as the page
+    // does while its view is not full.
+    let older = || PaginateParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        dir: Direction::Back,
+        count: 20,
+    };
+    ui.request::<p::TimelinePaginate>(Some(&account), older())
+        .await;
     let before = ui
         .wait(timeline, "the root with its summary", |r| {
             summary(&r.list).filter(|s| s["count"] == 1)
@@ -34473,6 +34485,8 @@ async fn a_thread_summary_survives_a_restart() {
     .await;
     let timeline = ui
         .subscribe::<p::Timeline>(Some(&account), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelinePaginate>(Some(&account), older())
         .await;
     let after = ui
         .wait(
