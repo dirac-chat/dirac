@@ -193,6 +193,25 @@ const choose = (label) =>
     },
     { timeout: 20_000, what: `to choose "${label}"` }
   );
+/**
+ * Chooses the check with the feed held back. A look of the app's own that
+ * began just then would be held too, and with it the item. Resolves with the
+ * looks there were before.
+ */
+const checkHeld = async () => {
+  for (let tries = 1; ; tries += 1) {
+    feed.hold('feed');
+    const { looks } = feed;
+    try {
+      ui.choose(pid, CHECK);
+      return looks;
+    } catch (error) {
+      if (tries === 5) throw error;
+      feed.release();
+      await sleep(1_500);
+    }
+  }
+};
 
 // What a page of the app shows of a question, and its buttons: no first, yes
 // last.
@@ -331,9 +350,7 @@ const inItsWindow = async () => {
   passed('looks at its start and again by itself, without a word when there is nothing');
 
   // Asked for, it answers.
-  feed.hold('feed');
-  const before = feed.looks;
-  await choose(CHECK);
+  const before = await checkHeld();
   await says(inWindow, LOOKING);
   await itemSays(CHECKING, false);
   shot('menu-checking');
@@ -506,6 +523,13 @@ const refusesForged = async (view, ask) => {
   await itemSays(install('99.0.0'), true);
   if (!onWindows) assert.equal(updated(), false, 'a forged update was installed');
   feed.forge(false);
+  // The app has it from the feed as it is now before it is taken again.
+  const { looks: since } = feed;
+  await ask();
+  await says(view, available('99.0.0'));
+  await eventually(() => feed.looks > since || undefined, { ...PATIENCE, what: 'a look since' });
+  await sleep(1_000);
+  await answer(view, available('99.0.0'), false);
   passed('refuses a forged update and says so');
 };
 
@@ -560,8 +584,7 @@ const fromTheWindow = async () => {
 /** The update taken in the tray's menu with no view open: nothing but the small window shows. */
 const fromTheTray = async () => {
   await hideWindow();
-  feed.hold('feed');
-  await choose(CHECK);
+  await checkHeld();
   await says(small, LOOKING);
   shot('small-looking');
   feed.release();
