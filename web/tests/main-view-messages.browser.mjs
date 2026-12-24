@@ -316,6 +316,44 @@ await mainViewSuite((check) => {
     assert.equal(await view.message('And I a drill').count(), 0);
   });
 
+  check(
+    'a right click meant for a message opens its menu wherever it is sent',
+    { at },
+    async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      /** What the browser sends to the list around the message, with the pointer on the message. */
+      const sendAround = (init) =>
+        page.evaluate(
+          ([text, more]) => {
+            const row = Array.from(document.querySelectorAll('[data-item-id]')).find((one) =>
+              one.textContent.includes(text)
+            );
+            const { left, top, width, height } = row.getBoundingClientRect();
+            return !row.parentElement.dispatchEvent(
+              new PointerEvent('contextmenu', {
+                bubbles: true,
+                cancelable: true,
+                clientX: left + width / 2,
+                clientY: top + height / 2,
+                ...more,
+              })
+            );
+          },
+          [PIER, init]
+        );
+      // One of the keyboard goes to what has the focus.
+      assert.equal(await sendAround({ button: 0 }), false);
+      assert.equal(
+        await view.over.getByRole('button', { name: 'Copy Text', exact: true }).count(),
+        0
+      );
+      assert.equal(await sendAround({ button: 2, pointerType: 'mouse' }), true);
+      await view.over.getByRole('button', { name: 'Copy Text', exact: true }).waitFor();
+      assert.ok((await view.offered()).includes('Edit Message'));
+    }
+  );
+
   check("one's own message is edited where it stands", { at }, async (view) => {
     const { page } = view;
     await view.act(PIER, 'Edit Message');

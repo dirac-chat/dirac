@@ -17,6 +17,7 @@ import { carryOverAndReload, followUpdate, restoreCarriedOver } from './app/stat
 import { installTouchFocusGuard } from './app/utils/touchFocusGuard';
 import './app/utils/pointerInput';
 import { holdSendsNoMenu, openMenusOnHold } from './app/utils/touchHoldMenu';
+import { openMenusUnderPointer } from './app/utils/menuUnderPointer';
 import { keepPageInPlace } from './app/utils/pageStaysPut';
 import { onTouchWebKit } from './app/utils/user-agent';
 
@@ -25,6 +26,7 @@ if (/Android/i.test(window.navigator.userAgent)) {
   document.body.dataset.platform = 'android';
 }
 if (holdSendsNoMenu()) openMenusOnHold();
+openMenusUnderPointer();
 if (onTouchWebKit()) keepPageInPlace();
 window.addEventListener('pageshow', revalidateRestoredSso);
 // The activity asks the page to handle each committed system Back.
