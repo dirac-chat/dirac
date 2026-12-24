@@ -1,9 +1,16 @@
-import React, { forwardRef, useCallback, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useState } from 'react';
 import { Dialog, Header, config, Box, Text, Button, Spinner, color } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
+import { useAlive } from '../hooks/useAlive';
 import { InfoCard } from './info-card';
 import { useAppBackend } from './BackendLoader';
-import { useAccount, useSignIn, useStreamItems, useStreamValue } from '../../backend/hooks';
+import {
+  useAccount,
+  useCommand,
+  useSignIn,
+  useStreamItems,
+  useStreamValue,
+} from '../../backend/hooks';
 import { removeAccount } from '../utils/accountRemoval';
 import {
   DeletionNotKnown,
@@ -14,7 +21,13 @@ import {
   KEY_BACKUP_EVENT,
   backupChoice,
 } from '../features/recovery/backupChoice';
-import { logoutLoss } from '../features/recovery/logoutLoss';
+import { keysNotSavedText, logoutLoss } from '../features/recovery/logoutLoss';
+
+/**
+ * How long the dialog waits to hear which message keys are left. The backend
+ * answers sooner, whatever the homeserver does.
+ */
+const BACK_UP_PATIENCE = 20_000;
 
 type LogoutDialogProps = {
   handleClose: () => void;
@@ -62,6 +75,47 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
       loss === undefined &&
       session?.recovery === 'enabled' &&
       keyBackup?.state === 'enabled';
+
+    // The last keys, as of a message written a moment ago, go to the backup
+    // as the dialog opens. Logging out waits for them, for a while, and stops
+    // to say what is left; pressed again, it goes ahead.
+    const command = useCommand();
+    const alive = useAlive();
+    const checksKeys = hasEncryptedRoom && (loss === undefined || loss === 'keysNotSaved');
+    const keysLeft = useCallback(
+      (): Promise<number | undefined> =>
+        Promise.race([
+          command('crypto.backUpKeys', {}).then(
+            ({ waiting }) => waiting,
+            () => undefined
+          ),
+          new Promise<undefined>((resolve) => {
+            setTimeout(() => resolve(undefined), BACK_UP_PATIENCE);
+          }),
+        ]),
+      [command]
+    );
+    useEffect(() => {
+      if (checksKeys) keysLeft();
+    }, [checksKeys, keysLeft]);
+    const [saving, setSaving] = useState(false);
+    const [stopped, setStopped] = useState<'keysNotSaved' | 'notChecked'>();
+    const notice = loss ?? (savedSince ? undefined : stopped);
+    const handleLogout = async () => {
+      if (checksKeys && notice === undefined) {
+        setSaving(true);
+        const left = await keysLeft();
+        // Canceled meanwhile.
+        if (!alive()) return;
+        setSaving(false);
+        if (left !== 0) {
+          setStopped(left === undefined ? 'notChecked' : 'keysNotSaved');
+          return;
+        }
+      }
+      logout().catch(() => undefined);
+    };
+    const busy = saving || ongoingLogout;
     return (
       <Dialog variant="Surface" ref={ref} tabIndex={-1} data-testid="logout-dialog">
         <Header
@@ -77,32 +131,39 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
           </Box>
         </Header>
         <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-          {loss === 'unverified' && (
+          {notice === 'unverified' && (
             <InfoCard
               variant="Critical"
               title="Unverified Device"
               description="Verify your device before logging out to save your encrypted messages."
             />
           )}
-          {loss === 'noRecovery' && (
+          {notice === 'noRecovery' && (
             <InfoCard
               variant="Critical"
               title="Alert"
               description="Set up recovery before logging out to avoid losing access to your encrypted messages."
             />
           )}
-          {loss === 'backupOff' && (
+          {notice === 'backupOff' && (
             <InfoCard
               variant="Critical"
               title="No Message Backup"
               description="The keys of your encrypted messages are only on this device. Export them in Settings > Devices before logging out to avoid losing access to these messages."
             />
           )}
-          {loss === 'keysNotSaved' && (
+          {notice === 'keysNotSaved' && (
             <InfoCard
               variant="Critical"
               title="Message Keys Not Saved Yet"
-              description="Some keys of your encrypted messages have not reached your message backup yet. If you log out now, you may lose access to these messages. Dirac keeps saving them while it is open."
+              description={keysNotSavedText(keyBackup?.waiting ?? 0)}
+            />
+          )}
+          {notice === 'notChecked' && (
+            <InfoCard
+              variant="Critical"
+              title="Message Keys Not Checked"
+              description="Dirac could not check whether all keys of your encrypted messages are in your message backup. If you log out now, you may lose access to some of these messages."
             />
           )}
           {savedSince && (
@@ -115,7 +176,11 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
           {unresolvedDeletion(deletion) ? (
             <DeletionNotKnown who={account} page={deletion === 'onProviderPage'} since="working" />
           ) : (
-            <Text priority="400">You’re about to log out. Are you sure?</Text>
+            <Text priority="400" role="status">
+              {saving
+                ? 'Saving the last keys of your encrypted messages…'
+                : 'You’re about to log out. Are you sure?'}
+            </Text>
           )}
           {logoutState.status === AsyncStatus.Error && (
             <Text style={{ color: color.Critical.Main }} size="T300">
@@ -125,9 +190,9 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
           <Box direction="Column" gap="200">
             <Button
               variant="Critical"
-              onClick={() => logout().catch(() => undefined)}
-              disabled={ongoingLogout}
-              before={ongoingLogout && <Spinner variant="Critical" fill="Solid" size="200" />}
+              onClick={handleLogout}
+              disabled={busy}
+              before={busy && <Spinner variant="Critical" fill="Solid" size="200" />}
             >
               <Text size="B400">Logout</Text>
             </Button>

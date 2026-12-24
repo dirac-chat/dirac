@@ -7,10 +7,16 @@ use dirac_protocol::{
     crypto::{
         BackupDeletion, BackupDeletionPlan, BackupInfo, BackupToDelete, EnableRecoveryParams,
         KeyBackup, KeyBackupState, KeyChangeParams, PartialBackupRestore, RecoverParams,
-        RecoveryKey, RestoreProgress, RestoredBackup,
+        RecoveryKey, RestoreProgress, RestoredBackup, WaitingKeys,
     },
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use eyeball::SharedObservable;
 use futures_util::{FutureExt, Stream, StreamExt, future, stream::select_all};
@@ -19,7 +25,8 @@ use matrix_sdk::{
         VerificationState,
         backups::{
             BackupDeletion as SdkDeletion, BackupRestore, BackupState, BackupToDelete as SdkBackup,
-            CurrentBackup, RestoreError, RestorePolicy, UploadState,
+            Backups, CurrentBackup, RestoreError, RestorePolicy, UploadState,
+            futures::SteadyStateError,
         },
         recovery::RecoveryState,
     },
@@ -33,6 +40,7 @@ use matrix_sdk::{
         time::Instant,
     },
     sleep::sleep,
+    timeout::timeout,
 };
 
 /// The custom value of the state store that holds the version of the backup
@@ -66,6 +74,15 @@ const UPLOAD_RETRY_WAITS: [Duration; 6] = [
     Duration::from_secs(120),
     Duration::from_secs(5 * 60),
 ];
+
+/// How long counting the room keys an upload left may take.
+const COUNT_LIMIT: Duration = Duration::from_secs(5);
+/// How long a user about to log out waits for the last room keys to reach the
+/// backup.
+#[cfg(not(test))]
+const BACK_UP_LIMIT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const BACK_UP_LIMIT: Duration = Duration::from_secs(1);
 
 use super::{
     Active,
@@ -119,26 +136,6 @@ fn backup_state(state: BackupState) -> KeyBackupState {
     }
 }
 
-/// What the upload task last said of the keys waiting, as the stream shows
-/// it. Whether the last upload failed is `Restoring::upload_failed`.
-#[derive(Default)]
-struct Upload {
-    waiting: u64,
-}
-
-impl Upload {
-    fn update(&mut self, state: &UploadState) {
-        match state {
-            UploadState::Uploading(counts) => {
-                self.waiting = counts.total.saturating_sub(counts.backed_up) as u64;
-            }
-            UploadState::Done => self.waiting = 0,
-            // Keys that failed to go up still wait.
-            UploadState::Error | UploadState::Idle => {}
-        }
-    }
-}
-
 /// Follows the upload of room keys to the backup for as long as the account
 /// is active. A failed upload is told once, followed at once by an idle
 /// state, and nothing tries it again until the next room key arrives: so a
@@ -149,7 +146,16 @@ impl Upload {
 pub(super) async fn upload_watch_task(active: Arc<Active>) {
     let backups = active.client.encryption().backups();
     let failed = &active.restoring.upload_failed;
-    let mut uploads = std::pin::pin!(backups.wait_for_steady_state().subscribe_to_progress());
+    let mut uploads = std::pin::pin!(
+        backups
+            .wait_for_steady_state()
+            .subscribe_to_progress()
+            .inspect(|state| {
+                if let Ok(state) = state {
+                    active.restoring.uploading(state);
+                }
+            })
+    );
     loop {
         match uploads.next().await {
             None => return,
@@ -197,9 +203,32 @@ pub(super) async fn upload_watch_task(active: Arc<Active>) {
     }
 }
 
-enum Change {
-    Upload(UploadState),
-    Other,
+/// Uploads every room key this device has to the backup in use. Whether all
+/// are in.
+async fn upload_keys(backups: &Backups) -> bool {
+    let mut states = std::pin::pin!(backups.state_stream());
+    loop {
+        match backups.wait_for_steady_state().await {
+            // A backup deleted here meanwhile takes no more keys.
+            Ok(()) => return backups.are_enabled().await,
+            Err(SteadyStateError::Lagged) => {}
+            // About to be in use, as right after a start.
+            Err(SteadyStateError::BackupDisabled)
+                if matches!(
+                    backups.state(),
+                    BackupState::Creating | BackupState::Enabling | BackupState::Resuming
+                ) =>
+            {
+                if states.next().await.is_none() {
+                    return false;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "not every room key could be backed up");
+                return false;
+            }
+        }
+    }
 }
 
 /// The one restore of the key backup that runs at a time, and the outcome of
@@ -217,6 +246,11 @@ pub struct Restoring {
     /// Whether the last upload of room keys to the backup failed, see
     /// `upload_watch_task`.
     upload_failed: SharedObservable<bool>,
+    /// The room keys not in the backup yet, as far as was found, see
+    /// `KeyBackup::waiting`.
+    waiting: SharedObservable<u64>,
+    /// How often an upload found every room key in the backup.
+    all_backed_up: AtomicU64,
     /// Whether a key backup was restored to its end in this sign-in, see
     /// `KeyBackup::restored`. Never goes back: what the automatic restore
     /// does afterwards (a new backup, a look that fails) is not shown.
@@ -301,6 +335,8 @@ impl Default for Restoring {
             availability_changed: Default::default(),
             looked: Default::default(),
             upload_failed: SharedObservable::new(false),
+            waiting: SharedObservable::new(0),
+            all_backed_up: Default::default(),
             complete: SharedObservable::new(false),
             nothing_due: SharedObservable::new(false),
             cut_short: Default::default(),
@@ -310,6 +346,22 @@ impl Default for Restoring {
 }
 
 impl Restoring {
+    /// What the upload task says of the room keys that wait.
+    fn uploading(&self, state: &UploadState) {
+        match state {
+            UploadState::Uploading(counts) => {
+                self.waiting
+                    .set_if_not_eq(counts.total.saturating_sub(counts.backed_up) as u64);
+            }
+            UploadState::Done => {
+                self.all_backed_up.fetch_add(1, Ordering::SeqCst);
+                self.waiting.set_if_not_eq(0);
+            }
+            // Keys that failed to go up still wait.
+            UploadState::Error | UploadState::Idle => {}
+        }
+    }
+
     pub(super) fn recovering(&self) -> Recovering<'_> {
         self.recovering.set_if_not_eq(true);
         Recovering(&self.recovering)
@@ -811,27 +863,12 @@ impl Active {
     pub(super) async fn key_backup_stream(&self, emitter: &Emitter) -> Result<()> {
         self.looked_at_keys();
         let backups = self.client.encryption().backups();
-        // The upload task's state, starting with the current one.
-        let uploads = backups
-            .wait_for_steady_state()
-            .subscribe_to_progress()
-            .filter_map(|state| async move { state.ok().map(Change::Upload) });
         let mut changes = select_all([
-            boxed(uploads),
-            boxed(
-                self.restoring
-                    .availability
-                    .subscribe()
-                    .map(|_| Change::Other),
-            ),
-            boxed(
-                self.restoring
-                    .recovery_error
-                    .subscribe()
-                    .map(|_| Change::Other),
-            ),
-            boxed(backups.state_stream().map(|_| Change::Other)),
-            boxed(self.restoring.status.subscribe().map(|_| Change::Other)),
+            boxed(self.restoring.waiting.subscribe().map(|_| ())),
+            boxed(self.restoring.availability.subscribe().map(|_| ())),
+            boxed(self.restoring.recovery_error.subscribe().map(|_| ())),
+            boxed(backups.state_stream().map(|_| ())),
+            boxed(self.restoring.status.subscribe().map(|_| ())),
             boxed(
                 select_all([
                     self.restoring.upload_failed.subscribe(),
@@ -839,13 +876,12 @@ impl Active {
                     self.restoring.nothing_due.subscribe(),
                     self.restoring.recovering.subscribe(),
                 ])
-                .map(|_| Change::Other),
+                .map(|_| ()),
             ),
         ]);
         // Known before anything is shown: a start of the app never shows a
         // device that has its keys as one that is fetching them.
         self.load_restored().await;
-        let mut upload = Upload::default();
         let mut last = None;
         loop {
             let restore = self.restoring.status.get();
@@ -856,7 +892,7 @@ impl Active {
             });
             let value = KeyBackup {
                 state: backup_state(backups.state()),
-                waiting: upload.waiting,
+                waiting: self.restoring.waiting.get(),
                 upload_failed: self.restoring.upload_failed.get(),
                 restore: self.restoring.shown(backups.state()),
                 restored: self.restoring.complete.get(),
@@ -877,11 +913,61 @@ impl Active {
                 emitter.snap(&value);
                 last = Some(value);
             }
-            match changes.next().await {
-                Some(Change::Upload(state)) => upload.update(&state),
-                Some(Change::Other) => {}
-                None => return Ok(()),
+            if changes.next().await.is_none() {
+                return Ok(());
             }
+        }
+    }
+
+    /// Uploads the room keys that are not in the backup yet and waits for it,
+    /// `BACK_UP_LIMIT` at most. A key made here, for the first message in a
+    /// room say, otherwise goes up only with a later sync.
+    pub(super) async fn back_up_keys(&self) -> Result<WaitingKeys> {
+        let backups = self.client.encryption().backups();
+        if let Ok(true) = timeout(upload_keys(&backups), BACK_UP_LIMIT).await {
+            self.restoring.waiting.set_if_not_eq(0);
+            return Ok(WaitingKeys { waiting: 0 });
+        }
+        let before = self.restoring.all_backed_up.load(Ordering::SeqCst);
+        let mut waiting = timeout(self.count_waiting_keys(), COUNT_LIMIT)
+            .await
+            .map_err(|_| BackendError::internal("counting the message keys took too long"))??;
+        // Without a backup in use, none is on its way there.
+        if backups.are_enabled().await {
+            self.restoring.waiting.set_if_not_eq(waiting);
+        }
+        // The upload came to its end while they were counted.
+        if self.restoring.all_backed_up.load(Ordering::SeqCst) != before {
+            self.restoring.waiting.set_if_not_eq(0);
+            waiting = 0;
+        }
+        Ok(WaitingKeys { waiting })
+    }
+
+    /// How many room keys the crypto store holds that are not in the backup.
+    /// The SDK gives no such count: its export passes every key through the
+    /// choice of what to export, and nothing is exported. It reads the whole
+    /// store, so only what an upload left is counted this way.
+    async fn count_waiting_keys(&self) -> Result<u64> {
+        let mut waiting = 0;
+        let mut read = false;
+        let export = self
+            .client
+            .encryption()
+            .export_room_keys_to_string_with(
+                |_, _| {
+                    read = true;
+                    future::ready(Err("only counted".to_owned()))
+                },
+                |key| {
+                    waiting += u64::from(!key.backed_up());
+                    false
+                },
+            )
+            .await;
+        match export {
+            Err(error) if !read => Err(error).context("counting the message keys"),
+            _ => Ok(waiting),
         }
     }
 
@@ -1868,6 +1954,9 @@ mod tests {
         told: Value,
         /// Whether the encryption setup of a start waits for its answer.
         set_up_held: bool,
+        /// Whether room keys for the backup are refused, or not answered.
+        keys_refused: bool,
+        keys_held: bool,
     }
 
     type Held = Arc<std::sync::Mutex<Holds>>;
@@ -1891,8 +1980,21 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+        if path == "v3/room_keys/keys" && method == "PUT" {
+            while held.lock().unwrap().keys_held {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let mut held = held.lock().unwrap();
         Some(match (method, path) {
+            ("PUT", "v3/room_keys/keys") if held.keys_refused => {
+                (403, json!({ "errcode": "M_FORBIDDEN", "error": "not now" }))
+            }
+            ("PUT", "v3/room_keys/keys") => (200, json!({ "count": 1, "etag": "1" })),
+            ("DELETE", "v3/room_keys/version/1") => {
+                held.backup = None;
+                (200, json!({}))
+            }
             // Made, or signed by the identity.
             ("POST", "v3/room_keys/version") | ("PUT", "v3/room_keys/version/1") => {
                 let mut backup = received.body.clone();
@@ -2059,6 +2161,95 @@ mod tests {
             assert!(device.unwrap().is_some());
         }
         task.abort();
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Has the crypto store take in a new room key, as one made for a first
+    /// message is: nothing uploads it at once.
+    async fn new_room_key(active: &Active) {
+        use matrix_sdk::ruma::{device_id, room_id, user_id};
+        use matrix_sdk_base::crypto::{
+            olm::{InboundGroupSession, SenderData},
+            types::EventEncryptionAlgorithm,
+            vodozemac::{
+                Curve25519PublicKey, Curve25519SecretKey, Ed25519SecretKey,
+                megolm::{GroupSession, SessionConfig},
+            },
+        };
+
+        let signing_key = Ed25519SecretKey::new().public_key();
+        let key = InboundGroupSession::new(
+            Curve25519PublicKey::from(&Curve25519SecretKey::new()),
+            signing_key,
+            room_id!("!vault:example.org"),
+            &GroupSession::new(SessionConfig::version_1()).session_key(),
+            SenderData::sender_verified(
+                user_id!("@me:example.org"),
+                device_id!("DEVICE"),
+                signing_key,
+            ),
+            None,
+            EventEncryptionAlgorithm::MegolmV1AesSha2,
+            None,
+            false,
+        )
+        .unwrap();
+        let machine = active.client.olm_machine_for_testing().await;
+        machine
+            .as_ref()
+            .unwrap()
+            .store()
+            .import_exported_room_keys(vec![key.export().await], |_, _| {})
+            .await
+            .unwrap();
+    }
+
+    /// A user about to log out hears how many room keys are not in the
+    /// backup, whether the homeserver refuses them or does not answer, and
+    /// the stream says the same until they are in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_room_keys_an_upload_leaves_are_counted() {
+        let (account, dir, log, held) = backed_up(json!({})).await;
+        let (account, active) = auth::tests::restarted(account, &dir).await;
+        known(&active, &log).await;
+        let waiting = || active.restoring.waiting.get();
+        let back_up = async || {
+            tokio::time::timeout(WAIT, active.back_up_keys())
+                .await
+                .expect("an answer whatever the homeserver does")
+                .unwrap()
+                .waiting
+        };
+
+        held.lock().unwrap().keys_refused = true;
+        new_room_key(&active).await;
+        assert_eq!(back_up().await, 1, "refused");
+        assert_eq!(waiting(), 1);
+        held.lock().unwrap().keys_refused = false;
+        assert_eq!(back_up().await, 0, "taken");
+        assert_eq!(waiting(), 0);
+
+        held.lock().unwrap().keys_held = true;
+        new_room_key(&active).await;
+        assert_eq!(back_up().await, 1, "not answered");
+        assert_eq!(waiting(), 1);
+        held.lock().unwrap().keys_held = false;
+        until(&log, "the key goes up by itself", || waiting() == 0).await;
+        assert_eq!(back_up().await, 0);
+
+        // Without a backup, the keys are left, and not shown as on their way.
+        active
+            .client
+            .encryption()
+            .backups()
+            .disable()
+            .await
+            .unwrap();
+        assert_eq!(back_up().await, 2, "no backup in use");
+        assert_eq!(waiting(), 0);
+
         drop(active);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);

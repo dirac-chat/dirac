@@ -1169,6 +1169,7 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   );
   backend.handle('devices.linkSupport', () => null);
   backend.handle('devices.accountManagement', () => ({ remove: {}, unreachable: false }));
+  backend.handle('crypto.backUpKeys', () => ({ waiting: 0 }));
   backend.handle('crypto.backupInfo', () => ({
     version: '3',
     count: 4821,

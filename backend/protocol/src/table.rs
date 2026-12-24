@@ -692,6 +692,12 @@ commands! {
     /// The homeserver's latest key backup, and whether this device's key
     /// opens it and it is trusted.
     "crypto.backupInfo" => CryptoBackupInfo(Empty) -> BackupInfo, Account;
+    /// Uploads the room keys of this device that are not in the backup yet,
+    /// for a user about to log out, and says how many are left: 0 once all
+    /// are in. Answers after a few seconds at most, whatever the homeserver
+    /// does; what is left then goes on uploading, and the `keyBackup` stream
+    /// shows how much it is.
+    "crypto.backUpKeys" => CryptoBackUpKeys(Empty) -> WaitingKeys, Account;
     /// Fetches every room key the homeserver's current backup holds, also of
     /// rooms the account is no longer in, and imports those this device
     /// lacks; the `keyBackup` stream shows how far it has come, by room key.

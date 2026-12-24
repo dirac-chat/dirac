@@ -843,6 +843,64 @@ try {
     await done();
   }
 
+  // --- Logging out right after writing: the last keys go to the backup as the
+  // dialog opens, logging out waits for them, and what is left is said first.
+  {
+    const { page, done } = await open({ page: 'GeneralPage' });
+    const { ask, confirm, cancel } = logout(page);
+    const harness = (name, ...args) =>
+      page.evaluate(([method, given]) => window.settingsHarness[method](...given), [name, args]);
+    const removed = async () => (await sent(page, 'accounts.remove')).length;
+    const backUps = async () => (await sent(page, 'crypto.backUpKeys')).length;
+    const waits = page.getByText('Saving the last keys of your encrypted messages…');
+    // Keys wait that nobody was told of yet, and the homeserver is slow.
+    await harness('hold', 'crypto.backUpKeys');
+    await harness('leaveKeys', 3);
+    await ask.click();
+    await confirm.waitFor();
+    // The upload starts as the dialog opens.
+    await eventually(async () => (await backUps()) > 0, true);
+    await confirm.click();
+    await waits.waitFor();
+    // Canceled while it waits, nothing logs out later.
+    await cancel.click();
+    await confirm.waitFor({ state: 'detached' });
+    await harness('release', 'crypto.backUpKeys');
+    await eventually(() => page.evaluate(() => window.settingsHarness.keysWaiting()), 3);
+    assert.equal(await removed(), 0, 'canceled');
+
+    // What is left is said, with its number, and the next press goes ahead.
+    await harness('changeKeyBackup', { waiting: 0 });
+    await harness('hold', 'crypto.backUpKeys');
+    await ask.click();
+    await confirm.click();
+    await waits.waitFor();
+    await harness('release', 'crypto.backUpKeys');
+    await page.getByText('3 keys of your encrypted messages have not reached').waitFor();
+    assert.equal(await removed(), 0, 'told first');
+    await fail(page, 'accounts.remove', 'Not now');
+    await confirm.click();
+    await eventually(removed, 1);
+    await cancel.click();
+
+    // Not known: said as well.
+    await harness('leaveKeys', undefined);
+    await harness('changeKeyBackup', { waiting: 0 });
+    await fail(page, 'crypto.backUpKeys', 'No answer');
+    await ask.click();
+    await confirm.click();
+    await page.getByText('Message Keys Not Checked').waitFor();
+    assert.equal(await removed(), 1);
+    await cancel.click();
+
+    // Nothing is left: one press logs out.
+    await fail(page, 'crypto.backUpKeys');
+    await ask.click();
+    await confirm.click();
+    await eventually(removed, 2);
+    await done();
+  }
+
   // --- Deleting the account: asked once more, with the messages or without.
   for (const erase of [false, true]) {
     const { page, done } = await open({

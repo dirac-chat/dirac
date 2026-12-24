@@ -1155,8 +1155,8 @@ value: JsonValue, };
  */
 export type KeyBackup = { state: KeyBackupState,
 /**
- * Room keys of this device that are not in the backup yet, while they
- * are being uploaded; 0 once all are in.
+ * Room keys of this device that are not in the backup yet, as the last
+ * upload or `crypto.backUpKeys` found; 0 once all are in.
  */
 waiting: number,
 /**
@@ -3766,6 +3766,15 @@ export type VerificationPhase = "requested" | "ready" | "compare" | "confirmed" 
 
 export type VirtualItem = { "t": "dateDivider", ts: number, } | { "t": "readMarker" } | { "t": "timelineStart" };
 
+/**
+ * What `crypto.backUpKeys` left.
+ */
+export type WaitingKeys = {
+/**
+ * The room keys of this device that are not in the backup.
+ */
+waiting: number, };
+
 export type WarmParams = { roomId: string,
 /**
  * What the timeline will be opened with; see `TimelineParams`.
@@ -3914,6 +3923,7 @@ export interface Commands {
   'crypto.deleteBackup': { params: BackupToDelete; result: BackupDeletion };
   'crypto.setUpBackup': { params: RecoverParams; result: null };
   'crypto.backupInfo': { params: Empty; result: BackupInfo };
+  'crypto.backUpKeys': { params: Empty; result: WaitingKeys };
   'crypto.restoreBackup': { params: Empty; result: RestoredBackup };
   'crypto.exportKeys': { params: ExportKeysParams; result: ExportedKeys };
   'crypto.importKeys': { params: ImportKeysParams; result: ImportedKeys };
@@ -4109,6 +4119,7 @@ export const COMMANDS = {
   'crypto.deleteBackup': { scope: 'account' },
   'crypto.setUpBackup': { scope: 'account' },
   'crypto.backupInfo': { scope: 'account' },
+  'crypto.backUpKeys': { scope: 'account' },
   'crypto.restoreBackup': { scope: 'account' },
   'crypto.exportKeys': { scope: 'account' },
   'crypto.importKeys': { scope: 'account' },

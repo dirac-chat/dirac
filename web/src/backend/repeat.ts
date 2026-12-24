@@ -167,6 +167,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   // Made to be asked again after a call that failed once the backup was made.
   'crypto.setUpBackup': 'repeat',
   'crypto.backupInfo': 'read',
+  'crypto.backUpKeys': 'repeat',
   'crypto.restoreBackup': 'repeat',
   'crypto.exportKeys': 'read',
   'crypto.importKeys': 'repeat',

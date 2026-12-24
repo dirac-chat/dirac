@@ -6,7 +6,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Encryption
 
-- Logging out warns you when keys of your encrypted messages have not reached your message backup yet, and tells you once they have. It also warns you when your account has no message backup. Dirac said nothing, and the messages could be lost for good.
+- Logging out first saves the last keys of your encrypted messages to your message backup, as of a message you wrote a moment ago, and waits for that, about ten seconds at most. If some are left, Dirac says how many before it logs you out, and tells you once they are saved. It also warns you when your account has no message backup. Dirac said nothing, and the messages could be lost for good.
 - An encrypted message that is damaged says so. It said that its key had not arrived yet, which no key could change.
 - Recent mentions in an encrypted room say how many messages could not be decrypted, and so may mention you without being listed. The list said that there were no mentions.
 - Setting up recovery in a window that had not heard yet that it was set up in another window or on another device no longer replaces the Recovery Key you saved there. It says that recovery is already set up.

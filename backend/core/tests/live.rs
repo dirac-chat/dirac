@@ -66,6 +66,9 @@ mod key_ahead;
 #[path = "live/counted.rs"]
 mod counted;
 
+// The keys of what is written right before a device logs out.
+#[path = "live/last_keys.rs"]
+mod last_keys;
 #[path = "live/restarts.rs"]
 mod restarts;
 // What the homeserver did not take before Dirac was closed.
@@ -2882,6 +2885,15 @@ async fn diary(ui: &mut Ui, account: &str) -> String {
 /// Makes an encrypted room, writes `body` in it and waits a few syncs for
 /// the key of the message to reach the backup. Returns the room's ID.
 async fn note(ui: &mut Ui, account: &str, body: &str) -> String {
+    let room_id = write_note(ui, account, body).await;
+    // The key of the message reaches the backup with a sync or two.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    room_id
+}
+
+/// Makes an encrypted room and writes `body` in it. Returns the room's ID as
+/// soon as the message is sent.
+async fn write_note(ui: &mut Ui, account: &str, body: &str) -> String {
     let room_id = ui
         .request::<p::RoomCreate>(
             Some(account),
@@ -2929,8 +2941,6 @@ async fn note(ui: &mut Ui, account: &str, body: &str) -> String {
             .map(|_| ())
     })
     .await;
-    // The key of the message reaches the backup with a sync or two.
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     room_id
 }
 

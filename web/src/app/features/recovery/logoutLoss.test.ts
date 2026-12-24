@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { logoutLoss } from './logoutLoss';
+import { keysNotSavedText, logoutLoss } from './logoutLoss';
 
 const saved = { waiting: 0, uploadFailed: false, backupAvailable: true };
 
@@ -22,6 +22,12 @@ test('keys that did not reach the backup go with the device', () => {
   const session = { recovery: 'enabled' } as const;
   assert.equal(logoutLoss(session, { ...saved, uploadFailed: true }, false), 'keysNotSaved');
   assert.equal(logoutLoss(session, { ...saved, waiting: 120 }, false), 'keysNotSaved');
+});
+
+test('the keys that are left are counted, if their number is known', () => {
+  assert.match(keysNotSavedText(1), /^1 key of your encrypted messages has not reached/);
+  assert.match(keysNotSavedText(12), /^12 keys of your encrypted messages have not reached/);
+  assert.match(keysNotSavedText(0), /^Some keys of your encrypted messages have not reached/);
 });
 
 test('without a message backup every key goes with the device', () => {

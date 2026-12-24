@@ -3,6 +3,14 @@ import { KeyBackup, Session } from '../../../backend/protocol.gen';
 /** Why encrypted messages may be lost with this device's keys, if they may. */
 export type LogoutLoss = 'unverified' | 'noRecovery' | 'backupOff' | 'keysNotSaved';
 
+/** What logging out would lose while `waiting` keys are not in the backup. */
+export const keysNotSavedText = (waiting: number): string => {
+  let keys = 'Some keys of your encrypted messages have';
+  if (waiting === 1) keys = '1 key of your encrypted messages has';
+  if (waiting > 1) keys = `${waiting} keys of your encrypted messages have`;
+  return `${keys} not reached your message backup yet. If you log out now, you may lose access to these messages. Dirac keeps saving them while it is open.`;
+};
+
 /**
  * What the account's encrypted messages depend on after this device is gone:
  * recovery, which this device may not have opened or the account may not have

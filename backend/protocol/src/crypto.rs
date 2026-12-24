@@ -183,8 +183,8 @@ pub struct ImportedKeys {
 #[serde(rename_all = "camelCase")]
 pub struct KeyBackup {
     pub state: KeyBackupState,
-    /// Room keys of this device that are not in the backup yet, while they
-    /// are being uploaded; 0 once all are in.
+    /// Room keys of this device that are not in the backup yet, as the last
+    /// upload or `crypto.backUpKeys` found; 0 once all are in.
     pub waiting: u64,
     /// The last upload failed. It is tried again when new keys arrive.
     pub upload_failed: bool,
@@ -288,6 +288,15 @@ pub struct BackupInfo {
     /// Whether Set Up Message Backup made this backup and stopped before its
     /// key was saved to recovery: setting it up again finishes that.
     pub setup_unfinished: bool,
+}
+
+/// What `crypto.backUpKeys` left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingKeys {
+    /// The room keys of this device that are not in the backup.
+    pub waiting: u64,
 }
 
 /// What `crypto.restoreBackup` did, counted in room keys.

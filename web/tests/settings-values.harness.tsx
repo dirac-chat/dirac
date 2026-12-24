@@ -340,6 +340,12 @@ const keyBackup = backend.value(
     backupAvailable: true,
   }
 );
+/** What a try to back the keys up finds left, if not what the stream shows. */
+let keysLeft: number | undefined;
+answer('crypto.backUpKeys', () => {
+  if (keysLeft !== undefined) keyBackup.set({ ...keyBackup.get(), waiting: keysLeft });
+  return { waiting: keyBackup.get().waiting };
+});
 exposeMockBackend(backend);
 
 /** Media at the homeserver's own addresses, which a new avatar must have. */
@@ -391,6 +397,12 @@ const settingsHarness = {
   changeAccount,
   /** What becomes of the message keys on their way to the backup. */
   changeKeyBackup: (change: Partial<KeyBackup>) => keyBackup.set({ ...keyBackup.get(), ...change }),
+  /** Has `left` keys wait that the stream tells of only once they are asked about. */
+  leaveKeys: (left: number | undefined) => {
+    keysLeft = left;
+  },
+  /** How many keys wait, as the stream shows. */
+  keysWaiting: () => keyBackup.get().waiting,
   /** The files the page gave the backend to upload. */
   uploads: () =>
     [...backend.staged].map(([id, file]) => ({ id, type: file.type, size: file.size })),
