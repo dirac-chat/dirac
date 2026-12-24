@@ -13336,11 +13336,15 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     // it holds back for a while, once it holds them.
     let edits_seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let held = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    const CLOSED: &str = "the minutes are in the folder";
     const HELD: &str = "(held) the slides are in the shared folder";
     // A message held, then refused once with an error that leaves open
     // whether the homeserver has it.
     let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The message under way as the backend closes, until the test lets it go.
+    let closing = support::Hold::new("the message sent before the close");
     let proxy = {
+        let closing = closing.clone();
         let refuse_edits = refuse_edits.clone();
         let edits_seen = edits_seen.clone();
         let held = held.clone();
@@ -13348,6 +13352,9 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
         Proxy::start(&homeserver, move |seen| {
             if seen.method != "PUT" || !seen.path.contains("/send/m.room.message/") {
                 return Verdict::Forward;
+            }
+            if seen.body["body"] == CLOSED {
+                return closing.request();
             }
             if let Some(new) = seen.body.get("m.new_content") {
                 edits_seen
@@ -13716,13 +13723,10 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
 
     // Closed while its message is on its way: the edit was kept, shows again
     // once the backend runs again, and follows the message.
-    const CLOSED: &str = "(held) the minutes are in the folder";
+    closing.arm();
     ui.request::<p::TimelineSend>(Some(&kim), send(CLOSED))
         .await;
-    ui.until("the fourth message to be on its way", |_| {
-        held_now(&held, CLOSED).then_some(())
-    })
-    .await;
+    closing.caught().await;
     let waiting = ui
         .wait(timeline, "the fourth message's echo", on_its_way(CLOSED))
         .await;
@@ -13737,6 +13741,8 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     drop(ui);
     backend.shutdown().await;
     drop(backend);
+    // It goes on after the close, and the stores stay open until it is done.
+    closing.release();
     support::assert_closed(&dir, "the backend closed while its message was on its way").await;
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
