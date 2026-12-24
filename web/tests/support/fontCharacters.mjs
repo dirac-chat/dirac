@@ -68,17 +68,31 @@ export const fontCharacters = (/** @type {Buffer} */ font) => {
       const groups = map.readUInt32BE(at + 12);
       for (let group = 0; group < groups; group += 1) {
         const from = at + 16 + group * 12;
+        const first = map.readUInt32BE(from);
         const last = map.readUInt32BE(from + 4);
-        for (let code = map.readUInt32BE(from); code <= last; code += 1) drawn.add(code);
+        const glyph = map.readUInt32BE(from + 8);
+        for (let code = first; code <= last; code += 1) {
+          if (glyph + code - first !== 0) drawn.add(code);
+        }
       }
     } else if (format === 4) {
       const segments = map.readUInt16BE(at + 6) / 2;
       const ends = at + 14;
       const starts = ends + segments * 2 + 2;
+      const deltas = starts + segments * 2;
+      const offsets = deltas + segments * 2;
       for (let segment = 0; segment < segments; segment += 1) {
+        const first = map.readUInt16BE(starts + segment * 2);
         const last = map.readUInt16BE(ends + segment * 2);
-        for (let code = map.readUInt16BE(starts + segment * 2); code <= last; code += 1) {
-          if (code !== 0xffff) drawn.add(code);
+        const delta = map.readUInt16BE(deltas + segment * 2);
+        // Counted from where it stands itself, to the segment's list of glyphs.
+        const listed = offsets + segment * 2;
+        const offset = map.readUInt16BE(listed);
+        for (let code = first; code <= last; code += 1) {
+          let glyph = offset ? map.readUInt16BE(listed + offset + (code - first) * 2) : code;
+          if (!offset || glyph !== 0) glyph = (glyph + delta) & 0xffff;
+          // Glyph 0 is what a font shows for a character it lacks.
+          if (code !== 0xffff && glyph !== 0) drawn.add(code);
         }
       }
     } else if (format !== 14) {

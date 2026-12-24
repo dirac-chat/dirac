@@ -27,7 +27,9 @@ test('the range of the emoji font is what the font draws', () => {
   });
   const hex = (codes) => codes.map((code) => `U+${code.toString(16).toUpperCase()}`);
   const drawn = fontCharacters(readFileSync(new URL(file, web)));
-  // As a check of the reader itself: a thumb, a digit of a keycap, and no letter.
-  assert.ok(drawn.includes(0x1f44d) && drawn.includes(0x31) && !drawn.includes(0x41));
+  // As a check of the reader itself: a thumb, a digit of a keycap, and no
+  // letter, nor a tick, which the font's map names and gives no glyph.
+  assert.ok(drawn.includes(0x1f44d) && drawn.includes(0x31));
+  assert.ok(!drawn.includes(0x41) && !drawn.includes(0x2713));
   assert.deepEqual(hex(said), hex(drawn));
 });
