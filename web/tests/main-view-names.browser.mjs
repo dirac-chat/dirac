@@ -186,6 +186,8 @@ await mainViewSuite((check) => {
   for (const phone of [false, true]) {
     const where = phone ? 'phone' : 'desktop';
     check(`on the notifications page: ${where}`, { at, phone }, async (view) => {
+      // They come into the open room, and the page has only what is unread.
+      await view.world('hold', 'timeline.markRead');
       await start(view);
       const { page } = view;
       // Someone the member list does not have, called as a member is.
