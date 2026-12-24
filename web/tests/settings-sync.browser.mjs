@@ -15,6 +15,7 @@
 
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { answerConfig } from './support/clientConfig.mjs';
 import { faultProxy } from './support/faultProxy.mjs';
 import { device, eventually, goOnUnverified, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { closeSettings, logOut, openPage, openSettings } from './support/openSettings.mjs';
@@ -70,16 +71,13 @@ const looksOf = (page) => page.evaluate(() => /** @type {any} */ (window).looks)
 const openDevice = async (name) => {
   const proxy = await faultProxy(homeserver);
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  await context.route('**/config.json', (route) =>
-    route.fulfill({
-      json: {
-        defaultHomeserver: 0,
-        homeserverList: [proxy.url],
-        allowCustomHomeservers: false,
-        hashRouter: { enabled: true, basename: '/' },
-      },
-    })
-  );
+  // Not by a route, which WebKit asks only for some of the requests.
+  await answerConfig(context, {
+    defaultHomeserver: 0,
+    homeserverList: [proxy.url],
+    allowCustomHomeservers: false,
+    hashRouter: { enabled: true, basename: '/' },
+  });
   await context.addInitScript(recordLooks);
   const tab = async () => {
     const page = await context.newPage();

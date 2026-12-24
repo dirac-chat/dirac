@@ -29,6 +29,8 @@
 // private address), then with DIRAC_SERVER_CALLS=direct and with
 // DIRAC_SERVER_CALLS=off. DIRAC_TEST_SFU_PATH is the path the media server is
 // under (/livekit/sfu; empty: at its own address, as its JWT service names it).
+// What the server asked the homeserver, by kind and by step, is counted and
+// listed as well, so that two builds can be compared.
 
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -74,9 +76,20 @@ const PATIENCE = { timeout: 60_000 };
 const sfuPath = process.env.DIRAC_TEST_SFU_PATH ?? '/livekit/sfu';
 const rtc = await startRtcProxy({ homeserver, focus, port: 0, frontJwt: true, sfuPath });
 const rtcUrl = `http://127.0.0.1:${rtc.port}`;
+/** What the homeserver was asked: `kind` is the method and the path without its names. */
+const asked = [];
+const kindOf = (method, path) =>
+  `${method} ${decodeURIComponent(path.split('?')[0])
+    .replace(/\/(_matrix\/(?:client\/(?:v1\/)?)?media\/(?:v\d\/)?\w+)\/.*/, '/$1/…')
+    .replace(/[!$@#][^/]+/g, (name) => `${name[0]}…`)
+    .replace(/\/(keyBackup|devices|room_keys\/version|filter|state\/[^/]+)\/[^/]+$/, '/$1/…')
+    .replace(/\/(send|sendToDevice|redact)\/([^/]+)\/.*/, '/$1/$2/…')}`;
 const front = await (async () => {
   const server = http.createServer(async (incoming, outgoing) => {
     const path = incoming.url ?? '/';
+    if (incoming.method !== 'OPTIONS') {
+      asked.push({ phase: recorder.phase, kind: kindOf(incoming.method, path) });
+    }
     const cors = { 'access-control-allow-origin': '*' };
     if (/\/preview_url(\?|$)/.test(path)) {
       outgoing.writeHead(200, { ...cors, 'content-type': 'application/json' });
@@ -606,7 +619,13 @@ const report = () => {
   const links = [
     ...new Map(elsewhere.map((entry) => [`${entry.tag} ${entry.url}`, entry])).values(),
   ];
-  return { server: ownTarget, steps, hosts, webrtc, links };
+  /** @type {Record<string, Record<string, number>>} */
+  const requests = {};
+  asked.forEach(({ phase, kind }) => {
+    requests[kind] ??= {};
+    requests[kind][phase] = (requests[kind][phase] ?? 0) + 1;
+  });
+  return { server: ownTarget, steps, hosts, webrtc, links, requests };
 };
 
 let findings;
@@ -640,6 +659,13 @@ findings.hosts.forEach((host) =>
     )}`
   )
 );
+console.log(`the homeserver was asked ${asked.length} times:`);
+Object.entries(findings.requests)
+  .sort(([a], [b]) => a.localeCompare(b))
+  .forEach(([kind, phases]) => {
+    const count = Object.values(phases).reduce((sum, one) => sum + one, 0);
+    console.log(`  ${String(count).padStart(4)}  ${kind}`);
+  });
 console.log('webrtc:');
 findings.webrtc.forEach((entry) => console.log(`  ${JSON.stringify(entry)}`));
 console.log('referenced elsewhere (links, pictures, frames):');

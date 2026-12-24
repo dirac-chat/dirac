@@ -38,7 +38,7 @@ const kept = () =>
     () => ({})
   );
 
-const { page, context, base, close, tail } = await openView(view, {
+const { page, context, base, close, tail, newContext } = await openView(view, {
   homeserver,
   account: accounts[0],
 });
@@ -116,7 +116,7 @@ try {
     await eventually(async () => (await level(page)) !== usual, PATIENCE);
     const synced = await level(page);
 
-    const other = await context.browser().newContext({ viewport: { width: 1280, height: 1000 } });
+    const other = await newContext({ viewport: { width: 1280, height: 1000 } });
     const second = await other.newPage();
     await signInToServer(second, base);
     await second.evaluate(() => {
