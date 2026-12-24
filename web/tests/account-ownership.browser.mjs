@@ -97,6 +97,23 @@ function shown(page) {
 const showsAccount = (page, userId) =>
   page.waitForFunction((id) => document.documentElement.dataset.account === id, userId, PATIENCE);
 
+/**
+ * Makes the window a phone's or a computer's, and waits until the client has
+ * its new layout. It gets a new router with that, and an account switched to
+ * through the old one, in the moment between, changes the address only and
+ * never shows. The switch a test calls is replaced once the new one is in use.
+ */
+const resize = async (page, size) => {
+  const old = await page.evaluateHandle(() => window.diracSwitchAccount);
+  await page.setViewportSize(size);
+  await page.waitForFunction(
+    (before) =>
+      typeof window.diracSwitchAccount === 'function' && window.diracSwitchAccount !== before,
+    old,
+    PATIENCE
+  );
+};
+
 const run = async (context, page) => {
   mainPage = page;
   const a = await device(homeserver, first);
@@ -383,7 +400,7 @@ const run = async (context, page) => {
   await step('phone dialog across switch', async () => {
     // 4. The settings of a room open on a phone close with a switch to
     // another account, instead of opening again as that account.
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resize(page, { width: 390, height: 844 });
     await page.evaluate(
       (input) => window.diracSwitchAccount(input.account, { kind: 'room', roomId: input.hall }),
       { account: a.userId, hall }
@@ -404,7 +421,7 @@ const run = async (context, page) => {
       0,
       "the first account's room settings opened as the second account"
     );
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await resize(page, { width: 1280, height: 900 });
     // The list of Home stands beside the page once the wide layout is drawn.
     await page.getByRole('link', { name: 'Message Search', exact: true }).waitFor(PATIENCE);
   });
@@ -676,7 +693,7 @@ const run = async (context, page) => {
   });
 
   await step('Android Back dismisses recovery before an open settings editor', async () => {
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resize(page, { width: 390, height: 844 });
     try {
       await selectNotes();
       await notesTitle.waitFor(PATIENCE);
@@ -694,7 +711,7 @@ const run = async (context, page) => {
       assert.equal(await name.inputValue(), 'An unsaved room name');
     } finally {
       await holdAccount(null);
-      await page.setViewportSize({ width: 1280, height: 900 });
+      await resize(page, { width: 1280, height: 900 });
     }
   });
 
