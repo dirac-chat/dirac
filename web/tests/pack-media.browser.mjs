@@ -53,8 +53,9 @@ const selectFile = async (path) => {
 const save = page.getByRole('button', { name: 'Save', exact: true });
 /** What was chosen is in the pack, and can be saved with it. */
 const ready = () => save.and(page.locator(':enabled')).waitFor();
-/** Made smaller, as far as they could be. */
-const shrunk = () => page.getByText(/^(Made \d of 1|None could be made) smaller\.$/).waitFor();
+/** Compressed, as far as it could be. */
+const shrunk = () =>
+  page.getByText(/^(Picture updated\. Save to use the new file|No files changed)\.$/).waitFor();
 try {
   await page.goto(`${base}/tests/pack-media.html`);
   await page.waitForFunction(() => window.packTests);
@@ -113,7 +114,7 @@ try {
   assert.equal(await save.count(), 0);
   await run('reset');
   await run('mountPack', false, true);
-  const shrinkAll = page.getByRole('button', { name: 'Make all pictures smaller' });
+  const shrinkAll = page.getByRole('button', { name: 'Compress all pictures in this pack' });
   await page.getByText(':smile:').waitFor();
   assert.equal(await shrinkAll.count(), 0);
   await run('mountPack', true, true);
@@ -128,15 +129,19 @@ try {
   assert.equal(saved.images.smile.info['vendor.license'], 'CC0');
   const count = (await run('uploads')).length;
   await save.waitFor({ state: 'detached' });
+  assert.equal(await page.getByText(/^Picture updated/).count(), 0, 'still says to save');
   await shrinkAll.click();
-  await page.getByText('None could be made smaller.').waitFor();
+  await page.getByText('No files changed.').waitFor();
+  // Why is said at the picture, though there is nothing to save.
+  await page.getByText(/Compression wouldn’t save much space/).waitFor();
+  assert.equal(await save.count(), 0);
   assert.equal((await run('uploads')).length, count);
   // Nor from the file the homeserver has, where the browser kept none.
   await run('forget');
   requests = [];
   await shrinkAll.click();
   await eventually(() => requests.some(({ url }) => url.includes('/uploaded/')));
-  await page.getByText('None could be made smaller.').waitFor();
+  await page.getByText('No files changed.').waitFor();
   assert.equal((await run('uploads')).length, count);
   await run('reset');
   requests = [];

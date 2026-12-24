@@ -147,18 +147,19 @@ const prepare = async (
     signal.throwIfAborted();
     result.info = imageInfo(file, classification);
     if (!optimize) return result;
-    if (
-      classification.excluded ||
-      !['jpeg', 'png', 'gif', 'webp'].includes(classification.format)
-    ) {
-      return { ...result, reason: 'Original retained to preserve its format or embedded data' };
+    if (!['jpeg', 'png', 'gif', 'webp'].includes(classification.format)) {
+      return { ...result, reason: 'The format is not one to compress' };
+    }
+    if (classification.excluded) {
+      return { ...result, reason: 'Original retained to preserve its embedded data' };
     }
     const pixels = (classification.width ?? 0) * (classification.height ?? 0);
+    if (!pixels || (classification.animated && !classification.frameCount)) {
+      return { ...result, reason: 'The picture has no known size' };
+    }
     if (
-      !pixels ||
       pixels > PACK_MAX_PIXELS ||
-      (classification.animated &&
-        (!classification.frameCount || pixels * classification.frameCount > PACK_MAX_FRAME_PIXELS))
+      (classification.animated && pixels * (classification.frameCount ?? 0) > PACK_MAX_FRAME_PIXELS)
     ) {
       return { ...result, reason: 'Image exceeds safe decoding budget' };
     }

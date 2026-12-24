@@ -327,7 +327,7 @@ const CHECKS = {
     const { ui, run, asked, done } = await roomPack();
     await run('fail', 'upload');
     await ui.uploadImages([await picture('my bird.png')]);
-    await ui.says('Simulated upload failure');
+    await ui.says('The upload failed.');
     // An upload that failed leaves nothing to save.
     assert.equal(await ui.canSave(), false);
     await run('fail');

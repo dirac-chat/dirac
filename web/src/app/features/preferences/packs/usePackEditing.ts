@@ -15,7 +15,7 @@ import { PreparedPackMedia, preparePackMedia } from '../../../utils/media/prepar
 import { PackUploadSession } from '../../../utils/media/uploadPackMedia';
 import { getPackMedia, putPackMedia } from '../../../utils/pack-media-store';
 import { useAskUploadLimit } from '../../../hooks/useAskUploadLimit';
-import { reasonOf, useAct } from '../useAct';
+import { useAct } from '../useAct';
 import {
   PackDraft,
   Picture,
@@ -28,6 +28,7 @@ import {
   withAdded,
   withPicture,
 } from './draft';
+import { asSentence, failedBecause, keptBecause } from './reasons';
 
 /** A file on its way into a pack. */
 export type Upload = {
@@ -71,10 +72,26 @@ export const useUnsavedPacks = (): ((key: string) => boolean) => {
 
 const outcomeOf = ({ outcome, originalSize, file, reason }: PreparedPackMedia): string => {
   if (outcome === 'optimized') {
-    return `Made smaller, ${bytesToSize(originalSize)} to ${bytesToSize(file.size)}`;
+    return `File size reduced from ${bytesToSize(originalSize)} to ${bytesToSize(file.size)}`;
   }
-  if (outcome === 'efficient') return 'Small already';
-  return reason ? `Kept as it was: ${reason}` : 'Kept as it was';
+  if (outcome === 'efficient') return 'Compression wouldn’t save much space';
+  return reason ? `Skipped compression — ${keptBecause(reason)}` : 'Skipped compression';
+};
+
+/** Its message is for the user. */
+class Failure extends Error {}
+
+/** What came of compressing `total` pictures. */
+const resultOf = (total: number, changed: number, failed: number): string => {
+  const said: string[] = [];
+  if (changed > 0)
+    said.push(total === 1 ? 'Picture updated.' : `Updated ${changed} of ${total} pictures.`);
+  if (failed > 0) {
+    if (total === 1) said.push('Couldn’t process this picture.');
+    else said.push(`Couldn’t process ${failed} ${failed === 1 ? 'picture' : 'pictures'}.`);
+  }
+  if (changed > 0) said.push(`Save to use the new ${changed === 1 ? 'file' : 'files'}.`);
+  return said.length > 0 ? said.join(' ') : 'No files changed.';
 };
 
 /** How a pack is read and written where it is kept. */
@@ -167,7 +184,7 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
             withAdded(now, { id, name: getFileNameWithoutExt(file.name), image, outcome })
           );
         } catch (error) {
-          if (!signal.aborted) tell({ problem: reasonOf(error) });
+          if (!signal.aborted) tell({ problem: asSentence(failedBecause('upload', error)) });
         }
       };
       const cancel = () => {
@@ -183,10 +200,12 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
     [update, change, client, session, askLimit]
   );
 
-  // Making pictures smaller that are in the pack already.
+  // Compressing pictures that are in the pack already.
   const shrinking = useRef<AbortController>(undefined);
   const [shrunk, setShrunk] = useState<string>();
   const [busy, setBusy] = useState(false);
+  // Of those whose file stays: the draft goes when nothing in it is changed.
+  const [unchanged, setUnchanged] = useState<Record<string, string>>({});
   useEffect(() => () => shrinking.current?.abort(), []);
   const shrink = useCallback(
     async (pictures: Picture[]) => {
@@ -195,13 +214,21 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
       const { signal } = controller;
       shrinking.current = controller;
       setBusy(true);
+      setUnchanged({});
       const packUsage = kindOf(latest.current.draft.meta.usage) ?? 'both';
-      let smaller = 0;
+      let changed = 0;
+      const failedAs = (why: string) => {
+        signal.throwIfAborted();
+        return new Failure(why);
+      };
       const one = async ({ id, name, image }: Picture) => {
         const url = mxcUrlToHttp(client.media, image.url, true);
-        if (!url) throw new Error('its address is not one of a homeserver');
+        if (!url) throw new Failure('the picture’s address is invalid');
         const blob =
-          (await getPackMedia(image.url)) ?? (await downloadMedia(url, undefined, signal));
+          (await getPackMedia(image.url)) ??
+          (await downloadMedia(url, undefined, signal).catch((error) => {
+            throw failedAs(failedBecause('download', error));
+          }));
         signal.throwIfAborted();
         await putPackMedia(image.url, blob);
         const file = new File([blob], name, { type: blob.type || image.info?.mimetype });
@@ -211,16 +238,20 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
           signal,
         });
         if (prepared.file === file) {
-          changePicture(id, (now) => ({ ...now, outcome: outcomeOf(prepared) }));
+          setUnchanged((all) => ({ ...all, [id]: outcomeOf(prepared) }));
           return;
         }
-        const uploaded = await session.upload(client, prepared, {
-          controller,
-          authentication: true,
-          maxBytes: await askLimit(),
-        });
+        const uploaded = await session
+          .upload(client, prepared, {
+            controller,
+            authentication: true,
+            maxBytes: await askLimit(),
+          })
+          .catch((error) => {
+            throw failedAs(failedBecause('upload', error));
+          });
         signal.throwIfAborted();
-        smaller += 1;
+        changed += 1;
         changePicture(id, (now) => ({
           ...now,
           outcome: outcomeOf(prepared),
@@ -235,24 +266,21 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
       const wanted = pictures.filter((picture) => !picture.removed);
       try {
         for (let index = 0; index < wanted.length; index += 1) {
-          setShrunk(`Looking at picture ${index + 1} of ${wanted.length}`);
+          setShrunk(`Compressing picture ${index + 1} of ${wanted.length}…`);
           try {
             // eslint-disable-next-line no-await-in-loop
             await one(wanted[index]);
           } catch (error) {
             signal.throwIfAborted();
             failed += 1;
-            changePicture(wanted[index].id, (now) => ({
-              ...now,
-              outcome: `Could not be made smaller: ${reasonOf(error)}`,
-            }));
+            const { id } = wanted[index];
+            // Anything else is no reason a user can do something with.
+            const why = error instanceof Failure ? ` — ${error.message}` : '';
+            const problem = `Couldn’t process this picture${why}`;
+            setUnchanged((all) => ({ ...all, [id]: problem }));
           }
         }
-        const made =
-          smaller === 0
-            ? 'None could be made smaller'
-            : `Made ${smaller} of ${wanted.length} smaller`;
-        setShrunk(failed > 0 ? `${made}, ${failed} failed.` : `${made}.`);
+        setShrunk(resultOf(wanted.length, changed, failed));
       } catch {
         setShrunk(undefined);
       } finally {
@@ -263,6 +291,10 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
     [client, session, askLimit, changePicture]
   );
 
+  const forgetResults = useCallback(() => {
+    setShrunk(undefined);
+    setUnchanged({});
+  }, []);
   const save = () =>
     saving.run(async () => {
       const current = (await place.read()) ?? {};
@@ -270,21 +302,25 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
       assertPackEventSize(merged);
       await place.write(merged);
       update((now) => ({ ...now, draft: undefined, saved: { content: merged, over: content } }));
+      forgetResults();
     });
   const discard = useCallback(() => {
     clear();
+    forgetResults();
     update((now) => {
       now.uploads.forEach((one) => one.cancel());
       return { ...now, draft: undefined, uploads: [] };
     });
-  }, [clear, update]);
+  }, [clear, update, forgetResults]);
 
   const problems = draft.pictures.filter((one) => !one.removed && nameProblem(draft, one));
   let held: string | undefined;
   if (problems.length > 0) held = 'A name has to be changed first.';
   if (editing.uploads.some((one) => one.problem)) held = 'Some pictures were not uploaded.';
   else if (editing.uploads.length > 0) held = 'Pictures are still being uploaded.';
-  if (busy) held = 'Pictures are still being made smaller.';
+  if (busy) {
+    held = 'Compression is still running. You can stop it and save the changes so far.';
+  }
 
   return {
     draft,
@@ -296,8 +332,10 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
     changePicture,
     upload,
     shrink,
-    /** How far making pictures smaller is, or what came of it. */
+    /** How far compressing pictures is, or what came of it. */
     shrunk,
+    /** Why a picture's file stayed as it was, by the picture's ID. */
+    unchanged,
     shrinking: busy,
     stopShrinking: () => shrinking.current?.abort(),
     save,

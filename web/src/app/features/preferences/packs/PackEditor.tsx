@@ -115,7 +115,7 @@ function PictureFields({
       <span />
       <div>
         <Act disabled={shrinking || saving.busy} onClick={() => editing.shrink([picture])}>
-          Make it smaller
+          Compress picture
         </Act>
       </div>
     </div>
@@ -134,13 +134,13 @@ function PictureOfPack({
   const editable = useEditable();
   const [open, setOpen] = useState(false);
   const { id, name, image, removed, outcome } = picture;
-  const { draft, change, saving } = editing;
+  const { draft, change, saving, unchanged } = editing;
   const problem = nameProblem(draft, picture);
   const kind = kindOf(image.usage);
   const body = typeof image.body === 'string' ? image.body : undefined;
   const note = removed
     ? 'Goes when you save.'
-    : [kind && KIND_WORDS[kind], body, outcome].filter(Boolean).join(' · ');
+    : [kind && KIND_WORDS[kind], body, unchanged[id] ?? outcome].filter(Boolean).join(' · ');
   return (
     <Row
       before={
@@ -283,23 +283,26 @@ export function PackEditor({
       <Section title="Pictures" note={pictures(staying.length)}>
         {editable && (
           <Row
-            title={draft.pictures.length === 0 ? 'No pictures yet' : 'Add pictures'}
+            title={draft.pictures.length === 0 ? 'No pictures yet' : 'Manage pictures'}
             note={
-              editing.shrunk && (
+              editing.shrunk ? (
                 <Text as="span" size="T200" role="status">
                   {editing.shrunk}
                 </Text>
+              ) : (
+                staying.length > 0 &&
+                'Smaller files use less data. Pictures keep their proportions and animation but may lose detail.'
               )
             }
           >
             {editing.shrinking && <Act onClick={editing.stopShrinking}>Stop</Act>}
             {staying.length > 0 && !editing.shrinking && (
               <Act
-                label="Make all pictures smaller"
+                label="Compress all pictures in this pack"
                 disabled={saving.busy}
                 onClick={() => editing.shrink(staying)}
               >
-                Make smaller
+                Compress all
               </Act>
             )}
             <Act
