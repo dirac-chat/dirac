@@ -231,23 +231,29 @@ export const useKeptEdit = ({ account, draftId, item, editor, isMarkdown }: Kept
     };
   }, [item, isMarkdown]);
 
+  /** Writes the edit down as it is now, beside the others of its view. */
+  const writeLive = useCallback(() => {
+    const edit = held();
+    const others = without(latest.current.item);
+    keepLiveEditDrafts(draftId, edit ? [...others, edit] : others);
+  }, [draftId, held, without]);
+
   // The editor has the words now, whichever effect gave them to it.
   useEffect(() => {
     const edited = latest.current.item;
     if (itemId === undefined || !edited) return;
-    if (editOf(store.get(editsAtom), edited)) store.set(editsAtom, without(edited));
-  }, [itemId, store, editsAtom, without]);
+    if (!editOf(store.get(editsAtom), edited)) return;
+    store.set(editsAtom, without(edited));
+    // That took them out of the storage, too: the page may end before a key.
+    if (pageMayEndUnheard()) writeLive();
+  }, [itemId, store, editsAtom, without, writeLive]);
 
   /** The words changed. */
   const changed = useCallback(() => {
     if (!pageMayEndUnheard() || latest.current.item === undefined) return;
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      const edit = held();
-      const others = without(latest.current.item);
-      keepLiveEditDrafts(draftId, edit ? [...others, edit] : others);
-    }, LIVE_EDIT_MS);
-  }, [draftId, held, without]);
+    timer.current = window.setTimeout(writeLive, LIVE_EDIT_MS);
+  }, [writeLive]);
 
   const end = useCallback(() => {
     ended.current = true;
