@@ -4234,4 +4234,6 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
 }
 
 #[cfg(test)]
+mod many_rooms;
+#[cfg(test)]
 mod tests;

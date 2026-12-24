@@ -66,6 +66,9 @@ mod key_ahead;
 #[path = "live/counted.rs"]
 mod counted;
 
+#[path = "live/many_rooms.rs"]
+mod many_rooms;
+
 #[path = "live/restarts.rs"]
 mod restarts;
 // What the homeserver did not take before Dirac was closed.

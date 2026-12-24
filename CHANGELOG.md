@@ -143,6 +143,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 - A large moving profile picture shows on every homeserver, standing still. On some only initials stood there, with reduced motion for every moving picture.
+- With well over a hundred rooms, the desktop and Android apps come to rest after they start. They could go on counting unread messages for as long as they ran, which used up the battery and kept the computer or phone warm.
 - Dirac starts also when its stored settings are damaged, with the settings that can still be read.
 - Changing different settings in two windows or tabs at the same time keeps both changes.
 - After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
