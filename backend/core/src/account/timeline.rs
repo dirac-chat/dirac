@@ -3315,7 +3315,7 @@ impl Active {
             self.timelines.remember(txn_id.as_str(), content.clone());
             let replaced = async {
                 handle
-                    .edit_raw_unless_being_sent(to_raw(&content)?, event_type.clone())
+                    .edit_raw_in_place(to_raw(&content)?, event_type.clone())
                     .await
                     .map_err(queue_error)
             }

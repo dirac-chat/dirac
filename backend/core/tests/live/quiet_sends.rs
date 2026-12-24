@@ -714,3 +714,67 @@ async fn a_deleted_message_whose_answer_was_lost_is_deleted_for_everybody() {
     }
     open.close().await;
 }
+
+/// A message whose answer was lost is edited while it waits for its next try.
+/// The sync then brings it as it was first sent, before the edit can go out: it
+/// reads as edited all along, and is edited on the homeserver in the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_edited_after_a_lost_answer_never_reads_as_before() {
+    let Some(mut open) = opened("lost-edit").await else {
+        return;
+    };
+    let (account, timeline) = (open.account.clone(), open.timeline);
+    let (before, after) = ("we go by trian", "we go by train");
+    open.how.store(LOSES, SeqCst);
+    open.send(before).await;
+    open.follow(before, |_| {}, |state| is(state, "waiting"))
+        .await;
+    let item = row(&open.ui.replica(timeline).list, before).unwrap();
+    assert!(!item["eventId"].is_string(), "{item:#?}");
+    let edit = EditParams {
+        room_id: open.room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        item_id: item["id"].as_str().unwrap().to_owned(),
+        content: json!({ "msgtype": "m.text", "body": after }),
+        mentions: None,
+        edit_id: None,
+    };
+    open.ui
+        .request::<p::TimelineEdit>(Some(&account), edit)
+        .await;
+
+    // The sync gets through, and no message does.
+    open.how.store(BREAKS, SeqCst);
+    let mut edited = false;
+    let mut went_back = false;
+    let mut watch = |list: &[Value]| {
+        let now = row(list, after);
+        edited |= now.is_some();
+        went_back |= edited && (now.is_none() || row(list, before).is_some());
+        assert!(!went_back, "{list:#?}");
+        now.is_some_and(|item| item["eventId"].is_string())
+    };
+    let wait = Duration::from_secs(120);
+    open.ui
+        .until_within(wait, "the message as the homeserver has it", |ui| {
+            watch(&ui.replica(timeline).list).then_some(())
+        })
+        .await;
+    let there = format!("* {after}");
+    assert!(open.on_the_homeserver(&there).await.is_none());
+    open.how.store(PASSES, SeqCst);
+    while open.on_the_homeserver(&there).await.is_none() {
+        watch(&open.ui.replica(timeline).list);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    open.ui
+        .until_within(wait, "the edit to be sent", |ui| {
+            let list = &ui.replica(timeline).list;
+            watch(list);
+            let item = row(list, after)?;
+            (item["edited"] == true && item["sendState"].is_null()).then_some(())
+        })
+        .await;
+    open.close().await;
+}
