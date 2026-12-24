@@ -177,6 +177,23 @@ await callSuite((check) => {
     assert.equal(await view.button('Join').isDisabled(), true);
   });
 
+  check('many people in a voice room are listed on request', inDeck, async (view, call) => {
+    const rows = view.page.locator('[data-call-member]');
+    const crew = [ADA, BRAM, DOV, `${ADA}|PHONE`, `${BRAM}|PHONE|voice`];
+    await call.calls('inCall', DECK, crew);
+    await eventually(() => rows.count(), 4);
+    await view.button('+1 Other').click();
+    await eventually(() => rows.count(), 5);
+    // Someone who comes meanwhile is in the open list at once.
+    await call.calls('inCall', DECK, [...crew, `${DOV}|PHONE`]);
+    await eventually(() => rows.count(), 6);
+    await view.button('Collapse').click();
+    await eventually(() => rows.count(), 4);
+    await view.sees(view.button('+2 Others'));
+    await rows.first().click();
+    await view.sees(view.page.getByText(ADA, { exact: true }).last(), 'whose row it is');
+  });
+
   check('the bar says who speaks', inHarbor, async (view, call) => {
     await call.calls('inCall', HARBOR, [ADA, BRAM]);
     await call.start('Join Call');
@@ -205,6 +222,97 @@ await callSuite((check) => {
     await view.button('Stop Camera').click();
     await call.join();
     await call.devicesAre(false, false, false, 'nothing is on');
+  });
+
+  check('who hears nobody before a call is not heard either', inDeck, async (view, call) => {
+    const are = (...names) =>
+      eventually(
+        () => call.offered('Turn Off Microphone', 'Turn Off Sound', 'Stop Camera'),
+        names,
+        'what is on'
+      );
+    await are('Turn Off Microphone', 'Turn Off Sound');
+    await view.button('Turn Off Sound').click();
+    await are();
+    await view.button('Turn On Sound').click();
+    await are('Turn Off Sound');
+    await view.button('Turn Off Sound').click();
+    await view.button('Turn On Microphone').click();
+    await are('Turn Off Microphone', 'Turn Off Sound');
+    await call.join();
+    await call.devicesAre(true, false, true, 'and so it starts');
+  });
+
+  check(
+    'the buttons show from the start what is asked of the call',
+    inHarbor,
+    async (view, call) => {
+      // Every name a button in the bar or in the call has had for the microphone.
+      await view.page.evaluate(() => {
+        const names = new Set();
+        const look = () => {
+          document
+            .querySelectorAll('button[aria-label$="Microphone"]')
+            .forEach((button) => names.add(button.getAttribute('aria-label')));
+          document.documentElement.dataset.names = [...names].join();
+        };
+        new MutationObserver(look).observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributeFilter: ['aria-label'],
+        });
+      });
+      await call.start();
+      await call.devicesAre(true, false, true, 'at first');
+      const shown = await view.page.evaluate(() => document.documentElement.dataset.names);
+      assert.equal(shown, 'Turn Off Microphone');
+      // The call's first word of its devices is answered with how they shall be.
+      const told = await call.on(({ heard }) =>
+        heard.filter(({ action }) => action === 'io.element.device_mute').map(({ data }) => data)
+      );
+      assert.deepEqual(told, [{ audio_enabled: true, video_enabled: false }]);
+    }
+  );
+
+  check('a newer build of the app waits for the end of a call', inHarbor, async (view, call) => {
+    const waits = () => view.page.evaluate(() => window.mockBackend.held());
+    assert.equal(await waits(), false);
+    await call.start();
+    assert.equal(await waits(), true);
+    await view.row('Garden Club').click();
+    await view.sees(view.message(RAIN));
+    assert.equal(await waits(), true, 'in another room too');
+    await call.bar.getByText('End', { exact: true }).click();
+    await call.over();
+    await eventually(waits, false, 'after the call');
+    // Nothing waits for a call that did not start.
+    await call.calls('refuse', 'internal', 'the store is gone');
+    await view.row('Harbor Plans').click();
+    await view.button('Start Call').click();
+    await view.sees(view.page.getByText('could not start', { exact: false }).last());
+    await eventually(waits, false, 'nor after one that failed');
+  });
+
+  check('the page of a call fits into the app', inHarbor, async (view, call) => {
+    await call.start();
+    const [frame] = call.frames();
+    const query = Object.fromEntries(new URL(frame.url()).searchParams);
+    assert.equal(query.userId, ME);
+    assert.equal(query.roomId, HARBOR);
+    assert.equal(query.background, 'solid');
+    assert.equal(query.confineToRoom, 'true');
+    assert.equal(query.skipLobby, 'true');
+    assert.equal('header' in query, false, 'its own bar on a phone');
+    // What the app has buttons of its own for is not seen, but keeps its size,
+    // by which the tiles are laid out.
+    const looks = () =>
+      frame.evaluate(() => {
+        const foot = document.getElementById('footer-container');
+        const { visibility } = getComputedStyle(foot);
+        const { backgroundImage } = getComputedStyle(document.body);
+        return { visibility, high: foot.offsetHeight > 0, backgroundImage };
+      });
+    await eventually(looks, { visibility: 'hidden', high: true, backgroundImage: 'none' }, 'looks');
   });
 
   check('microphone, sound and camera in the call and in the bar', inHarbor, async (view, call) => {
@@ -246,6 +354,12 @@ await callSuite((check) => {
     };
     await pick('Spotlight View');
     await pick('Grid View');
+    // It follows what is chosen in the call itself, also while it is open.
+    await view.button('Call options').click();
+    await view.sees(view.page.getByRole('button', { name: 'Spotlight View' }));
+    const [frame] = call.frames();
+    await frame.evaluate(() => document.querySelector('input[value="spotlight"]').click());
+    await view.choose('Grid View');
     await pick('Reactions');
     await pick('Settings');
     assert.deepEqual(await call.on(({ pressed }) => pressed), ['reactions', 'settings']);
