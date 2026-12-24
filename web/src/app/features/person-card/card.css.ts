@@ -121,7 +121,10 @@ export const BannerPlate = style({
   },
 });
 
-export const PlateFace = style({ width: toRem(20), height: toRem(20) });
+/** Fills its plate, to the corners. */
+export const PlateFace = style({
+  selectors: { '&&': { width: '100%', height: '100%', borderRadius: 'inherit' } },
+});
 
 // --- Who it is.
 

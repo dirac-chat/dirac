@@ -512,7 +512,15 @@ await mainViewSuite((check) => {
     { at, start: { otherAccount: { userId: '@second:example.org', displayName: 'Second' } } },
     async (view) => {
       await open(view, 'Ada Quill');
-      await card(view).getByRole('img', { name: 'Account: Robin Vale', exact: true }).waitFor();
+      const looks = card(view).getByRole('img', { name: 'Account: Robin Vale', exact: true });
+      await looks.waitFor();
+      const [plate, picture] = await looks.evaluate((element) =>
+        [element, element.firstElementChild].map((one) => {
+          const { x, y, width, height } = one.getBoundingClientRect();
+          return [x, y, width, height].map(Math.round);
+        })
+      );
+      assert.deepEqual(picture, plate, 'the picture leaves a gap in its frame');
       await close(view);
       await open(view, 'Robin Vale');
       assert.equal(
