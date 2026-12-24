@@ -448,19 +448,10 @@ fn file_with(dir: &std::path::Path, text: &str) -> Option<std::path::PathBuf> {
 async fn a_record_the_storage_cannot_give_stays_and_is_read_later() {
     use std::os::unix::fs::PermissionsExt;
 
-    use dirac_protocol::settings::{SettingsChoice, SettingsPart, SettingsState};
-
     let home = Shared::default();
     let of = home.clone();
     let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
     known(&active).await;
-    active
-        .choose_settings(ChooseSettingsParams {
-            part: SettingsPart::Account,
-            choice: SettingsChoice::Apart,
-        })
-        .await
-        .unwrap();
     let level = |value: &str| change("levels.dm", json!(value));
     active.set_settings(level("ignore")).await.unwrap();
     drop(active);
@@ -487,19 +478,23 @@ async fn a_record_the_storage_cannot_give_stays_and_is_read_later() {
     // It is read as soon as that works, and says what it said.
     let of = |active: &Active| {
         let account = active.settings.current().account;
-        (account.state, account.values.get("levels.dm").cloned())
+        account.values.get("levels.dm").cloned()
     };
     active
         .set_settings(change("theme", json!("dark")))
         .await
         .unwrap();
-    assert_eq!(of(&active), (SettingsState::Apart, Some(json!("ignore"))));
-    until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    assert_eq!(of(&active), Some(json!("ignore")));
+    until("written", || {
+        let home = home.lock().unwrap();
+        home.has("theme") == "dark" && home.has("levels.dm") == "ignore"
+    })
+    .await;
     drop(active);
     account.shutdown().await;
     let (account, active) = tests::restarted(account, &dir).await;
     known(&active).await;
-    assert_eq!(of(&active), (SettingsState::Apart, Some(json!("ignore"))));
+    assert_eq!(of(&active), Some(json!("ignore")));
     account.shutdown().await;
     drop((account, active));
     std::fs::remove_dir_all(dir).unwrap();

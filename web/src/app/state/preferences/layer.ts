@@ -238,13 +238,15 @@ export class AccountsLayer {
 
   readonly join = (): void => {
     if (!this.state) return;
-    this.chooseForAccounts('together');
+    this.eachAccount('together', (kept, said) =>
+      said ? ofAccount.accountJoined(kept, said, this.now()) : kept
+    );
     this.you(follow.join);
   };
 
   readonly keepApart = (): void => {
     if (!this.state) return;
-    this.chooseForAccounts('apart');
+    this.eachAccount('apart', ofAccount.accountApart);
     this.you(follow.keepApart);
   };
 
@@ -286,6 +288,27 @@ export class AccountsLayer {
   private chooseForYours(choice: SettingsChoice): void {
     const account = this.state?.you.follows;
     if (account !== undefined) follow.HALVES.forEach((part) => this.choose(account, part, choice));
+  }
+
+  /** The user chose for the accounts' own settings. */
+  private eachAccount(
+    choice: SettingsChoice,
+    change: (kept: ofAccount.AccountKept, said?: AccountSettings) => ofAccount.AccountKept
+  ): void {
+    const state = this.latest();
+    if (!state) return;
+    const { known } = state;
+    const kept = Array.from(state.kept);
+    const next = kept.map(([account, one]) => [account, change(one, known.get(account))] as const);
+    this.keep({ ...state, kept: new Map(next) });
+    // Two devices gave the account settings in the same moment: that question
+    // is the backend's, and ends once this page has what it keeps.
+    kept.forEach(([account, one]) =>
+      (['account', 'accountPrivate'] as const).forEach((part) => {
+        const isAsked = known.get(account)?.[part].state === 'undecided';
+        if (isAsked && !one.own?.[part]) this.choose(account, part, choice);
+      })
+    );
   }
 
   private chooseForAccounts(choice: SettingsChoice): void {
@@ -537,11 +560,12 @@ export class AccountsLayer {
         key,
         () => requests.offer(account, { part, values, later }),
         (answer) => {
+          const isNews = this.state?.known.get(account) !== word;
           if (answer.outcome !== 'waits') {
             this.you((you) => follow.offered(you, account, part, answer));
-          } else if (this.state?.known.get(account) === word) this.holdUntilWord(key, account);
-          // It has spoken since.
-          else this.ask();
+            // Not again before it has spoken; it may have since.
+          } else if (isNews) this.ask();
+          else this.holdUntilWord(key, account);
         }
       );
     } else {
@@ -567,17 +591,27 @@ export class AccountsLayer {
       one.ask === 'offer' ? [{ part: one.part, values: one.values, later: one.later }] : []
     );
     if (offers.length > 0) {
+      const key = `${account} account offer`;
+      const word = this.state?.known.get(account);
       this.once(
-        `${account} account offer`,
+        key,
         () => Promise.all(offers.map((offer) => requests.offer(account, offer))),
-        (answers) =>
+        (answers) => {
+          const is = (what: SettingsOffered['outcome']) =>
+            offers.filter((_, index) => answers[index].outcome === what).map(({ part }) => part);
+          const left = Object.fromEntries([
+            ...is('waits').map((part) => [part, 'starting'] as const),
+            ...is('differs').map((part) => [part, 'undecided'] as const),
+          ]);
+          // Not again before it has spoken; it may have since.
+          const isNews = this.state?.known.get(account) !== word;
+          if (is('waits').length > 0 && !isNews) this.holdUntilWord(key, account);
           this.account(account, (kept, said) => {
-            const taken = ofAccount.accountOffered(kept);
-            // Anything else but joining the backend says itself.
-            return answers.every(({ outcome }) => outcome === 'joined')
-              ? ofAccount.accountHeard(taken, said)
-              : taken;
-          })
+            const taken = ofAccount.accountOffered(kept, left);
+            // What the backend took it says itself.
+            return is('given').length > 0 ? taken : ofAccount.accountSays(taken, said);
+          });
+        }
       );
     }
     list.forEach((one) => {

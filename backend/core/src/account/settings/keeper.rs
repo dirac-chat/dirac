@@ -9,8 +9,8 @@ use dirac_protocol::{
     BackendError,
     settings::{
         AccountSettings, EXPLORE_SERVER, KEYWORD, OfferOutcome, OfferedSetting, SettingChange,
-        SettingKey, SettingsChoice, SettingsKept, SettingsLock, SettingsNote, SettingsPart,
-        SettingsProblem, SettingsState,
+        SettingKey, SettingsChoice, SettingsKept, SettingsLock, SettingsNote, SettingsOffered,
+        SettingsPart, SettingsProblem, SettingsState,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -76,8 +76,8 @@ pub(super) struct Record {
     /// be written.
     waiting: BTreeMap<Kind, u64>,
     repairs: BTreeMap<Kind, Repairs>,
-    /// The account's own parts this device offered once: a page that comes
-    /// later (another browser of a server) changes nothing by it.
+    /// The account's own parts that were offered here once: until then the
+    /// account's settings showed nowhere.
     offered: BTreeSet<SettingsPart>,
     /// The parts this device gives the account, which had none. Until they
     /// are written nobody else can know of them: they get their name with
@@ -656,15 +656,16 @@ impl Keeper {
     }
 
     /// Takes what this device has of a part, for the account to have where
-    /// it has nothing. Of the account's own parts the offer is kept until
-    /// that is known; the user's are the UI's to keep.
+    /// it has nothing. Every page keeps its own until this can be said and
+    /// the user has chosen: an offer that waits or differs leaves nothing
+    /// here.
     pub fn offer(
         &mut self,
         part: SettingsPart,
         values: &[OfferedSetting],
         later: bool,
         now: u64,
-    ) -> Result<(OfferOutcome, Vec<String>), BackendError> {
+    ) -> Result<SettingsOffered, BackendError> {
         check(
             values
                 .iter()
@@ -680,10 +681,8 @@ impl Keeper {
                 .collect(),
             later,
         };
-        if part.is_accounts() {
-            if !self.record.offered.insert(part) {
-                return Ok((OfferOutcome::Joined, Vec::new()));
-            }
+        let answer = |outcome, differs| Ok(SettingsOffered { outcome, differs });
+        if part.is_accounts() && self.record.offered.insert(part) {
             // Until now everything was kept on this device: what was noted of
             // the account's settings meanwhile showed nowhere, and nothing
             // came from them.
@@ -691,19 +690,21 @@ impl Keeper {
             self.record.note.take_if(|note| old.contains(note));
         }
         if !self.settled(part) {
-            if part.is_accounts() {
-                self.record.device.insert(part, device);
-            }
-            return Ok((OfferOutcome::Waits, Vec::new()));
+            return answer(OfferOutcome::Waits, Vec::new());
+        }
+        // The backend's own question is open: its values are in force.
+        if let Some(own) = self.record.device.get(&part).filter(|_| part.is_accounts()) {
+            let force = doc::in_force(&own.entries);
+            let differs = doc::differs(&device.entries, &force);
+            let chose = device.entries.values().any(|own| own.chosen);
+            return match chose && !differs.is_empty() {
+                true => answer(OfferOutcome::Differs, differs),
+                false => answer(OfferOutcome::Joined, Vec::new()),
+            };
         }
         match self.unite(part, device, now) {
-            Ok(outcome) => Ok((outcome, Vec::new())),
-            Err((device, differs)) => {
-                if part.is_accounts() {
-                    self.record.device.insert(part, device);
-                }
-                Ok((OfferOutcome::Differs, differs))
-            }
+            Ok(outcome) => answer(outcome, Vec::new()),
+            Err((_, differs)) => answer(OfferOutcome::Differs, differs),
         }
     }
 
@@ -718,29 +719,11 @@ impl Keeper {
                     self.record.device.insert(part, device);
                 } else if part.is_accounts() && self.known(part).is_none_or(Entries::is_empty) {
                     let _ = self.unite(part, device, now);
+                } else if part.is_accounts() {
+                    self.add_items(part, device.entries, now);
                 }
             }
-            SettingsChoice::Apart if part.is_accounts() => {
-                let known = self.known(part).cloned().unwrap_or_default();
-                let device = self.record.device.entry(part).or_insert_with(|| Device {
-                    state: SettingsState::Apart,
-                    entries: known
-                        .into_iter()
-                        .map(|(name, entry)| {
-                            (
-                                name,
-                                Own {
-                                    entry,
-                                    chosen: true,
-                                },
-                            )
-                        })
-                        .collect(),
-                    later: false,
-                });
-                device.state = SettingsState::Apart;
-            }
-            // The UI keeps the user's own values: only the question ends.
+            // The page keeps its own values: only the question ends.
             SettingsChoice::Apart => {
                 self.record.device.remove(&part);
             }
@@ -755,6 +738,23 @@ impl Keeper {
             }
             SettingsChoice::Noted if part.is_private() => self.record.note = None,
             SettingsChoice::Noted => {}
+        }
+    }
+
+    /// The account gets the items of its lists that only this device had:
+    /// going by the account's settings takes no keyword from anybody. One
+    /// the account had and lost since stays away.
+    fn add_items(&mut self, part: SettingsPart, own: OwnEntries, now: u64) {
+        let entries = own.into_iter().map(|(name, own)| (name, own.entry));
+        let items: Entries = entries
+            .filter(|(name, entry)| {
+                dirac_protocol::settings::item_of(name).is_some() && !entry.value.is_null()
+            })
+            .collect();
+        if doc::adds(&items, self.known_mut(part)) {
+            doc::merge(self.known_mut(part), &items);
+            self.record.ours.insert(part);
+            self.changed(Kind::of(part), now + WRITE_AFTER);
         }
     }
 
@@ -954,12 +954,9 @@ impl Keeper {
             let none = Entries::new();
             let known = self.known(part).unwrap_or(&none);
             let device = self.record.device.get(&part);
-            let own: Option<Entries> = device.filter(|_| part.is_accounts()).map(|device| {
-                let entries = device.entries.iter();
-                entries
-                    .map(|(name, own)| (name.clone(), own.entry.clone()))
-                    .collect()
-            });
+            let own = device
+                .filter(|_| part.is_accounts())
+                .map(|device| doc::in_force(&device.entries));
             let force = own.as_ref().unwrap_or(known);
             let waiting = self.record.waiting.contains_key(&kind);
             let lock = self.remote.get(&kind).and_then(|remote| remote.lock);

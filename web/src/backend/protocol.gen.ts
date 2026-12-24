@@ -3375,10 +3375,10 @@ values: { [key in string]: JsonValue }, kept: SettingsKept,
  */
 settled: boolean,
 /**
- * What this device goes by, for the account's own parts. Whom the
- * user's parts follow is the UI's to decide; they are `together` here,
- * but for `undecided` when another device gave the account its settings
- * in the same moment as this one, and they differ.
+ * `together`, but where another device gave the account its settings in
+ * the same moment as this one: the device's own are in force then until
+ * the user has chosen, and it is `starting` until that can be asked.
+ * What a page keeps to itself is not known here.
  */
 state: SettingsState,
 /**
@@ -3431,7 +3431,7 @@ export type SettingsProblem = "refused" | "tooLarge";
 /**
  * What this device goes by.
  */
-export type SettingsState = "starting" | "together" | "undecided" | "apart";
+export type SettingsState = "starting" | "together" | "undecided";
 
 export type Shield = "none" | "unverified" | "unsigned" | "insecure" | "sentInClear";
 

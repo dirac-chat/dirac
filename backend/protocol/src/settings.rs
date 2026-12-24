@@ -241,10 +241,10 @@ pub struct SettingsOf {
     /// and what it brought can be read. Until then an offer of the user's
     /// part is answered `waits`.
     pub settled: bool,
-    /// What this device goes by, for the account's own parts. Whom the
-    /// user's parts follow is the UI's to decide; they are `together` here,
-    /// but for `undecided` when another device gave the account its settings
-    /// in the same moment as this one, and they differ.
+    /// `together`, but where another device gave the account its settings in
+    /// the same moment as this one: the device's own are in force then until
+    /// the user has chosen, and it is `starting` until that can be asked.
+    /// What a page keeps to itself is not known here.
     pub state: SettingsState,
     /// The names in which this device differs from the account, while
     /// `state` is `undecided` or `apart`. An item of a list counts with what
@@ -298,8 +298,6 @@ pub enum SettingsState {
     /// Set up differently from the account: the device's own values, until
     /// the user chose.
     Undecided,
-    /// The device's own values, as the user chose.
-    Apart,
 }
 
 /// Why a private part, or an event of a newer Dirac, cannot be used here.
@@ -427,9 +425,8 @@ pub enum OfferOutcome {
     /// by the account's.
     Joined,
     Differs,
-    /// It cannot be said yet what the account has. An offer of the
-    /// account's own part is kept and settled by itself; one of the user's
-    /// part is made again once the part is `settled`.
+    /// It cannot be said yet what the account has: the offer is made again
+    /// once the part is `settled`.
     Waits,
 }
 
@@ -446,11 +443,10 @@ pub struct ChooseSettingsParams {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SettingsChoice {
-    /// The account's own part: go by what the account has, or give it this
-    /// device's where it has nothing. The user's part: ends `undecided`.
+    /// Ends `undecided`: go by what the account has. The items of its lists
+    /// that only this device had go there.
     Together,
-    /// The account's own part: this device keeps its own. The user's part:
-    /// ends `undecided`.
+    /// Ends `undecided`: this page keeps its own.
     Apart,
     /// Write over an event this version cannot read (`newerDirac`,
     /// `damaged`, `tooLarge`).

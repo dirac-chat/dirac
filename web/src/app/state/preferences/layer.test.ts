@@ -518,6 +518,138 @@ test('previews in encrypted rooms refused in an older version stay off, and a ye
   assert.deepEqual(shown(next), [false, false]);
 });
 
+/** Two pages of one backend: the first one's settings are the account's. */
+const secondPage = async (values: Record<string, unknown>) => {
+  const device = newDevice();
+  Object.assign(device.old.values, values);
+  const ann = new Backend({ 'levels.dm': 'ignore', 'keyword:tea': true });
+  const page = open(device, new Map([[ANN, ann]]));
+  page.layer.accountsAre([ANN]);
+  await page.settle();
+  const set = () => page.layer.state && yourSetIn(page.layer.state);
+  const seen = (tab = page) =>
+    (['levels.dm', 'activity', 'keywords'] as const).map((name) => tab.show(name, ANN));
+  return { device, ann, page, set, seen, reopen: () => open(device, new Map([[ANN, ann]])) };
+};
+const OTHERS = { 'levels.dm': 'showUnread', activity: false, keywords: ['comet'] };
+
+test('a second page with other settings is asked, and goes by its own until then', async () => {
+  const { device, ann, page, set, seen } = await secondPage(OTHERS);
+  const before = JSON.stringify(ann.values);
+  assert.deepEqual(seen(), ['showUnread', false, ['comet']]);
+  assert.equal(set()?.state, 'undecided');
+  assert.deepEqual([...(set()?.differs ?? [])].sort(), ['activity', 'keywords', 'levels.dm']);
+  assert.deepEqual(set()?.lessCareful, ['activity']);
+  // What is changed meanwhile stays here, and nothing is asked again.
+  page.layer.set('levels.room', 'ignore', ANN);
+  page.layer.set('keywords', ['comet', 'moon'], ANN);
+  page.layer.set('keywords', ['moon', 'comet'], ANN);
+  ann.asked.splice(0);
+  await page.settle();
+  assert.deepEqual([ann.asked, JSON.stringify(ann.values)], [[], before]);
+  assert.equal(device.old.values['levels.dm'], 'showUnread');
+
+  page.layer.join();
+  await page.settle();
+  assert.deepEqual(seen(), ['ignore', true, ['tea', 'moon', 'comet']]);
+  assert.equal(page.show('levels.room', ANN), 'showUnread');
+  assert.equal(set()?.state, 'together');
+  assert.deepEqual(Object.keys(ann.values).sort(), [
+    'keyword:comet',
+    'keyword:moon',
+    'keyword:tea',
+    'levels.dm',
+  ]);
+  // From now on as any other page of it.
+  page.layer.set('levels.dm', 'notifySilent', ANN);
+  await page.settle();
+  assert.equal(ann.values['levels.dm'], 'notifySilent');
+});
+
+test('a second page kept apart leaves the others as they are, also after a start', async () => {
+  const { ann, page, seen, reopen } = await secondPage(OTHERS);
+  page.layer.keepApart();
+  await page.settle();
+  assert.ok(!ann.asked.some((one) => /^(choose account|set)/.test(one)), ann.asked.join());
+  ann.put('levels.dm', 'notifySilent');
+  const next = reopen();
+  next.layer.accountsAre([ANN]);
+  assert.deepEqual(seen(next), ['showUnread', false, ['comet']]);
+  await next.settle();
+  assert.deepEqual(seen(next), ['showUnread', false, ['comet']]);
+  const set = next.layer.state && yourSetIn(next.layer.state);
+  assert.deepEqual([set?.state, set?.lessCareful], ['apart', ['activity']]);
+  next.layer.join();
+  await next.settle();
+  assert.deepEqual(seen(next), ['notifySilent', true, ['tea', 'comet']]);
+
+  // Together again where the account has nothing by then: it gets this one's.
+  next.layer.keepApart();
+  await next.settle();
+  next.layer.set('levels.dm', 'ignore', ANN);
+  Object.keys(ann.values).forEach((key) => ann.put(key, null));
+  await next.settle();
+  assert.deepEqual(ann.values, {});
+  next.layer.join();
+  await next.settle();
+  assert.deepEqual([ann.values['levels.dm'], ann.values['keyword:comet']], ['ignore', true]);
+
+  // One that had nothing of its own keeps what it shows.
+  const same = await secondPage({});
+  assert.deepEqual([same.seen(), same.set()?.state], [['ignore', true, ['tea']], 'together']);
+  same.page.layer.keepApart();
+  same.ann.put('levels.dm', 'notifySilent');
+  same.ann.put('activity', false);
+  await same.page.settle();
+  assert.deepEqual([same.seen(), same.set()?.state], [['ignore', true, ['tea']], 'apart']);
+  assert.ok(!same.ann.asked.some((one) => one.startsWith('choose account')));
+});
+
+test('a second page is not asked where the same was chosen, before or since', async () => {
+  const mine = { 'levels.dm': 'ignore', keywords: ['tea'] };
+  const same = await secondPage(mine);
+  assert.equal(same.set()?.state, 'together');
+  const other = await secondPage({ ...mine, keywords: ['tea', 'moon'] });
+  assert.equal(other.set()?.state, 'undecided');
+  other.ann.put('keyword:moon', true);
+  await other.page.settle();
+  assert.equal(other.set()?.state, 'together');
+  other.ann.put('levels.dm', 'notifySilent');
+  await other.page.settle();
+  assert.equal(other.page.show('levels.dm', ANN), 'notifySilent');
+});
+
+test('what a second page brings before the first sync is compared after it', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const device = newDevice();
+    Object.assign(device.old.values, OTHERS);
+    const ann = new Backend({ 'levels.dm': 'ignore' });
+    ann.waits = true;
+    const { layer, show } = open(device, new Map([[ANN, ann]]));
+    layer.accountsAre([ANN]);
+    layer.heard(ANN, ann.says());
+    const wait = async () => {
+      // eslint-disable-next-line no-await-in-loop
+      for (let turn = 0; turn < 50; turn += 1) await tick();
+    };
+    const offers = () => ann.asked.filter((one) => one === 'offer account').length;
+    await wait();
+    assert.equal(offers(), 1);
+    layer.set('levels.dm', 'notifySilent', ANN);
+    await wait();
+    assert.deepEqual([offers(), show('levels.dm', ANN)], [1, 'notifySilent']);
+    ann.waits = false;
+    layer.heard(ANN, ann.says());
+    await wait();
+    assert.deepEqual([offers(), show('levels.dm', ANN)], [2, 'notifySilent']);
+    assert.equal(layer.state && yourSetIn(layer.state).state, 'undecided');
+    assert.equal(ann.values['levels.dm'], 'ignore');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test('what a backend does not take is asked again later', async () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {

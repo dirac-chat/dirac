@@ -683,11 +683,11 @@ impl Active {
         &self,
         params: OfferSettingsParams,
     ) -> Result<SettingsOffered> {
-        let (outcome, differs) = self
+        let offered = self
             .settings
             .act(|keeper, now| keeper.offer(params.part, &params.values, params.later, now))
             .await??;
-        Ok(SettingsOffered { outcome, differs })
+        Ok(offered)
     }
 
     pub(super) async fn choose_settings(&self, params: ChooseSettingsParams) -> Result<()> {
