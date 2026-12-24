@@ -43,8 +43,13 @@ export const Body = style([
 export const TopPhone = style({ padding: `0 ${config.space.S200} 0 ${config.space.S100}` });
 // The buttons give the name of the page some of their width, never a finger's.
 globalStyle(`${TopPhone} > *`, { '@container': { [squeezed]: { gap: config.space.S100 } } });
-globalStyle(`${TopPhone} button`, {
+globalStyle(`${TopPhone} button[aria-label]`, {
   '@container': { [squeezed]: { width: `max(44px, ${toRem(28)})`, flexShrink: 0 } },
+});
+// "Done" has words, and takes the place of whose page it is: that was there
+// until "Arrange" was pressed.
+globalStyle(`${TopPhone}:has([data-arrange-act]) [data-testid="page-account"]`, {
+  '@container': { [squeezed]: { display: 'none' } },
 });
 export const PageName = style({ minWidth: 0, flex: '1 1 auto' });
 export const PageIcon = style({ flexShrink: 0 });
@@ -371,6 +376,33 @@ export const ArrowDown = style([
   { '::before': { inset: `${toRem(-9)} ${toRem(-13)} ${toRem(-9)} ${toRem(-5)}` } },
 ]);
 globalStyle(`${Arrows} [aria-disabled="true"]`, { opacity: 0.35, cursor: 'default' });
+// The arrows and the grip take more than "Join": what stands beside the name
+// goes below it already with letters a little larger.
+const tight = `${pageWidth} (max-width: 22rem)`;
+globalStyle(`${Row}:has(${Arrows}) ${RowTitle}`, {
+  '@container': { [tight]: { flexWrap: 'wrap' } },
+});
+globalStyle(`${GroupHead}:has(${Arrows})`, {
+  '@container': {
+    [tight]: {
+      height: 'auto',
+      minHeight: toRem(GROUP_HEADING + LINE),
+      padding: `${toRem(6)} 0 ${toRem(6 + LINE)}`,
+      flexWrap: 'wrap',
+    },
+  },
+});
+globalStyle(`${GroupHead} > ${Arrows}`, { marginLeft: 'auto' });
+// On the line of the grip, however long the name is.
+globalStyle(`${GroupHead}:has(${Arrows}) > ${GroupHeading}`, {
+  '@container': {
+    [tight]: {
+      flex: '0 1 auto',
+      maxWidth: `calc(100% - ${toRem(28)})`,
+      minHeight: toRem(BUTTON),
+    },
+  },
+});
 
 export const Grip = style({
   position: 'relative',

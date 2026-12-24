@@ -127,10 +127,9 @@ globalStyle(`${PhoneTop} > ${Header}`, { '@container': { [squeezed]: { flexWrap:
 // The page's name takes what it needs. Whose the page is gets the rest, up to
 // its own width: were it to shrink instead, the name would lose a fraction of
 // a pixel to it, and Firefox cuts a name for that.
-export const PageName = style({
-  minWidth: 0,
-  marginRight: 'auto',
-  // The rest of the line with the way back.
+export const PageName = style({ minWidth: 0, marginRight: 'auto' });
+// The rest of the line with the way back.
+globalStyle(`${PhoneTop} ${PageName}`, {
   '@container': { [squeezed]: { flex: `1 1 calc(100% - ${toRem(56)})` } },
 });
 export const Whose = style({
@@ -149,6 +148,8 @@ export const Whose = style({
     'button&:hover': { backgroundColor: color.SurfaceVariant.ContainerHover },
     'button&:focus-visible': { outline: `2px solid ${color.Other.FocusRing}` },
   },
+});
+globalStyle(`${PhoneTop} ${Whose}`, {
   '@container': {
     [squeezed]: { flex: '0 1 auto', margin: `0 0 ${toRem(8)} ${toRem(12)}`, maxWidth: '90%' },
   },

@@ -1,12 +1,13 @@
 /**
- * Makes all letters twice as large, and tells of these names those of which
- * next to nothing is left: a name cut after some letters is still one.
+ * Makes all letters twice as large, or as large as said, and tells of these
+ * names those of which next to nothing is left: a name cut after some letters
+ * is still one.
  */
-export const lostNames = async (area, names) => {
-  await area.page().evaluate(async () => {
-    document.documentElement.style.fontSize = '200%';
+export const lostNames = async (area, names, percent = 200) => {
+  await area.page().evaluate(async (size) => {
+    document.documentElement.style.fontSize = `${size}%`;
     for (let frames = 0; frames < 3; frames += 1) await new Promise(requestAnimationFrame);
-  });
+  }, percent);
   return area.locator(names).evaluateAll((all) =>
     all
       .filter((one) => one.checkVisibility({ contentVisibilityAuto: true }))
