@@ -24,6 +24,10 @@ const PATIENCE = 300;
 /** How long the backend reads for the first part of an answer, and for each later one. */
 const FIRST_PART = 120;
 const NEXT_PART = 1000;
+/** How long an answer got ready ahead is not asked for again. */
+const AHEAD_FRESH = 30_000;
+/** How long the boxes can be opened before their lists are got ready. */
+const RESTED = 200;
 /** How long typing rests before the backend is asked for the words. */
 const TYPING = 200;
 const MOST = 100;
@@ -55,13 +59,16 @@ export const useWaited = (what: string): boolean => {
  * what there is, until the whole answer takes its place. Until other rooms or
  * words are answered (`ready`), the answer is the last one: what a box shows
  * stays. It is `waiting` before anything is known.
+ *
+ * Asked `ahead` of a box, it is one part, which the box goes on from: the
+ * rest is read for nobody.
  */
 export const useSuggestions = (
   kind: SuggestKind,
   rooms: string[],
   asked: string,
-  /** Asked before the box is open, which asks again for the newest. */
-  ahead = false
+  /** Asked before the box is open, which asks again for the newest: whether to do so yet. */
+  ahead?: { now: boolean }
 ) => {
   const command = useCommand();
   const account = useAccount();
@@ -76,18 +83,26 @@ export const useSuggestions = (
     view,
     revision,
     read: async (tell) => {
+      // By an open box, and not only by what gets its list ready.
       const wanted = () =>
-        (client
+        !!client
           .getQueryCache()
           .find({ queryKey: keptReadKey(view, revision) })
-          ?.getObserversCount() ?? 0) > 0;
+          ?.observers.some((one) => one.options.staleTime !== AHEAD_FRESH);
       let known = latestOfView<Suggestions>(client, view);
       const ask = (patienceMs: number) =>
-        command('search.suggest', { kind, rooms, query: words, limit: MOST, patienceMs, ahead });
+        command('search.suggest', {
+          kind,
+          rooms,
+          query: words,
+          limit: MOST,
+          patienceMs,
+          ahead: !!ahead,
+        });
       let answer = await ask(FIRST_PART);
       while (answer.partial) {
         known = added(answer, known);
-        // Closed meanwhile: what is known serves the next time.
+        // Closed meanwhile, or not open yet: what is known serves the next time.
         if (!wanted()) return known;
         if (known.items.length > 0) tell(known);
         // eslint-disable-next-line no-await-in-loop
@@ -95,10 +110,12 @@ export const useSuggestions = (
       }
       return answer;
     },
-    enabled: rooms.length > 0,
-    fresh: ahead ? 30_000 : undefined,
+    enabled: rooms.length > 0 && (ahead?.now ?? true),
+    fresh: ahead ? AHEAD_FRESH : undefined,
   });
-  const ready = !!read.data || !!read.error || rooms.length === 0;
+  // A part with nothing in it does not say that there is nothing.
+  const told = !!read.data && !(read.data.partial && read.data.items.length === 0);
+  const ready = told || !!read.error || rooms.length === 0;
   const last = useRef<{ answer?: Suggestions; any: boolean }>({ any: false });
   if (ready) last.current = { answer: read.data ?? last.current.answer, any: true };
   const { answer, any } = last.current;
@@ -113,9 +130,17 @@ export const useSuggestions = (
   };
 };
 
-/** Has the backend get ready what a box will ask for, before it is opened. */
+/**
+ * Has the backend get ready what a box will ask for, before it is opened. Not
+ * at once: whoever types a search right away does not wait behind it.
+ */
 export const useSuggestionsReady = (kind: SuggestKind, rooms: string[]) => {
-  useSuggestions(kind, rooms, '', true);
+  const [now, setNow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setNow(true), RESTED);
+    return () => clearTimeout(timer);
+  }, []);
+  useSuggestions(kind, rooms, '', { now });
 };
 
 /** An order that nothing on screen moves in while the box is open. */

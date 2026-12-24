@@ -137,24 +137,26 @@ const callsOf = (method) =>
 
 const HERE_PAGE = `/home/${encodeURIComponent(HERE)}/`;
 const menuRow = (name) => menu().getByRole('button', { name });
-/** The search bar's menu, over this room or over all of them. */
-const openMenu = async (view = desktop, options = {}) => {
-  await open(HERE_PAGE, view, options);
-  await page.getByRole('textbox', { name: 'Search messages' }).click();
-  await menu().waitFor();
+/** The menu has got ready what its boxes list, by the time one is opened. */
+const gotReady = async (choose) => {
   const before = await callsOf('search.suggest');
-  await menuRow('All of Home').click();
-  // The menu has got ready what its boxes list, by the time one is opened.
+  await choose();
   await until(
     () => callsOf('search.suggest'),
     (count) => count >= before + 4,
     'the boxes are got ready'
   );
 };
-/** Opens the box of a row; the keyboard is in it before a key is pressed. */
-const openBox = async (name) => {
-  await menuRow(name).click();
-  await until(
+/** The search bar's menu, over this room or over all of them. */
+const openMenu = async (view = desktop, options = {}) => {
+  await open(HERE_PAGE, view, options);
+  await page.getByRole('textbox', { name: 'Search messages' }).click();
+  await menu().waitFor();
+  await gotReady(() => menuRow('All of Home').click());
+};
+/** Waits until the box of that name has the keyboard: a key pressed before goes elsewhere. */
+const boxHasKeyboard = (name) =>
+  until(
     () =>
       page.evaluate(
         (label) =>
@@ -167,6 +169,10 @@ const openBox = async (name) => {
     Boolean,
     'the box has the keyboard'
   );
+/** Opens the box of a row, and waits until a key pressed goes to it. */
+const openBox = async (name) => {
+  await menuRow(name).click();
+  await boxHasKeyboard(name);
 };
 /** How many filters stand in the search bar, those folded into "+N" too. */
 const inBar = () =>
@@ -301,6 +307,46 @@ await check('people come in parts, and each adds to those there', async () => {
   await becomes(headings, ['Lately', 'Also in Harbor', 'Also lately'], 'the headings');
 });
 
+await check(
+  'the menu gets one part of each list ready, and nothing for a search typed at once',
+  async () => {
+    await openMenu(desktop, { held: true, part: [{ userId: CAROL, displayName: 'Carol' }] });
+    const kinds = () =>
+      page.evaluate(() =>
+        window.mockBackend
+          .calls()
+          .filter((call) => call.method === 'search.suggest')
+          .map((call) => /** @type {any} */ (call.params))
+          .filter((params) => params.kind === 'senders' && params.rooms.length > 1)
+          .map((params) => params.ahead)
+      );
+    await page.waitForTimeout(1500);
+    assert.deepEqual(await kinds(), [true], 'once, however long the menu is open');
+    await openBox('From a person');
+    await until(kinds, (asked) => asked.length > 1, 'the open box asks for the others');
+    assert.equal((await kinds()).at(-1), false);
+
+    // Done before the menu has rested, as far as this machine is that quick.
+    let quick = false;
+    for (let tries = 0; !quick && tries < 5; tries += 1) {
+      /* eslint-disable no-await-in-loop */
+      await open(HERE_PAGE, desktop);
+      const bar = page.getByRole('textbox', { name: 'Search messages' });
+      await bar.waitFor();
+      const from = Date.now();
+      await bar.click();
+      await bar.fill('lantern');
+      await press('Enter');
+      await menu().waitFor({ state: 'detached' });
+      quick = Date.now() - from < 200;
+      await settled();
+      if (quick) assert.equal(await callsOf('search.suggest'), 0, 'the search goes first');
+      /* eslint-enable no-await-in-loop */
+    }
+    if (!quick) console.log('  (too slow here to type a search before the menu asks)');
+  }
+);
+
 await check('a list that shows stays while other rooms are asked about', async () => {
   await openMenu();
   await openBox('From a person');
@@ -423,6 +469,7 @@ await check('the window of all filters takes the place of the menu', async () =>
   // Its boxes close one by one as well.
   await filtersWindow.getByRole('button', { name: 'From a person', exact: true }).click();
   await row(ALICE).waitFor();
+  await boxHasKeyboard('From a person');
   await press('Escape');
   await box().waitFor({ state: 'detached' });
   await settled();
