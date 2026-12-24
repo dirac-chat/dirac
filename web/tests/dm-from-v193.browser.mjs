@@ -14,6 +14,7 @@ import {
   goOnUnverified,
   keepLinkPreviewsOff,
   say,
+  waitForLinkPreviewsOff,
 } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -118,6 +119,9 @@ try {
     await pages.me.locator(composer).click(PATIENCE);
   };
   await enter();
+  // It waits until nobody has typed for a while, as the password just was, and
+  // no message under it is read.
+  await waitForLinkPreviewsOff(pages.me, { timeout: 30_000 });
   await badge
     .waitFor({ state: 'detached', timeout: 10_000 })
     .catch(() => faults.push('the chat stays unread once opened'));
