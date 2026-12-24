@@ -308,6 +308,16 @@ check('with several accounts the menu changes whose pages show', async (view) =>
     'Mika Arai, @mika:harbor.example'
   );
   assert.equal(await whose.getByRole('radio').first().getAttribute('aria-checked'), 'true');
+  const around = await whose.getByRole('radio', { checked: true }).evaluate((ring) => {
+    const [out, face] = [ring, ring.firstElementChild].map((one) => one.getBoundingClientRect());
+    return [
+      face.top - out.top,
+      out.right - face.right,
+      out.bottom - face.bottom,
+      face.left - out.left,
+    ].map((gap) => Math.round(gap * 10) / 10);
+  });
+  assert.deepEqual(around, Array(4).fill(around[0]), 'the ring is uneven around the picture');
   await whose.getByRole('radio', { name: /nightowl/ }).click();
   // Beside the menu a page shows, and has its name in the address.
   const at = view === 'phone' ? 'menu' : 'account';

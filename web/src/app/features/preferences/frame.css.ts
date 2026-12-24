@@ -92,6 +92,8 @@ export const Accounts = style({
 });
 export const AccountButton = style({
   position: 'relative',
+  // As text the picture would leave the room of a line's descent under it.
+  display: 'flex',
   padding: toRem(3),
   borderRadius: toRem(12),
   cursor: 'pointer',
