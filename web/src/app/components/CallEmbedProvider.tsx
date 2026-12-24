@@ -105,8 +105,9 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
       retry.cancel();
       store.set(callEmbedAtom, undefined);
     };
-    // The try before lets go of the devices and of the backend before the next one asks for them.
-    store.get(callEmbedAtom)?.dispose();
+    // The try before lets go of the devices and of the backend before the next one asks for
+    // them. Nobody sees it gone in between, unless no next one comes of this.
+    store.set(callEmbedAtom, undefined);
     const embed: CallEmbed = new CallEmbed({
       client,
       account,
