@@ -2,7 +2,7 @@ import React, { Profiler, ProfilerOnRenderCallback, ReactNode } from 'react';
 
 const FLAG_KEY = 'dirac_perf';
 
-const isPerfFlagEnabled = (): boolean => {
+export const isPerfFlagEnabled = (): boolean => {
   if (typeof window === 'undefined') return false;
   const { search, hash } = window.location;
   if (/[?&#]perf=1(&|$)/.test(search) || /[?&#]perf=1(&|$)/.test(hash)) return true;

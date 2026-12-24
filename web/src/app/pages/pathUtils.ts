@@ -1,157 +1,72 @@
-import { generatePath, Path } from 'react-router-dom';
+import type { Path } from 'react-router-dom';
+import type { HashRouterConfig } from '../hooks/useClientConfig';
+import { trimLeadingSlash, trimTrailingSlash } from '../utils/common';
 import {
-  EXPLORE_FEATURED_PATH,
   EXPLORE_PATH,
-  EXPLORE_SERVER_PATH,
   HOME_INVITES_PATH,
-  HOME_JOIN_PATH,
   HOME_NEW_CHAT_PATH,
   HOME_NOTIFICATIONS_PATH,
   HOME_PATH,
-  HOME_ROOM_PATH,
   HOME_SEARCH_PATH,
-  LOGIN_PATH,
-  REGISTER_PATH,
-  RESET_PASSWORD_PATH,
-  ROOT_PATH,
-  SPACE_LOBBY_PATH,
-  SPACE_PATH,
-  SPACE_ROOM_PATH,
-  SPACE_SEARCH_PATH,
 } from './paths';
-import { trimLeadingSlash, trimTrailingSlash } from '../utils/common';
-import { HashRouterConfig } from '../hooks/useClientConfig';
 
-export const joinPathComponent = (path: Path): string => path.pathname + path.search + path.hash;
+export const joinPathComponent = ({ pathname, search, hash }: Path): string =>
+  pathname + search + hash;
 
-export const withSearchParam = <T extends Record<string, string>>(
+/** A path with a query of the parameters that have a value. */
+export const withSearchParam = <T extends Record<string, string | undefined>>(
   path: string,
-  searchParam: T
+  params: T
 ): string => {
-  const params = new URLSearchParams(searchParam);
-
-  return `${path}?${params}`;
+  const given = Object.entries(params).filter((entry): entry is [string, string] => !!entry[1]);
+  return given.length > 0 ? `${path}?${new URLSearchParams(given).toString()}` : path;
 };
-export const encodeSearchParamValueArray = (ids: string[]): string => ids.join(',');
-export const decodeSearchParamValueArray = (idsParam: string): string[] => idsParam.split(',');
 
-export const getOriginBaseUrl = (hashRouterConfig?: HashRouterConfig): string => {
-  const baseUrl = `${trimTrailingSlash(window.location.origin)}${import.meta.env.BASE_URL}`;
+export const encodeSearchParamValueArray = (values: string[]): string => values.join(',');
+export const decodeSearchParamValueArray = (text: string): string[] => text.split(',');
 
-  if (hashRouterConfig?.enabled) {
-    return `${trimTrailingSlash(baseUrl)}/#${hashRouterConfig.basename}`;
-  }
-
-  return baseUrl;
+/** The address the app is served at, up to where the paths of its router begin. */
+export const getOriginBaseUrl = (hashRouter?: HashRouterConfig): string => {
+  const base = `${window.location.origin}${trimTrailingSlash(import.meta.env.BASE_URL)}`;
+  return hashRouter?.enabled ? `${base}/#${trimTrailingSlash(hashRouter.basename ?? '')}` : base;
 };
 
 export const withOriginBaseUrl = (baseUrl: string, path: string): string =>
-  `${trimTrailingSlash(baseUrl)}${path}`;
+  `${trimTrailingSlash(baseUrl)}/${trimLeadingSlash(path)}`;
 
-export const getAppPathFromHref = (baseUrl: string, href: string): string => {
-  // if hash is in baseUrl means we are using hashRouter
-  const baseHashIndex = baseUrl.indexOf('#');
-  if (baseHashIndex > -1) {
-    const hrefHashIndex = href.indexOf('#');
-    // href may/not have "/" around "#"
-    // we need to take care of this when extracting app path
-    const trimmedBaseUrl = trimLeadingSlash(baseUrl.slice(baseHashIndex + 1));
-    const trimmedHref = trimLeadingSlash(href.slice(hrefHashIndex + 1));
+/** The address of the parts, each written so that nothing in it splits or ends it. */
+const pathOf = (...parts: (string | undefined)[]): string =>
+  parts.reduce<string>((path, part) => (part ? `${path}/${encodeURIComponent(part)}` : path), '');
 
-    const appPath = trimmedHref.slice(trimmedBaseUrl.length);
-    return `/${trimLeadingSlash(appPath)}`;
-  }
-
-  return href.slice(trimTrailingSlash(baseUrl).length);
-};
-
-// generatePath encodes each parameter, so the helpers below pass raw IDs.
-export const getRootPath = (): string => ROOT_PATH;
-
-export const getLoginPath = (server?: string): string => {
-  const params = server ? { server } : undefined;
-  return generatePath(LOGIN_PATH, params);
-};
-
-export const getRegisterPath = (server?: string): string => {
-  const params = server ? { server } : undefined;
-  return generatePath(REGISTER_PATH, params);
-};
-
-export const getResetPasswordPath = (server?: string): string => {
-  const params = server ? { server } : undefined;
-  return generatePath(RESET_PASSWORD_PATH, params);
-};
+export const getLoginPath = (server?: string): string => pathOf('login', server);
+export const getRegisterPath = (server?: string): string => pathOf('register', server);
+export const getResetPasswordPath = (server?: string): string => pathOf('reset-password', server);
 
 export const getHomePath = (): string => HOME_PATH;
-export const getHomeJoinPath = (): string => HOME_JOIN_PATH;
+export const getHomeJoinPath = (): string => '/home/join/';
 export const getHomeSearchPath = (): string => HOME_SEARCH_PATH;
-export const getHomeRoomPath = (roomIdOrAlias: string, eventId?: string): string => {
-  const params = {
-    roomIdOrAlias,
-    eventId: eventId || null,
-  };
-
-  return generatePath(HOME_ROOM_PATH, params);
-};
-
 export const getHomeNotificationsPath = (): string => HOME_NOTIFICATIONS_PATH;
 export const getHomeInvitesPath = (): string => HOME_INVITES_PATH;
 export const getHomeNewChatPath = (): string => HOME_NEW_CHAT_PATH;
+export const getHomeRoomPath = (roomIdOrAlias: string, eventId?: string): string =>
+  pathOf('home', roomIdOrAlias, eventId);
 
-// Direct and Inbox are parts of Home. These lead to their places there, for
-// callers of the old rail until the new rail replaces them.
-/** @deprecated use getHomePath */
-export const getDirectPath = (): string => HOME_PATH;
-/** @deprecated use getHomeRoomPath: direct chats open in Home */
-export const getDirectRoomPath = (roomIdOrAlias: string, eventId?: string): string =>
-  getHomeRoomPath(roomIdOrAlias, eventId);
+// Direct chats, notifications and invites are places in Home.
+export const getDirectRoomPath = getHomeRoomPath;
+export const getInboxNotificationsPath = getHomeNotificationsPath;
+export const getInboxInvitesPath = getHomeInvitesPath;
 
-export const getSpacePath = (spaceIdOrAlias: string): string => {
-  const params = {
-    spaceIdOrAlias,
-  };
-
-  return generatePath(SPACE_PATH, params);
-};
-export const getSpaceLobbyPath = (spaceIdOrAlias: string): string => {
-  const params = {
-    spaceIdOrAlias,
-  };
-  return generatePath(SPACE_LOBBY_PATH, params);
-};
-export const getSpaceSearchPath = (spaceIdOrAlias: string): string => {
-  const params = {
-    spaceIdOrAlias,
-  };
-  return generatePath(SPACE_SEARCH_PATH, params);
-};
+export const getSpacePath = (spaceIdOrAlias: string): string => pathOf(spaceIdOrAlias);
+export const getSpaceLobbyPath = (spaceIdOrAlias: string): string =>
+  pathOf(spaceIdOrAlias, 'lobby');
+export const getSpaceSearchPath = (spaceIdOrAlias: string): string =>
+  pathOf(spaceIdOrAlias, 'search');
 export const getSpaceRoomPath = (
   spaceIdOrAlias: string,
   roomIdOrAlias: string,
   eventId?: string
-): string => {
-  const params = {
-    spaceIdOrAlias,
-    roomIdOrAlias,
-    eventId: eventId || null,
-  };
-
-  return generatePath(SPACE_ROOM_PATH, params);
-};
+): string => pathOf(spaceIdOrAlias, roomIdOrAlias, eventId);
 
 export const getExplorePath = (): string => EXPLORE_PATH;
-export const getExploreFeaturedPath = (): string => EXPLORE_FEATURED_PATH;
-export const getExploreServerPath = (server: string): string => {
-  const params = {
-    server,
-  };
-  return generatePath(EXPLORE_SERVER_PATH, params);
-};
-
-/** @deprecated use getHomeNotificationsPath */
-export const getInboxPath = (): string => HOME_NOTIFICATIONS_PATH;
-/** @deprecated use getHomeNotificationsPath */
-export const getInboxNotificationsPath = (): string => HOME_NOTIFICATIONS_PATH;
-/** @deprecated use getHomeInvitesPath */
-export const getInboxInvitesPath = (): string => HOME_INVITES_PATH;
+export const getExploreFeaturedPath = (): string => '/explore/featured/';
+export const getExploreServerPath = (server: string): string => pathOf('explore', server);

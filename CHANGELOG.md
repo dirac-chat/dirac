@@ -47,6 +47,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Mark all as read" in Notifications marks every listed room at once, and "Mentions" lists only the messages that mention you.
 - If your notifications cannot be loaded, Dirac says why and what it knows stays on the screen, instead of saying that there are none.
 - Invites shows all your invitations on one page: those from people you know first, then those from people you share no room with, and likely spam folded at the end.
+- An invitation that arrives just as another one goes is announced too.
+- The mark on the browser tab, the taskbar and the dock also tells of new messages in your other accounts, except those you turned notifications off for on this device. It knew only the account that was open.
+- While you are in the settings, a message in the room under them is announced like any other.
+- Chrome on Android shows Dirac's notifications once you allow them. The settings said they were on, and none came. A browser that shows none is named as such in the settings, and an invitation makes its sound there too.
+- A notification left by a tab that you closed or reloaded still opens its message.
+- A message in the open room is announced also when Dirac is in front and nobody is at the computer.
+- The sounds of messages and invitations play in browsers that do not know the Ogg format too.
 - An invitation shows who sent it, when, and what they wrote. For someone you share no room with, their full address stands there, and no picture of theirs is loaded, which would tell them that you saw it.
 
 ### Profiles
@@ -111,6 +118,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Everything else
 
+- Back leaves a room at the first press, also when you clicked the room in the list, or its space or account on the rail, while it was open. Each such click needed one more press of Back that did nothing.
+- An address that leads nowhere says so on a page that looks like the rest of Dirac, also in the dark theme, with a button that leads Home. It was one bare line of black on white.
+- Signing in on the web at an address that names the page's file, such as `/index.html`, opens Home. It offered to join a space called "index.html".
+- With several accounts, you can go back to an account where you last opened a link with a mistake in its address, such as a stray `%`. A click on its picture did nothing, also after a restart.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 - A large moving profile picture shows on every homeserver, standing still. On some only initials stood there, with reduced motion for every moving picture.

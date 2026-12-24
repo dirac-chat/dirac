@@ -1,5 +1,4 @@
 import React, { MouseEventHandler, ReactNode, RefObject, forwardRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Box, Icon, Icons, Menu, RectCords, config, toRem } from 'folds';
 import { useAtomValue } from 'jotai';
 import { FocusTrap } from 'focus-trap-react';
@@ -16,6 +15,7 @@ import {
   SidebarItemBadge,
   SidebarItemTooltip,
 } from '../../../components/sidebar';
+import { useGoTo } from '../../../hooks/useGoTo';
 import { useHomeSelected } from '../../../hooks/router/useHomeSelected';
 import { UnreadBadge, nameWithUnread } from '../../../components/unread-badge';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -103,7 +103,7 @@ export function HomeTab({
   onReorderAccounts,
   everything,
 }: HomeTabProps = {}) {
-  const navigate = useNavigate();
+  const goTo = useGoTo();
   const screenSize = useScreenSizeContext();
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
 
@@ -117,11 +117,11 @@ export function HomeTab({
   const handleHomeClick = () => {
     const activePath = navToActivePath.get('home');
     if (activePath && screenSize !== ScreenSize.Mobile) {
-      navigate(joinPathComponent(activePath));
+      goTo(joinPathComponent(activePath));
       return;
     }
 
-    navigate(getHomePath());
+    goTo(getHomePath());
   };
 
   const handleContextMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {

@@ -30,6 +30,7 @@ import type {} from './preferences.harness';
 import type {} from './shared-helpers.harness';
 import type {} from './shared-state.harness';
 import type {} from './settings-values.harness';
+import type {} from './shell.harness';
 import type {} from './space-rooms.harness';
 import type {} from './support/mockBackend';
 import type {} from './text-editor.harness';
@@ -218,6 +219,9 @@ declare global {
     takeoverAsked: any;
     testNotifications: any;
     testSounds: any;
+    /** What the played service worker shows, and a click on one of those. */
+    workerNotices(): { title: string; body: string }[];
+    pressWorkerNotice(title: string): Promise<unknown>;
     timelineFocus?: { roomId: string; kind: 'event' | 'live' | 'thread' };
     timelineTests: any;
     tokenTapFocuses: any;

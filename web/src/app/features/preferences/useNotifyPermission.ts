@@ -7,6 +7,7 @@ import {
   requestAndroidNotificationPermission,
 } from '../../utils/androidNotifications';
 import { shellNotificationPermission } from '../../utils/desktop';
+import { browserShowsNotices } from '../../notifications/notices';
 
 /**
  * Whether the system lets Dirac notify.
@@ -40,7 +41,11 @@ export const useNotifyPermission = () => {
   const [blocked, setBlocked] = useState<string[]>([]);
 
   const look = useCallback(async () => {
-    if (who === 'page') setPermission(ofPage());
+    if (who === 'page') {
+      const says = ofPage();
+      // Allowed, but by a browser that takes none from Dirac.
+      setPermission(says === 'granted' && !(await browserShowsNotices()) ? 'missing' : says);
+    }
     // An unanswered question of the system's is no refusal: it asks by itself.
     if (who === 'app') {
       setPermission((await shellNotificationPermission()) === 'denied' ? 'denied' : 'granted');

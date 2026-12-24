@@ -381,8 +381,10 @@ function RoomNavRow({
   // (no room open) or swiping the open room aside (the room stays routed). In
   // the latter case pushing the next room would make the back gesture land on
   // the previous room instead of the list. Replacing history when a room is
-  // already open keeps "back" returning to the list either way.
-  const replaceHistory = screenSize === ScreenSize.Mobile && selectedRoomId !== undefined;
+  // already open keeps "back" returning to the list either way. Elsewhere the
+  // link decides: the address that is open already is no new step.
+  const replaceHistory =
+    (screenSize === ScreenSize.Mobile && selectedRoomId !== undefined) || undefined;
   const [hover, setHover] = useState(false);
   const { hoverProps } = useHover({ onHoverChange: setHover });
   const { focusWithinProps } = useFocusWithin({ onFocusWithinChange: setHover });

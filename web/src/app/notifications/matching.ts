@@ -1,134 +1,86 @@
-import { ChildNode, Text, hasChildren, isTag, isText } from 'domhandler';
+import { ChildNode, Text, isTag, isText } from 'domhandler';
+import { trimReplyFromBody } from '../utils/room';
 import { sanitizeCustomHtml } from '../utils/sanitize';
-import { KeywordMatchMode } from './types';
 import { parseNotificationHtml } from './parseHtml';
+import type { KeywordMatchMode } from './types';
 
-export const blockTags = new Set([
-  'blockquote',
-  'caption',
-  'details',
-  'div',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'li',
-  'ol',
-  'p',
-  'pre',
-  'summary',
-  'table',
-  'tbody',
-  'td',
-  'th',
-  'thead',
-  'tr',
-  'ul',
-]);
+/** What the renderer shows in the middle of a line, with no space around it. */
+const INLINE = new Set(
+  'a abbr b bdi bdo cite code data del dfn em font i ins kbd mark q s samp small span strike strong sub sup time tt u var'.split(
+    ' '
+  )
+);
+/** Holds nothing that is read as part of the message. */
+const UNREAD = new Set(['mx-reply', 'script', 'style']);
 
-/** Shared text stream for detection and rendering offsets, on sanitized HTML. */
+/**
+ * Goes over what a node of a message shows as text, in order. `take` gets
+ * each text with its node, and a space of no node where a block, a line
+ * break or a picture parts two words.
+ */
 export const walkNotificationText = (
   node: ChildNode,
-  append: (value: string, node?: Text) => void
+  take: (value: string, textNode?: Text) => void
 ): void => {
   if (isText(node)) {
-    append(node.data, node);
+    take(node.data, node);
     return;
   }
-  if (!hasChildren(node)) return;
-  if (isTag(node)) {
-    if (['mx-reply', 'script', 'style', 'textarea', 'option', 'noscript'].includes(node.name))
-      return;
-    if (node.name === 'br') {
-      append('\n');
-      return;
-    }
-    if (node.name === 'img') {
-      append(node.attribs.alt ?? '');
-      return;
-    }
-  }
-  const block = isTag(node) && blockTags.has(node.name);
-  if (block) append('\n');
-  node.children.forEach((child) => walkNotificationText(child, append));
-  if (block) append('\n');
-};
-const nodeText = (node: ChildNode): string => {
-  let text = '';
-  walkNotificationText(node, (value) => {
-    text += value;
-  });
-  return text;
+  if (!isTag(node) || UNREAD.has(node.name)) return;
+  const parts = !INLINE.has(node.name);
+  if (parts) take(' ');
+  node.children.forEach((child) => walkNotificationText(child, take));
+  if (parts) take(' ');
 };
 
-const normalizeText = (text: string): string =>
-  text.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
+const normalized = (text: string): string =>
+  text.normalize('NFC').split(/\s+/u).filter(Boolean).join(' ').toLowerCase();
 
-const textCache = new WeakMap<
-  Record<string, unknown>,
-  {
-    body: unknown;
-    formattedBody: unknown;
-    format: unknown;
-    text: string;
-  }
->();
-
-/** Match the rendered message, never HTML attributes or Matrix reply quotations. */
+/** The text of a message as its reader sees it, in the form words are looked for in. */
 export const getNotificationText = (content: Record<string, unknown>): string => {
-  const cached = textCache.get(content);
-  if (
-    cached &&
-    cached.body === content.body &&
-    cached.formattedBody === content.formatted_body &&
-    cached.format === content.format
-  )
-    return cached.text;
-  let text: string;
   if (content.format === 'org.matrix.custom.html' && typeof content.formatted_body === 'string') {
-    // The same sanitizer as the renderer removes scripts and mx-reply subtrees.
-    // Use the same DOM-independent parser on the UI thread and in index workers.
-    text = normalizeText(
-      parseNotificationHtml(sanitizeCustomHtml(content.formatted_body)).map(nodeText).join('')
+    let text = '';
+    parseNotificationHtml(sanitizeCustomHtml(content.formatted_body)).forEach((node) =>
+      walkNotificationText(node, (value) => {
+        text += value;
+      })
     );
-  } else {
-    const body = typeof content.body === 'string' ? content.body : '';
-    // Anchor at the start; ordinary quotations later in a message are not fallbacks.
-    text = normalizeText(body.replace(/^> <[^\r\n>]+>[^\r\n]*\r?\n(?:>[^\r\n]*\r?\n)*\r?\n/, ''));
+    return normalized(text);
   }
-  textCache.set(content, {
-    body: content.body,
-    formattedBody: content.formatted_body,
-    format: content.format,
-    text,
-  });
-  return text;
+  if (typeof content.body !== 'string') return '';
+  return normalized(trimReplyFromBody(content.body.replace(/\r\n/g, '\n')));
 };
 
-export const matchesNotificationText = (
-  text: string,
-  query: string | null | undefined,
-  mode: KeywordMatchMode = 'whole_word'
-): boolean => {
-  const keyword = normalizeText(query ?? '');
-  if (!keyword) return false;
-  if (mode === 'substring') return normalizeText(text).includes(keyword);
-  const literal = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])${literal}(?![\\p{L}\\p{N}\\p{M}_])`, 'u').test(
-    normalizeText(text)
-  );
+const WORD = /[\p{L}\p{N}\p{M}_]/u;
+
+// A character can take two places.
+const wordEndsAt = (text: string, at: number): boolean =>
+  WORD.test(Array.from(text.slice(Math.max(0, at - 2), at)).pop() ?? '');
+const wordBeginsAt = (text: string, at: number): boolean => {
+  const [first = ''] = text.slice(at, at + 2);
+  return WORD.test(first);
 };
 
+/** Whether `needle` stands in `text` as a word or words of its own. */
+export const matchesNotificationText = (text: string, needle?: string | null): boolean => {
+  const words = normalized(needle ?? '');
+  if (!words) return false;
+  for (let at = text.indexOf(words); at !== -1; at = text.indexOf(words, at + 1)) {
+    if (!wordEndsAt(text, at) && !wordBeginsAt(text, at + words.length)) return true;
+  }
+  return false;
+};
+
+/** The keywords a message has, each once and as it was looked for. */
 export const getMatchedKeywords = (
   content: Record<string, unknown>,
   keywords: string[],
   mode: KeywordMatchMode = 'whole_word'
 ): string[] => {
-  if (!keywords.length) return [];
+  const wanted = new Set(keywords.map(normalized).filter(Boolean));
+  if (wanted.size === 0) return [];
   const text = getNotificationText(content);
-  return [...new Set(keywords.map(normalizeText).filter(Boolean))].filter((keyword) =>
-    matchesNotificationText(text, keyword, mode)
+  return [...wanted].filter((keyword) =>
+    mode === 'substring' ? text.includes(keyword) : matchesNotificationText(text, keyword)
   );
 };
