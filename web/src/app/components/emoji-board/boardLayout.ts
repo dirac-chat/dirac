@@ -21,9 +21,12 @@ export type BoardGroup = {
 const GROUP_DISTANCE = 8;
 /** Over a group's name and under its items. */
 export const GROUP_PADDING = 12;
+/** A name in one line; a long one takes more. */
 export const NAME_HEIGHT = 24;
 /** Between a group's name and its items. */
 export const NAME_DISTANCE = 8;
+/** Free at both sides of the items, however many are in a row. */
+const SIDE_PADDING = 8;
 export const EMOJI_SIZE = 48;
 export const STICKER_SIZE = 112;
 
@@ -63,18 +66,21 @@ export const itemKeys = (items: readonly BoardItem[]): string[] => {
   });
 };
 
+/** `nameHeights` has the names that are not one line high. */
 export const layoutOf = (
   groups: readonly BoardGroup[],
   width: number,
-  itemSize: number
+  itemSize: number,
+  nameHeights?: ReadonlyMap<string, number>
 ): BoardLayout => {
   // The width may be a hair less than what it stands for.
-  const perRow = Math.max(1, Math.floor((width + 0.1) / itemSize));
+  const perRow = Math.max(1, Math.floor((width - 2 * SIDE_PADDING + 0.1) / itemSize));
   let height = 0;
   const places = groups.map((group) => {
     const top = height;
     const boxTop = top + (group.first ? 0 : GROUP_DISTANCE);
-    const itemsTop = boxTop + GROUP_PADDING + NAME_HEIGHT + NAME_DISTANCE;
+    const nameHeight = nameHeights?.get(group.name) ?? NAME_HEIGHT;
+    const itemsTop = boxTop + GROUP_PADDING + nameHeight + NAME_DISTANCE;
     const rows = Math.ceil(group.items.length / perRow);
     height = itemsTop + rows * itemSize + GROUP_PADDING;
     return { group, top, boxTop, itemsTop, rows, end: height };
@@ -82,10 +88,24 @@ export const layoutOf = (
   return { places, itemSize, perRow, height };
 };
 
-/** The group the list stands at: the first that goes on below the upper edge. */
-export const groupAt = ({ places }: BoardLayout, scrolled: number): string | undefined =>
+/**
+ * The groups of which something is in sight, by their IDs. The list stands at
+ * the first one. What a search found is none of them: over it alone the list
+ * stands at the group after it.
+ */
+export const groupsInSight = (
+  { places }: BoardLayout,
+  scrolled: number,
+  viewHeight: number
+): string[] => {
+  const groups = places.filter(({ group }) => !group.first);
   // Half a pixel is lost where the browser rounds.
-  (places.find(({ end }) => end > scrolled + 0.5) ?? places[places.length - 1])?.group.id;
+  const below = groups.findIndex(({ end }) => end > scrolled + 0.5);
+  const first = below === -1 ? groups.length - 1 : below;
+  return groups
+    .filter(({ top }, index) => index === first || (index > first && top < scrolled + viewHeight))
+    .map(({ group }) => group.id);
+};
 
 export type DrawnGroup = {
   place: GroupPlace;

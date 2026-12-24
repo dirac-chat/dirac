@@ -61,13 +61,16 @@ export const GroupName = style({
   top: config.space.S200,
   zIndex: 1,
   flexShrink: 0,
-  maxWidth: `calc(100% - ${config.space.S400})`,
-  height: toRem(NAME_HEIGHT),
+  // In the middle; one too long to break begins at the edge.
+  margin: '0 auto',
+  minHeight: toRem(NAME_HEIGHT),
   padding: `${config.space.S100} ${config.space.S200}`,
   borderRadius: config.radii.Pill,
   backgroundColor: color.SurfaceVariant.Container,
   color: color.SurfaceVariant.OnContainer,
 });
+/** An unseen name in the list, to try out how high one is. */
+export const NameGauge = style({ position: 'absolute', top: 0, left: 0, visibility: 'hidden' });
 /** A group in a list that knows where each one stands. */
 export const PlacedGroup = style({ position: 'absolute', left: 0, right: 0 });
 export const GroupItems = style({
@@ -87,20 +90,15 @@ const Item = style([
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+    // Of an emoji, and of the name that stands in for a picture.
+    fontSize: toRem(32),
+    lineHeight: toRem(32),
     borderRadius: config.radii.R400,
     cursor: 'pointer',
     ':hover': { backgroundColor: color.Surface.ContainerHover },
   },
 ]);
-export const EmojiItem = style([
-  Item,
-  {
-    width: toRem(EMOJI_SIZE),
-    height: toRem(EMOJI_SIZE),
-    fontSize: toRem(32),
-    lineHeight: toRem(32),
-  },
-]);
+export const EmojiItem = style([Item, { width: toRem(EMOJI_SIZE), height: toRem(EMOJI_SIZE) }]);
 export const StickerItem = style([
   Item,
   { width: toRem(STICKER_SIZE), height: toRem(STICKER_SIZE) },
@@ -119,15 +117,29 @@ export const Preview = style({
   color: color.SurfaceVariant.OnContainer,
 });
 export const PreviewEmoji = style({
-  flexShrink: 0,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  // Beside a long shortcode it gives way, too.
+  minWidth: 0,
   width: toRem(32),
   height: toRem(32),
   fontSize: toRem(32),
   lineHeight: toRem(32),
-  textAlign: 'center',
 });
 
-export const Sidebar = style({ flexShrink: 0, width: toRem(54) });
+/** A picture of a pack, once it is there; until then its name takes the place it needs. */
+const picture = (size: number) =>
+  style({ width: toRem(size), height: toRem(size), objectFit: 'contain' });
+export const SidebarPicture = picture(24);
+export const EmojiPicture = picture(32);
+export const StickerPicture = picture(96);
+
+export const Sidebar = style({
+  flexShrink: 0,
+  width: toRem(54),
+  backgroundColor: color.Surface.Container,
+});
 export const SidebarStack = style({
   display: 'flex',
   flexDirection: 'column',
@@ -137,17 +149,15 @@ export const SidebarStack = style({
 export const SidebarContent = style([SidebarStack, { padding: `${config.space.S200} 0` }]);
 export const SidebarDivider = style({ width: toRem(18) });
 
-/** How high the eight kinds of emoji are, with the line over them. */
-const KINDS_HEIGHT = 1 + 8 * (4 + 40);
-/** What of that is always in sight: the line, the first button and the edge of the next. */
-const KINDS_SHOWN = 1 + 4 + 40 + 4 + 12;
-/** Holds the kinds of emoji at the lower edge while there is too much above them. */
+/** How much of the column's height the kinds may reach beyond its lower edge. */
+const KINDS_BEYOND = 0.67;
+/** Holds the first of the kinds of emoji in sight while there is too much above them. */
 export const SidebarKinds = style([
   SidebarStack,
   {
     alignSelf: 'stretch',
     position: 'sticky',
-    bottom: toRem(KINDS_SHOWN - KINDS_HEIGHT),
+    bottom: `${-100 * KINDS_BEYOND}%`,
     zIndex: 1,
     backgroundColor: color.Surface.Container,
   },

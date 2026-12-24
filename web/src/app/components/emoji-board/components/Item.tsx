@@ -1,5 +1,4 @@
 import React, { CSSProperties, ReactNode, memo } from 'react';
-import { toRem } from 'folds';
 import type { PackImageReader } from '../../../plugins/custom-emoji';
 import type { IEmoji } from '../../../plugins/emoji';
 import { PackMedia } from '../../PackMedia';
@@ -16,18 +15,27 @@ export const getEmojiItemInfo = (element: Element): EmojiItemInfo | undefined =>
   return { type: type as EmojiType, data, shortcode, label };
 };
 
-type PackPictureProps = { mxc: string; info?: PackImageReader['info']; alt: string; size: number };
-/** A picture of a pack in the board, `size` px wide and high also before it is there. */
-export function PackPicture({ mxc, info, alt, size }: PackPictureProps) {
+const PICTURES = { 24: css.SidebarPicture, 32: css.EmojiPicture, 96: css.StickerPicture };
+
+type PackPictureProps = {
+  mxc: string;
+  info?: PackImageReader['info'];
+  alt: string;
+  size: keyof typeof PICTURES;
+  /** It stands by itself, not in a button: one that failed can be loaded again by a click. */
+  alone?: boolean;
+};
+/** A picture of a pack in the board, up to `size` px wide and high. */
+export function PackPicture({ mxc, info, alt, size, alone = false }: PackPictureProps) {
   return (
     <PackMedia
       asked
-      interactive={false}
+      interactive={alone}
       mxc={mxc}
       info={info}
       size={size}
       alt={alt}
-      style={{ width: toRem(size), height: toRem(size), objectFit: 'contain' }}
+      className={PICTURES[size]}
     />
   );
 }
@@ -65,7 +73,7 @@ export const EmojiItem = memo(({ emoji, style }: EmojiItemProps) => (
 ));
 
 type ImageItemProps = { image: PackImageReader; style?: CSSProperties };
-const imageItem = (type: EmojiType, className: string, size: number) =>
+const imageItem = (type: EmojiType, className: string, size: 32 | 96) =>
   memo(({ image, style }: ImageItemProps) => {
     const label = image.body || image.shortcode;
     return (

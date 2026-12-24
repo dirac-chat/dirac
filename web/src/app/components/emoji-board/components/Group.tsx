@@ -1,7 +1,17 @@
-import React, { CSSProperties, HTMLAttributes } from 'react';
+import React, { CSSProperties, HTMLAttributes, Ref } from 'react';
 import classNames from 'classnames';
 import { Text } from 'folds';
 import * as css from './styles.css';
+
+type GroupNameProps = { className?: string; children?: string; ref?: Ref<HTMLLabelElement> };
+/** What a group is called, in as many lines as it takes. */
+export function GroupName({ className, children, ref }: GroupNameProps) {
+  return (
+    <Text as="label" size="O400" className={classNames(css.GroupName, className)} ref={ref}>
+      {children}
+    </Text>
+  );
+}
 
 type EmojiGroupProps = HTMLAttributes<HTMLDivElement> & {
   id: string;
@@ -19,16 +29,8 @@ export function EmojiGroup({
   ...props
 }: EmojiGroupProps) {
   return (
-    <div
-      {...props}
-      data-group-id={id}
-      role="group"
-      aria-label={label}
-      className={classNames(css.Group, className)}
-    >
-      <Text as="label" size="O400" truncate className={css.GroupName}>
-        {label}
-      </Text>
+    <div {...props} data-group-id={id} className={classNames(css.Group, className)}>
+      <GroupName>{label}</GroupName>
       <div className={css.GroupItems} style={itemsStyle}>
         {children}
       </div>

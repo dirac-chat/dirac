@@ -42,6 +42,7 @@ import {
   EmojiGroup,
   EmojiItem,
   GroupButton,
+  GroupName,
   NoStickerPacks,
   Preview,
   PreviewData,
@@ -162,14 +163,15 @@ function DrawnItems({ drawn, layout, sticker }: DrawnItemsProps) {
   );
 }
 
-/** What each pack is called: by its own name, else by its room's. */
-const usePackNames = (packs: ImagePack[]): string[] => {
+/** What each pack is called: by its own name, else by its room's; null for a room not known. */
+const usePackNames = (packs: ImagePack[]): (string | null)[] => {
   const roomIds = packs.flatMap(({ address }) => address?.roomId ?? []);
   const rooms = useStreamItemsByKey('rooms', {}, useAccount(), roomIds);
   const names = new Map(rooms.map((room) => [room?.roomId, room?.name]));
-  return packs.map(
-    ({ meta, address }) => meta.name || (address && names.get(address.roomId)) || 'Personal Pack'
-  );
+  return packs.map(({ meta, address }) => {
+    if (meta.name) return meta.name;
+    return address ? names.get(address.roomId) ?? null : 'Personal Pack';
+  });
 };
 
 const byShortcode = new Intl.Collator();
@@ -183,17 +185,21 @@ const usePackGroups = (usage: ImageUsage, roomId: string | undefined) => {
         const items = [...pack.getImages(usage)].sort((a, b) =>
           byShortcode.compare(a.shortcode, b.shortcode)
         );
-        return { id: pack.id, items, keys: itemKeys(items), picture: pack.getAvatarUrl(usage) };
+        // Without a picture of its own it is known by the item it begins with here.
+        const picture = pack.meta.avatar || items[0]?.url;
+        return { id: pack.id, items, keys: itemKeys(items), picture };
       }),
     [packs, usage]
   );
-  // The names are texts: a room that changes in anything else changes nothing here.
-  const names = usePackNames(packs).join('\n');
+  // The names as one text: a room that changes in anything else changes nothing here.
+  const names = JSON.stringify(usePackNames(packs));
   return useMemo(() => {
-    const nameOf = names.split('\n');
-    return contents
-      .map((content, index) => ({ ...content, name: nameOf[index] }))
-      .filter(({ items }) => items.length > 0);
+    const nameOf: (string | null)[] = JSON.parse(names);
+    return contents.map((content, index) => ({
+      ...content,
+      name: nameOf[index] ?? 'Unknown',
+      buttonName: nameOf[index] ?? 'Unknown Pack',
+    }));
   }, [contents, names]);
 };
 
@@ -282,7 +288,7 @@ function Contents({
     return all.concat(packs, kinds);
   }, [result, sticker, recent, packs, kinds]);
 
-  const { scrollRef, listRef, layout, drawn, standsAt, goTo } = useBoardView(
+  const { scrollRef, listRef, gaugeRef, layout, drawn, standsAt, goTo } = useBoardView(
     groups,
     sticker ? STICKER_SIZE : EMOJI_SIZE,
     `${tab} ${result?.query ?? ''}`
@@ -318,11 +324,11 @@ function Contents({
     requestClose();
   };
 
-  const packButtons = packs.map(({ id, name, picture }) => (
+  const packButtons = packs.map(({ id, buttonName, picture }) => (
     <GroupButton
       key={id}
       id={id}
-      label={name}
+      label={buttonName}
       image={picture}
       active={standsAt === id}
       onSelect={goTo}
@@ -378,6 +384,7 @@ function Contents({
         onGroupItemClick={onItemClick}
       >
         <div ref={listRef} style={{ position: 'relative', height: toRem(layout.height) }}>
+          <GroupName ref={gaugeRef} className={css.NameGauge} />
           {drawn.map((group) => (
             <DrawnItems
               key={group.place.group.id}

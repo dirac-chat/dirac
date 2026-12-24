@@ -5,7 +5,7 @@ import {
   BoardGroup,
   EMOJI_SIZE,
   drawnGroups,
-  groupAt,
+  groupsInSight,
   itemKey,
   itemKeys,
   keptScroll,
@@ -21,7 +21,7 @@ const numbered = (name: string, count: number) =>
   Array.from({ length: count }, (_, index) => `${name}${index}`);
 const keyOf = (name: string) => itemKey(`mxc://example.org/${name}`, name);
 /** Seven in a row. */
-const layout = (...groups: BoardGroup[]) => layoutOf(groups, 340, EMOJI_SIZE);
+const layout = (...groups: BoardGroup[]) => layoutOf(groups, 356, EMOJI_SIZE);
 
 test('every group stands under the one before it, as high as its rows', () => {
   const { places, perRow, height } = layout(group('a', numbered('a', 8)), group('b', []));
@@ -39,17 +39,41 @@ test('every group stands under the one before it, as high as its rows', () => {
   assert.equal(layout(group('found', ['a'], true)).places[0].boxTop, 0);
   // However narrow, there is one in a row; and a row is full at a hair less than its width.
   assert.equal(layoutOf([group('a', ['a'])], 0, EMOJI_SIZE).perRow, 1);
-  assert.equal(layoutOf([group('a', ['a'])], 335.95, EMOJI_SIZE).perRow, 7);
+  // Beside a row, 8 at each side are never an item's.
+  assert.equal(layoutOf([group('a', ['a'])], 351.95, EMOJI_SIZE).perRow, 7);
+  assert.equal(layoutOf([group('a', ['a'])], 351, EMOJI_SIZE).perRow, 6);
+});
+
+test('a name of several lines moves what is under it', () => {
+  const groups = [group('long', ['one']), group('b', ['two'])];
+  const plain = layoutOf(groups, 356, EMOJI_SIZE);
+  const high = layoutOf(groups, 356, EMOJI_SIZE, new Map([['long', 56]]));
+  assert.equal(high.places[0].boxTop, plain.places[0].boxTop);
+  assert.equal(high.places[0].itemsTop - plain.places[0].itemsTop, 32);
+  assert.equal(high.places[1].top - plain.places[1].top, 32);
+  assert.equal(high.height - plain.height, 32);
 });
 
 test('the board stands at the first group that goes on below the upper edge', () => {
-  const both = layout(group('a', numbered('a', 7)), group('b', numbered('b', 7)));
-  const { end } = both.places[0];
-  assert.equal(groupAt(both, 0), 'a');
-  assert.equal(groupAt(both, end - 1), 'a');
-  assert.equal(groupAt(both, end - 0.3), 'b');
-  assert.equal(groupAt(both, 9000), 'b');
-  assert.equal(groupAt(layout(), 0), undefined);
+  const three = layout(
+    group('a', numbered('a', 7)),
+    group('b', numbered('b', 7)),
+    group('c', numbered('c', 7))
+  );
+  // Each is 112 high.
+  assert.deepEqual(groupsInSight(three, 0, 100), ['a']);
+  assert.deepEqual(groupsInSight(three, 0, 120), ['a', 'b']);
+  assert.deepEqual(groupsInSight(three, 111, 100), ['a', 'b']);
+  assert.deepEqual(groupsInSight(three, 111.7, 100), ['b']);
+  assert.deepEqual(groupsInSight(three, 111.7, 300), ['b', 'c']);
+  assert.deepEqual(groupsInSight(three, 9000, 100), ['c']);
+  assert.deepEqual(groupsInSight(layout(), 0, 100), []);
+});
+
+test('over what a search found the board stands at the group after it', () => {
+  const found = layout(group('found', numbered('f', 70), true), group('a', numbered('a', 7)));
+  assert.deepEqual(groupsInSight(found, 0, 200), ['a']);
+  assert.deepEqual(groupsInSight(layout(group('found', ['f'], true)), 0, 200), []);
 });
 
 test('one item twice has two keys', () => {

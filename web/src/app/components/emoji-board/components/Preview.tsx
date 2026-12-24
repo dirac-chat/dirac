@@ -19,7 +19,11 @@ export function Preview({ previewAtom }: PreviewProps) {
   return (
     <div className={css.Preview}>
       <div className={css.PreviewEmoji}>
-        {type === EmojiType.Emoji ? data : <PackPicture mxc={data} alt={shortcode} size={32} />}
+        {type === EmojiType.Emoji ? (
+          data
+        ) : (
+          <PackPicture mxc={data} alt={shortcode} size={32} alone />
+        )}
       </div>
       <Text size="H5" truncate>
         :{shortcode}:
