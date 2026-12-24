@@ -8,7 +8,8 @@ import { FullScreenView } from '../../components/FullScreenView';
 import { WhosePage } from '../../components/whose-page';
 import { HistoryShareNotice } from './HistoryShareNotice';
 import { useAlive } from '../../hooks/useAlive';
-import { useMembers } from '../../hooks/useMembers';
+import { nameWithId, useMembers } from '../../hooks/useMembers';
+import { useNamesShared } from '../../hooks/useNamesShared';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSendInvite } from '../../state/hooks/historyShare';
@@ -93,6 +94,17 @@ export function InvitePeople({
   useHeldEscape(why, chosen.length > 0 && reason ? toField : undefined);
   // The names of everyone picked so far, for what became of it.
   const names = useRef(new Map<string, string>());
+  // Compared with the room's members and everyone the finder shows.
+  const picked = [...names.current].map(([userId, name]) => ({ userId, name }));
+  const shared = useNamesShared(
+    picked.length > 0
+      ? [...finder.known, ...(finder.others ?? []), ...picked].map(({ userId, name }) => ({
+          userId,
+          displayName: name,
+        }))
+      : [],
+    roomId
+  );
 
   const memberships = useMemo(
     () => new Map(members.map(({ userId, membership }) => [userId, membership])),
@@ -184,6 +196,7 @@ export function InvitePeople({
           onPick={pick}
           chosen={chosen}
           onDrop={drop}
+          shared={shared}
         />
       </div>
       <div className={classNames(box.Foot, css.Foot)}>
@@ -191,7 +204,9 @@ export function InvitePeople({
           <Outcomes
             roomId={roomId}
             outcomes={outcomes}
-            nameOf={(userId) => names.current.get(userId) ?? userId}
+            nameOf={(userId) =>
+              nameWithId(names.current.get(userId) ?? userId, userId, shared.has(userId))
+            }
           />
         )}
         {chosen.length > 0 && (

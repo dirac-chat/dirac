@@ -15,6 +15,7 @@ import {
 } from 'folds';
 import * as css from './EventReaders.css';
 import { UserAvatar } from '../user-avatar';
+import { NameOverId } from '../user-id';
 import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
@@ -67,9 +68,7 @@ function ReaderList({ roomId, readerIds, failed }: ReaderListProps) {
               </Avatar>
             }
           >
-            <Text size="T400" truncate>
-              {name}
-            </Text>
+            <NameOverId name={name} userId={readerId} shared={!!member?.nameAmbiguous} />
           </MenuItem>
         );
       })}

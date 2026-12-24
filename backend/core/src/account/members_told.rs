@@ -12,7 +12,7 @@ use std::{
 
 use dirac_protocol::{
     UserRef,
-    rooms::{Member, Membership},
+    rooms::{Member, Membership, NamesSharedParams},
 };
 use matrix_sdk::{
     Room, RoomMemberships,
@@ -484,6 +484,46 @@ fn tell_same_names(members: &mut [Member], renamed: bool) {
     }
 }
 
+/// Which of `people` have a name that does not tell who they are, among
+/// themselves and `members`. They count as here by the name they are shown with.
+fn shared_among(mut members: Vec<Member>, people: &[UserRef]) -> Vec<String> {
+    let mut at: HashMap<String, usize> = members
+        .iter()
+        .enumerate()
+        .map(|(at, member)| (member.user_id.clone(), at))
+        .collect();
+    for person in people {
+        let shown = Member {
+            user_id: person.user_id.clone(),
+            display_name: person.display_name.clone(),
+            avatar_url: None,
+            membership: Membership::Joined,
+            power_level: None,
+            name_ambiguous: false,
+            same_name: None,
+            ignored: false,
+            changed_by: None,
+            membership_ts: None,
+        };
+        match at.get(&person.user_id) {
+            Some(at) => members[*at] = shown,
+            None => {
+                at.insert(person.user_id.clone(), members.len());
+                members.push(shown);
+            }
+        }
+    }
+    tell_same_names(&mut members, true);
+    let mut told: Vec<String> = people
+        .iter()
+        .filter(|person| members[at[&person.user_id]].name_ambiguous)
+        .map(|person| person.user_id.clone())
+        .collect();
+    told.sort();
+    told.dedup();
+    told
+}
+
 /// One member of a room, as it is now.
 pub(super) struct MemberNow {
     pub(super) event_id: Option<OwnedEventId>,
@@ -598,6 +638,17 @@ impl Active {
         let members = self.members_now(room).await.unwrap_or_default();
         let mut members = members.iter();
         members.any(|m| m.user_id == user_id.as_str() && m.name_ambiguous)
+    }
+
+    /// `user.namesShared`.
+    pub(super) async fn names_shared(&self, params: NamesSharedParams) -> Result<Vec<String>> {
+        // Of a room the account does not have, nobody is known.
+        let room = params.room_id.and_then(|id| self.room(&id).ok());
+        let members = match room {
+            Some(room) => self.members_now(&room).await?,
+            None => Vec::new(),
+        };
+        Ok(shared_among(members, &params.people))
     }
 
     /// A member's name where nothing beside it can say who it is, as in a
@@ -743,6 +794,40 @@ pub(super) mod tests {
                 .iter()
                 .all(|m| m.same_name.as_deref() == Some("@a:one.example"))
         );
+    }
+
+    /// People shown together are compared with each other and with the
+    /// members, each by the name shown.
+    #[test]
+    fn people_shown_together_are_told_apart_by_the_same_rule() {
+        let person = |user_id: &str, name: Option<&str>| UserRef {
+            user_id: user_id.to_owned(),
+            display_name: name.map(str::to_owned),
+            avatar_url: None,
+        };
+        let ada = person("@ada:one.example", Some("Ada Quill"));
+        let twin = person("@other:two.example", Some("Ada Qu\u{456}ll"));
+        let sam = person("@sam:one.example", None);
+        let shared = |members: &[Member], people: &[&UserRef]| {
+            let people: Vec<_> = people.iter().map(|one| (*one).clone()).collect();
+            shared_among(members.to_vec(), &people)
+        };
+        assert!(shared(&[], &[&ada, &sam]).is_empty());
+        assert_eq!(
+            shared(&[], &[&twin, &ada, &sam, &ada]),
+            ["@ada:one.example", "@other:two.example"]
+        );
+        // The member is not one of those asked about.
+        let member = named("@other:two.example", Some("Ada Quill"), Membership::Joined);
+        assert_eq!(
+            shared(std::slice::from_ref(&member), &[&ada]),
+            ["@ada:one.example"]
+        );
+        // Shown by another name than the member list has, theirs is that.
+        let renamed = person("@other:two.example", Some("Bram"));
+        assert!(shared(&[member], &[&ada, &renamed]).is_empty());
+        let gone = named("@other:two.example", Some("Ada Quill"), Membership::Left);
+        assert!(shared(&[gone], &[&ada]).is_empty());
     }
 
     pub(crate) const HALL: &str = "!hall:example.org";

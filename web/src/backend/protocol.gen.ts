@@ -1662,6 +1662,15 @@ debugFilter?: SearchFilter, };
 export type MuteRoomParams = { roomId: string, muted: boolean, };
 
 /**
+ * People as they are shown together, by the names shown.
+ */
+export type NamesSharedParams = {
+/**
+ * The room whose members they are among, if they are.
+ */
+roomId?: string, people: Array<UserRef>, };
+
+/**
  * `account.notePageDeletion`.
  */
 export type NotePageDeletion = {
@@ -4175,6 +4184,7 @@ export interface Commands {
   'session.syncStalls': { params: Empty; result: Array<SyncStall> };
   'presence.inUse': { params: Empty; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
+  'user.namesShared': { params: NamesSharedParams; result: Array<string> };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
@@ -4375,6 +4385,7 @@ export const COMMANDS = {
   'session.syncStalls': { scope: 'account' },
   'presence.inUse': { scope: 'account' },
   'user.rooms': { scope: 'account' },
+  'user.namesShared': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },
   'homeserver.features': { scope: 'account' },

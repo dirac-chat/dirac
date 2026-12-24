@@ -9,6 +9,8 @@ import {
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { keptReadOptions } from '../../../hooks/useKeptRead';
 import { userIdName } from '../../../hooks/useMembers';
+import { useNamesShared } from '../../../hooks/useNamesShared';
+import type { UserRef } from '../../../../backend/protocol.gen';
 import type { SearchFilterValues } from '../filterValues';
 import type { PeopleKind } from './usePickPeople';
 
@@ -24,6 +26,30 @@ const peopleIn = (filters: SearchFilterValues): [string, PeopleKind][] => {
   filters.mentionedUserIds?.forEach((userId) => add(userId, 'mentioned'));
   filters.reactions?.predicates.forEach(({ sender }) => add(sender, 'reactionSenders'));
   return [...people];
+};
+
+/** People the search knows by such names, on this device: to tell those named from. */
+export const useCalledAlike = (
+  named: readonly { kind: PeopleKind; name: string }[],
+  scope: string[]
+): UserRef[] => {
+  const account = useAccount();
+  const command = useCommand();
+  const client = useQueryClient();
+  const answers = useQueries({
+    queries: named.map(({ kind, name }) =>
+      keptReadOptions(client, {
+        view: ['search.alike', account, kind, name, scope],
+        read: async () => {
+          const asked = { kind, rooms: scope, query: name, limit: 20 };
+          return (await command('search.suggest', asked)).people ?? [];
+        },
+        enabled: scope.length > 0,
+        fresh: FRESH,
+      })
+    ),
+  });
+  return answers.flatMap(({ data }) => data ?? []);
 };
 
 /**
@@ -58,7 +84,7 @@ export const usePeopleNamed = (filters: SearchFilterValues, scope: string[]) => 
       })
     ),
   });
-  return (userId: string) => {
+  const named = (userId: string) => {
     const found = answers[people.findIndex(([one]) => one === userId)]?.data;
     const known = byId.get(userId) ?? found ?? (userId === account ? own : undefined);
     return {
@@ -67,4 +93,15 @@ export const usePeopleNamed = (filters: SearchFilterValues, scope: string[]) => 
       avatarUrl: known?.avatarUrl,
     };
   };
+  const all = people.map(([userId]) => named(userId));
+  const alike = useCalledAlike(
+    people.map(([, kind], at) => ({ kind, name: all[at].name })),
+    scope
+  );
+  const shared = useNamesShared(
+    [...alike, ...all.map(({ userId, name }) => ({ userId, displayName: name }))],
+    beside
+  );
+  /** `shared`: the name does not tell who it is. */
+  return (userId: string) => ({ ...named(userId), shared: shared.has(userId) });
 };

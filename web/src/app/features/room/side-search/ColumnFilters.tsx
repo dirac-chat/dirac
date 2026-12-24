@@ -103,6 +103,7 @@ export function ColumnFilters({
       <Chosen
         key={`${key} ${person.userId}`}
         title={person.userId}
+        userId={person.shared ? person.userId : undefined}
         picture={<PersonPicture person={person} size={SMALL} />}
         onOff={() => set(key, listParam(toggled(chosen, person.userId)))}
       >
@@ -198,6 +199,7 @@ export function ColumnFilters({
             return (
               <Chosen
                 key={key}
+                userId={by?.shared ? by.userId : undefined}
                 title={[...emoji.map((one) => `:${one.shortcode ?? ''}:`), by?.userId]
                   .filter(Boolean)
                   .join(' ')}

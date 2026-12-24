@@ -138,7 +138,12 @@ import { LoadFailure, loadFailure, loadWaiting, MOST_TIMER_MS } from './timeline
 import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
-import { senderNameOf, senderNameShared, useMemberLookup } from '../../hooks/useMembers';
+import {
+  nameWithId,
+  senderNameOf,
+  senderNameShared,
+  useMemberLookup,
+} from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useEdgeReached } from './useEdgeReached';
 import { useMessageParsing } from './useMessageParsing';
@@ -395,6 +400,8 @@ type TimelineRowContext = {
   nameOf: (userId: string, profile?: UserRef) => string;
   /** Whether the ID belongs beside the name (`senderNameShared`). */
   nameShared: (userId: string, profile: boolean) => boolean;
+  /** A name where nothing can stand beside it (`nameWithId`). */
+  sayName: (userId: string, profile?: UserRef) => string;
   parseState: (event: StateEventLike) => ReturnType<ReturnType<typeof makeStateEventParser>>;
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
@@ -579,7 +586,7 @@ const renderMessageBody = (
         isOwn={item.isOwn}
         // Whoever made the poll closes it, and so may whoever could remove it.
         canEnd={item.isOwn || ctx.canRedact}
-        nameOf={ctx.nameOf}
+        nameOf={ctx.sayName}
       />
     );
   }
@@ -593,7 +600,7 @@ const renderMessageBody = (
         eventId={poll.eventId}
         poll={poll.body.poll}
         canEnd={false}
-        nameOf={ctx.nameOf}
+        nameOf={ctx.sayName}
         closedCard
       />
     );
@@ -655,7 +662,7 @@ function FailedEventDeveloperInfo({
 /** What a row that is not a message says: an icon, a sentence, maybe details. */
 const describeEvent = (
   item: EventItem,
-  senderName: string,
+  calledSender: string,
   ctx: TimelineRowContext
 ): {
   icon: typeof Icons.User;
@@ -666,16 +673,18 @@ const describeEvent = (
   rawType?: boolean;
 } | null => {
   const { body } = item;
+  const senderShared = ctx.nameShared(item.sender, item.senderNameAmbiguous);
+  const senderName = nameWithId(calledSender, item.sender, senderShared);
   if (body.t === 'membership') {
     return {
-      ...parseMembership(body, senderName),
+      ...parseMembership(body, senderName, ctx.nameShared(body.userId, false)),
       type: 'm.room.member',
       stateKey: body.userId,
     };
   }
   if (body.t === 'profile') {
     return {
-      ...parseProfileChange(body, senderName),
+      ...parseProfileChange(body, senderName, senderShared),
       type: 'm.room.member',
       stateKey: body.userId,
     };
@@ -855,7 +864,7 @@ function TimelineRowInner({
             <ThreadSummaryChip
               eventId={item.eventId}
               summary={item.threadSummary}
-              nameOf={ctx.nameOf}
+              nameOf={ctx.sayName}
               onOpen={ctx.onOpenThread}
             />
           )
@@ -1477,6 +1486,11 @@ export function RoomTimeline({
   const nameShared = useCallback(
     (userId: string, profile: boolean) => senderNameShared(memberOf(userId), profile),
     [memberOf]
+  );
+  const sayName = useCallback(
+    (userId: string, profile?: UserRef) =>
+      nameWithId(nameOf(userId, profile), userId, nameShared(userId, false)),
+    [nameOf, nameShared]
   );
   const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
 
@@ -3178,14 +3192,14 @@ export function RoomTimeline({
   const parseState = useMemo(
     () =>
       makeStateEventParser({
-        memberName: nameOf,
+        memberName: sayName,
         roomName: (id) => rooms.get(id)?.name,
         powerName: (power) => getPowerLevelTag(powerTags, power).name,
         renderEvents: (eventIds) => (
           <EventPreviewList roomId={roomId} eventIds={eventIds} onClick={handleOpenReply} />
         ),
       }),
-    [nameOf, rooms, powerTags, roomId, handleOpenReply]
+    [sayName, rooms, powerTags, roomId, handleOpenReply]
   );
 
   const handleJumpToUnread = () => {
@@ -3550,6 +3564,7 @@ export function RoomTimeline({
       dateFormatString,
       nameOf,
       nameShared,
+      sayName,
       parseState,
       onUserClick: handleUserClick,
       onUsernameClick: handleUsernameClick,
@@ -3589,6 +3604,7 @@ export function RoomTimeline({
       dateFormatString,
       nameOf,
       nameShared,
+      sayName,
       parseState,
       handleUserClick,
       handleUsernameClick,

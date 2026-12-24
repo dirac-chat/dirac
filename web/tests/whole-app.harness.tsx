@@ -3,6 +3,7 @@
 // (message-html, message-markdown, slash-commands) only see what is on
 // screen and what reaches the backend, so nothing here names a part of the
 // app but its router and what the router needs around it.
+import { namesShared } from './support/namesShared';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router-dom';
@@ -263,6 +264,7 @@ backend.handle('search.suggest', async ({ kind, rooms, query, patienceMs }) => {
   };
 });
 usually('search.setIndexing', null);
+backend.handle('user.namesShared', async (params) => namesShared(params));
 usually('call.transports', { transports: [] });
 (
   [

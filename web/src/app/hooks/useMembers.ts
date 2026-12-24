@@ -37,12 +37,16 @@ export const senderNameShared = (member: Member | undefined, profile?: boolean):
   member?.membership === 'joined' ? member.nameAmbiguous : !!profile;
 
 /**
- * A member's name where nothing can stand beside it, as in a tooltip or a
+ * A name where nothing can stand beside it, as in a sentence, a tooltip or a
  * notification: with the user ID after it where the name does not tell who it
  * is. The backend writes the same in notifications (`name_apart`).
  */
+export const nameWithId = (name: string, userId: string, shared: boolean): string =>
+  shared ? `${name} (${userId})` : name;
+
+/** A member's name as `nameWithId` has it. */
 export const memberNameWithId = (member: Member | undefined, userId: string): string =>
-  member?.nameAmbiguous ? `${memberName(member, userId)} (${userId})` : memberName(member, userId);
+  nameWithId(memberName(member, userId), userId, !!member?.nameAmbiguous);
 
 /** One member of a room, re-rendering when they change. */
 export const useMember = (roomId: string, userId: string): Member | undefined =>
@@ -91,8 +95,8 @@ export const useMembersOf = (
   }, [members]);
 };
 
-/** Names of the members of a room, falling back to the user ID's local part. */
+/** Names of the members of a room as a sentence has them (`memberNameWithId`). */
 export const useMemberNames = (roomId: string): ((userId: string) => string) => {
   const lookup = useMemberLookup(roomId);
-  return useCallback((userId: string) => memberName(lookup(userId), userId), [lookup]);
+  return useCallback((userId: string) => memberNameWithId(lookup(userId), userId), [lookup]);
 };

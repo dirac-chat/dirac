@@ -396,7 +396,7 @@ export function PersonCard({
         nameId={nameId}
         sameName={
           member?.sameName && (
-            <SameName roomId={roomId} userId={userId} name={name} sameName={member.sameName} />
+            <SameName roomId={roomId} userId={userId} sameName={member.sameName} />
           )
         }
       />

@@ -808,6 +808,11 @@ commands! {
     "presence.inUse" => PresenceInUse(Empty) -> (), Account;
     /// The joined rooms this device knows a user to be in, or banned from.
     "user.rooms" => UserRoomsOf(UserParams) -> UserRooms, Account;
+    /// Whose name does not tell who they are, by user ID: another of them, or
+    /// a member this device knows of the room, has the same one or one that
+    /// looks the same, or it looks like a user ID (`Member::name_ambiguous`).
+    /// Asks the homeserver nothing.
+    "user.namesShared" => UserNamesShared(NamesSharedParams) -> Vec<String>, Account;
     /// Stops showing what these users send, invites included.
     "user.ignore" => UserIgnore(UsersParams) -> (), Account;
     "user.unignore" => UserUnignore(UsersParams) -> (), Account;

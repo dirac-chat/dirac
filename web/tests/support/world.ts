@@ -8,6 +8,7 @@
 //
 // A suite changes the world from outside through `window.world`.
 
+import { namesShared } from './namesShared';
 import type { BackendError, CommandName } from '../../src/backend/client';
 import type {
   Commands,
@@ -1447,6 +1448,13 @@ export class World {
       return { ...mentionsIn(held, names), scanned: 0, reached: false };
     });
     this.on('room.mentionNames', () => ['Robin Vale', 'robin']);
+    this.on('user.namesShared', (params) => {
+      const members = params.roomId ? this.room(params.roomId).members : [];
+      return namesShared(
+        params,
+        members.filter(({ membership }) => membership === 'joined' || membership === 'invited')
+      );
+    });
     this.on('room.stopMentions', done);
     this.on('room.mention', ({ roomId, eventId, names }) => {
       const event = this.find(roomId, eventId);

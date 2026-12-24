@@ -3,6 +3,9 @@ import classNames from 'classnames';
 import { Icon, Icons, Text } from 'folds';
 import { useAccount, useStreamItems } from '../../../backend/hooks';
 import type { UserRef } from '../../../backend/protocol.gen';
+import { IdBeside } from '../../components/user-id';
+import { nameWithId } from '../../hooks/useMembers';
+import { useNamesShared } from '../../hooks/useNamesShared';
 import { PersonFace } from '../preferences/faces';
 import * as rows from '../preferences/rows.css';
 import { useHeldEscape } from './heldEscape';
@@ -40,6 +43,15 @@ export function Founders({
     [known, typed, own, value]
   );
   const active = Math.min(at, found.length - 1);
+  // Below the field each has the address beside the name.
+  const shared = useNamesShared(
+    value.length > 0
+      ? [
+          ...known.values(),
+          ...value.filter((userId) => !known.has(userId)).map((userId) => ({ userId })),
+        ]
+      : []
+  );
 
   const type = (text: string) => {
     setTyped(text);
@@ -91,10 +103,11 @@ export function Founders({
                 <Text as="span" size="T300" truncate>
                   {name}
                 </Text>
+                {shared.has(userId) && <IdBeside userId={userId} />}
                 <button
                   type="button"
                   className={rows.WordRemove}
-                  aria-label={`Remove ${name}`}
+                  aria-label={`Remove ${nameWithId(name, userId, shared.has(userId))}`}
                   onClick={() => onChange(value.filter((one) => one !== userId))}
                 >
                   <Icon src={Icons.Cross} size="50" />

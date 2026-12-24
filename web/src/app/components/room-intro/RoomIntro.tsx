@@ -10,7 +10,7 @@ import { useRoomSummary } from '../../hooks/useRooms';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { roomAvatarMxc } from '../../state/rooms';
-import { memberName, useMember } from '../../hooks/useMembers';
+import { memberNameWithId, useMember } from '../../hooks/useMembers';
 import { StateEvent } from '../../../types/matrix/room';
 import { timeDateAndTime } from '../../utils/time';
 import { useSetting, useTimeZone } from '../../state/preferences';
@@ -76,7 +76,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
           {creatorId && (
             <Text size="T200" priority="300">
               {'Created by '}
-              <b>@{memberName(creator, creatorId)}</b>
+              <b>@{memberNameWithId(creator, creatorId)}</b>
               {created !== undefined &&
                 ` on ${timeDateAndTime(created, dateFormatString, hour24Clock, timeZone)}`}
             </Text>

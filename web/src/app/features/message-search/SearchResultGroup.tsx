@@ -29,7 +29,7 @@ import {
   MessageRenderContext,
   renderMention,
 } from '../../plugins/react-custom-html-parser';
-import { getMxIdLocalPart, isRoomAlias } from '../../utils/matrix';
+import { isRoomAlias } from '../../utils/matrix';
 import {
   AvatarBase,
   EmbeddedReply,
@@ -54,6 +54,15 @@ import { useMediaClient, useMediaUrl } from '../../hooks/useMediaClient';
 import { useRooms } from '../../hooks/useRooms';
 import { roomAvatarMxc, roomIdForAlias } from '../../state/rooms';
 import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
+import {
+  nameWithId,
+  senderNameOf,
+  senderNameShared,
+  useMembersKnown,
+  useMembersOf,
+} from '../../hooks/useMembers';
+import { useNamesShared } from '../../hooks/useNamesShared';
+import { IdBeside } from '../../components/user-id';
 import { useMemberNameColor } from '../../hooks/useNameColor';
 import type { NameLook } from '../../utils/nameColorRule';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
@@ -97,6 +106,8 @@ type SearchResultGroupProps = {
   showReplyContext?: boolean;
   /** Every sender in a color of their own, from their user ID, as in direct chats. */
   legacyUsernameColor?: boolean;
+  /** What the way to a message is called, by its sender's name. */
+  openLabel?: (sender: string) => string;
   hour24Clock: boolean;
   dateFormatString: string;
 };
@@ -285,6 +296,7 @@ function SearchResultGroupView({
   narrow,
   showReplyContext,
   legacyUsernameColor,
+  openLabel,
   hour24Clock,
   dateFormatString,
 }: SearchResultGroupProps) {
@@ -320,6 +332,24 @@ function SearchResultGroupView({
     });
     return known;
   }, [items]);
+
+  // The senders by the names the room knows them by, as its timeline does.
+  // Whom the member list lacks is compared with those it has, and they with them.
+  const senders = useMemo(() => [...new Set(items.map(({ event }) => event.sender))], [items]);
+  const memberOf = useMembersOf(room.roomId, senders);
+  const membersKnown = useMembersKnown(room.roomId);
+  const strangers = membersKnown && senders.some((userId) => !memberOf(userId));
+  const shared = useNamesShared(
+    strangers
+      ? senders.flatMap((userId) => {
+          const member = memberOf(userId);
+          if (member && member.membership !== 'joined') return [];
+          const { displayName } = member ?? { displayName: profiles.get(userId)?.displayname };
+          return [{ userId, displayName }];
+        })
+      : [],
+    room.roomId
+  );
 
   const mentionClickHandler = useMentionClickHandler(room.roomId);
 
@@ -357,7 +387,7 @@ function SearchResultGroupView({
     [renderContext, room.roomId, linkifyOpts, highlightRegex, mentionClickHandler]
   );
 
-  const renderBody = (event: SearchEvent, displayName: string): ReactNode => {
+  const renderBody = (event: SearchEvent, displayName: string, nameShared: boolean): ReactNode => {
     const redaction = event.unsigned?.redacted_because;
     if (redaction) return <RedactedContent reason={redaction.content?.reason} />;
 
@@ -374,6 +404,7 @@ function SearchResultGroupView({
         <RenderMessageContent
           roomId={room.roomId}
           displayName={displayName}
+          nameShared={nameShared}
           senderId={event.sender}
           msgType={typeof content.msgtype === 'string' ? content.msgtype : ''}
           ts={event.origin_server_ts}
@@ -526,8 +557,13 @@ function SearchResultGroupView({
           const { event } = item;
 
           const profile = profiles.get(event.sender);
-          const displayName =
-            profile?.displayname ?? getMxIdLocalPart(event.sender) ?? event.sender;
+          const member = memberOf(event.sender);
+          const displayName = senderNameOf(
+            member,
+            { userId: event.sender, displayName: profile?.displayname },
+            event.sender
+          );
+          const nameShared = senderNameShared(member) || shared.has(event.sender);
 
           const relation = event.content['m.relates_to'];
           const mainEventId =
@@ -575,7 +611,12 @@ function SearchResultGroupView({
                 }
               >
                 <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
-                  <Box gap="200" alignItems="Baseline">
+                  <Box
+                    gap="200"
+                    alignItems="Baseline"
+                    wrap={nameShared ? 'Wrap' : undefined}
+                    style={nameShared ? { minWidth: 0, rowGap: 0 } : undefined}
+                  >
                     <ResultSender
                       roomId={room.roomId}
                       userId={event.sender}
@@ -584,6 +625,7 @@ function SearchResultGroupView({
                       avatarUrl={profile?.avatar_url}
                       ts={event.origin_server_ts}
                     />
+                    {nameShared && <IdBeside userId={event.sender} />}
                     <Time
                       ts={event.origin_server_ts}
                       hour24Clock={hour24Clock}
@@ -620,7 +662,10 @@ function SearchResultGroupView({
                       }
                       variant="Secondary"
                       radii="400"
-                      aria-label={narrow ? 'Open' : undefined}
+                      aria-label={
+                        openLabel?.(nameWithId(displayName, event.sender, nameShared)) ??
+                        (narrow ? 'Open' : undefined)
+                      }
                       title={narrow ? 'Open' : undefined}
                     >
                       {narrow ? (
@@ -641,7 +686,7 @@ function SearchResultGroupView({
                   />
                 )}
                 <MediaShownForProvider roomId={room.roomId} eventId={event.event_id}>
-                  {renderBody(event, displayName)}
+                  {renderBody(event, displayName, nameShared)}
                 </MediaShownForProvider>
                 {item.indexed && item.indexed.reactions.length > 0 && (
                   <SearchResultReactions reactions={item.indexed.reactions} />

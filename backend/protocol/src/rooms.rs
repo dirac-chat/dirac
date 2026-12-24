@@ -713,6 +713,18 @@ pub struct UserParams {
     pub user_id: String,
 }
 
+/// People as they are shown together, by the names shown.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NamesSharedParams {
+    /// The room whose members they are among, if they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub room_id: Option<String>,
+    pub people: Vec<UserRef>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]

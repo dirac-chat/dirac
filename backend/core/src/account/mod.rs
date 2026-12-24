@@ -123,7 +123,7 @@ use dirac_protocol::{
     SettingsOffer, SettingsSet, Subscribe, ThreadsMore, TimelineCancel, TimelineCancelEdit,
     TimelineEdit, TimelineFillGap, TimelineMarkRead, TimelinePaginate, TimelineReact,
     TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed,
-    UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept,
+    UserIgnore, UserNamesShared, UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept,
     VerificationCancel, VerificationConfirm, VerificationRequest, VerificationRequestUser,
     VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, Attention, UnreadTotals},
@@ -2684,6 +2684,9 @@ impl Inner {
                 active.keep_profile(self).await;
                 reply::<ProfileSetAvatar>(())
             }),
+            Request::UserNamesShared(p) => op!(reply::<UserNamesShared>(
+                self.bound(bound).await?.names_shared(p).await?
+            )),
             Request::UserRoomsOf(p) => op!(reply::<UserRoomsOf>(
                 self.bound(bound).await?.user_rooms(p).await?
             )),

@@ -125,6 +125,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'room.mentions': 'read',
   'room.mention': 'read',
   'room.mentionNames': 'read',
+  'user.namesShared': 'read',
   'room.mentionsLoaded': 'read',
   'room.stopMentions': 'repeat',
   'room.warm': 'repeat',

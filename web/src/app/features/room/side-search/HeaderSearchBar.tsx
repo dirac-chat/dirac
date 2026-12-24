@@ -181,7 +181,11 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   // The rooms picked, this room alone among them, or all of the scope.
   const searched = pickedRooms.length > 0 ? pickedRooms : roomList;
   const personOf = usePeopleNamed(filters, searched);
-  const nameOf = (userId: string) => personOf(userId).name;
+  // A chip cuts what it says after a dozen letters: too few for both.
+  const nameOf = (userId: string) => {
+    const { name, shared } = personOf(userId);
+    return shared ? userId : name;
+  };
   const host = useHostingSearch();
   const order = draft.get('order') ?? SearchOrderBy.Recent;
 

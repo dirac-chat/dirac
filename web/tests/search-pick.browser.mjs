@@ -724,13 +724,14 @@ const onRow = (view, name, address, controls) =>
           .map((one) => one.getAttribute('aria-label') ?? one.textContent)
           .filter((text) => /^Remove|person$|^In rooms$|^Has a|^Links to/.test(text ?? ''))
       );
-    const shown = (all) => all.slice(all.indexOf('Remove Ada'));
+    const shown = (all) => all.slice(all.indexOf(`Remove Ada (${ADA})`));
     await until(
       async () => shown(await names()),
       (got) =>
         JSON.stringify(got) ===
         JSON.stringify([
-          'Remove Ada',
+          // Another one is called Ada too.
+          `Remove Ada (${ADA})`,
           'Remove Carol',
           'From a person',
           'Mentions a person',
@@ -742,7 +743,7 @@ const onRow = (view, name, address, controls) =>
         ]),
       'in the order of the menu, by name'
     );
-    const chip = page.getByRole('button', { name: 'Remove Ada' });
+    const chip = page.getByRole('button', { name: `Remove Ada (${ADA})` });
     assert.equal(await chip.getAttribute('title'), ADA);
     assert.equal(Math.round((await chip.boundingBox()).height), view === phone ? 32 : 24);
     await chip.click();

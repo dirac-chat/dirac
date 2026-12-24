@@ -3,6 +3,7 @@
 // there, and the card says who else has it. `NAMES_PICTURES` names a folder
 // for pictures of it all.
 import assert from 'node:assert/strict';
+import { inviteField } from './support/invitePeople.mjs';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 
 const HARBOR = '!harbor:example.org';
@@ -124,7 +125,13 @@ await mainViewSuite((check) => {
             const card = await openCard(view, '$t1', layout === 'compact');
             const others = card.locator('[data-same-name]');
             await eventually(() => others.count(), 1);
-            assert.ok((await others.innerText()).includes(ADA), 'the card names the other');
+            assert.equal(
+              await others.innerText(),
+              'Another account has a similar name. Check the user ID above.'
+            );
+            // It is right above.
+            const above = others.locator('xpath=preceding-sibling::*[1]');
+            assert.ok((await above.innerText()).includes(TWIN));
             await picture(view, `${where}-card`);
             await card
               .getByRole('button', { name: `More about ${TWIN_NAME}`, exact: true })
@@ -167,11 +174,131 @@ await mainViewSuite((check) => {
     ]);
     const card = await openCard(view, '$a1');
     const others = card.locator('[data-same-name]');
-    await eventually(async () => /\b2\b/.test(await others.innerText()), true);
-    assert.ok(!(await others.innerText()).includes(third));
+    await eventually(
+      () => others.innerText(),
+      '2 other accounts have similar names. Check the user ID above.'
+    );
     await view.page.keyboard.press('Escape');
     const bram = await openCard(view, '$b1');
     assert.equal(await bram.locator('[data-same-name]').count(), 0, 'nobody else has the name');
+  });
+
+  for (const phone of [false, true]) {
+    const where = phone ? 'phone' : 'desktop';
+    check(`on the notifications page: ${where}`, { at, phone }, async (view) => {
+      await start(view);
+      const { page } = view;
+      // Someone the member list does not have, called as a member is.
+      const unknown = '@bram:far.example';
+      const profile = { userId: unknown, displayName: 'Bram Ostler' };
+      const member = MEMBERS.find(({ userId }) => userId === BRAM);
+      await view.world('setMembers', HARBOR, [
+        ...MEMBERS.filter((one) => one !== member),
+        { ...member, displayName: 'Bram Ostler' },
+      ]);
+      await view.world('push', HARBOR, {
+        id: '$u1',
+        sender: unknown,
+        senderProfile: profile,
+        text: 'I am new here',
+      });
+      await view.world('push', HARBOR, { id: '$d1', sender: DOV, text: 'Nice weather' });
+      await view.world('setNotified', [
+        ['$d1', '$u1', '$c1', '$t1', '$b1', '$a1'].map((id) => ({ roomId: HARBOR, id })),
+      ]);
+      await page.goto(page.url().replace(/#.*$/, '#/inbox/notifications/'));
+      const said = (id) => page.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+      await has(said('$a1'), [ADA]);
+      await has(said('$t1'), [TWIN]);
+      await has(said('$c1'), [GHOST]);
+      await has(said('$u1'), [unknown], 'compared with the members there are');
+      await has(said('$b1'), [BRAM], 'and the member with them');
+      await has(said('$d1'), [], 'a name nobody else has');
+      assert.deepEqual(await wellCut(view), []);
+      const opens = said('$t1').locator('button[data-event-id][title="Open"]');
+      assert.match(await opens.getAttribute('aria-label'), new RegExp(`\\(${TWIN}\\)`));
+      await picture(view, `notifications-${where}`);
+    });
+
+    check(`who read, reacted and is typing: ${where}`, { at, phone }, async (view) => {
+      await start(view);
+      const { page } = view;
+      await view.world('push', HARBOR, {
+        id: '$w1',
+        sender: BRAM,
+        text: 'Who comes along?',
+        receipts: [ADA, TWIN, DOV].map((userId) => ({ userId })),
+        reactions: [{ key: '\u{1f44d}', senders: [ADA, DOV].map((userId) => ({ userId })) }],
+      });
+      await view.message('Who comes along?').waitFor();
+      await view.world('type', HARBOR, [TWIN]);
+      await page.getByText(`${TWIN_NAME} (${TWIN})`, { exact: true }).waitFor();
+      await picture(view, `typing-${where}`);
+      if (phone) return;
+      await view.act('Who comes along?', 'Read Receipts');
+      await page.getByText('Seen by', { exact: true }).waitFor();
+      await eventually(async () => (await idsIn(view.over)).sort(), [ADA, TWIN].sort());
+      assert.deepEqual(await wellCut(view), []);
+      await picture(view, 'seen-by');
+      await page.keyboard.press('Escape');
+      await page.getByText('Seen by', { exact: true }).waitFor({ state: 'detached' });
+      await view.act('Who comes along?', 'View Reactions');
+      await has(view.over, [ADA], 'among those who reacted');
+      await picture(view, 'reacted');
+    });
+
+    check(`someone picked to be invited: ${where}`, { at, phone }, async (view) => {
+      await start(view);
+      const { page } = view;
+      await view.world('setDirectory', {
+        '@ada:new.example': 'Ada Quill',
+        '@eve:new.example': 'Eve',
+      });
+      await view.button('More options').first().click();
+      await page.getByRole('button', { name: 'Invite', exact: true }).click();
+      const box = page.getByRole('dialog', { name: 'Invite people' });
+      const field = inviteField(page);
+      await field.fill('new.example');
+      await box.locator('[data-look-up]').click();
+      const option = (id) => box.getByRole('option').filter({ hasText: id });
+      await option('@ada:new.example').click();
+      await field.fill('eve');
+      await box.locator('[data-look-up]').click();
+      await option('@eve:new.example').click();
+      await has(box, ['@ada:new.example'], 'only the one a member is called like');
+      await box
+        .getByRole('button', { name: 'Remove Ada Quill (@ada:new.example)', exact: true })
+        .waitFor();
+      assert.deepEqual(await wellCut(view), []);
+      await picture(view, `invite-${where}`);
+    });
+  }
+
+  check('what happened in the room says who it was', { at }, async (view) => {
+    await start(view);
+    await view.world('push', HARBOR, {
+      id: '$j1',
+      sender: TWIN,
+      body: {
+        t: 'membership',
+        userId: TWIN,
+        change: 'joined',
+        content: { displayname: TWIN_NAME },
+      },
+    });
+    await eventually(
+      async () => (await row(view, '$j1').innerText()).includes(`${TWIN_NAME} (${TWIN}) joined`),
+      true
+    );
+    await view.world('push', HARBOR, {
+      id: '$j2',
+      sender: BRAM,
+      body: { t: 'membership', userId: BRAM, change: 'joined', content: { displayname: 'Bram' } },
+    });
+    await eventually(
+      async () => (await row(view, '$j2').innerText()).includes('Bram joined'),
+      true
+    );
   });
 
   for (const phone of [false, true]) {

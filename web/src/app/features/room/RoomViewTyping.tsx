@@ -6,7 +6,7 @@ import * as css from './RoomViewTyping.css';
 import { UserAvatar } from '../../components/user-avatar';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
-import { memberName, useMembersOf } from '../../hooks/useMembers';
+import { memberNameWithId, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 
 const logDropError = (error: unknown) => {
@@ -30,7 +30,7 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
       const member = memberOf(userId);
       return {
         userId,
-        name: memberName(member, userId),
+        name: memberNameWithId(member, userId),
         avatarUrl: mediaUrl(member?.avatarUrl, 48),
       };
     });

@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Button, Text } from 'folds';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { useKeptRead } from '../../../hooks/useKeptRead';
+import { useNamesShared } from '../../../hooks/useNamesShared';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
 import { PackImageReader } from '../../../plugins/custom-emoji';
 import { IEmoji, useEmojiCatalog } from '../../../plugins/emoji';
@@ -24,6 +25,7 @@ import {
 import { Emoji, EmojiPicture, PersonPicture } from './pictures';
 import { chosenFrom, keepOrder, matching } from './pickOrder';
 import { WithMembers, peopleRows } from './pickers';
+import { useCalledAlike } from './usePeopleNamed';
 import { Beside, usePickPeople, useSuggestionsReady, useWaited } from './usePickPeople';
 import * as css from './pick.css';
 
@@ -136,6 +138,11 @@ function ReactionBox({
     onClose();
   };
   const by = sender ? people.personOf(sender) : undefined;
+  const alike = useCalledAlike(by ? [{ kind: 'reactionSenders', name: by.name }] : [], scope);
+  const shared = useNamesShared(
+    by ? [...alike, { userId: by.userId, displayName: by.name }] : [],
+    beside.roomId
+  );
   const emojiRows: PickRowData[] = found.emoji.map((emoji) => ({
     key: emoji.canonicalKey,
     title: `:${emoji.shortcode}:`,
@@ -186,6 +193,7 @@ function ReactionBox({
                 {
                   key: by.userId,
                   name: by.name,
+                  userId: shared.has(by.userId) ? by.userId : undefined,
                   picture: <PersonPicture person={by} size={20} />,
                 },
               ]

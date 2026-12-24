@@ -4,6 +4,8 @@ import { Icon, Icons, Spinner, Text } from 'folds';
 import { useAccount } from '../../../backend/hooks';
 import { touchFocusUi } from '../../utils/touchFocusGuard';
 import { useHeldEscape } from '../create/heldEscape';
+import { IdBeside } from '../../components/user-id';
+import { nameWithId } from '../../hooks/useMembers';
 import { PersonFace } from '../preferences/faces';
 import * as rows from '../preferences/rows.css';
 import { Person, wordsOf } from './people';
@@ -27,6 +29,8 @@ type PeopleFinderProps = {
   /** Those picked, shown in the field; absent where a pick ends the search. */
   chosen?: Person[];
   onDrop?: (person: Person) => void;
+  /** Those whose name does not tell who they are (`useNamesShared`). */
+  shared?: ReadonlySet<string>;
 };
 
 type Entry = { key: string; person?: Person; standing?: Standing };
@@ -39,6 +43,7 @@ export function PeopleFinder({
   onPick,
   chosen,
   onDrop,
+  shared,
 }: PeopleFinderProps) {
   const own = useAccount();
   const id = useId();
@@ -144,10 +149,15 @@ export function PeopleFinder({
             <Text as="span" size="T300" truncate>
               {person.name}
             </Text>
+            {shared?.has(person.userId) && <IdBeside userId={person.userId} />}
             <button
               type="button"
               className={rows.WordRemove}
-              aria-label={`Remove ${person.name}`}
+              aria-label={`Remove ${nameWithId(
+                person.name,
+                person.userId,
+                !!shared?.has(person.userId)
+              )}`}
               onClick={(evt) => {
                 evt.stopPropagation();
                 onDrop?.(person);
