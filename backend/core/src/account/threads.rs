@@ -650,6 +650,18 @@ async fn newest_reply(
     newest
 }
 
+/// How many jobs run at a time.
+const JOBS_AT_ONCE: usize = 16;
+
+/// Takes the jobs to start now, while `running` run: a page of the list
+/// always, of the rest as many as `JOBS_AT_ONCE` allows, in their order.
+fn next_jobs(jobs: &mut Vec<Job>, running: usize) -> Vec<Job> {
+    jobs.sort_by_key(|job| !matches!(job, Job::List(_)));
+    let pages = jobs.partition_point(|job| matches!(job, Job::List(_)));
+    let free = JOBS_AT_ONCE.saturating_sub(running);
+    jobs.drain(..pages.max(free).min(jobs.len())).collect()
+}
+
 /// What the stream asks the homeserver for, beside the stream.
 #[derive(Clone, Debug)]
 enum Job {
@@ -1411,7 +1423,7 @@ impl Active {
                 asking_edits += edits.len();
                 jobs.extend(edits);
             }
-            for job in jobs.drain(..) {
+            for job in next_jobs(&mut jobs, asked.len()) {
                 asked.push(in_own_task(fetch(
                     room.clone(),
                     unsure.left_out(&hidden(&gone, &queued)),
@@ -1654,11 +1666,8 @@ impl Active {
             // Everything is known once the stream has the whole list and
             // nothing more is asked: the UI is told the list is complete.
             let sure = unsure.events.is_empty();
-            let settles = !complete
-                && sure
-                && listing.has_all()
-                && jobs.is_empty()
-                && asked.len() == asking_edits;
+            let settles =
+                !complete && sure && listing.has_all() && jobs.len() + asked.len() == asking_edits;
             if dirty.is_empty() && !counts && !settles {
                 continue;
             }
@@ -1693,12 +1702,7 @@ impl Active {
             }
             let now = shown(threads, &unread);
             // What refreshing asked for has to come first.
-            if !complete
-                && sure
-                && listing.has_all()
-                && jobs.is_empty()
-                && asked.len() == asking_edits
-            {
+            if !complete && sure && listing.has_all() && jobs.len() + asked.len() == asking_edits {
                 complete = true;
                 differ.reset(now.clone());
                 emitter.snap(&now.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
@@ -2036,7 +2040,7 @@ mod tests {
     };
     use serde_json::{Value, json};
 
-    use super::{Known, edits_for, summary};
+    use super::{JOBS_AT_ONCE, Job, Known, PageOf, edits_for, next_jobs, summary};
 
     fn message(id: &str, ts: u64, content: Value) -> Value {
         json!({
@@ -2292,6 +2296,29 @@ mod tests {
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(stored, "the reply was not kept in the new thread's store");
+    }
+
+    /// So many jobs run at a time, whatever a room asks for, and the list's
+    /// pages before the rest.
+    #[test]
+    fn jobs_take_turns() {
+        let root = |n: usize| Job::Root(EventId::parse(format!("$root{n}")).unwrap());
+        let mut jobs: Vec<Job> = (0..100).map(root).collect();
+        jobs.push(Job::List(PageOf {
+            from: None,
+            limit: 30,
+        }));
+        let first = next_jobs(&mut jobs, 0);
+        assert_eq!(first.len(), JOBS_AT_ONCE);
+        assert!(matches!(first[0], Job::List(_)));
+        assert!(matches!(&first[1], Job::Root(id) if id == "$root0"));
+        assert!(next_jobs(&mut jobs, JOBS_AT_ONCE).is_empty());
+        assert_eq!(next_jobs(&mut jobs, JOBS_AT_ONCE - 2).len(), 2);
+        let mut all = first.len() + 2;
+        while !jobs.is_empty() {
+            all += next_jobs(&mut jobs, 0).len();
+        }
+        assert_eq!(all, 101);
     }
 
     /// A homeserver and a client whose sync brought the root `$root`, its reply
