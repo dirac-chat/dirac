@@ -22,6 +22,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Quitting no longer asks about a message being sent when there is none any more, after the window had loaded its page again.
 - A notification for several invitations at once says "3 new invitation requests" instead of "3 new invitation request", also in the browser.
 
+### Search
+
+- Screen readers say "1 more filter" instead of "1 more filters" where the search bar has no room for the last one.
+
 ## [v2.0.0-alpha.19] - 2026-12-23
 
 ### Recent mentions and pinned messages

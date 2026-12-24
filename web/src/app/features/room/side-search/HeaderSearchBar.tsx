@@ -422,6 +422,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   );
 
   const chipsShown = chipsFitting(barWidth);
+  const chipsFolded = chips.length - chipsShown;
 
   return (
     <Box
@@ -447,14 +448,14 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           {chips.slice(0, chipsShown).map(({ label, remove }) => chip(label, remove))}
         </Box>
       )}
-      {chips.length > chipsShown && (
+      {chipsFolded > 0 && (
         <Chip
           className={TouchReach}
           size="400"
           radii="Pill"
           variant="Secondary"
           fill="Soft"
-          aria-label={`${chips.length - chipsShown} more filters`}
+          aria-label={`${chipsFolded} more ${chipsFolded === 1 ? 'filter' : 'filters'}`}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             inputRef.current?.focus();
@@ -462,7 +463,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           }}
           style={{ flexShrink: 0 }}
         >
-          <Text size="B300">{`+${chips.length - chipsShown}`}</Text>
+          <Text size="B300">{`+${chipsFolded}`}</Text>
         </Chip>
       )}
       {/* The placeholder is drawn over the field: browsers stop ending a
