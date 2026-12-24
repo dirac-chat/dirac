@@ -121,7 +121,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Windows and macOS, scroll bars are thin everywhere, and a list that fits its place shows none.
 - In a browser, the first visit loads half a megabyte less where rooms have names or messages in Chinese, Arabic, Hebrew and other scripts, or an arrow, and no emoji: Dirac fetched its emoji font to look for their letters.
 - After some weeks of use, Dirac no longer halts for a moment with every message that comes into the open room, and writes far less to the disk while people write. Slow phones and computers notice it most.
-- The first time you open Settings or a search, what is in it shows as soon as it has loaded. It stayed empty for about a third of a second, however fast your device or connection was.
+- The first time you open Settings, a search or the emoji board, what is in it shows as soon as it has loaded. It stayed empty for about a third of a second, however fast your device or connection was.
 - Settings open and close faster over a room, most of all on slow devices: the messages under them are no longer drawn again for it.
 - The sign-in page shows sooner: it loads a third of the app's code, and the rest while you sign in.
 - In a browser, Dirac starts faster: what it loads from its site comes at the same time instead of one after the other.

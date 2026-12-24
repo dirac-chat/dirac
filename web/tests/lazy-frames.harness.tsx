@@ -7,14 +7,15 @@ import '../src/index.css';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { LightTheme } from '../src/app/hooks/useTheme';
 import { AttachmentViewerOverlay } from '../src/app/components/attachment-viewer';
-import { LazyPartBoundary, lazyPart } from '../src/app/components/lazy-part';
+import { FrameWaiting, LazyPartBoundary, lazyPlace } from '../src/app/components/lazy-part';
 
 document.body.classList.add(configClass, varsClass);
 document.documentElement.classList.add(LightTheme.id);
 
 // The suite holds this chunk's requests.
-const Viewer = lazyPart<{ requestClose: () => void }>(() =>
-  import('./support/lazyFrameViewer').then((module) => module.LazyFrameViewer)
+const Viewer = lazyPlace<{ requestClose: () => void }>(
+  () => import('./support/lazyFrameViewer').then((module) => module.LazyFrameViewer),
+  FrameWaiting
 );
 
 /** A phone's room with a picture viewer, as the app opens it. */

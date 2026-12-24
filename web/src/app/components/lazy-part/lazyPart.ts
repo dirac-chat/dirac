@@ -69,12 +69,15 @@ export function lazyPart<P extends object>(load: () => Promise<ComponentType<P>>
 type Loaded<P extends object> = { component?: ComponentType<P>; error?: LazyPartLoadError };
 
 /**
- * A `lazyPart` whose place stays empty while it loads, and which needs no
- * `Suspense` for it. React holds back what a `Suspense` waited for until its
- * fallback has shown for 300 ms, however fast the code came; this one draws
- * the moment its code is there.
+ * A `lazyPart` that needs no `Suspense`: its place shows `Waiting`, given the
+ * same props, while it loads, or stays empty. React holds back what a
+ * `Suspense` waited for until its fallback has shown for 300 ms, however fast
+ * the code came; this one draws the moment its code is there.
  */
-export function lazyPlace<P extends object>(load: () => Promise<ComponentType<P>>): LazyPart<P> {
+export function lazyPlace<P extends object>(
+  load: () => Promise<ComponentType<P>>,
+  Waiting?: ComponentType<P>
+): LazyPart<P> {
   const nothing: Loaded<P> = {};
   let loaded = nothing;
   let loading = false;
@@ -112,7 +115,7 @@ export function lazyPlace<P extends object>(load: () => Promise<ComponentType<P>
     if (error) throw error;
     if (component) return createElement(component, props);
     ask();
-    return null;
+    return Waiting ? createElement(Waiting, props) : null;
   }
 
   return Object.assign(Place, { forgetFailure });

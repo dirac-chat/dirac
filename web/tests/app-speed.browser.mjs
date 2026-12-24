@@ -3,6 +3,7 @@
 // that a slow machine says the same as a fast one.
 import assert from 'node:assert/strict';
 import { isChromium, openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { pictureOf } from './support/mockPictures.mjs';
 
 const browser = await openHarnessBrowser(process.env.APP_SPEED_TEST_BROWSER ?? 'msedge');
 const base = process.env.APP_SPEED_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -43,7 +44,7 @@ const errors = [];
 const openRoom = async (room) => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.route('https://**', (route) => route.abort());
+  await page.route(/^https:/, (route) => route.abort());
   await page.addInitScript(countWork);
   await page.goto(`${base}/tests/app-speed.html#/home/!busy${room}:example.org/`);
   await page.locator(`[data-message-id="$r${room}-m59"]`).waitFor();
@@ -139,6 +140,39 @@ const opening = async () => {
   console.log('ok what loads at its first opening shows as soon as it is there');
 };
 
+const openingInRoom = async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.on('pageerror', (error) => errors.push(error.message));
+  const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+  await page.route(/^https:/, (route) => {
+    const id = new URL(route.request().url()).pathname.split('/').pop();
+    return route.fulfill({ headers, contentType: 'image/png', body: pictureOf(id) });
+  });
+  await page.addInitScript(countWork);
+  await page.goto(`${base}/tests/app-speed.html#/!field-notes:example.org/!general:example.org/`);
+  await page.getByText('Yes, I will be there from seven.').first().waitFor();
+  const picture = page.locator('[alt="marsh.png"]').first();
+  const held = () => page.evaluate(() => window.countedWork.held);
+  const before = await held();
+
+  await page.getByRole('button', { name: 'Emoji', exact: true }).click();
+  await page.getByPlaceholder('Search').last().waitFor();
+  assert.equal(await held(), before, 'the emoji board shows as soon as it is loaded');
+  await page.keyboard.press('Escape');
+
+  await page.locator('[data-editable-name="RoomInput"]').click();
+  await page.keyboard.type(':avo');
+  await page.getByText(':avocado:').first().waitFor();
+  assert.equal(await held(), before, 'the emoji offered show as soon as they are loaded');
+  await page.keyboard.press('Escape');
+
+  await picture.click();
+  await page.getByRole('button', { name: 'Zoom In' }).waitFor();
+  assert.equal(await held(), before, 'the picture viewer shows as soon as it is loaded');
+  await page.close();
+  console.log('ok what loads at its first opening in a room shows as soon as it is there');
+};
+
 /** How often each component ran during `act`; Chromium alone counts it. */
 const runsDuring = async (page, act) => {
   const cdp = await page.context().newCDPSession(page);
@@ -220,7 +254,7 @@ const behind = async () => {
 };
 
 try {
-  await Promise.all([people(), rooms(), quiet(), memberList(), opening(), behind()]);
+  await Promise.all([people(), rooms(), quiet(), memberList(), opening(), openingInRoom(), behind()]);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

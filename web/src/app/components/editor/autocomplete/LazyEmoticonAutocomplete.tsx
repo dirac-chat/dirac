@@ -1,8 +1,8 @@
-import React, { Suspense } from 'react';
+import React from 'react';
 import type { EmoticonAutocompleteProps } from './EmoticonAutocomplete';
-import { LazyPartBoundary, lazyPart } from '../../lazy-part';
+import { LazyPartBoundary, lazyPlace } from '../../lazy-part';
 
-const EmoticonAutocompleteImpl = lazyPart<EmoticonAutocompleteProps>(() =>
+const EmoticonAutocompleteImpl = lazyPlace<EmoticonAutocompleteProps>(() =>
   import('./EmoticonAutocomplete').then((module) => module.EmoticonAutocomplete)
 );
 
@@ -14,9 +14,7 @@ export function EmoticonAutocomplete(props: EmoticonAutocompleteProps) {
   const { requestClose } = props;
   return (
     <LazyPartBoundary label="Emoji suggestions" onFailed={requestClose}>
-      <Suspense fallback={null}>
-        <EmoticonAutocompleteImpl {...props} />
-      </Suspense>
+      <EmoticonAutocompleteImpl {...props} />
     </LazyPartBoundary>
   );
 }

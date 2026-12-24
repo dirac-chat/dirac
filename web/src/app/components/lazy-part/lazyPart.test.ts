@@ -75,6 +75,16 @@ test('a place stays empty while it loads, and loads again after a forgotten fail
   assert.equal(calls, 2);
 });
 
+test('a place shows what it is given to show while it loads', async () => {
+  const Place = lazyPlace<{ text: string }>(
+    () => Promise.resolve(Loaded),
+    ({ text }) => createElement('i', null, `${text} soon`)
+  );
+  const shown = () => render(createElement(Place, { text: 'hello' }));
+  assert.deepEqual(await shown(), { html: '<i>hello soon</i>' });
+  assert.deepEqual(await shown(), { html: '<p>hello</p>' });
+});
+
 test('the catcher takes a failed load and leaves other errors to the boundary above', () => {
   const failures: unknown[] = [];
   let forgotten = 0;

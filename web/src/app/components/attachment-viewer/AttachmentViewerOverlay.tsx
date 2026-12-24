@@ -1,4 +1,4 @@
-import React, { ReactNode, Suspense } from 'react';
+import React, { ReactNode } from 'react';
 import { Modal, Overlay, OverlayBackdrop } from 'folds';
 import { OverlayCenter } from '../OverlayCenter';
 import { DialogTrap } from '../DialogTrap';
@@ -6,7 +6,7 @@ import { ModalWide } from '../../styles/Modal.css';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { AttachmentViewerOverlayRoot } from './AttachmentViewerOverlay.css';
 import { FullScreenView } from '../FullScreenView';
-import { LazyFrameWaiting } from '../lazy-part';
+import { FrameWaitingContext, LazyFrameWaiting } from '../lazy-part';
 
 // Matches each viewer's own compact-controls breakpoint, so the chrome and the
 // surrounding frame switch to their mobile form together.
@@ -54,8 +54,8 @@ export function AttachmentViewerOverlay({
         manageHistory={false}
         startAtFrame
       >
-        <Suspense
-          fallback={
+        <FrameWaitingContext.Provider
+          value={
             <LazyFrameWaiting
               historyScope={openerHandlesBack ? undefined : 'attachment-viewer-loading'}
               requestClose={requestClose}
@@ -63,7 +63,7 @@ export function AttachmentViewerOverlay({
           }
         >
           {children}
-        </Suspense>
+        </FrameWaitingContext.Provider>
       </FullScreenView>
     ) : null;
   }
@@ -85,7 +85,7 @@ export function AttachmentViewerOverlay({
             size="500"
             onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
           >
-            <Suspense fallback={null}>{children}</Suspense>
+            {children}
           </Modal>
         </DialogTrap>
       </OverlayCenter>
