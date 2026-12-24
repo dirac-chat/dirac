@@ -1856,7 +1856,10 @@ impl Active {
             Err(error) => return Err(error).context("inviting"),
         };
         if matches!(history, Some(HistoryShare::IdentityReplaced)) {
-            self.hold_history(room.room_id(), &invitee).await;
+            self.hold_history(room.room_id(), &invitee, true).await;
+        } else {
+            // What waited since an earlier invitation is part of this one.
+            self.let_history_go(room.room_id(), &invitee).await;
         }
         Ok(InviteResult { history })
     }
@@ -2996,6 +2999,9 @@ pub(super) fn history_share(shared: matrix_sdk::Result<usize>) -> HistoryShare {
         Err(matrix_sdk::Error::HistoryNotShared(HistoryNotShared::NoKeys)) => HistoryShare::NoKeys,
         Err(matrix_sdk::Error::HistoryNotShared(HistoryNotShared::IdentityReplaced)) => {
             HistoryShare::IdentityReplaced
+        }
+        Err(matrix_sdk::Error::HistoryNotShared(HistoryNotShared::JoinedLongAgo)) => {
+            HistoryShare::TooLate
         }
         Err(matrix_sdk::Error::HistorySentInPart { devices, error }) => HistoryShare::SentInPart {
             devices: crate::util::clamp_u32(devices),

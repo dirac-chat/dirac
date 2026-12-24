@@ -4010,7 +4010,7 @@ impl Inner {
             };
             active.timelines.queue_edit(target, request, content, known);
         }
-        for (txn_id, _) in queued.held_by.values().flatten() {
+        for (txn_id, ..) in queued.held_by.values().flatten() {
             active.timelines.queued_edit_failed(txn_id.as_str(), true);
         }
         active.queue_gate.waits.hold_only(queued.held_by);

@@ -579,9 +579,9 @@ pub struct InviteResult {
 
 /// What became of the keys of a room's encrypted history sent to a user, by
 /// `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
-/// `room.shareHistory` tries the others again, and has what became of keys
-/// that waited (`identityReplaced`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// `room.shareHistory` tries the others again, but for `tooLate`, and has what
+/// became of keys that waited (`identityReplaced`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", ts(export))]
@@ -603,6 +603,22 @@ pub enum HistoryShare {
     /// verified again or their verification given up
     /// (`user.giveUpVerification`); `heldHistory` has for whom they wait.
     IdentityReplaced,
+    /// Nothing was sent, and nothing can be any more: the user joined the room
+    /// more than a day ago, and no device of theirs takes the keys now.
+    TooLate,
+}
+
+/// Somebody whose keys of a room's history waited for the user's word on their
+/// identity (`heldHistory`), and where they stand: `identityReplaced` while
+/// they wait, `failed` or `sentInPart` between two tries once the user
+/// decided, `tooLate` for a while where that came too late. Once the keys went
+/// the person is no longer listed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HeldHistory {
+    pub user_id: String,
+    pub share: HistoryShare,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

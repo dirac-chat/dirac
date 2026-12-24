@@ -978,6 +978,15 @@ export type GetStatesParams = { roomIds: Array<string>, type: string, };
 export type HasKind = "image" | "video" | "audio" | "file" | "location" | "sticker" | "poll" | "url";
 
 /**
+ * Somebody whose keys of a room's history waited for the user's word on their
+ * identity (`heldHistory`), and where they stand: `identityReplaced` while
+ * they wait, `failed` or `sentInPart` between two tries once the user
+ * decided, `tooLate` for a while where that came too late. Once the keys went
+ * the person is no longer listed.
+ */
+export type HeldHistory = { userId: string, share: HistoryShare, };
+
+/**
  * The result of `app.hello`, the first command a UI sends.
  */
 export type Hello = { protocolVersion: number, host: HostKind, capabilities: Array<Capability>, };
@@ -991,10 +1000,10 @@ protocolVersion: number, };
 /**
  * What became of the keys of a room's encrypted history sent to a user, by
  * `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
- * `room.shareHistory` tries the others again, and has what became of keys
- * that waited (`identityReplaced`).
+ * `room.shareHistory` tries the others again, but for `tooLate`, and has what
+ * became of keys that waited (`identityReplaced`).
  */
-export type HistoryShare = { "t": "sent", devices: number, } | { "t": "noKeys" } | { "t": "sentInPart", devices: number, error: string, } | { "t": "failed", error: string, } | { "t": "identityReplaced" };
+export type HistoryShare = { "t": "sent", devices: number, } | { "t": "noKeys" } | { "t": "sentInPart", devices: number, error: string, } | { "t": "failed", error: string, } | { "t": "identityReplaced" } | { "t": "tooLate" };
 
 /**
  * How far a room's history is indexed.
@@ -4230,7 +4239,7 @@ export interface Streams {
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
   'replacedPeople': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
-  'heldHistory': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'heldHistory': { params: RoomParams; shape: 'value'; item: Array<HeldHistory>; snapshot: Array<HeldHistory>; op: never };
   'userRooms': { params: UserParams; shape: 'value'; item: UserRooms; snapshot: UserRooms; op: never };
   'readers': { params: ReadersParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };

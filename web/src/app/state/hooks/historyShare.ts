@@ -13,7 +13,7 @@ import {
 export const useHistoryShare = (
   roomId: string,
   userId: string
-): [HistoryShareState | undefined, () => void] => {
+): [HistoryShareState | undefined, (shown?: HistoryShare) => void] => {
   const account = useAccount();
   const command = useCommand();
   const snapshot = useCallback(
@@ -21,11 +21,18 @@ export const useHistoryShare = (
     [account, roomId, userId]
   );
   const state = useSyncExternalStore(subscribeHistoryShare, snapshot, snapshot);
-  const tryAgain = useCallback(() => {
-    shareHistoryAgain(account, roomId, userId, () =>
-      command('room.shareHistory', { roomId, userId })
-    );
-  }, [account, command, roomId, userId]);
+  const tryAgain = useCallback(
+    (shown?: HistoryShare) => {
+      shareHistoryAgain(
+        account,
+        roomId,
+        userId,
+        () => command('room.shareHistory', { roomId, userId }),
+        shown
+      );
+    },
+    [account, command, roomId, userId]
+  );
   return [state, tryAgain];
 };
 

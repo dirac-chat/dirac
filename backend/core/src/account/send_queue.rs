@@ -303,7 +303,7 @@ impl Waits {
         for (room_id, messages) in held {
             self.change(&room_id, |queue| {
                 let mut known = std::mem::take(&mut queue.held_by);
-                for (message, since) in messages {
+                for (message, since, stored) in messages {
                     let before = known.iter().position(|held| held.message == message);
                     if before.is_none() {
                         queue.stopped = None;
@@ -311,7 +311,9 @@ impl Waits {
                     queue.held_by.push(Held {
                         message,
                         since,
-                        reason: before.and_then(|at| known.swap_remove(at).reason),
+                        reason: before
+                            .and_then(|at| known.swap_remove(at).reason)
+                            .or(stored),
                     });
                 }
             });
@@ -591,8 +593,21 @@ pub(super) fn edit_of(content: &Value) -> Option<(String, Value)> {
     ))
 }
 
-/// What failed for good in each room's queue, with when it was queued.
-pub(super) type HeldByRoom = HashMap<OwnedRoomId, Vec<(OwnedTransactionId, u64)>>;
+/// What failed for good in each room's queue, with when it was queued, and why
+/// as far as the queue's store knows ([`stored_reason`]).
+pub(super) type HeldByRoom =
+    HashMap<OwnedRoomId, Vec<(OwnedTransactionId, u64, Option<SendFailure>)>>;
+
+/// Why a request failed, where the queue's store says it in full: it waits for
+/// the user's word on somebody's identity.
+fn stored_reason(error: &QueueWedgeError) -> Option<SendFailure> {
+    match error {
+        QueueWedgeError::IdentityViolations { users } => Some(SendFailure::IdentityReplaced {
+            user_ids: users.iter().map(ToString::to_string).collect(),
+        }),
+        _ => None,
+    }
+}
 
 /// [`Held::since`] of a local echo.
 fn held_since(echo: &LocalEcho) -> u64 {
@@ -804,10 +819,11 @@ pub(super) async fn prepare(client: &Client) -> Queued {
             continue;
         }
         if failed {
-            kept.held_by
-                .entry(room_id.clone())
-                .or_default()
-                .push((echo.transaction_id.clone(), held_since(&echo)));
+            kept.held_by.entry(room_id.clone()).or_default().push((
+                echo.transaction_id.clone(),
+                held_since(&echo),
+                send_error.and_then(stored_reason),
+            ));
         }
         if let Some(content) = echo_content(&echo) {
             if let Some((target, new_content)) = edit_of(&content) {
@@ -1207,10 +1223,39 @@ pub(super) fn shown_state(
             },
         };
     }
-    let is_held = queue
-        .held_by
-        .iter()
-        .any(|held| held.since <= since && Some(&*held.message) != message);
+    let holding = || {
+        queue
+            .held_by
+            .iter()
+            .filter(|held| held.since <= since && Some(&*held.message) != message)
+    };
+    // Held by an edit for somebody's identity: the message edited may be far
+    // up, or not loaded. This one waits for the same word of the user, who can
+    // give it here. A message that holds it stands right above, and says so.
+    if error.is_none()
+        && holding().next().is_some()
+        && holding().all(|held| {
+            held.since == 0 && matches!(held.reason, Some(SendFailure::IdentityReplaced { .. }))
+        })
+    {
+        let mut waits_for = Vec::new();
+        for held in holding() {
+            if let Some(SendFailure::IdentityReplaced { user_ids }) = &held.reason {
+                for user_id in user_ids {
+                    if !waits_for.contains(user_id) {
+                        waits_for.push(user_id.clone());
+                    }
+                }
+            }
+        }
+        return SendState::Failed {
+            reason: SendFailure::IdentityReplaced {
+                user_ids: waits_for,
+            },
+            error: String::new(),
+        };
+    }
+    let is_held = holding().next().is_some();
     match error {
         // The room's queue does not say yet that it stopped, or no longer:
         // it goes on either way.
@@ -1469,10 +1514,12 @@ async fn drop_refused(active: &Active, queue: &matrix_sdk::send_queue::SendQueue
             None => refused || waits_for_user(send_error.as_ref()),
         };
         if waits {
-            if send_error.as_ref().is_some_and(holds_room) {
-                held.entry(room_id)
-                    .or_default()
-                    .push((echo.transaction_id.clone(), held_since(&echo)));
+            if let Some(error) = send_error.as_ref().filter(|error| holds_room(error)) {
+                held.entry(room_id).or_default().push((
+                    echo.transaction_id.clone(),
+                    held_since(&echo),
+                    stored_reason(error),
+                ));
             }
             continue;
         }
@@ -1824,7 +1871,7 @@ pub(super) async fn purge(client: &Client, gate: &Gate) {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::UInt;
+    use matrix_sdk::ruma::{OwnedUserId, UInt};
 
     use super::*;
 
@@ -2412,7 +2459,7 @@ mod tests {
         let queued = prepare(&active.client).await;
         let held = queued.held_by[&hall]
             .iter()
-            .map(|(message, since)| (message.as_str(), *since))
+            .map(|(message, since, _)| (message.as_str(), *since))
             .collect::<Vec<_>>();
         let expected = kept.each_ref().map(|(body, days, _)| match *body {
             // It may go before what was queued earlier.
@@ -2846,6 +2893,42 @@ mod tests {
                 ..
             }
         ));
+        // It stands above what it holds back, with its time as the queue has it.
+        waits.hold_only(HeldByRoom::from([(
+            room(),
+            vec![("m1".into(), 1, stored_reason(&replaced()))],
+        )]));
+        assert!(waits_for(
+            &shows(&waits, "m2", &QUEUED),
+            &SendWaitReason::Earlier
+        ));
+    }
+
+    /// An edit held for somebody's identity shows on the message it edits,
+    /// which may be out of sight: the next message asks the user the same.
+    #[test]
+    fn a_message_behind_an_edit_for_a_replaced_identity_can_be_answered() {
+        let edit = |id: &str, user: &str| {
+            let users = vec![OwnedUserId::try_from(user).unwrap()];
+            let error = QueueWedgeError::IdentityViolations { users };
+            (id.into(), 0, stored_reason(&error))
+        };
+        let waits = Waits::default();
+        let mut held = vec![
+            edit("e1", "@dov:example.org"),
+            edit("e2", "@cleo:example.org"),
+        ];
+        waits.hold_only(HeldByRoom::from([(room(), held.clone())]));
+        assert!(matches!(
+            shows(&waits, "m2", &QUEUED),
+            SendState::Failed {
+                reason: SendFailure::IdentityReplaced { user_ids },
+                ..
+            } if user_ids == ["@dov:example.org", "@cleo:example.org"]
+        ));
+        // Behind something else as well, the answer would not send it.
+        held.push(("m1".into(), 1, None));
+        waits.hold_only(HeldByRoom::from([(room(), held)]));
         assert!(waits_for(
             &shows(&waits, "m2", &QUEUED),
             &SendWaitReason::Earlier
@@ -2895,7 +2978,9 @@ mod tests {
     fn several_messages_given_up_on_hold_back_what_came_after_each() {
         let waits = Waits::default();
         let held = |messages: &[(&str, u64)]| {
-            let messages = messages.iter().map(|(id, since)| ((*id).into(), *since));
+            let messages = messages
+                .iter()
+                .map(|(id, since)| ((*id).into(), *since, None));
             HeldByRoom::from([(room(), messages.collect())])
         };
         let is_held = || waits_for(&shows(&waits, "m3", &QUEUED), &SendWaitReason::Earlier);

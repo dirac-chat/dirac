@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Box, Button, color, Spinner, Text } from 'folds';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { Act } from '../../components/act';
@@ -53,34 +53,58 @@ function Held({
   );
 }
 
+/** That the keys can no longer reach somebody: they joined too long ago. */
+function TooLate({ roomId, userId }: HistoryShareNoticeProps) {
+  const [name] = useCalled(roomId, [userId]);
+  return (
+    <Text
+      size="T200"
+      style={{ color: color.Critical.Main }}
+      className={BreakWord}
+      data-testid="history-share-notice"
+      data-too-late
+    >
+      <b>{historyShareText({ t: 'tooLate' }, name)}</b>
+    </Text>
+  );
+}
+
 // Shown after an invite sent from this page in this session that was to
 // share the keys of the room's earlier messages: what became of them, and,
 // while they did not all go, a way to send them again. Also, whenever it was
-// sent, while they wait for the invitee's identity. Nothing shows otherwise.
+// sent, while they wait for the invitee's identity, and where they could not
+// go once the user decided. Nothing shows otherwise.
 export function HistoryShareNotice({ roomId, userId, verifyBeside }: HistoryShareNoticeProps) {
   const [state, tryAgain] = useHistoryShare(roomId, userId);
   const waiting = useStreamValue('heldHistory', { roomId }, useAccount());
-  const held = waiting?.includes(userId) === true;
+  const listed = waiting?.find((one) => one.userId === userId)?.share;
+  const share = listed ?? state?.share;
   // They went by themselves, or go now: what became of them is asked for.
-  const share = state?.share;
-  const over = waiting && !held && state?.status === 'done' && share?.t === 'identityReplaced';
+  const wasListed = useRef(false);
+  const over =
+    !!waiting && !listed && !!share && state?.status === 'done' && !historyShareDone(share);
   useEffect(() => {
-    if (over) tryAgain();
-  }, [over, tryAgain]);
+    if (listed) wasListed.current = true;
+    else if (over && (wasListed.current || share.t === 'identityReplaced')) {
+      wasListed.current = false;
+      tryAgain();
+    }
+  }, [listed, over, share, tryAgain]);
 
-  if (held || share?.t === 'identityReplaced') {
-    return <Held roomId={roomId} userId={userId} verifyBeside={verifyBeside} going={!held} />;
+  if (!share) return null;
+  if (share.t === 'identityReplaced') {
+    return <Held roomId={roomId} userId={userId} verifyBeside={verifyBeside} going={!listed} />;
   }
-  if (!state || !share) return null;
+  if (share.t === 'tooLate') return <TooLate roomId={roomId} userId={userId} />;
 
-  if (state.status === 'done' && historyShareDone(share)) {
+  const sharing = state?.status === 'sharing';
+  if (!sharing && historyShareDone(share)) {
     return (
       <Text size="T200" className={BreakWord} data-testid="history-share-notice">
         {historyShareText(share, userId)}
       </Text>
     );
   }
-  const sharing = state.status === 'sharing';
   return (
     <Box direction="Column" gap="200" data-testid="history-share-notice">
       <Text size="T200" style={{ color: color.Critical.Main }} className={BreakWord}>
@@ -94,7 +118,7 @@ export function HistoryShareNotice({ roomId, userId, verifyBeside }: HistoryShar
         radii="300"
         disabled={sharing}
         before={sharing && <Spinner size="50" variant="Critical" fill="Soft" />}
-        onClick={tryAgain}
+        onClick={() => tryAgain(share)}
       >
         <Text size="B300">Try Again</Text>
       </Button>

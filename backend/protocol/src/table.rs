@@ -915,7 +915,7 @@ streams! {
     /// hand whose identity was replaced since, until each is verified again
     /// or their verification given up. `room.shareHistory` then says what
     /// became of them.
-    "heldHistory" => HeldHistoryStream(RoomParams) -> Shape::Value, Vec<String>, Account;
+    "heldHistory" => HeldHistoryStream(RoomParams) -> Shape::Value, Vec<HeldHistory>, Account;
     /// Where the account has met a user, as `user.rooms` reads it, again
     /// whenever a sync brings a membership of the user's or of the account's
     /// or a room the account left.

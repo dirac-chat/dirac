@@ -224,6 +224,25 @@ test('of two invites on their way, only the newer one says what became of the ke
   assert.deepEqual(historyShareState('acct-h', room, user), { status: 'done', share: NO_DEVICE });
 });
 
+test('what the backend lists as failed is tried again without an invite of this session', async () => {
+  const room = '!listed:example.org';
+  const user = '@u:example.org';
+  const again = deferred<HistoryShare>();
+  const tried = shareHistoryAgain('acct-l', room, user, () => again.promise, NO_DEVICE);
+  assert.deepEqual(historyShareState('acct-l', room, user), {
+    status: 'sharing',
+    share: NO_DEVICE,
+  });
+  again.resolve({ t: 'tooLate' });
+  await tried;
+  assert.deepEqual(historyShareState('acct-l', room, user), {
+    status: 'done',
+    share: { t: 'tooLate' },
+  });
+  // Nothing more can be done then.
+  await shareHistoryAgain('acct-l', room, user, () => assert.fail('it is too late'));
+});
+
 test('an invite answering after its account was removed records nothing', async () => {
   const room = '!r:example.org';
   const user = '@u:example.org';

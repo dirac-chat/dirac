@@ -15,6 +15,7 @@ import type {
   ErrorCode,
   EventItem,
   EventSummary,
+  HeldHistory,
   HistoryShare,
   InviteResult,
   JsonValue,
@@ -1887,10 +1888,15 @@ export class World {
   }
 
   /** For whom the keys of a room's history wait that were to go with an invitation. */
-  private waitingIn(roomId: string): string[] {
+  private waitingIn(roomId: string): HeldHistory[] {
     return this.heldHistory
       .filter(([room, userId]) => room === roomId && this.anywhereReplaced(userId))
-      .map(([, userId]) => userId);
+      .map(([, userId]) => ({ userId, share: { t: 'identityReplaced' } }));
+  }
+
+  /** What the backend says of such keys by now, whatever waited. */
+  setHeldHistory(roomId: string, held: HeldHistory[]) {
+    this.backend.fixture('heldHistory', { roomId })?.set(held);
   }
 
   /** One person of a room joins, leaves or changes, as the sync brings it. */
@@ -2398,6 +2404,7 @@ export type WorldControl = Pick<
   | 'refuseProfile'
   | 'setVouch'
   | 'setReplaced'
+  | 'setHeldHistory'
   | 'changeMember'
   | 'setPowers'
   | 'setLevelsThere'
@@ -2483,6 +2490,7 @@ export const controlOf = (world: World): WorldControl => ({
   refuseProfile: world.refuseProfile.bind(world),
   setVouch: world.setVouch.bind(world),
   setReplaced: world.setReplaced.bind(world),
+  setHeldHistory: world.setHeldHistory.bind(world),
   changeMember: world.changeMember.bind(world),
   setPowers: world.setPowers.bind(world),
   setLevelsThere: world.setLevelsThere.bind(world),

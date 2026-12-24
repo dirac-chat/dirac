@@ -427,6 +427,36 @@ async fn a_message_is_held_for_somebody_whose_verified_identity_was_replaced() {
         .await;
     assert_eq!(edited.event_id, None, "the edit went out");
 
+    // Nor is a history that has no keys: an invitation there says nothing of
+    // Bob's identity.
+    let plain = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "In the open too" }),
+            },
+        )
+        .await
+        .room_id;
+    super::joined_in_list(&mut ui, &alice, &plain).await;
+    let invited = ui
+        .request::<p::RoomInvite>(
+            Some(&alice),
+            MemberActionParams {
+                room_id: plain,
+                user_id: bob.clone(),
+                reason: None,
+            },
+        )
+        .await;
+    assert!(
+        !matches!(
+            invited.history,
+            Some(p::rooms::HistoryShare::IdentityReplaced)
+        ),
+        "{invited:?}"
+    );
+
     // An invitation goes, the keys of the room's past do not.
     let past = room_with_a_past(&mut ui, &alice).await;
     let held_history = ui
@@ -454,7 +484,8 @@ async fn a_message_is_held_for_somebody_whose_verified_identity_was_replaced() {
         ),
         "{invited:?}"
     );
-    ui.wait(held_history, "the past to wait for Bob", is(json!([bob])))
+    let waits = json!([{ "userId": bob, "share": { "t": "identityReplaced" } }]);
+    ui.wait(held_history, "the past to wait for Bob", is(waits))
         .await;
     let member = MemberParams {
         room_id: past.clone(),

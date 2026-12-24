@@ -223,6 +223,30 @@ await mainViewSuite((check) => {
     );
   }
 
+  // The page was loaded anew since the invitation: it has only what the backend says.
+  check('keys that could not go say so on the card', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('push', HARBOR, { id: '$dov', sender: DOV, text: 'New phone' });
+    const standing = (share) => view.world('setHeldHistory', HARBOR, [{ userId: DOV, share }]);
+    await standing({ t: 'failed', error: 'The homeserver is busy' });
+    await view.timeline
+      .locator('[data-item-id="$dov"]')
+      .getByRole('button', { name: /^Profile of/ })
+      .click();
+    const notice = view.page
+      .getByTestId('user-profile')
+      .locator('[data-testid="history-share-notice"]');
+    await names(notice, 'The homeserver is busy');
+    await notice.getByRole('button', { name: 'Try Again', exact: true }).click();
+    await view.askedFor('room.shareHistory', { roomId: HARBOR, userId: DOV });
+
+    await standing({ t: 'tooLate' });
+    await names(notice, 'Dov Ashby');
+    assert.equal(await notice.getAttribute('data-too-late'), 'true');
+    assert.equal(await notice.getByRole('button').count(), 0, 'nothing can be done');
+    await fits(view, notice);
+  });
+
   check('a held message can be deleted', { at }, async (view) => {
     await replace(view, DOV);
     await send(view, TEXT);
