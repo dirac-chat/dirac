@@ -31,11 +31,8 @@ export const useMessageParsing = (
   return useMemo(() => {
     const context: MessageRenderContext = {
       userId: account,
-      room: (roomIdOrAlias) => {
-        const id = isRoomAlias(roomIdOrAlias)
-          ? roomIdForAlias(rooms, roomIdOrAlias)
-          : roomIdOrAlias;
-        const room = id ? rooms.get(id) : undefined;
+      room: (named) => {
+        const room = rooms.get((isRoomAlias(named) && roomIdForAlias(rooms, named)) || named);
         return room && { roomId: room.roomId, name: room.name };
       },
       memberName: (userId) => memberOf(userId)?.displayName ?? undefined,

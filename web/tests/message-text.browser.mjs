@@ -855,6 +855,44 @@ await check(
   }
 );
 
+await check('names that come late and an edit change a message in its place', async () => {
+  const link = (to) => `<a href="https://matrix.to/#/${to}"></a>`;
+  const code = Array.from({ length: 20 }, (_, line) => `line ${line}`).join('\n');
+  const body = (words) =>
+    `<p>${words} ${link('@late:example.org')} ${link('!late:example.org')}</p>` +
+    `<span data-mx-spoiler>${words} he leaves</span><pre><code>${code}</code></pre>`;
+  const [row] = await show(html(body('first')));
+  await row.getByRole('button', { name: 'Spoiler' }).click();
+  await row.getByRole('button', { name: 'Show all lines' }).click();
+  await row.evaluate((e) =>
+    e.querySelectorAll('p a, pre, [data-mx-spoiler]').forEach((one) => {
+      one.wasHere = true;
+    })
+  );
+  const opened = async () => {
+    assert.match(await row.innerText(), /he leaves/);
+    const button = row.getByRole('button', { name: 'Show all lines' });
+    assert.equal(await button.getAttribute('aria-expanded'), 'true');
+    const all = await row
+      .locator('p a, pre, [data-mx-spoiler]')
+      .evaluateAll((parts) => parts.map((one) => one.wasHere));
+    assert.deepEqual(all, [true, true, true, true]);
+  };
+  await row.getByRole('link', { name: '@late', exact: true }).waitFor();
+  await app('member', { userId: '@late:example.org', displayName: 'Dora' });
+  await row.getByRole('link', { name: '@Dora', exact: true }).waitFor();
+  await opened();
+  await row.getByRole('link', { name: '!late:example.org' }).waitFor();
+  await app('joined', '!late:example.org', 'Pier');
+  await app('change', 1, html(body('second')).content);
+  await row.getByRole('link', { name: '#Pier', exact: true }).waitFor();
+  await row
+    .getByText(/^second/)
+    .first()
+    .waitFor();
+  await opened();
+});
+
 await check('a mention of a room says which room it is', async () => {
   const link = (to, words) => `<a href="https://matrix.to/#/${to}">${words}</a> `;
   const [row] = await show(
