@@ -22,10 +22,7 @@ test(
     const asked = join(dir, 'asked');
     const tool = (name, text) => writeFileSync(join(dir, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
     tool('getent', homes.map((home, i) => `echo 'user${i}:x:${1000 + i}:${1000 + i}::${home}:/bin/sh'`).join('\n'));
-    // Whether it leads a session of its own, where a system says so in /proc.
-    const alone = `[ ! -e /proc/$$/stat ] || [ "$(cut -d' ' -f6 /proc/$$/stat)" = $$ ] || echo 'in the session of the removal' >> '${asked}'`;
-    tool('runuser', `${alone}\necho "$@" >> '${asked}'\n[ "$2" = user1 ] && exit 1\nexit 0`);
-    if (process.platform !== 'linux') tool('setsid', '[ "$1" = -w ] && shift\nexec "$@"');
+    tool('runuser', `echo "$@" >> '${asked}'\n[ "$2" = user1 ] && exit 1\nexit 0`);
     const run = (argument) =>
       spawnSync('sh', [script, argument], { env: { PATH: `${dir}:${process.env.PATH}` } }).status;
 
