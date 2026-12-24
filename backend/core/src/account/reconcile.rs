@@ -1014,6 +1014,39 @@ fn taken_up_after(before: u32) -> Duration {
     DEFERRED.saturating_mul(1 << before.min(20)).min(INTERVAL)
 }
 
+/// When the next pass starts.
+struct Upcoming {
+    next: Instant,
+    /// How many passes in a row left something to the next.
+    left: u32,
+}
+
+impl Upcoming {
+    /// After a pass at `now`: in `wait`, or later where it takes up `again`
+    /// what the passes before it left too.
+    fn after(&mut self, now: Instant, wait: Duration, again: bool) {
+        let wait = if again {
+            wait.max(taken_up_after(self.left))
+        } else {
+            wait
+        };
+        self.left = if again { self.left + 1 } else { 0 };
+        self.next = now + wait;
+    }
+
+    /// No later than in `wait`.
+    fn within(&mut self, now: Instant, wait: Duration) {
+        self.next = self.next.min(now + wait);
+    }
+
+    /// The homeserver answers again: what it did not settle before is taken
+    /// up as if for the first time.
+    fn reached_again(&mut self, now: Instant, limited_for: Duration) {
+        self.left = 0;
+        self.within(now, SETTLE.max(limited_for));
+    }
+}
+
 /// Compares this device's rooms with the homeserver's list of joined rooms
 /// (`Active::reconcile_joined_rooms`): `SETTLE` after the room list loads,
 /// then every `INTERVAL`, `SETTLE` after the sync comes back online or is
@@ -1051,11 +1084,12 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
     }
     active.witness_now().await;
     let mut urgent = rooms_missing(&active, count, None);
-    let mut next = Instant::now() + if urgent { NUDGE } else { SETTLE };
-    // How many passes in a row left something to the next.
-    let mut left = 0;
+    let mut upcoming = Upcoming {
+        next: Instant::now() + if urgent { NUDGE } else { SETTLE },
+        left: 0,
+    };
     loop {
-        let wait = next.saturating_duration_since(Instant::now());
+        let wait = upcoming.next.saturating_duration_since(Instant::now());
         tokio::select! {
             () = sleep(wait) => {
                 let was_urgent = std::mem::take(&mut urgent);
@@ -1076,14 +1110,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                 let limited_for = active.checks().limited_for();
                 let (wait, again) = after_pass(&pass, was_urgent, limited_for);
                 urgent = again;
-                let wait = if again {
-                    left += 1;
-                    wait.max(taken_up_after(left - 1))
-                } else {
-                    left = 0;
-                    wait
-                };
-                next = Instant::now() + wait;
+                upcoming.after(Instant::now(), wait, again);
             }
             state = loading.next() => {
                 let Some(state) = state else {
@@ -1096,15 +1123,15 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                 if rooms_missing(&active, count, before) {
                     tracing::debug!(?before, ?count, "the room list's count says that rooms are missing");
                     urgent = true;
-                    left = 0;
+                    upcoming.left = 0;
                     // A homeserver that limited the last pass asked to be
                     // left alone until then: the pass waits that long.
                     let limited_for = active.checks().limited_for();
-                    next = next.min(Instant::now() + NUDGE.max(limited_for));
+                    upcoming.within(Instant::now(), NUDGE.max(limited_for));
                 } else if rooms_unheard_of(&active, count, before) {
                     tracing::debug!(?before, ?count, "the room list counts a room that did not come");
                     let limited_for = active.checks().limited_for();
-                    next = next.min(Instant::now() + UNHEARD.max(limited_for));
+                    upcoming.within(Instant::now(), UNHEARD.max(limited_for));
                 }
             }
             state = states.next() => {
@@ -1113,7 +1140,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                 };
                 if back_online(&mut offline, &state) {
                     let limited_for = active.checks().limited_for();
-                    next = next.min(Instant::now() + SETTLE.max(limited_for));
+                    upcoming.reached_again(Instant::now(), limited_for);
                 }
             }
             reach = reaches.next() => {
@@ -1122,7 +1149,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                 };
                 if answered_again(&mut unanswered, reach) {
                     let limited_for = active.checks().limited_for();
-                    next = next.min(Instant::now() + SETTLE.max(limited_for));
+                    upcoming.reached_again(Instant::now(), limited_for);
                 }
             }
         }
@@ -2113,6 +2140,26 @@ mod tests {
         assert_eq!(taken_up_after(1), DEFERRED * 2);
         assert_eq!(taken_up_after(4), DEFERRED * 16);
         assert_eq!(taken_up_after(u32::MAX), INTERVAL);
+    }
+
+    #[test]
+    fn what_stayed_unsettled_is_taken_up_soon_once_the_homeserver_answers_again() {
+        let now = Instant::now();
+        let mut upcoming = Upcoming { next: now, left: 0 };
+        for _ in 0..30 {
+            upcoming.after(now, DEFERRED, true);
+        }
+        assert_eq!(upcoming.next, now + INTERVAL);
+        upcoming.reached_again(now, Duration::ZERO);
+        assert_eq!(upcoming.next, now + SETTLE);
+        upcoming.after(now, DEFERRED, true);
+        assert_eq!(upcoming.next, now + DEFERRED);
+        upcoming.after(now, DEFERRED, true);
+        assert_eq!(upcoming.next, now + DEFERRED * 2);
+        // A limit of the homeserver's is waited out all the same.
+        upcoming.after(now, INTERVAL, false);
+        upcoming.reached_again(now, SETTLE * 3);
+        assert_eq!(upcoming.next, now + SETTLE * 3);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
