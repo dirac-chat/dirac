@@ -117,8 +117,10 @@ export const VideoContent = as<'div', VideoContentProps>(
     },
     ref
   ) => {
-    // Nothing moves by itself for someone who asked for less motion.
-    const autoPlay = !useReducedMotion() && startsByItself;
+    // Nothing moves by itself for someone who asked for less motion, and in a
+    // browser no film that its message says is too large to be read unasked.
+    const saidLarge = !nativeMediaBase() && Number(info.size) > ASSEMBLE_LIMIT;
+    const autoPlay = !useReducedMotion() && startsByItself && !saidLarge;
     const VIDEO_LOOP_LIMIT_MS = 5 * 60 * 1000;
     const loops = typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true;
     const mx = useMediaClient();

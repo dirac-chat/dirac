@@ -323,6 +323,20 @@ await mainViewSuite((check) => {
       'with its sound, as another one that waited'
     );
     assert.deepEqual(server.asked, ['large', 'large']);
+
+    // One whose message says so is not asked for before.
+    server.has('said', recordedFilm(), 'video/webm');
+    await say(view, message('said', film('said', { duration: 1000, size: 65 * 1024 * 1024 })));
+    const said = rowOf(view, 'said');
+    const watch = said.getByRole('button', { name: 'Watch', exact: true });
+    await watch.waitFor();
+    await page.waitForTimeout(200);
+    assert.deepEqual(server.asked, ['large', 'large']);
+    await watch.click();
+    await eventually(
+      () => said.locator('video').evaluateAll((all) => all.map((one) => [one.paused, one.muted])),
+      [[false, false]]
+    );
   });
 
   check('while a picture loads, and when it does not come', { at, screen: tall }, async (view) => {
