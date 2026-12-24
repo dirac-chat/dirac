@@ -4,13 +4,12 @@ import { useAccount, useReplica, useSignIn } from '../../../backend/hooks';
 import { isRoomAlias } from '../../utils/matrix';
 import { useRoomIdForAlias } from '../useRooms';
 
-/** The space the address of the page names, by ID. */
+/** The ID of the space in the address. An alias only stands for one the account knows. */
 export const useSelectedSpace = (): string | undefined => {
-  const { spaceIdOrAlias } = useParams();
-  const alias = spaceIdOrAlias && isRoomAlias(spaceIdOrAlias) ? spaceIdOrAlias : undefined;
-  const aliasSpaceId = useRoomIdForAlias(alias);
-
-  return alias ? aliasSpaceId : spaceIdOrAlias;
+  const named = useParams().spaceIdOrAlias;
+  const byAlias = named !== undefined && isRoomAlias(named);
+  const known = useRoomIdForAlias(byAlias ? named : undefined);
+  return byAlias ? known : named;
 };
 
 /** The space the address names, while the account is in it. */

@@ -6,6 +6,7 @@ import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useJoinedSelectedSpace, useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
 import { useRoomSummary } from '../../../hooks/useRooms';
 import { SpaceIdProvider } from '../../../hooks/useSpaceRooms';
+import { isChatRoom } from '../../../state/rooms';
 import { PageOverHome } from '../PageOverHome';
 
 /** The space the address names, around its list and its page; or else the way into it. */
@@ -19,7 +20,8 @@ export function RouteSpaceProvider({ children }: { children: ReactNode }) {
   // A room that is open outlives its space: its page finds the list that has
   // the room now, and goes there with what was being written.
   const named = spaceId ?? spaceIdOrAlias;
-  if (joinedSpaceId === undefined && room?.membership !== 'joined') {
+  const roomStays = isChatRoom(room) && room?.membership === 'joined';
+  if (joinedSpaceId === undefined && !roomStays) {
     return (
       <PageOverHome>
         <JoinBeforeNavigate key={named} roomIdOrAlias={named} viaServers={viaServers} />
