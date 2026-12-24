@@ -70,6 +70,35 @@ test('a dialog that waits for the typing to rest', async (t) => {
     assert.ok(typingRest() > 3000);
   });
 
+  await t.test('hears nobody while the page stands still', () => {
+    /** The page does nothing for so long; what is due comes all at once then. */
+    const standStill = (ms: number) => {
+      time += ms;
+    };
+    pass(6000);
+    tell('keydown', 'a');
+    const waited = wait();
+    pass(2950);
+    standStill(4000);
+    assert.ok(typingRest() < 3000, 'a dialog that opens at this moment');
+    // The timers come before the keys that were pressed meanwhile.
+    pass(10);
+    assert.equal(waited.calls, 0);
+    tell('keydown', 'b');
+    pass(2900);
+    assert.equal(waited.calls, 0);
+    pass(200);
+    assert.equal(waited.calls, 1);
+
+    // With nobody typing, it comes soon after.
+    tell('keydown', 'a');
+    const alone = wait();
+    pass(2950);
+    standStill(4000);
+    pass(300);
+    assert.equal(alone.calls, 1);
+  });
+
   await t.test('is not put off for ever', () => {
     tell('compositionstart');
     const waited = wait(60_000);

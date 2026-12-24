@@ -180,6 +180,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Editing a message that you sent from another app keeps its lines, paragraphs, nested lists and table cells apart. Words ran into each other, and lists got empty items.
 - A bold or otherwise formatted word that holds a sign, such as **snake_case**, does not get a backslash when you edit its message.
 - A line that starts with a backslash and a sign, such as `\#`, keeps the backslash when you edit the message.
+- What you type while Dirac is busy for a moment stays in the message box when a dialog opens by itself just then, such as a request to verify a device.
 - What you type after `/poll` is the question of the new poll. It was lost.
 - A long text with thousands of signs such as `*`, `_` or `|`, for example a pasted log or table, can be sent, and changed later. Pressing Enter did nothing.
 - When a command such as `/invite` fails, what you typed is back in the message box to be corrected. If you have written something else there meanwhile, the notice says what it was and stays until you close it.

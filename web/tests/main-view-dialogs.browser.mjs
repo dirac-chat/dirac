@@ -110,6 +110,42 @@ const eachOf = (view, dialogs) =>
     Promise.resolve()
   );
 
+/** Shorter than the pause at which a dialog that opened by itself takes the focus. */
+const NO_PAUSE_MS = 800;
+/**
+ * Types in the message box, which is empty, as `run` says, with no pause that
+ * a person would make: a key goes out whether or not the one before was
+ * answered. A slow machine can be late with one all the same. That is a pause,
+ * and it is all done once more.
+ */
+const withoutPause = async (view, goToBox, run) => {
+  const { page } = view;
+  for (let round = 1; round <= 8; round += 1) {
+    await view.world('verify', false);
+    await page.locator('[data-phase="requested"]').waitFor({ state: 'detached' });
+    await goToBox(view);
+    await eventually(() => focused(view), 'the message box');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Delete');
+    let last;
+    let longest = 0;
+    const answered = [];
+    await run(async (keys) => {
+      for (const key of keys) {
+        const now = Date.now();
+        longest = Math.max(longest, now - (last ?? now));
+        last = now;
+        answered.push(page.keyboard.press(key === ' ' ? 'Space' : key));
+        await page.waitForTimeout(60);
+      }
+    });
+    await Promise.all(answered);
+    if (longest < NO_PAUSE_MS) return;
+    console.log(`     typed once more, after a pause of ${longest} ms`);
+  }
+  throw new Error('This machine is too slow to type without a pause');
+};
+
 /** Presses an item of the menu in the room's header. */
 const fromHeader = (view, item) => async () => {
   await view.button('More options').first().click();
@@ -415,6 +451,7 @@ await mainViewSuite((check) => {
   // Nothing typed as it opens is lost: the field keeps the focus until the
   // user pauses, also under the page that it is on the phone.
   for (const [name, options] of Object.entries(SCREENS)) {
+    const goToBox = (view) => (options.phone ? view.composer.tap() : view.composer.click());
     check(
       `what is typed as a request to verify opens is all there: ${name}`,
       { at, ...options },
@@ -425,45 +462,99 @@ await mainViewSuite((check) => {
           (await page.evaluate(() => window.mockBackend.calls()))
             .map(({ method }) => method)
             .filter((method) => /^verification\./.test(method));
+        const wrote = (words) => eventually(() => view.composer.innerText(), words, 'the words');
         await view.message(PIER).waitFor();
-        await (options.phone ? view.composer.tap() : view.composer.click());
-        await page.keyboard.type('Dear a');
-        await view.world('verify', true);
-        await page.keyboard.type('ll of you at the harbor', { delay: 60 });
+        await withoutPause(view, goToBox, async (type) => {
+          await type('Dear a');
+          await view.world('verify', true);
+          await type('ll of you at the harbor');
+        });
         assert.ok(await verification.isVisible(), 'it is shown at once');
-        assert.equal(await view.composer.innerText(), 'Dear all of you at the harbor');
+        await wrote('Dear all of you at the harbor');
         await eventually(() => focused(view), ITSELF, 'at the first pause it has the focus');
         await page.keyboard.type('x ');
         await page.keyboard.press('Enter');
         assert.ok(await verification.isVisible(), 'no key answers it');
         assert.deepEqual(await answers(), []);
-        assert.equal(await view.composer.innerText(), 'Dear all of you at the harbor');
+        await wrote('Dear all of you at the harbor');
 
-        // Closed and asked again: Escape is for the dialog, not for the field.
         await view.world('verify', false);
         await verification.waitFor({ state: 'detached' });
         await eventually(() => focused(view), 'the message box');
         await page.keyboard.type('!');
-        await view.world('verify', true);
-        await verification.waitFor();
-        await page.keyboard.type('!');
-        await page.keyboard.press('Escape');
+        await wrote('Dear all of you at the harbor!');
+
+        // Asked again: Escape is for the dialog, not for the field.
+        await withoutPause(view, goToBox, async (type) => {
+          await type('Dear');
+          await view.world('verify', true);
+          await verification.waitFor();
+          await type('!');
+          await type(['Escape']);
+        });
         await eventually(() => focused(view), ITSELF);
         assert.ok(await verification.isVisible());
-        assert.equal(await view.composer.innerText(), 'Dear all of you at the harbor!!');
+        await wrote('Dear!');
       }
     );
+
+    // What is typed then is told only once the page goes on, and a timer that
+    // is due can come first.
+    for (const [when, opensAfter] of [
+      ['under a request to verify', false],
+      ['as a request to verify comes', true],
+    ]) {
+      check(
+        `what is typed while the page stands still ${when} is all there: ${name}`,
+        { at, ...options },
+        async (view) => {
+          const { page } = view;
+          const verification = page.locator('[data-phase="requested"]');
+          await view.message(PIER).waitFor();
+          await withoutPause(view, goToBox, async (type) => {
+            await type('Dear');
+            if (!opensAfter) {
+              await view.world('verify', true);
+              await verification.waitFor();
+            }
+            await page.evaluate((opens) => {
+              const standStill = ({ key }) => {
+                if (key !== ' ') return;
+                window.removeEventListener('keyup', standStill);
+                setTimeout(() => {
+                  const until = performance.now() + 1500;
+                  while (performance.now() < until);
+                  if (opens) /** @type {any} */ (window).world.verify(true);
+                }, 30);
+              };
+              window.addEventListener('keyup', standStill);
+            }, opensAfter);
+            await type(' ');
+            await page.waitForTimeout(300);
+            await type('all');
+          });
+          await verification.waitFor();
+          await eventually(() => view.composer.innerText(), 'Dear all', 'the words');
+          await eventually(() => focused(view), ITSELF, 'at the first pause it has the focus');
+        }
+      );
+    }
   }
 
   check('a press answers a request to verify also while writing', { at }, async (view) => {
     const { page } = view;
     const verification = page.locator('[data-phase="requested"]');
     await view.message(PIER).waitFor();
-    await view.composer.click();
-    await page.keyboard.type('Dear a');
-    await view.world('verify', true);
-    await verification.waitFor();
-    await page.keyboard.type('ll');
+    await withoutPause(
+      view,
+      () => view.composer.click(),
+      async (type) => {
+        await type('Dear a');
+        await view.world('verify', true);
+        await verification.waitFor();
+        await type('ll');
+      }
+    );
     await verification.getByRole('button', { name: 'Close' }).click();
     await verification.waitFor({ state: 'detached' });
     await eventually(() => focused(view), 'the message box');
