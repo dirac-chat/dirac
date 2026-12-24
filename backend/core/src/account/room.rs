@@ -410,7 +410,10 @@ fn origin_ts(event: &Value) -> u64 {
 
 /// How long after asking the homeserver for a room's state a gap in the
 /// sync makes the backend ask again.
+#[cfg(not(test))]
 const STATE_REFETCH_AFTER_MS: u64 = 30_000;
+#[cfg(test)]
+const STATE_REFETCH_AFTER_MS: u64 = 1_500;
 /// How long what the homeserver said about a room's state is used without
 /// asking again, at most: changes of it that the sync brings are taken in
 /// ([`follow_states`]), and a room whose sync left something out is asked
@@ -1035,6 +1038,9 @@ impl Active {
         // asking failed.
         let mut retry_at: Option<u64> = None;
         let mut failures = 0;
+        let again_at = |fetched_at: MilliSecondsSinceUnixEpoch| {
+            u64::from(fetched_at.0) + STATE_REFETCH_AFTER_MS
+        };
         if !complete {
             match self
                 .try_fetch_state_since(&room, &params.event_type, STATE_CACHE_MS, true)
@@ -1104,7 +1110,15 @@ impl Active {
                                     failures += 1;
                                 }
                             }
+                        } else if updates.timeline.limited {
+                            // Asked a moment ago: once for all the gaps until
+                            // it may be asked again.
+                            retry_at.get_or_insert(again_at(fetched_at));
                         }
+                    }
+                    // What was missed may have held one, as a gap may.
+                    Err(RecvError::Lagged(_)) if unsynced => {
+                        retry_at.get_or_insert(again_at(fetched_at));
                     }
                     Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return Ok(()),
@@ -1123,6 +1137,11 @@ impl Active {
                     Err(RecvError::Closed) => return Ok(()),
                 },
                 () = sleep(retry_in.unwrap_or_default()), if retry_in.is_some() => {
+                    // Left meanwhile: nothing is asked, and what is known stays.
+                    if room.state() != RoomState::Joined {
+                        retry_at = None;
+                        continue;
+                    }
                     fetched_at = MilliSecondsSinceUnixEpoch::now();
                     match self
                         .try_fetch_state_since(&room, &params.event_type, 0, true)
@@ -3849,6 +3868,89 @@ mod member_list_tests {
         sync(&active, Vec::new(), true, 1).await;
         until(&["Cats"]).await;
         assert_eq!(asked(), first + 1);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a gap hid of the packs of a room on screen is asked for, also when
+    /// they were asked for just before the gap: once, however many gaps come.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn packs_changed_in_a_gap_soon_after_opening_are_shown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const PACK: &str = "im.ponies.room_emotes";
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = requests.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.body["conn_id"] == STATE_CONNECTION {
+                let name = match counted.fetch_add(1, Ordering::SeqCst) {
+                    0 => "Cats",
+                    _ => "Dogs",
+                };
+                let pack = json!({
+                    "type": PACK, "event_id": format!("${name}"), "room_id": HALL, "sender": ANN,
+                    "state_key": "", "origin_server_ts": 1,
+                    "content": { "pack": { "display_name": name } },
+                });
+                Some((
+                    200,
+                    json!({ "pos": "1", "rooms": { HALL: { "required_state": [pack] } } }),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        let (sender, mut messages) = unbounded_channel();
+        let connection = crate::conn::Connection::new(Arc::new(move |message| {
+            let _ = sender.send(message);
+        }));
+        let streaming = active.clone();
+        let stream = tokio::spawn(async move {
+            let params = RoomStateParams {
+                room_id: HALL.to_owned(),
+                event_type: PACK.to_owned(),
+            };
+            let emitter = Emitter::new(connection, 1);
+            streaming.room_state_stream(params, &emitter).await
+        });
+        let mut shows = async |name: &str| {
+            let named = async {
+                while let Some(message) = messages.recv().await {
+                    let rows = match message {
+                        Down::Snap { data, .. } => data.as_array().cloned().unwrap_or_default(),
+                        Down::Diff { ops, .. } => ops,
+                        _ => continue,
+                    };
+                    let shown = |row: &Value| {
+                        row.get("value").unwrap_or(row)["content"]["pack"]["display_name"] == name
+                    };
+                    if rows.iter().any(shown) {
+                        return;
+                    }
+                }
+                panic!("the stream ended");
+            };
+            matrix_sdk::timeout::timeout(named, Duration::from_secs(5))
+                .await
+                .unwrap_or_else(|_| panic!("{name} never came"));
+        };
+        shows("Cats").await;
+        for _ in 0..3 {
+            sync(&active, Vec::new(), true, 1).await;
+        }
+        shows("Dogs").await;
+        tokio::time::sleep(Duration::from_millis(STATE_REFETCH_AFTER_MS + 200)).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+        stream.abort();
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }
