@@ -296,6 +296,12 @@ await check('a search of this room suggests the people of this room', async () =
   await person(ALICE).waitFor();
   const first = await until(asked, (got) => got.length > 0, 'people are asked for');
   assert.deepEqual(first.at(-1), { kind: 'senders', rooms: [HERE] });
+  // Until the picker has the focus, Escape is the menu's and closes it.
+  await until(
+    () => page.evaluate(() => !!document.activeElement?.closest('[data-testid="search-pick"]')),
+    (got) => got,
+    'the picker has the focus'
+  );
   await page.keyboard.press('Escape');
   await person(ALICE).waitFor({ state: 'detached' });
   await menu.getByRole('button', { name: 'All of Home' }).click();
