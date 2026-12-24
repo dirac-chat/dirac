@@ -82,7 +82,7 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     // page's callback hears of other apps' content alone.
     assert.match(activity, /import app\.tauri\.sharetarget\.OthersContent\n/);
     const chooser = activity.slice(activity.indexOf('override fun onShowFileChooser('), activity.indexOf('override fun onConsoleMessage('));
-    assert.match(chooser, /val \(others, notOthers\) = OthersContent\.sort\(webView\.context, picked/);
+    assert.match(chooser, /val \(others, notOthers\) = OthersContent\.sort\(webView\.context, picked\.orEmpty\(\)\.filterNotNull\(\), fileChooserParams\.isCaptureEnabled\)/);
     assert.deepEqual(chooser.match(/filePathCallback\S*/g), ['filePathCallback:', 'filePathCallback.onReceiveValue(others.toTypedArray().takeIf']);
     // What the page says is private stays out of the picture of the recent
     // apps, on each Android version, while the user can take a screenshot.
@@ -137,6 +137,9 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     // in, and nothing of the app's own.
     const provided = readFileSync(join(f.main, 'res/xml/file_paths.xml'), 'utf8');
     assert.deepEqual(provided.match(/<[a-z-]+-path [^>]*>/g), ['<external-files-path name="captures" path="Pictures/" />']);
+    // Its pictures, by that folder's name, are what a file input is given.
+    const check = readFileSync(new URL('../src-tauri/plugins/tauri-plugin-sharetarget/android/src/main/java/ShareCheck.kt', import.meta.url), 'utf8');
+    assert.match(check, /Regex\("\/captures\//);
     // The certificate verifier's revocation hosts, whose own config this one replaces.
     const hosts = revocationHosts();
     assert.ok(hosts.length > 100);

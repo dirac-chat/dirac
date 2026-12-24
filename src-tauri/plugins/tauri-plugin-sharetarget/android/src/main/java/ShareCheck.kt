@@ -32,6 +32,16 @@ object ShareCheck {
         return ownerOf(name) != ourPackage
     }
 
+    /**
+     * Whether an address is the picture a camera took for a file input of the
+     * page: wry has the camera put it into the one folder the app's file
+     * provider serves (`file_paths.xml`, scripts/prepare-android.mjs).
+     */
+    fun isCameraPicture(scheme: String?, authority: String?, path: String?, ourPackage: String): Boolean =
+        scheme == "content" && authority == "$ourPackage.fileprovider" && path?.matches(cameraPicture) == true
+
+    private val cameraPicture = Regex("/captures/[^/]+\\.jpg")
+
     /** Splits a share's streams into those read and those refused. */
     fun <T> sort(streams: List<T>, mayRead: (T) -> Boolean): Pair<List<T>, List<T>> =
         streams.partition(mayRead)

@@ -11,12 +11,20 @@ import android.util.Log
  * its window, are another app's content; see [ShareCheck].
  */
 object OthersContent {
-    /** Splits [uris] into those that may be read and those that may not. */
+    /**
+     * Splits [uris] into those that may be read and those that may not. With
+     * `camera`, for a file input that asked for the camera, the picture it
+     * took may be too.
+     */
     @JvmStatic
-    fun sort(context: Context, uris: List<Uri>): Pair<List<Uri>, List<Uri>> {
+    @JvmOverloads
+    fun sort(context: Context, uris: List<Uri>, camera: Boolean = false): Pair<List<Uri>, List<Uri>> {
         val own = ownAuthorities(context)
         // As the address is read from its text, which is what is handed on.
-        return ShareCheck.sort(uris.map { Uri.parse(it.toString()) }) { mayRead(context, own, it) }
+        return ShareCheck.sort(uris.map { Uri.parse(it.toString()) }) {
+            mayRead(context, own, it) ||
+                camera && ShareCheck.isCameraPicture(it.scheme, it.authority, it.path, context.packageName)
+        }
     }
 
     /**

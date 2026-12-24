@@ -615,11 +615,12 @@ class GatedChromeClient(
   ): Boolean = inner.onShowFileChooser(
     webView,
     // What is picked goes by the rule for what is shared: another app's
-    // content goes on to the page, and with it the rest of a selection.
+    // content goes on to the page, and with it the rest of a selection. So
+    // does the picture of a camera the page asked for.
     { picked ->
-      val (others, notOthers) = OthersContent.sort(webView.context, picked.orEmpty().filterNotNull())
+      val (others, notOthers) = OthersContent.sort(webView.context, picked.orEmpty().filterNotNull(), fileChooserParams.isCaptureEnabled)
       if (notOthers.isNotEmpty()) {
-        Toast.makeText(webView.context, "Not added: it is not a file of the app you picked it in.", Toast.LENGTH_LONG).show()
+        Toast.makeText(webView.context, "Not added: Dirac can't read this file from that app.", Toast.LENGTH_LONG).show()
       }
       filePathCallback.onReceiveValue(others.toTypedArray().takeIf { it.isNotEmpty() })
     },
