@@ -74,7 +74,6 @@ const SUITES = {
   'main-view-lists': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-rail': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-switch': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
-  'main-view-edits': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-header': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-mentions': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-pins': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

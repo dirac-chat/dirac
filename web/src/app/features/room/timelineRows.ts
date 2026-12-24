@@ -93,8 +93,6 @@ export type RoomVisit = {
   provisionalOpening?: { untilId?: string; readId?: string };
   /** The "Jump to Unread" offer currently shown for this visit, if any. */
   offer?: string;
-  /** The message the visit went to because an edit of it was left open. */
-  soughtEdit?: string;
   /**
    * Takes the line (and any "Jump to Unread" offer) away: the user marked the
    * room as read. Only the line and offer there were when they did (`acted`,

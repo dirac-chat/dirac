@@ -193,6 +193,7 @@ export function RoomView({
         }
         return;
       }
+      setEditItem(undefined);
       setJump({ roomId, eventId, threadRootId, targetId, liveHandoff: follow });
       // An explicit Jump to Latest clears the event address. A timeline
       // that reaches the live end by scrolling keeps the link that opened it.
@@ -200,12 +201,19 @@ export function RoomView({
       if (!targetId && eventId && !follow)
         navigateRoom(roomId, undefined, { replace: true, flushSync: true });
     },
-    [threadRootId, eventId, navigateRoom, roomId]
+    [threadRootId, eventId, navigateRoom, roomId, setEditItem]
+  );
+  const handleOpenThread = useCallback(
+    (rootId: string) => {
+      setEditItem(undefined);
+      openThread(rootId);
+    },
+    [openThread, setEditItem]
   );
   const handleSent = useCallback(
     (targetThreadId?: string) => {
       if (targetThreadId && targetThreadId !== threadRootId) {
-        openThread(targetThreadId);
+        handleOpenThread(targetThreadId);
       } else if (!threadRootId && (aroundEventId || eventId)) {
         handleJump(undefined);
       } else {
@@ -214,14 +222,15 @@ export function RoomView({
         timelineRef.current?.showSent();
       }
     },
-    [threadRootId, aroundEventId, eventId, openThread, handleJump]
+    [threadRootId, aroundEventId, eventId, handleOpenThread, handleJump]
   );
   // Back from a thread is the room at the message the thread starts at, in
   // place of the thread in the history, as in v1.9.3.
   const handleCloseThread = useCallback(() => {
+    setEditItem(undefined);
     if (threadRootId) navigateRoom(roomId, threadRootId, { replace: true });
     else clearThread();
-  }, [threadRootId, navigateRoom, roomId, clearThread]);
+  }, [threadRootId, navigateRoom, roomId, clearThread, setEditItem]);
 
   const timelineKey = JSON.stringify([roomId, threadRootId, aroundEventId, showHidden]);
   const shownTimeline = useMemo(() => ({ roomId, focus, showHidden }), [roomId, focus, showHidden]);
@@ -379,12 +388,11 @@ export function RoomView({
                           eventId={liveHandoff ? undefined : eventId}
                           onJump={handleJump}
                           liveHandoff={liveHandoff}
-                          onOpenThread={openThread}
+                          onOpenThread={handleOpenThread}
                           roomInputRef={roomInputRef}
                           editor={editor}
                           editId={edit.showHidden === showHidden ? editItem?.id : undefined}
                           onEdit={setEditItem}
-                          emojiBoardOpen={inlineEmojiOpen}
                           onHold={hold}
                           onReady={ready}
                           onPainted={handleFirstPaint}

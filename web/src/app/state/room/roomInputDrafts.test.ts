@@ -9,7 +9,6 @@ import {
   forgetDrafts,
   restoreRoomInputDraftAtom,
   roomIdToMsgDraftAtomFamily,
-  roomIdToEditDraftsAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToHandedFilesAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -112,9 +111,6 @@ test("a sign-in's drafts are its own, and go when it ends", () => {
     eventId: '$event',
     body: 'quoted',
   });
-  const edit = { eventId: '$event', before: '["hi",null]', text: draft('hi there') };
-  store.set(roomIdToEditDraftsAtomFamily(first), [edit]);
-  store.set(roomIdToEditDraftsAtomFamily(second), [edit]);
   store.set(roomIdToMsgDraftAtomFamily(second), draft('kept'));
   assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(second)).length, 1);
 
@@ -122,7 +118,5 @@ test("a sign-in's drafts are its own, and go when it ends", () => {
   assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(first)), []);
   assert.equal(store.get(roomIdToReplyDraftAtomFamily(first)), undefined);
   assert.deepEqual(store.get(roomIdToUploadItemsAtomFamily(first)), []);
-  assert.deepEqual(store.get(roomIdToEditDraftsAtomFamily(first)), []);
   assert.equal(store.get(roomIdToMsgDraftAtomFamily(second)).length, 1, 'the other stays');
-  assert.deepEqual(store.get(roomIdToEditDraftsAtomFamily(second)), [edit]);
 });

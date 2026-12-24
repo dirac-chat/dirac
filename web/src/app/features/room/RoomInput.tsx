@@ -141,7 +141,6 @@ import { usePushNotice } from '../../hooks/useNotice';
 import { EventItem, Focus, JsonValue } from '../../../backend/protocol.gen';
 import { useAccount, useCommand, useRetainStream, useSignIn } from '../../../backend/hooks';
 import { isSignInRetired } from '../../state/signIns';
-import { messageBoxOpened, useKeptEdit } from './message/keptEdit';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { nameInWords } from '../../utils/nameInWords';
@@ -280,23 +279,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const editUnlockRef = useRef<() => void>(undefined);
     const editSavingRef = useRef(false);
     const { save: saveEdit, cancel: cancelEditSave } = useEditSave();
-    // Before the effects that take the edit out of the editor.
-    const {
-      keptText,
-      changed: editChanged,
-      end: endKeptEdit,
-      handOver,
-    } = useKeptEdit({
-      account: ownUserId,
-      draftId,
-      item: editing ? editItem : undefined,
-      editor,
-      isMarkdown,
-    });
     const cancelEdit = useCallback(() => {
-      endKeptEdit();
       onEdit?.(undefined);
-    }, [endKeptEdit, onEdit]);
+    }, [onEdit]);
     /** Stops a lookup or an edit that can still be waiting on its local echo. */
     const abortSave = useCallback((): boolean => {
       if (editSavingRef.current) return false;
@@ -872,9 +857,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       if (editor.operations.some((operation) => operation.type !== 'set_selection')) {
         setWordsInBox(!isEmptyEditor(editor));
         if (pageMayEndUnheard()) keepLiveDraft();
-        editChanged();
       }
-    }, [editor, keepLiveDraft, editChanged]);
+    }, [editor, keepLiveDraft]);
 
     useLayoutEffect(() => {
       const live = liveDraft.current;
@@ -973,7 +957,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         state.editKey = editKey;
         replaceEditorContent(
           takeCarriedEditText(ownUserId, roomId, editItem.eventId) ??
-            keptText(editItem) ??
             getMessageEditInitialValue(editItem, isMarkdown)
         );
       } else if (!editKey && state.editKey !== undefined) {
@@ -985,7 +968,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         state.stashed = null;
       }
-    }, [composerEdit, editItem, editKey, editor, isMarkdown, ownUserId, roomId, keptText]);
+    }, [composerEdit, editItem, editKey, editor, isMarkdown, ownUserId, roomId]);
 
     // The draft atom is a hand-off, not a live mirror: consume it into the
     // editor and clear it, so text staged while we're mounted (e.g. an Android
@@ -1023,8 +1006,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
       setMsgDraft([]);
     }, [editor, msgDraft, setMsgDraft, editing]);
-    // After the draft was put into the editor.
-    useLayoutEffect(() => messageBoxOpened(editor), [editor, draftId]);
 
     const submit = useCallback(() => {
       // The desktop app is installing an update, which closes it: the
@@ -1040,7 +1021,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         const unlock = lockEditor(editor);
         editUnlockRef.current = unlock;
         setEditSaving(true);
-        let settled: ReturnType<typeof handOver> | undefined;
         saveMessageEdit({
           ownUserId,
           item: editItem,
@@ -1052,7 +1032,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             if (editItem.eventId) {
               editSavingRef.current = true;
               setEditHandedOver(true);
-              settled = handOver();
             }
           },
           sendEdit: (edit) =>
@@ -1069,7 +1048,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             ),
         })
           .then(() => {
-            settled?.(false);
             // Not when the user moved on to another edit meanwhile, nor over
             // text the editor holds that was not saved.
             if (editSaveRef.current !== controller) return;
@@ -1078,10 +1056,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             sendTypingStatus(false);
           })
           .catch((error) => {
-            settled?.(true);
-            if (error instanceof EditAborted || isCancelledEdit(error)) return;
-            // The editor stays open with the user's text, or opens with it
-            // again if its view was left.
+            if (
+              error instanceof EditAborted ||
+              isCancelledEdit(error) ||
+              editSaveRef.current !== controller
+            ) {
+              return;
+            }
+            // The editor stays open with the user's text.
             logSendError(error);
             pushNotice('Failed to save edit', 'error');
           })
@@ -1317,7 +1299,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       editing,
       editItem,
       cancelEdit,
-      handOver,
       command,
       saveEdit,
       commands,
