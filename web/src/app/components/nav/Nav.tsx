@@ -2,8 +2,6 @@ import React, { ComponentProps, createContext, useContext } from 'react';
 import { Link } from 'react-router-dom';
 import classNames from 'classnames';
 import { Text, as } from 'folds';
-import { useIsMobileIndexRoute } from '../../hooks/useCloseMobileNavOnRoute';
-import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import * as css from './styles.css';
 
 /** A section of a list: a heading, and what stands under it. */
@@ -38,27 +36,26 @@ export const NavItem = as<'div', NavItemProps>(
   }
 );
 
-/**
- * The link a row is. In the row of what is open, it says so. On a phone the
- * list also shows beside a page that is slid away: the next one takes its
- * place, so that Back still leads to the list.
- */
+/** `aria-current` for what opens the row: only `aria-selected` of the row is not read out. */
+const useAriaCurrent = () => (useContext(SelectedContext) ? 'page' : undefined);
+
+/** The link a row is. */
 export function NavLink({ className, ...props }: ComponentProps<typeof Link>) {
-  const selected = useContext(SelectedContext);
-  const phone = useScreenSizeContext() === ScreenSize.Mobile;
-  const onList = useIsMobileIndexRoute();
   return (
-    <Link
-      replace={phone && !onList}
-      aria-current={selected ? 'page' : undefined}
+    <Link aria-current={useAriaCurrent()} {...props} className={classNames(css.Press, className)} />
+  );
+}
+
+/** The button a row is, where it leads to no address of its own. */
+export function NavButton({ className, ...props }: ComponentProps<'button'>) {
+  return (
+    <button
+      type="button"
+      aria-current={useAriaCurrent()}
       {...props}
       className={classNames(css.Press, className)}
     />
   );
-}
-
-export function NavButton({ className, ...props }: ComponentProps<'button'>) {
-  return <button type="button" {...props} className={classNames(css.Press, className)} />;
 }
 
 export function NavItemContent({ className, ...props }: ComponentProps<typeof Text>) {
