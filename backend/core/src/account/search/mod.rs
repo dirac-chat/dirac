@@ -65,7 +65,7 @@ use self::{
     pace::{LARGE_PAGE, PAGE},
     targets::{Target, What},
 };
-use super::Active;
+use super::{Active, edits};
 use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
 
 /// The file of the index, among the account's stores.
@@ -3710,8 +3710,8 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                     }
                     gaps = true;
                 }
-                for event in &update.timeline.events {
-                    let Some(event) = raw_value(event.raw()) else {
+                for came in &update.timeline.events {
+                    let Some(event) = raw_value(came.raw()) else {
                         continue;
                     };
                     if moves_head && let Some(head) = head_of(room_id, &event) {
@@ -3720,6 +3720,17 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                     let Some(change) = read_event(room_id, &event, &active.user_id) else {
                         continue;
                     };
+                    if let Change::Edit(edit) = &change
+                        && !edits::sealed(came)
+                        && let Some(room) = active.client.get_room(&update_room_id(room_id))
+                    {
+                        let beside = (update.timeline.events.iter())
+                            .find(|event| event.event_id().is_some_and(|id| *id == *edit.target))
+                            .map(edits::sealed);
+                        if !takes_clear_edits(&room, &edit.target, beside).await {
+                            continue;
+                        }
+                    }
                     // Recorded as a target when it came (`drain`).
                     if matches!(change, Change::Redaction { .. }) {
                         continue;
@@ -3784,13 +3795,50 @@ async fn read_page(
         sleep(BACKUP_WAIT).await;
         decrypt(&mut events).await;
     }
+    let came_sealed = |source: &Raw<AnyTimelineEvent>| {
+        let kind = source.get_field::<String>("type");
+        kind.ok().flatten().as_deref() == Some(ENCRYPTED)
+    };
+    let mut page = Vec::with_capacity(events.len());
+    for (event, source) in &events {
+        let mut change = read_event(room_id, event, &active.user_id);
+        if let Some(Change::Edit(edit)) = &change
+            && !came_sealed(source)
+        {
+            let beside = events
+                .iter()
+                .find(|(event, _)| event["event_id"] == edit.target.as_str())
+                .map(|(_, source)| came_sealed(source));
+            if !takes_clear_edits(room, &edit.target, beside).await {
+                change = None;
+            }
+        }
+        page.push(change);
+    }
     events
         .into_iter()
-        .map(|(event, _)| {
-            let change = read_event(room_id, &event, &active.user_id);
-            (event, change)
-        })
+        .map(|(event, _)| event)
+        .zip(page)
         .collect()
+}
+
+/// Whether a message takes edits that came in the clear, as the timeline has
+/// it (`edits`): one that came encrypted does not. `beside`: whether the
+/// copy that came with the edit, if one did, was encrypted. One that neither
+/// came with it nor is held by the device takes them: the index does not
+/// keep how a message came, to tell later.
+async fn takes_clear_edits(room: &Room, message: &str, beside: Option<bool>) -> bool {
+    if let Some(sealed) = beside {
+        return !sealed;
+    }
+    let Ok(id) = matrix_sdk::ruma::EventId::parse(message) else {
+        return true;
+    };
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+        return true;
+    };
+    let held = cache.find_event(&id).await.ok().flatten();
+    held.as_ref().is_none_or(|event| !edits::sealed(event))
 }
 
 /// Why a page of history could not be fetched.
@@ -8607,6 +8655,106 @@ mod tests {
         let cached = room_cache.find_event(event_id).await.unwrap().unwrap();
         assert!(cached.raw().deserialize().unwrap().is_redacted());
         assert!(!cached.raw().json().get().contains("deleted text"));
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The index takes an edit for a message as the timeline does: of one
+    /// that came encrypted, those that came encrypted. It is told by the
+    /// page or sync that brings the edit, or by the copy the device holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_encrypted_message_is_found_as_its_encrypted_edits() {
+        use std::sync::atomic::Ordering;
+
+        use matrix_sdk::{
+            ruma::room_id,
+            sync::{JoinedRoomUpdate, RoomUpdates},
+        };
+        use serde_json::json;
+
+        use crate::account::edits::testing::{clear, decrypted, edit, import, message, seal};
+
+        let hall = room_id!("!hall:example.org");
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": hall })))
+        })
+        .await;
+        let room = active.client.join_room_by_id(hall).await.unwrap();
+        let said = message("$said", 1, "zqxnoon");
+        let open = message("$open", 1, "zqxopen");
+        let one = edit("$one", 2, "$said", "zqxone");
+        let two = edit("$two", 3, "$said", "zqxtwo");
+        let three = edit("$three", 3, "$open", "zqxthree");
+
+        // A page of history, the newest first.
+        let (sealed_said, said_key) = seal(hall.as_str(), said.clone());
+        let (sealed_one, one_key) = seal(hall.as_str(), one.clone());
+        for key in [said_key, one_key] {
+            import(&active.client, key).await;
+        }
+        let taken = async |events: &[&Value]| -> Vec<bool> {
+            let chunk: Vec<_> = events
+                .iter()
+                .map(|event| Raw::new(*event).unwrap().cast_unchecked())
+                .collect();
+            let page = read_page(&active, &room, &chunk).await;
+            page.iter().map(|(_, change)| change.is_some()).collect()
+        };
+        let page = [&three, &two, &sealed_one, &open, &sealed_said];
+        assert_eq!(taken(&page).await, [true, false, true, true, true]);
+        // Neither beside it nor held here: it is taken.
+        assert_eq!(taken(&[&two]).await, [true]);
+
+        // Syncs: the messages with an edit each, then an edit of one held.
+        active.search.known_for_tests().await;
+        active.search.change(Op::SetEnabled(true)).await.unwrap();
+        (active.search)
+            .change(Op::Pick {
+                room_id: hall.to_string(),
+                picked: true,
+            })
+            .await
+            .unwrap();
+        active.search.load().await;
+        let sync = |events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>| {
+            let mut joined = JoinedRoomUpdate::default();
+            joined.timeline.events = events;
+            let mut updates = RoomUpdates::default();
+            updates.joined.insert(hall.to_owned(), joined);
+            updates
+        };
+        let first = sync(vec![decrypted(&said), clear(&open), clear(&two)]);
+        let later = sync(vec![
+            decrypted(&one),
+            clear(&edit("$four", 4, "$said", "zqxfour")),
+            clear(&three),
+        ]);
+        let cache = active.client.event_cache().unwrap();
+        cache.handle_room_updates(first.clone()).await.unwrap();
+        assert_eq!(taken(&[&two]).await, [false]);
+        for updates in [first, later] {
+            let feed = Feed::default();
+            feed.queue.lock().unwrap().push_back(Received {
+                updates: Arc::new(updates),
+                left: Vec::new(),
+                seen: active.search.seen(),
+                choice: active.search.choice_now(),
+                overflow: false,
+            });
+            feed.closed.store(true, Ordering::Relaxed);
+            take_in(&active, &feed).await;
+        }
+        for (words, found) in [
+            ("zqxone", 1),
+            ("zqxnoon", 0),
+            ("zqxtwo", 0),
+            ("zqxfour", 0),
+            ("zqxthree", 1),
+        ] {
+            let count = count_of(&active.search, &[hall.as_str()], words).await;
+            assert_eq!(count, found, "{words}");
+        }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
