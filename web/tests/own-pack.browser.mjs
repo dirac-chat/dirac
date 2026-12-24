@@ -347,10 +347,14 @@ try {
 
   await check('a sticker that is hidden is not offered', async (ui) => {
     const row = ui.page.getByTestId('menu').getByRole('button');
+    // The row comes a moment after the menu, where it comes.
     const offered = async (view) => {
       await ui.run('show', view);
       await ui.page.getByTestId('menu').waitFor({ state: 'attached' });
-      return (await row.count()) === 1;
+      return row.waitFor({ timeout: 1000 }).then(
+        () => true,
+        () => false
+      );
     };
     assert.equal(await offered('sticker'), true, 'one that shows');
     assert.equal(await offered('encrypted'), false, 'an encrypted one');
