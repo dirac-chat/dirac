@@ -139,7 +139,8 @@ function PeopleSection({ who }: { who: AccountSummary }) {
       return;
     }
     setWrong(undefined);
-    if (await adding.run(() => add(id, as))) setTyped('');
+    // Somebody else typed meanwhile is still to be added.
+    if (await adding.run(() => add(id, as))) setTyped((now) => (now === typed ? '' : now));
   };
   const problem = wrong ?? adding.problem;
   return (

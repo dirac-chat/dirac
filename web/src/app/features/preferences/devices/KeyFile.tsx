@@ -83,8 +83,9 @@ export function ExportKeys({ onClose }: { onClose: () => void }) {
           });
     // Closing the system's dialog saves nothing, and is no failure.
     if (saved === 'dismissed') return;
-    setPassword('');
-    setAgain('');
+    // Another password typed meanwhile is not that of the file.
+    setPassword((now) => (now === password ? '' : now));
+    setAgain((now) => (now === password ? '' : now));
     setAsked(false);
     setDone(true);
   };
@@ -154,8 +155,9 @@ export function ImportKeys({ onClose }: { onClose: () => void }) {
     const ref = await backend.stage(from, account);
     try {
       setDone(await command('crypto.importKeys', { passphrase: password, file: ref }));
-      setFile(undefined);
-      setPassword('');
+      // Another file chosen meanwhile is still to be read.
+      setFile((now) => (now === from ? undefined : now));
+      setPassword((now) => (now === password ? '' : now));
     } catch (error) {
       throw failureOf(error);
     } finally {

@@ -556,6 +556,21 @@ check('people are blocked, blurred and quieted in one list', async (view) => {
   await done();
 });
 
+check('whom one types while another is added stays in the field', async (view) => {
+  const { page, settings, row, done } = await open(view, { at: 'settings=privacy' });
+  const field = row('people').getByRole('textbox');
+  await inWorld(page, `world.backend.hold((method) => method === 'user.ignore')`);
+  await field.fill('@zoe:elsewhere.example');
+  await field.press('Enter');
+  await eventually(async () => (await asked(page, 'user.ignore')).length, 1);
+  await field.fill('@yan:elsewhere.example');
+  await inWorld(page, 'world.backend.letGo()');
+  await settings.getByRole('button', { name: 'zoe: Blocked', pressed: true }).waitFor();
+  await page.waitForTimeout(200);
+  assert.equal(await field.inputValue(), '@yan:elsewhere.example');
+  await done();
+});
+
 check('what the homeserver refuses is said at the person', async (view) => {
   const { page, settings, done } = await open(view, { at: 'settings=privacy' });
   await page.evaluate(() => window.preferences.world.refuse('user.unignore', 'No answer in time'));
@@ -784,6 +799,23 @@ check('Devices: keys are exported and imported with a password', async (view) =>
   await importing.getByLabel('Password of the file').fill('open sesame');
   await read.click();
   await importing.getByText('Imported 1 new key of 312 in the file.').waitFor();
+
+  // Another file chosen while one is read is still there to be read.
+  const choose = async (button, name) => {
+    const next = page.waitForEvent('filechooser');
+    await importing.getByRole('button', { name: button }).click();
+    await (await next).setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('-') });
+    await importing.getByText(name).waitFor();
+  };
+  await choose('Choose a file', 'second.txt');
+  await importing.getByLabel('Password of the file').fill('open sesame');
+  await inWorld(page, `world.backend.hold((method) => method === 'crypto.importKeys')`);
+  await read.click();
+  await eventually(async () => (await asked(page, 'crypto.importKeys')).length, 3);
+  await choose('Choose another file', 'third.txt');
+  await inWorld(page, 'world.backend.letGo()');
+  await importing.getByText('Imported 1 new key of 312 in the file.').waitFor();
+  await importing.getByText('third.txt').waitFor();
   await done();
 });
 
