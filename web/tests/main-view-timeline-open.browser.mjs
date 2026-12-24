@@ -37,11 +37,14 @@ const watch = (view, id) =>
       const top = over && row.contains(over) ? Math.round(place.top - frame.top) : null;
       if (top !== null && places.at(-1) !== top) places.push(top);
     };
-    // After each frame: what this one drew.
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = look;
+    // Right before each frame is drawn, after whatever else is told of sizes.
+    const probe = document.createElement('div');
+    document.body.append(probe);
+    let observer;
     const next = () => {
-      port2.postMessage(null);
+      observer?.disconnect();
+      observer = new ResizeObserver(look);
+      observer.observe(probe);
       requestAnimationFrame(next);
     };
     next();
