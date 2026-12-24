@@ -236,6 +236,8 @@ pub(crate) struct Timelines {
     /// whether the room's queue has its message and queues it: one call at a
     /// time for each.
     admitting: Admitting,
+    /// The messages taken back in each room: see [`Timelines::take_back`].
+    taken_back: Mutex<HashMap<OwnedRoomId, TakenBack>>,
     /// Whether each poll end by someone other than the poll's creator
     /// counts, by its event ID: see [`Timelines::end_counts`].
     poll_ends: Mutex<HashMap<OwnedEventId, bool>>,
@@ -332,6 +334,10 @@ pub(super) type ReadTurn = tokio::sync::OwnedMutexGuard<Option<OwnedEventId>>;
 type Admitting =
     Arc<Mutex<HashMap<(OwnedRoomId, OwnedTransactionId), Arc<tokio::sync::Mutex<()>>>>>;
 
+/// The transaction IDs of the messages of a room that the user took back.
+/// Whoever queues a message holds it to read meanwhile.
+type TakenBack = Arc<tokio::sync::RwLock<HashSet<OwnedTransactionId>>>;
+
 /// A call's turn with the transaction ID it chose, in its room, until it has
 /// queued its message or given up.
 pub(super) struct Turn {
@@ -358,12 +364,12 @@ enum Admitted {
     /// turn with that ID.
     Queue(Option<(OwnedTransactionId, Turn)>),
     /// The room's queue has this message under the ID already, or the room
-    /// itself.
+    /// itself, or the user took it back.
     Already(OwnedTransactionId),
 }
 
 /// The answer to a call whose message the room's queue, or the room, has
-/// already.
+/// already, or that the user took back: there is nothing left to do.
 fn already(txn_id: OwnedTransactionId) -> Sent {
     Sent {
         txn_id: txn_id.to_string(),
@@ -825,6 +831,37 @@ impl Timelines {
             lock,
             guard: Some(guard),
             admitting: self.admitting.clone(),
+        }
+    }
+
+    fn taken_back(&self, room_id: &RoomId) -> TakenBack {
+        let mut rooms = self.taken_back.lock().unwrap();
+        rooms.entry(room_id.to_owned()).or_default().clone()
+    }
+
+    /// The user takes the message with this transaction ID back: for as long
+    /// as this runs, it is not queued any more. The page may hand it over
+    /// again, not knowing that it was queued, or do so right now. What was
+    /// queued before this returns is in the queue by then, to be taken out.
+    async fn take_back(&self, room_id: &RoomId, txn_id: OwnedTransactionId) {
+        self.taken_back(room_id).write().await.insert(txn_id);
+    }
+
+    /// To hold while queueing a message, so that nobody takes it back in
+    /// between; its transaction ID when it was. `chosen` is what
+    /// [`Active::admit`] gave.
+    async fn still_wanted(
+        &self,
+        room_id: &RoomId,
+        chosen: &Option<(OwnedTransactionId, Turn)>,
+    ) -> std::result::Result<
+        tokio::sync::OwnedRwLockReadGuard<HashSet<OwnedTransactionId>>,
+        OwnedTransactionId,
+    > {
+        let taken_back = self.taken_back(room_id).read_owned().await;
+        match chosen {
+            Some((txn_id, _)) if taken_back.contains(txn_id) => Err(txn_id.clone()),
+            _ => Ok(taken_back),
         }
     }
 
@@ -2859,6 +2896,10 @@ impl Active {
         };
         let txn_id = OwnedTransactionId::from(txn_id);
         let turn = self.timelines.turn(room.room_id(), &txn_id).await;
+        let taken_back = self.timelines.taken_back(room.room_id());
+        if taken_back.read().await.contains(&txn_id) {
+            return Ok(Admitted::Already(txn_id));
+        }
         let store = self.client.state_store();
         let internal = |e: matrix_sdk::StoreError| {
             BackendError::internal(format!("reading the send queue: {e}"))
@@ -2998,6 +3039,11 @@ impl Active {
         Self::relate(&timeline, &params.focus, params.reply_to.as_deref(), object).await;
 
         let raw = Raw::from_json(serde_json::value::to_raw_value(&content).context("the content")?);
+        let room_id = timeline.room().room_id();
+        let _wanted = match self.timelines.still_wanted(room_id, &chosen).await {
+            Ok(wanted) => wanted,
+            Err(txn_id) => return Ok((already(txn_id), None)),
+        };
         let queue = timeline.room().send_queue();
         let mut sending = queue.send_raw(raw, event_type);
         if let Some((txn_id, _)) = &chosen {
@@ -3161,6 +3207,11 @@ impl Active {
         if let Some((txn_id, _)) = &chosen {
             config = config.txn_id(txn_id.clone());
         }
+        let room_id = timeline.room().room_id();
+        let _wanted = match self.timelines.still_wanted(room_id, &chosen).await {
+            Ok(wanted) => wanted,
+            Err(txn_id) => return Ok(already(txn_id)),
+        };
 
         // The local echo's content, as the queue announces it, is kept before
         // the stream can show the echo.
@@ -3274,6 +3325,11 @@ impl Active {
         }
 
         let _queueing = self.queue_gate.queueing().await?;
+        let room_id = timeline.room().room_id();
+        let _wanted = match self.timelines.still_wanted(room_id, &chosen).await {
+            Ok(wanted) => wanted,
+            Err(txn_id) => return Ok(already(txn_id)),
+        };
         let queue = timeline.room().send_queue();
         let (_, mut updates) = queue
             .subscribe()
@@ -3646,6 +3702,11 @@ impl Active {
         {
             self.emoji.redacting(event_id.as_str());
         }
+        // Not sent yet, it is only taken out of the queue.
+        if let Some(txn_id) = item.transaction_id() {
+            let room_id = timeline.room().room_id();
+            self.timelines.take_back(room_id, txn_id.to_owned()).await;
+        }
         timeline
             .redact(&item.identifier(), params.reason.as_deref())
             .await
@@ -3706,7 +3767,18 @@ impl Active {
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
-        let item = match self.find(&timeline, &params.item_id).await {
+        let found = self.find(&timeline, &params.item_id).await;
+        // First, so that it is not queued again once it is out of the queue,
+        // nor queued only now by a call still under way.
+        let txn_id = match &found {
+            Ok(item) => item.transaction_id().map(ToOwned::to_owned),
+            Err(_) => Some(params.item_id.as_str().into()),
+        };
+        if let Some(txn_id) = txn_id {
+            let room_id = timeline.room().room_id();
+            self.timelines.take_back(room_id, txn_id).await;
+        }
+        let item = match found {
             Ok(item) => item,
             // A message queued a moment ago, by the transaction ID it was
             // queued under: its local echo may not be in the timeline yet.

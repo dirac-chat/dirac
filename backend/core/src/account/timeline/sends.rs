@@ -1,7 +1,7 @@
 //! What becomes of a message between the call that hands it over and the
 //! room, against a homeserver that keeps what it is given.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use matrix_sdk::{config::SyncSettings, send_queue::LocalEchoContent};
 
@@ -21,6 +21,9 @@ struct Server {
     events: Mutex<Vec<(String, Value)>>,
     /// How often it was given an event.
     asked: AtomicUsize,
+    /// How many files it is being given, which it takes once `takes_files`.
+    files: AtomicUsize,
+    takes_files: AtomicBool,
 }
 
 impl Server {
@@ -55,6 +58,19 @@ impl Server {
         }
         if path.contains("/state/m.room.encryption") {
             return Some((404, json!({ "errcode": "M_NOT_FOUND", "error": "none" })));
+        }
+        if path.ends_with("/media/config") || path.ends_with("/media/v3/config") {
+            return Some((200, json!({ "m.upload.size": 1_000_000 })));
+        }
+        if path.ends_with("/media/v3/upload") {
+            self.files.fetch_add(1, Ordering::SeqCst);
+            for _ in 0..800 {
+                if self.takes_files.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            return Some((200, json!({ "content_uri": "mxc://example.org/file" })));
         }
         if received.method != "PUT" || !path.contains("/send/") {
             return None;
@@ -156,6 +172,28 @@ impl Lab {
         panic!("{txn_id} is not shown");
     }
 
+    /// Takes a message back, by its row or its transaction ID.
+    async fn cancel(&self, item_id: &str) -> Result<Cancelled> {
+        let params = ItemParams {
+            room_id: ROOM.to_owned(),
+            focus: Focus::Live,
+            show_hidden: false,
+            item_id: item_id.to_owned(),
+        };
+        self.active.cancel(params).await
+    }
+
+    async fn delete(&self, item_id: String) {
+        let params = RedactParams {
+            room_id: ROOM.to_owned(),
+            focus: Focus::Live,
+            show_hidden: false,
+            item_id,
+            reason: None,
+        };
+        self.active.redact(params).await.expect("deleted");
+    }
+
     async fn edit(&self, item_id: String, body: &str) {
         let params = EditParams {
             room_id: ROOM.to_owned(),
@@ -193,6 +231,79 @@ async fn a_message_the_room_has_is_not_sent_again() {
     lab.sent().await;
     assert_eq!(lab.server.asked.load(Ordering::SeqCst), 2);
     assert_eq!(lab.server.events.lock().unwrap().len(), 2);
+    lab.ends().await;
+}
+
+/// The page hands a message over again when it does not know that the queue
+/// has it. One the user took back meanwhile, by canceling it or by deleting
+/// it before it went, is not queued again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_taken_back_is_not_queued_again() {
+    let lab = Lab::new().await;
+    lab.room().send_queue().set_enabled(false);
+    lab.send("wrong room", None, "canceled").await;
+    let row = lab.row("canceled").await;
+    assert!(lab.cancel(&row).await.unwrap().cancelled);
+    lab.send("wrong room", None, "deleted").await;
+    lab.delete(lab.row("deleted").await).await;
+    // By its transaction ID, before a row is known.
+    lab.send("wrong room", None, "at once").await;
+    assert!(lab.cancel("at once").await.unwrap().cancelled);
+    assert!(lab.queued().await.is_empty());
+    for txn_id in ["canceled", "deleted", "at once"] {
+        let again = lab.send("wrong room", None, txn_id).await;
+        assert!(again.already, "{txn_id} is queued again");
+    }
+    assert!(lab.queued().await.is_empty());
+    // The same words under another ID go.
+    assert!(!lab.send("wrong room", None, "meant").await.already);
+    assert_eq!(lab.queued().await.len(), 1);
+    lab.ends().await;
+}
+
+/// The user can take a message back while the call that hands it over is
+/// still under way, or was lost before it came here: it is not queued after
+/// that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_taken_back_before_it_is_queued_never_is() {
+    let lab = Lab::new().await;
+    assert!(lab.cancel("lost").await.is_err(), "nothing to cancel yet");
+    assert!(lab.send("wrong room", None, "lost").await.already);
+
+    let params = SendAttachmentParams {
+        room_id: ROOM.to_owned(),
+        focus: Focus::Live,
+        show_hidden: false,
+        file: dirac_protocol::media::FileRef { id: "x".to_owned() },
+        filename: "photo.txt".to_owned(),
+        mime_type: "text/plain".to_owned(),
+        content: json!({}),
+        thumbnail: None,
+        reply_to: None,
+        txn_id: Some("photo".to_owned()),
+        direct: Some("photo".to_owned()),
+    };
+    let going = (lab.active).send_attachment_direct(
+        params,
+        b"photo".to_vec(),
+        None,
+        SharedObservable::new(TransmissionProgress::default()),
+        || true,
+    );
+    let taken_back = async {
+        for _ in 0..2_000 {
+            if lab.server.files.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(lab.cancel("photo").await.is_err(), "nothing to cancel yet");
+        lab.server.takes_files.store(true, Ordering::SeqCst);
+    };
+    let (handed, ()) = futures_util::future::join(going, taken_back).await;
+    assert!(handed.expect("handed over").already, "queued all the same");
+    assert!(lab.queued().await.is_empty());
+    assert_eq!(lab.server.asked.load(Ordering::SeqCst), 0);
     lab.ends().await;
 }
 
