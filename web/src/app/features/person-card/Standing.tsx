@@ -51,7 +51,7 @@ function Notice({
 
 /** Someone the account blocked, with the way back beside it. */
 export function BlockedNotice({ onUnblock }: { onUnblock: () => Promise<unknown> }) {
-  const { busy, problem, run } = useDoing();
+  const { busy, problem, run } = useDoing('blocked');
   return (
     <Notice
       title="You blocked them"
@@ -119,17 +119,19 @@ function Facts({ roomId, member }: { roomId: string; member: Member }) {
 function InviteNotice({
   roomId,
   userId,
+  standing,
   title,
   facts,
 }: {
   roomId: string;
   userId: string;
+  standing: RoomStanding;
   title: string;
   facts?: ReactNode;
 }) {
   const command = useCommand();
   const sendInvite = useSendInvite();
-  const { busy, problem, run } = useDoing();
+  const { busy, problem, run } = useDoing(standing);
   const [reason, setReason] = useState('');
   const invite = () =>
     run(() =>
@@ -190,7 +192,7 @@ export function Standing({
   rights: Rights;
 }) {
   const command = useCommand();
-  const { busy, problem, run } = useDoing();
+  const { busy, problem, run } = useDoing(standing);
   const byOthers = standing !== 'away' && standing !== 'asking';
   const facts = member && byOthers && <Facts roomId={roomId} member={member} />;
   // Whether earlier messages went along with an invitation sent from here.
@@ -228,7 +230,7 @@ export function Standing({
   const words = { kicked: 'Kicked from', asking: 'Asked to join', away: 'Not in' }[standing];
   const title = `${words} ${nameInWords(roomName)}`;
   return rights.invite ? (
-    <InviteNotice roomId={roomId} userId={userId} title={title} facts={facts} />
+    <InviteNotice roomId={roomId} userId={userId} standing={standing} title={title} facts={facts} />
   ) : (
     <Notice title={title} facts={facts} />
   );
