@@ -18,7 +18,7 @@ use crate::support::{Hold, Proxy, Verdict};
 
 /// A pair for each test. Both join a direct chat, and with one account the
 /// list of direct chats written by one could lose what the other wrote.
-const BURST_ACCOUNTS: std::ops::Range<usize> = 93..97;
+const BURST_ACCOUNTS: std::ops::Range<usize> = 101..105;
 /// How long a slow homeserver takes to hear of each sync.
 const SLOW: Duration = Duration::from_secs(2);
 /// The message of a burst that mentions the user.
