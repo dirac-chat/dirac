@@ -600,7 +600,7 @@ export const getHtmlParser = (
           );
         }
         case 'p':
-          return <p className={css.Paragraph}>{childrenOf(node)}</p>;
+          return <p className={css.ApartParagraph}>{childrenOf(node)}</p>;
         // The side of a line or a dot is that of the first letter.
         case 'blockquote':
           return (

@@ -41,7 +41,10 @@ export const InlineChromiumBugfix = style({
   lineHeight: 0,
 });
 
-export const Paragraph = style([DefaultReset, apart()]);
+/** A line in the message box: these follow each other without any room. */
+export const Paragraph = style([DefaultReset]);
+/** A paragraph of a message. */
+export const ApartParagraph = style([DefaultReset, apart()]);
 
 export const Heading = style([DefaultReset, apart(config.space.S400)]);
 
