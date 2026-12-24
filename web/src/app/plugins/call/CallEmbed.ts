@@ -1,17 +1,18 @@
 import type { BackendClient, BackendError } from '../../../backend/client';
 import type { CallStartParams } from '../../hooks/useCallEmbed';
 import type { ThemeKind } from '../../hooks/themePreference';
+import type { CallPreferences } from '../../state/callPreferences';
 import {
   CallCapture,
   callCapture,
   keepLateScreensOut,
   offersScreenSharing,
   requestAndroidCapture,
+  shellDecidesScreen,
 } from '../../utils/captureGrant';
 import { trimTrailingSlash } from '../../utils/common';
 import { CallBridge } from './CallBridge';
-import { CallControl } from './CallControl';
-import { CallControlState } from './CallControlState';
+import { CallControl, LEAVE } from './CallControl';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { FrameJoins } from './FrameJoins';
 import { ElementCallIntent, ElementMediaStateDetail } from './types';
@@ -34,6 +35,18 @@ export const deleteCallLogs = (): void => {
     // Without IndexedDB there is no log.
   }
 };
+
+/**
+ * What the app changes in the look of Element Call's page. It has buttons of
+ * its own for what is in the footer, and presses those there: the footer is
+ * out of sight, but keeps its size, by which Element Call lays out the tiles.
+ * Once the call is on screen, what is behind the tiles is the app's own page.
+ */
+const IN_CALL = 'data-in-call';
+const LOOK = `
+[data-testid="footer-container"] { position: absolute !important; visibility: hidden !important; }
+html[${IN_CALL}] body { background: none !important; }
+`;
 
 /** What the relay's script in the frame says when this device cannot reach the relay. */
 const RELAY_UNREACHABLE = 'dirac-call-relay-unreachable';
@@ -74,11 +87,13 @@ type CallEmbedEvents = {
 
 type CallEmbedOptions = {
   client: BackendClient;
+  /** The account as the backend names it, and as Matrix does. */
   account: string;
+  userId: string;
   deviceId: string;
   homeserver: string;
   params: CallStartParams;
-  media: CallControlState;
+  media: CallPreferences;
   theme: ThemeKind;
   /** Where the frame lives: moving it in the page would load the call anew. */
   container: HTMLElement;
@@ -123,6 +138,10 @@ export class CallEmbed {
   private title: string | undefined;
 
   private reconnecting = false;
+
+  private relayTold = false;
+
+  private dressed = false;
 
   static getIntent(dm: boolean, ongoing: boolean, video: boolean): ElementCallIntent {
     const act = ongoing ? 'JoinExisting' : 'StartCall';
@@ -207,7 +226,7 @@ export class CallEmbed {
     return this.iframe.contentDocument;
   }
 
-  mediaChoices(): CallControlState {
+  mediaChoices(): CallPreferences {
     return this.control.mediaChoices();
   }
 
@@ -260,6 +279,11 @@ export class CallEmbed {
     await this.call.send('im.vector.hangup', {}).catch(() => undefined);
   }
 
+  /** Ends the call at once: it failed, or is between two tries, and nobody would answer. */
+  close(): void {
+    this.teardown.onClose();
+  }
+
   /** Removes the call. Nothing of it does anything after that. */
   dispose(): void {
     if (this.gone.signal.aborted) return;
@@ -273,21 +297,23 @@ export class CallEmbed {
     deleteCallLogs();
   }
 
-  private address({ account, deviceId, homeserver, params, media, theme }: CallEmbedOptions): URL {
+  private address({ userId, deviceId, homeserver, params, media, theme }: CallEmbedOptions): URL {
     const base = trimTrailingSlash(import.meta.env.BASE_URL);
     const url = new URL(`${base}/public/element-call/index.html`, window.location.origin);
     url.search = new URLSearchParams({
       widgetId: WIDGET_ID,
       parentUrl: window.location.origin,
       roomId: this.roomId,
-      userId: account,
+      userId,
       deviceId,
       baseUrl: homeserver,
       intent: CallEmbed.getIntent(params.dm, params.ongoing, media.video),
       skipLobby: 'true',
-      header: 'none',
-      lang: 'en',
+      confineToRoom: 'true',
+      lang: 'en-EN',
       theme,
+      // Not the gradient it has otherwise.
+      background: 'solid',
     }).toString();
     return url;
   }
@@ -317,6 +343,9 @@ export class CallEmbed {
       }
       if (meaning !== 'join') return;
       teardown.onJoin();
+      this.leaving = false;
+      this.dress();
+      this.onceInCall();
       this.changed();
     });
     call.on('action:im.vector.hangup', () => {
@@ -325,8 +354,11 @@ export class CallEmbed {
       teardown.onHangup();
       this.leave();
     });
-    call.on('action:set_always_on_screen', ({ detail }) => {
-      if (detail.data?.value === false) teardown.onAlwaysOnScreenOff();
+    call.on('action:set_always_on_screen', (event) => {
+      if (event.detail.data?.value === false) teardown.onAlwaysOnScreenOff();
+      // The one request whose answer says whether it was done.
+      event.preventDefault();
+      call.reply(event.detail, { success: true });
     });
     call.on('action:io.element.close', () => teardown.onClose());
     call.on('action:io.element.device_mute', (event: CustomEvent<ElementMediaStateDetail>) =>
@@ -336,23 +368,29 @@ export class CallEmbed {
       'message',
       (event) => {
         const relay = relayUnreachable(event, this.iframe.contentWindow, window.location.origin);
-        if (relay) events.onRelayUnreachable(relay.port);
+        if (!relay || this.relayTold) return;
+        this.relayTold = true;
+        events.onRelayUnreachable(relay.port);
       },
       { signal: this.gone.signal }
     );
   }
 
-  private async load(url: URL, media: CallControlState, container: HTMLElement) {
+  private async load(url: URL, media: CallPreferences, container: HTMLElement) {
     const { capture, gone, iframe } = this;
     await capture.ready;
     const allowed = await requestAndroidCapture(media.microphone, media.video, gone.signal);
     if (gone.signal.aborted) return;
     if (!allowed) {
+      // There will be no page to talk to: the backend's side goes, what the bar says stays.
+      this.call.stop();
       this.teardown.onPermissionDenied();
       return;
     }
     const engineShares = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
-    const shares = offersScreenSharing(engineShares, capture.screen);
+    // A shell that decides, and does not say, shares nothing.
+    const shellShares = capture.screen ?? (shellDecidesScreen() ? false : undefined);
+    const shares = offersScreenSharing(engineShares, shellShares);
     if (!shares) url.searchParams.set('hideScreensharing', 'true');
     this.control.setScreenshareOffered(shares);
 
@@ -367,18 +405,38 @@ export class CallEmbed {
   }
 
   private loaded() {
-    if (this.gone.signal.aborted) return;
     const { page, capture } = this;
+    // Some engines load a blank page into a new frame first.
+    if (this.gone.signal.aborted || !page || page.URL === 'about:blank') return;
     capture.loaded();
-    keepLateScreensOut(page?.defaultView?.navigator.mediaDevices, () => capture.ended);
-    // The app has buttons of its own for what is in Element Call's footer, and
-    // presses those there.
-    const style = page?.createElement('style');
-    if (style) {
-      style.textContent = '[data-testid="footer-container"] { display: none !important; }';
-      page?.head?.append(style);
-    }
-    this.control.startObserving();
+    keepLateScreensOut(page.defaultView?.navigator.mediaDevices, () => capture.ended);
+    this.dress();
+  }
+
+  /** Fits Element Call's page into the app, as soon as it has loaded or joins, whichever is first. */
+  private dress() {
+    const { page } = this;
+    if (this.dressed || !page?.head) return;
+    this.dressed = true;
+    const style = page.createElement('style');
+    style.textContent = LOOK;
+    page.head.append(style);
+  }
+
+  /** Element Call says that it joined before its page shows the call, and what there is to press. */
+  private onceInCall() {
+    const { page, gone } = this;
+    if (!page) return;
+    const look = (_: unknown, waiting: MutationObserver) => {
+      if (!page.querySelector(LEAVE)) return;
+      waiting.disconnect();
+      page.documentElement.setAttribute(IN_CALL, '');
+      this.control.startObserving();
+    };
+    const observer = new MutationObserver(look);
+    observer.observe(page, { childList: true, subtree: true });
+    gone.signal.addEventListener('abort', () => observer.disconnect());
+    look(undefined, observer);
   }
 
   private leave() {
@@ -392,6 +450,8 @@ export class CallEmbed {
       clearTimeout(this.comeUpTimer);
       const title = this.page?.querySelector('h1')?.textContent?.slice(0, ERROR_TITLE_CHARS);
       this.title = title?.trim() || undefined;
+      // It leaves no more: it stays, with its error.
+      this.leaving = false;
       this.joins.failed = true;
       this.capture.onError();
       this.control.setLeaving();
