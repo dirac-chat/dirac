@@ -3,14 +3,24 @@ import { Box, Button, Text, color } from 'folds';
 import { useAppBackend } from '../../components/BackendLoader';
 import { asksAboutEncryption, goOnWithoutEncryption } from './withoutEncryption';
 
+type EncryptionNoticeProps = {
+  /** The homeserver as it was typed or picked. */
+  server: string;
+  /** Where that led. */
+  baseUrl: string;
+  children: ReactNode;
+};
+
 /**
  * Around what a homeserver's sign-in page offers: where nothing encrypts the
- * way to the homeserver at `baseUrl`, it says so first, and the page comes
- * once the user chose to go on.
+ * way to the homeserver at `baseUrl`, or did as it was looked up, it says so
+ * first, and the page comes once the user chose to go on.
  */
-export function EncryptionNotice({ baseUrl, children }: { baseUrl: string; children: ReactNode }) {
+export function EncryptionNotice({ server, baseUrl, children }: EncryptionNoticeProps) {
   const backend = useAppBackend();
-  const [asking, setAsking] = useState(() => asksAboutEncryption(baseUrl, backend.accounts.all()));
+  const [asking, setAsking] = useState(() =>
+    asksAboutEncryption(server, baseUrl, backend.accounts.all())
+  );
   const page = useRef<HTMLDivElement>(null);
   const goesOn = useRef(false);
   useEffect(() => {
@@ -19,12 +29,15 @@ export function EncryptionNotice({ baseUrl, children }: { baseUrl: string; child
   }, [asking]);
 
   if (!asking) return <div ref={page}>{children}</div>;
+  const { host } = new URL(baseUrl);
   return (
     <Box direction="Column" gap="400" data-testid="without-encryption">
       <Text role="alert" size="T300" style={{ color: color.Critical.Main }}>
-        {`The connection to ${
-          new URL(baseUrl).host
-        } is not encrypted. Others on the way there can read your password, and every message that is not end-to-end encrypted.`}
+        {asking === 'connection'
+          ? `The connection to ${host} is not encrypted. Others on the way there can read your password, and every message that is not end-to-end encrypted.`
+          : `${
+              new URL(server).host
+            } was looked up without encryption, as you typed http://, and led to ${host}. Others on the way there could have changed that, and would get your password.`}
       </Text>
       <Button
         variant="Critical"
@@ -34,11 +47,11 @@ export function EncryptionNotice({ baseUrl, children }: { baseUrl: string; child
         onClick={() => {
           goOnWithoutEncryption(baseUrl);
           goesOn.current = true;
-          setAsking(false);
+          setAsking(undefined);
         }}
       >
         <Text as="span" size="B500">
-          Sign In Without Encryption
+          {asking === 'connection' ? 'Sign In Without Encryption' : 'Sign In Anyway'}
         </Text>
       </Button>
     </Box>

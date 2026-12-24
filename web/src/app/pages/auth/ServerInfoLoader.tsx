@@ -127,7 +127,7 @@ export function ServerInfoLoader({ children, lookup }: { children: ReactNode; lo
           <AuthServerProvider value={answer.server}>
             <ServerInfoProvider key={answer.server} value={answer}>
               <ServerPendingProvider value={held}>
-                <EncryptionNotice baseUrl={answer.info.baseUrl}>
+                <EncryptionNotice server={answer.server} baseUrl={answer.info.baseUrl}>
                   <SignInUnderWayProvider>{children}</SignInUnderWayProvider>
                 </EncryptionNotice>
               </ServerPendingProvider>

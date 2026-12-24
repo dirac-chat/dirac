@@ -13,7 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
 - When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.
 - The email of a password reset, and the username, email and registration token of a registration link, no longer stay in the address and the history of your browser once they are in the form.
-- Before you sign in at a homeserver whose address does not use encryption, Dirac says so, and you choose whether to go on. It asks once, and not for accounts you have. A homeserver on your own device is not asked about.
+- Before you sign in at a homeserver whose address does not use encryption, Dirac says so, and you choose whether to go on. It does the same when you type an address with `http://`, also if that leads to one that uses encryption. It asks once, and not for accounts you have. A homeserver on your own device is not asked about.
 - When a server names an address without encryption for its homeserver, Dirac says so and does not sign in there. The Android app did so already.
 - When you type a full Matrix ID of another homeserver to sign in, the page says at which homeserver it signs in.
 - A homeserver typed with a slash at its end is shown without it. When you add an account, you can pause after typing `https://`: the address was changed under your hands.

@@ -337,6 +337,38 @@ await signInSuite((check) => {
     }
   );
 
+  check(
+    'a homeserver looked up without encryption is signed in to once one chose to',
+    { start: { servers } },
+    async (view) => {
+      const notice = view.page.getByTestId('without-encryption');
+      const pick = async (server) => {
+        await view.server.fill(server);
+        await view.server.press('Enter');
+        await eventually(() => view.at(), `/login/${server}`);
+      };
+      await view.username.fill('robin');
+      await view.password.fill(PASSWORD);
+      await pick('http://other.example');
+      await notice.waitFor();
+      assert.match(
+        await notice.innerText(),
+        /^other\.example was looked up without encryption, .* led to matrix\.other\.example\./
+      );
+      assert.deepEqual(await ways(view), ['Sign In Anyway']);
+      await view.button('Sign In Anyway').click();
+      assert.deepEqual(await typed(view), ['robin', PASSWORD]);
+      // Asked once for it, however it is named, and never without `http://`.
+      for (const server of ['both.example', 'other.example', 'http://other.example']) {
+        await pick(server);
+        await eventually(() => view.button('Login').isEnabled(), true);
+        assert.equal(await notice.count(), 0, server);
+      }
+      await view.button('Login').click();
+      await view.inside();
+    }
+  );
+
   check('a homeserver that cannot be reached can be asked again', {}, async (view) => {
     const again = view.button('Try Again');
     const failed =

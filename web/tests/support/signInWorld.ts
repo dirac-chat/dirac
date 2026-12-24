@@ -90,6 +90,9 @@ const REGISTRATION_TOKEN = 'seedling';
 const matrixError = (errcode: string, status: number, message: string, retryAfterMs?: number) =>
   backendError('matrix', message, { errcode, status, retryAfterMs });
 
+/** A homeserver's name, however it was typed. */
+const bareName = (typed: string) => typed.replace(/^https?:\/\//, '').replace(/^matrix\./, '');
+
 const readKept = (): string[] | undefined => {
   try {
     const kept = window.localStorage.getItem(KEPT);
@@ -259,7 +262,7 @@ export class SignInWorld {
   }
 
   private serverOf(name: string): Homeserver {
-    const server = this.servers[name.replace(/^https?:\/\//, '').replace(/^matrix\./, '')];
+    const server = this.servers[bareName(name)];
     if (!server) throw backendError('not_found', `No homeserver ${name}`);
     return server;
   }
@@ -407,7 +410,7 @@ export class SignInWorld {
     this.on('auth.discover', ({ server }): ServerInfo => {
       const offered = this.serverOf(server);
       return {
-        baseUrl: offered.baseUrl ?? `https://matrix.${server}`,
+        baseUrl: offered.baseUrl ?? `https://matrix.${bareName(server)}`,
         versions: ['v1.11'],
         slidingSync: offered.slidingSync ?? true,
         passwordLogin: offered.password ?? true,
