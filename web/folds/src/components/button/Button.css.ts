@@ -5,7 +5,7 @@ import { color } from "../../theme/color.css";
 import { config } from "../../theme/config.css";
 import { toRem } from "../../theme/util";
 import { DefaultReset } from "../reset.css";
-import { Disabled, FocusOutline } from "../selectorPreset.css";
+import { ContrastEdge, Disabled, FocusOutline } from "../selectorPreset.css";
 import { MainColor } from "../types";
 import { RadiiVariant } from "../variant.css";
 import { softColor, solidColor } from "../softColor";
@@ -117,24 +117,30 @@ export const Button = recipe({
       Critical: getVariant("Critical"),
     },
     fill: {
-      Solid: {
-        vars: {
-          [Hover]: MainHover,
-          [Active]: MainActive,
+      Solid: [
+        ContrastEdge,
+        {
+          vars: {
+            [Hover]: MainHover,
+            [Active]: MainActive,
+          },
+          backgroundColor: Main,
+          color: OnMain,
+          borderColor: MainLine,
         },
-        backgroundColor: Main,
-        color: OnMain,
-        borderColor: MainLine,
-      },
-      Soft: {
-        vars: {
-          [Hover]: ContainerHover,
-          [Active]: ContainerActive,
+      ],
+      Soft: [
+        ContrastEdge,
+        {
+          vars: {
+            [Hover]: ContainerHover,
+            [Active]: ContainerActive,
+          },
+          backgroundColor: Container,
+          color: OnContainer,
+          borderColor: ContainerLine,
         },
-        backgroundColor: Container,
-        color: OnContainer,
-        borderColor: ContainerLine,
-      },
+      ],
       None: {
         vars: {
           [Hover]: ContainerHover,

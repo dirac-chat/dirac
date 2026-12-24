@@ -84,7 +84,7 @@ function DeviceRow({
   const canScan = useCanScan();
   const { moment } = useDates();
   const [open, setOpen] = useState(false);
-  const renaming = useAct();
+  const renaming = useAct('Saved');
   const asking = useAct();
   const leaving = useAct();
   const name = deviceName(device);

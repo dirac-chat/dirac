@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Icon, IconButton, Icons, Text, toRem } from 'folds';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { millify } from '../../plugins/millify';
 import { nameInitials } from '../../utils/common';
+import { focusLost } from '../../utils/dom';
 import { Face } from '../preferences/faces';
 import { Act } from '../preferences/controls';
 import type { Doing } from '../preferences/useAct';
@@ -57,6 +58,22 @@ export function MemberCount({ count }: { count: number | undefined }) {
     </span>
   );
 }
+
+/**
+ * Where the button that joined it stood: once it is `open`, that button is
+ * gone, and the keyboard goes on at the name.
+ */
+export const useJoinedFocus = <T extends HTMLElement>(open: boolean, doing: Doing) => {
+  const place = useRef<T>(null);
+  const joining = useRef(false);
+  useEffect(() => {
+    if (doing.busy && !open) joining.current = true;
+    if (!open || !joining.current) return;
+    joining.current = false;
+    if (focusLost()) place.current?.querySelector('button')?.focus({ preventScroll: true });
+  }, [open, doing.busy]);
+  return place;
+};
 
 /** The way into a room or space the account is not in, or why there is none. */
 export function JoinAct({ entry, doing }: { entry: Entry; doing: Doing }) {

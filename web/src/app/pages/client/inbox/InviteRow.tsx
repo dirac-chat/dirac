@@ -63,7 +63,7 @@ export function InviteRow({
   const busy = answering?.accept || answering?.decline;
 
   return (
-    <li className={css.Row} data-invite={roomId}>
+    <li className={css.Row} data-item data-invite={roomId}>
       <Avatar className={page.Face} aria-hidden>
         <RoomAvatar
           roomId={roomId}

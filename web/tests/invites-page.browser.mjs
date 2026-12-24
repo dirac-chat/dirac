@@ -169,6 +169,25 @@ await mainViewSuite((check) => {
     await pageOf(view).getByText('No invitations', { exact: true }).waitFor();
   });
 
+  check('the keyboard goes on at the next invitation once one is declined', {}, async (view) => {
+    const { page } = view;
+    await open(view, QUIZ, KITS, ZOES);
+    const focused = () => page.evaluate(() => document.activeElement?.dataset.invite);
+    await view.button('Decline: Kit Moreau').press('Enter');
+    await eventually(() => row(view, KITS).count(), 0);
+    // Its row, not its button: a second Enter must not decline that one too.
+    await eventually(focused, ZOES.roomId);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await eventually(() => row(view, ZOES).count(), 0);
+    await eventually(focused, QUIZ.roomId);
+    await view.button('Decline: Quiz night').press('Enter');
+    const none = pageOf(view).getByText('No invitations', { exact: true });
+    await none.waitFor();
+    await eventually(() => page.evaluate(() => document.activeElement?.textContent), 'Invites');
+    assert.equal(await none.evaluate((one) => one.closest('[role=status]') !== null), true);
+  });
+
   check('whoever went elsewhere while a room was joined stays there', {}, async (view) => {
     await open(view, QUIZ);
     await view.world('hold', 'room.join');

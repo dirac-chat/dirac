@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { BUTTON, GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
+import { noticeWords } from '../preferences/rows.css';
 
 export { Spoken } from '../../styles/Text.css';
 
@@ -11,6 +12,8 @@ export { Spoken } from '../../styles/Text.css';
 const page = 'explore-rooms';
 const compact = `${page} (max-width: ${559 / 16}rem)`;
 const roomy = `${page} (min-width: ${800 / 16}rem)`;
+/** So narrow only for its letters: a phone with much larger ones than usual. */
+const squeezed = `${page} (max-width: 17rem)`;
 const coarse = '(pointer: coarse)';
 
 // Lines and fills made of the text's own color fit every theme.
@@ -273,8 +276,10 @@ export const FindEnd = style({
   flexShrink: 0,
 });
 
+// With large letters the count goes below the choices.
 export const Tools = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: config.space.S300,
@@ -283,7 +288,9 @@ export const Tools = style({
 });
 export const Kinds = style({
   display: 'inline-flex',
+  flexWrap: 'wrap',
   flexShrink: 0,
+  maxWidth: '100%',
   padding: toRem(3),
   gap: toRem(2),
   borderRadius: toRem(9),
@@ -302,10 +309,16 @@ export const KindOne = style({
   '@media': { [coarse]: { padding: `${toRem(8)} ${toRem(12)}` } },
 });
 export const KindName = style({ fontWeight: config.fontWeight.W500 });
-export const Number = style({ opacity: config.opacity.P300, textAlign: 'right' });
+export const Number = style({
+  flex: `1 1 ${toRem(56)}`,
+  opacity: config.opacity.P300,
+  textAlign: 'right',
+});
 
+// Its button goes below the words where there is no room beside them.
 export const Notice = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   gap: toRem(12),
   margin: `${toRem(LINE_DISTANCE)} 0`,
@@ -313,7 +326,11 @@ export const Notice = style({
   borderRadius: toRem(10),
   backgroundColor: color.SurfaceVariant.Container,
 });
-export const NoticeWords = style({ flex: '1 1 0', minWidth: 0, overflowWrap: 'anywhere' });
+export const NoticeWords = style({
+  flex: noticeWords,
+  minWidth: 0,
+  overflowWrap: 'anywhere',
+});
 export const Alone = style({ marginTop: toRem(17) });
 
 export const List = style({
@@ -368,12 +385,20 @@ export const RowText = style({
   flexDirection: 'column',
   gap: 1,
 });
+// Where the letters leave the name no room, "Join" goes below it.
+globalStyle(Row, { '@container': { [squeezed]: { flexWrap: 'wrap' } } });
+globalStyle(`${Row} > ${RowText}`, { '@container': { [squeezed]: { flexBasis: toRem(100) } } });
+globalStyle(`${Row} > ${RowText} ~ :last-child`, {
+  '@container': { [squeezed]: { marginLeft: 'auto' } },
+});
 export const RowTitle = style({
   display: 'flex',
   alignItems: 'center',
   gap: config.space.S200,
   minWidth: 0,
   minHeight: toRem(22),
+  // The name keeps the first line, before "Space".
+  '@container': { [squeezed]: { flexWrap: 'wrap' } },
 });
 export const RowName = style({
   minWidth: 0,
@@ -383,6 +408,9 @@ export const RowName = style({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+  // Cut at its own end, whichever way it is written.
+  unicodeBidi: 'plaintext',
+  textAlign: 'left',
 });
 // The whole row opens the room; what else stands in it lies above this.
 export const RowOpen = style([

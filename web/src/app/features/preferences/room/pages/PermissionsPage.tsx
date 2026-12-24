@@ -132,7 +132,7 @@ export function PermissionsPage() {
   );
   const chosen: Chosen | undefined = draft.changes;
   const change = useChangeState();
-  const saving = useAct();
+  const saving = useAct('Applied');
   const [asking, setAsking] = useState(false);
 
   const choose = (id: string, level: number | undefined) => {
@@ -176,6 +176,7 @@ export function PermissionsPage() {
         <SaveBar
           words="Not applied yet"
           save="Apply"
+          changes={chosen}
           saving={saving}
           onSave={start}
           onDiscard={() => {

@@ -2,6 +2,7 @@ import React, { ReactNode, useId, useRef, useState } from 'react';
 import { Icon, Icons, Text } from 'folds';
 import { useCommand } from '../../../../backend/hooks';
 import { Act } from '../../../components/act';
+import { Announced } from '../../../components/Announced';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 import { useReportRoomSupported } from '../../../hooks/useReportRoomSupported';
 import { rateLimited } from '../../../utils/rateLimited';
@@ -208,7 +209,7 @@ export function Invites() {
 
   return (
     <InboxPage title="Invites" icon={Icons.Mail} testId="inbox-invites" scrollRef={scrollRef}>
-      {ready && all.length === 0 && <Nothing>No invitations</Nothing>}
+      <Announced>{ready && all.length === 0 && <Nothing>No invitations</Nothing>}</Announced>
       {!ready && all.length === 0 && <WaitingRows label="Loading invitations" />}
       {known.length > 0 && (
         <InviteSection title="From people you know" count={known.length}>

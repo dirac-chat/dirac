@@ -3,6 +3,8 @@ import { color, toRem } from 'folds';
 
 /** The height of the box with a few people in it: it does not grow and shrink as one types. */
 export const Frame = style({ height: toRem(636) });
+/** Whereto one invites. */
+export const To = style({ display: 'flex', whiteSpace: 'pre' });
 export const Middle = style({ padding: `${toRem(16)} ${toRem(20)} ${toRem(12)}` });
 export const Foot = style({ display: 'flex', flexDirection: 'column', gap: toRem(10) });
 export const Reason = style({ flexShrink: 0 });

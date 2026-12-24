@@ -38,7 +38,7 @@ export declare const Button: import("@vanilla-extract/recipes").RuntimeFn<{
         Critical: ComplexStyleRule;
     };
     fill: {
-        Solid: {
+        Solid: (string | {
             vars: {
                 [Hover]: `var(--${string})`;
                 [Active]: `var(--${string})`;
@@ -46,8 +46,8 @@ export declare const Button: import("@vanilla-extract/recipes").RuntimeFn<{
             backgroundColor: `var(--${string})`;
             color: `var(--${string})`;
             borderColor: `var(--${string})`;
-        };
-        Soft: {
+        })[];
+        Soft: (string | {
             vars: {
                 [Hover]: `var(--${string})`;
                 [Active]: `var(--${string})`;
@@ -55,7 +55,7 @@ export declare const Button: import("@vanilla-extract/recipes").RuntimeFn<{
             backgroundColor: `var(--${string})`;
             color: `var(--${string})`;
             borderColor: `var(--${string})`;
-        };
+        })[];
         None: {
             vars: {
                 [Hover]: `var(--${string})`;

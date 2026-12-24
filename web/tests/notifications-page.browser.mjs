@@ -3,6 +3,7 @@
 // and keyboard, marking as read, further pages, and what the page says when
 // nothing is new, nothing is known yet, or nobody can say.
 import assert from 'node:assert/strict';
+import { lostNames, pastEdge } from './support/largeLetters.mjs';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { tooNearLines } from './support/listMeasure.mjs';
 import { unevenButtons } from './support/unevenButtons.mjs';
@@ -251,6 +252,35 @@ await mainViewSuite((check) => {
     const asked = { roomId: LEDGER, private: false, mainOnly: true, keepMarkedUnread: true };
     assert.deepEqual(await view.asked('room.markRead'), [asked, asked]);
     await eventually(async () => (await view.asked('notifications.list')).length, 2);
+  });
+
+  check(
+    'with letters twice as large every room still has its name',
+    { screen: { viewport: { width: 390, height: 844 } } },
+    async (view) => {
+      await open(view);
+      await view.button('Mark as read: Garden Club').waitFor();
+      assert.deepEqual(await lostNames(pageOf(view), 'header p'), []);
+      // The page slides in from the right.
+      await eventually(() => pastEdge(pageOf(view), 'header button'), []);
+    }
+  );
+
+  check('the keyboard goes on at the next room once one is marked as read', {}, async (view) => {
+    const { page } = view;
+    await open(view);
+    await view.button('Mark as read: Garden Club').press('Enter');
+    await lists(view, ['Ledger', ...LEDGER_ROWS]);
+    await eventually(
+      () => page.evaluate(() => document.activeElement?.querySelector('header p')?.textContent),
+      'Ledger'
+    );
+    await view.button('Mark all as read').press('Enter');
+    await says(view, 'No new notifications').waitFor();
+    await eventually(
+      () => page.evaluate(() => document.activeElement?.textContent),
+      'Notifications'
+    );
   });
 
   check('all rooms that are listed are marked as read at once', {}, async (view) => {

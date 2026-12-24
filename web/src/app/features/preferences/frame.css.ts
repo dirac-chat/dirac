@@ -1,6 +1,7 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { diracColor } from '../../../colors.css';
+import { squeezed } from './width.css';
 
 const coarse = '(pointer: coarse)';
 
@@ -117,10 +118,20 @@ export const Header = style({
   width: '100%',
   minWidth: 0,
 });
+// With large letters on a phone whose the page is stands under the page's
+// name: beside it one letter was left of "Everyone" and "Only you".
+export const PhoneTop = style({
+  '@container': { [squeezed]: { height: 'auto', minHeight: toRem(54), flexShrink: 0 } },
+});
+globalStyle(`${PhoneTop} > ${Header}`, { '@container': { [squeezed]: { flexWrap: 'wrap' } } });
 // The page's name takes what it needs. Whose the page is gets the rest, up to
 // its own width: were it to shrink instead, the name would lose a fraction of
 // a pixel to it, and Firefox cuts a name for that.
 export const PageName = style({ minWidth: 0, marginRight: 'auto' });
+// The rest of the line with the way back.
+globalStyle(`${PhoneTop} ${PageName}`, {
+  '@container': { [squeezed]: { flex: `1 1 calc(100% - ${toRem(56)})` } },
+});
 export const Whose = style({
   display: 'inline-flex',
   alignItems: 'center',
@@ -136,6 +147,11 @@ export const Whose = style({
     'button&': { cursor: 'pointer' },
     'button&:hover': { backgroundColor: color.SurfaceVariant.ContainerHover },
     'button&:focus-visible': { outline: `2px solid ${color.Other.FocusRing}` },
+  },
+});
+globalStyle(`${PhoneTop} ${Whose}`, {
+  '@container': {
+    [squeezed]: { flex: '0 1 auto', margin: `0 0 ${toRem(8)} ${toRem(12)}`, maxWidth: '90%' },
   },
 });
 export const Stack = style({ display: 'inline-flex' });

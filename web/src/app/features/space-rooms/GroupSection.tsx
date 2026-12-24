@@ -16,6 +16,7 @@ import {
   MemberCount,
   SuggestedTag,
   WaitingRows,
+  useJoinedFocus,
 } from './EntryParts';
 import { Option, OptionGroup, OptionLine, OptionMenu, useMenu } from './Options';
 import { Topic } from '../../components/topic';
@@ -175,6 +176,7 @@ export function GroupSection({
   const name = top ? 'Rooms' : space.name;
   const what = { roomId: spaceId, from: space.parentId, group: true };
   const open = known && (arranging || !folded);
+  const place = useJoinedFocus<HTMLDivElement>(known, doing);
   return (
     <section
       className={css.Group}
@@ -184,6 +186,7 @@ export function GroupSection({
       data-takes={known && may ? '' : undefined}
     >
       <div
+        ref={place}
         className={classNames(css.GroupHead, css.Reach)}
         data-heading
         data-dragged={held?.group && held.roomId === spaceId}

@@ -39,6 +39,9 @@ export const DrawerContent = style({
   // Bottom sheet should never exceed the visible viewport; its padding keeps
   // its content above the Android safe-area inset at the bottom.
   maxHeight: `calc(100dvh - ${config.space.S700} - var(--safe-area-top))`,
+
+  // Vaul slides it up and down for everybody.
+  '@media': { '(prefers-reduced-motion: reduce)': { animation: 'none !important' } },
 });
 
 // Tauri's style policy blocks Vaul's runtime stylesheet in the native app.
@@ -87,6 +90,8 @@ export const DrawerBodyToTheTop = style([
 // to the full sheet width, mirroring the old MobileActionMenu behavior.
 globalStyle(`${DrawerBody} > *`, {
   width: '100% !important',
+  // With large letters the least width of a menu is more than a phone has.
+  minWidth: '0 !important',
   maxWidth: 'none !important',
   border: 'none !important',
   borderRadius: '0 !important',

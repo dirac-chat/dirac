@@ -203,10 +203,18 @@ export const State = style({
   },
 });
 
-export const NoticeText = style({ flex: '1 1 0', minWidth: 0 });
+/**
+ * The least width of a notice's words with its button beside them: one goes
+ * below them only with letters larger than usual.
+ */
+export const noticeWords = `1 1 min(${toRem(140)}, 70%)`;
+export const NoticeText = style({ flex: noticeWords, minWidth: 0 });
+// With several buttons, or a long one.
+export const NoticeWords = style({ flex: `1 1 min(${toRem(220)}, 70%)`, minWidth: 0 });
 
 export const Notice = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   gap: toRem(12),
   margin: `${toRem(16)} 0 0`,
@@ -215,9 +223,6 @@ export const Notice = style({
   backgroundColor: color.SurfaceVariant.Container,
 });
 
-// With buttons, which go below the words where there is no room beside them.
-export const NoticeWithActs = style([Notice, { flexWrap: 'wrap' }]);
-export const NoticeWords = style({ flex: `1 1 min(${toRem(220)}, 70%)`, minWidth: 0 });
 export const NoticeActs = style({ display: 'flex', flexWrap: 'wrap', gap: config.space.S200 });
 
 // At the page's lower edge, over its rows: none of them moves for it.

@@ -212,6 +212,7 @@ function AboutPack({ editing, named }: { editing: PackEditing; named: boolean })
         of={name || 'the pack'}
         face={<PackFace image={face ? { url: face } : first?.image} size={64} />}
         has={!!face}
+        waits
         save={async (url) => set({ avatar_url: url })}
       />
       <Row title="Name" below>
@@ -330,6 +331,7 @@ export function PackEditor({
       )}
       {editable && editing.changed && (
         <SaveBar
+          changes={editing.draft}
           saving={saving}
           held={editing.held ?? (unnamed ? 'The pack needs a name first.' : undefined)}
           onSave={editing.save}

@@ -199,8 +199,9 @@ export function Toggle({
         aria-label={name}
         aria-describedby={described ? noteId : undefined}
         value={value}
-        disabled={disabled}
-        onChange={onChange}
+        // While what it does is sent it keeps the focus: `disabled` would drop it.
+        aria-disabled={disabled || undefined}
+        onChange={(on) => !disabled && onChange(on)}
       />
     </Row>
   );

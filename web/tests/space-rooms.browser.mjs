@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { unevenButtons } from './support/unevenButtons.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { lostNames, pastEdge } from './support/largeLetters.mjs';
 
 const origin = process.env.SPACE_ROOMS_TEST_URL ?? 'http://127.0.0.1:8098';
 const browser = await openHarnessBrowser(process.env.SPACE_ROOMS_TEST_BROWSER ?? 'msedge');
@@ -240,6 +241,47 @@ check(
     await at.done();
   }
 );
+
+check(
+  'with letters twice as large every room and group still has its name',
+  async (view) => {
+    const at = await open(view);
+    const names = 'h1, [data-heading] h2 span > span, [data-row] [class*=RowName]';
+    assert.deepEqual(await lostNames(at.main, names), []);
+    assert.deepEqual(await pastEdge(at.main, 'input, button, h2'), []);
+    // Still large enough for a finger.
+    const buttons = at.main.locator('header button');
+    const widths = await buttons.evaluateAll((all) => all.map((one) => one.offsetWidth));
+    assert.ok(widths.length >= 3 && Math.min(...widths) >= 44, widths.join(' '));
+    // On a narrow phone too, beside a count of what is unread.
+    await at.page.setViewportSize({ width: 360, height: 800 });
+    assert.deepEqual(await lostNames(at.main, names), []);
+    assert.deepEqual(await pastEdge(at.main, 'input, button, h2'), []);
+    await at.done();
+
+    const arranging = await open(view, 'admin=1');
+    await arrange(arranging);
+    assert.deepEqual(await lostNames(arranging.main, names), []);
+    assert.deepEqual(await pastEdge(arranging.main, 'button, h2'), []);
+    await arranging.done();
+  },
+  ['phone']
+);
+
+check('the keyboard stays at a room or a group it joined', async (view) => {
+  const at = await open(view);
+  const focused = () => at.page.evaluate(() => document.activeElement?.innerText);
+  await at.row('gear').getByRole('button', { name: 'Join: Gear' }).press('Enter');
+  await eventually(() => at.row('gear').getAttribute('data-standing'), 'joined');
+  await eventually(focused, 'Gear');
+  const steps = at.group('!steps:harbor.example');
+  const join = steps.getByRole('button', { name: 'Join: First steps' });
+  await join.press('Enter');
+  await join.waitFor({ state: 'detached' });
+  await at.page.waitForTimeout(100);
+  assert.equal(await steps.evaluate((one) => one.contains(document.activeElement)), true);
+  await at.done();
+});
 
 check('a join that fails says why beside the button, which becomes Try again', async (view) => {
   const at = await open(view);
@@ -829,6 +871,94 @@ check(
     await done(at).waitFor({ state: 'detached' });
     await at.done();
   }
+);
+
+check('the keyboard goes on where Arrange, Done or the list of members was', async (view) => {
+  const at = await open(view, 'admin=1');
+  const { main, page, phone } = at;
+  const focused = () =>
+    page.evaluate(() => {
+      const { activeElement } = document;
+      return activeElement?.getAttribute('aria-label') ?? activeElement?.innerText;
+    });
+  // In a menu the three dots have the focus, and keep it.
+  const way = phone
+    ? main.getByRole('button', { name: 'More options' })
+    : main.getByRole('button', { name: 'Arrange', exact: true });
+  await way.focus();
+  await page.keyboard.press('Enter');
+  if (phone) await page.getByRole('menuitem', { name: 'Arrange rooms' }).press('Enter');
+  await done(at).waitFor();
+  assert.equal(await focused(), phone ? 'More options' : 'Done');
+  await done(at).press('Enter');
+  await done(at).waitFor({ state: 'detached' });
+  assert.equal(await focused(), phone ? 'More options' : 'Arrange');
+
+  // A move that is refused takes the row back, and its arrow with it.
+  await arrange(at);
+  await at.world(() => {
+    window.spacePage.world.failing['m.space.child'] = 'The homeserver said no.';
+  });
+  const up = main.getByRole('button', { name: 'Move Harbor Town up', exact: true });
+  await up.focus();
+  await page.keyboard.press('Enter');
+  await main.locator('[data-move-problem]').waitFor();
+  await eventually(() => at.rows(LOCAL), ['harbor', 'north']);
+  await eventually(focused, 'Move Harbor Town up');
+
+  const close = page.getByRole('button', { name: 'Close members' });
+  if (view === 'wide') {
+    await close.press('Enter');
+    await close.waitFor({ state: 'detached' });
+    assert.equal(await focused(), 'Members');
+  }
+  await at.done();
+});
+
+check('an arrow does not take the focus back from whoever went on', async (view) => {
+  const at = await open(view, 'admin=1');
+  await arrange(at);
+  const down = at.main.getByRole('button', { name: 'Move Harbor Town down', exact: true });
+  const up = at.main.getByRole('button', { name: 'Move Harbor Town up', exact: true });
+  const arrow = (await down.isEnabled()) ? down : up;
+  await arrow.focus();
+  await at.page.keyboard.press('Enter');
+  await at.page.waitForTimeout(200);
+  const onArrow = () =>
+    at.page.evaluate(() => document.activeElement?.hasAttribute('data-arrow') ?? false);
+  assert.equal(await onArrow(), true);
+  // Beside every control: nothing has the focus then.
+  await at.main.getByRole('heading', { level: 1 }).click();
+  assert.equal(await onArrow(), false);
+  await at.world(() =>
+    window.spacePage.world.change('!general:harbor.example', { name: 'Everyday' })
+  );
+  await at.row('general').getByText('Everyday', { exact: true }).waitFor();
+  await at.page.waitForTimeout(100);
+  assert.equal(await onArrow(), false, 'after news about the space');
+  await at.done();
+});
+
+check(
+  'with letters a little larger the rooms one arranges still have their names',
+  async (view) => {
+    for (const [width, percent] of [
+      [390, 125],
+      [390, 135],
+      [412, 135],
+      [412, 150],
+    ]) {
+      const at = await open(view, 'admin=1');
+      await at.page.setViewportSize({ width, height: 892 });
+      await arrange(at);
+      const names = '[data-heading] h2 span > span, [data-row] [class*=RowName]';
+      const lost = await lostNames(at.main, names, percent);
+      assert.deepEqual(lost, [], `${width} px, ${percent}%`);
+      assert.deepEqual(await pastEdge(at.main, 'button, h2'), []);
+      await at.done();
+    }
+  },
+  ['phone']
 );
 
 check('the way to arranging and adding is only for those who may', async (view) => {

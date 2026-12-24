@@ -2,6 +2,7 @@ import React, { KeyboardEvent, ReactNode, useEffect, useId, useRef, useState } f
 import classNames from 'classnames';
 import { Icon, Icons, Spinner, Text } from 'folds';
 import { useAccount } from '../../../backend/hooks';
+import { Spoken } from '../../styles/Text.css';
 import { touchFocusUi } from '../../utils/touchFocusGuard';
 import { useHeldEscape } from '../create/heldEscape';
 import { PersonFace } from '../preferences/faces';
@@ -255,6 +256,11 @@ export function PeopleFinder({
           )}
       </div>
       <div role="status">
+        {others && !nobody && !looking && !problem && (
+          <span className={Spoken}>
+            {others.length > 0 ? `${others.length} more on ${server}` : `Nobody else on ${server}`}
+          </span>
+        )}
         {nobody && !looking && !problem && (
           <Text size="T300" className={css.Nobody}>
             {others ? `Nobody found here or on ${server}` : 'Nobody found'}

@@ -35,7 +35,7 @@ function Said({
   children?: React.ReactNode;
 }) {
   return (
-    <div className={css.NoticeWithActs}>
+    <div className={css.Notice}>
       <Icon src={icon} size="100" />
       <div className={css.NoticeWords}>
         <Text size="T300">{text}</Text>

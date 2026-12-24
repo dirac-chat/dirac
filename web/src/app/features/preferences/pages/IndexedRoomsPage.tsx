@@ -49,10 +49,13 @@ function IndexedRoomRow({
           variant="Primary"
           aria-label={`Fetch all messages of ${name}`}
           value={picked}
-          disabled={picking.busy || !indexing}
-          onChange={(next) =>
-            picking.run(() => command('search.pickRoom', { roomId, picked: next }))
-          }
+          disabled={!indexing}
+          // While it is sent it keeps the focus: `disabled` would drop it.
+          aria-disabled={picking.busy || undefined}
+          onChange={(next) => {
+            if (picking.busy) return;
+            picking.run(() => command('search.pickRoom', { roomId, picked: next }));
+          }}
         />
         <IconButton
           size="300"

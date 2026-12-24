@@ -92,7 +92,7 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
   const setEditings = useSetAtom(editingsAtom);
   const client = usePackUploadClient();
   const askLimit = useAskUploadLimit();
-  const saving = useAct();
+  const saving = useAct('Saved');
   const [session] = useState(() => new PackUploadSession());
 
   const { saved } = editing;

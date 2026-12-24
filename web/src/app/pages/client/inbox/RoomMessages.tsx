@@ -98,7 +98,7 @@ export const RoomMessages = memo(
     if (!room) return null;
     return (
       // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
-      <div ref={box} className={css.Room} onClick={openMessage} onContextMenu={openMenu}>
+      <div ref={box} data-item className={css.Room} onClick={openMessage} onContextMenu={openMenu}>
         <SearchResultGroup
           room={room}
           direct={room.isDirect}

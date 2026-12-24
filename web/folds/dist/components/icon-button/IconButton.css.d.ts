@@ -26,9 +26,9 @@ export declare const IconButton: import("@vanilla-extract/recipes").RuntimeFn<{
         Critical: ComplexStyleRule;
     };
     fill: {
-        Soft: {
+        Soft: (string | {
             backgroundColor: `var(--${string})`;
-        };
+        })[];
         None: {
             backgroundColor: "transparent";
         };

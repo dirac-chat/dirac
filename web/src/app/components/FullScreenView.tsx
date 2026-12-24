@@ -9,7 +9,7 @@ import * as css from './FullScreenView.css';
 import type { DialogTrapOptions } from './DialogTrap';
 import { useSheetFocus } from '../hooks/useSheetFocus';
 import { DIALOG_FRAME_ATTRIBUTE } from '../utils/dialogFocus';
-import { FOCUS_HOLDER_ATTRIBUTE, holdFocus, touchFocusUi } from '../utils/touchFocusGuard';
+import { FOCUS_HOLDER_ATTRIBUTE } from '../utils/touchFocusGuard';
 
 type FullScreenViewProps = {
   /** Omit when the content provides its own header. */
@@ -39,7 +39,9 @@ export function FullScreenView({
   escapeCloses = true,
   startAtFrame,
 }: FullScreenViewProps) {
-  const focus = useSheetFocus(startAtFrame);
+  // On touch the view takes the focus from a text field behind it too, which
+  // would keep a keyboard up or raise one on the next tap.
+  const focus = useSheetFocus(true, startAtFrame, true);
   useModalHistoryClose(scope, requestClose, manageHistory);
 
   return (
@@ -53,14 +55,7 @@ export function FullScreenView({
         <Dialog.Content
           asChild
           aria-describedby={undefined}
-          onOpenAutoFocus={(event) => {
-            // On touch the view takes the focus, so that a text field behind
-            // it neither keeps a keyboard up nor raises one on the next tap.
-            if (touchFocusUi() && event.currentTarget instanceof HTMLElement) {
-              event.preventDefault();
-              holdFocus(event.currentTarget);
-            } else focus.onOpenAutoFocus(event);
-          }}
+          onOpenAutoFocus={focus.onOpenAutoFocus}
           onCloseAutoFocus={focus.onCloseAutoFocus}
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {

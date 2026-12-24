@@ -12,7 +12,11 @@ import { AsWithLists } from '../preferences/As';
 import { PersonCard } from './PersonCard';
 import { Placed, afterResize, placeBeside, within } from './placing';
 import { WayOut, useWaysOut } from './useWaysOut';
+import { CARD_NAME_ID } from './Who';
 import * as css from './card.css';
+
+/** There is one card at a time. */
+const CARD_ID = 'person-card';
 
 /** For how long after a press the card's height is taken to change because of it. */
 const ACT_MS = 400;
@@ -88,8 +92,10 @@ function BesideCard({
         <div
           ref={frame}
           className={`${css.Place} ${css.Frame}`}
+          id={CARD_ID}
           role="dialog"
           aria-label="Profile"
+          aria-labelledby={`${CARD_ID} ${CARD_NAME_ID}`}
           tabIndex={-1}
           data-testid="user-profile"
           onPointerDownCapture={acted}
@@ -139,7 +145,14 @@ function OpenedCard({ opened }: { opened: OpenPersonCard }) {
     );
   }
   return (
-    <Drawer open requestClose={close} scope="person-card" label="Profile" toTheTop>
+    <Drawer
+      open
+      requestClose={close}
+      scope="person-card"
+      label="Profile"
+      nameId={CARD_NAME_ID}
+      toTheTop
+    >
       <div ref={frame} className={css.Sheet} data-sheet tabIndex={-1} data-testid="user-profile">
         {card}
       </div>

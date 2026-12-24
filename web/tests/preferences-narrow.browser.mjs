@@ -7,6 +7,7 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
 import assert from 'node:assert/strict';
 import { crampedOn } from './support/cramped.mjs';
+import { lostNames } from './support/largeLetters.mjs';
 import { MIKA, preferencesSuite } from './support/preferencesSuite.mjs';
 
 const { check, inWorld, open, run, shoot } = await preferencesSuite('PREFERENCES_NARROW');
@@ -142,6 +143,91 @@ PAGES.forEach(([name, address, query]) =>
     },
     ['phone']
   )
+);
+
+/** Makes all letters twice as large. */
+const twiceAsLarge = (page) =>
+  page.evaluate(async () => {
+    document.documentElement.style.fontSize = '200%';
+    for (let frames = 0; frames < 3; frames += 1) await new Promise(requestAnimationFrame);
+  });
+const uncut = (locator) => locator.evaluate((one) => one.scrollWidth <= one.clientWidth);
+/** Where the words themselves stand, not the box they are in. */
+const placesOf = (locator) =>
+  locator.evaluateAll((all) =>
+    all.map((one) => {
+      const words = document.createRange();
+      words.selectNodeContents(one);
+      const { left, right } = words.getBoundingClientRect();
+      return { left, right };
+    })
+  );
+
+check(
+  'with letters twice as large a long menu stands within the screen',
+  async (view) => {
+    const { page, settings, done } = await open(view, {
+      at: 'settings=appearance',
+      viewport: { width: 360, height: HEIGHT },
+    });
+    await twiceAsLarge(page);
+    await settings.getByRole('button', { name: /^Time zone: / }).tap();
+    const zone = page.getByText('Africa/Accra', { exact: true });
+    await zone.waitFor();
+    const [{ left, right }] = await placesOf(zone);
+    assert.ok(left >= 0 && right <= 360, `from ${left} to ${right}`);
+    await done();
+  },
+  ['phone']
+);
+
+check(
+  'with letters twice as large a page says whether it is for everyone',
+  async (view) => {
+    for (const [name, title, words] of [
+      ['mine-notifications', 'Notifications', /^Only you/],
+      ['permissions', 'Permissions', /^Everyone$/],
+    ]) {
+      const { settings, done } = await open(view, {
+        at: at(ASTRO, name),
+        viewport: { width: 390, height: HEIGHT },
+      });
+      const whose = settings.locator('header').getByText(words);
+      await whose.waitFor();
+      assert.deepEqual(await lostNames(settings, 'header h1, header span'), []);
+      assert.ok(await uncut(settings.getByRole('heading', { level: 1, name: title })));
+      if (name === 'permissions') assert.ok(await uncut(whose));
+      const [page, chip] = await Promise.all(
+        [settings.getByTestId('settings-page'), whose].map((one) => one.boundingBox())
+      );
+      assert.ok(chip.y + chip.height <= page.y, 'above what scrolls');
+      await done();
+    }
+  },
+  ['phone']
+);
+
+check(
+  'with letters twice as large the names over the columns do not touch',
+  async (view) => {
+    const { page, settings, done } = await open(view, {
+      at: at(ASTRO, 'mine-notifications'),
+      viewport: { width: 360, height: HEIGHT },
+    });
+    await twiceAsLarge(page);
+    const names = ['Usual', 'Sound', 'Silent', 'Mark', 'Nothing'];
+    const heads = settings
+      .locator('span[aria-hidden=true] > span')
+      .filter({ hasText: new RegExp(`^(${names.join('|')})$`) });
+    await heads.first().waitFor();
+    assert.deepEqual(await heads.allInnerTexts(), names);
+    const places = await placesOf(heads);
+    const touching = names.filter((_, i) => i > 0 && places[i].left < places[i - 1].right + 4);
+    assert.deepEqual(touching, []);
+    assert.ok(places.at(-1).right <= 360);
+    await done();
+  },
+  ['phone']
 );
 
 await run();

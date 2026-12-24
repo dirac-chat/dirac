@@ -67,7 +67,7 @@ const NOT_HERE = 'Your homeserver does not let you change it.';
 
 function ProfileSection({ who }: { who: AccountSummary }) {
   const command = useCommand();
-  const naming = useAct();
+  const naming = useAct('Saved');
   const [copied, setCopied] = useTimeoutToggle();
   const allowed = useAllowed();
   const mayPicture = allowed?.['m.set_avatar_url']?.enabled !== false;

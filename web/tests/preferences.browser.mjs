@@ -708,8 +708,9 @@ check('Indexed rooms: each says how far it goes, is fetched and forgotten', asyn
   await settings.getByText(/^1 message back to .* Only what this device has seen\.$/).waitFor();
   const all = settings.getByRole('switch', { name: 'Fetch all messages of Finn' });
   assert.equal(await all.getAttribute('aria-checked'), 'false');
-  await all.click();
+  await all.press('Enter');
   await settings.getByText(/Fetching older ones\.$/).waitFor();
+  assert.equal(await all.evaluate((one) => one === document.activeElement), true, 'its focus');
   const add = async (find) => {
     await settings.getByRole('button', { name: 'Index another room' }).click();
     await page.getByRole('textbox', { name: 'Find a room' }).fill(find);
@@ -1436,6 +1437,40 @@ check('a change the device cannot keep is said until it can', async (view) => {
     await page.evaluate(() => JSON.parse(localStorage.getItem('settings')).isMarkdown),
     false
   );
+  await done();
+});
+
+check('a date pattern the device cannot keep is not said to be saved', async (view) => {
+  const at = await open(view, { at: 'settings=appearance' });
+  const { page, settings, row, kept, done } = at;
+  await pick(at, 'dates', 'Your own pattern');
+  await page.evaluate(() => {
+    const { setItem } = Storage.prototype;
+    document.body.dataset.full = 'yes';
+    Storage.prototype.setItem = function keep(key, value) {
+      if (key === 'settings' && document.body.dataset.full) {
+        throw new DOMException('Full', 'QuotaExceededError');
+      }
+      setItem.call(this, key, value);
+    };
+  });
+  const field = row('dates').getByRole('textbox', { name: 'Your own pattern' });
+  const saved = settings.getByText('Saved', { exact: true });
+  const notKept = settings.getByText('This device could not keep your last change.', {
+    exact: false,
+  });
+  await field.fill('[day] D');
+  await field.press('Enter');
+  await notKept.waitFor();
+  assert.equal(await saved.count(), 0);
+  await page.evaluate(() => {
+    delete document.body.dataset.full;
+  });
+  await field.fill('[the] D');
+  await field.press('Enter');
+  await saved.waitFor();
+  assert.equal(await notKept.count(), 0);
+  assert.equal((await kept()).dateFormatString, '[the] D');
   await done();
 });
 

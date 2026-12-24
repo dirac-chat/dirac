@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAtom } from 'jotai';
 import classNames from 'classnames';
@@ -8,6 +8,7 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useSetting } from '../../state/preferences';
+import { focusLost } from '../../utils/dom';
 import { useSetMobileNavOpen } from '../../state/mobileNav';
 import { useClosedLobbyCategoriesAtom } from '../../state/hooks/closedLobbyCategories';
 import { makeLobbyCategoryId } from '../../state/closedLobbyCategories';
@@ -87,6 +88,10 @@ function FindField({
     </div>
   );
 }
+
+/** What holds "Arrange" or "Done", and the three dots, which begin it too. */
+const ARRANGING = '[data-arrange-act]';
+const OPTIONS = '[aria-label="More options"]';
 
 /** "Not joined 7", where the page is too narrow for both choices side by side. */
 function NotJoinedFilter({
@@ -185,12 +190,36 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
   // An arrow that was pressed keeps the focus wherever its row went, and what
   // it did is said.
   const pressed = useRef<{ move: Move; down: boolean }>(undefined);
+  const lastArrow = useRef<string>(undefined);
   const [said, setSaid] = useState('');
+  // Whoever went on to something else does not get the focus back at it.
+  useEffect(() => {
+    const wentOn = ({ type, target }: Event) => {
+      const arrow = target instanceof Element && target.closest('[data-arrow]');
+      const name = arrow && CSS.escape(arrow.getAttribute('data-arrow') ?? '');
+      if (type === 'pointerdown' || name !== lastArrow.current) lastArrow.current = undefined;
+    };
+    document.addEventListener('pointerdown', wentOn, true);
+    document.addEventListener('focusin', wentOn, true);
+    return () => {
+      document.removeEventListener('pointerdown', wentOn, true);
+      document.removeEventListener('focusin', wentOn, true);
+    };
+  }, []);
   useLayoutEffect(() => {
     const last = pressed.current;
-    if (!last || !scroll.current) return;
+    if (!scroll.current) return;
+    if (!last) {
+      // A move that was refused takes its row back to where it was.
+      if (!lastArrow.current || !focusLost()) return;
+      scroll.current
+        .querySelector<HTMLElement>(`[data-arrow="${lastArrow.current}"]`)
+        ?.focus({ preventScroll: true });
+      return;
+    }
     pressed.current = undefined;
     const name = CSS.escape(`${last.move.roomId} ${last.down ? 'down' : 'up'}`);
+    lastArrow.current = name;
     // A room can stand in several groups: the one it was put into.
     const arrow =
       scroll.current.querySelector<HTMLElement>(
@@ -202,6 +231,20 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
   }, [groups]);
 
   const { move, step, on, hold, mayLeave } = arranging;
+  // "Arrange" and "Done" go away as they are pressed, and hand the focus on.
+  const wasOn = useRef(on);
+  useLayoutEffect(() => {
+    if (wasOn.current === on) return;
+    wasOn.current = on;
+    lastArrow.current = undefined;
+    if (!focusLost()) return;
+    const page = scroll.current?.closest('[data-testid="browse-rooms"]');
+    const buttons = page?.querySelectorAll<HTMLElement>(`${ARRANGING} button, ${OPTIONS}`);
+    const shows = Array.from(buttons ?? []).filter((one) => one.getClientRects().length > 0);
+    // The three dots, where they alone lead to it.
+    const next = shows.find((one) => one.matches(`${ARRANGING} *`)) ?? shows[0];
+    next?.focus({ preventScroll: true });
+  }, [on]);
   const dragging = useDragging({ scroll, mayLeave, onHold: hold, onDrop: move });
   const { grab } = dragging;
   const open = useCallback((roomId: string) => navigateRoom(roomId), [navigateRoom]);
@@ -283,7 +326,10 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
               </Text>
             </div>
             <WhosePage phone={phone} />
-            <span className={classNames(css.OnlyCompact, css.Reach)}>
+            <span
+              className={classNames(css.OnlyCompact, css.Reach)}
+              data-arrange-act={on || undefined}
+            >
               {on
                 ? done
                 : mayInvite && (
@@ -303,6 +349,7 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
                 fill={membersBeside ? 'Soft' : 'None'}
                 aria-label="Members"
                 aria-pressed={membersBeside}
+                data-members-toggle
                 title={membersBeside ? 'Hide members' : 'Show members'}
                 onClick={() => setMembersBeside(!membersBeside)}
               >
@@ -379,7 +426,9 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
                   <Text className={rows.NoticeText} size="T300">
                     Everyone in {name} sees the new order.
                   </Text>
-                  <span className={css.OnlyRoomy}>{done}</span>
+                  <span className={css.OnlyRoomy} data-arrange-act>
+                    {done}
+                  </span>
                 </div>
               ) : (
                 <div className={classNames(css.Tools, css.Reach)} data-tools={findable}>
@@ -398,9 +447,11 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
                     )}
                     {!findable && <span className={css.Grow} />}
                     {mayArrange && (
-                      <Act icon={Icons.Sort} onClick={start}>
-                        Arrange
-                      </Act>
+                      <span data-arrange-act>
+                        <Act icon={Icons.Sort} onClick={start}>
+                          Arrange
+                        </Act>
+                      </span>
                     )}
                   </span>
                 </div>
@@ -499,11 +550,16 @@ function MembersBeside({ spaceId }: { spaceId: string }) {
   const [open, setOpen] = useSetting('memberColumn');
   const known = useRoomSummary(spaceId) !== undefined;
   if (!desktop || !open || !known) return null;
+  const close = () => {
+    // The list goes with its button: the focus goes to the one that opens it.
+    document.querySelector<HTMLElement>('[data-members-toggle]')?.focus({ preventScroll: true });
+    setOpen(false);
+  };
   return (
     <>
       <Line variant="Background" direction="Vertical" size="300" />
       <PanelErrorBoundary label="Member list" resetKeys={[spaceId]}>
-        <MembersDrawer roomId={spaceId} onClose={() => setOpen(false)} />
+        <MembersDrawer roomId={spaceId} onClose={close} />
       </PanelErrorBoundary>
     </>
   );

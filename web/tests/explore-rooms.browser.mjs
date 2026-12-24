@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { lostNames, pastEdge } from './support/largeLetters.mjs';
 
 const origin = process.env.EXPLORE_ROOMS_TEST_URL ?? 'http://127.0.0.1:8099';
 const browser = await openHarnessBrowser(process.env.EXPLORE_ROOMS_TEST_BROWSER ?? 'msedge');
@@ -499,6 +500,35 @@ const CHECKS = {
     await unknown.getByRole('button', { name: 'Join: #nowhere', exact: true }).click();
     await unknown.getByText('No such room', { exact: true }).waitFor();
     await unknown.getByText('Try again', { exact: true }).waitFor();
+    await at.close();
+  },
+
+  'with letters twice as large every room still has its name': async () => {
+    const at = await open('phone');
+    await at.row('garden').waitFor();
+    assert.deepEqual(await lostNames(at.main, '[data-row] [class*=RowName]'), []);
+    assert.deepEqual(await pastEdge(at.main, '[data-row] button'), []);
+    await at.close();
+  },
+
+  'the keyboard stays at a room it joined, and an empty search is said': async () => {
+    const at = await open('wide');
+    const { page, field } = at;
+    await at.row('garden').getByRole('button', { name: /^Join/ }).press('Enter');
+    await at.row('garden').getByText('Joined', { exact: true }).waitFor();
+    await settled(page);
+    assert.equal(await focused(page), 'Garden neighbors');
+    // A screen reader says what appears in a region that is there already.
+    const said = at.main.locator('[role=status]');
+    await said.evaluateAll((all) => all.forEach((one) => one.setAttribute('data-was', '')));
+    await field.fill('zzz');
+    await page.keyboard.press('Enter');
+    const none = at.main.getByText('No rooms found', { exact: true });
+    await none.waitFor();
+    assert.equal(
+      await none.evaluate((one) => one.closest('[role=status][data-was]') !== null),
+      true
+    );
     await at.close();
   },
 

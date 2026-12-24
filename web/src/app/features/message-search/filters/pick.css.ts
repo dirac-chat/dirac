@@ -224,9 +224,15 @@ globalStyle(`[data-vaul-drawer] ${DateFoot} > button, [data-vaul-drawer] ${Foot}
 export const Opens = style({ display: 'inline-flex', alignItems: 'center', gap: toRem(4) });
 
 // The filters themselves, in the window beside a room and on the search's page.
-export const ChipsBar = style({ display: 'flex', alignItems: 'flex-start', gap: toRem(8) });
+// With large letters on a phone the order goes below them.
+export const ChipsBar = style({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'flex-start',
+  gap: toRem(8),
+});
 export const Chips = style({
-  flexGrow: 1,
+  flex: `1 1 ${toRem(160)}`,
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',

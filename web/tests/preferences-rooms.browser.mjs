@@ -4,6 +4,7 @@
 // in a wide window, on a tablet and on a phone. PREFERENCES_ONLY and
 // PREFERENCES_SHOTS as in `support/preferencesSuite.mjs`.
 import assert from 'node:assert/strict';
+import { listen } from './support/controls.mjs';
 import { pasted } from './support/pasted.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { MIKA, preferencesSuite } from './support/preferencesSuite.mjs';
@@ -65,6 +66,175 @@ const requests = async (page, method) =>
   (await asked(page, 'raw.request')).filter((one) => one.method === method);
 
 // The frame of them.
+
+check(
+  'the keyboard stays at a switch that is sent, and goes on in the page it opens',
+  async (view) => {
+    const { page, settings, done } = await open(view, { at: at(ASTRO, 'access') });
+    await inWorld(
+      page,
+      `world.rooms.set(value, 'm.room.join_rules', { join_rule: 'public' })`,
+      ASTRO
+    );
+    const listed = settings.getByRole('switch', { name: 'Listed in the public directory' });
+    await eventually(() => listed.isDisabled(), false);
+    const was = await listed.getAttribute('aria-checked');
+    await listed.focus();
+    await page.keyboard.press('Enter');
+    await settings
+      .getByRole('switch', { name: 'Listed in the public directory', checked: was !== 'true' })
+      .waitFor();
+    await page.waitForTimeout(100);
+    assert.equal(await listed.evaluate((one) => one === document.activeElement), true);
+    await done();
+
+    const roles = await open(view, { at: at(ASTRO, 'permissions') });
+    await roles.settings.getByRole('button', { name: 'Edit roles' }).press('Enter');
+    await roles.heading('Roles').waitFor();
+    await eventually(() => roles.page.evaluate(() => document.activeElement?.textContent), 'Roles');
+    await roles.done();
+  }
+);
+
+check('the keyboard goes back to what was changed once it is saved', async (view) => {
+  const overview = await open(view, { at: at(ASTRO, 'overview') });
+  const label = (page) => () =>
+    page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+  const name = overview.settings.getByRole('textbox', { name: 'Name of the room' });
+  await eventually(() => name.inputValue(), 'Astrophotography');
+  await name.fill('Night photos');
+  const save = overview.settings.getByRole('button', { name: 'Save' });
+  await save.press('Enter');
+  await save.waitFor({ state: 'detached' });
+  await eventually(label(overview.page), 'Name of the room');
+  await overview.done();
+
+  const at_ = await open(view, { at: at(ASTRO, 'permissions') });
+  await at_.settings.getByText('44 people').waitFor();
+  for (const [level, act] of [
+    ['Moderators', 'Discard'],
+    ['Admins', 'Apply'],
+  ]) {
+    await at_.settings.getByRole('button', { name: /^Invite: / }).press('Enter');
+    await at_.page.getByRole('menuitemradio', { name: level }).press('Enter');
+    await at_.page.getByRole('menu').waitFor({ state: 'detached' });
+    await bar(at_.settings).getByRole('button', { name: act }).press('Enter');
+    await bar(at_.settings).waitFor({ state: 'detached' });
+    await eventually(async () => /^Invite: /.test(await label(at_.page)()), true);
+  }
+
+  // Also after Tab went over everything between it and the bar.
+  const { page, settings } = at_;
+  await settings.getByRole('button', { name: /^Write messages: / }).press('Enter');
+  await page.getByRole('menuitemradio', { name: 'Moderators' }).press('Enter');
+  await page.getByRole('menu').waitFor({ state: 'detached' });
+  const apply = bar(settings).getByRole('button', { name: 'Apply' });
+  let steps = 0;
+  while (steps < 60 && !(await apply.evaluate((one) => one === document.activeElement))) {
+    await page.keyboard.press('Tab');
+    steps += 1;
+  }
+  assert.ok(steps > 5 && steps < 60, `${steps} steps to Apply`);
+  await page.keyboard.press('Enter');
+  await bar(settings).waitFor({ state: 'detached' });
+  await eventually(label(page), 'Write messages: Moderators');
+  await at_.done();
+});
+
+check('a screen reader says that something was saved, and only then', async (view) => {
+  /** Opens the page again with what a screen reader is given to say kept. */
+  const hear = async (address) => {
+    const at_ = await open(view, { at: address });
+    await listen(at_.context);
+    await at_.page.reload();
+    const said = () =>
+      at_.page.evaluate(() =>
+        window.said.map(({ text }) => text).filter((text) => /saved|applied/i.test(text))
+      );
+    return { ...at_, said };
+  };
+  const overview = await hear(at(ASTRO, 'overview'));
+  const name = overview.settings.getByRole('textbox', { name: 'Name of the room' });
+  await eventually(() => name.inputValue(), 'Astrophotography');
+  for (const [words, times] of [
+    ['Night photos', 1],
+    ['Star photos', 2],
+  ]) {
+    await name.fill(words);
+    await name.press('Enter');
+    await eventually(overview.said, Array(times).fill('Saved'));
+  }
+  // Nobody sees it: it is there for a screen reader alone.
+  const { width } = await overview.settings.getByText('Saved', { exact: true }).boundingBox();
+  assert.equal(width, 1);
+  await inWorld(overview.page, `world.refuse('room.setState', 'You do not have permission')`);
+  await name.fill('Moon photos');
+  await name.press('Enter');
+  await overview.settings.getByRole('alert').getByText('You do not have permission').waitFor();
+  assert.deepEqual(await overview.said(), ['Saved', 'Saved']);
+  await overview.done();
+
+  const permissions = await hear(at(ASTRO, 'permissions'));
+  await permissions.settings.getByText('44 people').waitFor();
+  await pick(permissions, 'Invite', 'Moderators');
+  await bar(permissions.settings).getByRole('button', { name: 'Discard' }).click();
+  await bar(permissions.settings).waitFor({ state: 'detached' });
+  await permissions.page.waitForTimeout(100);
+  assert.deepEqual(await permissions.said(), []);
+  await pick(permissions, 'Invite', 'Moderators');
+  await bar(permissions.settings).getByRole('button', { name: 'Apply' }).click();
+  await eventually(permissions.said, ['Applied']);
+  await permissions.done();
+});
+
+check(
+  'a sheet opened with a finger has the focus, and gives it back after a choice',
+  async (view) => {
+    const at_ = await open(view, { at: at(ASTRO, 'permissions') });
+    const { page, settings, done } = at_;
+    await settings.getByText('44 people').waitFor();
+    const focused = () =>
+      page.evaluate(
+        () =>
+          document.activeElement?.getAttribute('aria-label') ??
+          document.activeElement?.getAttribute('role')
+      );
+    await settings.getByRole('button', { name: 'Invite: Everyone' }).tap();
+    const choice = page.getByRole('menuitemradio', { name: 'Admins' });
+    await choice.waitFor();
+    // What is behind it is hidden from a screen reader, and so would the focus be.
+    await eventually(focused, 'dialog');
+    await choice.tap();
+    await choice.waitFor({ state: 'detached' });
+    await eventually(focused, 'Invite: Admins');
+    await done();
+  },
+  ['phone']
+);
+
+check(
+  'a sheet whose own field takes the focus gives it back too',
+  async (view) => {
+    const { page, settings, done } = await open(view, { at: 'settings=appearance' });
+    const zone = settings.getByRole('button', { name: /^Time zone: / });
+    const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+    const field = page.getByRole('textbox', { name: 'City or offset' });
+    for (const [choice, back] of [
+      ['', 'Time zone: Same as the system'],
+      ['Africa/Accra', 'Time zone: Africa/Accra'],
+    ]) {
+      await zone.tap();
+      await field.waitFor();
+      await eventually(focused, 'City or offset');
+      if (choice) await page.getByText(choice, { exact: true }).tap();
+      else await page.keyboard.press('Escape');
+      await field.waitFor({ state: 'detached' });
+      await eventually(focused, back);
+    }
+    await done();
+  },
+  ['phone']
+);
 
 check('a room opens on its first page, a phone on its menu', async (view) => {
   const { settings, heading, phone, done } = await open(view, { at: at(ASTRO, 'menu') });

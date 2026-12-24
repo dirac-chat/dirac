@@ -9,6 +9,7 @@ import colorMXID from '../../../../util/colorMXID';
 import { selectFile } from '../../../utils/dom';
 import { bannerOf } from '../../places/profileBanner';
 import { Act } from '../controls';
+import { FocusStays } from '../FocusStays';
 import { Row } from '../rows';
 import { Problem, useAct } from '../useAct';
 import * as css from './banner.css';
@@ -44,23 +45,25 @@ export function BannerRow({ who }: { who: AccountSummary }) {
         before={<BannerFace who={who} banner={banner} />}
         under={removing.problem && <Problem>{removing.problem}</Problem>}
       >
-        <Act
-          icon={Icons.Photo}
-          label={`Change the banner of ${nameOf(who)}`}
-          disabled={removing.busy}
-          onClick={() => choose().catch(() => undefined)}
-        >
-          Change
-        </Act>
-        {banner && (
+        <FocusStays>
           <Act
-            label={`Remove the banner of ${nameOf(who)}`}
-            busy={removing.busy}
-            onClick={() => removing.run(() => setBanner())}
+            icon={Icons.Photo}
+            label={`Change the banner of ${nameOf(who)}`}
+            disabled={removing.busy}
+            onClick={() => choose().catch(() => undefined)}
           >
-            Remove
+            Change
           </Act>
-        )}
+          {banner && (
+            <Act
+              label={`Remove the banner of ${nameOf(who)}`}
+              busy={removing.busy}
+              onClick={() => removing.run(() => setBanner())}
+            >
+              Remove
+            </Act>
+          )}
+        </FocusStays>
       </Row>
       {file && <BannerBox account={who} file={file} onClose={() => setFile(undefined)} />}
     </>

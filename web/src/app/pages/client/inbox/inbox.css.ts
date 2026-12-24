@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import * as page from '../../../features/explore-rooms/explore.css';
+import { noticeWords } from '../../../features/preferences/rows.css';
 import { BUTTON, GROUP_HEADING, LINE_DISTANCE } from '../../../styles/listMeasure';
 
 /*
@@ -8,6 +9,8 @@ import { BUTTON, GROUP_HEADING, LINE_DISTANCE } from '../../../styles/listMeasur
  * width, not by the kind of device.
  */
 const compact = `(max-width: ${559 / 16}rem)`;
+/** So narrow only for its letters: a phone with much larger ones than usual. */
+const squeezed = '(max-width: 17rem)';
 const coarse = '(pointer: coarse)';
 const hairline = 'color-mix(in srgb, currentColor 10%, transparent)';
 const faint = 'color-mix(in srgb, currentColor 6%, transparent)';
@@ -41,8 +44,10 @@ export const Column = style([page.Column, { paddingTop: 0 }]);
 export const Top = style({ height: 0 });
 export const TopReach = style({ width: 1, height: toRem(200), pointerEvents: 'none' });
 
+// Its button goes below the words where there is no room beside them.
 export const Notice = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   gap: GAP,
   margin: `${GAP} 0`,
@@ -57,7 +62,11 @@ export const Notice = style({
     },
   },
 });
-export const NoticeWords = style({ flex: '1 1 0', minWidth: 0, overflowWrap: 'anywhere' });
+export const NoticeWords = style({
+  flex: noticeWords,
+  minWidth: 0,
+  overflowWrap: 'anywhere',
+});
 
 export const Nothing = style({
   display: 'flex',
@@ -67,8 +76,10 @@ export const Nothing = style({
 });
 
 // Above the messages: which of them are listed, and what is done to all that are.
+// With large letters one stands over the other.
 export const Tools = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: GAP,
@@ -76,13 +87,13 @@ export const Tools = style({
   // Before the first room as before every other.
   paddingBottom: GAP,
 });
-globalStyle(`${Tools} + ${Nothing}`, { marginTop: 0 });
+globalStyle(`${Tools} + * > ${Nothing}`, { marginTop: 0 });
 export const Which = style([
   page.Kinds,
   {
-    height: BUTTON_HEIGHT,
+    minHeight: BUTTON_HEIGHT,
     boxSizing: 'border-box',
-    '@container': { [compact]: { flex: '1 1 0' } },
+    '@container': { [compact]: { flex: `1 1 ${toRem(120)}` } },
   },
 ]);
 export const WhichOne = style([
@@ -171,6 +182,9 @@ export const RoomAct = style({
     [coarse]: { '::before': { content: '', position: 'absolute', inset: `${toRem(-6)} 0` } },
   },
 });
+// With letters so large the name of the room needs the place; the button is
+// called by its words all the same.
+globalStyle(`${RoomAct} > span`, { '@container': { [squeezed]: { display: 'none' } } });
 
 export const End = style({
   display: 'flex',
@@ -232,6 +246,8 @@ export const Under = style({
 });
 globalStyle(`${Under} > button`, { flex: '1 1 0', minWidth: 0 });
 export const GroupProblem = style([page.Problem, { padding: `${GAP} 0`, borderBottom: line }]);
+
+globalStyle('[data-item]:focus-visible', { outline: focusRing, outlineOffset: toRem(-2) });
 
 export const List = style({ listStyle: 'none', margin: 0, padding: 0 });
 export const Row = style({

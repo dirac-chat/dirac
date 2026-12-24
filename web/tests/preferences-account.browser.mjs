@@ -1016,6 +1016,10 @@ check('Escape leaves typed text alone, and leaves once it is saved', async (view
   await done();
 });
 
+/** Waits until the button of this name has the focus. */
+const focusOn = (page, name) =>
+  eventually(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')), name);
+
 check('Account: a picture is uploaded, tried again and removed', async (view) => {
   const at = await open(view, { at: 'settings=account' });
   const { page, row, done } = at;
@@ -1037,9 +1041,13 @@ check('Account: a picture is uploaded, tried again and removed', async (view) =>
   );
   // What was uploaded is not uploaded again.
   assert.equal((await asked(page, 'media.upload')).length, 1);
+  // "Try again" is gone: the keyboard goes on beside it.
+  await picture.getByRole('button', { name: 'Remove the picture of Mika Arai' }).waitFor();
+  await focusOn(page, 'Change the picture of Mika Arai');
   await picture.getByRole('button', { name: 'Remove the picture of Mika Arai' }).click();
   await eventually(async () => (await asked(page, 'profile.setAvatar')).length, 3);
   await picture.getByRole('button', { name: /^Remove/ }).waitFor({ state: 'detached' });
+  await focusOn(page, 'Change the picture of Mika Arai');
   await done();
 });
 
@@ -1247,6 +1255,7 @@ check('Account: a banner is cut out of a picture, kept and removed', async (view
   await banner.getByRole('button', { name: 'Remove the banner of Mika Arai' }).click();
   await shownBanner(banner).waitFor({ state: 'detached' });
   assert.deepEqual((await profileCalls(page)).at(-1), ['DELETE', UNSTABLE, undefined]);
+  await focusOn(page, 'Change the banner of Mika Arai');
   await done();
 });
 

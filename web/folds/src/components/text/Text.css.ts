@@ -1,3 +1,4 @@
+// Modified for Dirac.
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { config } from "../../theme/config.css";
 import { DefaultReset } from "../reset.css";
@@ -117,6 +118,18 @@ export const Text = recipe({
         fontStyle: "italic",
       },
     },
+    // Before `align`, which wins over the side set here.
+    truncate: {
+      true: {
+        overflow: "hidden",
+        whiteSpace: "nowrap",
+        textOverflow: "ellipsis",
+        // A name written from right to left is cut at its own end, not at its
+        // beginning, and stands on the side where every other name does.
+        unicodeBidi: "plaintext",
+        textAlign: ["-webkit-match-parent", "match-parent"],
+      },
+    },
     align: {
       Left: {
         textAlign: "left",
@@ -129,13 +142,6 @@ export const Text = recipe({
       },
       Justify: {
         textAlign: "justify",
-      },
-    },
-    truncate: {
-      true: {
-        overflow: "hidden",
-        whiteSpace: "nowrap",
-        textOverflow: "ellipsis",
       },
     },
     priority: {

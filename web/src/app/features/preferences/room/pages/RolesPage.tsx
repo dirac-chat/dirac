@@ -333,7 +333,7 @@ export function RolesPage() {
   );
   const draft: RoleDraft | undefined = changes.changes;
   const change = useChangeState();
-  const saving = useAct();
+  const saving = useAct('Saved');
   const used = useMemo(() => getUsedPowers(levels), [levels]);
   // A level above everyone's stands for the founders; it is no role unless it is named.
   const named = getPowers(tags).filter(
@@ -395,6 +395,7 @@ export function RolesPage() {
       </Section>
       {draft && can.stateEvent(TYPE) && (
         <SaveBar
+          changes={draft}
           saving={saving}
           held={unnamed ? 'A role needs a name first.' : undefined}
           onSave={save}

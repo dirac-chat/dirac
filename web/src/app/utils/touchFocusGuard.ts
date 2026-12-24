@@ -31,7 +31,8 @@ export const focusHolderFor = (target: Element): HTMLElement | undefined => {
   return holder;
 };
 
-const editable = (target: Element): boolean =>
+/** Whether the focus there shows a keyboard. */
+export const takesTyping = (target: Element): boolean =>
   target instanceof HTMLElement &&
   (target.isContentEditable ||
     target.tagName === 'TEXTAREA' ||
@@ -85,7 +86,7 @@ export const installTouchFocusGuard = () => {
     'focusin',
     (event) => {
       const target = event.target as Element | null;
-      if (!target || !editable(target)) return;
+      if (!target || !takesTyping(target)) return;
       const holder = focusHolderFor(target);
       if (!holder) return;
       (target as HTMLElement).blur();

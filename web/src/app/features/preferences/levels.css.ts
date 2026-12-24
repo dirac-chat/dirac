@@ -1,7 +1,7 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { faint, hairline } from './tints';
-import { narrow, pageWidth } from './width.css';
+import { narrow, pageWidth, squeezed } from './width.css';
 
 // Where the names would be squeezed beside the columns, they stand over them.
 const cramped = `${pageWidth} (max-width: ${344 / 16}rem)`;
@@ -52,6 +52,10 @@ export const GridHead = style({
   padding: `${toRem(4)} 0 ${toRem(8)}`,
   textAlign: 'center',
   opacity: 0.8,
+});
+// With large letters on a phone the words of five columns would run into one another.
+globalStyle(`${GridHead} > span`, {
+  '@container': { [squeezed]: { fontSize: '4cqi' } },
 });
 
 export const GridGroup = style({
@@ -111,6 +115,17 @@ export const Dot = style({
       background: `radial-gradient(circle, color-mix(in srgb, currentColor 48%, transparent) 0 ${toRem(
         4
       )}, transparent ${toRem(4.6)})`,
+    },
+  },
+  '@media': {
+    // A contrast theme takes the shadows that the rings are drawn with.
+    '(forced-colors: active)': {
+      border: `${toRem(1.5)} solid ButtonText`,
+      selectors: {
+        '[aria-checked=true] > &': { backgroundColor: 'Highlight' },
+        '[data-half=true] > &': { borderLeft: `${toRem(9)} solid Highlight` },
+        '[data-usual=true] > &': { borderStyle: 'double', borderWidth: toRem(4) },
+      },
     },
   },
 });

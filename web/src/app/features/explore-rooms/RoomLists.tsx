@@ -1,5 +1,6 @@
 import React, { ReactNode, RefObject, useEffect, useRef } from 'react';
 import { Icon, Icons, Spinner, Text } from 'folds';
+import { Announced } from '../../components/Announced';
 import { useClientConfig } from '../../hooks/useClientConfig';
 import { ListedRoom, Listing, countOf, countWords, matchesAsked } from './listing';
 import { Failed, WaitingRows } from './parts';
@@ -55,11 +56,16 @@ function Tools({
   );
 }
 
-function Nothing({ children }: { children: string }) {
+/** A screen reader says it: it stands there empty while there is something. */
+function Nothing({ children }: { children?: string | false }) {
   return (
-    <Text size="T400" className={css.Alone}>
-      {children}
-    </Text>
+    <Announced>
+      {children && (
+        <Text size="T400" className={css.Alone}>
+          {children}
+        </Text>
+      )}
+    </Announced>
   );
 }
 
@@ -158,9 +164,11 @@ export function ServerRooms({
         </Failed>
       )}
       {!shown && error === undefined && <WaitingRows />}
-      {data && rooms.length === 0 && next === undefined && (
-        <Nothing>{asked.term ? 'No rooms found' : nothing}</Nothing>
-      )}
+      <Nothing>
+        {data && rooms.length === 0 && next === undefined
+          ? (asked.term && 'No rooms found') || nothing
+          : undefined}
+      </Nothing>
       {rooms.length > 0 && (
         <ul className={css.List} data-dim={dim} aria-busy={dim || undefined}>
           {rooms.map((room) => {
@@ -216,7 +224,7 @@ export function SuggestedRooms({ asked, joins, onKind }: ListsProps) {
             )
           : undefined}
       </Tools>
-      {found.length === 0 && <Nothing>No rooms found</Nothing>}
+      <Nothing>{found.length === 0 && 'No rooms found'}</Nothing>
       <ul className={css.List}>
         {found.map(({ address, room }) => (
           <RoomRow

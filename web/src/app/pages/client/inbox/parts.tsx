@@ -1,4 +1,4 @@
-import React, { ReactNode, RefObject, useLayoutEffect, useRef } from 'react';
+import React, { ReactNode, RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   Icon,
   IconButton,
@@ -19,6 +19,7 @@ import { WhosePage } from '../../../components/whose-page';
 import * as page from '../../../features/explore-rooms/explore.css';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
+import { focusLost } from '../../../utils/dom';
 import * as css from './inbox.css';
 
 /** One line about the list, above it or at its end. */
@@ -178,6 +179,47 @@ const useKeptPlace = (
   return (top: number) => scrolled.set(key, top);
 };
 
+/** What stands in the list as one, by which the keyboard goes on. */
+const ITEM = '[data-item]';
+
+/**
+ * When what had the focus went from the page, or is off, the one now in the
+ * place of its row gets it, else the page's name. The row, not a button in it:
+ * the next Enter must not answer what nobody has looked at.
+ */
+const useKeptFocus = (
+  contentRef: RefObject<HTMLDivElement | null>,
+  headingRef: RefObject<HTMLHeadingElement | null>
+) => {
+  const last = useRef<{ element: HTMLElement; item?: Element; at: number }>(undefined);
+  useEffect(() => {
+    const content = contentRef.current;
+    const keep = ({ target }: FocusEvent) => {
+      if (!(target instanceof HTMLElement)) return;
+      const item = target.closest(ITEM) ?? undefined;
+      const items = Array.from(content?.querySelectorAll(ITEM) ?? []);
+      last.current = { element: target, item, at: item ? items.indexOf(item) : -1 };
+    };
+    content?.addEventListener('focusin', keep);
+    return () => content?.removeEventListener('focusin', keep);
+  }, [contentRef]);
+  useLayoutEffect(() => {
+    if (!last.current) return;
+    const { element, item, at } = last.current;
+    if (element.isConnected && !element.matches(':disabled')) return;
+    // A button that is off loses the focus only with the next picture.
+    if (!focusLost() && document.activeElement !== element) return;
+    last.current = undefined;
+    const items = Array.from(contentRef.current?.querySelectorAll<HTMLElement>(ITEM) ?? []);
+    const next =
+      item && (items.find((one) => one === item) ?? items[Math.min(at, items.length - 1)]);
+    const target = next ?? headingRef.current;
+    if (!target) return;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  });
+};
+
 /** A page beside the Home list: its name in the top line, and one column under it. */
 export function InboxPage({
   title,
@@ -198,7 +240,9 @@ export function InboxPage({
   const setMobileNavOpen = useSetMobileNavOpen();
   const contentRef = useRef<HTMLDivElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const keepPlace = useKeptPlace(scrollRef, contentRef);
+  useKeptFocus(contentRef, headingRef);
   return (
     <Page>
       <div className={page.Frame}>
@@ -210,7 +254,7 @@ export function InboxPage({
           ) : (
             <Icon src={icon} size="200" />
           )}
-          <Text as="h1" size={phone ? 'H4' : 'H3'} truncate className={page.Title}>
+          <Text as="h1" ref={headingRef} size={phone ? 'H4' : 'H3'} truncate className={page.Title}>
             {title}
           </Text>
           <div className={css.HeaderEnd}>

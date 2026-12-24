@@ -22,7 +22,7 @@ const textOf = (content: Content | undefined, key: string): string => {
 function NameRow() {
   const { room, who, can, what } = useRoomHere();
   const change = useChangeState();
-  const saving = useAct();
+  const saving = useAct('Saved');
   const content = useStateContent(StateEvent.RoomName);
   const name = textOf(content, 'name');
   return (
@@ -47,7 +47,7 @@ function NameRow() {
 function TopicRow() {
   const { room, who, can, what } = useRoomHere();
   const change = useChangeState();
-  const saving = useAct();
+  const saving = useAct('Saved');
   const content = useStateContent(StateEvent.RoomTopic);
   const topic = textOf(content, 'topic');
   if (!can.stateEvent(StateEvent.RoomTopic)) {

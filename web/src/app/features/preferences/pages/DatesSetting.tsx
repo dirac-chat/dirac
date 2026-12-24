@@ -10,7 +10,8 @@ import {
 } from '../../../utils/timeZones';
 import { Option, Pick, PickFromMany, TextValue } from '../controls';
 import { Row } from '../rows';
-import { useSetting } from '../../../state/preferences';
+import { useSay } from '../said';
+import { settings, useSetting } from '../../../state/preferences';
 import { MAX_TEXT } from '../../../state/preferences/table';
 import * as css from './appearance.css';
 
@@ -40,6 +41,7 @@ export function DatesSetting({ now }: { now: number }) {
   const [choseOwn, setOwn] = useState(false);
   const own = choseOwn || !usual;
   const [typed, setTyped] = useState(format);
+  const say = useSay();
   // Another window may change it while this page is open.
   useEffect(() => setTyped(format), [format]);
   const show = (pattern: string) => inZone(now, timeZone || undefined).format(pattern);
@@ -60,7 +62,12 @@ export function DatesSetting({ now }: { now: number }) {
               problem={problem}
               note={!problem && `Shows as ${show(wanted)}`}
               onChange={setTyped}
-              onSave={(pattern) => !problem && setFormat(pattern)}
+              onSave={(pattern) => {
+                if (problem) return;
+                setFormat(pattern);
+                // The page itself says so of what the device could not keep.
+                if (settings.device.keepsAll) say('Saved');
+              }}
             />
             <dl className={css.Tokens}>
               {PARTS.map(([token, words]) => (

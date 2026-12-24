@@ -4,7 +4,15 @@ import { Icon, Icons, Text } from 'folds';
 import { UnreadBadge } from '../../components/unread-badge';
 import { Doing, Problem, useAct } from '../preferences/useAct';
 import { EntryMenu } from './EntryMenu';
-import { Arrows, EntryFace, Grip, JoinAct, MemberCount, SuggestedTag } from './EntryParts';
+import {
+  Arrows,
+  EntryFace,
+  Grip,
+  JoinAct,
+  MemberCount,
+  SuggestedTag,
+  useJoinedFocus,
+} from './EntryParts';
 import { Topic } from '../../components/topic';
 import { usePageActs } from './pageActs';
 import { Entry, sameEntry } from './view';
@@ -64,8 +72,10 @@ export const EntryRow = memo(
     const { roomId, parentId, name, topic, standing, unread, mentioned, talking } = entry;
     const what = { roomId, from: parentId, group: false };
     const unseen = standing === 'unseen';
+    const place = useJoinedFocus<HTMLLIElement>(standing === 'joined', doing);
     return (
       <li
+        ref={place}
         className={css.Row}
         data-row={roomId}
         data-standing={standing}

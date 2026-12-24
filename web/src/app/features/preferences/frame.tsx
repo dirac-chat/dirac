@@ -22,9 +22,12 @@ import { NavItem } from '../../components/nav';
 import { Page, PageHeader } from '../../components/page';
 import { PopOut } from '../../components/popout';
 import { nameOf } from '../../pages/client/sidebar/AccountRail';
+import { focusLost } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import { RadioGroup, radioTab } from './controls';
 import { AccountFace } from './faces';
+import { LastUsedProvider, useKeepLastUsed } from './lastUsed';
+import { Saying } from './said';
 import * as rows from './rows.css';
 import * as css from './frame.css';
 
@@ -245,15 +248,7 @@ export function WhoseIcon({ icon, children }: { icon: IconSrc; children: ReactNo
 /** How far down each page was, by its history entry: Back returns to that. */
 const scrolledTo = new Map<string, number>();
 
-/** One page of settings: its name, whose it is, the way out, and its sections. */
-export function SettingsPage({
-  name,
-  whose,
-  back,
-  onMenu,
-  onClose,
-  children,
-}: {
+type SettingsPageProps = {
   name: string;
   whose?: ReactNode;
   /** The page whose link led here. */
@@ -261,27 +256,42 @@ export function SettingsPage({
   onMenu: () => void;
   onClose: () => void;
   children: ReactNode;
+};
+
+function PageFrame({
+  said,
+  name,
+  whose,
+  back,
+  onMenu,
+  onClose,
+  children,
+}: SettingsPageProps & {
+  /** What a screen reader is told. */
+  said: ReactNode;
 }) {
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const { key } = useLocation();
   const scroll = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const { last, keep } = useKeepLastUsed();
   const entry = useRef(key);
   entry.current = key;
   useLayoutEffect(() => {
     const top = scrolledTo.get(entry.current);
     if (top && scroll.current) scroll.current.scrollTop = top;
   }, []);
-  // The menu it was chosen from is out of reach under it: a screen reader
-  // goes on from the page's name.
+  // The menu it was chosen from is out of reach under it, or it took the place
+  // of the page with the button that led here: a screen reader goes on from
+  // the page's name.
   useEffect(() => {
-    if (phone) heading.current?.focus({ preventScroll: true });
+    if (phone || focusLost()) heading.current?.focus({ preventScroll: true });
   }, [phone]);
 
   return (
     <Page className={rows.Fill}>
       <PageHeader
-        className={phone ? undefined : rows.Top}
+        className={phone ? css.PhoneTop : rows.Top}
         style={phone ? { padding: `0 ${config.space.S300} 0 ${config.space.S100}` } : undefined}
       >
         <div className={css.Header}>
@@ -301,6 +311,7 @@ export function SettingsPage({
             >
               {name}
             </Text>
+            {said}
           </div>
           {whose}
           {!phone && (
@@ -322,6 +333,8 @@ export function SettingsPage({
           hideTrack
           visibility="Hover"
           data-testid="settings-page"
+          onClickCapture={keep}
+          onInputCapture={keep}
           onScroll={(evt) => {
             if (evt.target === evt.currentTarget) {
               scrolledTo.set(entry.current, evt.currentTarget.scrollTop);
@@ -337,10 +350,15 @@ export function SettingsPage({
                 </Text>
               </button>
             )}
-            {children}
+            <LastUsedProvider value={last}>{children}</LastUsedProvider>
           </div>
         </Scroll>
       </Box>
     </Page>
   );
+}
+
+/** One page of settings: its name, whose it is, the way out, and its sections. */
+export function SettingsPage(props: SettingsPageProps) {
+  return <Saying>{(said) => <PageFrame {...props} said={said} />}</Saying>;
 }

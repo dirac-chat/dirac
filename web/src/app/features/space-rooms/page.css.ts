@@ -1,7 +1,7 @@
 import { createVar, globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { diracColor } from '../../../colors.css';
-import { GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
+import { BUTTON, GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
 import { pageWidth } from '../preferences/width.css';
 import { faint, hairline } from '../preferences/tints';
 import * as frame from '../preferences/frame.css';
@@ -17,6 +17,8 @@ export { Spoken } from '../../styles/Text.css';
 /** A page as narrow as a phone's, also beside the room list of a small window. */
 const compact = `${pageWidth} (max-width: ${559 / 16}rem)`;
 const roomy = `${pageWidth} (min-width: ${560 / 16}rem)`;
+/** So narrow only for its letters: a phone with much larger ones than usual. */
+const squeezed = `${pageWidth} (max-width: 17rem)`;
 const coarse = '(pointer: coarse)';
 
 /** What only a page of one of the two widths shows. */
@@ -38,7 +40,21 @@ export const Body = style([
     '@container': { [compact]: { selectors: { '&&': { paddingTop: config.space.S400 } } } },
   },
 ]);
-export const TopPhone = style({ padding: `0 ${config.space.S200} 0 ${config.space.S100}` });
+export const TopPhone = style({
+  padding: `0 ${config.space.S200} 0 ${config.space.S100}`,
+  '@container': { [squeezed]: { paddingRight: config.space.S100 } },
+});
+// The buttons give the name of the page some of their width, never a finger's.
+globalStyle(`${TopPhone} > *`, { '@container': { [squeezed]: { gap: config.space.S100 } } });
+globalStyle(`${TopPhone} h1`, { '@container': { [squeezed]: { fontSize: toRem(15) } } });
+globalStyle(`${TopPhone} button[aria-label]`, {
+  '@container': { [squeezed]: { width: `max(44px, ${toRem(28)})`, flexShrink: 0 } },
+});
+// "Done" has words, and takes the place of whose page it is: that was there
+// until "Arrange" was pressed.
+globalStyle(`${TopPhone}:has([data-arrange-act]) [data-testid="page-account"]`, {
+  '@container': { [squeezed]: { display: 'none' } },
+});
 export const PageName = style({ minWidth: 0, flex: '1 1 auto' });
 export const PageIcon = style({ flexShrink: 0 });
 
@@ -129,6 +145,7 @@ export const Find = style([
   frame.SearchField,
   {
     flex: '1 1 0',
+    minWidth: 0,
     selectors: { '&&': { height: toRem(36), borderRadius: config.radii.R400 } },
     '@media': { [coarse]: { selectors: { '&&': { height: toRem(44) } } } },
   },
@@ -167,6 +184,10 @@ export const GroupHead = style({
   margin: 0,
   boxShadow: `inset 0 -1px ${hairline}`,
   selectors: { '&[data-dragged=true]': { zIndex: 2, opacity: 0.9 } },
+  // The buttons go below the name, which has the first line to itself.
+  '@container': {
+    [squeezed]: { height: 'auto', minHeight: toRem(GROUP_HEADING + LINE), flexWrap: 'wrap' },
+  },
 });
 export const GroupName = style({
   display: 'flex',
@@ -186,6 +207,7 @@ export const GroupHeading = style({
   display: 'flex',
   margin: 0,
   font: 'inherit',
+  '@container': { [squeezed]: { flexBasis: '100%', minHeight: toRem(BUTTON) } },
 });
 export const GroupTitle = style({ minWidth: 0, display: 'flex' });
 // Darker under the pointer, which is all that shows there; a finger leaves no
@@ -248,12 +270,22 @@ export const RowText = style({
   flexDirection: 'column',
   gap: 1,
 });
+globalStyle(Row, { '@container': { [squeezed]: { columnGap: toRem(6) } } });
+// Where the letters leave the name no room, "Join" and the arrows go below it.
+const closed = `${Row}[data-opens=false]`;
+globalStyle(closed, { '@container': { [squeezed]: { flexWrap: 'wrap' } } });
+globalStyle(`${closed} > ${RowText}`, { '@container': { [squeezed]: { flexBasis: toRem(100) } } });
+globalStyle(`${closed} > ${RowText} ~ :last-child`, {
+  '@container': { [squeezed]: { marginLeft: 'auto' } },
+});
 export const RowTitle = style({
   display: 'flex',
   alignItems: 'center',
   gap: config.space.S200,
   minWidth: 0,
   minHeight: toRem(22),
+  // The name keeps the first line, before "Suggested".
+  '@container': { [squeezed]: { flexWrap: 'wrap' } },
 });
 export const RowName = style({
   minWidth: 0,
@@ -264,6 +296,8 @@ export const RowName = style({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+  // Cut at its own end, whichever way it is written.
+  unicodeBidi: 'plaintext',
   selectors: { '&[data-unread=true]': { fontWeight: config.fontWeight.W700 } },
 });
 // The whole row opens the room; what else stands in it lies above this.
@@ -347,6 +381,33 @@ export const ArrowDown = style([
   { '::before': { inset: `${toRem(-9)} ${toRem(-13)} ${toRem(-9)} ${toRem(-5)}` } },
 ]);
 globalStyle(`${Arrows} [aria-disabled="true"]`, { opacity: 0.35, cursor: 'default' });
+// The arrows and the grip take more than "Join": what stands beside the name
+// goes below it already with letters a little larger.
+const tight = `${pageWidth} (max-width: 22rem)`;
+globalStyle(`${Row}:has(${Arrows}) ${RowTitle}`, {
+  '@container': { [tight]: { flexWrap: 'wrap' } },
+});
+globalStyle(`${GroupHead}:has(${Arrows})`, {
+  '@container': {
+    [tight]: {
+      height: 'auto',
+      minHeight: toRem(GROUP_HEADING + LINE),
+      padding: `${toRem(6)} 0 ${toRem(6 + LINE)}`,
+      flexWrap: 'wrap',
+    },
+  },
+});
+globalStyle(`${GroupHead} > ${Arrows}`, { marginLeft: 'auto' });
+// On the line of the grip, however long the name is.
+globalStyle(`${GroupHead}:has(${Arrows}) > ${GroupHeading}`, {
+  '@container': {
+    [tight]: {
+      flex: '0 1 auto',
+      maxWidth: `calc(100% - ${toRem(28)})`,
+      minHeight: toRem(BUTTON),
+    },
+  },
+});
 
 export const Grip = style({
   position: 'relative',

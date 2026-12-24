@@ -192,6 +192,24 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Screen readers and the keyboard
 
 - The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
+- With a contrast theme of Windows, every switch shows whether it is on. All had the same tick, on or off, and the table of what notifies you was empty. What is chosen in a list, a menu or a row of buttons has a frame, and so do buttons, text fields and dialogs. The frame of what has the focus is thicker. What an empty search field is for is no longer written twice in it, one over the other.
+- On a phone with large letters, a notice such as "Notifications could not be loaded" is read in lines, with its button below. It stood in a column one letter wide. "Mark all as read" and the choices of Explore Rooms no longer reach past the edge of the screen.
+- On a phone with large letters, rooms marked "Suggested" or "Space" and the groups in Browse Rooms and Explore Rooms have their names. Nothing was left of them beside the label or the button. So do those one arranges, already with letters a little larger. The rooms in Notifications have theirs too.
+- On a phone with large letters, Message Search can be read: the filters no longer lie over one another, the title no longer lies over the way back, and every result says who wrote it.
+- On a phone with large letters, a page of the settings says under its name whether it is for everyone or only for you, and for which account. One letter was left of that beside a name that was cut too.
+- On a phone with large letters, a menu that opens from below fits the screen: the beginning of every time zone was outside it. The names over the columns of what notifies you in a room no longer run into one another.
+- Whoever asked their system for less motion no longer has the menus of a phone slide over the whole screen, nor dialogs and tips move in.
+- A name in Arabic, Hebrew or another script that runs from the right is cut at its end where it is too long. Its beginning was cut off, so that rooms could not be told apart.
+- Who is online, away or offline shows by the shape of the dot too: a full dot, a moon and a ring. Only the color told it.
+- The keyboard goes on from where it was after "Arrange", "Done" or a move that was refused in Browse Rooms, and after the list of members is closed. It started over at the top of the window.
+- A switch in the settings keeps the focus of the keyboard while your homeserver is told, the button beside it has it once "Remove" or "Try again" of a picture is gone, and a page such as "Roles" or "Indexed Rooms" is read out when it opens. The focus was lost.
+- A screen reader says how many people your homeserver found when you look for someone in New chat or Invite people. It said something only when nobody was found.
+- Notifications and Invites: once a room is marked as read or an invitation is declined, the keyboard goes on at the next one instead of at the top of the window. That nothing is left is read out.
+- After "Join" in Explore Rooms and Browse Rooms, the keyboard stays at the room, so that Enter opens it. A screen reader says when a search in Explore Rooms finds nothing.
+- After "Save", "Apply" or "Discard" in the settings, the keyboard goes back to what was changed.
+- A screen reader says "Saved" or "Applied" once a change in the settings that you confirm with a button is kept.
+- A screen reader says whose profile it is when the card of a person opens. It said only "Profile".
+- On phones and tablets, a screen reader and the keyboard go into a sheet that opens at the bottom, and back to what opened it once you have chosen something or closed it. So they do with a page that fills the screen. They started over at the top.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 
