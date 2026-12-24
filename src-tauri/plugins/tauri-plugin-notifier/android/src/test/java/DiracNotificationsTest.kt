@@ -199,4 +199,14 @@ class DiracNotificationsTest {
     assertFalse("$tags", "room|$account|late" in tags)
     assertTrue("$tags", "room|$account|1" in tags)
   }
+
+  @Test
+  fun aGroupIsDatedByItsNewestMessage() {
+    post(message("a", "one", now - 8 * hour))
+    post(message("b", "two", now - 9 * hour))
+    val summary = listed("summary|$account")
+    assertEquals(now - 8 * hour, summary.`when`)
+    assertEquals("on a lock screen too", now - 8 * hour, summary.publicVersion.`when`)
+    assertEquals(now - 9 * hour, room("b").publicVersion.`when`)
+  }
 }

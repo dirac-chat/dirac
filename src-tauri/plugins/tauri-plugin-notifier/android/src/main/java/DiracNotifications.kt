@@ -706,6 +706,19 @@ object DiracNotifications {
     }
   }
 
+  /** A room's notification as a lock screen shows it that hides what is private. */
+  private fun hiding(
+    context: Context, channel: String, account: String, title: String, unread: Int, time: Long, open: PendingIntent,
+  ): Notification = NotificationCompat.Builder(context, channel)
+    .setSmallIcon(R.drawable.dirac_notification)
+    .setContentTitle(title)
+    .setContentText(Unread.words(unread))
+    .setNumber(unread)
+    .setWhen(time)
+    .setGroup(group(account))
+    .setContentIntent(open)
+    .build()
+
   /** By what a room's messages are ordered: the time shown can differ ([MessageTime], [pictured]). */
   private fun sentAt(message: NotificationCompat.MessagingStyle.Message) =
     message.extras.getLong(EXTRA_SENT, message.timestamp)
@@ -796,14 +809,9 @@ object DiracNotifications {
     val channel = standingChannel ?: ownChannel
 
     val unread = Unread.of(request.optInt("unread", 1), style.messages.size)
-    val public = NotificationCompat.Builder(context, channel)
-      .setSmallIcon(R.drawable.dirac_notification)
-      .setContentTitle(title)
-      .setContentText(Unread.words(unread))
-      .setNumber(unread)
-      .setGroup(group(account))
-      .setContentIntent(tap(context, tag, "room", account, room, latestEvent))
-      .build()
+    val latestTime = style.messages.maxOf { it.timestamp }
+    val open = tap(context, tag, "room", account, room, latestEvent)
+    val public = hiding(context, channel, account, title, unread, latestTime, open)
     val notification = NotificationCompat.Builder(context, channel)
       .setSmallIcon(R.drawable.dirac_notification)
       .setStyle(style)
@@ -818,7 +826,7 @@ object DiracNotifications {
       .setContentTitle(title)
       .setContentText(latest.text)
       .setNumber(unread)
-      .setWhen(style.messages.maxOf { it.timestamp })
+      .setWhen(latestTime)
       .setShowWhen(true)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setSubText(label)
@@ -826,7 +834,7 @@ object DiracNotifications {
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(public)
       .setGroup(group(account))
-      .setContentIntent(tap(context, tag, "room", account, room, latestEvent))
+      .setContentIntent(open)
       .setAutoCancel(true)
       // A replacement changes what is shown; it is not news.
       .setSilent(replaces || standingChannel != null)
@@ -835,7 +843,7 @@ object DiracNotifications {
     makeRoom(context, listed, tag, ID_ROOM, account)
     if (!send(context, tag, ID_ROOM, notification)) return false
     // The room's notification shows without its group's summary too.
-    postSummary(context, account, accountName, channel, tag, title)
+    postSummary(context, account, accountName, channel, tag, title, notification.`when`)
     return true
   }
 
@@ -876,7 +884,7 @@ object DiracNotifications {
       .build()
     standing(context)?.let { makeRoom(context, it, tag, ID_INVITES, account) }
     if (!send(context, tag, ID_INVITES, notification)) return false
-    postSummary(context, account, accountName, channel, tag, "Invitations")
+    postSummary(context, account, accountName, channel, tag, "Invitations", notification.`when`)
     return true
   }
 
@@ -918,14 +926,19 @@ object DiracNotifications {
     return send(context, tag, ID_SIGN_IN, builder.build())
   }
 
-  /** The account's group: its name, and its rooms in the collapsed view. */
-  private fun postSummary(context: Context, account: String, accountName: String, channel: String, posted: String, title: CharSequence) {
+  /**
+   * The account's group: its name, and its rooms in the collapsed view. It
+   * is dated as the newest in it. `time`: that of the one just posted.
+   */
+  private fun postSummary(
+    context: Context, account: String, accountName: String, channel: String, posted: String, title: CharSequence, time: Long,
+  ) {
     // The notification just posted may not be listed yet.
-    val lines = listOf(title) + members(context, account)
-      .filter { it.tag != posted }
-      // The room's own name: the title Android shows for a conversation
-      // also names the sender.
-      .mapNotNull { it.notification.extras.getString(EXTRA_PUBLIC_NAME) }
+    val others = members(context, account).filter { it.tag != posted }
+    val newest = (others.map { it.notification.`when` } + time).max()
+    // The room's own name: the title Android shows for a conversation also
+    // names the sender.
+    val lines = listOf(title) + others.mapNotNull { it.notification.extras.getString(EXTRA_PUBLIC_NAME) }
     val inbox = NotificationCompat.InboxStyle().setSummaryText(accountName)
     lines.take(KEEP_MESSAGES).forEach { inbox.addLine(it) }
     val tag = summaryTag(account)
@@ -936,6 +949,7 @@ object DiracNotifications {
       .setSmallIcon(R.drawable.dirac_notification)
       .setContentTitle(rooms.take(3).joinToString(", ") + if (rooms.size > 3) ", +${rooms.size - 3}" else "")
       .setContentText(if (rooms.size > 1) "${rooms.size} conversations" else "New message")
+      .setWhen(newest)
       .setGroup(group(account))
       .setGroupSummary(true)
       .build()
@@ -943,6 +957,7 @@ object DiracNotifications {
       .setSmallIcon(R.drawable.dirac_notification)
       .setContentTitle(accountName)
       .setSubText(accountName)
+      .setWhen(newest)
       .setStyle(inbox)
       .setGroup(group(account))
       .setGroupSummary(true)
