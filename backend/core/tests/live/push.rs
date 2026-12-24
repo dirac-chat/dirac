@@ -959,6 +959,8 @@ async fn a_name_that_two_members_have_is_told_with_the_id() {
         .request::<p::RoomCreate>(Some(&bob), CreateRoomParams { request })
         .await
         .room_id;
+    // The creator's own sync can bring the room after the other one joined.
+    joined_in_list(&mut bob_ui, &bob, &room).await;
     join(&mut ui, &alice, &room).await;
     until_sync(&mut ui, &alice, "running").await;
     let members = ui
