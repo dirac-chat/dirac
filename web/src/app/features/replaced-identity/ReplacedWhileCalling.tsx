@@ -28,7 +28,11 @@ function Line({ roomId, userIds }: { roomId: string; userIds: string[] }) {
           filled
           style={{ color: color.Warning.Main, flexShrink: 0 }}
         />
-        <Box direction="Column" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+        {/* However large the letters are, most of the window stays the call's. */}
+        <Box
+          direction="Column"
+          style={{ minWidth: 0, maxHeight: '30vh', overflowY: 'auto', overflowWrap: 'anywhere' }}
+        >
           <Text size="T300">
             {names.length === 1
               ? `${names[0]}’s verified identity has changed. Dirac is holding back new call keys, so they may stop seeing or hearing you. Share Anyway marks them as unverified in every room and may also share pending messages and room history.`
