@@ -45,6 +45,8 @@ export type Upload = {
 type Editing = {
   /** What is changed and not saved. */
   draft?: PackDraft;
+  /** What of it is being saved. */
+  sent?: PackDraft;
   /** What was saved last, shown until something newer than `over` is told. */
   saved?: { content: PackContent; over: PackContent };
   uploads: Upload[];
@@ -107,7 +109,8 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
     (next: (now: Editing) => Editing) =>
       setEditings((all) => {
         const now = next(all[key] ?? NOTHING);
-        if (now.draft || now.saved || now.uploads.length > 0) return { ...all, [key]: now };
+        if (now.draft || now.sent || now.saved || now.uploads.length > 0)
+          return { ...all, [key]: now };
         return Object.fromEntries(Object.entries(all).filter(([other]) => other !== key));
       }),
     [setEditings, key]
@@ -123,7 +126,8 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
       clear();
       update((now) => {
         const changed = next(now.draft ?? latest.current.untouched);
-        return { ...now, draft: isChanged(changed) ? changed : undefined };
+        // Taking back what is being saved is a change for the next time.
+        return { ...now, draft: now.sent || isChanged(changed) ? changed : undefined };
       });
     },
     [update, clear]
@@ -266,16 +270,28 @@ export const usePackEditing = (key: string, content: PackContent, place: PackPla
 
   const save = () =>
     saving.run(async () => {
-      const current = (await place.read()) ?? {};
-      const merged = mergePackChanges(draft.base, contentOf(draft), current);
-      assertPackEventSize(merged);
-      await place.write(merged);
-      // What was changed meanwhile, here or after leaving the page, waits for the next save.
-      update((now) => ({
-        ...now,
-        draft: leftOf(now.draft, draft),
-        saved: { content: merged, over: content },
-      }));
+      update((now) => ({ ...now, sent: draft }));
+      const over = (now: Editing) => (now.sent === draft ? undefined : now.sent);
+      try {
+        const current = (await place.read()) ?? {};
+        const merged = mergePackChanges(draft.base, contentOf(draft), current);
+        assertPackEventSize(merged);
+        await place.write(merged);
+        // What was changed meanwhile, here or after leaving the page, waits for the next save.
+        update((now) => ({
+          ...now,
+          draft: leftOf(now.draft, draft),
+          sent: over(now),
+          saved: { content: merged, over: content },
+        }));
+      } catch (error) {
+        update((now) => ({
+          ...now,
+          draft: now.draft && isChanged(now.draft) ? now.draft : undefined,
+          sent: over(now),
+        }));
+        throw error;
+      }
     });
   const discard = useCallback(() => {
     clear();

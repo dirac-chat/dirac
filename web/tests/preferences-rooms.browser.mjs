@@ -1299,6 +1299,32 @@ check(
   }
 );
 
+check('Emojis of a room: a change taken back while it is saved waits too', async (view) => {
+  const { page, settings, done } = await open(view, {
+    at: at(ASTRO, 'emojis', '&settingsPack=sky'),
+  });
+  const name = settings.getByRole('textbox', { name: 'Name of the pack' });
+  const before = await name.inputValue();
+  await name.fill('Night watchers');
+  await inWorld(page, `world.backend.hold((method) => method === 'room.setState')`);
+  await settings.getByRole('button', { name: 'Save', exact: true }).click();
+  await eventually(async () => (await setBy(page, PACK)).length, 1);
+  await settings.getByRole('button', { name: 'Back to Emojis & Stickers' }).click();
+  await settings.getByRole('button', { name: `Edit ${before}` }).click();
+  await name.fill(before);
+  await inWorld(page, 'world.backend.letGo()');
+  await eventually(
+    async () => (await state(page, ASTRO, PACK, 'sky')).pack.display_name,
+    'Night watchers'
+  );
+  await bar(settings).waitFor();
+  assert.equal(await name.inputValue(), before);
+  await settings.getByRole('button', { name: 'Save', exact: true }).click();
+  await bar(settings).waitFor({ state: 'detached' });
+  assert.equal((await state(page, ASTRO, PACK, 'sky')).pack.display_name, before);
+  await done();
+});
+
 check('Emojis of a room: a right that is lost keeps what was typed from going', async (view) => {
   const { page, settings, done } = await open(view, {
     at: at(ASTRO, 'emojis', '&settingsPack=sky'),
