@@ -55,8 +55,10 @@ import {
   PlaceAnchor,
   SEARCH_KEEP_MS,
   keepPlace,
+  newSearchStart,
   placeKey,
   placeOf,
+  takeSearchStart,
   topRow,
   writeCursor,
 } from '../../message-search/searchPlace';
@@ -207,8 +209,6 @@ type MergedSearchProps = {
    * invites a search.
    */
   asPage?: boolean;
-  /** Raised when the same search is asked again: it is read anew. */
-  again?: number;
 };
 
 /**
@@ -296,7 +296,6 @@ export function MergedSearch({
   onClose,
   onFullPage,
   asPage = false,
-  again = 0,
 }: MergedSearchProps) {
   const account = useAccount();
   const roomStore = useRooms();
@@ -473,7 +472,11 @@ export function MergedSearch({
   // in memory (Back to a room whose address holds the search): as it was,
   // without a fetch. Decided once, as it mounts.
   const thisPlace = placeKey(account, slot, `merged:${location.pathname}`, params);
+  // A search a person started (Enter, on whatever words) is read anew from its
+  // top, once; the way back to its entry is none.
+  const started = newSearchStart(location.state);
   const [restored] = useState(() => {
+    if (started !== undefined) return undefined;
     const kept = placeOf(thisPlace);
     return kept && current.size > 0
       ? { ...kept, keys: [hashKey(encryptedKey), hashKey(publicKey)] }
@@ -571,6 +574,8 @@ export function MergedSearch({
   const decided = searchDecided(ready, indexState, encryptedRooms.length, indexUsable);
   const failedSides = sides.map((side, index) => on[index] && side.isError);
   const loading = sides.some((side, index) => on[index] && side.isFetching);
+  const loadingNow = useRef(loading);
+  loadingNow.current = loading;
 
   // Into the store, before the browser paints: the rows released, the words
   // to highlight, what each search said of itself, and up to which change
@@ -709,13 +714,26 @@ export function MergedSearch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [released, shownVersion, loading, loadedPages, scrollRef, stale]);
 
-  // The same search asked again (Enter on the same words): read anew, a
-  // search still loading going on, from its top; a place still being
-  // restored is given up. The rows stay: the answers are merged into them.
-  const lastAgain = useRef(again);
-  useEffect(() => {
-    if (lastAgain.current === again) return;
-    lastAgain.current = again;
+  // Started again on the same words: read anew, a search still loading going
+  // on, from its top; a place still being restored is given up. The rows
+  // stay: the answers are merged into them. A list that just mounted, and
+  // other words, read by themselves.
+  const startedPlace = useRef<string | undefined>(undefined);
+  const lastPlace = useRef<string | undefined>(undefined);
+  // The answers to a search started come in at the top of the list, where it
+  // begins, until the last one is there or one looks elsewhere in it.
+  const fromTop = useRef(false);
+  useLayoutEffect(() => {
+    const same = lastPlace.current === thisPlace;
+    lastPlace.current = thisPlace;
+    if (started === undefined) {
+      if (!same) startedPlace.current = undefined;
+      return;
+    }
+    takeSearchStart(started);
+    startedPlace.current = thisPlace;
+    fromTop.current = true;
+    if (!same) return;
     cursor.current = undefined;
     stopHold.current?.();
     holding.current = false;
@@ -725,7 +743,7 @@ export function MergedSearch({
     if (encryptedOn) encrypted.refetch({ cancelRefetch: false });
     if (publicOn) homeserver.refetch({ cancelRefetch: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [again]);
+  }, [started, thisPlace]);
 
   /** The row the list keeps where it stands on the screen as rows come in. */
   const heldRow = useRef<PlaceAnchor | undefined>(undefined);
@@ -763,6 +781,7 @@ export function MergedSearch({
     };
     const onScroll = () => {
       placeNow.current = { scrollTop: scroll.scrollTop, anchor: topRow(scroll) };
+      if (scroll.scrollTop > 8) fromTop.current = false;
       if (!holding.current) heldRow.current = rowToHold(scroll);
       clearTimeout(timer);
       timer = setTimeout(settled, CURSOR_SETTLE_MS);
@@ -801,7 +820,9 @@ export function MergedSearch({
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return;
-    const anchor = heldRow.current;
+    const atTop = fromTop.current && scroll.scrollTop <= 8 && !pointedRow.current;
+    if (!loadingNow.current) fromTop.current = false;
+    const anchor = atTop ? undefined : heldRow.current;
     if (placedStore.current === shown && anchor && !holding.current) {
       const row = rowOf(scroll, anchor.eventId);
       if (row) {
@@ -854,7 +875,7 @@ export function MergedSearch({
     stopHold.current?.();
     const scroll = scrollRef.current;
     if (!scroll) return;
-    const kept = placeOf(thisPlace);
+    const kept = startedPlace.current === thisPlace ? undefined : placeOf(thisPlace);
     if (kept) {
       holding.current = true;
       stopHold.current = holdPlace(scroll, kept.scrollTop, kept.anchor, () => {

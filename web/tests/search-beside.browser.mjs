@@ -472,6 +472,46 @@ const run = async () => {
   });
   step('reload: same search, same row', { topBefore });
 
+  // The same words again are a new search: what was written since is found,
+  // by the homeserver and by this device's index, and so it is after the
+  // search was closed.
+  const ask = async (words) => {
+    await bar().click();
+    await bar().fill(words);
+    await bar().press('Enter');
+    await column.waitFor(PATIENCE);
+  };
+  /** Asked again a few times at most: both searches index a moment later. */
+  const findsAgain = async (ids, first = async () => undefined) => {
+    let seen = [];
+    await eventually(
+      async () => {
+        await first();
+        await ask('compass');
+        await p.waitForTimeout(2_000);
+        seen = await rowIds();
+        return ids.every((id) => seen.includes(id));
+      },
+      { timeout: 60_000, every: 1_000 }
+    ).catch(() => {
+      throw new Error(`asked again: ${JSON.stringify(seen)} without all of ${ids}`);
+    });
+  };
+  const compass = async (word) => [
+    await friend.send(deck, `compass ${word} deck`),
+    await friend.send(cabin, `compass ${word} cabin`),
+  ];
+  const firstCompass = await compass('one');
+  await findsAgain(firstCompass);
+  const secondCompass = await compass('two');
+  await findsAgain([...firstCompass, ...secondCompass]);
+  const thirdCompass = await compass('three');
+  await findsAgain([...firstCompass, ...secondCompass, ...thirdCompass], async () => {
+    await column.getByRole('button', { name: 'Close the search' }).first().click();
+    await column.waitFor({ state: 'detached', ...PATIENCE });
+  });
+  step('the same words again find what is new');
+
   // Every filter of the full-page search, beside the room too, over the
   // whole list: in the space (both searches), in the room that is not
   // encrypted (the homeserver's search, held to the filters here) and in
@@ -567,9 +607,10 @@ const run = async () => {
   };
   const shownBeacons = async () => (await rowIds()).filter((id) => everyBeacon.includes(id)).sort();
   /** The rows the list settles on: asked again while the homeserver indexes what is new. */
-  const expectRows = async (what, query, expected) => {
+  const expectRows = async (what, expected) => {
     const want = [...expected].sort();
     let seen = [];
+    let misses = 0;
     await eventually(
       async () => {
         await column.waitFor(PATIENCE);
@@ -577,12 +618,13 @@ const run = async () => {
         await scrollColumn('end');
         seen = await shownBeacons();
         if (JSON.stringify(seen) === JSON.stringify(want)) return true;
-        // Closed and opened again: both searches read anew.
-        await p.evaluate((hash) => {
-          window.location.hash = hash;
-        }, await roomPath());
-        await column.waitFor({ state: 'detached', ...PATIENCE });
-        await searchFor(query);
+        // Once its first answer had the time to come, Enter on the same
+        // search: both searches read anew.
+        misses += 1;
+        if (misses > 1) {
+          await bar().click();
+          await bar().press('Enter');
+        }
         await p.waitForTimeout(1_500);
         return false;
       },
@@ -598,7 +640,7 @@ const run = async () => {
     ['encrypted room', { rooms: cabin }, [cabin]],
   ];
   await searchFor({});
-  await expectRows('every beacon', {}, everyBeacon);
+  await expectRows('every beacon', everyBeacon);
   for (let index3 = 0; index3 < SCOPES.length; index3 += 1) {
     const [scopeName, scopeQuery, scopeRooms] = SCOPES[index3];
     for (let index4 = 0; index4 < FILTERS.length; index4 += 1) {
@@ -607,39 +649,35 @@ const run = async () => {
       // eslint-disable-next-line no-await-in-loop
       await searchFor(query);
       // eslint-disable-next-line no-await-in-loop
-      await expectRows(`${filterName} in the ${scopeName}`, query, finds(scopeRooms));
+      await expectRows(`${filterName} in the ${scopeName}`, finds(scopeRooms));
     }
     step(`every filter in the ${scopeName}`);
   }
   // Rooms picked, and every room: as the full page offers them.
   await searchFor({ rooms: cabin, senders: friend.userId });
-  await expectRows(
-    'rooms picked',
-    { rooms: cabin, senders: friend.userId },
-    all([cabin], KINDS.slice(1))
-  );
+  await expectRows('rooms picked', all([cabin], KINDS.slice(1)));
   await searchFor({ global: 'true', has: 'image' });
-  await expectRows('every room', { global: 'true', has: 'image' }, all([deck, cabin], ['picture']));
+  await expectRows('every room', all([deck, cabin], ['picture']));
   step('rooms picked and every room');
 
   // The order: oldest first in the encrypted room; over the whole space the
   // homeserver cannot, and the list says what it left out; by relevance.
   await searchFor({ rooms: cabin, order: 'oldest' });
-  await expectRows('oldest first', { rooms: cabin, order: 'oldest' }, all([cabin], KINDS));
+  await expectRows('oldest first', all([cabin], KINDS));
   const oldest = (await rowIds()).filter((id) => everyBeacon.includes(id));
   assert.deepEqual(oldest, all([cabin], KINDS), 'oldest first, in the order sent');
   await searchFor({ order: 'oldest' });
-  await expectRows('oldest first, whole space', { order: 'oldest' }, all([cabin], KINDS));
+  await expectRows('oldest first, whole space', all([cabin], KINDS));
   await column.getByTestId('side-search-left-out').waitFor(PATIENCE);
   assert.match(await column.getByTestId('side-search-left-out').innerText(), /Oldest first/);
   await searchFor({ order: 'rank' });
-  await expectRows('by relevance', { order: 'rank' }, everyBeacon);
+  await expectRows('by relevance', everyBeacon);
   step('oldest first and by relevance');
 
   // A filter with no words: the index searches it; the homeserver cannot,
   // and the list says so.
   await searchFor({ term: '', has: 'image' });
-  await expectRows('no words', { term: '', has: 'image' }, all([cabin], ['picture']));
+  await expectRows('no words', all([cabin], ['picture']));
   assert.match(await column.getByTestId('side-search-left-out').innerText(), /by words/);
   step('filters without words');
 
@@ -683,7 +721,7 @@ const run = async () => {
   // The bar's menu lists every filter, none of them for encrypted rooms
   // only; one picked there is a chip in the bar and filters the results.
   await searchFor({});
-  await expectRows('every beacon again', {}, everyBeacon);
+  await expectRows('every beacon again', everyBeacon);
   await bar().click();
   const menu = p.getByTestId('header-search-filters');
   await menu.waitFor(PATIENCE);
@@ -716,11 +754,7 @@ const run = async () => {
     .getByTestId('header-search-bar')
     .getByText(/^from: /)
     .waitFor(PATIENCE);
-  await expectRows(
-    'from a person, from the menu',
-    { senders: friend.userId },
-    all([deck, cabin], KINDS.slice(1))
-  );
+  await expectRows('from a person, from the menu', all([deck, cabin], KINDS.slice(1)));
   step('menu: every filter, a chip in the bar');
 
   // Many filters as chips and long words typed: the bar stays inside its
