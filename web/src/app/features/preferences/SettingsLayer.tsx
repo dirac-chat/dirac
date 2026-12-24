@@ -3,7 +3,7 @@ import { PanelErrorBoundary } from '../../components/error-boundary';
 import { LazyPartBoundary, lazyPart } from '../../components/lazy-part';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { setOverlayBackHandler } from '../../pages/client/androidBack';
-import { returnPlace } from '../../utils/dialogFocus';
+import { owedPlace, returnPlace } from '../../utils/dialogFocus';
 import { dialogOpen } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import { coverPage } from '../../utils/pageCover';
@@ -58,7 +58,7 @@ function OpenSettings({ address }: { address: SettingsAddress }) {
   // message box for who pressed the gear with a mouse, the gear for the keys.
   useLayoutEffect(() => {
     const { activeElement } = document;
-    const before = activeElement?.matches(':focus-visible') ? activeElement : null;
+    const before = owedPlace() ?? (activeElement?.matches(':focus-visible') ? activeElement : null);
     root.current?.focus({ preventScroll: true });
     return () => {
       // Once the page takes focus again.

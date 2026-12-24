@@ -586,6 +586,84 @@ await mainViewSuite((check) => {
     assert.equal(await view.composer.innerText(), 'Dear all of you');
   });
 
+  // A busy browser draws late, and a closed menu gives the focus back only as
+  // the page is drawn: the dialog it opened comes before that.
+  const menus = {
+    message: {
+      at: `[data-item-id="$tides"]`,
+      menu: 'Message options',
+      items: {
+        'View Reactions': 'Reacted with',
+        'Read Receipts': 'Seen by',
+        Delete: 'Delete Message',
+        Report: 'Report Message',
+      },
+    },
+    header: {
+      at: 'button[aria-label="More options"]',
+      items: {
+        'Jump to Time': 'Jump to Time',
+        'Leave Room': 'Leave Harbor Plans?',
+        'Room Settings': undefined,
+      },
+    },
+    room: {
+      at: `[data-room-list] [data-room-id="${HARBOR}"] a[href]`,
+      byKey: true,
+      items: { Invite: 'Invite people', 'Leave Room': 'Leave Harbor Plans?' },
+    },
+  };
+  Object.entries(menus).forEach(([name, { at: place, menu, byKey, items }]) =>
+    check(`a dialog opened from a menu gives the focus back: ${name}`, { at }, async (view) => {
+      const { page, over } = view;
+      const { keyboard } = page;
+      const opener = page.locator(place).first();
+      const isOn = (locator) => locator.evaluate((one) => one === document.activeElement);
+      await view.sees(view.message(TIDES));
+      const late = (ms) =>
+        page.evaluate((by) => {
+          const own = /** @type {any} */ (window);
+          own.onTime ??= window.requestAnimationFrame.bind(window);
+          own.requestAnimationFrame = by
+            ? (run) => window.setTimeout(() => own.onTime(run), by)
+            : own.onTime;
+        }, ms);
+      const through = async (item, title, by) => {
+        const says = (what) => `${item}, ${by ? 'late' : 'at once'}: ${what}`;
+        await opener.focus();
+        for (let step = 0; menu && step < 14; step += 1) {
+          if ((await focused(view)) === `button: ${menu}`) break;
+          await keyboard.press('Tab');
+        }
+        if (byKey) await view.menuByKey();
+        else await keyboard.press('Enter');
+        const entry = over.getByRole('button', { name: item, exact: true });
+        await entry.waitFor();
+        for (let step = 0; step < 20 && !(await isOn(entry)); step += 1) {
+          await keyboard.press('ArrowDown');
+        }
+        await late(by);
+        await keyboard.press('Enter');
+        const shown = title ? over.getByText(title).first() : settingsOf(page);
+        await shown.waitFor();
+        await late(0);
+        await page.waitForTimeout(by);
+        await keyboard.press('Escape');
+        await shown.waitFor({ state: 'detached' });
+        // The list's menu stays open under its dialogs.
+        if ((await entry.count()) > 0) {
+          await eventually(() => isOn(entry), true, says('the focus is in the menu'));
+          await keyboard.press('Escape');
+        }
+        await eventually(() => isOn(opener), true, says('the focus is back'));
+      };
+      for (const [item, title] of Object.entries(items)) {
+        await through(item, title, 0);
+        await through(item, title, 500);
+      }
+    })
+  );
+
   for (const name of ['desktop', 'narrow window']) {
     check(
       `writing goes on after a dialog that a press opened: ${name}`,

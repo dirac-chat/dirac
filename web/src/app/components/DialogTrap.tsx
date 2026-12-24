@@ -14,6 +14,7 @@ import {
   DIALOG_FRAME_ATTRIBUTE,
   dialogOpened,
   dialogStart,
+  focusedBefore,
   inTheMiddleOfWriting,
   letWritingGoOn,
   returnPlace,
@@ -64,7 +65,7 @@ export function DialogTrap({
 }: DialogTrapProps) {
   const frameRef = useRef<HTMLElement | null>(null);
   const beforeRef = useRef<Element | null | undefined>(undefined);
-  if (beforeRef.current === undefined) beforeRef.current = document.activeElement;
+  if (beforeRef.current === undefined) beforeRef.current = focusedBefore();
 
   useLayoutEffect(
     () =>
@@ -74,6 +75,7 @@ export function DialogTrap({
 
   const writingGoesOn = useWritingGoesOn(letsWritingGoOn);
 
+  const ownReturn = focusTrapOptions?.setReturnFocus;
   const { ref } = (children as ReactElement<FrameProps>).props;
   return (
     <FocusTrap
@@ -89,6 +91,9 @@ export function DialogTrap({
         fallbackFocus: () => frameRef.current ?? document.body,
         setReturnFocus: () => returnPlace(frameRef.current, beforeRef.current ?? null) ?? false,
         ...focusTrapOptions,
+        ...(typeof ownReturn === 'function' && {
+          setReturnFocus: () => ownReturn((beforeRef.current ?? document.body) as HTMLElement),
+        }),
       }}
     >
       {cloneElement(children as ReactElement<FrameProps>, {

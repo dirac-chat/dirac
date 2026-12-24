@@ -11,6 +11,7 @@ import {
   DIALOG_FRAME_ATTRIBUTE,
   inTheMiddleOfWriting,
   letWritingGoOn,
+  focusedBefore,
   openedFrom,
   returnPlace,
 } from '../utils/dialogFocus';
@@ -54,7 +55,7 @@ export function PhonePage({
   const frameRef = useRef<HTMLElement | null>(null);
   // Before a field of the page asks for the focus.
   const beforeRef = useRef<Element | null | undefined>(undefined);
-  if (beforeRef.current === undefined) beforeRef.current = document.activeElement;
+  if (beforeRef.current === undefined) beforeRef.current = focusedBefore();
   /** Stops waiting for the user to pause in what they write (`letWritingGoOn`). */
   const stopWaitingRef = useRef<() => void>(() => undefined);
   // The way back changes as the page goes through its phases.

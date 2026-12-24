@@ -1,5 +1,11 @@
 import { useCallback, useRef } from 'react';
-import { DIALOG_FRAME_ATTRIBUTE, dialogStart, returnPlace } from '../utils/dialogFocus';
+import {
+  DIALOG_FRAME_ATTRIBUTE,
+  dialogStart,
+  focusedBefore,
+  openedFrom,
+  returnPlace,
+} from '../utils/dialogFocus';
 import { touchFocusUi } from '../utils/touchFocusGuard';
 
 /**
@@ -16,8 +22,9 @@ export const useSheetFocus = (startAtFrame?: boolean) => {
       event.preventDefault();
       const frame = event.currentTarget;
       if (touchFocusUi() || !(frame instanceof HTMLElement)) return;
-      beforeRef.current = document.activeElement;
+      beforeRef.current = focusedBefore();
       frameRef.current = frame;
+      openedFrom(frame, beforeRef.current);
       frame.setAttribute(DIALOG_FRAME_ATTRIBUTE, '');
       dialogStart(frame, startAtFrame).focus();
     },
