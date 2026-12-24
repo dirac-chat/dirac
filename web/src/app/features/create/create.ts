@@ -16,12 +16,17 @@ export type CreateIO = {
     stateKey: string,
     content: StateContent
   ) => Promise<unknown>;
+  /**
+   * Writes into a room that was just made, also before the app has heard of
+   * it: a homeserver's sync can take long to bring it.
+   */
+  writeNew: (roomId: string, type: string, content: StateContent) => Promise<unknown>;
   /** Servers a room can be reached through. */
   via: (roomId: string) => Promise<string[]>;
   create: (request: JsonValue) => Promise<{ roomId: string }>;
   /**
    * Resolves once the app has heard of a room it made, or after it waited
-   * long enough: nothing can be written into the room before.
+   * long enough: it can be shown from then on.
    */
   arrived: (roomId: string) => Promise<void>;
   /** Uploads the picture chosen: its `mxc:` address. */
@@ -51,6 +56,13 @@ const reasonOf = (error: unknown) => (error instanceof Error ? error.message : S
 /** Each device in a call says so with a state event of this type. */
 const CALL_MEMBER = StateEvent.GroupCallMemberPrefix;
 
+/** The homeserver has no rights to tell for the room. */
+class NoRights extends Error {
+  constructor() {
+    super('its rights could not be read');
+  }
+}
+
 /**
  * Lets members join the calls of a room: what they send for it needs no
  * higher level than theirs. The levels are read as the homeserver made them
@@ -58,12 +70,11 @@ const CALL_MEMBER = StateEvent.GroupCallMemberPrefix;
  */
 export const letMembersCall = async (io: CreateIO, roomId: string): Promise<void> => {
   const levels = await io.read(roomId, StateEvent.RoomPowerLevels, '');
-  if (!levels) throw new Error('its rights could not be read');
+  if (!levels) throw new NoRights();
   const members = typeof levels.users_default === 'number' ? levels.users_default : 0;
   const events = (levels.events ?? {}) as Record<string, unknown>;
   if (events[CALL_MEMBER] === members) return;
-  await io.arrived(roomId);
-  await io.write(roomId, StateEvent.RoomPowerLevels, '', {
+  await io.writeNew(roomId, StateEvent.RoomPowerLevels, {
     ...levels,
     events: { ...events, [CALL_MEMBER]: members },
   });
@@ -79,15 +90,44 @@ export const listInSpace = async (io: CreateIO, spaceId: string, roomId: string)
   });
 };
 
+/** The pauses before each new try to write into a room that was just made. */
+const NEW_ROOM_PAUSES_MS = [300, 600, 1200];
+
+/** How a homeserver answers that does not have all of a new room in place yet. */
+const notThereYet = (error: unknown): boolean =>
+  error instanceof BackendError && (error.matrix?.status === 403 || error.matrix?.status === 404);
+
+/**
+ * The same for a room made a moment ago: a homeserver that does not know the
+ * room, or the account's rights in it, yet is asked again a few times.
+ */
+const letMembersCallInNew = async (
+  io: CreateIO,
+  roomId: string,
+  pauses = NEW_ROOM_PAUSES_MS
+): Promise<void> => {
+  try {
+    await letMembersCall(io, roomId);
+  } catch (error) {
+    const [pause, ...later] = pauses;
+    if (pause === undefined || !(error instanceof NoRights || notThereYet(error))) throw error;
+    await new Promise((resolve) => {
+      setTimeout(resolve, pause);
+    });
+    await letMembersCallInNew(io, roomId, later);
+  }
+};
+
 /** Tries once more what is left of one kind: what remains after it, or nothing. */
 export const repair = async (
   io: CreateIO,
   left: LeftOver,
-  kind: RepairKind
+  kind: RepairKind,
+  justMade = false
 ): Promise<LeftOver | undefined> => {
   const problems = { ...left.problems };
   try {
-    if (kind === 'calls') await letMembersCall(io, left.roomId);
+    if (kind === 'calls') await (justMade ? letMembersCallInNew : letMembersCall)(io, left.roomId);
     else if (left.parentId) await listInSpace(io, left.parentId, left.roomId);
     delete problems[kind];
   } catch (error) {
@@ -121,7 +161,7 @@ export const createRoom = async (
     ...(spaceId && { parentId: spaceId }),
     problems: {},
   };
-  const afterCalls = draft.kind === 'room' ? await repair(io, made, 'calls') : undefined;
+  const afterCalls = draft.kind === 'room' ? await repair(io, made, 'calls', true) : undefined;
   const left = spaceId ? await repair(io, afterCalls ?? made, 'listing') : afterCalls;
   return left ? { roomId, left } : { roomId };
 };

@@ -582,9 +582,20 @@ export class SpaceWorld {
     } as JsonValue;
   }
 
+  private async putState(roomId: string, type: string, stateKey: string, content: Content) {
+    if (this.holdWrites) {
+      await new Promise<void>((resolve) => {
+        this.heldWrites.push(resolve);
+      });
+    }
+    const why = this.failing[type];
+    if (why) throw backendError('matrix', why, { status: 403, errcode: 'M_FORBIDDEN' } as never);
+    this.setState(roomId, type, stateKey, content);
+  }
+
   private answer() {
     const { backend } = this;
-    backend.handle('raw.request', async ({ method, path }) => {
+    backend.handle('raw.request', async ({ method, path, body }) => {
       const parts = path.split('/').map(decodeURIComponent);
       if (method === 'GET' && parts[parts.length - 1] === 'hierarchy') {
         return this.hierarchy(parts[parts.length - 2]);
@@ -600,6 +611,11 @@ export class SpaceWorld {
           } as never);
         }
         return content as JsonValue;
+      }
+      // Straight to the homeserver, which has every room it made.
+      if (method === 'PUT' && parts[4] === 'rooms' && state === 6) {
+        await this.putState(parts[5], parts[7], parts[8] ?? '', body as Content);
+        return { event_id: '$written' };
       }
       if (parts[parts.length - 1] === 'capabilities') {
         const available = {
@@ -626,16 +642,9 @@ export class SpaceWorld {
       throw backendError('bad_request', `no answer for ${method} ${path}`);
     });
     backend.handle('room.setState', async ({ roomId, type, stateKey, content }) => {
-      if (this.holdWrites) {
-        await new Promise<void>((resolve) => {
-          this.heldWrites.push(resolve);
-        });
-      }
       // As the backend does before it has heard of a room from the homeserver.
       if (this.unheard.has(roomId)) throw backendError('not_found', `no room ${roomId}`);
-      const why = this.failing[type];
-      if (why) throw backendError('matrix', why, { status: 403, errcode: 'M_FORBIDDEN' } as never);
-      this.setState(roomId, type, stateKey ?? '', content as Content);
+      await this.putState(roomId, type, stateKey ?? '', content as Content);
       return { eventId: '$written' } as never;
     });
     backend.handle('media.upload', () => {

@@ -4,6 +4,7 @@ import { useAccount, useReplica, useSignIn } from '../../../backend/hooks';
 import { allInvitesAtom } from '../room-list/inviteList';
 import { allRoomsAtom } from '../room-list/roomList';
 import { compareRoomsEqual } from '../room-list/utils';
+import { settleCreatedRooms } from '../createdRooms';
 import { mDirectAtom } from '../mDirectList';
 import { roomToUnreadAtom } from '../room/roomToUnread';
 import { roomToParentsAtom } from '../room/roomToParents';
@@ -67,6 +68,7 @@ export const useBindAtoms = () => {
 
     const update = () => {
       const all = rooms.all();
+      settleCreatedRooms(account, rooms);
 
       const joined = all.filter((room) => room.membership === 'joined').map((room) => room.roomId);
       if (!compareRoomsEqual(store.get(allRoomsAtom), joined)) {

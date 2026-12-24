@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
-import { matrixProxy } from './support/matrixProxy.mjs';
+import { holdRequests, matrixProxy } from './support/matrixProxy.mjs';
 import { pickByAddress } from './support/invitePeople.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -38,28 +38,36 @@ const consoleLines = [];
 const summaries = new Map();
 const featuredRooms = [];
 const summaryRequests = [];
-const proxy = await matrixProxy(homeserver, (method, url) => {
-  const match = url.pathname.match(
-    /^\/_matrix\/client\/(?:v1\/room_summary\/([^/]+)|unstable\/im\.nheko\.summary\/(?:summary\/([^/]+)|rooms\/([^/]+)\/summary))$/
-  );
-  if (!url.pathname.includes('summary') || method !== 'GET') return undefined;
-  if (!match) {
-    summaryRequests.push('unmatched summary path');
-    return undefined;
+// While set, no sync is answered: a homeserver whose sync takes its time.
+let heldSyncs;
+const proxy = await matrixProxy(
+  homeserver,
+  (method, url) => {
+    const match = url.pathname.match(
+      /^\/_matrix\/client\/(?:v1\/room_summary\/([^/]+)|unstable\/im\.nheko\.summary\/(?:summary\/([^/]+)|rooms\/([^/]+)\/summary))$/
+    );
+    if (!url.pathname.includes('summary') || method !== 'GET') return undefined;
+    if (!match) {
+      summaryRequests.push('unmatched summary path');
+      return undefined;
+    }
+    const route = match.findIndex((id, index) => index > 0 && id !== undefined);
+    const fixture = summaries.get(decodeURIComponent(match[route]));
+    summaryRequests.push({ route, fixture: fixture?.body.name });
+    if (!fixture) return undefined;
+    fixture.requests.push({ route, via: url.searchParams.getAll('via') });
+    if (route < fixture.firstSupportedRoute) {
+      return { status: 404, body: { errcode: 'M_UNRECOGNIZED', error: 'Unknown endpoint' } };
+    }
+    if (fixture.denied) {
+      return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Preview denied' } };
+    }
+    return { body: fixture.body };
+  },
+  async (_method, url) => {
+    if (url.pathname.endsWith('/sync')) await heldSyncs?.pending;
   }
-  const route = match.findIndex((id, index) => index > 0 && id !== undefined);
-  const fixture = summaries.get(decodeURIComponent(match[route]));
-  summaryRequests.push({ route, fixture: fixture?.body.name });
-  if (!fixture) return undefined;
-  fixture.requests.push({ route, via: url.searchParams.getAll('via') });
-  if (route < fixture.firstSupportedRoute) {
-    return { status: 404, body: { errcode: 'M_UNRECOGNIZED', error: 'Unknown endpoint' } };
-  }
-  if (fixture.denied) {
-    return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Preview denied' } };
-  }
-  return { body: fixture.body };
-});
+);
 
 const mockSummary = (address, roomId, name, topic, firstSupportedRoute, denied = false) => {
   const requests = [];
@@ -70,6 +78,26 @@ const mockSummary = (address, roomId, name, topic, firstSupportedRoute, denied =
     body: { room_id: roomId, name, topic, num_joined_members: 1, join_rule: 'public' },
   });
   return requests;
+};
+
+/** Makes a room or space while the sync is slow, and opens it once the sync brings it. */
+const createWithSlowSync = async (page, create, opened) => {
+  const asked = summaryRequests.length;
+  heldSyncs = holdRequests();
+  try {
+    await create();
+    // The form waits for it for a while (15 s), then opens it: it is on its
+    // way, not a room to join.
+    await page.getByTestId('created-room-awaited').waitFor(PATIENCE);
+    assert.equal(await page.getByTestId('room-card').count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Join', exact: true }).count(), 0);
+  } finally {
+    heldSyncs.release();
+    heldSyncs = undefined;
+  }
+  await opened.waitFor(PATIENCE);
+  assert.equal(await page.getByTestId('created-room-awaited').count(), 0);
+  assert.equal(summaryRequests.length, asked, 'nothing asks what the created room is');
 };
 
 const run = async (page) => {
@@ -95,8 +123,11 @@ const run = async (page) => {
   await page.getByText('No rooms yet', { exact: true }).waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Create a room' }).click();
   await page.getByLabel('Name', { exact: true }).fill('Workshop');
-  await page.getByRole('button', { name: 'Create room', exact: true }).click();
-  await title.getByText('Workshop', { exact: true }).waitFor(PATIENCE);
+  await createWithSlowSync(
+    page,
+    () => page.getByRole('button', { name: 'Create room', exact: true }).click(),
+    title.getByText('Workshop', { exact: true })
+  );
   await page.locator('[data-room-id]').getByText('Workshop', { exact: true }).waitFor(PATIENCE);
 
   // A public room is joined by its address: the address shows what the room
@@ -172,9 +203,12 @@ const run = async (page) => {
   await page.getByTestId('create-tab').click();
   await page.getByText('Create Space', { exact: true }).click();
   await page.getByLabel('Name', { exact: true }).fill('Guild');
-  await page.getByRole('button', { name: 'Create space', exact: true }).click();
-  await page.waitForURL(/#\/!/, PATIENCE);
-  await page.getByText('Guild', { exact: true }).first().waitFor(PATIENCE);
+  await createWithSlowSync(
+    page,
+    () => page.getByRole('button', { name: 'Create space', exact: true }).click(),
+    page.getByText('Guild', { exact: true }).first()
+  );
+  assert.match(page.url(), /#\/!/);
 
   // A space opens on Browse Rooms, which lists what the space holds, joined
   // or not. A room is joined from its row there and opens inside the space.
