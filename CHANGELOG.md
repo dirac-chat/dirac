@@ -176,6 +176,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Screen readers and the keyboard
 
 - The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
+- A space on the rail keeps the keyboard's focus when Alt+Up or Alt+Down takes it into an open folder or out of one.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 
