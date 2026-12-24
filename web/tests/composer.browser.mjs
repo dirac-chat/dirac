@@ -1828,7 +1828,15 @@ const run = async (page) => {
     .getByText('Workshop', { exact: true })
     .click(PATIENCE);
   await farRow.waitFor(PATIENCE);
-  // A sidebar view change within the same room also ends a phone edit and
+  // The edit left behind is there again, as it was, and not sent.
+  const cancelKeptEdit = async (words) => {
+    await editingShown.waitFor(PATIENCE);
+    await eventually(async () => (await mobileComposer.innerText()) === words);
+    await cancelEditing.click(PATIENCE);
+    await editingShown.waitFor({ state: 'detached', ...PATIENCE });
+  };
+  await cancelKeptEdit('cut once and plane');
+  // A sidebar view change within the same room also leaves a phone edit and
   // keeps the text that was there before editing.
   await mobile.setViewportSize({ width: 1100, height: 800 });
   const mobileQuote = mobile.getByRole('button', { name: 'Cancel reply' });
@@ -1879,6 +1887,7 @@ const run = async (page) => {
   assert.ok(!(await mobileComposer.innerText()).includes(mobileDraft));
   assert.ok(!(await mobileComposer.innerText()).includes('and polish'));
   await mobile.getByRole('button', { name: 'Back to the room' }).click();
+  await cancelKeptEdit('cut once and polish');
   await eventually(async () => (await mobileComposer.innerText()).includes(mobileDraft));
   await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
   const mobileThreadHeader = mobile.getByTestId('thread-header');
