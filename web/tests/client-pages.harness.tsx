@@ -200,6 +200,10 @@ backend.handle('notifications.setRules', async () => null);
 backend.handle('notifications.inFront', async () => null);
 backend.handle('presence.inUse', async () => null);
 backend.handle('search.setIndexing', async () => null);
+backend.handle('search.suggest', async () => ({
+  items: [],
+  stamp: { revision: 1, session: 'mock' },
+}));
 backend.handle('room.warm', async () => null);
 backend.handle('room.prepareToEncrypt', async () => false);
 backend.handle('timeline.markRead', async () => null);
