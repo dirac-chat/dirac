@@ -21,6 +21,9 @@ const reasonOf = (error: unknown): string => {
   return error instanceof Error ? error.message : String(error);
 };
 
+/** A homeserver's reason as a sentence, to stand before another one. */
+const asSentence = (reason: string): string => (/[.!?…]$/.test(reason) ? reason : `${reason}.`);
+
 /** Who of those was not invited to the room, and why, in one sentence and the reasons. */
 export const notInvited = (
   failed: readonly Outcome[],
@@ -30,7 +33,7 @@ export const notInvited = (
   const names = failed.map(({ userId }) => nameOf(userId));
   const last = names.pop();
   const who = names.length > 0 ? `${names.join(', ')} and ${last} were` : `${last} was`;
-  const why = [...new Set(failed.map(({ problem }) => problem))].join(' ');
+  const why = [...new Set(failed.map(({ problem = '' }) => asSentence(problem.trim())))].join(' ');
   return `${who} not invited${room ? ` to ${room}` : ''}. ${why}`;
 };
 

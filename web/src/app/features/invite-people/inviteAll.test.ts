@@ -95,14 +95,15 @@ test('those not invited are named together, each reason once', () => {
   const nameOf = (userId: string) => userId.slice(1, 2).toUpperCase();
   const failed = [
     { userId: '@a:x', problem: 'Not allowed' },
-    { userId: '@b:x', problem: 'Not allowed' },
-    { userId: '@c:x', problem: 'Slow down' },
+    { userId: '@b:x', problem: 'Not allowed.' },
+    { userId: '@c:x', problem: 'Is it you?' },
+    { userId: '@d:x', problem: 'Slow down' },
   ];
   assert.equal(
     notInvited(failed, nameOf, 'Pier'),
-    'A, B and C were not invited to Pier. Not allowed Slow down'
+    'A, B, C and D were not invited to Pier. Not allowed. Is it you? Slow down.'
   );
-  assert.equal(notInvited(failed.slice(2), nameOf), 'C was not invited. Slow down');
+  assert.equal(notInvited(failed.slice(3), nameOf), 'D was not invited. Slow down.');
 });
 
 test('a long limit of one person does not hold back the others', async () => {
