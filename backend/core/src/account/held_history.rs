@@ -89,9 +89,9 @@ fn pause(tries: u32) -> Duration {
 }
 
 /// Whether somebody joined the room longer ago than their devices take its
-/// history, as the room's own state on this device has it: a change of their
-/// name since makes the join look newer. The homeserver is asked before
-/// anything goes (`Room::share_history_with`).
+/// history, as the room's own state on this device has it, which may be old:
+/// for showing it alone. The homeserver is asked before anything goes
+/// (`Room::share_history_with`), and only its word is kept.
 async fn joined_long_ago(room: &Room, user_id: &UserId) -> bool {
     let Ok(Some(member)) = room.get_member_no_sync(user_id).await else {
         return false;
@@ -293,26 +293,21 @@ impl Active {
             too_late,
         } in held
         {
-            let room = self
+            let joined = self
                 .client
                 .get_room(&room_id)
-                .filter(|room| room.state() == RoomState::Joined);
-            let Some(room) = room.filter(|_| now_ms().saturating_sub(since) <= PATIENCE_MS) else {
+                .is_some_and(|room| room.state() == RoomState::Joined);
+            if !joined || now_ms().saturating_sub(since) > PATIENCE_MS {
                 self.let_history_go(&room_id, &user_id).await;
                 continue;
-            };
+            }
             next.get_or_insert(LOOK_EVERY);
             if too_late {
                 continue;
             }
             match self.was_replaced(&user_id).await {
                 Ok(false) => {}
-                Ok(true) => {
-                    if joined_long_ago(&room, &user_id).await {
-                        self.too_late(&room_id, &user_id).await;
-                    }
-                    continue;
-                }
+                Ok(true) => continue,
                 Err(error) => {
                     tracing::warn!(message = %error.message, "could not tell whom the history waits for");
                     continue;
@@ -352,20 +347,24 @@ impl Active {
         params: RoomParams,
         emitter: &Emitter,
     ) -> Result<()> {
-        let room_id = self.room(&params.room_id)?.room_id().to_owned();
+        let room = self.room(&params.room_id)?;
         let mut identities = std::pin::pin!(self.identities().await?);
         let mut changed = self.held_history.changed.subscribe();
         let mut shown: Option<Vec<Shown>> = None;
         loop {
             let mut now = Vec::new();
             for held in self.held_history().await? {
-                if held.room_id != room_id {
+                if held.room_id != room.room_id() {
                     continue;
                 }
                 let share = if held.too_late {
                     HistoryShare::TooLate
                 } else if self.was_replaced(&held.user_id).await? {
-                    HistoryShare::IdentityReplaced
+                    if joined_long_ago(&room, &held.user_id).await {
+                        HistoryShare::TooLate
+                    } else {
+                        HistoryShare::IdentityReplaced
+                    }
                 } else {
                     let key = (held.room_id, held.user_id.clone());
                     let failed = self.held_history.failed.lock().unwrap();
@@ -391,6 +390,8 @@ impl Active {
                 changed = changed.changed() => if changed.is_err() {
                     return Ok(());
                 },
+                // It may have become too late.
+                () = matrix_sdk::sleep::sleep(LOOK_EVERY) => {}
             }
         }
     }
