@@ -49,10 +49,16 @@ if (typeof document !== 'undefined') {
 
 /**
  * Whether the click made at `at` is of the second press of a double click, or
- * of a key held down, whose first press was made before `until`.
+ * of a key held down, whose first press was made before `until`. `byKey` says
+ * that no pointer made it. One that no press was heard of for, as from a screen
+ * reader, is of none before it.
  */
-export const isSecondPress = (at: number, until = Infinity): boolean =>
-  !!last && at - last.at < HELD_MS && last.since < last.at && last.since < until;
+export const isSecondPress = (at: number, byKey: boolean, until = Infinity): boolean =>
+  !!last &&
+  byKey === (last.key !== undefined) &&
+  at - last.at < HELD_MS &&
+  last.since < last.at &&
+  last.since < until;
 
 /** Whether the last press is of a key, and another key was pressed before it, after `from`. */
 export const typedSince = (from: number): boolean =>

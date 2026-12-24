@@ -22,41 +22,41 @@ test('the second press of a double click', async (t) => {
 
   await t.test('is one in the same place soon after', () => {
     down(1000 + 90_000, 200, 300);
-    assert.equal(isSecondPress(91_050), false);
+    assert.equal(isSecondPress(91_050, false), false);
     down(91_200, 206, 296);
-    assert.equal(isSecondPress(91_250), true);
+    assert.equal(isSecondPress(91_250, false), true);
     down(91_900, 206, 296);
-    assert.equal(isSecondPress(91_950), false, 'later it is meant');
+    assert.equal(isSecondPress(91_950, false), false, 'later it is meant');
     down(92_000, 206, 340);
-    assert.equal(isSecondPress(92_050), false, 'the next row is, too');
+    assert.equal(isSecondPress(92_050, false), false, 'the next row is, too');
   });
 
   await t.test('is told by when it was made, not by when it is heard of', () => {
     now = 110_000;
     down(105_000, 10, 10);
     down(105_180, 10, 10);
-    assert.equal(isSecondPress(105_200), true);
+    assert.equal(isSecondPress(105_200, false), true);
     down(107_000, 10, 10);
-    assert.equal(isSecondPress(107_050), false);
+    assert.equal(isSecondPress(107_050, false), false);
   });
 
   await t.test('is the same key pressed again, or held down', () => {
     key(108_000, 'Enter');
     key(108_150, 'Enter');
-    assert.equal(isSecondPress(108_160), true);
+    assert.equal(isSecondPress(108_160, true), true);
     key(108_300, 'a');
     key(108_400, 'Enter');
-    assert.equal(isSecondPress(108_410), false, 'something was typed between');
+    assert.equal(isSecondPress(108_410, true), false, 'something was typed between');
     down(108_500, 0, 0);
-    assert.equal(isSecondPress(108_510), false, 'a key is no press of the mouse');
+    assert.equal(isSecondPress(108_510, false), false, 'a key is no press of the mouse');
   });
 
   await t.test('is told by the first press, where only that one is not meant', () => {
     // A key held down: its first press opened what the others would answer.
     [108_600, 108_700, 108_800, 108_900].forEach((at) => key(at, 'Enter'));
-    assert.equal(isSecondPress(108_910, 108_650), true);
+    assert.equal(isSecondPress(108_910, true, 108_650), true);
     // All of them were made in what came earlier.
-    assert.equal(isSecondPress(108_910, 108_550), false);
+    assert.equal(isSecondPress(108_910, true, 108_550), false);
   });
 
   await t.test('is known to follow what was typed', () => {
@@ -71,11 +71,22 @@ test('the second press of a double click', async (t) => {
     assert.equal(typedSince(108_925), false, 'no key');
   });
 
+  await t.test('is no click of a pointer after two quick keys, nor the other way round', () => {
+    key(108_970, 'Enter');
+    key(108_980, 'Enter');
+    assert.equal(isSecondPress(108_985, true), true);
+    assert.equal(isSecondPress(108_985, false), false);
+    down(108_990, 5, 5);
+    down(108_995, 5, 5);
+    assert.equal(isSecondPress(108_996, false), true);
+    assert.equal(isSecondPress(108_996, true), false);
+  });
+
   await t.test('is no click that nothing was pressed for', () => {
     down(109_000, 10, 10);
     down(109_100, 10, 10);
     now = 120_000;
-    assert.equal(isSecondPress(118_000), false);
+    assert.equal(isSecondPress(118_000, false), false);
   });
 
   await t.test('counts from now where an engine counts from elsewhere', () => {

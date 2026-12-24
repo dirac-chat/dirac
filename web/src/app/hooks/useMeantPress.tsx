@@ -68,7 +68,7 @@ export const useMeantPress = (what: string | readonly string[], opens = false) =
       const drawn = framed.current && performance.now() - at < PROMPT_MS;
       // Whoever has typed in a dialog knows of it, however late it is drawn.
       const known = at >= meantFrom.current || (opens && (drawn || typedSince(came.current)));
-      if (known && !isSecondPress(at, opens ? meantFrom.current : undefined)) {
+      if (known && !isSecondPress(at, evt.detail === 0, opens ? meantFrom.current : undefined)) {
         // The one that opened it is over.
         if (opens) meantFrom.current = -Infinity;
         return;

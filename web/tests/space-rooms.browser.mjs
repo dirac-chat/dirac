@@ -20,7 +20,7 @@ const VIEWS = {
   tablet: { viewport: { width: 1024, height: 1366 }, hasTouch: true, isMobile: true },
   phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
 };
-/** Playwright's phone in Firefox sends no events of a pointer, which a drag is made of. */
+/** Playwright's phone in Firefox sends no events of a pointer, which a drag and a double press are made of. */
 const DRAGGING =
   process.env.SPACE_ROOMS_TEST_BROWSER === 'firefox' ? { isMobile: false } : undefined;
 const SPACE = '!nightsky:harbor.example';
@@ -227,7 +227,7 @@ check('a press anywhere on a joined room opens it; Back leads to the same place'
 });
 
 check('a double press on Join joins one room, and not the next', async (view) => {
-  const at = await open(view);
+  const at = await open(view, '', DRAGGING);
   const { main, page, rows, phone } = at;
   await main
     .getByRole(phone ? 'button' : 'radio', { name: 'Not joined 7' })

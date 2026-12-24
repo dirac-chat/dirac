@@ -728,6 +728,8 @@ check('Indexed rooms: each says how far it goes, is fetched and forgotten', asyn
   await add('astro');
   await page.keyboard.press('Enter');
   await settings.getByRole('switch', { name: 'Fetch all messages of Astrophotography' }).waitFor();
+  // Keys pressed just before take nothing from a press that is meant.
+  await Promise.all([page.keyboard.press('Shift'), page.keyboard.press('Shift')]);
   await settings.getByRole('button', { name: 'Delete the index of Film Club' }).click();
   const question = page.getByTestId('settings-question');
   await question.getByRole('button', { name: 'Delete', exact: true }).click();
