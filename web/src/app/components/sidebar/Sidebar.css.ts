@@ -109,12 +109,13 @@ globalStyle(`${SidebarItem} > *`, {
 export const SidebarItemBar = style({
   display: 'none',
   position: 'absolute',
-  top: '50%',
+  top: 0,
+  bottom: 0,
+  margin: 'auto 0',
   left: TO_EDGE,
   width: toRem(3),
   height: toRem(16),
   borderRadius: `0 ${toRem(4)} ${toRem(4)} 0`,
-  transform: 'translateY(-50%)',
   backgroundColor: 'currentColor',
   transition: 'height 200ms linear',
   '@media': {
