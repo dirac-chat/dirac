@@ -200,6 +200,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room you read stays open when its space is left, on another device for example. A "Join" page for the space took its place.
 - When Dirac starts or you switch accounts, every room is in its place from the first moment. Home used to show the rooms of all spaces, with none pinned, until the rest had loaded.
 - Pinned rooms with something unread stay in sight when the Pinned section is closed, as in every other section.
+- Mark as Read takes away the dot, and the count of mentions, of an unread reply in a thread too. On some homeservers they stayed.
 - After you leave a room with the keyboard, it goes on at the next one in the list, or at the page that takes the open room's place.
 - When a new order of your accounts made on the rail cannot be saved, a notice says so. The accounts only went back to where they were.
 
