@@ -548,6 +548,15 @@ const avatars = async () => {
   assert.equal(await images.count(), 0, 'a removed picture is gone at once');
   await change(page, { src: media('again') });
   for (const [id] of who) await page.locator(`[data-testid="${id}"] img`).waitFor();
+  // Where it is not known whose picture it is, the next can be of another room.
+  await change(page, { roomId: '' });
+  const nobody = page.locator('[data-testid="room"] img');
+  await nobody.waitFor();
+  await change(page, { src: media('never') });
+  await page.getByTestId('room-initial').waitFor();
+  assert.equal(await nobody.count(), 0);
+  await change(page, { roomId: '!other:example.org', src: media('again') });
+  for (const [id] of who) await page.locator(`[data-testid="${id}"] img`).waitFor();
   // One that cannot be shown leaves the letter in its place.
   const refused = page.waitForResponse((response) => /\/broken(\?|$)/.test(response.url()));
   await change(page, { src: media('broken') });

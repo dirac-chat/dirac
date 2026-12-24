@@ -69,7 +69,20 @@ const pick = async (view, name, item) => {
   await view.page.getByRole('menuitem', { name: item, exact: true }).click();
 };
 const question = (view) => view.page.getByTestId('profile-question');
-const answer = (view, name) => question(view).getByRole('button', { name, exact: true }).click();
+/** Until a press on what just came counts: one before was meant for what stood there. */
+const settle = (view) => view.page.waitForTimeout(600);
+/** Presses a button that does something about the person at once. */
+const act = async (view, name) => {
+  await inCard(view, name).waitFor();
+  await settle(view);
+  await inCard(view, name).click();
+};
+const answer = async (view, name) => {
+  const button = question(view).getByRole('button', { name, exact: true });
+  await button.waitFor();
+  await settle(view);
+  await button.click();
+};
 const banner = (view) => card(view).getByTestId('profile-banner');
 const boxOf = (locator) => locator.boundingBox();
 /** The requests the app made of the homeserver for profiles. */
@@ -123,7 +136,8 @@ await mainViewSuite((check) => {
     await view.world('setPresence', { [ADA]: 'unavailable' });
     await card(view).getByRole('img', { name: 'Away', exact: true }).waitFor();
     // The list beside it says the same word.
-    assert.equal(await page.getByRole('img', { name: 'Away', exact: true }).count(), 2);
+    const listed = await row(view, 'Ada Quill');
+    assert.equal(await listed.getAttribute('aria-description'), 'Away');
     await view.world('setPresence', { [ADA]: 'offline' }, { [ADA]: 'Asleep' });
     await card(view).getByRole('img', { name: 'Offline', exact: true }).waitFor();
 
@@ -290,6 +304,7 @@ await mainViewSuite((check) => {
     assert.equal(await focusedField(), true, 'and the menu does not take the focus back');
     await view.world('refuse', 'room.kick', 'You cannot do that');
     await view.page.keyboard.type('Too loud');
+    await settle(view);
     await view.page.keyboard.press('Enter');
     await question(view).getByRole('alert').getByText('You cannot do that').waitFor();
     await eventually(() => question(view).getByLabel('Reason').inputValue(), 'Too loud');
@@ -308,23 +323,23 @@ await mainViewSuite((check) => {
 
     // Back in, and banned.
     await card(view).getByLabel('Reason').fill('Sorry');
-    await inCard(view, 'Invite').click();
+    await act(view, 'Invite');
     await card(view).getByText('Invited to Harbor Plans', { exact: true }).waitFor();
     await view.askedFor('room.invite', { roomId: HARBOR, userId: DOV, reason: 'Sorry' });
-    await inCard(view, 'Cancel invite').click();
+    await act(view, 'Cancel invite');
     await card(view).getByText('Kicked from Harbor Plans', { exact: true }).waitFor();
     await view.world('setMembership', HARBOR, DOV, 'joined', DOV);
     await pick(view, 'Dov Ashby', 'Ban…');
     await answer(view, 'Ban');
     await card(view).getByText('Banned from Harbor Plans', { exact: true }).waitFor();
     await view.askedFor('room.ban', { roomId: HARBOR, userId: DOV });
-    await inCard(view, 'Unban').click();
+    await act(view, 'Unban');
     await card(view).getByText('Not in Harbor Plans', { exact: true }).waitFor();
 
     // Someone who asked to join is let in with an invitation.
     await view.world('setMembership', HARBOR, DOV, 'knocked', DOV);
     await card(view).getByText('Asked to join Harbor Plans', { exact: true }).waitFor();
-    await inCard(view, 'Invite').click();
+    await act(view, 'Invite');
     await card(view).getByText('Invited to Harbor Plans', { exact: true }).waitFor();
   });
 
@@ -342,7 +357,7 @@ await mainViewSuite((check) => {
     await pick(view, 'Bram Tenfold', 'Block');
     await card(view).getByText('You blocked them', { exact: true }).waitFor();
     assert.equal(await card(view).getByRole('alert').count(), 0);
-    await inCard(view, 'Unblock').click();
+    await act(view, 'Unblock');
     await card(view).getByText('You blocked them').waitFor({ state: 'detached' });
     await view.askedFor('user.unignore', { userIds: [BRAM] });
   });
@@ -391,6 +406,65 @@ await mainViewSuite((check) => {
     await answer(view, 'Cancel');
     assert.equal((await levels()).length, 1);
   });
+
+  check('a role goes onto the levels the homeserver has at that moment', { at }, async (view) => {
+    const LEVELS = 'm.room.power_levels';
+    const written = async () =>
+      (await view.asked('room.setState'))
+        .filter(({ type }) => type === LEVELS)
+        .map(({ content }) => content);
+    const give = async (from, to) => {
+      await inCard(view, `Role: ${from}`).click();
+      await view.page.getByRole('menuitemradio').getByText(to).click();
+    };
+    await view.world('setPowers', HARBOR, { users: { [ADA]: 100, [ROBIN]: 100 } });
+    await open(view, 'Dov Ashby');
+    // Not read, they are not taken for none.
+    await view.world('refuse', 'raw.request', 'Bad gateway');
+    await give('Member', 'Moderator');
+    await card(view)
+      .getByRole('alert')
+      .getByText('Nothing was changed, as what is set now could not be read: Bad gateway')
+      .waitFor();
+    assert.deepEqual(await written(), []);
+    // Somebody else changed them, and the app has not heard of it yet.
+    await view.world('allow', 'raw.request');
+    const there = { ban: 100, users: { [ADA]: 100, [ROBIN]: 100, [BRAM]: 50 } };
+    await view.world('setLevelsThere', HARBOR, there);
+    await give('Member', 'Moderator');
+    await inCard(view, 'Role: Moderator').waitFor();
+    assert.deepEqual(await written(), [{ ban: 100, users: { ...there.users, [DOV]: 50 } }]);
+    assert.equal(await card(view).getByRole('alert').count(), 0);
+  });
+
+  check(
+    'why a role could not be given stands beside the role',
+    { at, screen: { viewport: { width: 1000, height: 420 } } },
+    async (view) => {
+      const { page } = view;
+      await view.world('setPowers', HARBOR, { users: { [ADA]: 100, [ROBIN]: 100 } });
+      await face(view, 'Cleo Marsh').click();
+      await card(view)
+        .getByRole('button', { name: /mutual rooms/ })
+        .click();
+      const role = inCard(view, 'Role: Member');
+      await role.scrollIntoViewIfNeeded();
+      await view.world('refuse', 'room.setState', 'You may not set this level');
+      await role.click();
+      await page.getByRole('menuitemradio').getByText('Moderator').click();
+      const why = card(view).getByRole('alert').getByText('You may not set this level');
+      await why.waitFor();
+      await page.getByRole('menu').waitFor({ state: 'detached' });
+      const [button, words] = [await boxOf(role), await boxOf(why)];
+      const below = words.y - (button.y + button.height);
+      assert.ok(below >= 0 && below < 24, `under the role: ${below}`);
+      await view.world('allow', 'room.setState');
+      await role.click();
+      await page.getByRole('menuitemradio').getByText('Moderator').click();
+      await inCard(view, 'Role: Moderator').waitFor();
+      assert.equal(await why.count(), 0);
+    }
+  );
 
   check('someone who is not in the room is shown by their profile', { at }, async (view) => {
     await view.world('setProfile', GUEST, { displayname: 'Greta Holm' });

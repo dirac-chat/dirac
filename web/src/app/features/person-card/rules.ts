@@ -1,4 +1,5 @@
 import type { Member, Membership } from '../../../backend/protocol.gen';
+import { firstLevels } from '../../hooks/usePowerLevels';
 
 /** How a person stands to the room the card is opened for. */
 export type Standing = 'here' | 'invited' | 'banned' | 'kicked' | 'asking' | 'away';
@@ -89,22 +90,15 @@ type JsonObject = Record<string, unknown>;
 const objectOf = (value: unknown): JsonObject =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : {};
 
-/**
- * The room's power levels as they stand in the room (`undefined`: it has
- * none), with one person's changed and nothing else. Where there are none the
- * creators have full power without being named: they are, so that they keep it.
- */
+/** The room's power levels as they stand in the room, with one person's changed and nothing else. */
 export const withRole = (
   content: unknown,
   userId: string,
   level: number,
   creators: readonly string[]
 ): JsonObject => {
-  const users =
-    content === undefined
-      ? Object.fromEntries(creators.map((creator) => [creator, 100]))
-      : objectOf(objectOf(content).users);
-  return { ...objectOf(content), users: { ...users, [userId]: level } };
+  const levels: JsonObject = objectOf(content ?? firstLevels(creators));
+  return { ...levels, users: { ...objectOf(levels.users), [userId]: level } };
 };
 
 export type Entry =

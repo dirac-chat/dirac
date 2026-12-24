@@ -1,4 +1,4 @@
-import React, { RefObject, useMemo, useState } from 'react';
+import React, { RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Avatar, Icon, Icons, Text } from 'folds';
 import {
   useAccount,
@@ -17,12 +17,13 @@ import { vouchShown } from '../../components/user-profile/vouch';
 import { useBlockedMentionsSet } from '../../hooks/useBlockedMentions';
 import { useAccountCapabilities } from '../../hooks/useCapabilities';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
-import { memberName, useMember } from '../../hooks/useMembers';
+import { useMeantPress } from '../../hooks/useMeantPress';
+import { memberName, useMember, useMembersKnown } from '../../hooks/useMembers';
 import { useProfile } from '../../hooks/useProfile';
 import { readPowerLevel } from '../../hooks/usePowerLevels';
 import { getPowerLevelTag, getPowers } from '../../hooks/usePowerLevelTags';
 import { useGetPowerTag, usePowerTags } from '../../hooks/usePowerTags';
-import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import { namedCreators, useOwnPermissions } from '../../hooks/useRoomDetails';
 import { useRoomList } from '../../hooks/useRooms';
 import { profileBadge, useUserPresence } from '../../hooks/useUserPresence';
 import { getExploreServerPath, getHomeNewChatPath, withSearchParam } from '../../pages/pathUtils';
@@ -37,6 +38,7 @@ import {
 import { nameInitials } from '../../utils/common';
 import { openExternalUrl } from '../../utils/desktop';
 import { copyToClipboard, selectFile } from '../../utils/dom';
+import { homeserverStateReader, readToChange } from '../../utils/homeserverState';
 import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { personOf } from '../../utils/profilePerson';
 import { pickForNewChat } from '../new-chat/pickedHere';
@@ -117,11 +119,14 @@ function BannerPlate({ own, has }: { own: AccountSummary; has: boolean }) {
 export function PersonCard({
   userId,
   rootRef,
+  nameId,
   onLeave,
 }: {
   userId: string;
   /** What takes the focus when a question is answered. */
   rootRef: RefObject<HTMLDivElement | null>;
+  /** The ID of the name on it, which the dialog is called by. */
+  nameId: string;
   /** Closes the card, then goes there. */
   onLeave: (way?: WayOut) => void;
 }) {
@@ -137,12 +142,18 @@ export function PersonCard({
   const roomName = details?.summary.name ?? 'this room';
   const member = useMember(roomId, userId);
   const standing = standingOf(member);
+  // Someone missing is not in the room only once all its members are here, and
+  // is not unknown again while they are read anew.
+  const allKnown = useMembersKnown(roomId) && !!details?.membersLoaded;
+  const wasKnown = useRef(false);
+  if (allKnown) wasKnown.current = true;
+  const known = !!member || wasKnown.current;
   const permissions = useOwnPermissions(details);
   const powerOf = (id: string) =>
     creators.has(id) ? Infinity : readPowerLevel.user(powerLevels, id);
   const ownPower = powerOf(account);
   const level = powerOf(userId);
-  const rights = rightsOver({
+  const powers = rightsOver({
     own,
     ownPower,
     theirPower: level,
@@ -153,6 +164,7 @@ export function PersonCard({
       levels: permissions.stateEvent('m.room.power_levels'),
     },
   });
+  const rights = known ? powers : { ...powers, invite: false, ban: false };
   const tags = usePowerTags(roomId, powerLevels);
   const tag = useGetPowerTag(roomId, creators, powerLevels)(userId);
   const choices = useMemo(
@@ -200,12 +212,25 @@ export function PersonCard({
   // --- What it does.
   const [asked, setAsked] = useState<Asked>();
   const doing = useDoing();
+  const giving = useDoing();
   const rooms = useRoomList();
   const answered = () => {
     setAsked(undefined);
     // The button that was pressed is gone with its question.
     rootRef.current?.focus();
   };
+
+  // What the buttons below do is something else once any of this changes.
+  const { invite, kick, ban, unban } = rights;
+  const offered = JSON.stringify([standing, asked?.t, blocked, invite, kick, ban, unban]);
+  const onlyMeant = useMeantPress(offered);
+  const lastOffered = useRef(offered);
+  useLayoutEffect(() => {
+    if (lastOffered.current === offered) return;
+    lastOffered.current = offered;
+    // The button that had the focus went with what it did.
+    if (document.activeElement === document.body) rootRef.current?.focus({ preventScroll: true });
+  }, [offered, rootRef]);
 
   const message = () => {
     const chats = rooms.filter(
@@ -222,20 +247,13 @@ export function PersonCard({
 
   const unblock = () => command('user.unignore', { userIds: [userId] });
   const setRole = async (to: number) => {
-    // The levels as the room has them: those of its details have defaults
-    // written into them, which would be written into the room.
-    const [event] = await command('room.getState', {
-      roomId,
-      type: 'm.room.power_levels',
-      stateKey: '',
-      complete: true,
-    });
-    const content = withRole(
-      (event as { content?: unknown } | undefined)?.content,
-      userId,
-      to,
-      details?.creators ?? []
+    // The levels as the homeserver has them at this moment: those of the
+    // room's details have defaults written into them, and what this device has
+    // can be behind, or missing.
+    const levels = await readToChange(
+      homeserverStateReader(command)(roomId, 'm.room.power_levels', '')
     );
+    const content = withRole(levels, userId, to, namedCreators(details));
     await command('room.setState', {
       roomId,
       type: 'm.room.power_levels',
@@ -246,7 +264,7 @@ export function PersonCard({
   const chooseRole = (choice: RoleChoice) => {
     const question = askBeforeRole({ own, from: level, to: choice.level, ownPower });
     if (question) setAsked({ t: 'role', choice, resign: question === 'resign' });
-    else doing.run(() => setRole(choice.level));
+    else giving.run(() => setRole(choice.level));
   };
 
   const choose = (entry: Entry) => {
@@ -341,7 +359,7 @@ export function PersonCard({
   };
 
   return (
-    <div className={css.Card}>
+    <div className={css.Card} onClickCapture={onlyMeant}>
       <Strip
         userId={userId}
         picture={picture}
@@ -374,6 +392,7 @@ export function PersonCard({
         picture={picture}
         presence={presence}
         verified={!own && vouch === 'verified'}
+        nameId={nameId}
       />
       {question() ?? (
         <>
@@ -398,7 +417,7 @@ export function PersonCard({
             </Text>
           )}
           {blocked && <BlockedNotice onUnblock={unblock} />}
-          {details && (
+          {details && known && (
             <Standing
               roomId={roomId}
               roomName={roomName}
@@ -415,7 +434,8 @@ export function PersonCard({
                 tag={tag}
                 level={level}
                 choices={choices}
-                busy={doing.busy}
+                busy={giving.busy}
+                problem={giving.problem}
                 onChoose={chooseRole}
               />
             )}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import classNames from 'classnames';
 import { Avatar, Icon, Icons, Text, Tooltip, TooltipProvider } from 'folds';
 import { PresenceDot } from '../../components/presence-dot';
 import { AvatarViewer } from '../../components/avatar/AvatarViewer';
@@ -7,6 +8,7 @@ import { useNameColor } from '../../hooks/useNameColor';
 import { UserPresence } from '../../hooks/useUserPresence';
 import { nameInitials } from '../../utils/common';
 import { copyToClipboard } from '../../utils/dom';
+import { OwnDirection } from '../../styles/Text.css';
 import * as css from './card.css';
 
 /** How long "Copied" stands in place of what was copied. */
@@ -58,12 +60,15 @@ export function Who({
   picture,
   presence,
   verified,
+  nameId,
 }: {
   userId: string;
   name: string;
   picture: string | undefined;
   presence: UserPresence | undefined;
   verified: boolean;
+  /** Names the card by the name on it. */
+  nameId: string;
 }) {
   const [viewed, setViewed] = useState(false);
   const color = useNameColor(undefined, picture);
@@ -100,11 +105,15 @@ export function Who({
       </div>
       <div className={css.Words}>
         <h2 className={css.Name} title={name} style={{ color }}>
-          {name}
+          <bdi id={nameId}>{name}</bdi>
           {verified && <VerifiedShield />}
         </h2>
         <Address userId={userId} />
-        {presence?.status && <p className={css.Status}>{presence.status}</p>}
+        {presence?.status && (
+          <p dir="auto" className={classNames(css.Status, OwnDirection)}>
+            {presence.status}
+          </p>
+        )}
       </div>
     </div>
   );

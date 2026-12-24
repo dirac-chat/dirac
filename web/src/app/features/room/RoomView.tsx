@@ -14,6 +14,7 @@ import { RoomViewTyping } from './RoomViewTyping';
 import { RoomTombstone } from './RoomTombstone';
 import { RoomInput } from './RoomInput';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { focusComposer } from './side-search/sideSearch';
 import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigation';
 import { ThreadRootHeader } from './ThreadRootHeader';
@@ -241,6 +242,15 @@ export function RoomView({
     if (threadRootId) navigateRoom(roomId, threadRootId, { replace: true });
     else clearThread();
   }, [threadRootId, navigateRoom, roomId, clearThread]);
+  // The button that leads back goes with the thread: one writes on in the room.
+  const shownThread = useRef({ roomId, threadRootId });
+  useLayoutEffect(() => {
+    const left = shownThread.current;
+    shownThread.current = { roomId, threadRootId };
+    if (left.roomId !== roomId || !left.threadRootId || threadRootId) return;
+    // The message box would bring up the on-screen keyboard.
+    if (document.activeElement === document.body && !mobileOrTablet()) focusComposer();
+  }, [roomId, threadRootId]);
 
   const timelineKey = JSON.stringify([roomId, threadRootId, aroundEventId, showHidden]);
   const shownTimeline = useMemo(() => ({ roomId, focus, showHidden }), [roomId, focus, showHidden]);
@@ -389,7 +399,12 @@ export function RoomView({
         <>
           {!callChat && <CallEndedNotice key={roomId} roomId={roomId} />}
           {/* The upload board is sized relative to the timeline, below the thread header. */}
-          {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
+          {threadRootId && (
+            <ThreadRootHeader
+              roomName={room.name || room.canonicalAlias || roomId}
+              onBack={handleCloseThread}
+            />
+          )}
           <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
             <RoomTimelineHandoff>
               {(hold, ready) =>

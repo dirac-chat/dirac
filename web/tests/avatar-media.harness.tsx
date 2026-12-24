@@ -161,6 +161,7 @@ const file = async (name: string) => {
           picture="mxc://server/hero"
           presence={undefined}
           verified={false}
+          nameId="name"
         />
       )
     ),

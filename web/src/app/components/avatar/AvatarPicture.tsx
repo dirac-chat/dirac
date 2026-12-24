@@ -4,7 +4,7 @@ import { useAvatarMedia } from '../../hooks/useAvatarMedia';
 import colorMXID from '../../../util/colorMXID';
 
 type AvatarPictureProps = {
-  /** Whose picture it is: the color behind what stands in for it. */
+  /** Whose picture it is, empty while that is not known: the color behind what stands in for it. */
   id: string;
   className?: string;
   src?: string;
@@ -13,7 +13,7 @@ type AvatarPictureProps = {
 };
 /** The picture of a person or a room inside an `Avatar`, or what stands in for it. */
 export function AvatarPicture({ id, className, src, alt, renderFallback }: AvatarPictureProps) {
-  const media = useAvatarMedia(src, { owner: id });
+  const media = useAvatarMedia(src, { owner: id || undefined });
   const [drawn, setDrawn] = useState<string>();
 
   if (!media.src) {

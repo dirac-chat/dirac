@@ -86,7 +86,8 @@ test('the orders sort by the name shown, and by user ID between equal names', ()
 test('the filters tell memberships apart', () => {
   const members = [
     member('@in:example.org'),
-    member('@asked:example.org', { membership: 'invited' }),
+    member('@invited:example.org', { membership: 'invited' }),
+    member('@asked:example.org', { membership: 'knocked' }),
     member('@gone:example.org', { membership: 'left' }),
     member('@kicked:example.org', { membership: 'left', changedBy: '@mod:example.org' }),
     member('@out:example.org', { membership: 'banned', changedBy: '@mod:example.org' }),
@@ -97,7 +98,8 @@ test('the filters tell memberships apart', () => {
   ]);
   assert.deepEqual(matched, [
     ['Joined', ['@in:example.org']],
-    ['Invited', ['@asked:example.org']],
+    ['Invited', ['@invited:example.org']],
+    ['Asked to join', ['@asked:example.org']],
     ['Left', ['@gone:example.org']],
     ['Kicked', ['@kicked:example.org']],
     ['Banned', ['@out:example.org']],

@@ -34,6 +34,14 @@ const DEFAULT_POWER_LEVELS: Required<IPowerLevels> = {
   },
 };
 
+/**
+ * What a change starts from in a room without power levels: its creators have
+ * full power there without being named, and are, so that they keep it.
+ */
+export const firstLevels = (creators: readonly string[]): IPowerLevels => ({
+  users: Object.fromEntries(creators.map((creator) => [creator, 100])),
+});
+
 export type ReadPowerLevelAPI = {
   user: (powerLevels: IPowerLevels, userId: string | undefined) => number;
   event: (powerLevels: IPowerLevels, eventType: string | undefined) => number;

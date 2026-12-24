@@ -5,6 +5,7 @@ import { useAccount, useCommand } from '../../../backend/hooks';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { useKeptRead } from '../../hooks/useKeptRead';
 import { useRooms } from '../../hooks/useRooms';
+import { OwnDirection } from '../../styles/Text.css';
 import { inListOrder } from './rules';
 import * as css from './card.css';
 
@@ -80,7 +81,7 @@ export function MutualRooms({
                   )}
                 />
               </Avatar>
-              <Text as="span" size="T300" truncate>
+              <Text as="span" size="T300" dir="auto" className={OwnDirection} truncate>
                 {room.name}
               </Text>
               {room.isSpace && (

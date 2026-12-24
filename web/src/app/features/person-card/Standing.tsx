@@ -4,6 +4,7 @@ import type { Member } from '../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { HistoryShareNotice } from '../invite-people/HistoryShareNotice';
 import { useKeptRead } from '../../hooks/useKeptRead';
+import { ACT } from '../../hooks/useMeantPress';
 import { useMember } from '../../hooks/useMembers';
 import { useSendInvite } from '../../state/hooks/historyShare';
 import { useSetting, useTimeZone } from '../../state/preferences';
@@ -30,7 +31,7 @@ function Notice({
   children?: ReactNode;
 }) {
   return (
-    <div className={css.Notice} data-tone={tone}>
+    <div className={css.Notice} data-tone={tone} {...ACT}>
       <div className={css.NoticeWords}>
         <Text size="T300" className={css.NoticeTitle}>
           {title}
@@ -105,7 +106,11 @@ function Facts({ roomId, member }: { roomId: string; member: Member }) {
   return (
     <>
       {facts && <Text size="T200">{facts}</Text>}
-      {typeof reason === 'string' && reason !== '' && <Text size="T200">“{reason}”</Text>}
+      {typeof reason === 'string' && reason !== '' && (
+        <Text size="T200">
+          “<bdi>{reason}</bdi>”
+        </Text>
+      )}
     </>
   );
 }
@@ -203,7 +208,7 @@ export function Standing({
     return (
       <>
         <Notice
-          title={`${banned ? 'Banned from' : 'Invited to'} ${roomName}`}
+          title={`${banned ? 'Banned from' : 'Invited to'} ${nameInWords(roomName)}`}
           tone={banned ? 'critical' : undefined}
           facts={facts}
           problem={problem}
@@ -221,7 +226,7 @@ export function Standing({
   }
   // An invitation is also what lets someone in who asked.
   const words = { kicked: 'Kicked from', asking: 'Asked to join', away: 'Not in' }[standing];
-  const title = `${words} ${roomName}`;
+  const title = `${words} ${nameInWords(roomName)}`;
   return rights.invite ? (
     <InviteNotice roomId={roomId} userId={userId} title={title} facts={facts} />
   ) : (

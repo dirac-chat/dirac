@@ -453,8 +453,11 @@ const run = async (page) => {
     await profile.getByRole('button', { name: /^More about / }).click();
     await page.getByRole('menuitem', { name: entry, exact: true }).click();
   };
+  // A press on what only just came does nothing: it was meant for what was there.
+  const settle = () => page.waitForTimeout(600);
   await choose('Kick…');
   await question.getByLabel('Reason').fill('left the gate open');
+  await settle();
   await question.getByRole('button', { name: 'Kick', exact: true }).click();
   await membershipIs(friend.userId, 'leave');
   assert.equal((await memberEvent(friend.userId)).reason, 'left the gate open');
@@ -466,19 +469,22 @@ const run = async (page) => {
 
   // The list has them under those who were kicked, not under those who
   // left. From there they are banned, and unbanned again.
-  const pickFilter = async (from, to) => {
+  const pickFrom = async (from, to) => {
     await drawer.getByRole('button', { name: from, exact: true }).click();
     await page.getByRole('button', { name: to, exact: true }).click();
   };
-  await pickFilter('Joined', 'Left');
+  await pickFrom('Filter: Joined', 'Left');
   await drawer.getByText('No "Left" Members').waitFor(PATIENCE);
   assert.equal(await row(friend.userId).count(), 0, 'a kicked member under Left');
-  await pickFilter('Left', 'Kicked');
+  await pickFrom('Filter: Left', 'Kicked');
   await row(friend.userId).click(PATIENCE);
   await choose('Ban…');
+  await question.waitFor(PATIENCE);
+  await settle();
   await question.getByRole('button', { name: 'Ban', exact: true }).click();
   await membershipIs(friend.userId, 'ban');
   await profile.getByText('Banned from Guild hall').waitFor(PATIENCE);
+  await settle();
   await profile.getByRole('button', { name: 'Unban', exact: true }).click();
   await membershipIs(friend.userId, 'leave');
   await page.keyboard.press('Escape');
@@ -491,10 +497,11 @@ const run = async (page) => {
   await invitePerson(page, stranger.userId, 'come and see');
   await membershipIs(stranger.userId, 'invite');
   await page.keyboard.press('Escape');
-  await pickFilter('Kicked', 'Invited');
+  await pickFrom('Filter: Kicked', 'Invited');
   await row(stranger.userId).click(PATIENCE);
   await profile.getByText('Invited to Guild hall').waitFor(PATIENCE);
   await profile.getByText('come and see').waitFor(PATIENCE);
+  await settle();
   await profile.getByRole('button', { name: 'Cancel invite' }).click();
   await membershipIs(stranger.userId, 'leave');
   await page.keyboard.press('Escape');
@@ -502,26 +509,26 @@ const run = async (page) => {
 
   // Both are among those someone else removed now, and the list orders them
   // by when that was: the invitation was taken back after the unban.
-  await pickFilter('Invited', 'Kicked');
+  await pickFrom('Filter: Invited', 'Kicked');
   await row(stranger.userId).waitFor(PATIENCE);
   await row(friend.userId).waitFor(PATIENCE);
   const listed = () =>
     drawer
       .locator('[data-user-id]')
       .evaluateAll((rows) => rows.map((element) => element.getAttribute('data-user-id')));
-  await pickFilter('A to Z', 'Newest');
+  await pickFrom('Sort: A to Z', 'Newest');
   await eventually(
     async () => JSON.stringify(await listed()) === JSON.stringify([stranger.userId, friend.userId]),
     PATIENCE
   );
-  await pickFilter('Newest', 'Oldest');
+  await pickFrom('Sort: Newest', 'Oldest');
   await eventually(
     async () => JSON.stringify(await listed()) === JSON.stringify([friend.userId, stranger.userId]),
     PATIENCE
   );
   // The order is kept as a setting: it goes back for the steps that follow.
-  await pickFilter('Oldest', 'A to Z');
-  await pickFilter('Kicked', 'Joined');
+  await pickFrom('Sort: Oldest', 'A to Z');
+  await pickFrom('Filter: Kicked', 'Joined');
 
   // The composer's commands do the same from the keyboard: a command is
   // picked from the suggestions, and what follows are its arguments.

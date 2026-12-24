@@ -5,7 +5,6 @@ import type {
   RoomDetails,
   RoomSummary,
 } from '../../../../backend/protocol.gen';
-import { BackendError } from '../../../../backend/client';
 import { useAccount, useCommand, useStreamItem, useStreamStatus } from '../../../../backend/hooks';
 import type { IPowerLevels } from '../../../hooks/usePowerLevels';
 import {
@@ -14,6 +13,7 @@ import {
   usePrivilegedCreators,
   useRoomDetails,
 } from '../../../hooks/useRoomDetails';
+import { homeserverStateReader, readToChange } from '../../../utils/homeserverState';
 import { packContentEqual } from '../../../utils/media/mergePackChanges';
 import { useAct } from '../useAct';
 import type { Content } from './access/addressList';
@@ -131,37 +131,33 @@ export const useWritten = <T extends object>(now: T): [T, (value: T) => void] =>
   return [waiting ? written.value : now, (value) => setWritten({ value, over: now })];
 };
 
-const statePath = (roomId: string, type: string, stateKey: string): string =>
-  `/_matrix/client/v3/rooms/${[roomId, 'state', type, stateKey].map(encodeURIComponent).join('/')}`;
-
 /** Reads a state event from the homeserver itself; undefined where there is none. */
 export const useReadState = () => {
   const command = useCommand();
   return useCallback(
-    async (roomId: string, type: string, stateKey = ''): Promise<Content | undefined> => {
-      try {
-        const path = statePath(roomId, type, stateKey);
-        return asContent(await command('raw.request', { method: 'GET', path }));
-      } catch (error) {
-        if (error instanceof BackendError && error.errcode === 'M_NOT_FOUND') return undefined;
-        throw error;
-      }
-    },
+    (roomId: string, type: string, stateKey = ''): Promise<Content | undefined> =>
+      homeserverStateReader(command)(roomId, type, stateKey),
     [command]
   );
 };
 
 /**
  * Changes a state event as the homeserver has it at that moment, not as this
- * page showed it: what others changed and what is not known here stays.
+ * page showed it: what others changed and what is not known here stays. What
+ * cannot be read is not changed. `none` is what the change starts from where
+ * the room has no such event.
  */
 export const useChangeState = () => {
   const command = useCommand();
   const read = useReadState();
   const { roomId } = useRoomHere().room;
   return useCallback(
-    async (type: string, change: (now: Content) => Content | Promise<Content>, stateKey = '') => {
-      const now = (await read(roomId, type, stateKey)) ?? {};
+    async (
+      type: string,
+      change: (now: Content) => Content | Promise<Content>,
+      { stateKey = '', none = NOTHING }: { stateKey?: string; none?: Content } = {}
+    ) => {
+      const now = (await readToChange(read(roomId, type, stateKey))) ?? none;
       const next = await change(now);
       if (packContentEqual(now, next)) return;
       await command('room.setState', { roomId, type, stateKey, content: next as JsonValue });
