@@ -1,4 +1,4 @@
-import React, { ReactNode, useEffect, useState } from 'react';
+import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { ProgressBar, Spinner, Text } from 'folds';
 import { AppQuestion, answerQuestion } from '../../state/appQuestions';
 import { Act } from '../act';
@@ -27,6 +27,21 @@ export function QuestionBody({
       () => setPressed(false)
     );
   };
+  const enters = !!question.enter && !!yes;
+  const latest = useRef(answer);
+  latest.current = answer;
+  useEffect(() => {
+    if (!enters) return undefined;
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key !== 'Enter' || evt.repeat || evt.defaultPrevented) return;
+      // On a button or a link it presses that one.
+      if (document.activeElement?.closest('button, a')) return;
+      evt.preventDefault();
+      latest.current(true);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [enters]);
   const measured = progress !== null;
   return (
     <div className={css.Body} data-testid="app-question" data-kind={kind}>

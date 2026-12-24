@@ -113,6 +113,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the desktop app, everything about its updates shows in Dirac's own look, with what is new in the version: in the window, or in the browser tab where you pressed the update button. A tab used to bring the app's window to the front for it. Chosen in the tray menu while the window is away, it comes in a small window of its own, and Dirac's window stays where it is.
 - While the desktop app updates or restarts, its browser tabs say so and go on by themselves in the new version, with what you had typed. If Dirac's window was in the tray, it stays there.
 - The desktop app asks in its own look, too, whether to keep running when you close its window, and before you quit while a message is still being prepared. On a Mac, the old question could stay on the screen after Dirac had ended.
+- On a desktop that shows no tray icons, the first time you close the window Dirac says that this quits it, and that notifications stop.
 - When the window of the desktop app does not respond, an update can be installed all the same: Dirac asks first. It was put off each time.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.

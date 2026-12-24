@@ -28,6 +28,7 @@ const sleep = (ms) =>
     setTimeout(resolve, ms);
   });
 const CLOSING = 'Keep Dirac running in the background?';
+const NO_TRAY = 'Quit Dirac?';
 const QUITTING = 'Quit before the message is sent?';
 
 mkdirSync(join(config, identifier), { recursive: true });
@@ -42,20 +43,28 @@ writeFileSync(
   })
 );
 
+// Where the app looks whether anything shows its tray icon, this does.
+const { startTray } = /** @type {any} */ (await import('./support/notificationServer.mjs'));
+await startTray?.();
+
 const port = Number(process.env.WEBDRIVER_PORT ?? 4444);
-const driver = spawn(
-  'tauri-driver',
-  [
-    ...['--port', port, '--native-port', port + 1],
-    ...['--native-driver', process.env.WEBKIT_DRIVER ?? '/usr/bin/WebKitWebDriver'],
-  ].map(String),
-  { stdio: ['ignore', 'inherit', 'inherit'] }
-);
 const origin = `http://127.0.0.1:${port}`;
-await eventually(async () => (await fetch(`${origin}/status`)).ok, {
-  ...PATIENCE,
-  what: 'tauri-driver',
-});
+const startDriver = async () => {
+  const started = spawn(
+    'tauri-driver',
+    [
+      ...['--port', port, '--native-port', port + 1],
+      ...['--native-driver', process.env.WEBKIT_DRIVER ?? '/usr/bin/WebKitWebDriver'],
+    ].map(String),
+    { stdio: ['ignore', 'inherit', 'inherit'] }
+  );
+  await eventually(async () => (await fetch(`${origin}/status`)).ok, {
+    ...PATIENCE,
+    what: 'tauri-driver',
+  });
+  return started;
+};
+let driver = await startDriver();
 
 const ui = /** @type {any} */ (nativeUi());
 const passed = (what) => console.log(`ok: ${what}`);
@@ -191,6 +200,25 @@ try {
     what: 'the app to end with a question open',
   });
   passed(`ends when the system says so, with a question open (${Date.now() - told} ms)`);
+
+  // A desktop without tray icons: closing the window quits, and says so once.
+  await session.end().catch(() => undefined);
+  driver.kill();
+  await sleep(1_000);
+  process.env.DIRAC_TEST_NO_TRAY = '1';
+  driver = await startDriver();
+  pid = await start();
+  await until(windowUp, 'the window');
+  await close();
+  await inThePage(NO_TRAY, 'Cancel', 'Quit');
+  await picture('no-tray');
+  await press('Cancel');
+  await nothingAsked();
+  assert.deepEqual(ui.pids(app), [pid]);
+  await sleep(500);
+  await close();
+  await until(() => ui.pids(app).length === 0, 'the app to end at the second close');
+  passed('says once that closing quits where there is no tray icon');
   console.log('PASS the desktop app asks before it leaves');
 } catch (error) {
   console.log(`shown: ${JSON.stringify(ui.windows())}`);

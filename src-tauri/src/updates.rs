@@ -107,7 +107,7 @@ fn installed_to_update(app: &AppHandle) -> bool {
 }
 
 /// What a test build (the feature `update-test`) is told by its environment.
-fn told_to_test(name: &str) -> Option<String> {
+pub(crate) fn told_to_test(name: &str) -> Option<String> {
     cfg!(feature = "update-test")
         .then(|| std::env::var(name).ok())
         .flatten()
@@ -564,6 +564,7 @@ fn offer_words(update: &Update) -> Words {
         notes_in_box: update.body.as_deref().map(|body| cut(body.trim(), 600)),
         yes: Some("Install".to_owned()),
         also: None,
+        enter: false,
         no: "Later".to_owned(),
         progress: None,
     }

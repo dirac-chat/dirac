@@ -102,6 +102,9 @@ pub(crate) struct Words {
     /// A button for something else than yes and no.
     pub(crate) also: Option<String>,
     pub(crate) no: String,
+    /// It follows at once from what the person did, for which Enter then
+    /// says yes; otherwise a key pressed for something else says nothing.
+    pub(crate) enter: bool,
     /// The share of what is under way that is done, when known.
     pub(crate) progress: Option<f64>,
 }
@@ -118,6 +121,7 @@ impl Words {
             yes: None,
             also: None,
             no: no.to_owned(),
+            enter: false,
             progress: None,
         }
     }
@@ -133,6 +137,7 @@ impl Words {
             yes: None,
             also: None,
             no: "OK".to_owned(),
+            enter: false,
             progress: None,
         }
     }
@@ -793,6 +798,7 @@ mod tests {
             yes: Some("Install".to_owned()),
             also: None,
             no: "Later".to_owned(),
+            enter: false,
             progress: None,
         }
     }

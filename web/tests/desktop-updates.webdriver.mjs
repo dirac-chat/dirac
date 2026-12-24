@@ -105,6 +105,12 @@ writeFileSync(
   })
 );
 
+if (!onWindows) {
+  // Where the app looks whether anything shows its tray icon, this does.
+  const { startTray } = /** @type {any} */ (await import('./support/notificationServer.mjs'));
+  await startTray?.();
+}
+
 let origin = process.env.WEBDRIVER_URL;
 let driver;
 if (!origin) {

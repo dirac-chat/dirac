@@ -303,6 +303,33 @@ await check('one that comes by itself takes no letter and no Enter', WINDOW, asy
   await until(focused, 'Message');
 });
 
+await check('Enter says yes to what the person asked for', WINDOW, async (at) => {
+  const { page, dialog, ask, called, focused, until, shot } = at;
+  const box = page.getByRole('textbox', { name: 'Message' });
+  await box.click();
+  await page.keyboard.type('Hello');
+  const seq = await ask({
+    title: 'Quit Dirac?',
+    text: 'This desktop shows no tray icon to bring the window back, so closing it quits Dirac. Notifications stop until you open it again.',
+    yes: 'Quit',
+    no: 'Cancel',
+    enter: true,
+  });
+  await dialog.waitFor();
+  await until(focused, 'the dialog');
+  await shot('window-dark-no-tray');
+  await page.keyboard.press('Enter');
+  await until(() => called('question_answer'), [{ id: 1, rev: seq, yes: true }]);
+  assert.equal(await box.inputValue(), 'Hello');
+});
+
+await check('Enter on Cancel cancels', WINDOW, async ({ page, dialog, ask, called, until }) => {
+  const seq = await ask({ title: 'Quit Dirac?', yes: 'Quit', no: 'Cancel', enter: true });
+  await dialog.getByRole('button', { name: 'Cancel' }).focus();
+  await page.keyboard.press('Enter');
+  await until(() => called('question_answer'), [{ id: 1, rev: seq, yes: false }]);
+});
+
 await check('a question in another view shows here not', TAB, async ({ page, dialog, ask }) => {
   await ask({ ...OFFER, views: ['window'] });
   await page.waitForTimeout(300);

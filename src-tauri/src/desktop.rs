@@ -107,6 +107,9 @@ struct DesktopSettings {
     close_to_tray_enabled: bool,
     close_warning_seen: bool,
     close_to_tray_toast_seen: bool,
+    // That closing the window quits, where no tray icon is shown.
+    #[serde(default)]
+    close_quits_seen: bool,
     // HTTP/SOCKS5 proxy for all homeserver traffic. Applied at webview creation
     // (see main.rs), so edits only take effect after an app restart.
     #[serde(default)]
@@ -124,6 +127,7 @@ impl Default for DesktopSettings {
             close_to_tray_enabled: true,
             close_warning_seen: false,
             close_to_tray_toast_seen: false,
+            close_quits_seen: false,
             proxy_url: None,
             calls_disabled: false,
         }
@@ -725,7 +729,11 @@ fn answer_tabs(app: &AppHandle) {
 pub fn setup(app: &mut App, away: bool) -> tauri::Result<()> {
     let app_handle = app.handle().clone();
     let settings = load_settings(&app_handle)?;
-    let tray = setup_tray(app, &app_handle, settings.close_to_tray_enabled);
+    let tray = if updates::told_to_test("DIRAC_TEST_NO_TRAY").is_some() {
+        None
+    } else {
+        setup_tray(app, &app_handle, settings.close_to_tray_enabled)
+    };
 
     // Resolved once in main.rs before the app was built (the webview proxy has
     // to be in the window config prior to build) and read back here, so the
@@ -1296,59 +1304,99 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
 
-        let close_to_tray_enabled = state.tray_supported() && {
-            let settings = state.settings.lock().unwrap();
-            settings.close_to_tray_enabled
-        };
+        close_main_window(window.app_handle(), &state);
+    }
+}
 
-        if !close_to_tray_enabled {
-            request_app_leave(window.app_handle(), &state, Leave::Quit, Some(View::Window));
-            return;
-        }
+/// The user closed the main window: it goes to the tray, or the app quits.
+fn close_main_window(app: &AppHandle, state: &DesktopState) {
+    let (close_to_tray_enabled, warning_seen, quits_seen) = {
+        let settings = state.settings.lock().unwrap();
+        (
+            settings.close_to_tray_enabled,
+            settings.close_warning_seen,
+            settings.close_quits_seen,
+        )
+    };
 
-        let warning_seen = {
-            let settings = state.settings.lock().unwrap();
-            settings.close_warning_seen
-        };
+    if !close_to_tray_enabled || (!state.tray_supported() && quits_seen) {
+        request_app_leave(app, state, Leave::Quit, Some(View::Window));
+        return;
+    }
 
-        if warning_seen {
-            if let Err(err) = hide_main_window(window.app_handle(), &state) {
-                eprintln!("failed to hide main window: {err}");
-            }
-            return;
-        }
-
-        let app = window.app_handle().clone();
-        let Some(question) = ask_once(&app, &state.close_question, Some(View::Window), || {
+    // Meant to go on in the background, where nothing would bring it back:
+    // said once, for it ends the notifications.
+    if !state.tray_supported() {
+        let words = || {
             Words {
-            yes: Some(PROMPT_HIDE_LABEL.to_owned()),
-            also: Some(PROMPT_QUIT_LABEL.to_owned()),
+            yes: Some(PROMPT_QUIT_LABEL.to_owned()),
             no: PROMPT_CANCEL_LABEL.to_owned(),
+            enter: true,
             ..Words::tell(
                 Kind::Plain,
-                "Keep Dirac running in the background?",
-                "Dirac stays in the tray and opens again from there. You can change this later in Settings.",
+                "Quit Dirac?",
+                "This desktop shows no tray icon to bring the window back, so closing it quits Dirac. Notifications stop until you open it again.",
             )
         }
-        }) else {
+        };
+        let asked = ask_once(app, &state.close_question, Some(View::Window), words);
+        let Some(question) = asked else {
             return;
         };
+        let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let pick = questions::pick_of(&app, question).await;
-            if pick == Pick::No {
-                return;
-            }
             let state = app.state::<DesktopState>();
-            if let Err(err) = mark_close_warning_seen(&app, &state) {
-                eprintln!("failed to persist close warning state: {err}");
+            if let Err(err) = update_settings(&app, &state, |settings| {
+                settings.close_quits_seen = true;
+            }) {
+                eprintln!("failed to persist that closing quits: {err}");
             }
-            if pick == Pick::Also {
+            if pick == Pick::Yes {
                 request_app_leave(&app, &state, Leave::Quit, Some(View::Window));
-            } else if let Err(err) = hide_main_window(&app, &state) {
-                eprintln!("failed to hide main window after close prompt: {err}");
             }
         });
+        return;
     }
+
+    if warning_seen {
+        if let Err(err) = hide_main_window(app, state) {
+            eprintln!("failed to hide main window: {err}");
+        }
+        return;
+    }
+
+    let words = || {
+        Words {
+        yes: Some(PROMPT_HIDE_LABEL.to_owned()),
+        also: Some(PROMPT_QUIT_LABEL.to_owned()),
+        no: PROMPT_CANCEL_LABEL.to_owned(),
+        ..Words::tell(
+            Kind::Plain,
+            "Keep Dirac running in the background?",
+            "Dirac stays in the tray and opens again from there. You can change this later in Settings.",
+        )
+    }
+    };
+    let Some(question) = ask_once(app, &state.close_question, Some(View::Window), words) else {
+        return;
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let pick = questions::pick_of(&app, question).await;
+        if pick == Pick::No {
+            return;
+        }
+        let state = app.state::<DesktopState>();
+        if let Err(err) = mark_close_warning_seen(&app, &state) {
+            eprintln!("failed to persist close warning state: {err}");
+        }
+        if pick == Pick::Also {
+            request_app_leave(&app, &state, Leave::Quit, Some(View::Window));
+        } else if let Err(err) = hide_main_window(&app, &state) {
+            eprintln!("failed to hide main window after close prompt: {err}");
+        }
+    });
 }
 
 /// Asks in `view`, or without one in the system's box, unless it is asked

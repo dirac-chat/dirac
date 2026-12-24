@@ -47,7 +47,7 @@ function Question() {
         <DialogTrap
           // Neither button: a key pressed for something else answers nothing.
           startAtFrame
-          letsWritingGoOn
+          letsWritingGoOn={!question.enter}
           focusTrapOptions={{
             clickOutsideDeactivates: false,
             escapeDeactivates: (evt) => {
