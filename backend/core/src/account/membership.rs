@@ -85,6 +85,9 @@ pub(crate) const MEMBERSHIP: &str = "org.matrix.msc3401.call.member";
 
 /// The longest wait between two leave attempts.
 const MOST_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(60);
+/// The longest while the homeserver refuses (403): the account is no longer
+/// in the room, and can leave the call there only once it is again.
+const MOST_BETWEEN_REFUSALS: Duration = Duration::from_secs(60 * 60);
 /// How long after it was recorded a write may still land: past the call
 /// driver's deadline for a request (nine seconds), with room for a
 /// homeserver that takes a request in late.
@@ -646,7 +649,11 @@ pub(crate) async fn leave<H: Homeserver>(
                 tracing::warn!(room = %owner.room_id(), %error, "could not leave a call; trying again");
                 owner.release();
                 let next = wait;
-                wait = (wait * 2).min(MOST_BETWEEN_ATTEMPTS);
+                let refused = error.matrix.as_ref().is_some_and(|m| m.status == 403);
+                wait = (wait * 2).min(match refused {
+                    true => MOST_BETWEEN_REFUSALS,
+                    false => MOST_BETWEEN_ATTEMPTS,
+                });
                 next
             }
         };
@@ -861,6 +868,8 @@ mod tests {
     struct Fake {
         held: StdMutex<BTreeMap<String, Held>>,
         failing: StdMutex<usize>,
+        /// It fails as a homeserver that refuses.
+        refuses: bool,
         reads: StdMutex<usize>,
         clears: StdMutex<Vec<String>>,
         /// Holds every clear until it is told to go on.
@@ -874,7 +883,13 @@ mod tests {
             let mut failing = self.failing.lock().unwrap();
             if *failing > 0 {
                 *failing -= 1;
-                return Err(dirac_protocol::BackendError::internal("offline"));
+                let mut error = dirac_protocol::BackendError::internal("offline");
+                error.matrix = self.refuses.then(|| dirac_protocol::MatrixErrorInfo {
+                    errcode: "M_FORBIDDEN".to_owned(),
+                    status: 403,
+                    retry_after_ms: None,
+                });
+                return Err(error);
             }
             Ok(())
         }
@@ -1446,6 +1461,37 @@ mod tests {
         )
         .await;
         assert!(!fake.holds(&key()));
+    }
+
+    /// A homeserver out of reach is tried every minute, one that refuses less
+    /// and less often.
+    #[tokio::test]
+    async fn a_leave_the_homeserver_refuses_is_tried_now_and_then() {
+        for (refuses, longest) in [(false, 60), (true, 60 * 60)] {
+            let host = Arc::new(MemoryHost::default());
+            let record = joined(&host).await;
+            let fake = Arc::new(Fake {
+                refuses,
+                ..Fake::default()
+            });
+            fake.hold(&key(), ME, membership(1));
+            *fake.failing.lock().unwrap() = 20;
+            let waited = Arc::new(StdMutex::new(Vec::new()));
+            let waits = waited.clone();
+            leave(
+                Arc::downgrade(&fake),
+                record,
+                memberships(&host).take(room()).await,
+                move |wait| {
+                    waits.lock().unwrap().push(wait);
+                    no_pause(wait)
+                },
+            )
+            .await;
+            assert!(!fake.holds(&key()));
+            let last = waited.lock().unwrap()[19];
+            assert_eq!(last, Duration::from_secs(longest), "refuses: {refuses}");
+        }
     }
 
     #[tokio::test]
