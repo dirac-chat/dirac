@@ -84,7 +84,7 @@ export const useSpaceDrag = (
           return {};
         },
         onDragLeave: forget,
-        // Where the line shows: in Firefox the drop itself can tell of a place left before.
+        // Where the line shows, also when the last bit of the way was not told of.
         onDrop: ({ source }) => {
           const at = aimed;
           forget();
