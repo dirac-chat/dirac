@@ -53,6 +53,7 @@ async fn create_listening_test_client_with_stun_serv() -> Result<Client> {
 }
 
 #[tokio::test]
+#[ignore = "asks a public STUN server"]
 async fn test_client_with_stun_send_binding_request() -> Result<()> {
     //env_logger::init();
 
@@ -72,8 +73,9 @@ async fn test_client_with_stun_send_binding_request() -> Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "asks a public STUN server"]
 async fn test_client_with_stun_send_binding_request_to_parallel() -> Result<()> {
-    env_logger::init();
+    //env_logger::init();
 
     let c1 = create_listening_test_client(0).await?;
     let c2 = c1.clone();

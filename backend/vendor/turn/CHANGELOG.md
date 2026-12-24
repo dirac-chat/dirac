@@ -2,7 +2,7 @@
 
 ## Vendored in Dirac
 
-* The published 0.17.3 without its examples, benchmarks and integration tests, and with two changes: a server knows its nonces by a keyed hash in them (`src/server/nonces.rs`) and keeps none; and what it logs of a single packet, it logs at `debug`.
+* The published 0.17.3 without its examples, benchmarks and integration tests, and with two changes: a server knows its nonces by a keyed hash in them (`src/server/nonces.rs`) and keeps none; and what it logs of a single packet, it logs at `debug`. Of its unit tests, the two that ask a public STUN server run only when asked for.
 
 ## Unreleased
 

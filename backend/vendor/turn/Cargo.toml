@@ -40,3 +40,7 @@ ring = "0.17.14"
 md-5 = "0.10"
 thiserror = "1"
 portable-atomic = "1.6"
+
+[dev-dependencies]
+hex = "0.4"
+tokio = { version = "1.32.0", features = ["test-util"] }

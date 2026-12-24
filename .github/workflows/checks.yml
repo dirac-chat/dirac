@@ -103,6 +103,11 @@ jobs:
       - name: Tests
         # The live tests need their feature and a homeserver: not built here.
         run: cargo test --workspace
+      - name: Tests of the call relay's TURN crate
+        # Outside the workspace, with the versions the server is built with.
+        run: |
+          cp Cargo.lock vendor/turn/
+          cargo test --manifest-path vendor/turn/Cargo.toml --target-dir target
       - name: The web host builds for WebAssembly
         run: |
           cargo clippy -p dirac-host-web --target wasm32-unknown-unknown -- -D warnings
