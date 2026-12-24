@@ -76,6 +76,16 @@ async fn lab(name: &str, pair: usize) -> Option<Lab> {
     let theirs = start(&data_dir(&format!("{name}-friend"))).await;
     let mut friend = Ui::connect(&theirs);
     let them = login_patiently(&mut friend, &homeserver, &ours[1]).await;
+    // Of someone whose device is not signed yet, a notification does not say
+    // what they wrote.
+    let session = friend
+        .subscribe::<p::SessionStream>(Some(&them), Empty {})
+        .await;
+    friend
+        .wait(session, "the friend's device to be signed", |r| {
+            (r.value["verified"] == true).then_some(())
+        })
+        .await;
     let list = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     let told = ui
         .subscribe::<p::Notifications>(
@@ -87,37 +97,8 @@ async fn lab(name: &str, pair: usize) -> Option<Lab> {
 
     let mut rooms = Vec::new();
     for name in ["Direct", "Group", "Sealed", "Muted"] {
-        let mut request = json!({
-            "name": format!("Harbor {name}"), "preset": "private_chat", "invite": [me],
-            "is_direct": name == "Direct",
-        });
-        if name == "Sealed" {
-            request["initial_state"] = json!([{
-                "type": "m.room.encryption", "state_key": "",
-                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
-            }]);
-        }
-        let create = super::CreateRoomParams { request };
-        let id = friend
-            .request::<p::RoomCreate>(Some(&them), create)
-            .await
-            .room_id;
-        ui.wait(list, "the invitation", |r| r.keyed.get(&id).map(|_| ()))
-            .await;
-        let join = super::JoinParams {
-            id_or_alias: id.clone(),
-            via: Vec::new(),
-        };
-        ui.request::<p::RoomJoin>(Some(&me), join).await;
-        ui.wait(list, "the room", |r| {
-            let room = r.keyed.get(&id)?;
-            (room["membership"] == "joined" && room["isDirect"] == (name == "Direct")).then_some(())
-        })
-        .await;
-        let timeline = friend
-            .subscribe::<p::Timeline>(Some(&them), live_timeline(&id))
-            .await;
-        rooms.push(Room { name, id, timeline });
+        let people = [me.as_str(), them.as_str()];
+        rooms.push(come(&mut ui, &mut friend, people, list, name).await);
     }
     // Muted as the app mutes: on the homeserver and in the device's rules.
     let muted = rooms[3].id.clone();
@@ -168,6 +149,55 @@ async fn lab(name: &str, pair: usize) -> Option<Lab> {
     }
     lab.ui.pump_for(Duration::from_secs(5)).await;
     Some(lab)
+}
+
+/// The friend invites the user to a new room, and they join.
+async fn come(
+    ui: &mut Ui,
+    friend: &mut Ui,
+    [me, them]: [&str; 2],
+    list: u32,
+    name: &'static str,
+) -> Room {
+    let mut request = json!({
+        "name": format!("Harbor {name}"), "preset": "private_chat", "invite": [me],
+        "is_direct": name == "Direct",
+    });
+    if name == "Sealed" {
+        request["initial_state"] = json!([{
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }]);
+    }
+    let create = super::CreateRoomParams { request };
+    let id = friend
+        .request::<p::RoomCreate>(Some(them), create)
+        .await
+        .room_id;
+    // Nothing is done in a room before the sync has brought it.
+    let theirs = friend.subscribe::<p::Rooms>(Some(them), Empty {}).await;
+    friend
+        .wait(theirs, "the room the friend made", |r| {
+            r.keyed.get(&id).map(|_| ())
+        })
+        .await;
+    friend.unsubscribe(theirs);
+    ui.wait(list, "the invitation", |r| r.keyed.get(&id).map(|_| ()))
+        .await;
+    let join = super::JoinParams {
+        id_or_alias: id.clone(),
+        via: Vec::new(),
+    };
+    ui.request::<p::RoomJoin>(Some(me), join).await;
+    ui.wait(list, "the room", |r| {
+        let room = r.keyed.get(&id)?;
+        (room["membership"] == "joined" && room["isDirect"] == (name == "Direct")).then_some(())
+    })
+    .await;
+    let timeline = friend
+        .subscribe::<p::Timeline>(Some(them), live_timeline(&id))
+        .await;
+    Room { name, id, timeline }
 }
 
 impl Lab {
@@ -328,6 +358,23 @@ async fn messages_that_come_in_one_sync_are_all_counted_and_told() {
             .await;
         assert_eq!(lab.asked(at), Vec::<String>::new(), "{name}");
     }
+
+    // In a room that has just come, before any message was read there. A
+    // message elsewhere has the sync that is held asked.
+    let people = [lab.me.as_str(), lab.them.as_str()];
+    let new = come(&mut lab.ui, &mut lab.friend, people, lab.list, "Direct").await;
+    lab.rooms.push(new);
+    let new = lab.rooms.len() - 1;
+    let from = lab.ui.replica(lab.told).values.len();
+    lab.hold.arm();
+    lab.say(3, "elsewhere", false).await;
+    lab.hold.caught().await;
+    for n in 1..=2 {
+        lab.say(new, &format!("Direct {n}"), false).await;
+    }
+    lab.hold.release();
+    lab.counted_and_told(new, 2, from, Duration::from_secs(15))
+        .await;
     lab.close().await;
 }
 
