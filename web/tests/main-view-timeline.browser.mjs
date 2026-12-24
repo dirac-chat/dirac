@@ -446,10 +446,10 @@ await mainViewSuite((check) => {
         );
       };
       const down = async (by) => {
-        await view.timeline.evaluate(
-          (scroll, px) => scroll.scrollBy({ top: px, behavior: 'instant' }),
-          by
-        );
+        await view.timeline.evaluate((scroll, px) => {
+          scroll.scrollBy({ top: px, behavior: 'instant' });
+          scroll.dispatchEvent(new Event('scroll'));
+        }, by);
         await eventually(left, 0, 'down again');
       };
       await turnDown(38);
