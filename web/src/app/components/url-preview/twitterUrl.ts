@@ -211,9 +211,9 @@ export function getPreviewUrl(url: string): string {
  */
 export function fxTwitterAskerNote(): string {
   if (otherSitesFetchedBy() !== 'server') {
-    return 'For links to X (Twitter), Dirac asks FxTwitter for the post instead, which then learns the link, your IP address and your language. Pictures and videos of the post come from X.';
+    return 'For links to X (Twitter), Dirac asks FxTwitter for the post, which then learns the link, your IP address and your language. Pictures and videos come from X or FxTwitter. If FxTwitter has no answer, your homeserver is asked.';
   }
-  return `For links to X (Twitter), your Dirac server asks FxTwitter for the post and its pictures and video instead, and tells it your language for translations.`;
+  return 'For links to X (Twitter), your Dirac server asks FxTwitter for the post, and tells it your language for translations. Pictures and videos come through your Dirac server, from X or FxTwitter. If FxTwitter has no answer, your homeserver is asked.';
 }
 
 /** Copies of one lookup at fxTwitter, shared by every card that shows it. */

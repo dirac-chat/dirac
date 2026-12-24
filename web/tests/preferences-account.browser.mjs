@@ -366,7 +366,7 @@ check('what the homeserver makes of one’s own presence is said', async (view) 
 check('it is said who is asked for links to X', async (view) => {
   const { page, row, done } = await open(view, { at: 'settings=privacy' });
   const note = (name) =>
-    row(name).getByText('Dirac asks FxTwitter for the post instead', { exact: false }).waitFor();
+    row(name).getByText('Dirac asks FxTwitter for the post,', { exact: false }).waitFor();
   await note('encryptedPreviews');
   await page.evaluate(() => {
     window.location.hash = window.location.hash.replace('settings=privacy', 'settings=messages');

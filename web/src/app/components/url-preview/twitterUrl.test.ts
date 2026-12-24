@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   fxTwitterApiUrl,
+  fxTwitterAskerNote,
   getPreviewUrl,
   getTwitterProfileHandle,
   getTwitterStatusApiUrl,
@@ -186,6 +187,19 @@ test('a page of a Dirac server asks its own server for tweets and their media', 
       'not an address',
     ].forEach((elsewhere) => assert.equal(tweetMediaUrl(elsewhere), elsewhere, elsewhere));
   });
+});
+
+test('what is said of links to X names all who are asked, and all that send something', () => {
+  const said = [fxTwitterAskerNote()];
+  onServedPage(() => said.push(fxTwitterAskerNote()));
+  assert.match(said[0], /, Dirac asks FxTwitter for the post, .*your IP address/);
+  assert.match(said[1], /, your Dirac server asks FxTwitter for the post, /);
+  said.forEach((note) => {
+    assert.match(note, /Pictures and videos come .*from X or FxTwitter\./);
+    assert.match(note, /If FxTwitter has no answer, your homeserver is asked\.$/);
+  });
+  // Several pictures of a post come as one, from FxTwitter.
+  assert.ok(onTweetMediaHost('https://mosaic.fxtwitter.com/jpeg/20/a/b'));
 });
 
 test("only X's own media hosts count as a tweet's media", () => {
