@@ -204,7 +204,7 @@ test('a launch that throws on a retry ends in the failed state', () =>
     const retry = new CallRetry<Params>(
       () => {
         calls += 1;
-        if (calls > 1) throw new Error('Calls are disabled in Desktop settings.');
+        if (calls > 1) throw new Error('Calls are turned off in Settings, under Desktop App.');
       },
       () => undefined
     );
@@ -212,7 +212,7 @@ test('a launch that throws on a retry ends in the failed state', () =>
     retry.failed('!a:test', false);
     mock.timers.tick(CALL_RETRY_DELAYS_MS[0]);
     assert.equal(retry.attempt?.phase, 'failed');
-    assert.equal(retry.attempt?.lastErrorTitle, 'Calls are disabled in Desktop settings.');
+    assert.equal(retry.attempt?.lastErrorTitle, 'Calls are turned off in Settings, under Desktop App.');
   }));
 
 test('status messages', () => {

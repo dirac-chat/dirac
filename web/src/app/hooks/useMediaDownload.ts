@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import { backendRuns, otherSitesFetchedBy } from '../host/ways';
+import { backendRuns, otherSitesAskedBy, otherSitesFetchedBy } from '../host/ways';
 import { useMediaClient } from './useMediaClient';
 import {
   DownloadTask,
@@ -51,6 +51,14 @@ const SLOW_START_MS = 800;
 // page with no backend of its own can neither read nor save it.
 const LINKED_REFUSED =
   'its website does not let other sites download it. Open the link to save it from there.';
+
+/** A picture on another site that could not be saved, which `openUrl` shows in the browser. */
+class LinkedNotSaved extends Error {
+  constructor(reason: string, readonly openUrl: string) {
+    super(reason);
+    this.name = 'LinkedNotSaved';
+  }
+}
 
 // Native download fetch. Tries the webview fetch first (works for same-origin
 // homeserver media, which sends permissive CORS, and for blob: URLs). On the
@@ -176,7 +184,7 @@ export const useMediaDownload = (): ((params: DownloadRequest) => void) => {
       const id = nextDownloadId();
       const controller = new AbortController();
       registerDownloadController(id, controller);
-      const show = (task: Pick<DownloadTask, 'status' | 'error'>) =>
+      const show = (task: Pick<DownloadTask, 'status' | 'error' | 'openUrl'>) =>
         setTasks((tasks) => [
           { id, filename, received: 0, ...task },
           ...tasks.filter((t) => t.id !== id),
@@ -190,6 +198,7 @@ export const useMediaDownload = (): ((params: DownloadRequest) => void) => {
           show({
             status: 'error',
             error: err instanceof Error ? err.message : String(err ?? 'Download failed'),
+            openUrl: err instanceof LinkedNotSaved ? err.openUrl : undefined,
           });
         }
       } finally {
@@ -284,13 +293,20 @@ export const useMediaDownload = (): ((params: DownloadRequest) => void) => {
         await runServedDownload(params, servedLinkedSrc(params.src), signal);
         return;
       }
+      // The app asks for its browser tab. What it cannot have, the user may
+      // open: the page's own request would tell the site the tab's address.
+      if (linked && otherSitesAskedBy() === 'server') {
+        await runServedDownload(params, servedLinkedSrc(params.src), signal).catch((err) => {
+          throw new LinkedNotSaved(err instanceof Error ? err.message : String(err), params.src);
+        });
+        return;
+      }
       try {
         await runWebDownload(params, signal);
       } catch (err) {
         // A fetch-level failure (CORS) of a picture on another site.
         if (signal.aborted || !linked || !(err instanceof TypeError)) throw err;
-        if (!served) throw new Error(LINKED_REFUSED);
-        await runServedDownload(params, servedLinkedSrc(params.src), signal);
+        throw new Error(LINKED_REFUSED);
       }
     },
     [mx, runServedDownload, runWebDownload]

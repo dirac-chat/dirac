@@ -1,0 +1,586 @@
+// Registration and the password reset of the whole app, to their very end, on
+// homeservers the page plays: every step a homeserver asks for (its terms, a
+// link by email, a registration token, a CAPTCHA and others on pages of its
+// own), alone and one after another, given up and taken up again at each,
+// refused, late, and with the history and a reload in the middle.
+import assert from 'node:assert/strict';
+import { BEFORE, PASSWORD, eventually, refusal, signInSuite } from './support/signIn.mjs';
+
+const FERN = '@fern:example.org';
+const at = '/register/example.org';
+const SECRET = 'long enough';
+
+const TOKEN = 'm.login.registration_token';
+const EMAIL = 'm.login.email.identity';
+const TERMS = 'm.login.terms';
+const CAPTCHA = 'm.login.recaptcha';
+const PHONE = 'm.login.msisdn';
+
+const terms = {
+  [TERMS]: {
+    policies: {
+      privacy: {
+        version: '1',
+        en: { name: 'Privacy Policy', url: 'https://matrix.example.org/privacy' },
+      },
+      use: { version: '1', en: { name: 'Rules', url: 'https://matrix.example.org/rules' } },
+    },
+  },
+};
+
+/** A homeserver that asks for these stages, and more it says. */
+const asks = (flows, more = {}) => ({
+  servers: { 'example.org': { flows, params: terms, ...more }, 'other.example': {} },
+});
+
+/** Fills in the form's name and passwords, and what else is given, by label. */
+const fill = async (view, more = {}) => {
+  await view.confirm.waitFor();
+  await view.username.fill('fern');
+  await view.password.fill(SECRET);
+  await view.confirm.fill(SECRET);
+  for (const [label, value] of Object.entries(more)) {
+    await view.page.getByLabel(label, { exact: true }).fill(value);
+  }
+};
+const register = (view) => view.button('Register').click();
+const accept = (view) => view.page.getByLabel("I accept the homeserver's terms").check();
+
+/** The accounts signed in, whatever login is still open. */
+const signedIn = async (view) =>
+  (await view.play('listed')).filter((one) => !one.startsWith('pending:'));
+
+/** What the form holds now, field by field. */
+const formHolds = (view) =>
+  view.page.evaluate(() =>
+    Array.from(document.querySelectorAll('main form input'))
+      .filter((one) => one instanceof HTMLInputElement)
+      .map((one) => (one.type === 'checkbox' ? one.checked : one.value))
+  );
+
+/** The step shown over the form: what it asks, and which it is. */
+const step = (view) => view.page.getByTestId('register-stage');
+const asksFor = async (view, words, which) => {
+  await step(view).getByText(words).waitFor();
+  await view.over.getByText(which, { exact: true }).waitFor();
+};
+const giveUp = (view) => view.button('Exit authentication').click();
+
+/** Goes through a step that the homeserver has a page of its own for. */
+const throughItsPage = async (view, stage, button = 'Open the Page') => {
+  const [page] = await Promise.all([
+    view.context.waitForEvent('page'),
+    view.button(button).click(),
+  ]);
+  await page.waitForURL(new RegExp(`/auth/${stage}/fallback/web`));
+  assert.equal(await page.evaluate(() => window.opener), null);
+  await page.close();
+  await view.play('offer', 'example.org', { donePages: [stage] });
+  await view.button('Continue').click();
+};
+
+await signInSuite((check) => {
+  check('an account is made, and the app opens with it', { at }, async (view) => {
+    await fill(view);
+    await register(view);
+    await view.inside();
+    assert.equal(await view.at(), '/home/');
+    assert.deepEqual(await view.play('listed'), [FERN]);
+    const [asked] = await view.asked('auth.register');
+    assert.deepEqual([asked.server, asked.username], ['example.org', 'fern']);
+    await view.page.goBack();
+    await eventually(() => view.page.url(), BEFORE);
+  });
+
+  check(
+    'what a link fills in is in the form, and not in the address any more',
+    {
+      at: '/register/example.org?username=fern&email=fern@example.org&token=seedling',
+      start: {
+        servers: { 'example.org': { flows: [[TOKEN, EMAIL]] }, 'other.example': {} },
+      },
+    },
+    async (view) => {
+      const { page } = view;
+      const holds = async () => [
+        await view.username.inputValue(),
+        await view.email.inputValue(),
+        await page.getByLabel('Registration Token', { exact: true }).inputValue(),
+      ];
+      const given = ['fern', 'fern@example.org', 'seedling'];
+      await view.confirm.waitFor();
+      await eventually(() => view.at(), at);
+      assert.deepEqual(await holds(), given);
+      // Looked up again, and after another homeserver, they are still there.
+      await view.server.press('Enter');
+      await eventually(async () => (await view.asked('auth.discover')).length, 2);
+      await eventually(holds, given);
+      await view.server.fill('other.example');
+      await view.server.press('Enter');
+      await eventually(() => view.at(), '/register/other.example');
+      await eventually(() => view.username.inputValue(), 'fern');
+      await page.goBack();
+      await eventually(() => view.at(), at);
+      await eventually(holds, given);
+      await view.open('/reset-password/example.org?email=robin@example.org');
+      await eventually(() => view.email.inputValue(), 'robin@example.org');
+      await eventually(() => view.at(), '/reset-password/example.org');
+    }
+  );
+
+  check(
+    'what the form knows goes without asking: a token, an address, the terms',
+    { at, start: asks([[TOKEN, EMAIL, TERMS]]) },
+    async (view) => {
+      await fill(view, { 'Registration Token': ' seedling ', Email: 'fern@example.org' });
+      // Not without the terms.
+      await register(view);
+      assert.deepEqual(await view.asked('auth.register'), []);
+      await accept(view);
+      await register(view);
+      // Only for the link that was mailed.
+      await asksFor(view, 'Verification Request Sent', 'Step 2/3');
+      await step(view)
+        .getByText('Please check your email "fern@example.org" and validate before continuing')
+        .waitFor();
+      await view.button('Continue').click();
+      await step(view).getByText('The link in the email was not opened yet').waitFor();
+      await view.play('offer', 'example.org', { linkFollowed: true });
+      await view.button('Continue').click();
+      await view.inside();
+    }
+  );
+
+  check(
+    'what need not be given is asked for only where it is',
+    { at, start: asks([['m.login.dummy'], [TOKEN], [EMAIL]]) },
+    async (view) => {
+      await view.page.getByLabel('Registration Token (Optional)').waitFor();
+      await fill(view);
+      await register(view);
+      await view.inside();
+      assert.deepEqual(await view.play('listed'), [FERN]);
+    }
+  );
+
+  check(
+    'a wrong token is asked for again until it is right',
+    { at, start: asks([[TOKEN]]) },
+    async (view) => {
+      const { page } = view;
+      await fill(view, { 'Registration Token': 'weed' });
+      await register(view);
+      await asksFor(view, 'Unknown registration token', 'Step 1/1');
+      const again = step(view).getByRole('textbox');
+      await again.fill('weed again');
+      await again.press('Enter');
+      await eventually(
+        async () => (await page.evaluate(() => window.mockBackend.replies())).length,
+        2
+      );
+      await step(view).getByText('Unknown registration token').waitFor();
+      assert.equal(await again.inputValue(), 'weed again');
+      // Copied with what stands around it.
+      await again.fill(' seedling ');
+      await again.press('Enter');
+      await view.inside();
+    }
+  );
+
+  check(
+    'a CAPTCHA and a phone number are done on the homeserver’s pages',
+    { at, start: asks([[CAPTCHA, PHONE]]) },
+    async (view) => {
+      await fill(view);
+      await register(view);
+      await asksFor(view, 'Your homeserver asks for a CAPTCHA before it creates', 'Step 1/2');
+      await throughItsPage(view, CAPTCHA);
+      await asksFor(view, 'asks for a code sent to your phone', 'Step 2/2');
+      await throughItsPage(view, PHONE);
+      await view.inside();
+    }
+  );
+
+  check(
+    'a page closed too early can be opened again',
+    { at, start: asks([[CAPTCHA]]) },
+    async (view) => {
+      await fill(view);
+      await register(view);
+      const [page] = await Promise.all([
+        view.context.waitForEvent('page'),
+        view.button('Open the Page').click(),
+      ]);
+      await page.close();
+      await view.button('Continue').click();
+      await step(view).getByText('That page is not through yet').waitFor();
+      await throughItsPage(view, CAPTCHA, 'Open the Page Again');
+      await view.inside();
+    }
+  );
+
+  const stages = {
+    'the token': [TOKEN, 'Registration Token', 'Unknown registration token'],
+    'the email': [EMAIL, 'Email', 'Verification Request Sent'],
+    'the CAPTCHA': [CAPTCHA, undefined, 'asks for a CAPTCHA'],
+  };
+  for (const [what, [stage, label, words]] of Object.entries(stages)) {
+    check(
+      `given up at ${what}, the form is as it was, and goes on from there`,
+      { at, start: asks([[stage, TERMS]]) },
+      async (view) => {
+        const given = label ? { [label]: stage === TOKEN ? 'weed' : 'fern@example.org' } : {};
+        await fill(view, given);
+        await accept(view);
+        const before = await formHolds(view);
+        await register(view);
+        await step(view).getByText(words).waitFor();
+        // By its button, by Escape, and by Back.
+        await giveUp(view);
+        await step(view).waitFor({ state: 'detached' });
+        assert.deepEqual(await formHolds(view), before);
+        assert.deepEqual(await view.alerts(), []);
+        await eventually(() => view.button('Register').isEnabled(), true);
+        await register(view);
+        await step(view).getByText(words).waitFor();
+        await view.page.keyboard.press('Escape');
+        await step(view).waitFor({ state: 'detached' });
+        assert.deepEqual(await formHolds(view), before);
+        assert.deepEqual(await view.play('listed').then((all) => all.length), 1);
+        if (stage === TOKEN) await view.page.getByLabel(label, { exact: true }).fill('seedling');
+        await register(view);
+        if (stage === EMAIL) {
+          await view.play('offer', 'example.org', { linkFollowed: true });
+          await view.button('Continue').click();
+        }
+        if (stage === CAPTCHA) await throughItsPage(view, CAPTCHA);
+        await view.inside();
+      }
+    );
+  }
+
+  check(
+    'terms the homeserver changed meanwhile are asked for again',
+    { at, start: asks([[TOKEN, TERMS]]) },
+    async (view) => {
+      await fill(view, { 'Registration Token': 'seedling' });
+      await accept(view);
+      const { policies } = terms[TERMS];
+      await view.play('offer', 'example.org', {
+        params: {
+          [TERMS]: { policies: { ...policies, privacy: { ...policies.privacy, version: '2' } } },
+        },
+      });
+      await register(view);
+      await asksFor(view, 'The homeserver asks you to accept its terms.', 'Step 2/2');
+      assert.deepEqual(await step(view).getByRole('link').allInnerTexts(), [
+        'Privacy Policy',
+        'Rules',
+      ]);
+      await view.button('Accept').click();
+      await view.inside();
+    }
+  );
+
+  check('what a registration is refused for is said beside its field', { at }, async (view) => {
+    const cases = [
+      [refusal('M_USER_IN_USE', 400, 'Taken'), 'This username is already taken.'],
+      [refusal('M_INVALID_USERNAME', 400, 'Bad'), 'This username contains invalid characters.'],
+      [refusal('M_EXCLUSIVE', 400, 'Reserved'), 'This username is reserved.'],
+      [refusal('M_WEAK_PASSWORD', 400, 'Add a digit.'), 'Add a digit.'],
+      [refusal('M_PASSWORD_TOO_SHORT', 400, 'Eight at least.'), 'Eight at least.'],
+      [
+        refusal('M_LIMIT_EXCEEDED', 429, 'Slow down', { retryAfterMs: 61_000 }),
+        'Too many attempts to register. Try again in 2 minutes.',
+      ],
+      [
+        refusal('M_FORBIDDEN', 403, 'No'),
+        'Failed to register. The homeserver does not permit registration.',
+      ],
+      [refusal('M_UNKNOWN', 400, 'What'), 'Failed to register. Invalid request.'],
+      [{ code: 'network', message: 'No answer.' }, 'No answer.'],
+    ];
+    await fill(view);
+    for (const [refused, said] of cases) {
+      await view.play('refuse', 'auth.register', refused);
+      await register(view);
+      await eventually(() => view.alerts(), [said]);
+      assert.deepEqual(await formHolds(view), ['fern', SECRET, SECRET], String(said));
+    }
+    await view.play('allow', 'auth.register');
+    await view.username.fill('robin');
+    await register(view);
+    await eventually(() => view.alerts(), ['This username is already taken.']);
+    await view.username.fill('fern');
+    await register(view);
+    await view.inside();
+  });
+
+  check('two passwords that differ are not sent, and it says so', { at }, async (view) => {
+    await fill(view);
+    await view.confirm.fill('long enouhg');
+    await register(view);
+    await eventually(() => view.alerts(), ['The passwords do not match.']);
+    assert.equal(await view.focused(), 'Confirm Password');
+    assert.deepEqual(await view.asked('auth.register'), []);
+    await view.confirm.fill(SECRET);
+    await eventually(() => view.alerts(), []);
+    await view.confirm.press('Enter');
+    await view.inside();
+  });
+
+  check(
+    'where no account can be made it says so, and asks again',
+    { at, start: asks([[TOKEN]], { registration: 'disabled' }) },
+    async (view) => {
+      const said = {
+        disabled: 'Registration has been disabled on this homeserver.',
+        limited: 'Too many attempts to register. Try again in 30 seconds.',
+        invalid: 'Invalid Request! Failed to get any registration options.',
+      };
+      await view.text(said.disabled).waitFor();
+      assert.equal(await view.username.count(), 0);
+      await view.play('offer', 'example.org', { registration: 'limited', retryAfterMs: 30_000 });
+      await view.server.press('Enter');
+      await view.link('Login').click();
+      await view.link('Register').click();
+      await view.text(said.limited).waitFor();
+      await view.play('offer', 'example.org', { registration: 'open', retryAfterMs: undefined });
+      await view.button('Try Again').click();
+      await view.username.waitFor();
+      await view.link('Login').click();
+      await view.play('refuse', 'auth.registerFlows', { code: 'network', message: 'No answer' });
+      await view.link('Register').click();
+      await view.text('Failed to get authentication flow information.').waitFor();
+      await view.play('allow', 'auth.registerFlows');
+      await view.button('Try Again').click();
+      await view.username.waitFor();
+    }
+  );
+
+  check(
+    'only single sign-on, where the homeserver makes accounts that way alone',
+    {
+      at,
+      start: asks([], { registration: 'disabled', sso: [{ id: 'one', name: 'Lantern' }] }),
+    },
+    async (view) => {
+      await view.button('Continue with Lantern').click();
+      await view.page.getByRole('heading', { name: 'Provider' }).waitFor();
+      assert.match(view.page.url(), /id\.example\.org/);
+      await view.page.getByRole('link', { name: 'Continue as Robin' }).click();
+      await view.inside();
+    }
+  );
+
+  check(
+    'an account made without signing in leads to the login, its name filled in',
+    { at, start: asks([['m.login.dummy']], { withoutSession: true }) },
+    async (view) => {
+      await fill(view);
+      await register(view);
+      await view.button('Login').waitFor();
+      assert.equal(await view.username.inputValue(), 'fern');
+      await view.password.fill(SECRET);
+      await view.button('Login').click();
+      await view.inside();
+      assert.deepEqual(await view.play('listed'), [FERN]);
+    }
+  );
+
+  check(
+    'late answers: one account, whatever is pressed meanwhile',
+    { at: '/login/example.org', start: asks([[TOKEN]]) },
+    async (view) => {
+      const { page } = view;
+      await view.username.waitFor();
+      await view.play('hold', 'auth.registerFlows');
+      await view.link('Register').click();
+      await page.getByText('Loading authentication flow...').waitFor();
+      await view.play('release', 'auth.registerFlows');
+      await fill(view, { 'Registration Token': 'weed' });
+      await view.play('hold', 'auth.register');
+      await register(view);
+      await view.button('Register').click({ force: true });
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(100);
+      assert.equal((await view.asked('auth.register')).length, 1);
+      await view.play('release', 'auth.register');
+      const again = step(view).getByRole('textbox');
+      await again.fill('seedling');
+      await view.play('hold', 'answer');
+      await again.press('Enter');
+      await eventually(() => view.button('Continue').isEnabled(), false);
+      await again.press('Enter');
+      assert.equal(await again.inputValue(), 'seedling');
+      await page.waitForTimeout(100);
+      assert.equal((await page.evaluate(() => window.mockBackend.replies())).length, 2);
+      await view.play('release', 'answer');
+      await view.inside();
+      assert.deepEqual(await signedIn(view), [FERN]);
+    }
+  );
+
+  check(
+    'Back and a reload in the middle of a step make no account',
+    { at: '/login/example.org', start: asks([[EMAIL]]) },
+    async (view) => {
+      const { page } = view;
+      await view.link('Register').click();
+      await fill(view, { Email: 'fern@example.org' });
+      await register(view);
+      await asksFor(view, 'Verification Request Sent', 'Step 1/1');
+      await page.goBack();
+      await eventually(() => view.at(), '/login/example.org');
+      await step(view).waitFor({ state: 'detached' });
+      await page.goForward();
+      await view.confirm.waitFor();
+      await fill(view, { Email: 'fern@example.org' });
+      await register(view);
+      await asksFor(view, 'Verification Request Sent', 'Step 1/1');
+      await page.reload();
+      await view.confirm.waitFor();
+      assert.equal(await view.at(), at);
+      await view.play('offer', 'example.org', { linkFollowed: true });
+      await fill(view, { Email: 'fern@example.org' });
+      await register(view);
+      await view.button('Continue').click();
+      await view.inside();
+      assert.deepEqual(await signedIn(view), [FERN]);
+    }
+  );
+
+  check(
+    'the keyboard alone goes through every step',
+    { at, start: asks([[TOKEN, EMAIL, TERMS]]) },
+    async (view) => {
+      const { keyboard } = view.page;
+      await view.username.focus();
+      const type = async (label, words) => {
+        await eventually(() => view.focused(), label);
+        await keyboard.type(words);
+      };
+      const tab = async (times) => {
+        for (let step_ = 0; step_ < times; step_ += 1) await keyboard.press('Tab');
+      };
+      await type('Username', 'fern');
+      await tab(1);
+      await type('Password', SECRET);
+      await tab(2);
+      await type('Confirm Password', SECRET);
+      await tab(2);
+      await type('Registration Token', 'weed');
+      await tab(1);
+      await type('Email', 'fern@example.org');
+      await tab(1);
+      await keyboard.press('Space');
+      await keyboard.press('Enter');
+      await step(view).getByText('Unknown registration token').waitFor();
+      await eventually(() => view.focused(), 'Registration Token');
+      await keyboard.press('Control+A');
+      await keyboard.type('seedling');
+      await keyboard.press('Enter');
+      // The focus goes on with the steps, where one more Enter answers nothing.
+      await asksFor(view, 'Verification Request Sent', 'Step 2/3');
+      await eventually(() => view.focused(), 'Step 2 of 3');
+      await keyboard.press('Enter');
+      await tab(1);
+      assert.equal(await view.focused(), 'Continue');
+      await keyboard.press('Enter');
+      await step(view).getByRole('alert').getByText('was not opened yet').waitFor();
+      assert.equal((await view.page.evaluate(() => window.mockBackend.replies())).length, 4);
+      await eventually(() => view.focused(), 'Continue');
+      await view.play('offer', 'example.org', { linkFollowed: true });
+      await keyboard.press('Enter');
+      await view.inside();
+    }
+  );
+
+  check(
+    'the keyboard alone goes through a step’s own page, and back to the form',
+    { at, start: asks([[CAPTCHA]]) },
+    async (view) => {
+      const { page, context } = view;
+      const { keyboard } = page;
+      await fill(view);
+      await keyboard.press('Enter');
+      await step(view).waitFor();
+      await keyboard.press('Escape');
+      await eventually(() => view.focused(), 'Confirm Password');
+      await keyboard.press('Enter');
+      await step(view).waitFor();
+      await keyboard.press('Tab');
+      assert.equal(await view.focused(), 'Open the Page');
+      const [own] = await Promise.all([context.waitForEvent('page'), keyboard.press('Enter')]);
+      await own.close();
+      await eventually(() => view.focused(), 'Continue');
+      await keyboard.press('Enter');
+      await step(view).getByRole('alert').waitFor();
+      await eventually(() => view.focused(), 'Continue');
+      await view.play('offer', 'example.org', { donePages: [CAPTCHA] });
+      await keyboard.press('Enter');
+      await view.inside();
+    }
+  );
+
+  // --- The password reset -----------------------------------------------------
+
+  const reset = '/reset-password/example.org';
+  const newPassword = (view) => view.page.getByLabel('New Password', { exact: true });
+  const fillReset = async (view, address = 'robin@example.org') => {
+    await view.email.fill(address);
+    await newPassword(view).fill(SECRET);
+    await view.confirm.fill(SECRET);
+  };
+  const send = (view) => view.button('Reset Password').click();
+  const mailed = (view) => view.over.getByText('Verification Request Sent');
+
+  check('a password is reset, and is the one that signs in then', { at: reset }, async (view) => {
+    await fillReset(view);
+    await send(view);
+    await mailed(view).waitFor();
+    // Given up, the form is as it was.
+    await giveUp(view);
+    await mailed(view).waitFor({ state: 'detached' });
+    assert.deepEqual(await formHolds(view), ['robin@example.org', SECRET, SECRET]);
+    await send(view);
+    await view.button('Continue').click();
+    await view.over.getByText('The link in the email was not opened yet').waitFor();
+    await view.play('offer', 'example.org', { linkFollowed: true });
+    await view.button('Continue').click();
+    const done = view.page.getByRole('dialog', { name: 'Password reset complete' });
+    await done.waitFor();
+    await done.getByRole('button', { name: 'Login' }).click();
+    await eventually(() => view.at(), '/login/example.org');
+    await eventually(() => view.username.inputValue(), 'robin@example.org');
+    assert.equal(await view.username.inputValue(), 'robin@example.org');
+    await view.password.fill(PASSWORD);
+    await view.button('Login').click();
+    await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+    await view.password.fill(SECRET);
+    await view.button('Login').click();
+    await view.inside();
+  });
+
+  check('what a reset is refused for is said', { at: reset }, async (view) => {
+    await fillReset(view, 'nobody@example.org');
+    await send(view);
+    await eventually(() => view.alerts(), ['M_THREEPID_NOT_FOUND: Email not found']);
+    assert.deepEqual(await formHolds(view), ['nobody@example.org', SECRET, SECRET]);
+    await view.play(
+      'refuse',
+      'auth.resetPassword',
+      refusal('M_WEAK_PASSWORD', 400, 'Add a digit.')
+    );
+    await send(view);
+    await eventually(() => view.alerts(), ['M_WEAK_PASSWORD: Add a digit.']);
+    await view.play('refuse', 'auth.resetPassword', { code: 'network', message: 'No answer.' });
+    await send(view);
+    await eventually(() => view.alerts(), ['No answer.']);
+    await view.play('allow', 'auth.resetPassword');
+    await view.confirm.fill('another');
+    await send(view);
+    await eventually(() => view.alerts(), ['The passwords do not match.', 'No answer.']);
+    assert.deepEqual((await view.asked('auth.resetPassword')).length, 3);
+  });
+});

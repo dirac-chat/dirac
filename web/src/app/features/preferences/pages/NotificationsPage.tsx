@@ -6,7 +6,7 @@ import { notifier } from '../../../host/ways';
 import { useBlockedMentionsKnown } from '../../../hooks/useBlockedMentions';
 import { NOT_KEPT_WORDS, notifierSettingsKeptAtom } from '../../../state/notifierSettingsKept';
 import { setQuietAccount, useQuietAccounts } from '../../../state/quietAccounts';
-import { isMacOS } from '../../../utils/user-agent';
+import { isMacOS, isWindows } from '../../../utils/user-agent';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import type { PageProps } from '../SettingsPlace';
 import { GridLine, LevelGrid } from '../LevelGrid';
@@ -42,9 +42,10 @@ const refusal = (permission: NotifyPermission): string | undefined => {
   const who = notifier();
   if (who === 'page') return "They are turned off for Dirac in your browser's settings.";
   if (who === 'android') return "They are turned off for Dirac in Android's settings.";
-  return isMacOS()
-    ? 'Allow them in System Settings, under Notifications.'
-    : 'Turn them on in Windows Settings, under System, then Notifications.';
+  if (isMacOS()) return 'Allow them in System Settings, under Notifications.';
+  return isWindows()
+    ? 'Turn them on in Windows Settings, under System, then Notifications.'
+    : "They are turned off for Dirac in your system's settings.";
 };
 
 /** What stands in the way of notifications outside of Dirac, with the way past it. */

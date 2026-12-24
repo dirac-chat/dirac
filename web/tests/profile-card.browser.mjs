@@ -214,6 +214,11 @@ await mainViewSuite((check) => {
       true
     );
     assert.ok(decodeURIComponent(view.page.url()).includes(BRAM));
+    // Picked here: Enter starts the chat.
+    await eventually(
+      () => view.page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+      'New chat with Bram Tenfold'
+    );
   });
 
   check('its other ways out close it and lead there', { at }, async (view) => {

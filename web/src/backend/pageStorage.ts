@@ -431,13 +431,41 @@ export const onPageStorageWriteProblem = (listener: () => void): (() => void) =>
   };
 };
 
-const install = (storage: Storage): void => {
-  Object.defineProperty(window, 'localStorage', {
+const install = (
+  storage: Storage,
+  name: 'localStorage' | 'sessionStorage' = 'localStorage'
+): void => {
+  Object.defineProperty(window, name, {
     configurable: true,
     enumerable: true,
     get: () => storage,
   });
 };
+
+/** The storages an empty one took the place of. */
+const standIns = new Set<string>();
+
+/**
+ * Where a browser keeps nothing for the page (the user blocks all site data),
+ * asking for either storage throws, in a module that loads as well: an empty
+ * one that lasts as long as the page takes its place.
+ */
+const standInForBlocked = (): void => {
+  standIns.clear();
+  (['localStorage', 'sessionStorage'] as const).forEach((name) => {
+    try {
+      if (window[name]) return;
+    } catch {
+      // Blocked.
+    }
+    install(asStorage(new BackendStorage([], async () => undefined)), name);
+    standIns.add(name);
+  });
+};
+
+/** Whether what the page keeps under `name` is gone with the page itself. */
+export const pageStorageStandsIn = (name: 'localStorage' | 'sessionStorage'): boolean =>
+  standIns.has(name);
 
 /**
  * Puts the page's storage kept by the desktop app in the place of
@@ -476,7 +504,10 @@ export const installPageStorage = async (): Promise<void> => {
   // A browser tab of the desktop app is one more window of it, and keeps
   // what its window keeps.
   const tab = desktopTabHost();
-  if (!tab && (!native || /android/i.test(navigator.userAgent))) return;
+  if (!tab && (!native || /android/i.test(navigator.userAgent))) {
+    standInForBlocked();
+    return;
+  }
   const webview = webviewStorage();
   let loaded: Array<[string, string]> | null;
   const load = () => appCommand<Array<[string, string]> | null>(`${PLUGIN}|page_storage_load`);

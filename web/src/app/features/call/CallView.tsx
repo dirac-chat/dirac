@@ -48,7 +48,7 @@ function ProxyCallWarning() {
 function CallsDisabledMessage() {
   return (
     <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
-      Calls are disabled in Desktop settings to prevent WebRTC from revealing your IP address.
+      Calls are turned off in Settings, under Desktop App, so that they cannot show your IP address.
     </Text>
   );
 }

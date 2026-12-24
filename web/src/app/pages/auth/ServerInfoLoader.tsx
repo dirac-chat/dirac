@@ -16,43 +16,30 @@ import { certificateRefused, notSecure, pendingAccount } from './login/loginUtil
 import { knownQrLogin, rememberQrLogin } from './qrLoginKnown';
 import { tryAgainIn } from './tryAgainIn';
 import { useAuthFlow } from './authFlow';
+import { EncryptionNotice } from './EncryptionNotice';
+import { SignInUnderWayProvider } from './signInUnderWay';
 
+/** Why the homeserver was not found, with a way to ask it again. */
 function discoveryError(error: Error, discover: () => Promise<DiscoveredServer>) {
+  const told = error instanceof BackendError ? error : undefined;
+  // Asked again, it would still not be reached securely.
+  if (told?.code === 'insecure') return <AuthLayoutError message={told.message || notSecure} />;
+  let message =
+    'Failed to connect. Either homeserver is unavailable at this moment or does not exist.';
   // A homeserver that limits how often it is asked (Continuwuity limits
-  // asking how to log in): said at once, with a way to ask again.
-  if (error instanceof BackendError && error.matrix?.status === 429) {
-    return (
-      <AuthLayoutError
-        message={`The homeserver is limiting requests right now. ${tryAgainIn(
-          error.matrix.retryAfterMs
-        )}`}
-        onRetry={() => {
-          discover().catch(() => undefined);
-        }}
-      />
-    );
-  }
-  if (error instanceof BackendError && error.code === 'certificate') {
-    return (
-      <AuthLayoutError
-        message={certificateRefused}
-        onRetry={() => {
-          discover().catch(() => undefined);
-        }}
-      />
-    );
-  }
-  if (error instanceof BackendError && error.code === 'insecure') {
-    return <AuthLayoutError message={notSecure} />;
-  }
-  const notFound = error instanceof BackendError && error.code === 'not_found';
+  // asking how to log in).
+  if (told?.matrix?.status === 429) {
+    message = `The homeserver is limiting requests right now. ${tryAgainIn(
+      told.matrix.retryAfterMs
+    )}`;
+  } else if (told?.code === 'certificate') message = certificateRefused;
+  else if (told?.code === 'not_found') message = 'Failed to find homeserver.';
   return (
     <AuthLayoutError
-      message={
-        notFound
-          ? 'Failed to find homeserver.'
-          : 'Failed to connect. Either homeserver is unavailable at this moment or does not exist.'
-      }
+      message={message}
+      onRetry={() => {
+        discover().catch(() => undefined);
+      }}
     />
   );
 }
@@ -139,7 +126,11 @@ export function ServerInfoLoader({ children, lookup }: { children: ReactNode; lo
         >
           <AuthServerProvider value={answer.server}>
             <ServerInfoProvider key={answer.server} value={answer}>
-              <ServerPendingProvider value={held}>{children}</ServerPendingProvider>
+              <ServerPendingProvider value={held}>
+                <EncryptionNotice server={answer.server} baseUrl={answer.info.baseUrl}>
+                  <SignInUnderWayProvider>{children}</SignInUnderWayProvider>
+                </EncryptionNotice>
+              </ServerPendingProvider>
             </ServerInfoProvider>
           </AuthServerProvider>
         </div>

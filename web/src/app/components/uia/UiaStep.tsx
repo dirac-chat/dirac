@@ -3,6 +3,7 @@ import React, {
   FormEventHandler,
   Suspense,
   useEffect,
+  useRef,
   useState,
   useId,
 } from 'react';
@@ -45,32 +46,40 @@ const failureOf = (question: UiaQuestion): string | undefined => {
   return error.message || error.errcode;
 };
 
+/** Whether nothing has the focus: what had it went, or cannot be used any more. */
+const focusLost = (): boolean =>
+  !document.activeElement || document.activeElement === document.body;
+
 function Failure({ text }: { text: string | undefined }) {
   if (!text) return null;
   return (
-    <Text size="T200" style={{ color: color.Critical.Main }}>
+    <Text role="alert" size="T200" style={{ color: color.Critical.Main }}>
       <b>{text}</b>
     </Text>
   );
 }
 
+/** Keeps the focus while the homeserver answers: it is there still when it asks again. */
 function BusyButton({
   question,
   label,
   onClick,
+  whileBusy,
   submit,
 }: {
   question: UiaQuestion;
   label: string;
   onClick?: () => void;
+  /** Pressed while the homeserver answers already. */
+  whileBusy?: () => void;
   submit?: boolean;
 }) {
   return (
     <Button
       type={submit ? 'submit' : 'button'}
       variant="Primary"
-      disabled={question.busy}
-      onClick={onClick}
+      aria-disabled={question.busy}
+      onClick={question.busy ? whileBusy : onClick}
       before={question.busy && <Spinner size="200" variant="Primary" fill="Solid" />}
     >
       <Text size="B400">{label}</Text>
@@ -84,13 +93,43 @@ type FallbackStepProps = {
   action: string;
 };
 /**
- * A stage done on the homeserver's own page, then confirmed here. With a
- * proxy set in the desktop app, which the browser does not use, the user
- * may open the page in a window of the app instead, as for signing in.
+ * Calls `onReturn` once after `opened` counts up, as the user who went to the
+ * page opened comes back to this one: the tab shows again, or the window has
+ * the focus again.
+ */
+const useReturn = (opened: number, onReturn: () => void): void => {
+  const latest = useRef(onReturn);
+  latest.current = onReturn;
+  useEffect(() => {
+    if (opened === 0) return undefined;
+    const listening = new AbortController();
+    let away = document.visibilityState !== 'visible' || !document.hasFocus();
+    const changed = (evt: Event) => {
+      if (evt.type === 'blur' || document.visibilityState !== 'visible') {
+        away = true;
+      } else if (away) {
+        listening.abort();
+        latest.current();
+      }
+    };
+    window.addEventListener('blur', changed, { signal: listening.signal });
+    window.addEventListener('focus', changed, { signal: listening.signal });
+    document.addEventListener('visibilitychange', changed, { signal: listening.signal });
+    return () => listening.abort();
+  }, [opened]);
+};
+
+/**
+ * A stage done on the homeserver's own page, then confirmed here: the page
+ * has no way to this one, so it cannot tell that it is done. With a proxy
+ * set in the desktop app, which the browser does not use, the user may open
+ * the page in a window of the app instead, as for signing in.
  */
 function FallbackStep({ question, url, action }: FallbackStepProps) {
   const stage = question.stage?.stage ?? '';
-  const [opened, setOpened] = useState<Window | true>();
+  const [opened, setOpened] = useState(false);
+  /** How often the browser was sent to the page. */
+  const [departures, setDepartures] = useState(0);
   /** The window inside the app is open: the user continues once it closes. */
   const [inApp, setInApp] = useState(false);
   const proxy = useLaunchProxy();
@@ -98,18 +137,21 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
   /** Why the page did not open. */
   const [openFailure, setOpenFailure] = useState<string>();
 
-  // The homeserver's page tells the window that opened it when it is done.
+  // Whoever comes back is most likely done, so the homeserver is asked then,
+  // once. Where it says that they are not, the step just stays as it is.
+  const [unasked, setUnasked] = useState(false);
+  const cameBack = () => {
+    if (question.busy) return;
+    setUnasked(true);
+    question.answer({ stage: 'fallback' });
+  };
+  useReturn(departures, cameBack);
+
+  // Once the page is open, Continue takes the place of what opened it.
+  const frame = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!opened || opened === true) return undefined;
-    const handleMessage = (evt: MessageEvent) => {
-      if (evt.source === opened && evt.origin === new URL(url).origin && evt.data === 'authDone') {
-        opened.close();
-        question.answer({ stage: 'fallback' });
-      }
-    };
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [opened, url, question]);
+    if (opened && focusLost()) frame.current?.querySelector('button')?.focus();
+  }, [opened]);
 
   const openInBrowser = () => {
     setChoosing(false);
@@ -119,31 +161,38 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
       // opened when the user declined to.
       openExternalUrl(url).then(
         (shown) => {
-          if (shown) setOpened(true);
+          if (!shown) return;
+          setOpened(true);
+          setDepartures((times) => times + 1);
         },
         (error) => setOpenFailure(`Dirac could not open your browser: ${String(error)}`)
       );
       return;
     }
-    const page = window.open(url, '_blank');
+    // Without an address first: once the page shows, it has no way here.
+    const page = window.open('about:blank', '_blank');
     if (!page) {
       setOpenFailure(
         'Your browser did not open the page. Allow Dirac to open pop-ups, then try again.'
       );
       return;
     }
-    setOpened(page);
+    page.opener = null;
+    page.location.href = url;
+    setOpened(true);
+    setDepartures((times) => times + 1);
   };
   const openInApp = () => {
     setChoosing(false);
     setOpenFailure(undefined);
-    // The window cannot tell the app when it is done either: the user
-    // continues here once it is closed.
+    // The window cannot tell the app when it is done either: once it is
+    // closed, they are back.
     setInApp(true);
     pageInApp(url).then(
       () => {
         setInApp(false);
         setOpened(true);
+        cameBack();
       },
       (error) => {
         setInApp(false);
@@ -163,7 +212,7 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
 
   const sso = stage === 'm.login.sso';
   return (
-    <Box direction="Column" gap="400">
+    <Box ref={frame} direction="Column" gap="400">
       <Text size="T300">
         {sso
           ? `Your homeserver asks you to confirm it is you with single sign-on before it ${action}.`
@@ -171,11 +220,13 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
               STAGE_NAMES[stage] ?? 'a step'
             } before it ${action}, on a page of its own.`}
       </Text>
-      {opened && <Text size="T300">Once you are done there, come back and continue.</Text>}
+      {opened && (
+        <Text size="T300">Once you are done there, come back here and press Continue.</Text>
+      )}
       {inApp && (
         <Text size="T300">Once you are done in the window inside Dirac, close it to continue.</Text>
       )}
-      <Failure text={failureOf(question)} />
+      <Failure text={unasked ? undefined : failureOf(question)} />
       <Failure text={openFailure} />
       {proxy.state === 'failed' && !opened && (
         <>
@@ -211,11 +262,26 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
         </Text>
       )}
       {opened ? (
-        <BusyButton
-          question={question}
-          label="Continue"
-          onClick={() => question.answer({ stage: 'fallback' })}
-        />
+        <>
+          <BusyButton
+            question={question}
+            label="Continue"
+            onClick={() => {
+              setUnasked(false);
+              question.answer({ stage: 'fallback' });
+            }}
+            whileBusy={() => setUnasked(false)}
+          />
+          {/* Closed too early, it is opened anew. */}
+          <Button
+            variant="Secondary"
+            fill="Soft"
+            disabled={question.busy || inApp || proxy.state !== 'known'}
+            onClick={open}
+          >
+            <Text size="B400">Open the Page Again</Text>
+          </Button>
+        </>
       ) : (
         <Button
           variant="Primary"
@@ -263,6 +329,7 @@ function PasswordStep({
         <PasswordInput
           aria-labelledby={`${id}password`}
           name="passwordInput"
+          autoComplete="current-password"
           size="400"
           autoFocus
           required
@@ -273,7 +340,7 @@ function PasswordStep({
       <Button
         type="submit"
         variant="Critical"
-        disabled={busy}
+        aria-disabled={busy}
         before={busy && <Spinner size="200" variant="Critical" fill="Solid" />}
       >
         <Text size="B400">{submit}</Text>
@@ -288,9 +355,8 @@ function TokenStep({ question }: { question: UiaQuestion }) {
     evt.preventDefault();
     if (question.busy) return;
     const input = (evt.target as HTMLFormElement).retryTokenInput as HTMLInputElement;
-    if (input.value.trim()) {
-      question.answer({ stage: 'm.login.registration_token', token: input.value });
-    }
+    const token = input.value.trim();
+    if (token) question.answer({ stage: 'm.login.registration_token', token });
   };
   return (
     <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
@@ -304,6 +370,9 @@ function TokenStep({ question }: { question: UiaQuestion }) {
         <Input
           name="retryTokenInput"
           aria-labelledby={`${id}token`}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
           variant="Background"
           size="500"
           outlined
@@ -415,6 +484,7 @@ function EmailStep({ question, email }: { question: UiaQuestion; email?: string 
           <Input
             name="retryEmailInput"
             aria-labelledby={`${id}email`}
+            autoComplete="email"
             type="email"
             variant="Background"
             size="500"
@@ -455,12 +525,7 @@ type UiaStepProps = {
   /** The address the email stage offers to send its link to. */
   email?: string;
 };
-/**
- * One stage of a homeserver's questions: a form for each stage the app can
- * do itself, the homeserver's own page for single sign-on and the others,
- * or why none of its flows can be done here.
- */
-export function UiaStep({ question, action, submit = 'Continue', email }: UiaStepProps) {
+function Stage({ question, action, submit = 'Continue', email }: UiaStepProps) {
   const { stage } = question;
 
   if (!stage) {
@@ -508,4 +573,35 @@ export function UiaStep({ question, action, submit = 'Continue', email }: UiaSte
     default:
       return null;
   }
+}
+
+/**
+ * One stage of a homeserver's questions: a form for each stage the app can
+ * do itself, the homeserver's own page for single sign-on and the others,
+ * or why none of its flows can be done here. The focus goes on with the
+ * stages: into the field of the next, or to the next as a whole, where a key
+ * pressed by habit answers nothing.
+ */
+export function UiaStep(props: UiaStepProps) {
+  const { question } = props;
+  const { round, stage } = question;
+  const frame = useRef<HTMLDivElement>(null);
+  const shown = useRef(round);
+  useEffect(() => {
+    if (shown.current === round) return;
+    shown.current = round;
+    if (focusLost()) frame.current?.focus();
+  }, [round]);
+  return (
+    <Box
+      ref={frame}
+      tabIndex={-1}
+      role="group"
+      aria-label={stage && `Step ${stage.step} of ${stage.steps}`}
+      style={{ outline: 'none' }}
+      direction="Column"
+    >
+      <Stage {...props} />
+    </Box>
+  );
 }

@@ -15,14 +15,13 @@ import {
   Icons,
   Input,
   Menu,
-  Overlay,
   RectCords,
   Spinner,
   Text,
   config,
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 
 import {
   drawerAwareAllowOutsideClick,
@@ -31,7 +30,7 @@ import {
 import { getMxIdServer, isUserId } from '../../../utils/matrix';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer, useServerPending } from '../../../hooks/useAuthServer';
-import { useClientConfig } from '../../../hooks/useClientConfig';
+import { clientAllowedServer, useClientConfig } from '../../../hooks/useClientConfig';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
@@ -51,10 +50,16 @@ import {
 import type { LoggedIn } from '../../../../backend/protocol.gen';
 import { PasswordInput } from '../../../components/password-input';
 import { FieldError } from '../FiledError';
+import { AuthWaiting } from '../AuthWaiting';
+import { addAccountRecovery } from '../addAccountPath';
 import { useAuthFlow } from '../authFlow';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
 import { useKeptFields } from '../keptFields';
+import { useLeaveAddress } from '../useLeaveAddress';
+import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
+import { useSentFrom } from '../useSentFrom';
 
 function UsernameHint({ server }: { server: string }) {
   const [anchor, setAnchor] = useState<RectCords>();
@@ -125,6 +130,9 @@ function UsernameHint({ server }: { server: string }) {
   );
 }
 
+/** What a link to the page fills in. */
+const GIVEN = ['username', 'email'];
+
 type PasswordLoginFormProps = {
   defaultUsername?: string;
   defaultEmail?: string;
@@ -141,10 +149,15 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   // password is never sent to a server the user does not see.
   const serverPending = useServerPending();
 
+  const handOver = useHandOver();
   const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, [PasswordLogin]>(
     useCallback(
-      (login) => loginWithPassword(backend, clientConfig, account, login),
-      [backend, clientConfig, account]
+      async (login) => {
+        const result = await loginWithPassword(backend, clientConfig, account, login);
+        handOver(result);
+        return result;
+      },
+      [backend, clientConfig, account, handOver]
     )
   );
 
@@ -157,6 +170,8 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
     // Until the account opens; a switch that failed gives the form
     // back, with why.
     (loginState.status === AsyncStatus.Success && !switchFailure);
+  const letGoOfFocus = useSentFrom(loginPending);
+  const otherUnderWay = useSignInUnderWay(loginPending);
 
   // Synchronous guard for rapid double-taps or keyboard submits before
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
@@ -167,10 +182,25 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
 
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
+  // An ended session signed in to again is named in the address anyway.
+  const { search } = useLocation();
+  useLeaveAddress(GIVEN, !addAccountRecovery(search));
+
+  // A full Matrix ID may name another server than the one picked above;
+  // the login then goes to that server. The backend tells user names,
+  // Matrix IDs and email addresses apart itself.
+  const otherServerOf = (username: string): string | undefined => {
+    const named = isUserId(username) ? getMxIdServer(username) : undefined;
+    return named !== server && named !== new URL(info.baseUrl).host ? named : undefined;
+  };
+  const [typed, setTyped] = useState(defaultUsername ?? defaultEmail ?? '');
+  const otherServer = otherServerOf(typed.trim());
+  const signsInAt =
+    otherServer && clientAllowedServer(clientConfig, otherServer) ? otherServer : undefined;
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (submittingRef.current || loginPending || serverPending) return;
+    if (submittingRef.current || loginPending || serverPending || otherUnderWay) return;
     const { usernameInput, passwordInput } = evt.target as HTMLFormElement & {
       usernameInput: HTMLInputElement;
       passwordInput: HTMLInputElement;
@@ -187,23 +217,14 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
       return;
     }
 
-    // A full Matrix ID may name another server than the one picked above;
-    // the login then goes to that server. The backend tells user names,
-    // Matrix IDs and email addresses apart itself.
-    const mxIdServer = isUserId(username) ? getMxIdServer(username) : undefined;
-    const pickedServer = new URL(info.baseUrl).host;
-    const otherServer =
-      mxIdServer && mxIdServer !== server && mxIdServer !== pickedServer ? mxIdServer : undefined;
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
+    letGoOfFocus();
     submittingRef.current = true;
     startLogin({
       server: lookedUpServer,
       user: username,
       password,
       deviceName: displayName,
-      otherServer,
+      otherServer: otherServerOf(username),
     }).then(
       () => undefined,
       () => {
@@ -224,13 +245,22 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
           name="usernameInput"
           id="auth-usernameInput"
           autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
           variant="Background"
           size="500"
           disabled={loginPending}
           required
           outlined
+          onChange={(evt) => setTyped(evt.currentTarget.value)}
+          aria-describedby={signsInAt && 'auth-usernameServer'}
           after={<UsernameHint server={server} />}
         />
+        {signsInAt && (
+          <Text id="auth-usernameServer" size="T200" priority="300" aria-live="polite">
+            {`Signs in at ${signsInAt}`}
+          </Text>
+        )}
         {loginState.status === AsyncStatus.Error && (
           <>
             {loginState.error.errcode === LoginError.ServerNotAllowed && (
@@ -304,7 +334,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
         type="submit"
         variant="Primary"
         size="500"
-        disabled={loginPending || serverPending}
+        disabled={loginPending || serverPending || otherUnderWay}
         aria-busy={loginPending}
         before={loginPending && <Spinner size="200" variant="Primary" />}
       >
@@ -312,7 +342,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
           Login
         </Text>
       </Button>
-      <Overlay open={loginPending} role="status" aria-label="Signing in" />
+      {loginPending && <AuthWaiting label="Signing in" told />}
     </Box>
   );
 }

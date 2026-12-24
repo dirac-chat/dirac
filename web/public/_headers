@@ -8,11 +8,21 @@
 # scripts/check-web-dist.mjs refuses a build whose pages are sent without
 # the frame rules here.
 
-# No other page may show the client in a frame, not even one of its own.
+# No other page may show the client in a frame, not even one of its own, and
+# none that opened it keeps a hold of its window.
 /*
   Content-Security-Policy: frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak=' 'sha256-VB8Mmbg37ze3ynceLyFzMc5PT7nPi8duHjcLjvtZOnI=' 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU=' 'sha256-g1L26j8c/vbN5VrILKhV49k76Fkon5ZfmBUE3YodTZI='; worker-src 'self' blob:; frame-src 'self' https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin
+
+# Where single sign-on in a window of its own ends: the page that opened the
+# window keeps its hold of it (Cloudflare serves the page without its .html).
+/sso-return.html
+  ! Cross-Origin-Opener-Policy
+/sso-return
+  ! Cross-Origin-Opener-Policy
 
 # These describe the currently deployed files and must be fetched fresh.
 /web-build.json

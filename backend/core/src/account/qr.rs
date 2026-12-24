@@ -913,7 +913,10 @@ impl Inner {
         }
         let device_name = params.device_name.clone();
         let session = match &params.scanned {
-            Some(data) => self.login_qr_scanned(attempt, data, conn).await?,
+            Some(data) => {
+                self.login_qr_scanned(attempt, data, &params.server, conn)
+                    .await?
+            }
             None => self.login_qr_shown(attempt, &params.server, conn).await?,
         };
         attempt.tell(attempt.phase(QrLoginPhase::Finishing));
@@ -934,6 +937,7 @@ impl Inner {
         &self,
         attempt: &Attempt,
         data: &[u8],
+        page: &str,
         conn: &Connection,
     ) -> std::result::Result<QrCodeSession, Failed> {
         let code = scanned(data, QrCodeIntent::Reciprocate)?;
@@ -950,6 +954,15 @@ impl Inner {
             QrCodeIntentData::Msc4388 { base_url, .. } => base_url.as_str().to_owned(),
         };
         let discovered = patiently(attempt, || self.discovered_for_qr(&server)).await?;
+        // The user saw on the page `page` that its homeserver is reached
+        // without encryption; of another one that a code names, nothing.
+        #[cfg(not(target_family = "wasm"))]
+        if !self
+            .discovered(page)
+            .is_ok_and(|shown| shown.base_url() == discovered.base_url())
+        {
+            crate::transport::check_named_by_code(discovered.base_url())?;
+        }
         let client = self.qr_client(&discovered).await?;
         let registration = registration()?;
         let oauth = client.oauth();

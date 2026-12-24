@@ -29,12 +29,10 @@ import {
 import { stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../../components/popout';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+import { serverFromInput } from './serverAddress';
 
 /** How long typing in the field waits before the address it shows is looked up. */
 const TYPING_WAIT_MS = 700;
-
-/** An address as the pages take it: no surrounding spaces, no slash at the end. */
-const asPicked = (address: string): string => address.trim().replace(/\/+$/, '');
 
 export function ServerPicker({
   server,
@@ -66,7 +64,7 @@ export function ServerPicker({
 
   const reportEdited = useCallback(() => {
     const shown = serverInputRef.current?.value ?? serverRef.current;
-    onEditedRef.current?.(asPicked(shown) !== asPicked(serverRef.current));
+    onEditedRef.current?.(serverFromInput(shown) !== serverFromInput(serverRef.current));
   }, []);
 
   useEffect(() => {
@@ -98,7 +96,7 @@ export function ServerPicker({
   const handleServerChange: ChangeEventHandler<HTMLInputElement> = (evt) => {
     cancelTyping();
     reportEdited();
-    const inputServer = evt.target.value.trim();
+    const inputServer = serverFromInput(evt.target.value);
     if (!inputServer) return;
     typingTimer.current = window.setTimeout(() => {
       typingTimer.current = undefined;
@@ -113,7 +111,7 @@ export function ServerPicker({
     }
     if (evt.key === 'Enter') {
       evt.preventDefault();
-      const inputServer = evt.currentTarget.value.trim();
+      const inputServer = serverFromInput(evt.currentTarget.value);
       if (inputServer) pick(inputServer);
     }
   };

@@ -18,15 +18,19 @@ import { Problem, useAct } from '../useAct';
 import { BrowserTabsSettings, SignOutRow } from './BrowserTabsSettings';
 import { NetworkSettings } from './NetworkSettings';
 
+/** Why the app cannot stay once its window is closed. */
+const noTray = () =>
+  isMacOS()
+    ? 'Dirac has no icon in the menu bar now, so closing the window quits.'
+    : 'This system shows no tray, so closing the window quits.';
+
 function WindowSettings({ app }: { app: DesktopSettings }) {
   const tray = useAct();
   return (
     <Section title="Window">
       <Toggle
         s="tray"
-        note={
-          app.traySupported ? undefined : 'This system shows no tray, so closing the window quits.'
-        }
+        note={app.traySupported ? undefined : noTray()}
         value={app.traySupported && app.closeToTrayEnabled}
         disabled={!app.traySupported || tray.busy}
         onChange={(keep) => tray.run(() => setCloseToTrayEnabled(keep))}

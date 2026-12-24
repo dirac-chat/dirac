@@ -145,6 +145,7 @@ check('a right that is lost turns the controls to words at once', async (view) =
 check('each part of a room needs its own right', async (view) => {
   const at_ = await open(view, { at: at(ASTRO, 'overview') });
   const { page, settings, done } = at_;
+  await settings.getByRole('textbox', { name: 'Name of the room' }).waitFor();
   await inWorld(
     page,
     `world.rooms.set(value, 'm.room.power_levels', {
@@ -241,6 +242,29 @@ check('opening a page asks once for what it shows, and no more', async (view) =>
 });
 
 // Overview.
+
+check('Overview: a name or a topic on its way can not be typed over', async (view) => {
+  const { page, settings, done } = await open(view, { at: at(ASTRO, 'access') });
+  await settings.getByRole('heading', { level: 1, name: 'Access', exact: true }).waitFor();
+  const types = ['m.room.name', 'm.room.topic'];
+  await inWorld(page, 'value.forEach((type) => world.rooms.delayState(type))', types);
+  if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
+  await settings.getByRole('button', { name: 'Overview', exact: true }).click();
+  const name = settings.getByRole('textbox', { name: 'Name of the room' });
+  const topic = settings.getByRole('textbox', { name: 'Topic of the room' });
+  await topic.waitFor();
+  assert.deepEqual([await name.isEditable(), await topic.isEditable()], [false, false]);
+  // It does not say that there is none.
+  assert.equal(await topic.getAttribute('placeholder'), null);
+  await topic.click();
+  await page.keyboard.type('Lost');
+  await inWorld(page, 'value.forEach((type) => world.rooms.arriveState(type))', types);
+  await eventually(() => topic.inputValue(), 'Clear skies, long exposures');
+  await topic.fill('Clouds');
+  assert.equal(await topic.inputValue(), 'Clouds');
+  assert.equal(await name.isEditable(), true);
+  await done();
+});
 
 check('Overview: the name and the topic are kept as they are typed', async (view) => {
   const { page, settings, done } = await open(view, { at: at(ASTRO, 'overview') });

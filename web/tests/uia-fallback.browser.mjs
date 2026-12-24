@@ -2,8 +2,9 @@
 // single sign-on), as registration and account changes show it. In the
 // app, the page opens in the system browser: declining the app's prompt, or
 // an opener that fails, leaves the step where it was, with no Continue for
-// a page that never opened. In a browser, the page tells the tab when it is
-// done; with two such steps in a row, only the second page answers the
+// a page that never opened. The page has no way back to the tab: the step goes
+// on by Continue, and once by itself as the user comes back; with two such
+// steps in a row, coming back from the first page answers nothing of the
 // second step. The frame around the step says where it is in the flow, as
 // registration and password reset show it. Needs no homeserver: the harness plays the questions, the
 // page and the app's native side.
@@ -40,6 +41,15 @@ const buttons = (page) =>
   );
 
 const answers = (page) => page.evaluate(() => window.uiaHarness.answers);
+
+/** The user comes back to the tab, or the app, as the browser tells it. */
+const comeBack = async (page) => {
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForTimeout(200);
+};
 
 try {
   const errors = [];
@@ -80,10 +90,26 @@ try {
     await page.getByRole('button', { name: 'Continue' }).waitFor({ timeout: 5_000 });
     assert.deepEqual(await page.evaluate(() => window.native.opened), [pageOf(1)]);
     assert.deepEqual(await answers(page), []);
+
+    // Back in the app the homeserver is asked, once.
+    await comeBack(page);
+    await comeBack(page);
+    assert.deepEqual(await answers(page), [
+      { round: 1, stage: 'm.login.recaptcha', answer: { stage: 'fallback' } },
+    ]);
+    // It is not through: nothing is said of what nobody pressed.
+    await page.evaluate(() => window.uiaHarness.refuse('Not through yet'));
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByRole('alert').count(), 0);
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.evaluate(() => window.uiaHarness.refuse('Not through yet'));
+    await page.getByRole('alert').getByText('Not through yet').waitFor();
+    assert.equal((await answers(page)).length, 2);
     await context.close();
   }
 
-  // A browser: the page answers the step it was opened for, and only that.
+  // A browser: the page has no way back, and only a return from the page of
+  // a step answers it.
   {
     const context = await browser.newContext();
     const page = await openHarness(context, '', errors);
@@ -92,7 +118,8 @@ try {
       context.waitForEvent('page'),
       page.getByRole('button', { name: 'Open the Page' }).click(),
     ]);
-    await first.waitForLoadState();
+    await first.waitForURL(pageOf(1));
+    assert.equal(await first.evaluate(() => window.opener), null);
     await page.getByRole('button', { name: 'Continue' }).waitFor();
 
     // The next step comes (the user continued, say) while the first page
@@ -102,18 +129,18 @@ try {
     // The frame says where the question is in the flow.
     await page.getByText('Step 2/3', { exact: true }).waitFor({ timeout: 5_000 });
     await first.evaluate(() => window.done());
-    await page.waitForTimeout(500);
+    await comeBack(page);
     assert.deepEqual(await answers(page), [], 'the first page answers nothing');
 
     const [second] = await Promise.all([
       context.waitForEvent('page'),
       page.getByRole('button', { name: 'Open the Page' }).click(),
     ]);
-    await second.waitForLoadState();
+    await second.waitForURL(pageOf(2));
     await second.evaluate(() => window.done());
-    await page.waitForFunction(() => window.uiaHarness.answers.length > 0, null, {
-      timeout: 5_000,
-    });
+    await page.waitForTimeout(200);
+    assert.deepEqual(await answers(page), [], 'nor does the second by itself');
+    await comeBack(page);
     assert.deepEqual(await answers(page), [
       { round: 2, stage: 'm.login.terms', answer: { stage: 'fallback' } },
     ]);

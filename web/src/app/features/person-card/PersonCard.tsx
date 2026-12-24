@@ -41,6 +41,7 @@ import { copyToClipboard, selectFile } from '../../utils/dom';
 import { homeserverStateReader, readToChange } from '../../utils/homeserverState';
 import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { personOf } from '../../utils/profilePerson';
+import { pickForNewChat } from '../new-chat/pickedHere';
 import { bannerOf, hasProfileFields, maySetBanner } from '../places/profileBanner';
 import { hasCamera } from '../verification/qr';
 import { MoreMenu } from './CardMenu';
@@ -236,6 +237,7 @@ export function PersonCard({
       (room) => room.isDirect && room.membership === 'joined' && room.directTargets.includes(userId)
     );
     const [chat] = chats.sort((a, b) => (b.recencyTs ?? 0) - (a.recencyTs ?? 0));
+    if (!chat) pickForNewChat(userId);
     onLeave(
       chat
         ? { to: 'room', roomId: chat.roomId }

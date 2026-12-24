@@ -10,12 +10,15 @@ export const timelineJump = (target: string | undefined) => {
 
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
-export const watchTimelineScrollInput = (scroll: HTMLElement, onScrollInput: () => void) => {
+export const watchTimelineScrollInput = (
+  scroll: HTMLElement,
+  onScrollInput: (event: Event) => void
+) => {
   const onKey = (event: KeyboardEvent) => {
-    if (!event.defaultPrevented && scrollKeys.has(event.key)) onScrollInput();
+    if (!event.defaultPrevented && scrollKeys.has(event.key)) onScrollInput(event);
   };
   const onPointer = (event: PointerEvent) => {
-    if (event.button === 1 || (event.button === 0 && event.target === scroll)) onScrollInput();
+    if (event.button === 1 || (event.button === 0 && event.target === scroll)) onScrollInput(event);
   };
 
   scroll.addEventListener('wheel', onScrollInput, { passive: true });

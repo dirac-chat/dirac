@@ -20,6 +20,9 @@ export function AlreadySignedInNotice() {
         direction="Column"
         gap="400"
         style={{ padding: config.space.S400 }}
+        role="dialog"
+        aria-modal
+        aria-label="Already Signed In"
         data-testid="already-signed-in-notice"
       >
         <Text size="H4">Already Signed In</Text>

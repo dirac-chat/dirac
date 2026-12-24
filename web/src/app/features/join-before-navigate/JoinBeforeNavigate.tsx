@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { Box, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
+import { Box, Icon, IconButton, Icons, Scroll, Spinner, Text, toRem } from 'folds';
 import { useAtomValue } from 'jotai';
 import { RoomCard } from '../../components/room-card';
 import { RoomTopicViewer } from '../../components/room-topic-viewer';
@@ -7,6 +7,8 @@ import { Page, PageHeader } from '../../components/page';
 import { RoomSummaryLoader } from '../../components/RoomSummaryLoader';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRooms } from '../../hooks/useRooms';
+import { useAccount } from '../../../backend/hooks';
+import { isCreatedRoomAwaited } from '../../state/createdRooms';
 import { isSpaceRoom } from '../../state/rooms';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -18,6 +20,7 @@ export function JoinBeforeNavigate({
   eventId,
   viaServers,
 }: JoinBeforeNavigateProps) {
+  const account = useAccount();
   const rooms = useRooms();
   const allRooms = useAtomValue(allRoomsAtom);
   const { navigateRoom, navigateSpace } = useRoomNavigate();
@@ -31,6 +34,10 @@ export function JoinBeforeNavigate({
   useLayoutEffect(() => {
     if (document.activeElement === document.body) titleRef.current?.focus();
   }, []);
+
+  // The account made this room and is in it: it opens as soon as the sync
+  // brings it, and there is nothing to join.
+  const awaited = isCreatedRoomAwaited(account, roomIdOrAlias);
 
   const handleView = (roomId: string) => {
     if (isSpaceRoom(rooms.get(roomId))) {
@@ -52,41 +59,47 @@ export function JoinBeforeNavigate({
             )}
           </Box>
           <Box grow="Yes" justifyContent="Center" alignItems="Center" gap="200">
-            <Text
-              ref={titleRef}
-              as="h1"
-              size="H3"
-              truncate
-              tabIndex={-1}
-              style={{ outline: 'none' }}
-            >
-              {roomIdOrAlias}
-            </Text>
+            {!awaited && (
+              <Text
+                ref={titleRef}
+                as="h1"
+                size="H3"
+                truncate
+                tabIndex={-1}
+                style={{ outline: 'none' }}
+              >
+                {roomIdOrAlias}
+              </Text>
+            )}
           </Box>
         </Box>
       </PageHeader>
       <Box grow="Yes">
         <Scroll hideTrack visibility="Hover" size="0">
           <Box style={{ height: '100%' }} grow="Yes" alignItems="Center" justifyContent="Center">
-            <RoomSummaryLoader roomIdOrAlias={roomIdOrAlias} viaServers={viaServers}>
-              {(summary) => (
-                <RoomCard
-                  style={{ maxWidth: toRem(364), width: '100%' }}
-                  roomIdOrAlias={roomIdOrAlias}
-                  allRooms={allRooms}
-                  avatarUrl={summary?.avatar_url}
-                  name={summary?.name}
-                  topic={summary?.topic}
-                  memberCount={summary?.num_joined_members}
-                  roomType={summary?.room_type}
-                  viaServers={viaServers}
-                  renderTopicViewer={(name, topic, requestClose) => (
-                    <RoomTopicViewer name={name} topic={topic} requestClose={requestClose} />
-                  )}
-                  onView={handleView}
-                />
-              )}
-            </RoomSummaryLoader>
+            {awaited ? (
+              <Spinner data-testid="created-room-awaited" size="600" variant="Secondary" />
+            ) : (
+              <RoomSummaryLoader roomIdOrAlias={roomIdOrAlias} viaServers={viaServers}>
+                {(summary) => (
+                  <RoomCard
+                    style={{ maxWidth: toRem(364), width: '100%' }}
+                    roomIdOrAlias={roomIdOrAlias}
+                    allRooms={allRooms}
+                    avatarUrl={summary?.avatar_url}
+                    name={summary?.name}
+                    topic={summary?.topic}
+                    memberCount={summary?.num_joined_members}
+                    roomType={summary?.room_type}
+                    viaServers={viaServers}
+                    renderTopicViewer={(name, topic, requestClose) => (
+                      <RoomTopicViewer name={name} topic={topic} requestClose={requestClose} />
+                    )}
+                    onView={handleView}
+                  />
+                )}
+              </RoomSummaryLoader>
+            )}
           </Box>
         </Scroll>
       </Box>

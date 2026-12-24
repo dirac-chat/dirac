@@ -123,6 +123,7 @@ import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { senderNameOf, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
+import { useEdgeReached } from './useEdgeReached';
 import { useMessageParsing } from './useMessageParsing';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import {
@@ -241,6 +242,8 @@ const COVERED_LOOK_MS = 600;
 const COVERED_LOOK_MAX_MS = 5000;
 /** How long after the user's own scroll input a scroll counts as theirs. */
 const SCROLL_INPUT_MS = 800;
+/** How long after the rows got shorter Firefox can move the view by that again. */
+const TAKEN_UP_MS = 200;
 /**
  * How long the message a jump went to stays highlighted: one run of its
  * animation, as in v1.9.3.
@@ -1076,9 +1079,19 @@ export function RoomTimeline({
   const status = useStreamStatus('timeline', params, account);
   // A timeline around an event says it reached the start only by what
   // loading older events answers: it has no item for the start.
-  const [startReachedFor, setStartReachedFor] = useState<typeof params>();
+  const olderSide = useEdgeReached(params, items, 1);
+  const { ask: askOldest, isAnswered: isOldestKnown } = olderSide;
   const atRoomStart = reachedStart(items);
-  const atStart = atRoomStart || startReachedFor === params;
+  const atStart = atRoomStart || olderSide.answered;
+  // The same once the last older messages are here too. A room has the item
+  // then, and a thread its root, which comes with its oldest replies.
+  const rootId = focus.t === 'thread' ? focus.rootId : undefined;
+  const startShown =
+    atRoomStart ||
+    olderSide.joined ||
+    (olderSide.answered &&
+      !!rootId &&
+      items.some((item) => item.kind === 'event' && item.eventId === rootId));
 
   const [pictureRows] = useSetting('pictureRows');
   const compactImages = pictureRows !== 'separate';
@@ -1533,7 +1546,11 @@ export function RoomTimeline({
 
   // Where the view was last put at, or found at, the bottom, and its height then.
   const pinnedRef = useRef<{ top: number; height: number; view: number }>(undefined);
+  // By how much the rows got shorter, and when, as the view followed the end.
+  const shorterRef = useRef<{ by: number; at: number }>(undefined);
   const notePinned = useCallback((scroll: HTMLElement) => {
+    const by = pinnedRef.current ? pinnedRef.current.height - scroll.scrollHeight : 0;
+    if (by > 0) shorterRef.current = { by, at: performance.now() };
     pinnedRef.current = {
       top: scroll.scrollTop,
       height: scroll.scrollHeight,
@@ -1639,6 +1656,8 @@ export function RoomTimeline({
   // scrollbar, keys pressed in it: what can move it), and where the view
   // last was at the bottom.
   const scrollInputAtRef = useRef(-Infinity);
+  /** Whether that was a wheel turned down. */
+  const wheeledDownRef = useRef(false);
 
   // A load that failed is not asked again by itself before its wait
   // (`loadFailure`) is over: what asks for more (the view not
@@ -1698,15 +1717,16 @@ export function RoomTimeline({
   const loadOlder = useCallback(
     (force?: boolean) => {
       if (!force && rangeRef.current.start > PAGE_ROWS) return;
-      if (atStartRef.current || loadingBackRef.current) return;
+      if (atStartRef.current || isOldestKnown() || loadingBackRef.current) return;
       if (loadWaits(backFailureRef.current)) return;
       loadingBackRef.current = true;
       setLoadingBack(true);
+      const noteStart = askOldest();
       command('timeline.paginate', { ...params, dir: 'back', count: PAGE_ROWS })
         .then(({ reachedEnd }) => {
           backFailureRef.current = undefined;
           setBackFailedFor(undefined);
-          if (reachedEnd) setStartReachedFor(params);
+          if (reachedEnd) noteStart();
         })
         .catch((error) => {
           console.error('[RoomTimeline] Failed to load older events:', error);
@@ -1718,7 +1738,7 @@ export function RoomTimeline({
           setLoadingBack(false);
         });
     },
-    [command, params, loadWaits, failed]
+    [command, params, loadWaits, failed, askOldest, isOldestKnown]
   );
   // The user asks for them again (`backFailedFor`): no wait.
   const retryOlder = useCallback(() => {
@@ -1801,19 +1821,21 @@ export function RoomTimeline({
   const retryGap = useCallback((gapId: string) => fillGap(gapId, true), [fillGap]);
 
   // Newer events, which only a timeline around an event lacks.
-  const [endReachedFor, setEndReachedFor] = useState<typeof params>();
-  const atEnd = live || endReachedFor === params;
+  const newerSide = useEdgeReached(params, items, -1);
+  const { ask: askNewest, isAnswered: isNewestKnown } = newerSide;
+  const atEnd = live || newerSide.joined;
   const loadingForwardRef = useRef<typeof params>(undefined);
 
   const loadNewer = useCallback(() => {
     if (rangeRef.current.end < allRowsRef.current.length - PAGE_ROWS) return;
-    if (atEnd || loadingForwardRef.current === params) return;
+    if (live || isNewestKnown() || loadingForwardRef.current === params) return;
     if (loadWaits(forwardFailureRef.current)) return;
     loadingForwardRef.current = params;
+    const noteEnd = askNewest();
     command('timeline.paginate', { ...params, dir: 'forward', count: PAGE_ROWS })
       .then(({ reachedEnd }) => {
         forwardFailureRef.current = undefined;
-        if (reachedEnd && loadingForwardRef.current === params) setEndReachedFor(params);
+        if (reachedEnd && loadingForwardRef.current === params) noteEnd();
       })
       .catch((error) => {
         console.error('[RoomTimeline] Failed to load newer events:', error);
@@ -1822,7 +1844,7 @@ export function RoomTimeline({
       .finally(() => {
         if (loadingForwardRef.current === params) loadingForwardRef.current = undefined;
       });
-  }, [atEnd, command, params, loadWaits, failed]);
+  }, [live, command, params, loadWaits, failed, askNewest, isNewestKnown]);
 
   const checkLoadOlder = useCallback(() => {
     const scroll = scrollRef.current;
@@ -1848,8 +1870,9 @@ export function RoomTimeline({
   useEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return undefined;
-    return watchTimelineScrollInput(scroll, () => {
+    return watchTimelineScrollInput(scroll, (event) => {
       scrollInputAtRef.current = performance.now();
+      wheeledDownRef.current = event.type === 'wheel' && (event as WheelEvent).deltaY > 0;
       // At the very top or bottom a scroll moves nothing, and nothing else
       // asks again for what failed to load.
       if (backFailureRef.current || forwardFailureRef.current) checkLoadOlderRef.current();
@@ -1918,10 +1941,25 @@ export function RoomTimeline({
       // Moved up from the bottom by the user, if only a little (to read a
       // line the bottom cuts off): the view stops following, and follows
       // again only once scrolled back to the very bottom.
-      const movedUp =
+      const isUp =
         performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS &&
         !!pinned &&
         scroll.scrollTop < pinned.top - 1;
+      // Not by the user: as the wheel is turned down while the rows get
+      // shorter, Firefox moves the view up by that once more.
+      const shorter = shorterRef.current;
+      const takenUp =
+        isUp &&
+        !place.fromBottom &&
+        !!shorter &&
+        wheeledDownRef.current &&
+        followingRef.current &&
+        performance.now() - shorter.at <= TAKEN_UP_MS &&
+        Math.abs(pinned.top - scroll.scrollTop - shorter.by) <= 1 &&
+        rangeRef.current.end === allRowsRef.current.length &&
+        !atMountedEnd(scroll, 2);
+      if (takenUp) shorterRef.current = undefined;
+      const movedUp = isUp && !takenUp;
       // The bottom of the mounted rows is the newest message only when the
       // window reaches the newest loaded row.
       const atBottom =
@@ -1941,9 +1979,13 @@ export function RoomTimeline({
         followingRef.current &&
         rangeRef.current.end === allRowsRef.current.length &&
         (scrolled ? keptPlace && resized : resized || (keptPlace && grew));
-      if (pushedOff) {
+      if (pushedOff || takenUp) {
         pinToBottom(scroll);
-      } else if (atBottom !== followingRef.current) setFollowingState(atBottom);
+      } else if (atBottom !== followingRef.current) {
+        setFollowingState(atBottom);
+        // The height noted before is from when the view last followed.
+        pinnedRef.current = undefined;
+      }
       if (atBottom) notePinned(scroll);
     }
     recordAnchor();
@@ -2164,7 +2206,7 @@ export function RoomTimeline({
 
   // What stands above and below the rows comes and goes without them, as an
   // answer that there is nothing older can come before the last messages.
-  const showPlaceholders = status !== 'ready' || range.start > 0 || !atStart;
+  const showPlaceholders = status !== 'ready' || range.start > 0 || !startShown;
   const showNewerPlaceholder = status === 'ready' && (range.end < allRows.length || !atEnd);
   const showOlderFailed = showPlaceholders && status === 'ready' && backFailedFor === params;
 

@@ -112,6 +112,8 @@ export const ua = (): ParsedUA => {
 
 export const isMacOS = () => ua().os.name === 'Mac OS';
 
+export const isWindows = () => ua().os.name === 'Windows';
+
 /** What people call the system of this computer, for a sentence about it. */
 export const systemName = (): string => {
   const { name } = ua().os;

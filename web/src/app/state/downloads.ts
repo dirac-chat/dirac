@@ -20,6 +20,8 @@ export type DownloadTask = {
   // Undefined => indeterminate (server gave no Content-Length).
   total?: number;
   error?: string;
+  /** Where the browser shows what could not be saved. */
+  openUrl?: string;
 };
 
 export const downloadTasksAtom = atom<DownloadTask[]>([]);

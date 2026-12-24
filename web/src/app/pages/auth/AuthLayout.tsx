@@ -29,9 +29,13 @@ import {
 } from '../../hooks/useAuthServer';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { AuthProxySetting } from './AuthProxySetting';
+import { useAppBackend } from '../../components/BackendLoader';
 import { DiracMark } from '../../components/dirac-mark';
+import { pageSignInsOver, settleClaims } from './addAccountAttempt';
 import { leaveAuthFlow, markAuthEntry } from './authHistory';
 import { KeptFieldsScope } from './keptFields';
+import { LeftLogin, onLeftLogin } from './leftLogin';
+import { useLoginComplete } from './login/loginUtil';
 
 const currentAuthPath = (pathname: string): string => {
   if (matchPath(LOGIN_PATH, pathname)) {
@@ -131,6 +135,23 @@ export function AuthLayout() {
     [navigate, location, server]
   );
 
+  // A sign-in given up is ended, also one another page of the app gave up.
+  const backend = useAppBackend();
+  useEffect(() => {
+    settleClaims(backend);
+    const stop = backend.accounts.subscribe(() => settleClaims(backend));
+    return () => {
+      stop();
+      pageSignInsOver();
+    };
+  }, [backend]);
+
+  // A login whose form went before its answer came opens the app all the same,
+  // unless another was sent since.
+  const [left, setLeft] = useState<LeftLogin>();
+  useEffect(() => onLeftLogin(setLeft), []);
+  const leftFailure = useLoginComplete(left);
+
   const path = currentAuthPath(location.pathname);
   let title = 'Sign in';
   if (path === REGISTER_PATH) title = 'Create an account';
@@ -159,6 +180,7 @@ export function AuthLayout() {
             onServerChange={selectServer}
             onEditedChange={setEdited}
           />
+          {leftFailure && <AuthLayoutError message={leftFailure} />}
           <AuthServerProvider value={server}>
             <ServerLookupProvider value={attempt}>
               <ServerPendingProvider value={edited}>

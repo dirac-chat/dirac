@@ -45,6 +45,9 @@ export class SettingsRooms {
 
   private readonly details = new Map<string, ValueFixture<'room'>>();
 
+  /** The types of state the page has to wait for, until `arriveState`. */
+  private readonly late = new Set<string>();
+
   constructor(
     private readonly backend: MockBackend,
     invented: Record<string, InventedRoom[]>,
@@ -79,6 +82,7 @@ export class SettingsRooms {
         }))
       );
       this.streams.set(key, [...(this.streams.get(key) ?? []), fixture]);
+      if (this.late.has(type)) fixture.wait();
       return fixture;
     });
   }
@@ -164,6 +168,18 @@ export class SettingsRooms {
     const members = this.backend.fixture('members', { roomId }, account);
     room.members.forEach((one) => members?.upsert(this.memberOf(roomId, one)));
     this.backend.fixture('spaces', {}, account)?.reset(this.spacesOf(account));
+  }
+
+  /** The page waits for the state of this type that it asks for from now on. */
+  delayState(type: string) {
+    this.late.add(type);
+  }
+
+  arriveState(type: string) {
+    this.late.delete(type);
+    this.streams.forEach((fixtures, key) => {
+      if (key.endsWith(` ${type}`)) fixtures.forEach((fixture) => fixture.resume());
+    });
   }
 
   /** The rest of a member list arrives. */

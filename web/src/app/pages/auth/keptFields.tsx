@@ -54,6 +54,8 @@ export const useKeptFields = (): ((form: HTMLFormElement | null) => (() => void)
       const inputs = Array.from(form.elements).filter(kept);
       inputs.forEach((input) => {
         const value = fields.values.get(input.name);
+        // What a link filled in is kept as what is typed: the address loses it.
+        if (value === undefined && input.value) fields.values.set(input.name, input.value);
         if (value === undefined || value === input.value) return;
         setValue?.call(input, value);
         input.dispatchEvent(new Event('input', { bubbles: true }));

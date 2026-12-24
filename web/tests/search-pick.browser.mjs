@@ -140,10 +140,9 @@ const openMenu = async (view = desktop, options = {}) => {
   await menu().waitFor();
   await menuRow('All of Home').click();
 };
-/** Opens the box of a row; the keyboard is in it before a key is pressed. */
-const openBox = async (name) => {
-  await menuRow(name).click();
-  await until(
+/** Waits until the box of that name has the keyboard: a key pressed before goes elsewhere. */
+const boxHasKeyboard = (name) =>
+  until(
     () =>
       page.evaluate(
         (label) =>
@@ -156,6 +155,10 @@ const openBox = async (name) => {
     Boolean,
     'the box has the keyboard'
   );
+/** Opens the box of a row, and waits until a key pressed goes to it. */
+const openBox = async (name) => {
+  await menuRow(name).click();
+  await boxHasKeyboard(name);
 };
 /** How many filters stand in the search bar, those folded into "+N" too. */
 const inBar = () =>
@@ -351,6 +354,7 @@ await check('the window of all filters takes the place of the menu', async () =>
   // Its boxes close one by one as well.
   await filtersWindow.getByRole('button', { name: 'From a person', exact: true }).click();
   await row(ALICE).waitFor();
+  await boxHasKeyboard('From a person');
   await press('Escape');
   await box().waitFor({ state: 'detached' });
   await settled();
@@ -643,6 +647,8 @@ const belowChip = (view, name) =>
       await page.waitForFunction(
         () => !!document.activeElement?.closest('[data-testid="search-pick"]')
       );
+      // eslint-disable-next-line no-await-in-loop
+      await boxHasKeyboard(label);
       // eslint-disable-next-line no-await-in-loop
       await press('Escape');
       // eslint-disable-next-line no-await-in-loop

@@ -19,6 +19,8 @@ let animatedResponses = false;
 let stillThumbnails = false;
 let failOriginal = false;
 let refuseAll = 0;
+const run = (method, ...args) =>
+  page.evaluate(({ method, args }) => window.packTests[method](...args), { method, args });
 await page.route('**/__media/**', async (route) => {
   const request = route.request();
   requests.push({
@@ -27,20 +29,22 @@ await page.route('**/__media/**', async (route) => {
     bytes: graphic.length,
   });
   const thumbnail = new URL(request.url()).searchParams.get('width');
+  const [, uploaded] = new URL(request.url()).pathname.match(/__media\/(uploaded\/\d+)$/) ?? [];
+  const own = uploaded && (await run('uploadedFile', `mxc://${uploaded}`));
   const animated = animatedResponses && !(thumbnail && stillThumbnails);
   if (refuseAll) await route.fulfill({ status: refuseAll, body: 'Refused' });
   else if (failThumbnail && thumbnail) await route.fulfill({ status: 404, body: 'No thumbnail' });
   else if (failOriginal && !thumbnail) await route.fulfill({ status: 404, body: 'No original' });
   else if (corruptThumbnail && thumbnail)
     await route.fulfill({ contentType: 'image/png', body: 'broken' });
+  // A picture that was uploaded comes back as it is: a browser may keep none itself.
+  else if (own) await route.fulfill({ contentType: own.type, body: Buffer.from(own.bytes) });
   else
     await route.fulfill({
       contentType: animated ? 'image/gif' : 'image/png',
       body: animated ? animation : graphic,
     });
 });
-const run = (method, ...args) =>
-  page.evaluate(({ method, args }) => window.packTests[method](...args), { method, args });
 const selectFile = async (path) => {
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Add pictures', exact: true }).click();
@@ -125,6 +129,13 @@ try {
   const count = (await run('uploads')).length;
   await save.waitFor({ state: 'detached' });
   await shrinkAll.click();
+  await page.getByText('None could be made smaller.').waitFor();
+  assert.equal((await run('uploads')).length, count);
+  // Nor from the file the homeserver has, where the browser kept none.
+  await run('forget');
+  requests = [];
+  await shrinkAll.click();
+  await eventually(() => requests.some(({ url }) => url.includes('/uploaded/')));
   await page.getByText('None could be made smaller.').waitFor();
   assert.equal((await run('uploads')).length, count);
   await run('reset');

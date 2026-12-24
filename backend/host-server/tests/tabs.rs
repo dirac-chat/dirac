@@ -543,6 +543,10 @@ async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
     // client is (web/page-policy.json): nothing else, so nothing keeps it
     // from what the window loads, HTTPS included.
     assert_eq!(policies(&asking), [served_policy(false)]);
+    assert_eq!(
+        asking.headers()["cross-origin-opener-policy"],
+        "same-origin-allow-popups"
+    );
     let html = asking.text().await.unwrap();
     assert!(
         html.contains(&format!(

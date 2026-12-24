@@ -13,20 +13,8 @@ import 'folds/dist/style.css';
 import './index.css';
 import './colors.css';
 import { installPageStorage } from './backend/pageStorage';
+import { appLoaded, mayReloadOnce } from './bootReload';
 import { showStartWaitNotice } from './startWaitNotice';
-
-/** Set while a reload for a module that did not load is under way. */
-const RELOADED = 'dirac_boot_reloaded';
-
-const reloadedOnce = (): boolean => {
-  try {
-    const before = sessionStorage.getItem(RELOADED) === '1';
-    sessionStorage.setItem(RELOADED, '1');
-    return before;
-  } catch {
-    return true;
-  }
-};
 
 const waited = showStartWaitNotice();
 
@@ -55,18 +43,12 @@ installPageStorage()
   })
   .finally(waited)
   .then(() => import('./index'))
-  .then(() => {
-    try {
-      sessionStorage.removeItem(RELOADED);
-    } catch {
-      // Nothing was set.
-    }
-  })
+  .then(appLoaded)
   .catch((error: unknown) => {
     // The app's module did not load: the dev server bundled dependencies
     // again, or a new deployment replaced it while the page loaded. A load
     // of the page gets the current one; a second failure is the page's to
     // show.
-    if (!reloadedOnce()) window.location.reload();
+    if (mayReloadOnce()) window.location.reload();
     else throw error;
   });

@@ -1849,14 +1849,14 @@ input:not(:placeholder-shown) + ._1rrvnjmu {
   background-clip: padding-box;
 }
 ._4yxtfdh {
-  overflow-x: scroll;
+  overflow-x: auto;
 }
 ._4yxtfdi {
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
 ._4yxtfdj {
-  overflow: scroll;
+  overflow: auto;
 }
 ._4yxtfdk[data-x-scrollbar-width='0'] {
   padding-bottom: 0.5rem;

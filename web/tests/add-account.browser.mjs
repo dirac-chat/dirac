@@ -562,7 +562,8 @@ const ssoAfterSignOut = async (gate) => {
     await countPrompts(elsewhere);
     await elsewhere.goto(`${base}/#/home/`);
     await logOut(elsewhere, PATIENCE);
-    await elsewhere.getByText('Chores').waitFor(PATIENCE);
+    // In the list of rooms, and on the start page as well.
+    await elsewhere.getByText('Chores').first().waitFor(PATIENCE);
     await approveIfOpen(provider);
     await sleep(10_000);
     await notSignedIn(context, ssoUser, before, after, 'the sign-on of a signed-out account');

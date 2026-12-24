@@ -1,6 +1,32 @@
 # more info: https://caddyserver.com/docs/caddyfile/patterns#single-page-apps-spas
 dirac.domain.tld {
   root * /path/to/dirac/dist
-  try_files {path} / index.html
+
+  # The headers of public/_headers, by path. Take them again from the version
+  # of this file that comes with the client when you update it.
+  @client not path /public/element-call /public/element-call/*
+  header @client {
+    Content-Security-Policy "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak=' 'sha256-VB8Mmbg37ze3ynceLyFzMc5PT7nPi8duHjcLjvtZOnI=' 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU=' 'sha256-g1L26j8c/vbN5VrILKhV49k76Fkon5ZfmBUE3YodTZI='; worker-src 'self' blob:; frame-src 'self' https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'"
+    X-Frame-Options "DENY"
+  }
+  @call path /public/element-call /public/element-call/*
+  header @call {
+    Content-Security-Policy "frame-ancestors 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-pQY0fuQAnnVQH5nQfjo80rzGkQzeN3JeAtAJ+1KcD4k=' 'sha256-3042zLa3JXvrJe/2n8P/XpIKwqBdNTu7fwbLZUNrzZQ='; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'"
+    X-Frame-Options "SAMEORIGIN"
+  }
+  @opened not path /sso-return.html
+  header @opened Cross-Origin-Opener-Policy "same-origin-allow-popups"
+  header X-Content-Type-Options "nosniff"
+  header Referrer-Policy "same-origin"
+  @fresh path /web-build.json /web-asset-history.json
+  header @fresh Cache-Control "no-store"
+
+  # Every address without a file is one of the client's own, but for the files
+  # of another version, which are not there.
+  @pages {
+    not path /assets/* /public/*
+    not file {path}
+  }
+  rewrite @pages /index.html
   file_server
 }

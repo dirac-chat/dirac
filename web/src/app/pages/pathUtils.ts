@@ -48,6 +48,11 @@ export const getOriginBaseUrl = (hashRouterConfig?: HashRouterConfig): string =>
 export const withOriginBaseUrl = (baseUrl: string, path: string): string =>
   `${trimTrailingSlash(baseUrl)}${path}`;
 
+/**
+ * The router's path in an address of the app. It starts with one slash
+ * however many the address has there: with two, it would be read as the
+ * address of another host.
+ */
 export const getAppPathFromHref = (baseUrl: string, href: string): string => {
   // if hash is in baseUrl means we are using hashRouter
   const baseHashIndex = baseUrl.indexOf('#');
@@ -59,10 +64,10 @@ export const getAppPathFromHref = (baseUrl: string, href: string): string => {
     const trimmedHref = trimLeadingSlash(href.slice(hrefHashIndex + 1));
 
     const appPath = trimmedHref.slice(trimmedBaseUrl.length);
-    return `/${trimLeadingSlash(appPath)}`;
+    return `/${appPath.replace(/^[\\/]+/, '')}`;
   }
 
-  return href.slice(trimTrailingSlash(baseUrl).length);
+  return href.slice(trimTrailingSlash(baseUrl).length).replace(/^[\\/]+/, '/');
 };
 
 // generatePath encodes each parameter, so the helpers below pass raw IDs.

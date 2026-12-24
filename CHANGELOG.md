@@ -81,7 +81,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - When a room opens at one of its first messages, a click goes to the message under the pointer from the start. The messages stood in another place for a moment, and a quick click could go to the wrong one.
 - In the picture viewer, a pinch on a touchpad zooms smoothly and about the pointer in the app on macOS and in Safari. The app went in steps about the middle, and Safari zoomed the whole page.
-- What you select in the message box is what the next key acts on, however fast you press it. Ctrl+A and the right arrow followed by a letter could replace all you had written.
 - A GIF in an encrypted room stands still too when your system is set to reduce motion. It moves while your pointer is on it, and in the picture viewer.
 - A spoiler that goes over several paragraphs, list items, table cells or a block of code reads "Spoiler" in a notification from its start to its end.
 - A message whose formatted text is empty or cannot be shown keeps its line breaks. All of it stood in one line.
@@ -101,16 +100,15 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
 - A text file or PDF that cannot be opened says so below its button. The button only turned red, and a hint said why if you moved the pointer away and back. The button also keeps the focus of the keyboard, so Enter tries again.
 - What the menu of a message offers holds still while it is open. When the message was sent, or got its first reaction, at that moment, another item moved under your pointer: a reaction stood where "Cancel Sending" had been. The menu closes when the message is deleted.
+- In Firefox, a message that arrives as you scroll down to the newest one is shown whole, and the chat goes on following. It could stop one line short.
+- When you wait at the top of a room for older messages, they appear once they are here. At times they came only after you scrolled again, and on an iPhone or iPad the view jumped down.
+- When you scroll down from an old message to the newest ones, the last messages on the way are no longer skipped if they arrive a moment late.
 - The list of who reacted to a message follows its reactions while it is open. It kept showing those from when you opened it.
 - "View Source" opens at once and says that it is loading. It opened whenever your homeserver had answered, also over what you had opened meanwhile, such as the question whether to delete another message with the reason you were typing.
 - "Copy All" of a file or a source, and the ID of an event with the developer tools, say so when nothing was copied. They said "Copied".
 - A report that your homeserver refuses keeps the reason you typed. It was gone, and had to be typed again.
 - After midnight, the messages of the day before and the line above them say "Yesterday" by themselves. They stayed as if they were of today.
-- Keys that a text expander, a password manager or a similar tool types into the message box arrive in order and in the right place. A selection it made could be missed, and Delete then took one letter instead of the line.
-- What you dictate, or write with an input method, right after you select something in the message box replaces the selection. In Firefox, the message box could disappear with the text when the selection held an emoji.
-- The message box no longer blinks when you open a room for the first time. Its buttons were off, and the one for polls missing, until what you may do in the room was known.
-- With the caret on an emoji, a mention or a command in the message box, as after one press of the left arrow behind it, what you type, paste or dictate is written beside it. It was dropped, and so was the first of several pasted lines.
-- On macOS, the message box no longer stops taking keys after a quotation mark, two hyphens or three dots, which the system replaces by typographic ones as you type.
+- In Firefox, a right click on a message opens its menu every time. Just after a room had opened, it could open the browser's menu instead.
 - "Copy Text" and "Select Text" give the text of a message as it shows: lists with their numbers and marks, quotes, code, tables column by column, and no empty line at the end.
 - A name that runs from the right keeps to its own place in a sentence, and the words after it run their own way: in the lines about the room, who is typing or reacted, questions, notices and notifications.
 - A line stands between a reaction made of words and how many gave it. A reaction without any text says "No text"; it showed only a number.
@@ -136,6 +134,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Everything else
 
+- For those who host the web client themselves: with the sample nginx files, signing in through a provider while adding an account now finishes. The sample files for nginx and Caddy also send the headers the client is meant to have; take them again if you use them.
+- In browser tabs of the desktop app, posts on X (Twitter) are looked up by the app and no longer by the tab.
+- When a picture from another website cannot be saved in a browser tab of the desktop app, the notice shows the whole reason and has a button that opens the picture.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 - A large moving profile picture shows on every homeserver, standing still. On some only initials stood there, with reduced motion for every moving picture.
@@ -143,7 +144,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Changing different settings in two windows or tabs at the same time keeps both changes.
 - After you sign out of the last account, the next change of a setting no longer brings back all the settings from before.
 - When Dirac cannot reach your homeserver as you change a room's notifications or whose media is hidden, it sends the change once it can, also after a restart. Such a change used to be undone at the next start.
-- On Windows and macOS, scroll bars are thin everywhere, and a list that fits its place shows none.
+- The dialog that asks where to save a file opens in your Downloads folder the first time, and after that where you saved last.
+- On a Mac, Dirac says menu bar where it said tray.
+- Where calls are turned off, Dirac names the page of the settings that turns them on again.
+- On Windows and macOS, scroll bars are thin everywhere, and a list or a code block that fits its place shows none.
 
 ### On a bad network
 
@@ -181,6 +185,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Rooms and spaces
 
+- A room, chat or space you just made shows as opening when your homeserver takes long to deliver it. It showed as a room to join, under its ID.
 - In a space with many pinned or muted rooms, every room is in the list. Some of them left an empty gap instead, wherever you scrolled.
 - In the list of a space, an open room menu stays with its room when other rooms come, go or change places. It went over to the next room, so that Leave Room or Copy Link meant a room you had not chosen.
 - The menu of a chat no longer closes because someone writes in it while the list is scrolled down, and a room keeps the keyboard's focus when it moves up in the list or is scrolled away.
@@ -201,6 +206,42 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### When your homeserver is slow or refuses requests
 
 - A room that got a new message after you read it shows as unread as soon as Dirac starts, also when your homeserver had not taken note of what you read before Dirac was closed. It looked read until Dirac was connected again, which takes a while on a poor connection.
+
+### Signing in
+
+- When you add an account by single sign-on, you can take as long as you need on the sign-in page. After ten minutes the sign-in was refused.
+- When you go back from a single sign-on page and then forward to it again, you can still finish the sign-in there. It was refused.
+- A single sign-on signs you in only at the homeserver you started it for. When the page it comes back to is for another one, Dirac says so.
+- When single sign-on cannot start, Dirac says why. The button did nothing.
+- When a homeserver cannot be found or reached on the sign-in page, Try Again asks it again.
+- When a homeserver limits registration for a while, or does not say how to register, Try Again asks it again.
+- The email of a password reset, and the username, email and registration token of a registration link, no longer stay in the address and the history of your browser once they are in the form.
+- Before you sign in at a homeserver whose address does not use encryption, Dirac says so, and you choose whether to go on. It does the same when you type an address with `http://`, also if that leads to one that uses encryption. It asks once, and not for accounts you have. A homeserver on your own device is not asked about.
+- When a server names an address without encryption for its homeserver, Dirac says so and does not sign in there. The Android app did so already.
+- When you type a full Matrix ID of another homeserver to sign in, the page says at which homeserver it signs in.
+- A homeserver typed with a slash at its end is shown without it. When you add an account, you can pause after typing `https://`: the address was changed under your hands.
+- When you leave the page of a sign-in that is still on its way, by Back or by choosing another homeserver, Dirac opens your account once it is signed in. The sign-in page stayed as if nothing had come of it. When you send another sign-in or a registration as well, only that one opens, and the one before is signed out again. If the later one is refused, the one before opens after all, also a single sign-on your browser is still out for.
+- When you press a single sign-on button, it shows that the sign-on is starting, and nothing else on the page can be sent until your homeserver's page opens.
+- When you add an account and choose another homeserver while the window of a single sign-on is open, what you typed stays. It was lost.
+- When your homeserver asks for a step on a page of its own, such as a CAPTCHA, and you closed that page too early, you can open it again. Once you come back from that page, Dirac goes on by itself if you are done there, or when you press Continue.
+- In a browser that blocks all site data, Dirac no longer stays an empty page.
+- When the two passwords you typed to register or to reset your password differ, Dirac says so. The button did nothing.
+- On a phone, the keyboard no longer starts your username, a registration token or a password you have shown with a capital letter. A token pasted with spaces around it is taken, and password managers know the field in which your homeserver asks for your password again.
+- With the keyboard, you go on where you were when a sign-in, a registration or a password reset is refused or given up. The focus was lost.
+- The steps your homeserver asks for, such as a token or an email, can be gone through with the keyboard alone, and screen readers read out why a step was refused.
+- Screen readers name the dialogs of adding an account, of your homeserver's steps and of a password reset, and read out why a single sign-on was refused.
+- While an account you add is being signed in, also by single sign-on or a QR code, you can press Cancel or choose another homeserver. Only Escape and Back worked.
+
+## [v2.0.0-alpha.20] - 2026-12-23
+
+### Messages and pictures
+
+- On macOS, the message box no longer stops taking keys after a quotation mark, two hyphens or three dots, which the system replaces by typographic ones as you type.
+- What you select in the message box is what the next key acts on, however fast you press it. Ctrl+A and the right arrow followed by a letter could replace all you had written.
+- Keys that a text expander, a password manager or a similar tool types into the message box arrive in order and in the right place. A selection it made could be missed, and Delete then took one letter instead of the line.
+- With the caret on an emoji, a mention or a command in the message box, as after one press of the left arrow behind it, what you type, paste or dictate is written beside it. It was dropped, and so was the first of several pasted lines.
+- What you dictate, or write with an input method, right after you select something in the message box replaces the selection. In Firefox, the message box could disappear with the text when the selection held an emoji.
+- The message box no longer blinks when you open a room for the first time. Its buttons were off, and the one for polls missing, until what you may do in the room was known.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 
