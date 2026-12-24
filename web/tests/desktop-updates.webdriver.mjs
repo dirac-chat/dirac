@@ -492,7 +492,13 @@ const inItsWindow = async () => {
 /** An update its publisher did not sign: refused, and said so in `view`. */
 const refusesForged = async (view, ask) => {
   feed.forge();
+  // What is offered at once is the update the app has seen; the look behind
+  // it finds the forged one.
+  const { looks } = feed;
   await ask();
+  await says(view, available('99.0.0'));
+  await eventually(() => feed.looks > looks || undefined, { ...PATIENCE, what: 'the look' });
+  await sleep(1_000);
   await answer(view, available('99.0.0'), true);
   await says(view, NOT_INSTALLED, PATIENCE.timeout);
   shot('not-installed');
