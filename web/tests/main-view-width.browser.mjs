@@ -111,4 +111,25 @@ await mainViewSuite((check) => {
       assert.equal(path(view), before);
     });
   });
+
+  check(
+    'the box opened over a phone’s list of a space stays as the window grows',
+    { at: '/!guild:example.org/', screen: { viewport: PHONE } },
+    async (view) => {
+      const { page } = view;
+      await page.getByTestId('create-tab').click();
+      await page.getByText('Create Space', { exact: true }).click();
+      const name = page.locator('form[data-create]').getByLabel('Name', { exact: true });
+      await name.fill('Paper Boats');
+      await view.world('hold', 'room.create');
+      await page.locator('form[data-create] button[type=submit]').click();
+      await eventually(async () => (await view.asked('room.create')).length, 1, 'asked for');
+      await resize(view, [TABLET]);
+      assert.match(decodeURIComponent(path(view)), /^\/!guild:example\.org\/lobby\/?$/);
+      assert.equal(await name.inputValue(), 'Paper Boats');
+      await view.world('release', 'room.create');
+      await name.waitFor({ state: 'detached' });
+      await eventually(() => /^\/!made/.test(decodeURIComponent(path(view))), true, 'it opens');
+    }
+  );
 });

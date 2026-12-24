@@ -1402,11 +1402,13 @@ export class World {
         invite = [],
         is_direct: isDirect = false,
         initial_state: state = [],
+        creation_content: creation = {},
       } = request as {
         name?: string;
         invite?: string[];
         is_direct?: boolean;
         initial_state?: { type: string }[];
+        creation_content?: { type?: string };
       };
       const roomId = `!made-${this.nextId}:example.org`;
       const listed = isDirect && !this.listLags;
@@ -1415,6 +1417,7 @@ export class World {
         roomId,
         name: name || invite.map((userId) => NAMES[userId] ?? userId).join(', '),
         encrypted: state.some(({ type }) => type === 'm.room.encryption'),
+        isSpace: creation.type === 'm.space',
         isDirect: listed,
         directTargets: listed ? invite : [],
         ...(listed && invite.length === 1 ? { dmPartner: invite[0] } : {}),
