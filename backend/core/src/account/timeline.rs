@@ -1503,8 +1503,7 @@ fn falls_back(item: &EventTimelineItem) -> bool {
     let Some(raw) = item.original_json().and_then(raw_value) else {
         return false;
     };
-    let relation = &raw["content"]["m.relates_to"];
-    relation["rel_type"] == "m.thread" && relation["is_falling_back"] == true
+    super::matching::in_thread(&raw["content"])
 }
 
 /// The event a reply line of `item` shows that the timeline does not hold.

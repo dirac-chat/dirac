@@ -1589,6 +1589,31 @@ const cases = async (holder, sender) => {
   await opensAt(page, directOther, later, 'And one more while away');
   await isRead(page, other, directOther, later, 'tap, in the background');
 
+  // A reply in a thread that names the user is told as any message is; one
+  // that does not is quiet. A tap opens the thread at it.
+  shell('input keyevent KEYCODE_HOME');
+  await sleep(2_000);
+  const inThread = (body, names) =>
+    writer.sendEvent(directOther, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      ...(names ? { 'm.mentions': { user_ids: [other] } } : {}),
+      'm.relates_to': {
+        rel_type: 'm.thread',
+        event_id: tapped,
+        is_falling_back: true,
+        'm.in_reply_to': { event_id: tapped },
+      },
+    });
+  await inThread('Only among the pictures');
+  const threaded = await inThread('Which picture do you like?', true);
+  await shown('a mention in a thread', saying('Which picture do you like?'));
+  assert.ok(!records().some(saying('Only among the pictures')), 'a quiet reply was told');
+  await tapInShade('Which picture do you like?');
+  await opensAt(page, directOther, threaded, 'Which picture do you like?');
+  await page.getByTestId('thread-header').waitFor({ timeout: PATIENCE });
+  passed('tap: opened the thread at the message');
+
   // A push Android delivers at a lower priority than it was sent with is
   // noted for Copy Diagnostics, one that came as it was sent is not. Only
   // the debug push receiver can bring one at will.
@@ -1643,6 +1668,11 @@ const cases = async (holder, sender) => {
     );
     assert.deepEqual(roomsListed(other), kept, 'the conversations of the other rooms stay');
     passed('left a room: its conversation is gone from Android');
+    // From the page of the room left, back to the list, where the settings are.
+    await page
+      .getByRole('button', { name: 'Back', exact: true })
+      .first()
+      .click({ timeout: PATIENCE });
     await logOut(page, { timeout: PATIENCE });
     await until("the signed-out account's conversations to go", async () => !conversations(other));
     assert.ok(conversations(me), "the other account's conversations stay");

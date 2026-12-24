@@ -22,6 +22,7 @@ import { useSetting } from '../../state/preferences';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { useNotifiesHere } from '../../state/hooks/notifiesHere';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
+import { notifiedPlace } from '../../state/notificationTap';
 import { useOpenVerification } from '../../hooks/useOpenVerification';
 import { signInNotice, signInRequest } from '../../state/verificationRequest';
 import { deviceVerification } from '../../features/recovery/recoveryNeed';
@@ -356,12 +357,12 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
           noti.onclose = closed;
           noti.onerror = closed;
         });
-        // A click opens the room at the message, in this account, whichever
-        // account is on the screen by then.
+        // A click opens the message in its room or thread, in this account,
+        // whichever account is on the screen by then.
         noti.onclick = () => {
           if (!window.closed) {
             window.focus();
-            switchTo(account, { kind: 'room', roomId, eventId }).catch(notificationFailed);
+            switchTo(account, notifiedPlace(roomId, eventId)).catch(notificationFailed);
           }
           noti.close();
           if (notifRef.current === noti) notifRef.current = undefined;

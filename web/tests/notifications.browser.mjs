@@ -285,6 +285,50 @@ const run = async (context, page) => {
     assert.equal(body, text);
   }
 
+  // In a thread, a reply that names the user is announced as in the room, and
+  // one that does not is not. A click opens the thread at the message, and
+  // what is read there takes its notification along.
+  const inThread = (body, names) =>
+    stranger.sendEvent(lounge, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      ...(names ? { 'm.mentions': { user_ids: [me.userId] } } : {}),
+      'm.relates_to': {
+        rel_type: 'm.thread',
+        event_id: naming,
+        is_falling_back: true,
+        'm.in_reply_to': { event_id: naming },
+      },
+    });
+  const aside = await inThread('talking among ourselves');
+  const asked = await inThread('what do you say?', true);
+  assert.match((await shownFor(asked)).body, /: what do you say\?$/);
+  const askedAgain = await inThread('anyone?', true);
+  assert.match((await shownFor(askedAgain)).body, /: anyone\?$/);
+  assert.equal((await recorded(page)).notifications.filter(hasTag(aside)).length, 0);
+  await page.evaluate(
+    (tag) => window.testNotifications.find((n) => n.tag === tag).onclick(),
+    `${me.userId}:${asked}`
+  );
+  await page.waitForURL((url) => {
+    const [path, query] = url.hash.split('?');
+    return (
+      decodeURIComponent(path).includes(asked) &&
+      new URLSearchParams(query).get('thread') === naming
+    );
+  }, PATIENCE);
+  await page.getByTestId('thread-header').waitFor(PATIENCE);
+  await page.getByTestId('timeline').getByText('what do you say?').waitFor(PATIENCE);
+  await eventually(
+    () =>
+      page.evaluate(
+        (tag) => window.testNotifications.filter((n) => n.tag === tag).every((n) => n.closed),
+        `${me.userId}:${askedAgain}`
+      ),
+    PATIENCE
+  );
+  await page.goto(`${base}/#/home/`);
+
   // A deleted message takes its notification along.
   const closedFor = (eventId) =>
     page.evaluate(

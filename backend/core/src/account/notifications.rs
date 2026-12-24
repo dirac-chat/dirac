@@ -939,20 +939,6 @@ async fn unshielded(
     if muted_on_homeserver(rules_from, room.room_id()).await {
         return None;
     }
-    // A reply in a thread belongs to the thread, not to the room, unless it
-    // replies to a message of its own.
-    let relation = parsed.content.get("m.relates_to");
-    if relation
-        .and_then(|r| r.get("rel_type"))
-        .and_then(|t| t.as_str())
-        == Some("m.thread")
-        && relation
-            .and_then(|r| r.get("is_falling_back"))
-            .and_then(|f| f.as_bool())
-            == Some(true)
-    {
-        return None;
-    }
     let rules = active.rules();
     let name = active.book.matcher.name(room).await;
     let me = Me {
@@ -1001,7 +987,16 @@ async fn unshielded(
         encrypted: room.encryption_state().is_encrypted(),
     };
     let sender = parsed.sender.as_str();
-    let mut effect = matching::effect(&rules, room.room_id(), kind, sender, &traits);
+    // A thread's reply that names nobody is the thread's, not the room's.
+    let judge = |rules: &super::unread::Rules| {
+        let effect = matching::effect(rules, room.room_id(), kind, sender, &traits);
+        if matching::kept_to_thread(&parsed.content, &effect) {
+            matching::Effect::default()
+        } else {
+            effect
+        }
+    };
+    let mut effect = judge(&rules);
     // What the timeline would warn about the sender, once asked for.
     let mut shield = None;
     if let Some(push) = &for_push {
@@ -1015,7 +1010,7 @@ async fn unshielded(
             set.insert(sender.to_owned());
         }
         let toggled = rules.with_blocked_mentions(Arc::new(set));
-        let other = matching::effect(&toggled, room.room_id(), kind, sender, &traits);
+        let other = judge(&toggled);
         // Both notify: the warning is asked for either way, and first, before
         // a lookup takes of the push's time. With one, which keyword matched
         // is not sent, and may leave nothing to tell apart.
@@ -1727,11 +1722,11 @@ impl Active {
             }
             // If the sender's mentions were blocked while this alert waited to
             // deliver, it goes as an ordinary message of this room would,
-            // or not at all where such a message does not notify (edits
-            // never notify as ordinary messages).
+            // or not at all where such a message does not notify (edits and
+            // the replies of a thread never notify as ordinary messages).
             let rules = self.rules();
             if rules.is_mention_blocked(sender.as_str()) {
-                let is_edit = event
+                let named_only = event
                     .as_ref()
                     .and_then(|e| {
                         e.raw()
@@ -1739,8 +1734,10 @@ impl Active {
                             .ok()
                             .flatten()
                     })
-                    .is_some_and(|c| super::unread::edited(&c).is_some());
-                if is_edit {
+                    .is_some_and(|c| {
+                        super::unread::edited(&c).is_some() || matching::in_thread(&c)
+                    });
+                if named_only {
                     return None;
                 }
                 let kind = RoomKind {
@@ -2148,6 +2145,12 @@ mod tests {
                     "m.relates_to": { "rel_type": "m.replace", "event_id": "$friendly" },
                 });
                 Some((200, edit))
+            } else if path.ends_with("/event/$threaded") {
+                let mut reply = event("$threaded", "@friend:example.org");
+                reply["content"]["m.relates_to"] = json!({
+                    "rel_type": "m.thread", "event_id": "$root", "is_falling_back": true,
+                });
+                Some((200, reply))
             } else if path.ends_with("/event/$deleted") {
                 let mut deleted = event("$deleted", "@friend:example.org");
                 deleted["content"] = json!({});
@@ -2218,6 +2221,11 @@ mod tests {
             Some(Deliverable::default()),
             "someone else's is shown as it was told"
         );
+        assert_eq!(
+            can("$threaded").await,
+            Some(Deliverable::default()),
+            "and so is a thread's reply, which was told as it names the user"
+        );
 
         // Its sender's mentions blocked while it waited: it goes as an
         // ordinary message of the room goes now, with that sound or none,
@@ -2248,12 +2256,120 @@ mod tests {
                 }),
                 "{level:?}"
             );
-            // An edit, fetched as the cache lacks it: edits never notify as
-            // ordinary messages.
+            // Fetched as the cache lacks them: neither an edit nor a
+            // thread's reply notifies as an ordinary message.
             assert_eq!(can("$edited").await, None, "an edit, {level:?}");
+            assert_eq!(can("$threaded").await, None, "in a thread, {level:?}");
         }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread's reply that names the user notifies by the level of what
+    /// names them, as in the room: not in a muted room, nor from someone
+    /// whose mentions are blocked, nor where the level says not to. One that
+    /// names nobody does not, however loud the room is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reply_in_a_thread_notifies_where_it_names_the_user() {
+        use std::{collections::BTreeSet, sync::Arc};
+
+        use dirac_protocol::notifications::{
+            MessageLevel, RoomUnreadRule, SpecialLevel, UnreadRules,
+        };
+
+        const ROOM: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|request| {
+            let joins = request.method == "POST" && request.path.contains("/join");
+            joins.then(|| (200, json!({ "room_id": ROOM })))
+        })
+        .await;
+        let room_id = RoomId::parse(ROOM).unwrap();
+        let room = active.client.join_room_by_id(&room_id).await.unwrap();
+        // In a thread, and the same in the room.
+        let message = |mut content: serde_json::Value, threaded: bool| {
+            content["msgtype"] = "m.text".into();
+            if threaded {
+                content["m.relates_to"] = json!({
+                    "rel_type": "m.thread", "event_id": "$root", "is_falling_back": true,
+                    "m.in_reply_to": { "event_id": "$root" },
+                });
+            }
+            let event = json!({
+                "type": "m.room.message", "event_id": "$reply", "room_id": ROOM,
+                "sender": "@friend:example.org", "origin_server_ts": 1, "content": content,
+            });
+            TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+        };
+        let mention = json!({ "body": "look", "m.mentions": { "user_ids": ["@me:example.org"] } });
+        let whole_room = json!({ "body": "look", "m.mentions": { "room": true } });
+        let at_room = json!({ "body": "@room look" });
+        let name = json!({ "body": "me, look" });
+        let keyword = json!({ "body": "the marmalade is out" });
+        let nobody = json!({ "body": "look" });
+        // Whether it notifies, with a sound.
+        let told = async |rules: &UnreadRules, blocked: bool, content: &serde_json::Value| {
+            let blocked = blocked.then(|| "@friend:example.org".to_owned());
+            active.unread_rules.send_replace(Arc::new(
+                crate::account::unread::Rules::new_with_blocked(
+                    rules.clone(),
+                    Arc::new(BTreeSet::from_iter(blocked)),
+                ),
+            ));
+            let mut both = Vec::new();
+            for threaded in [true, false] {
+                let event = message(content.clone(), threaded);
+                let notice = super::notice(&active, &room, &event).await;
+                both.push(notice.map(|n| (n.sound, n.highlight)));
+            }
+            <[_; 2]>::try_from(both).unwrap()
+        };
+
+        let mut rules = UnreadRules {
+            keywords: vec!["marmalade".to_owned()],
+            ..UnreadRules::default()
+        };
+        rules.specials.user_mention = SpecialLevel::NotifyLoud;
+        rules.specials.display_name = SpecialLevel::NotifyLoud;
+        rules.specials.username = SpecialLevel::NotifyLoud;
+        rules.specials.room_mention = SpecialLevel::NotifySilent;
+        rules.specials.at_room = SpecialLevel::NotifySilent;
+        rules.specials.keyword = SpecialLevel::NotifySilent;
+        for (content, sound) in [
+            (&mention, true),
+            (&name, true),
+            (&whole_room, false),
+            (&at_room, false),
+            (&keyword, false),
+        ] {
+            let ping = Some((sound, true));
+            assert_eq!(told(&rules, false, content).await, [ping; 2], "{content}");
+        }
+        assert_eq!(told(&rules, false, &nobody).await, [None; 2]);
+        assert_eq!(told(&rules, true, &mention).await, [None; 2], "blocked");
+        let mut quiet = rules.clone();
+        quiet.specials.user_mention = SpecialLevel::ShowPing;
+        assert_eq!(told(&quiet, false, &mention).await, [None; 2]);
+        let mut muted = rules.clone();
+        muted.rooms = vec![RoomUnreadRule {
+            room_id: ROOM.to_owned(),
+            level: None,
+            special: None,
+            suppress_at_room: false,
+            muted: true,
+        }];
+        assert_eq!(told(&muted, false, &mention).await, [None; 2], "muted");
+
+        // Where every message notifies, the thread's own still do not.
+        rules.defaults.room = MessageLevel::NotifyLoud;
+        let loud = Some((true, true));
+        assert_eq!(told(&rules, false, &nobody).await, [None, loud]);
+        assert_eq!(told(&rules, true, &mention).await, [None, loud], "blocked");
+        rules.specials.user_mention = SpecialLevel::Disable;
+        assert_eq!(told(&rules, false, &mention).await, [None; 2]);
+
+        account.shutdown().await;
+        drop((account, active, room));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2414,8 +2530,8 @@ mod tests {
     /// Where no notifier acknowledges (the desktop app, a browser): an
     /// encrypted message whose key stays away is told without its text, and
     /// again with it once the key is here; one deleted meanwhile is taken
-    /// down instead. An edit, a message of a thread and the words of someone
-    /// ignored are not told of.
+    /// down instead. An edit and the words of someone ignored are not told
+    /// of, a message of a thread only once it can be read and names the user.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_message_whose_key_comes_late_is_told_sealed_and_then_with_its_text() {
         use std::{
@@ -2504,6 +2620,9 @@ mod tests {
                 "session_id": outbound.session_id(), "sender_key": sender_key.to_base64(),
                 "device_id": "WRITER",
             });
+            if body.contains("@me:example.org") {
+                inner["m.mentions"] = json!({ "user_ids": ["@me:example.org"] });
+            }
             if !relation.is_null() {
                 inner["m.relates_to"] = relation.clone();
                 content["m.relates_to"] = relation;
@@ -2534,6 +2653,12 @@ mod tests {
                 "$thread",
                 WRITER,
                 "in the thread",
+                json!({ "rel_type": "m.thread", "event_id": "$root", "is_falling_back": true }),
+            ),
+            encrypted(
+                "$named",
+                WRITER,
+                "in the thread, @me:example.org",
                 json!({ "rel_type": "m.thread", "event_id": "$root", "is_falling_back": true }),
             ),
         ];
@@ -2600,12 +2725,23 @@ mod tests {
             .unwrap();
         drop(machine);
 
-        let told = tokio::time::timeout(Duration::from_secs(30), feed.recv())
-            .await
-            .expect("the message was not told once its key came")
-            .unwrap();
-        assert_eq!(told.event_id, "$kept");
-        assert_eq!(told.text, "meet at the gate");
+        let mut read = Vec::new();
+        for _ in 0..2 {
+            let told = tokio::time::timeout(Duration::from_secs(30), feed.recv())
+                .await
+                .expect("the message was not told once its key came")
+                .unwrap();
+            read.push((told.event_id, told.text, told.highlight));
+        }
+        read.sort();
+        let told = |id: &str, text: &str, ping| (id.to_owned(), text.to_owned(), ping);
+        assert_eq!(
+            read,
+            [
+                told("$kept", "meet at the gate", false),
+                told("$named", "in the thread, @me:example.org", true),
+            ]
+        );
         let clear = tokio::time::timeout(Duration::from_secs(30), clears.recv())
             .await
             .expect("the deleted message's notification was not taken down")

@@ -75,6 +75,7 @@ import {
   switchedOwner,
 } from '../../state/accountSwitch';
 import { useSwitchAccount, useWarmAccounts } from '../../hooks/useSwitchAccount';
+import { notifiedPlace } from '../../state/notificationTap';
 import { removeAccount } from '../../utils/accountRemoval';
 import {
   DeletionNotKnown,
@@ -755,7 +756,7 @@ function useShellNotifications(active: string | undefined) {
       const open = () => {
         if (opens === 'verification') return openVerification(account);
         if (opens === 'call') return switchTo(account, { kind: 'home' });
-        if (opens === 'room' && roomId) return switchTo(account, { kind: 'room', roomId, eventId });
+        if (opens === 'room' && roomId) return switchTo(account, notifiedPlace(roomId, eventId));
         return switchTo(account, { kind: 'invites' });
       };
       open().then((outcome) => {

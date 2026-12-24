@@ -2448,8 +2448,8 @@ impl Active {
             return;
         }
         let room_id = room.room_id().to_owned();
-        // An edit and a message of a thread say so unencrypted: neither
-        // tells anything by itself (`notice_by`).
+        // An edit and a message of a thread say so unencrypted: they tell
+        // only where they name the user (`notice_by`), once they are read.
         let relation = event
             .raw()
             .get_field::<serde_json::Value>("content")
@@ -2458,8 +2458,7 @@ impl Active {
             .and_then(|content| content.get("m.relates_to").cloned())
             .unwrap_or_default();
         let relates = relation["rel_type"].as_str() == Some("m.replace")
-            || (relation["rel_type"].as_str() == Some("m.thread")
-                && relation["is_falling_back"].as_bool() == Some(true));
+            || super::matching::in_thread(&serde_json::json!({ "m.relates_to": relation }));
         let notification = if relates {
             None
         } else {

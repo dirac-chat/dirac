@@ -45,6 +45,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Notifications lists every room once, with all that is new in it, and a click anywhere on a message opens it.
 - What arrives while you read Notifications moves nothing under your eyes. Refresh puts the room with the newest message on top again.
 - "Mark all as read" in Notifications marks every listed room at once, and "Mentions" lists only the messages that mention you.
+- A reply in a thread that mentions you, or has your name or one of your keywords in it, notifies you like any other message, on every device. Until now such a reply only marked the room. Other replies in threads stay quiet as before.
+- A press on the notification of a message in a thread opens the thread at that message.
 - If your notifications cannot be loaded, Dirac says why and what it knows stays on the screen, instead of saying that there are none.
 - Invites shows all your invitations on one page: those from people you know first, then those from people you share no room with, and likely spam folded at the end.
 - An invitation shows who sent it, when, and what they wrote. For someone you share no room with, their full address stands there, and no picture of theirs is loaded, which would tell them that you saw it.
