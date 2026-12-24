@@ -2,7 +2,7 @@
 //! marking a room as read without opening it.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -79,20 +79,22 @@ fn child(event: &RawAnySyncOrStrippedState) -> Option<SpaceChild> {
     })
 }
 
-async fn node(room: &Room) -> SpaceNode {
+/// The space with its children, or nothing when the store cannot say which it
+/// has now.
+async fn node(room: &Room) -> Option<SpaceNode> {
     let mut children: Vec<SpaceChild> =
         match room.get_state_events(StateEventType::SpaceChild).await {
             Ok(events) => events.iter().filter_map(child).collect(),
             Err(error) => {
                 tracing::warn!(room = %room.room_id(), %error, "could not read a space's children");
-                Vec::new()
+                return None;
             }
         };
     children.sort_by(|a, b| a.room_id.cmp(&b.room_id));
-    SpaceNode {
+    Some(SpaceNode {
         room_id: room.room_id().to_string(),
         children,
-    }
+    })
 }
 
 fn is_joined_space(room: &Room) -> bool {
@@ -106,9 +108,15 @@ impl Active {
         // while it is taken is not missed.
         let mut memberships = self.client.room_info_notable_update_receiver();
         let mut nodes: BTreeMap<OwnedRoomId, SpaceNode> = BTreeMap::new();
+        // Those whose children could not be read: they stay as they were last
+        // known, and are read again with the next change of any room.
+        let mut unread: BTreeSet<OwnedRoomId> = BTreeSet::new();
         for room in self.client.joined_rooms() {
             if room.is_space() {
-                nodes.insert(room.room_id().to_owned(), node(&room).await);
+                match node(&room).await {
+                    Some(node) => drop(nodes.insert(room.room_id().to_owned(), node)),
+                    None => drop(unread.insert(room.room_id().to_owned())),
+                }
             }
         }
         let keyed = |nodes: &BTreeMap<OwnedRoomId, SpaceNode>| {
@@ -119,7 +127,12 @@ impl Active {
         };
         let mut differ = KeyedDiffer::new();
         differ.reset(keyed(&nodes));
-        emitter.snap(&nodes.values().collect::<Vec<_>>());
+        let mut complete = unread.is_empty();
+        if complete {
+            emitter.snap(&nodes.values().collect::<Vec<_>>());
+        } else {
+            emitter.snap_partial(&nodes.values().collect::<Vec<_>>());
+        }
 
         loop {
             // A sync response names the rooms it changed; only those are
@@ -164,16 +177,25 @@ impl Active {
                 },
             };
             let mut changed = false;
+            let mut touched: BTreeSet<OwnedRoomId> = touched.into_iter().collect();
+            touched.append(&mut unread);
             for room_id in touched {
                 match self.client.get_room(&room_id).filter(is_joined_space) {
-                    Some(room) => {
-                        nodes.insert(room_id, node(&room).await);
-                        changed = true;
-                    }
+                    Some(room) => match node(&room).await {
+                        Some(node) => {
+                            nodes.insert(room_id, node);
+                            changed = true;
+                        }
+                        None => drop(unread.insert(room_id)),
+                    },
                     None => changed |= nodes.remove(&room_id).is_some(),
                 }
             }
-            if changed {
+            if !complete && unread.is_empty() {
+                complete = true;
+                differ.reset(keyed(&nodes));
+                emitter.snap(&nodes.values().collect::<Vec<_>>());
+            } else if changed {
                 emitter.diff(&differ.update(keyed(&nodes)));
             }
         }

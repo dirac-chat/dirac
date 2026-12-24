@@ -17,6 +17,114 @@ use super::{
     MarkRoomReadParams,
 };
 
+/// The database of the state store somewhere below `dir`.
+fn state_database(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            state_database(&path)
+        } else {
+            path.ends_with("matrix-sdk-state.sqlite3").then_some(path)
+        }
+    })
+}
+
+/// The rooms of a space stay in it while the store cannot say which they are,
+/// and a space first read then is not told of as having none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_space_keeps_its_rooms_when_a_read_fails() {
+    use super::super::members_told::tests::{me, sync};
+    use dirac_protocol::Down;
+
+    let (account, active, dir, _) = signed_in(|_| None).await;
+    let state = |event_type: &str, key: &str, content: Value| {
+        json!({
+            "type": event_type, "event_id": format!("${event_type}{key}"), "sender": ME,
+            "state_key": key, "origin_server_ts": 1, "content": content,
+        })
+    };
+    let child = |key: &str| state("m.space.child", key, json!({ "via": ["example.org"] }));
+    let created = state(
+        "m.room.create",
+        "",
+        json!({ "room_version": "11", "type": "m.space" }),
+    );
+    sync(&active, &[], &[created, me()], false).await;
+    sync(&active, &[], &[child("!one:example.org")], false).await;
+
+    let open = || {
+        let (sender, messages) = tokio::sync::mpsc::unbounded_channel();
+        let connection = crate::conn::Connection::new(Arc::new(move |message| {
+            let _ = sender.send(message);
+        }));
+        let active = active.clone();
+        let stream = tokio::spawn(async move {
+            let emitter = crate::conn::Emitter::new(connection, 1);
+            active.spaces_stream(&emitter).await
+        });
+        (stream, messages)
+    };
+    // What the next message says: whether it is a whole snapshot, and the
+    // children of each space in it.
+    type Told = (bool, Vec<Vec<String>>);
+    async fn next(messages: &mut tokio::sync::mpsc::UnboundedReceiver<Down>) -> Option<Told> {
+        let wait = std::time::Duration::from_millis(700);
+        let message = tokio::time::timeout(wait, messages.recv()).await.ok()??;
+        let (whole, rows) = match message {
+            Down::Snap { data, partial, .. } => (!partial, data.as_array().cloned().unwrap()),
+            Down::Diff { ops, .. } => (false, ops),
+            _ => panic!("the stream ended"),
+        };
+        let children = rows.iter().map(|row| {
+            let row = row.get("value").unwrap_or(row);
+            let children = row["children"].as_array().expect("children");
+            children
+                .iter()
+                .map(|child| child["roomId"].as_str().unwrap().to_owned())
+                .collect()
+        });
+        Some((whole, children.collect()))
+    }
+    let (stream, mut messages) = open();
+    let first = vec![vec!["!one:example.org".to_owned()]];
+    assert_eq!(next(&mut messages).await, Some((true, first)));
+
+    // What is stored of the child, the newest there is, cannot be read for a
+    // while.
+    let database = rusqlite::Connection::open(state_database(&dir).expect("a store")).unwrap();
+    let (row, stored): (i64, Vec<u8>) = database
+        .query_row(
+            "SELECT rowid, data FROM state_event ORDER BY rowid DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let store = |data: &[u8]| {
+        let sql = "UPDATE state_event SET data = ?1 WHERE rowid = ?2";
+        let changed = database.execute(sql, rusqlite::params![data, row]).unwrap();
+        assert_eq!(changed, 1);
+    };
+    store(b"nothing");
+    sync(&active, &[message("$said")], &[], false).await;
+    assert_eq!(next(&mut messages).await, None, "nothing is known anew");
+    let (late, mut told_late) = open();
+    assert_eq!(next(&mut told_late).await, Some((false, vec![])));
+
+    store(&stored);
+    sync(&active, &[], &[child("!two:example.org")], false).await;
+    let both = vec![vec![
+        "!one:example.org".to_owned(),
+        "!two:example.org".to_owned(),
+    ]];
+    assert_eq!(next(&mut messages).await, Some((false, both.clone())));
+    assert_eq!(next(&mut told_late).await, Some((true, both)));
+
+    stream.abort();
+    late.abort();
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 const ME: &str = "@me:example.org";
 const MARKED_UNREAD: &str = "m.marked_unread";
 
