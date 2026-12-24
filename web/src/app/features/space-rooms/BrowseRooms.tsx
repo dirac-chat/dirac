@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAtom } from 'jotai';
 import classNames from 'classnames';
@@ -192,6 +192,20 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
   const pressed = useRef<{ move: Move; down: boolean }>(undefined);
   const lastArrow = useRef<string>(undefined);
   const [said, setSaid] = useState('');
+  // Whoever went on to something else does not get the focus back at it.
+  useEffect(() => {
+    const wentOn = ({ type, target }: Event) => {
+      const arrow = target instanceof Element && target.closest('[data-arrow]');
+      const name = arrow && CSS.escape(arrow.getAttribute('data-arrow') ?? '');
+      if (type === 'pointerdown' || name !== lastArrow.current) lastArrow.current = undefined;
+    };
+    document.addEventListener('pointerdown', wentOn, true);
+    document.addEventListener('focusin', wentOn, true);
+    return () => {
+      document.removeEventListener('pointerdown', wentOn, true);
+      document.removeEventListener('focusin', wentOn, true);
+    };
+  }, []);
   useLayoutEffect(() => {
     const last = pressed.current;
     if (!scroll.current) return;

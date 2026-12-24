@@ -892,6 +892,52 @@ check('the keyboard goes on where Arrange, Done or the list of members was', asy
   await at.done();
 });
 
+check('an arrow does not take the focus back from whoever went on', async (view) => {
+  const at = await open(view, 'admin=1');
+  await arrange(at);
+  const down = at.main.getByRole('button', { name: 'Move Harbor Town down', exact: true });
+  const up = at.main.getByRole('button', { name: 'Move Harbor Town up', exact: true });
+  const arrow = (await down.isEnabled()) ? down : up;
+  await arrow.focus();
+  await at.page.keyboard.press('Enter');
+  await at.page.waitForTimeout(200);
+  const onArrow = () =>
+    at.page.evaluate(() => document.activeElement?.hasAttribute('data-arrow') ?? false);
+  assert.equal(await onArrow(), true);
+  // Beside every control: nothing has the focus then.
+  await at.main.getByRole('heading', { level: 1 }).click();
+  assert.equal(await onArrow(), false);
+  await at.world(() =>
+    window.spacePage.world.change('!general:harbor.example', { name: 'Everyday' })
+  );
+  await at.row('general').getByText('Everyday', { exact: true }).waitFor();
+  await at.page.waitForTimeout(100);
+  assert.equal(await onArrow(), false, 'after news about the space');
+  await at.done();
+});
+
+check(
+  'with letters a little larger the rooms one arranges still have their names',
+  async (view) => {
+    for (const [width, percent] of [
+      [390, 125],
+      [390, 135],
+      [412, 135],
+      [412, 150],
+    ]) {
+      const at = await open(view, 'admin=1');
+      await at.page.setViewportSize({ width, height: 892 });
+      await arrange(at);
+      const names = '[data-heading] h2 span > span, [data-row] [class*=RowName]';
+      const lost = await lostNames(at.main, names, percent);
+      assert.deepEqual(lost, [], `${width} px, ${percent}%`);
+      assert.deepEqual(await pastEdge(at.main, 'button, h2'), []);
+      await at.done();
+    }
+  },
+  ['phone']
+);
+
 check('the way to arranging and adding is only for those who may', async (view) => {
   const at = await open(view);
   assert.equal(await at.main.getByRole('button', { name: 'Arrange' }).count(), 0);
