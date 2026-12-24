@@ -244,7 +244,13 @@ try {
     // The sign-in page asks the homeserver it offers.
     // eslint-disable-next-line no-await-in-loop
     await context.route('**/config.json', (route) =>
-      route.fulfill({ json: { defaultHomeserver: 0, homeserverList: ['suite.example'] } })
+      route.fulfill({
+        json: {
+          defaultHomeserver: 0,
+          homeserverList: ['suite.example'],
+          hashRouter: { enabled: true, basename: '/' },
+        },
+      })
     );
     try {
       // eslint-disable-next-line no-await-in-loop
