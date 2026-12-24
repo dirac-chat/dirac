@@ -72,7 +72,7 @@ impl Active {
     async fn kept_thumbnail(&self, room: &RoomId, sender: Option<&UserId>) -> Option<Vec<u8>> {
         let room = self.client.get_room(room)?;
         let uri = match sender {
-            Some(sender) => self.member_now(&room, sender).await?.avatar_url?.into(),
+            Some(sender) => self.shown_as(&room, sender).await?.1?.into(),
             None => room.avatar_url()?,
         };
         let request = cache_request(&MediaSource::Plain(uri), &thumbnail_settings())?;

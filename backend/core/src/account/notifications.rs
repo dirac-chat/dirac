@@ -1660,11 +1660,10 @@ impl Active {
                     continue;
                 };
                 if !senders.contains_key(&sender) {
-                    let member = match OwnedUserId::try_from(sender.as_str()) {
-                        Ok(user) => self.member_now(room, &user).await,
+                    let shown = match OwnedUserId::try_from(sender.as_str()) {
+                        Ok(user) => self.shown_as(room, &user).await,
                         Err(_) => None,
                     };
-                    let shown = member.map(|member| (member.display_name, member.avatar_url));
                     senders.insert(sender.clone(), shown.unwrap_or_default());
                 }
                 let (sender_name, sender_avatar_url) = senders[&sender].clone();
@@ -2062,13 +2061,11 @@ impl Active {
             let sender = event["sender"]
                 .as_str()
                 .and_then(|sender| OwnedUserId::try_from(sender).ok());
-            let member = match &sender {
-                Some(sender) => self.member_now(&room, sender).await,
+            let shown = match &sender {
+                Some(sender) => self.shown_as(&room, sender).await,
                 None => None,
             };
-            let (sender_name, sender_avatar_url) = member
-                .map(|member| (member.display_name, member.avatar_url))
-                .unwrap_or_default();
+            let (sender_name, sender_avatar_url) = shown.unwrap_or_default();
             // An edit is shown as the message it changed: the page asks
             // whether the edit itself is read, not the message, which can be
             // read while the edit that added a mention is not.

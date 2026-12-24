@@ -81,6 +81,8 @@ mod restarts;
 // What the homeserver did not take before Dirac was closed.
 #[path = "live/kept.rs"]
 mod kept;
+#[path = "live/kept_names.rs"]
+mod kept_names;
 
 #[path = "live/offline.rs"]
 mod offline;

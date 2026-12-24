@@ -1,6 +1,7 @@
 //! What the rooms' timelines told of their members and the stored members
 //! lack. Some homeservers send a membership or a new name in the timeline
-//! only, without the state that goes with it, and the SDK keeps state alone:
+//! only, without the state that goes with it, and the SDK keeps state alone, but
+//! for the name and the picture, which it stores beside it:
 //! such an event is kept here, in memory, until the stored member is another
 //! one, and whoever shows a member asks here first ([`Active::members_now`],
 //! [`Active::member_now`]). Nothing is asked of the homeserver for it.
@@ -26,7 +27,7 @@ use matrix_sdk::{
     },
     sync::{JoinedRoomUpdate, RoomUpdates, State},
 };
-use matrix_sdk_base::deserialized_responses::DisplayName;
+use matrix_sdk_base::{MinimalRoomMemberEvent, deserialized_responses::DisplayName};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -145,7 +146,20 @@ struct Told {
     /// homeserver's says what it likes, except where the stored one says that
     /// they are gone ([`MemberEvent::is_over`]).
     over: Option<OwnedEventId>,
+    /// The event the stored profile was from when this one came.
+    over_profile: Option<OwnedEventId>,
     at: Instant,
+}
+
+/// The name and the picture stored of someone in the room, with the event they
+/// are from: the member event, or a later one the timeline alone told.
+pub(super) async fn stored_profile(
+    room: &Room,
+    user_id: &UserId,
+) -> Option<MinimalRoomMemberEvent> {
+    let client = room.client();
+    let store = client.state_store();
+    store.get_profile(room.room_id(), user_id).await.ok()?
 }
 
 /// The room's members the timeline told of, by their IDs.
@@ -236,18 +250,12 @@ impl MembersTold {
     /// has of them or was told since; nothing where neither knows them. Asks
     /// the homeserver nothing, and reads one entry of the store.
     pub(super) async fn profile(&self, room: &Room, user_id: &UserId) -> Option<UserRef> {
-        let stored = room
-            .client()
-            .state_store()
-            .get_profile(room.room_id(), user_id)
-            .await
-            .ok()
-            .flatten();
-        let over = stored
-            .as_ref()
-            .and_then(|stored| stored.event_id.as_deref());
+        let stored = stored_profile(room, user_id).await;
+        let over = stored.as_ref().and_then(|stored| stored.event_id.as_ref());
         let told = self
-            .of(room.room_id(), user_id, over.map(|id| id.as_str()))
+            .in_room(room.room_id())
+            .remove(user_id)
+            .filter(|told| told.over_profile.as_ref() == over)
             // The event of one who left has neither.
             .filter(|told| told.event.content.membership == MembershipState::Join);
         let (display_name, avatar_url) = match told {
@@ -363,6 +371,13 @@ impl MembersTold {
                 .as_ref()
                 .is_none_or(|stored| !event.says_the_same(stored) && !event.is_over(stored));
             let over = stored.and_then(|stored| stored.event().event_id().map(ToOwned::to_owned));
+            let over_profile = if news {
+                stored_profile(room, &user_id)
+                    .await
+                    .and_then(|p| p.event_id)
+            } else {
+                None
+            };
             let mut rooms = self.rooms.lock().unwrap();
             if !news {
                 if let Some(told) = rooms.get_mut(room_id)
@@ -386,6 +401,7 @@ impl MembersTold {
                     event,
                     raw,
                     over,
+                    over_profile,
                     at,
                 }),
             );
@@ -625,6 +641,20 @@ impl Active {
         })
     }
 
+    /// The name and the picture someone in the room is shown with, also where
+    /// nothing but a name of theirs is stored.
+    pub(super) async fn shown_as(
+        &self,
+        room: &Room,
+        user_id: &UserId,
+    ) -> Option<(Option<String>, Option<String>)> {
+        if let Some(member) = self.member_now(room, user_id).await {
+            return Some((member.display_name, member.avatar_url));
+        }
+        let profile = self.members_told.profile(room, user_id).await?;
+        Some((profile.display_name, profile.avatar_url))
+    }
+
     /// Whether a member's name does not tell who it is, as the list has it
     /// ([`Member::name_ambiguous`]).
     pub(super) async fn name_ambiguous(&self, room: &Room, user_id: &UserId) -> bool {
@@ -654,12 +684,26 @@ impl Active {
     /// A member's name where nothing beside it can say who it is, as in a
     /// notification: with the user ID after it where the name does not tell.
     pub(super) async fn name_apart(&self, room: &Room, user_id: &UserId) -> Option<String> {
-        let name = self.member_now(room, user_id).await?.display_name;
-        if !self.name_ambiguous(room, user_id).await {
+        let (name, _) = self.shown_as(room, user_id).await?;
+        let shown = name.clone().filter(|name| !name.is_empty());
+        let shown = shown.unwrap_or_else(|| user_id.localpart().to_owned());
+        let shared = match self.member_now(room, user_id).await {
+            Some(_) => self.name_ambiguous(room, user_id).await,
+            // The list lacks them.
+            None => {
+                let named = DisplayName::new(&shown);
+                let client = room.client();
+                let same = client
+                    .state_store()
+                    .get_users_with_display_name(room.room_id(), &named)
+                    .await;
+                named.is_inherently_ambiguous() || same.is_ok_and(|same| same.len() > 1)
+            }
+        };
+        if !shared {
             return name;
         }
-        let name = name.filter(|name| !name.is_empty());
-        let name = name.unwrap_or_else(|| user_id.localpart().to_owned());
+        let name = shown;
         Some(format!("{name} ({user_id})"))
     }
 }
@@ -1012,10 +1056,12 @@ pub(super) mod tests {
         nameless["content"] = json!({ "membership": "join" });
         sync(&active, &[nameless], &[], false).await;
         named(None).await;
-        let mut left = ann("$left", "", "leave", 4);
+        sync(&active, &[ann("$annika", "Annika", "join", 4)], &[], false).await;
+        named(Some("Annika")).await;
+        let mut left = ann("$left", "", "leave", 5);
         left["content"] = json!({ "membership": "leave" });
         sync(&active, &[], &[left], false).await;
-        named(Some("Ann")).await;
+        named(Some("Annika")).await;
 
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
@@ -1151,9 +1197,22 @@ pub(super) mod tests {
     /// two say, and not where it came with the same sync.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn what_the_timeline_told_counts_until_later_state_comes() {
-        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
-            (received.method == "POST" && received.path.contains("/join"))
-                .then(|| (200, json!({ "room_id": HALL })))
+        let listed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let listed = listed.clone();
+            move |received| {
+                if received.method == "POST" && received.path.contains("/join") {
+                    return Some((200, json!({ "room_id": HALL })));
+                }
+                let list = received.path.ends_with("/members")
+                    && listed.load(std::sync::atomic::Ordering::SeqCst);
+                list.then(|| {
+                    (
+                        200,
+                        json!({ "chunk": [me(), ann("$five", "Five", "join", 7)] }),
+                    )
+                })
+            }
         })
         .await;
         let hall = RoomId::parse(HALL).unwrap();
@@ -1233,8 +1292,95 @@ pub(super) mod tests {
         // A list asked for after it was told has it.
         sync(&active, &[ann("$six", "Six", "join", 8)], &[], false).await;
         shown("Six", Membership::Joined).await;
+        listed.store(true, std::sync::atomic::Ordering::SeqCst);
+        room.sync_members().await.expect("the list");
         active.members_told.listed(&hall, Instant::now());
         shown("Five", Membership::Joined).await;
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A name the timeline alone told is there after a restart, for whoever
+    /// names someone or compares names, until the next one: also when it was
+    /// taken back, and when its owner left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_name_is_kept_over_a_restart() {
+        let (mut account, mut active, dir, _) =
+            crate::account::auth::tests::signed_in(|received| {
+                (received.method == "POST" && received.path.contains("/join"))
+                    .then(|| (200, json!({ "room_id": HALL })))
+            })
+            .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        active.client.join_room_by_id(&hall).await.expect("joined");
+        let ann_id = UserId::parse(ANN).unwrap();
+        let mut ben = ann("$ben", "Anna", "join", 1);
+        ben["sender"] = json!("@ben:example.org");
+        ben["state_key"] = json!("@ben:example.org");
+        let state = [me(), ben, ann("$ann", "Ann", "join", 1)];
+        sync(&active, &[], &state, false).await;
+
+        let without = |id: &str, membership: &str, ts: u64| {
+            let mut event = ann(id, "", membership, ts);
+            event["content"] = json!({ "membership": membership });
+            event
+        };
+        let mut own = me();
+        own["event_id"] = json!("$mine");
+        own["origin_server_ts"] = json!(2);
+        own["content"]["displayname"] = json!("Myself");
+        // Of whom no state ever came.
+        let eve_id = UserId::parse("@eve:example.org").unwrap();
+        let mut eve = ann("$eve", "Eve", "join", 2);
+        eve["sender"] = json!(eve_id);
+        eve["state_key"] = json!(eve_id);
+        let rounds = [
+            (
+                vec![ann("$1", "Anna", "join", 2), own, eve],
+                Some("Anna"),
+                true,
+            ),
+            // Back to the ID, by no name and by an empty one.
+            (vec![without("$2", "join", 3)], None, false),
+            (vec![ann("$3", "Anna", "join", 4)], Some("Anna"), true),
+            (vec![ann("$4", "", "join", 5)], Some(""), false),
+            (
+                vec![ann("$5", "Annika", "join", 6), without("$6", "leave", 7)],
+                Some("Annika"),
+                false,
+            ),
+        ];
+        for (timeline, name, shared) in rounds {
+            sync(&active, &timeline, &[], false).await;
+            (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+            let room = active.client.get_room(&hall).expect("the room");
+            assert!(active.members_told.in_room(&hall).is_empty());
+
+            let latest = active.members_told.profile(&room, &ann_id).await;
+            assert_eq!(latest.unwrap().display_name.as_deref(), name);
+            let one = active.member_now(&room, &ann_id).await.unwrap();
+            assert_eq!(one.display_name.as_deref(), name);
+            let list = active.members_now(&room).await.unwrap();
+            let listed = list.iter().find(|m| m.user_id == ANN).unwrap();
+            assert_eq!(listed.display_name.as_deref(), name);
+            assert_eq!(listed.name_ambiguous, shared, "{name:?}");
+            let ben = list
+                .iter()
+                .find(|m| m.user_id != ANN && m.user_id.contains("ben"));
+            assert_eq!(ben.unwrap().name_ambiguous, shared, "Ben beside {name:?}");
+            let apart = active.name_apart(&room, &ann_id).await;
+            if shared {
+                assert_eq!(apart, Some(format!("Anna ({ANN})")));
+            } else {
+                assert_eq!(apart.as_deref(), name);
+            }
+            let mine = active.book.matcher.name_in_room(&room).await;
+            assert_eq!(mine.as_deref(), Some("Myself"));
+            assert!(active.member_now(&room, &eve_id).await.is_none());
+            let eve = active.name_apart(&room, &eve_id).await;
+            assert_eq!(eve.as_deref(), Some("Eve"));
+        }
 
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);

@@ -38,7 +38,7 @@ use serde_json::Value;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use super::{
-    members_told::MembersTold,
+    members_told::{MembersTold, stored_profile},
     spoilers,
     unread::{RoomKind, Rules, level_of},
 };
@@ -804,9 +804,9 @@ impl Matcher {
         match known {
             Some(name) => name,
             None => {
-                // The account's member event alone: one read, where the
-                // member as a whole also reads its profile, the room's
-                // display names and its power levels.
+                // The account's member event and its profile alone: the member
+                // as a whole also reads the room's display names and its
+                // power levels.
                 let user_id = room.own_user_id();
                 let member = room
                     .get_state_event_static_for_key::<RoomMemberEventContent, _>(user_id)
@@ -817,10 +817,17 @@ impl Matcher {
                 let stored = member.as_ref().and_then(|m| m.event_id());
                 let stored = stored.map(|id| id.as_str());
                 let told = self.members_told.name(room.room_id(), user_id, stored);
-                let name = match &told {
-                    Some(name) => name.as_deref(),
-                    None => member.as_ref().and_then(|m| m.displayname_value()),
+                let name = match told {
+                    Some(name) => name,
+                    // The profile can be newer than the event.
+                    None => match stored_profile(room, user_id).await {
+                        Some(profile) => profile.content.displayname,
+                        None => member
+                            .as_ref()
+                            .and_then(|m| m.displayname_value().map(str::to_owned)),
+                    },
                 };
+                let name = name.as_deref();
                 let name = chosen_name(name, user_id, &None);
                 let mut names = self.names.lock().unwrap();
                 // Not one read before a new one came.
