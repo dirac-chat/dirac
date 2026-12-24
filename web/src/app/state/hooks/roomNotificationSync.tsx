@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { useAtomValue, useStore } from 'jotai';
 import { useAccount, useCommand, useReplica, useSignIn } from '../../../backend/hooks';
+import { ReadFailuresContext } from '../../features/room/NoticeToasts';
 import type { RoomNotificationOverrides } from '../../notifications/types';
 import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { MirrorCounts, SyncController } from '../accountDataMirror';
@@ -31,18 +32,18 @@ import { useRegisterSyncJoinPrompt } from './syncAcrossDevices';
 const roomCount = (count: number): string => `${count} ${count === 1 ? 'room' : 'rooms'}`;
 
 export const ROOM_NOTIFICATION_SYNC_COPY: SyncPromptCopy = {
-  joinTitle: 'Sync room notification settings?',
-  joinLead: 'This device’s room notification settings differ from your account’s.',
+  joinTitle: 'Which room notification settings should sync?',
+  joinLead: 'This device and your account have different settings.',
   joinBody: (counts: MirrorCounts) =>
-    `This device has custom notification settings for ${roomCount(counts.local)}. ` +
+    `This device has custom settings for ${roomCount(counts.local)}. ` +
     `Your account has them for ${roomCount(counts.remote)}. ` +
-    'Syncing means this device follows your account from now on.',
-  keepLocalLabel: 'Keep this device’s settings',
+    'The list you choose will replace the other and stay in sync.',
+  keepLocalLabel: 'Use device settings',
   keepLocalNote:
-    'replaces the settings on all your other devices, including which rooms are muted in ' +
-    'other Matrix apps.',
+    'can also mute rooms in your other apps. Rooms already muted on your account stay muted.',
   useRemoteLabel: 'Use account settings',
 };
+const NOT_UNMUTED = 'Couldn’t unmute this room. Try again.';
 
 type RoomNotificationSyncValue = {
   controller: SyncController;
@@ -132,12 +133,18 @@ export function RoomNotificationSync({ ask = true, children }: RoomNotificationS
   const mirror = useAccountDataMirror(source, config, syncEnabled);
   const follows = mirror.status === 'synced';
 
+  const reportFailure = useContext(ReadFailuresContext);
   const { shownAtom, mutedAtom } = useMemo(
     () =>
-      makeShownOverrides(overridesAtom, (roomId) =>
-        command('notifications.muteRoom', { roomId, muted: false })
-      ),
-    [overridesAtom, command]
+      makeShownOverrides(overridesAtom, (roomId) => {
+        const key = `unmute ${roomId}`;
+        reportFailure(key);
+        return command('notifications.muteRoom', { roomId, muted: false }).catch((error) => {
+          reportFailure(key, { message: NOT_UNMUTED });
+          throw error;
+        });
+      }),
+    [overridesAtom, command, reportFailure]
   );
   const replica = useReplica();
   const signIn = useSignIn();

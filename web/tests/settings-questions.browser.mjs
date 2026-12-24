@@ -18,7 +18,7 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
 /** The questions of a first start, by their titles. */
 const TITLES = {
   media: 'Load media automatically on mobile data?',
-  rooms: 'Sync room notification settings?',
+  rooms: 'Which room notification settings should sync?',
   lists: 'Sync hidden media lists?',
   previews: 'Show link previews here?',
 };
@@ -129,7 +129,16 @@ try {
     assert.equal(await title(page, 'media').count(), 0, 'not asked in a browser');
     await title(page, 'rooms').waitFor();
     await page
-      .getByText(/^This device’s room notification settings differ from your account’s\./)
+      .getByText(
+        'This device and your account have different settings. This device has custom settings for 1 room. Your account has them for 1 room. The list you choose will replace the other and stay in sync.',
+        { exact: true }
+      )
+      .waitFor();
+    await page
+      .getByText(
+        '“Use device settings” can also mute rooms in your other apps. Rooms already muted on your account stay muted.',
+        { exact: true }
+      )
       .waitFor();
     await button(page, 'Use account settings').click();
     await title(page, 'rooms').waitFor({ state: 'detached' });

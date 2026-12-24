@@ -29,8 +29,8 @@ const AT_ROOM = 'When off, @room is just text. The message can still notify you.
 export const TEXTS: Record<'room' | 'direct', RoomTexts> = {
   room: {
     mute: {
-      here: 'No alerts or unread marks on this device, even for mentions.',
-      synced: 'No alerts or unread marks. This mute can sync to other Matrix apps.',
+      here: 'No alerts or unread marks here. Unmuting also lifts any mute on your account.',
+      synced: 'No alerts or unread marks. Changes here can affect your other Matrix apps.',
     },
     regular: {
       usual: 'Follow your default for rooms.',
@@ -44,8 +44,8 @@ export const TEXTS: Record<'room' | 'direct', RoomTexts> = {
   },
   direct: {
     mute: {
-      here: 'No alerts or unread marks on this device. Calls won’t ring here.',
-      synced: 'No alerts or unread marks. Calls won’t ring. This mute can sync to other apps.',
+      here: 'No alerts or unread marks. Calls won’t ring here. Unmuting can affect other apps.',
+      synced: 'No alerts or unread marks. Calls won’t ring. Changes here can affect other apps.',
     },
     regular: {
       usual: 'Follow your default for direct messages.',

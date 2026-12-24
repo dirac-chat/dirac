@@ -175,7 +175,7 @@ await withRoomOptions(async (harness) => {
     await opened({ settings: { syncRoomNotificationOverrides: false } });
     await openRoomMenu();
     await notify.open();
-    assert.match(await notify.mute().getAttribute('aria-description'), /on this device/);
+    assert.match(await notify.mute().getAttribute('aria-description'), /marks here\./);
     await notify.messages('Nothing').click();
     await notify.mute().click();
     await until(async () => (await overrides())?.[ROOM]?.muted === true);

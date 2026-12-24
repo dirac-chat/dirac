@@ -273,7 +273,7 @@ A device has joined once the local storage key `roomNotificationsSyncJoined<user
 | has a picture | unset | empty, or equal to the account | adopt; with changes made before the gate opened, make them to it and push; set marker |
 | has a picture | unset | non-empty and different | pending join: ask the user |
 
-While a join is pending the device behaves exactly as if sync were off. If the user then keeps this device's settings, the account keeps the mutes this device showed. What the per-room menu says of Mute this room names this device when sync is off or pending, but not where the mute is the account's (`useMuteStaysHere`): unmuting ends that one everywhere.
+While a join is pending the device behaves exactly as if sync were off. If the user then keeps this device's settings, the account keeps the mutes this device showed. What the per-room menu says of Mute this room names this device when sync is off or pending, but not where the mute is the account's (`useMuteStaysHere`): unmuting ends that one everywhere. Where that fails, the room shows as muted again and a bar says so (`ReadFailureToasts`).
 
 ### Prompts
 
@@ -281,12 +281,12 @@ The account wins by default, but never silently. The switch never changes on its
 
 | Prompt | Shown | Primary button | Secondary button |
 |---|---|---|---|
-| "Sync room notification settings?" | Turning sync on, unless there is nothing to lose | "Use account settings" | "Keep this device's settings" |
-| Same, opening with "This device's room notification settings differ from your account's." | At startup while a join is pending | "Use account settings" | "Keep this device's settings" |
+| "Which room notification settings should sync?" | Joining in from the settings, unless there is nothing to lose | "Use account settings" | "Use device settings" |
+| Same, opening with "This device and your account have different settings." | At startup while a join is pending | "Use account settings" | "Use device settings" |
 
 - There is nothing to lose when the account was never seeded, the device has no overrides, or both sides are equal.
 - The join prompt states how many rooms have custom settings on the device and on the account.
-- "Keep this device's settings" replaces the settings on all other devices, including which rooms are muted in other Matrix apps. It needs the network. On failure the prompt shows "Couldn't reach your homeserver." and sync stays off.
+- "Use device settings" replaces the settings on all other devices, including which rooms are muted in other Matrix apps. It needs the network. On failure the prompt shows "Couldn't reach your homeserver." and sync stays off.
 - The choice applies to the account as it is when the button is pressed.
 - Dismissing the startup prompt lasts for the session. It returns on the next launch and the device stays unsynced meanwhile.
 - First-run prompts never stack. The order is media auto-load, then sync join, then encrypted link previews.

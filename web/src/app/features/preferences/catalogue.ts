@@ -498,7 +498,7 @@ export const SETTINGS = list({
   sync: {
     page: 'app',
     section: 'Your preferences',
-    title: 'The same on all my devices',
+    title: 'Sync preferences across devices',
     words: 'sync across devices preferences synced account',
   },
   tray: {
