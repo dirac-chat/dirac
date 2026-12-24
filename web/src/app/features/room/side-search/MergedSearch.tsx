@@ -574,8 +574,6 @@ export function MergedSearch({
   const decided = searchDecided(ready, indexState, encryptedRooms.length, indexUsable);
   const failedSides = sides.map((side, index) => on[index] && side.isError);
   const loading = sides.some((side, index) => on[index] && side.isFetching);
-  const loadingNow = useRef(loading);
-  loadingNow.current = loading;
 
   // Into the store, before the browser paints: the rows released, the words
   // to highlight, what each search said of itself, and up to which change
@@ -740,9 +738,6 @@ export function MergedSearch({
   // other words, read by themselves.
   const startedPlace = useRef<string | undefined>(undefined);
   const lastPlace = useRef<string | undefined>(undefined);
-  // The answers to a search started come in at the top of the list, where it
-  // begins, until the last one is there or one looks elsewhere in it.
-  const fromTop = useRef(false);
   useLayoutEffect(() => {
     const same = lastPlace.current === thisPlace;
     lastPlace.current = thisPlace;
@@ -752,13 +747,15 @@ export function MergedSearch({
     }
     takeSearchStart(started);
     startedPlace.current = thisPlace;
-    fromTop.current = true;
     if (!same) return;
     cursor.current = undefined;
     stopHold.current?.();
     holding.current = false;
     const scroll = scrollRef.current;
-    if (scroll) scroll.scrollTop = 0;
+    if (scroll) {
+      scroll.scrollTop = 0;
+      heldRow.current = rowToHold(scroll);
+    }
     writeCursor(undefined);
     if (encryptedOn) encrypted.refetch({ cancelRefetch: false });
     if (publicOn) homeserver.refetch({ cancelRefetch: false });
@@ -786,7 +783,6 @@ export function MergedSearch({
     };
     const onScroll = () => {
       placeNow.current = { scrollTop: scroll.scrollTop, anchor: topRow(scroll) };
-      if (scroll.scrollTop > 8) fromTop.current = false;
       if (!holding.current) heldRow.current = rowToHold(scroll);
       clearTimeout(timer);
       timer = setTimeout(settled, CURSOR_SETTLE_MS);
@@ -825,9 +821,7 @@ export function MergedSearch({
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return;
-    const atTop = fromTop.current && scroll.scrollTop <= 8 && !pointedRow.current;
-    if (!loadingNow.current) fromTop.current = false;
-    const anchor = atTop ? undefined : heldRow.current;
+    const anchor = heldRow.current;
     if (placedStore.current === shown && anchor && !holding.current) {
       const row = rowOf(scroll, anchor.eventId);
       if (row) {
