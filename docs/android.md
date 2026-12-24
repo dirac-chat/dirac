@@ -47,9 +47,11 @@ is available, Android 12 and later use expedited WorkManager alone. Android
 the notifier's foreground notification.
 
 A successful backend callback removes a queue entry. The worker drops none for
-failing: a push that failed stays for a later batch, behind those that did not,
-so that a room or an account whose pushes fail holds up no other. After process
-death, unacknowledged entries can be handed
+failing: a push that failed stays for a later batch, its room behind the
+account's others and its account behind the others, so that it holds up neither.
+Within a room the order stays: one that fails for the first time is tried once
+more before the later ones go. After process death, unacknowledged entries can
+be handed
 over again, so the join relies on the core's event deduplication and the
 notifier's persisted account/event ledger.
 The startup recovery provider reschedules durable entries if the process

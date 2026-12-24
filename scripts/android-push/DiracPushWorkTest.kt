@@ -132,8 +132,9 @@ class DiracPushWorkTest {
             item != first
         }
         assertEquals(DiracDrained(retired = 2, failed = 1, outOfTime = false), drained)
-        assertEquals(setOf(first, second, other), attempts.toSet())
-        assertEquals("tried once in a run", 3, attempts.size)
+        assertEquals("once more before the next of its room", listOf(first, first, second),
+            attempts.filter { it != other })
+        assertEquals("the others once", 4, attempts.size)
         assertEquals(listOf(first), store.ready(emptySet(), emptySet()))
     }
 
@@ -187,8 +188,8 @@ class DiracPushWorkTest {
         // The earlier push fails: the clear goes after its one try.
         DiracPushDrain.drain(store, { 10_000 }) { item, _ -> attempts.add(item); item == read }
         assertEquals(setOf(before, read, after), attempts.toSet())
-        assertEquals("each tried once", 3, attempts.size)
-        assertTrue(attempts.indexOf(read) > attempts.indexOf(before))
+        assertEquals("the first of a room twice, the others once", 4, attempts.size)
+        assertTrue(attempts.indexOf(read) > attempts.lastIndexOf(before))
         assertEquals(listOf(before.key, after.key), keys(journal))
         attempts.clear()
         // A clear that fails holds nothing that came after it.
@@ -196,8 +197,8 @@ class DiracPushWorkTest {
         val read2 = later.add(clear("account"))
         val after2 = later.add(event("account", 3))
         DiracPushDrain.drain(later, { 10_000 }) { item, _ -> attempts.add(item); false }
-        assertEquals(setOf(before, after, read2, after2), attempts.toSet())
-        assertEquals(4, attempts.size)
+        assertEquals(listOf(before, before, after, after, after2), attempts.filter { it.isEvent })
+        assertEquals(listOf(read2), attempts.filter { !it.isEvent })
         assertEquals(listOf(before.key, after.key, read2.key, after2.key), keys(journal))
     }
 
@@ -299,12 +300,50 @@ class DiracPushWorkTest {
         val hangs = { item: DiracPendingPush -> item.payload.roomId == "!stuck:example.test" }
         assertEquals("in order, in the first run", others, run(store, hangs))
         assertEquals("the rest is owed still", stuck.map { it.key }, keys(journal))
-        // The next runs: what is new goes first, also in the room itself.
+        // The next runs: what is new in another room goes first.
         val new = store.add(event("account", 20, "!other:example.test"))
         assertEquals(listOf(new), run(store, hangs))
         assertEquals(stuck.map { it.key }, keys(journal))
-        assertEquals("once it no longer hangs, all of it", stuck.toSet(), run(store) { false }.toSet())
+        assertEquals("once it no longer hangs, all of it, in order", stuck, run(store) { false })
         assertFalse(store.hasPending())
+    }
+
+    @Test
+    fun theMessagesOfARoomAreToldInTheirOrderAlsoWhenOneFailsAtFirst() = runBlocking {
+        val once = { failing: DiracPendingPush ->
+            var left = 1
+            { item: DiracPendingPush -> item == failing && left-- > 0 }
+        }
+        // The later ones wait already, or come before the next run.
+        val waiting = DiracPendingPushes(journal())
+        val three = (1..3).map { waiting.add(event("account", it)) }
+        assertEquals(three, run(waiting, once(three.first())))
+        val alone = DiracPendingPushes(journal())
+        val first = alone.add(event("account", 1))
+        assertEquals(emptyList<DiracPendingPush>(), run(alone, once(first)))
+        val later = (2..3).map { alone.add(event("account", it)) }
+        assertEquals(listOf(first) + later, run(alone) { false })
+        // The oldest of many, collapsed into one entry, stay before the rest.
+        val many = DiracPendingPushes(journal())
+        repeat(DiracPendingPushes.ACCOUNT_ALERTS + 5) { many.add(event("account", it)) }
+        val all = many.all()
+        assertTrue(all.first().isCatchUp)
+        assertEquals(all, run(many, once(all.first())))
+    }
+
+    @Test
+    fun aMessageThatCannotBeToldLetsTheNewerOnesOfItsRoomGo() = runBlocking {
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
+        val never = store.add(event("account", 1))
+        val newer = (2..3).map { store.add(event("account", it)) }
+        assertEquals(newer, run(store) { it == never })
+        // Later runs try it first, and once.
+        val newest = store.add(event("account", 4))
+        val attempts = mutableListOf<DiracPendingPush>()
+        assertEquals(listOf(newest), run(store) { attempts.add(it); it == never })
+        assertEquals(listOf(never, newest), attempts)
+        assertEquals(listOf(never.key), keys(journal))
     }
 
     @Test
