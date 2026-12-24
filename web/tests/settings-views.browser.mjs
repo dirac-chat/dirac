@@ -3,11 +3,14 @@
 // real homeserver: a theme chosen in Settings goes to the account; what
 // another device chose shows in the page and in a second tab without a reload,
 // and after one; and what is this device's own, the Enter key, is written
-// nowhere and stays. `settings-sync` has the rest, on a development server.
+// nowhere and stays. On a Dirac server a second browser that was set up
+// differently is asked, and keeps its own until then. `settings-sync` has the
+// rest, on a development server.
 //
 // It needs one account that keeps no settings yet.
 
 import assert from 'node:assert/strict';
+import { signInToServer } from './support/diracServer.mjs';
 import { device, eventually } from './support/homeserver.mjs';
 import { closeSettings, openSettings, settingRow } from './support/openSettings.mjs';
 import { missingFor, openView, viewOfRun } from './support/views.mjs';
@@ -27,6 +30,7 @@ if (!homeserver || accounts.length < 1 || missing.length > 0) {
 
 const PATIENCE = { timeout: 60_000 };
 const PREFERENCES = 'chat.dirac.preferences';
+const OF_ACCOUNT = 'chat.dirac.account_settings';
 const me = await device(homeserver, accounts[0]);
 const kept = () =>
   me.getAccountData(PREFERENCES).then(
@@ -91,6 +95,53 @@ try {
   await chosen('enterKey', enter).waitFor(PATIENCE);
   assert.deepEqual(Object.keys(await kept()), ['theme'], 'nothing but the theme was written');
   say('what is this device’s own stays, and goes nowhere');
+
+  if (view === 'server') {
+    /** Which level is chosen for direct messages. */
+    const level = (one) =>
+      settingRow(one, 'levels')
+        .getByRole('radiogroup', { name: /Direct messages/ })
+        .getByRole('radio', { checked: true })
+        .evaluate((radio) => radio.getAttribute('aria-label') ?? radio.textContent);
+    const levels = async (one, name, what) => {
+      await eventually(async () => (await level(one)) === name, PATIENCE).catch(async () => {
+        throw new Error(`${what}: ${await level(one)} instead of ${name}`);
+      });
+    };
+    const choose = (value) => ({ v: value, t: Date.now() });
+    const theirs = { 'levels.dm': choose('ignore'), 'levels.encryptedDm': choose('ignore') };
+    await openSettings(page, 'Notifications', PATIENCE);
+    const usual = await level(page);
+    await me.setAccountData(OF_ACCOUNT, { v: 1, s: theirs });
+    await eventually(async () => (await level(page)) !== usual, PATIENCE);
+    const synced = await level(page);
+
+    const other = await context.browser().newContext({ viewport: { width: 1280, height: 1000 } });
+    const second = await other.newPage();
+    await signInToServer(second, base);
+    await second.evaluate(() => {
+      const defaults = { dm: 'notify_silent', encrypted_dm: 'notify_silent' };
+      localStorage.setItem('settings', JSON.stringify({ notificationSettings: { defaults } }));
+    });
+    await second.goto(`${base}/#/home/`);
+    await second.reload();
+    await second.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
+    await openSettings(second, 'Notifications', PATIENCE);
+    const question = second.getByText('Which preferences should this device use?', { exact: true });
+    await question.waitFor(PATIENCE);
+    const own = await level(second);
+    assert.ok(![usual, synced].includes(own), `its own go on there: ${own}`);
+    await levels(page, synced, 'the first browser');
+    assert.deepEqual((await me.getAccountData(OF_ACCOUNT)).s, theirs, 'nothing is written');
+    say('a second browser that is set up differently is asked, and keeps its own');
+
+    await second.getByRole('button', { name: 'Use synced settings', exact: true }).click(PATIENCE);
+    await question.waitFor({ state: 'detached', ...PATIENCE });
+    await levels(second, synced, 'the second browser, after the answer');
+    await levels(page, synced, 'the first browser, after the answer');
+    await other.close();
+    say('and goes by the account’s after the answer');
+  }
   console.log(`settings-views: passed in ${view}`);
 } catch (error) {
   console.error(`KEPT ${JSON.stringify(await kept())}`);

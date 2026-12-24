@@ -155,24 +155,29 @@ check('a device kept apart stays so, and can go by the others later', async (vie
 check('what is one account’s own is asked about as well, and stays until then', async (view) => {
   const { page, settings, row, done } = await open(view, {
     accounts: { [MIKA]: { 'levels.dm': 'ignore', 'keyword:perseids': true } },
-    here: { hideActivity: true, notificationSettings: { keywords: ['comet'] } },
+    here: {
+      hideActivity: true,
+      notificationSettings: { keywords: ['comet'], defaults: { room: 'ignore' } },
+    },
     at: 'settings=privacy',
     query: 'accounts=1',
   });
   await notice(settings).waitFor();
   await settings.getByText('Syncing will turn on “Typing and read receipts.”').waitFor();
   const shown = () =>
-    Promise.all(['levels.dm', 'activity', 'keywords'].map((name) => get(page, name, MIKA)));
-  await eventually(shown, ['notifyLoud', false, ['comet']]);
+    Promise.all(
+      ['levels.dm', 'levels.room', 'activity', 'keywords'].map((name) => get(page, name, MIKA))
+    );
+  await eventually(shown, ['notifyLoud', 'ignore', false, ['comet']]);
   const before = { 'levels.dm': 'ignore', 'keyword:perseids': true };
   assert.deepEqual(await values(page), before, 'nothing goes there before the answer');
   await flip('activity')({ row });
   await flip('activity')({ row });
-  await eventually(shown, ['notifyLoud', false, ['comet']]);
+  await eventually(shown, ['notifyLoud', 'ignore', false, ['comet']]);
   assert.deepEqual(await values(page), before);
   await settings.getByRole('button', { name: SAME, exact: true }).click();
   await notice(settings).waitFor({ state: 'detached' });
-  await eventually(shown, ['ignore', true, ['perseids', 'comet']]);
+  await eventually(shown, ['ignore', 'showUnread', true, ['perseids', 'comet']]);
   await eventually(() => values(page), { ...before, 'keyword:comet': true });
   await done();
 });
