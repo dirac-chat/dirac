@@ -1,8 +1,17 @@
-import React, { createContext, ReactNode, useCallback, useState } from 'react';
+import React, {
+  createContext,
+  ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from 'react';
 import { Box, Button, Icon, IconButton, Icons, Text } from 'folds';
 import { useAtom } from 'jotai';
 import { Announced } from '../../components/Announced';
-import { Notice, noticesAtom } from '../../state/notices';
+import { NOTICE_MS, NoticePlaceContext } from '../../hooks/useNotice';
+import { Notice, noticesAtom, showNoticesOf } from '../../state/notices';
 // Reuse the download toast styling so the two bar systems are visually identical.
 import * as css from './DownloadToasts.css';
 
@@ -94,8 +103,33 @@ export function ReadFailureToasts({ children }: { children: ReactNode }) {
   );
 }
 
-export function NoticeToasts() {
-  const [notices, setNotices] = useAtom(noticesAtom);
+const ANNOUNCER_MS = 100;
+/** The notices that have been seen and linger, by ID. */
+const lingering = new Set<string>();
+
+/** The notices of the room it is in, above the message box or, `alone`, above what is in its place. */
+export function NoticeToasts({ alone }: { alone?: boolean }) {
+  const [everyNotice, setNotices] = useAtom(noticesAtom);
+  const place = useContext(NoticePlaceContext);
+  useLayoutEffect(() => (place === undefined ? undefined : showNoticesOf(place)), [place]);
+  // One that waited for the user comes a moment after what announces it: a
+  // screen reader says nothing of a region that comes with its text.
+  const [there, setThere] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setThere(true), ANNOUNCER_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const notices = there ? everyNotice.filter((notice) => notice.place === place) : [];
+  useEffect(() => {
+    notices.forEach(({ id, stays }) => {
+      if (stays || place === undefined || lingering.has(id)) return;
+      lingering.add(id);
+      window.setTimeout(() => {
+        lingering.delete(id);
+        setNotices((current) => current.filter((n) => n.id !== id));
+      }, NOTICE_MS);
+    });
+  });
 
   const handleDismiss = useCallback(
     (id: string) => {
@@ -108,7 +142,7 @@ export function NoticeToasts() {
     // Only the notice that is new is announced, not those above it again.
     <Announced aria-atomic={false}>
       {notices.length > 0 && (
-        <div className={css.DownloadToasts}>
+        <div className={alone ? css.NoticesAlone : css.DownloadToasts}>
           {notices.map((notice) => (
             <NoticeToastBar key={notice.id} notice={notice} onDismiss={handleDismiss} />
           ))}

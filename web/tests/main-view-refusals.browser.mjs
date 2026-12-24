@@ -97,6 +97,64 @@ await mainViewSuite((check) => {
     await view.sees(view.message('As I said then'));
   });
 
+  for (const { where, summary = {}, details = {}, inItsPlace } of [
+    {
+      where: 'nobody may write',
+      details: {
+        ownPowerLevel: 0,
+        powerLevels: { users: {}, users_default: 0, events_default: 50 },
+      },
+      inItsPlace: 'You do not have permission to post in this room',
+    },
+    {
+      where: 'the room has moved',
+      summary: { tombstoned: true },
+      inItsPlace: 'This room has been replaced and is no longer active.',
+    },
+  ]) {
+    check(`it is told where ${where}, and in no other room`, { at }, async (view) => {
+      const { page } = view;
+      const notice = page.getByText(NOT_FOUND, { exact: true });
+      await view.hear(TIDES);
+      await view.world('change', HARBOR, summary, details);
+      await page.getByText(inItsPlace).waitFor();
+      assert.equal(await view.composer.count(), 0);
+      await page.evaluate((hash) => {
+        window.location.hash = hash;
+      }, `${at}/$gone`);
+      await view.sees(notice.first());
+      await view.saidOnce(NOT_FOUND);
+      await view.openRoom('Trail Notes');
+      await view.composer.waitFor();
+      assert.equal(await notice.count(), 0);
+      // It has been seen: its time goes by meanwhile, and it does not come back.
+      await page.waitForTimeout(4200);
+      await view.openRoom('Harbor Plans');
+      await page.getByText(inItsPlace).waitFor();
+      await page.waitForTimeout(300);
+      assert.equal(await notice.count(), 0);
+    });
+  }
+
+  check('one that comes after the room was left waits there', { at }, async (view) => {
+    const { page } = view;
+    const words = `Your reaction was not sent: ${REASON}`;
+    const notice = page.getByText(words);
+    await view.hear(TIDES);
+    await view.world('hold', 'timeline.react');
+    await view.press(TIDES, 'React with joy');
+    await view.openRoom('Trail Notes');
+    await eventually(() => view.title.innerText(), 'Trail Notes');
+    await view.world('refuse', 'timeline.react', REASON);
+    await view.world('release', 'timeline.react');
+    // Longer than a notice that is seen stays.
+    await page.waitForTimeout(4500);
+    assert.equal(await notice.count(), 0);
+    await view.openRoom('Harbor Plans');
+    await view.saidOnce(words);
+    await notice.waitFor({ state: 'detached' });
+  });
+
   check('a thread that does not open says why, and opens once it can', { at }, async (view) => {
     const { page, timeline } = view;
     await view.hear(TIDES);

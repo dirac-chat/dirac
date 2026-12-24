@@ -580,9 +580,11 @@ await check('and in the room it was typed in, also when another is open', async 
     error: { code: 'forbidden', message: 'You are not allowed to do this here' },
   });
   await app('release', 'room.invite');
-  await said(/^\/invite failed/);
+  await page.waitForTimeout(500);
+  assert.equal(await page.getByText(/^\/invite failed/).count(), 0);
   await holds('');
   await page.getByText('Harbor', { exact: true }).first().click();
+  await said(/^\/invite failed/);
   await holds(`/invite ${BOB}`);
 });
 

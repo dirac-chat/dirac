@@ -8,6 +8,9 @@ export const DownloadToasts = style({
   padding: `${config.space.S200} ${config.space.S300} 0`,
 });
 
+/** Above what stands in the place of a message box. */
+export const NoticesAlone = style([DownloadToasts, { padding: `0 0 ${config.space.S200}` }]);
+
 export const ReadToasts = style([
   DownloadToasts,
   {

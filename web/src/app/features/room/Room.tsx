@@ -19,6 +19,8 @@ import { PanelErrorBoundary } from '../../components/error-boundary';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useRooms, useRoomSummary } from '../../hooks/useRooms';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
+import { NoticePlaceContext } from '../../hooks/useNotice';
+import { noticePlace } from '../../state/notices';
 import { useCallEmbed } from '../../hooks/useCallEmbed';
 import { callChatAtom } from '../../state/callEmbed';
 import { aliasOrRoomId, allParents, isCallRoom, roomToParentsOf } from '../../state/rooms';
@@ -35,7 +37,7 @@ import { useSearchParamsViaServers } from '../../hooks/router/useSearchParamsVia
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { useAccount, useStreamItems, useStreamStatus } from '../../../backend/hooks';
+import { useAccount, useSignIn, useStreamItems, useStreamStatus } from '../../../backend/hooks';
 import { getSpacePath } from '../../pages/pathUtils';
 import { useClosePersonCard } from '../../state/personCard';
 import {
@@ -52,7 +54,7 @@ const SearchColumn = lazyPart<ComponentProps<typeof SearchColumnComponent>>(() =
   import('./side-search/SearchColumn').then((module) => module.SearchColumn)
 );
 
-function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) {
+function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string }) {
   const { roomId } = room;
   const details = useRoomDetails(roomId);
   const permissions = useOwnPermissions(details);
@@ -240,6 +242,16 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
         </Box>
       </Box>
     </RoomWidthContext.Provider>
+  );
+}
+
+function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) {
+  const account = useAccount();
+  const signIn = useSignIn();
+  return (
+    <NoticePlaceContext.Provider value={noticePlace(account, signIn, room.roomId)}>
+      <JoinedRoomView room={room} eventId={eventId} />
+    </NoticePlaceContext.Provider>
   );
 }
 

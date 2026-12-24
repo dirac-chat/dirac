@@ -316,6 +316,8 @@ mainViewSuite((check) => {
     // Told once: the edit is of the message as it is now.
     await go(view, 'Trail Notes');
     await page.getByText(CHANGED).waitFor({ state: 'detached' });
+    // Its time in its own room goes by.
+    await page.waitForTimeout(4200);
     await go(view, 'Harbor Plans');
     await editing(view, `${PIER} at two`);
     await page.waitForTimeout(300);
@@ -377,6 +379,13 @@ mainViewSuite((check) => {
     await level(50);
     await view.openRoom('Harbor Plans');
     await page.getByText('You do not have permission to post in this room').waitFor();
+    // Said there, and not in the room opened next.
+    const said = page.getByText('The message was deleted. Your text is in your draft.');
+    await view.sees(said);
+    await go(view, 'Trail Notes');
+    assert.equal(await said.count(), 0);
+    await view.openRoom('Harbor Plans');
+    await page.getByText('You do not have permission to post in this room').waitFor();
     await eventually(() => stored(view), []);
     assert.equal(await view.composer.count(), 0);
     await level(0);
@@ -406,8 +415,11 @@ mainViewSuite((check) => {
     assert.deepEqual(await stored(view), []);
     await view.world('refuse', 'timeline.edit');
     await view.world('release', 'timeline.edit');
-    await page.getByText('Failed to save edit').waitFor();
+    // It is told in its room, and not in the one that is open.
+    await page.waitForTimeout(500);
+    assert.equal(await page.getByText('Failed to save edit').count(), 0);
     await go(view, 'Harbor Plans');
+    await page.getByText('Failed to save edit').waitFor();
     await editing(view, `${PIER} at two`);
   });
 
