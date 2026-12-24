@@ -3,6 +3,7 @@ import { color, config, toRem } from 'folds';
 
 /** The "+" itself: what it has instead of the browser's own ring is on its face. */
 export const Plus = style({
+  cursor: 'pointer',
   selectors: { '&:focus-visible': { outline: 'none' } },
 });
 

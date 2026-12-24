@@ -2,10 +2,11 @@ import { createVar, fallbackVar, globalStyle, style } from '@vanilla-extract/css
 import { DefaultReset, color, config, toRem } from 'folds';
 import { diracColor } from '../../../colors.css';
 
-const reducedMotion = '(prefers-reduced-motion: reduce)';
 const TILE = toRem(42);
 /** How far a tile under the pointer comes out. */
 const OUT = toRem(2);
+/** A finger points at nothing: what it tapped last would stay out, with a bar. */
+const POINTING = '(any-hover: hover)';
 /** From a tile to the edge of the rail, and as far beyond it as the tile comes out. */
 const TO_EDGE = toRem(-13.5);
 
@@ -78,14 +79,17 @@ export const SidebarItem = style([
     alignItems: 'center',
     justifyContent: 'center',
     minWidth: TILE,
-    cursor: 'pointer',
     transition: 'transform 200ms cubic-bezier(0, 0.8, 0.67, 0.97)',
     selectors: {
-      '&:hover': { transform: `translateX(${OUT})` },
       // Taken by the mouse or a finger, it stays in its place, but faint.
-      '&[data-drag-source=true]': { opacity: 0.35, transform: 'none', cursor: 'not-allowed' },
+      '&[data-drag-source=true]': { opacity: 0.35, cursor: 'not-allowed' },
     },
     '@media': {
+      [POINTING]: {
+        selectors: {
+          '&:hover:not([data-drag-source=true])': { transform: `translateX(${OUT})` },
+        },
+      },
       // A finger meets the tile over the whole width of the rail, and half
       // of the way to the next one.
       '(pointer: coarse)': {
@@ -106,11 +110,16 @@ export const SidebarItemBar = style({
   borderRadius: `0 ${toRem(4)} ${toRem(4)} 0`,
   transform: 'translateY(-50%)',
   backgroundColor: 'currentColor',
-  pointerEvents: 'none',
   transition: 'height 200ms linear',
+  '@media': {
+    [POINTING]: {
+      selectors: {
+        // Its tile brings it in from beyond the edge.
+        [`${SidebarItem}:hover:not([data-drag-source=true]) > &`]: { display: 'block' },
+      },
+    },
+  },
   selectors: {
-    // Its tile brings it in from beyond the edge.
-    [`${SidebarItem}:hover:not([data-drag-source=true]) > &`]: { display: 'block' },
     [`${SidebarItem}[data-selected=true] > &`]: {
       display: 'block',
       width: toRem(5),
@@ -133,6 +142,8 @@ export const SidebarItemBadge = style({
   },
 });
 
+const square = (side: number) => ({ width: toRem(side), height: toRem(side) });
+
 export const SidebarAvatar = style([
   DefaultReset,
   {
@@ -145,15 +156,15 @@ export const SidebarAvatar = style([
     borderRadius: '25%',
     userSelect: 'none',
     selectors: {
+      // Its letters are smaller than any of the type scale, and spaced as the smallest.
       '&[data-size="200"]': {
-        width: toRem(16),
-        height: toRem(16),
-        fontSize: toRem(10),
-        lineHeight: config.lineHeight.T200,
+        ...square(16),
         letterSpacing: config.letterSpacing.T200,
+        lineHeight: config.lineHeight.T200,
+        fontSize: toRem(10),
       },
-      '&[data-size="300"]': { width: toRem(34), height: toRem(34) },
-      '&[data-size="400"]': { width: TILE, height: TILE },
+      '&[data-size="300"]': square(34),
+      '&[data-size="400"]': square(42),
       '&[data-radii="300"]': { borderRadius: config.radii.R300 },
     },
   },
@@ -161,9 +172,10 @@ export const SidebarAvatar = style([
 
 /** A tile without a picture. Its edge is there for those that give it a color. */
 export const SidebarAvatarOutlined = style({
-  border: `${config.borderWidth.B300} solid transparent`,
   backgroundColor: diracColor.RailTile,
+  border: `${config.borderWidth.B300} solid transparent`,
   selectors: {
+    // Of the open tile it stays as it is under the pointer: the later one counts.
     '*:hover > &': { backgroundColor: diracColor.RailTileHover },
     '[data-selected=true] > &': { backgroundColor: diracColor.RailTileSelected },
   },

@@ -734,6 +734,32 @@ await mainViewSuite((check) => {
     }
   );
 
+  const styleOf = (locator) =>
+    locator.evaluate((one) => {
+      const { cursor, transform } = getComputedStyle(one);
+      return { cursor, moved: transform !== 'none' };
+    });
+
+  check('a tile answers the mouse by moving, not with a hand', { world: grove }, async (view) => {
+    const alder = tile(view, 'Alder');
+    await alder.hover();
+    await eventually(() => styleOf(alder), { cursor: 'default', moved: true });
+    const { cursor } = await styleOf(view.page.getByTestId('create-tab').first());
+    assert.equal(cursor, 'pointer');
+  });
+
+  check(
+    'the tile a finger was on last stays in its row',
+    { world: grove, phone: true },
+    async (view) => {
+      const alder = tile(view, 'Alder');
+      await alder.hover();
+      // Not every browser can be told that it is on a phone, where nothing hovers.
+      const moved = await view.page.evaluate(() => matchMedia('(any-hover: hover)').matches);
+      await eventually(async () => (await styleOf(alder)).moved, moved);
+    }
+  );
+
   check(
     'a finger opens, moves and lets go of a space',
     { world: grove, phone: true },
