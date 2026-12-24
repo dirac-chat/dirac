@@ -154,6 +154,9 @@ pub(crate) struct MembersTold {
     newest: Mutex<HashMap<OwnedRoomId, OwnedEventId>>,
     /// Of whom what is told changed.
     changed: broadcast::Sender<Changed>,
+    /// Tests: how many times a room's whole list was read.
+    #[cfg(test)]
+    pub(super) lists_read: std::sync::atomic::AtomicUsize,
 }
 
 /// In one room, the members of whom what is told changed.
@@ -169,6 +172,8 @@ impl Default for MembersTold {
             rooms: Default::default(),
             newest: Default::default(),
             changed: broadcast::channel(16).0,
+            #[cfg(test)]
+            lists_read: Default::default(),
         }
     }
 }
@@ -403,6 +408,8 @@ impl Active {
     /// The room's members, whatever their membership, as far as this device
     /// knows them: the stored ones, with what the timeline told since.
     pub(super) async fn members_now(&self, room: &Room) -> Result<Vec<Member>> {
+        #[cfg(test)]
+        (self.members_told.lists_read).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let stored = room
             .members_no_sync(RoomMemberships::all())
             .await

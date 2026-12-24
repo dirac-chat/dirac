@@ -40,7 +40,7 @@ use matrix_sdk::{
         time::Instant,
     },
     sleep::sleep,
-    sync::RoomUpdate,
+    sync::{JoinedRoomUpdate, RoomUpdate, State},
 };
 use matrix_sdk_base::store::redaction_targets::targets_of_json;
 use matrix_sdk_ui::room_list_service::RoomListLoadingState;
@@ -327,6 +327,27 @@ pub(super) fn shown_membership(membership: &MembershipState) -> Membership {
         MembershipState::Ban => Membership::Banned,
         _ => Membership::Left,
     }
+}
+
+/// Whether what a sync brought of a room can change what its member list
+/// shows: who is or was in it, by which name and picture, and with which
+/// power. Messages, reactions, receipts and typing do not, and the list of a
+/// large room takes long to read.
+fn may_change_members(update: &JoinedRoomUpdate) -> bool {
+    /// A deletion may be of a member event.
+    const SHOWN: &[&str] = &[
+        "m.room.member",
+        "m.room.power_levels",
+        "m.room.create",
+        "m.room.redaction",
+    ];
+    // One whose type cannot be read counts.
+    let shown = |event_type: serde_json::Result<Option<String>>| !matches!(event_type, Ok(Some(of)) if !SHOWN.contains(&of.as_str()));
+    let (State::Before(state) | State::After(state)) = &update.state;
+    update.timeline.limited
+        || !update.ambiguity_changes.is_empty()
+        || state.iter().any(|event| shown(event.get_field("type")))
+        || (update.timeline.events.iter()).any(|event| shown(event.raw().get_field("type")))
 }
 
 pub(super) fn member(member: &RoomMember) -> Member {
@@ -842,6 +863,7 @@ impl Active {
         let mut updates = room.subscribe_to_updates();
         let mut came = self.member_fetches.came.subscribe();
         let mut told = self.members_told.subscribe();
+        let mut ignored = self.client.subscribe_to_ignore_user_list_changes();
         let mut differ = KeyedDiffer::new();
 
         let keyed = |members: &[Member]| {
@@ -911,6 +933,9 @@ impl Active {
             tokio::select! {
                 update = updates.recv() => match update {
                     Ok(RoomUpdate::Joined { updates, .. }) => {
+                        if !may_change_members(&updates) {
+                            continue;
+                        }
                         skipped |= updates.timeline.limited;
                     }
                     Err(RecvError::Lagged(_)) => skipped = true,
@@ -923,6 +948,7 @@ impl Active {
                 changed = told.recv() => if of_another(changed.map(|changed| changed.room_id)) {
                     continue;
                 },
+                Some(_) = ignored.next() => {}
                 () = self.members_wanted(&room, why) => {}
             }
             let why = if skipped {
@@ -3918,6 +3944,105 @@ mod member_list_tests {
         let (stream, mut messages) = open_list(&active);
         told(&mut messages, CAT, |row| row["membership"] == "joined").await;
         assert_eq!(lists(), fetched, "the whole list was fetched again");
+
+        stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The open member list of a room is not read again for a message, a
+    /// reaction or an empty sync, and is for what it shows: a new name, a
+    /// change of power, someone ignored.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn messages_do_not_read_the_open_member_list_again() {
+        const ME: &str = "@me:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.path.ends_with("/members") {
+                let chunk = [
+                    member_event(ME, "Me", "join", 1),
+                    member_event(ANN, "Ann", "join", 2),
+                ];
+                Some((200, json!({ "chunk": chunk })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room_id = RoomId::parse(HALL).unwrap();
+        active.client.join_room_by_id(&room_id).await.unwrap();
+        let (stream, mut messages) = open_list(&active);
+        told(&mut messages, ANN, |row| row["membership"] == "joined").await;
+        let read = || {
+            let lists = &active.members_told.lists_read;
+            lists.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        // What the start of the list still had to read is read.
+        sleep(Duration::from_millis(500)).await;
+        let before = read();
+        let event = |event_type: &str, ts: u64, content: Value| {
+            json!({
+                "type": event_type, "event_id": format!("$said{ts}"), "sender": ANN,
+                "origin_server_ts": ts, "content": content,
+            })
+        };
+        for ts in 10..15 {
+            let message = json!({ "msgtype": "m.text", "body": "m.room.member" });
+            let reaction = json!({ "m.relates_to": {
+                "rel_type": "m.annotation", "event_id": "$said10", "key": "+",
+            } });
+            let timeline = vec![
+                event("m.room.message", ts, message),
+                event("m.reaction", ts + 100, reaction),
+            ];
+            sync(&active, timeline, false, 2).await;
+            sync(&active, Vec::new(), false, 2).await;
+        }
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(read(), before, "the whole list was read for a message");
+
+        sync(
+            &active,
+            vec![member_event(ANN, "Anna", "join", 20)],
+            false,
+            2,
+        )
+        .await;
+        told(&mut messages, ANN, |row| row["displayName"] == "Anna").await;
+        let mut levels = event("m.room.power_levels", 21, json!({ "users": { ANN: 50 } }));
+        levels["state_key"] = json!("");
+        // The power levels of a room go by who created it.
+        let mut create = event("m.room.create", 1, json!({ "room_version": "10" }));
+        create["state_key"] = json!("");
+        let mut room = http::response::Room::new();
+        room.required_state = [create, levels]
+            .iter()
+            .map(|event| Raw::new(event).unwrap().cast_unchecked())
+            .collect();
+        let mut response = http::Response::new("2".to_owned());
+        response.rooms.insert(room_id, room);
+        active
+            .client
+            .process_sliding_sync_test_helper(&response, &Default::default())
+            .await
+            .unwrap();
+        told(&mut messages, ANN, |row| row["powerLevel"] == 50).await;
+
+        let mut response = http::Response::new("3".to_owned());
+        response.extensions.account_data.global = vec![
+            Raw::new(&json!({
+                "type": "m.ignored_user_list", "content": { "ignored_users": { ANN: {} } },
+            }))
+            .unwrap()
+            .cast_unchecked(),
+        ];
+        active
+            .client
+            .process_sliding_sync_test_helper(&response, &Default::default())
+            .await
+            .unwrap();
+        told(&mut messages, ANN, |row| row["ignored"] == true).await;
 
         stream.abort();
         account.shutdown().await;
