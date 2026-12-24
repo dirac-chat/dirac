@@ -239,7 +239,7 @@ for (const spec of VIEWS) {
     const { dialog, ask, called, until, shot } = at;
     const seq = await ask({
       title: 'Keep Dirac running in the background?',
-      text: 'Dirac stays in the tray and opens again from there. You can change this later in Settings.',
+      text: 'Dirac stays in the tray and opens again from there. You can change this later in Settings, under Desktop App.',
       yes: 'Hide to Tray',
       also: 'Quit',
       no: 'Cancel',
