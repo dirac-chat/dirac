@@ -259,6 +259,7 @@ impl People {
         kept.changes += 1;
         kept.rooms.clear();
         kept.faces.clear();
+        kept.asked.clear();
     }
 }
 
@@ -1366,86 +1367,90 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// How long the answer takes with 10,000 people and 200 rooms, half of
-    /// them in the index, each with 50 messages of each kind of room.
+    /// How long the answer takes with 8,000 people and 1,000 rooms of 500
+    /// messages each: 700 out of the index, 200 in it, 100 with nothing said.
     /// Run by hand: `cargo test --release -p dirac-core --lib people_of_many_rooms -- --ignored --nocapture`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "a measurement"]
     async fn people_of_many_rooms_cost() {
-        let rooms: &'static [&'static str] = (0..200)
+        const EVENTS: usize = 500;
+        let rooms: &'static [&'static str] = (0..1_000)
             .map(|n| &*format!("!r{n}:example.org").leak())
             .collect::<Vec<_>>()
             .leak();
-        let user = |n: usize| format!("@user{n}:example.org");
         let (account, active, dir, _) = in_rooms(rooms).await;
-        let names: Vec<_> = (0..10_000)
-            .map(|n| (user(n), format!("Person {n}")))
-            .collect();
-        // One room everyone is in and writes in, and the others.
-        store_names(&active, rooms[0], &names).await;
+        // Thirty people write in each room, some of them in many.
+        let user = |at: usize, k: usize| match k % 30 {
+            k @ 0..5 => format!("@user{}:example.org", (at * 3 + k) % 200),
+            k => format!("@user{}:example.org", (at * 25 + k * 7) % 8_000),
+        };
         let seen = active.search.seen();
-        let mut n = 0;
         for (at, room) in rooms.iter().enumerate() {
-            let count = if at == 0 { 20_000 } else { 100 };
-            store_names(&active, room, &names[at * 50..at * 50 + 50]).await;
-            if at % 2 == 0 {
-                let changes = (0..count)
-                    .map(|_| {
-                        n += 1;
-                        let by = if at == 0 {
-                            n % 10_000
-                        } else {
-                            at * 50 + n % 50
-                        };
-                        written(n, room, user(by))
-                    })
-                    .collect::<Vec<_>>();
-                for part in changes.chunks(2_000) {
+            let names: Vec<_> = (0..30)
+                .map(|k| (user(at, k), format!("Person {}", user(at, k))))
+                .collect();
+            store_names(&active, room, &names).await;
+            // An hour between two messages, and forty minutes from the
+            // latest of a room to that of the next.
+            let ts = |k: usize| (3_000_000 - at * 40 - (EVENTS - k) * 60) as u64 * 60_000;
+            match at * 617 % 10 {
+                0..7 => {
+                    let events: Vec<_> =
+                        (0..EVENTS).map(|k| message(&user(at, k), ts(k))).collect();
+                    let parts = events.chunks(128).map(<[_]>::to_vec).collect();
+                    store_events(&active, room, parts).await;
+                    latest_at(&active, room, ts(EVENTS - 1)).await;
+                }
+                7..9 => {
+                    let changes = (0..EVENTS)
+                        .map(|k| match written(at * EVENTS + k, room, user(at, k)) {
+                            Change::Message(said) => Change::Message(Message { ts: ts(k), ..said }),
+                            change => change,
+                        })
+                        .collect();
+                    let search = &active.search;
                     assert!(
-                        active
-                            .search
-                            .apply(part.to_vec(), Vec::new(), None, Vec::new(), seen, None)
+                        search
+                            .apply(changes, Vec::new(), None, Vec::new(), seen, None)
                             .await
                     );
                 }
-            } else {
-                let events = (0..count)
-                    .map(|k| message(&user(at * 50 + k % 50), 1_000 + (at * 100 + k) as u64))
-                    .collect();
-                store_events(&active, room, vec![events]).await;
-                latest_at(&active, room, 1_000 + (at * 100 + count) as u64).await;
+                _ => {}
             }
         }
-        for query in ["", "person 77", "person 77", "nobody", ""] {
-            // Typing begins a moment after the box opened.
-            let waited = std::time::Instant::now();
-            prepared(&active).await;
-            eprintln!("prepared behind it after {:?}", waited.elapsed());
+        let ask = async |what: &str, kind, query: &str| {
             let started = std::time::Instant::now();
-            let found = asked(&active, SuggestKind::Senders, rooms, query).await;
-            eprintln!(
-                "all rooms, {query:?}: {:?}, {} found",
-                started.elapsed(),
-                found.len()
-            );
+            let found = asked(&active, kind, rooms, query).await;
+            eprintln!("{what}: {:?}, {} found", started.elapsed(), found.len());
+        };
+        for kind in [
+            SuggestKind::Senders,
+            SuggestKind::Mentioned,
+            SuggestKind::ReactionSenders,
+        ] {
+            for _ in 0..3 {
+                prepared(&active).await;
+                active.people.forget();
+                ask(&format!("{kind:?}, nothing kept"), kind, "").await;
+            }
         }
-        for (n, query) in ["", "person 99", "nobody", "@user99:example.org"]
-            .into_iter()
-            .enumerate()
-        {
+        for query in ["person @user77", "nobody", "@user99:example.org"] {
             prepared(&active).await;
             active.people.forget();
-            let started = std::time::Instant::now();
-            let found = asked(&active, SuggestKind::Senders, rooms, query).await;
-            eprintln!(
-                "nothing kept ({n}), {query:?}: {:?}, {} found",
-                started.elapsed(),
-                found.len()
-            );
+            ask(
+                &format!("{query:?}, nothing kept"),
+                SuggestKind::Senders,
+                query,
+            )
+            .await;
         }
+        ask("the first list", SuggestKind::Senders, "").await;
         let started = std::time::Instant::now();
-        asked(&active, SuggestKind::Senders, &rooms[..1], "").await;
-        eprintln!("the room of 10,000: {:?}", started.elapsed());
+        prepared(&active).await;
+        eprintln!("the rest behind it: {:?}", started.elapsed());
+        for query in ["", "person @user77", "nobody"] {
+            ask(&format!("{query:?}, all kept"), SuggestKind::Senders, query).await;
+        }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
