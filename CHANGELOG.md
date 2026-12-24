@@ -10,7 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A notification that your homeserver has to send again, because it could not be delivered at first, no longer gets lost when another one starts Dirac in the meantime.
 - A room's notification shows its messages in the order they were sent, also when an older one arrives after a newer one. The newest could be pushed out of it.
 - A notification that comes late, because the phone was off or without a connection, says when its message was sent. It said "now".
-- With about fifty rooms among the notifications, all that Android shows of one app, a message in one more room is told too. The room told of longest ago makes room for it, and stays unread in Dirac.
+- With as many rooms among the notifications as Android shows of one app (about fifty, or half as many before Android 12), a message in one more room is told too. The room whose messages are oldest makes room for it, and stays unread in Dirac.
 - A notification that shows several messages says at least as many are new. While Dirac was closed, a lock screen that hides them could say "New message" for five.
 - Text with formatting that another app shares to Dirac arrives, as its words, and so do several texts shared at once. Nothing happened before.
 

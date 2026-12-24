@@ -147,4 +147,56 @@ class DiracNotificationsTest {
     post(message("a", "next", now))
     assertTrue(sounds("a"))
   }
+
+  // Rooms with a message each, that of "1" the oldest.
+  private fun fill(rooms: Int) {
+    DiracNotifications.ensureChannels(app)
+    for (i in 1..rooms) {
+      val old = Notification.Builder(app, DiracNotifications.CHANNEL_ROOMS)
+        .setSmallIcon(R.drawable.dirac_notification)
+        .setWhen(now - hour + i * minute)
+        .build()
+      old.extras.putString(DiracNotifications.EXTRA_ACCOUNT, account)
+      manager.notify("room|$account|$i", 1, old)
+    }
+  }
+
+  private fun aNewRoomHasAPlace(limit: Int) {
+    // As many as Android lists: the rooms and their group's summary.
+    fill(limit - 1)
+    manager.notify("summary|$account", 3, listed("room|$account|1").clone())
+    assertEquals(limit, manager.activeNotifications.size)
+    post(message("new", "one", now))
+    val tags = manager.activeNotifications.map { it.tag }
+    assertTrue("$tags", "room|$account|new" in tags && "summary|$account" in tags)
+    assertTrue("${tags.size} listed", tags.size <= limit)
+    assertFalse("the oldest stays", "room|$account|1" in tags)
+    assertTrue("a newer one went", "room|$account|${limit - 1}" in tags)
+    fill(1)
+    assertEquals(limit, manager.activeNotifications.size)
+    post(JSONObject().put("kind", "test").put("channel", DiracNotifications.CHANNEL_DIRECT))
+    assertTrue("no place for the test of the settings", manager.activeNotifications.size <= limit)
+  }
+
+  @Test
+  @Config(sdk = [29])
+  fun aNewRoomHasAPlaceOnAndroid10() = aNewRoomHasAPlace(25)
+
+  @Test
+  @Config(sdk = [30])
+  fun aNewRoomHasAPlaceOnAndroid11() = aNewRoomHasAPlace(25)
+
+  @Test
+  @Config(sdk = [31])
+  fun aNewRoomHasAPlaceOnAndroid12() = aNewRoomHasAPlace(50)
+
+  @Test
+  fun theRoomWhoseMessageIsOldestGivesWayHoweverLateItCame() {
+    fill(47)
+    post(message("late", "one", now - 5 * hour))
+    post(message("new", "two", now))
+    val tags = manager.activeNotifications.map { it.tag }
+    assertFalse("$tags", "room|$account|late" in tags)
+    assertTrue("$tags", "room|$account|1" in tags)
+  }
 }

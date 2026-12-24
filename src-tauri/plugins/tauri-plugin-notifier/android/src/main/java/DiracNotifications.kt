@@ -307,12 +307,13 @@ object DiracNotifications {
    * Takes down what Android has no place for beside the notification of
    * `account` about to be posted ([Crowd]), of what it lists now.
    */
-  private fun makeRoom(context: Context, listed: List<Posted>, tag: String, id: Int, account: String) {
-    val goes = Crowd.goes(listed.map { Crowd.Shown(it.tag, it.id, it.postTime, it.id == ID_ROOM) }, tag, id)
+  private fun makeRoom(context: Context, listed: List<Posted>, tag: String, id: Int, account: String?) {
+    val shown = listed.map { Crowd.Shown(it.tag, it.id, it.notification.`when`, it.id == ID_ROOM) }
+    val goes = Crowd.goes(shown, tag, id, Build.VERSION.SDK_INT)
     if (goes.isEmpty()) return
     gate(context).withdraw(goes)
     // The one about to be posted is a member of its account's group, but for
-    // a sign-in, which has none.
+    // a sign-in and the test of the settings, which have none.
     closeEmptyGroups(context) { id == ID_SIGN_IN || it != account }
   }
 
@@ -967,6 +968,7 @@ object DiracNotifications {
       .setContentIntent(open)
       .setAutoCancel(true)
       .build()
+    standing(context)?.let { makeRoom(context, it, "test", ID_TEST, null) }
     return send(context, "test", ID_TEST, notification)
   }
 
