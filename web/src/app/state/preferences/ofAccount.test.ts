@@ -20,6 +20,7 @@ const NOW = 1_800_000_000_000;
 const part = (values: Record<string, unknown>, careful = false): SettingsOf => ({
   values: values as SettingsOf['values'],
   kept: 'something',
+  settled: true,
   state: 'together',
   differs: [],
   careful,
@@ -132,8 +133,8 @@ test('what a backend that started over does not know yet stays as this page knew
   const kept = accountHeard(unknownAccount(), known);
   const nothing = (one: AccountSettings, state: SettingsOf['state'] = 'together') => ({
     ...one,
-    account: { ...one.account, kept: 'unknown' as const, state },
-    accountPrivate: { ...one.accountPrivate, kept: 'unknown' as const, state },
+    account: { ...one.account, kept: 'unknown' as const, settled: false, state },
+    accountPrivate: { ...one.accountPrivate, kept: 'unknown' as const, settled: false, state },
   });
   const seen = (one: AccountKept) => [
     show(one, 'levels.dm'),

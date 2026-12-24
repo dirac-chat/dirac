@@ -70,6 +70,8 @@ The user's own settings on a device are in one of these states. The open and the
 
 - A new device takes what the account has, before its rooms show. In an account without settings nothing is written until something is changed.
 - A device that already had choices gives them to an account that has none, and is `undecided` in one that has others.
+- Nothing is compared before the backend says that what it knows is what the account has now (`settled`): with the first sync of each run, and once an encrypted event can be read. An offer it cannot answer yet (`waits`) is made again when it speaks next, or after half a minute.
+- An older version of the web client on the same device, also a tab of it that is still open, keeps its settings in a store of its own. What is changed there is taken over. What hides something there ("Hide typing", previews in encrypted rooms turned off) counts for every account it was set for; the opposite is not taken, and is put back there.
 - A second account changes nothing. When the account that is followed signs out, the next one is, and it gets the settings with the next change if it has none, but not the added servers, which would tie the two accounts together: they go.
 - After the last sign-out the look of the app stays on the device and is offered to nobody, and so does what is the device's own. Encrypted settings, levels and keywords go.
 - When the browser loses its storage, or another tab leaves it unreadable, a page goes on with the settings it shows for as long as somebody is signed in. It writes them back only one by one, as the user changes them, and offers none of them to an account. The next start has what is stored and what the account keeps.

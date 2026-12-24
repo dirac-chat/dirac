@@ -1,4 +1,9 @@
-import { chooseEncUrlPreview, readEncUrlPreview, subscribeEncUrlPreview } from '../encUrlPreview';
+import {
+  chooseEncUrlPreview,
+  isEncUrlPreviewKey,
+  readEncUrlPreview,
+  subscribeEncUrlPreview,
+} from '../encUrlPreview';
 import { DeviceStore } from './deviceStore';
 import { AccountsLayer, type OldSettings, isLayerKey } from './layer';
 import { OLD_STORE_KEY, pageStorage } from './oldStore';
@@ -279,6 +284,7 @@ export class Settings {
         this.readDevice();
         this.layer.oldChanged();
       } else if (isLayerKey(key)) this.layer.reload();
+      else if (isEncUrlPreviewKey(key)) this.layer.oldChanged();
     });
   }
 }

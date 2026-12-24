@@ -12,7 +12,12 @@ export type EncUrlPreviewAnswer = {
 
 const NOT_ASKED: EncUrlPreviewAnswer = { decided: false, show: false };
 
-const storeKey = (account: string): string => `encUrlPreview${account}`;
+const STORE_KEY = 'encUrlPreview';
+
+const storeKey = (account: string): string => `${STORE_KEY}${account}`;
+
+/** Whether the storage keeps an account's answer under this key. */
+export const isEncUrlPreviewKey = (key: string): boolean => key.startsWith(STORE_KEY);
 
 /**
  * The answer as stored now, unparsed. Read at every use and never kept: the

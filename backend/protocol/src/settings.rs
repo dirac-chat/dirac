@@ -237,6 +237,10 @@ pub struct SettingsOf {
     /// account's.
     pub values: BTreeMap<String, Json>,
     pub kept: SettingsKept,
+    /// Whether that is what the account has now: this run's first sync is in,
+    /// and what it brought can be read. Until then an offer of the user's
+    /// part is answered `waits`.
+    pub settled: bool,
     /// What this device goes by, for the account's own parts. Whom the
     /// user's parts follow is the UI's to decide; they are `together` here,
     /// but for `undecided` when another device gave the account its settings
@@ -425,7 +429,7 @@ pub enum OfferOutcome {
     Differs,
     /// It cannot be said yet what the account has. An offer of the
     /// account's own part is kept and settled by itself; one of the user's
-    /// part is made again when `kept` changes.
+    /// part is made again once the part is `settled`.
     Waits,
 }
 

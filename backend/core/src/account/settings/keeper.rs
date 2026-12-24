@@ -968,9 +968,10 @@ impl Keeper {
             let lock = lock.or(key.filter(|_| part.is_private()));
             let of = shown.part_mut(part);
             of.values = doc::values(force);
+            of.settled = self.settled(part);
             of.kept = match known.values().any(|entry| !entry.value.is_null()) {
                 true => SettingsKept::Something,
-                false if self.settled(part) => SettingsKept::Nothing,
+                false if of.settled => SettingsKept::Nothing,
                 false => SettingsKept::Unknown,
             };
             of.state = device.map_or(SettingsState::Together, |device| device.state);

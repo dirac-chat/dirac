@@ -31,6 +31,7 @@ const part = (values?: Record<string, unknown>, more: Partial<SettingsOf> = {}):
   values: (values ?? {}) as SettingsOf['values'],
   kept:
     values === undefined ? 'unknown' : (Object.keys(values).length > 0 && 'something') || 'nothing',
+  settled: values !== undefined,
   state: 'together',
   differs: [],
   careful: false,

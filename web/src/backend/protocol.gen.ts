@@ -3369,6 +3369,12 @@ export type SettingsOf = {
  */
 values: { [key in string]: JsonValue }, kept: SettingsKept,
 /**
+ * Whether that is what the account has now: this run's first sync is in,
+ * and what it brought can be read. Until then an offer of the user's
+ * part is answered `waits`.
+ */
+settled: boolean,
+/**
  * What this device goes by, for the account's own parts. Whom the
  * user's parts follow is the UI's to decide; they are `together` here,
  * but for `undecided` when another device gave the account its settings

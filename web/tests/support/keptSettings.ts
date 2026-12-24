@@ -111,6 +111,7 @@ export class KeptSettings {
       return {
         values: Object.fromEntries(own.filter(([key]) => key in SETTINGS)),
         kept: own.length > 0 ? 'something' : 'nothing',
+        settled: true,
         state: 'together',
         differs: [],
         careful: false,

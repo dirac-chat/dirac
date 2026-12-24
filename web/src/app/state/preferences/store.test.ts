@@ -30,6 +30,7 @@ const old = () => JSON.parse(items.get('settings') ?? '{}') as Record<string, un
 const part = (values: Record<string, unknown> = {}): SettingsOf => ({
   values: values as SettingsOf['values'],
   kept: Object.keys(values).length > 0 ? 'something' : 'nothing',
+  settled: true,
   state: 'together',
   differs: [],
   careful: false,

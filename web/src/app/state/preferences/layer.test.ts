@@ -76,6 +76,9 @@ class Backend {
   /** Why the private ones cannot be read. */
   locked?: SettingsOf['locked'];
 
+  /** It answers an offer that it cannot say yet what the account has. */
+  waits = false;
+
   state: SettingsOf['state'] = 'together';
 
   asked: string[] = [];
@@ -95,6 +98,7 @@ class Backend {
         values,
         kept:
           (!this.known && 'unknown') || (Object.keys(values).length > 0 ? 'something' : 'nothing'),
+        settled: this.known && !(SETTINGS_PRIVATE.includes(part) && this.locked !== undefined),
         state: 'together',
         differs: [],
         careful: SETTINGS_PRIVATE.includes(part) && (!this.known || this.locked !== undefined),
@@ -116,7 +120,11 @@ class Backend {
     else this.values[key] = value;
   }
 
-  offer(part: SettingsPart, values: { key: string; value: unknown; chosen: boolean }[]) {
+  offer(
+    part: SettingsPart,
+    values: { key: string; value: unknown; chosen: boolean }[]
+  ): SettingsOffered {
+    if (this.waits) return { outcome: 'waits', differs: [] };
     const theirs = Object.keys(this.values).filter((key) => partOfKey(key) === part);
     if (theirs.length === 0) {
       values.filter((one) => one.chosen).forEach((one) => this.put(one.key, one.value));
@@ -381,6 +389,133 @@ test('an older version is told that the activity is hidden only once that is kno
   ann.known = true;
   await settle();
   assert.deepEqual([show('activity', ANN), device.old.values.activity], [true, null]);
+});
+
+test('an answer that waits is not asked for again until the backend speaks', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const device = newDevice();
+    device.old.values = { theme: 'light', messageLayout: 'compact' };
+    const ann = new Backend({ theme: 'dark' });
+    ann.waits = true;
+    const { layer, show } = open(device, new Map([[ANN, ann]]));
+    layer.accountsAre([ANN]);
+    layer.heard(ANN, ann.says());
+    let told = 0;
+    layer.subscribe(() => {
+      told += 1;
+    });
+    const offers = () => ann.asked.filter((one) => one === 'offer you').length;
+    const wait = async () => {
+      // eslint-disable-next-line no-await-in-loop
+      for (let turn = 0; turn < 50; turn += 1) await tick();
+    };
+    await wait();
+    assert.deepEqual([offers(), told], [1, 0]);
+    // Nothing the user does asks again, either.
+    layer.set('monochrome', true);
+    await wait();
+    assert.equal(offers(), 1);
+    // Its next word does, and so does time.
+    layer.heard(ANN, ann.says());
+    await wait();
+    assert.equal(offers(), 2);
+    mock.timers.tick(30_000);
+    await wait();
+    assert.equal(offers(), 3);
+    // A word that overtakes the answer counts as the next one.
+    layer.heard(ANN, ann.says());
+    ann.waits = false;
+    layer.heard(ANN, ann.says());
+    await wait();
+    assert.equal(offers(), 5);
+    assert.equal(layer.state && yourSetIn(layer.state).state, 'undecided');
+    assert.equal(show('theme'), 'light');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('nothing is offered before the backend knows what the account has', async () => {
+  const device = newDevice();
+  device.old.values = { theme: 'light' };
+  const ann = new Backend({ theme: 'dark' });
+  const { layer, settle } = open(device, new Map([[ANN, ann]]));
+  layer.accountsAre([ANN]);
+  const early = ann.says();
+  // It knows what the account had, and no sync of this run is in yet.
+  early.you.settled = false;
+  layer.heard(ANN, early);
+  await tick();
+  assert.ok(!ann.asked.includes('offer you'));
+  await settle();
+  assert.ok(ann.asked.includes('offer you'));
+});
+
+test('what is hidden while an older version ran is hidden in every account', async () => {
+  const device = newDevice();
+  const ann = new Backend({ theme: 'dark' });
+  const work = new Backend({ 'levels.dm': 'showUnread' });
+  const backends = new Map([
+    [ANN, ann],
+    [WORK, work],
+  ]);
+  const first = open(device, backends);
+  first.layer.accountsAre([ANN, WORK]);
+  await first.settle();
+  Object.assign(device.old.values, { activity: false, 'levels.dm': 'ignore' });
+  const next = open(device, backends);
+  // As at a start: before it is known who is signed in.
+  next.layer.oldChanged();
+  assert.equal(next.show('levels.dm', ANN), 'ignore');
+  next.layer.accountsAre([ANN, WORK]);
+  assert.deepEqual([next.show('activity', ANN), next.show('activity', WORK)], [false, false]);
+  await next.settle();
+  assert.deepEqual([ann.values.activity, work.values.activity], [false, false]);
+  assert.equal(device.old.values.activity, false);
+  // Taken once: shown again here, it stays shown.
+  next.layer.set('activity', true, ANN);
+  next.layer.set('activity', true, WORK);
+  await next.settle();
+  next.layer.accountsAre([ANN, WORK]);
+  await next.settle();
+  assert.deepEqual([next.show('activity', ANN), next.show('activity', WORK)], [true, true]);
+});
+
+test('previews in encrypted rooms refused in an older version stay off, and a yes there is none here', async () => {
+  const device = newDevice();
+  device.old.answered.set(ANN, true).set(WORK, true);
+  const [ann, work] = [new Backend(), new Backend()];
+  const backends = new Map([
+    [ANN, ann],
+    [WORK, work],
+  ]);
+  const first = open(device, backends);
+  first.layer.accountsAre([ANN, WORK]);
+  await first.settle();
+  const shown = (tab: typeof first) =>
+    [ANN, WORK].map((account) => tab.show('encryptedPreviews', account));
+  assert.deepEqual(shown(first), [true, true]);
+  // Its one account at a start is not the followed one.
+  device.old.answered.set(WORK, false);
+  const next = open(device, backends);
+  next.layer.oldChanged();
+  next.layer.accountsAre([ANN, WORK]);
+  assert.deepEqual(shown(next), [true, false]);
+  await next.settle();
+  assert.deepEqual([ann.values.encryptedPreviews, work.values.encryptedPreviews], [true, false]);
+  assert.deepEqual([device.old.answered.get(ANN), device.old.answered.get(WORK)], [true, false]);
+  // Turned on there, it is put right.
+  device.old.answered.set(WORK, true);
+  next.layer.oldChanged();
+  await next.settle();
+  assert.deepEqual(shown(next), [true, false]);
+  assert.equal(device.old.answered.get(WORK), false);
+  // An old tab that is still open refuses them, too.
+  device.old.answered.set(ANN, false);
+  next.layer.oldChanged();
+  await next.settle();
+  assert.deepEqual(shown(next), [false, false]);
 });
 
 test('what a backend does not take is asked again later', async () => {

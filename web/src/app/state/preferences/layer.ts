@@ -98,6 +98,9 @@ const saysSo = (said: AccountSettings, { key, value }: SettingChange): boolean =
   return part !== undefined && sameValue(said[part].values[key] ?? null, value);
 };
 
+const previewsIn = (kept: ofAccount.AccountKept) =>
+  ofAccount.accountShown(kept, 'encryptedPreviews');
+
 /**
  * The settings that accounts keep, as every tab of this device shows them:
  * the state (`follow.ts`, `ofAccount.ts`) with its storage, what is asked of
@@ -108,6 +111,9 @@ export class AccountsLayer {
   state: LayerState | undefined;
 
   private gave: Record<string, unknown> = {};
+
+  /** The accounts of this device were named to this page. */
+  private whoIsKnown = false;
 
   private requests: Requests | undefined;
 
@@ -158,7 +164,9 @@ export class AccountsLayer {
           this.oldEntries((name) => !isAccountSetting(name)),
           accounts
         );
-    this.keep({ you, kept, known });
+    this.whoIsKnown = true;
+    this.keep(this.takeRefused({ you, kept, known }));
+    this.oldChanged();
   }
 
   /** The backend of an account said what it knows. */
@@ -196,20 +204,29 @@ export class AccountsLayer {
     this.tell();
   }
 
-  /** The old store says something else than it did: an older version changed it, or this one. */
+  /**
+   * The old store says something else than it did: an older version changed
+   * it, or this one. What holds for every account is taken once it is known
+   * who they are, and until then counts as not looked at.
+   */
   oldChanged(): void {
     const { state } = this;
     if (!state) return;
     const news = COPIED.flatMap((name) => {
       const said = this.old.said(name);
-      if (said === undefined) return [];
+      if (said === undefined || (name === 'activity' && !this.whoIsKnown)) return [];
       const value = keptValue(name, said);
       return sameValue(value, this.gave[name] ?? null) ? [] : [[name, value] as const];
     });
-    if (news.length === 0) return;
+    const next = this.takeRefused(news.reduce(this.takeOld, state));
+    const isYesOnlyThere = ([account, kept]: [string, ofAccount.AccountKept]) =>
+      this.old.previews(account) === true &&
+      previewsIn(kept).chosen &&
+      previewsIn(kept).value !== true;
+    if (news.length === 0 && next === state && !Array.from(state.kept).some(isYesOnlyThere)) return;
     // What is not taken from there is put right.
     this.gave = { ...this.gave, ...Object.fromEntries(news) };
-    this.keep(news.reduce(this.takeOld, state), true);
+    this.keep(next, true);
   }
 
   // ---- what the user does
@@ -330,6 +347,21 @@ export class AccountsLayer {
     }
   };
 
+  /**
+   * Previews in encrypted rooms that an older version turned off. Each
+   * account has an answer of its own there, and this version writes its own
+   * with every change (`keep`): a no against a yes here is an older one's.
+   */
+  private takeRefused(state: LayerState): LayerState {
+    return Array.from(state.kept).reduce(
+      (soFar, [account, kept]) =>
+        previewsIn(kept).value === true && this.old.previews(account) === false
+          ? this.changedIn(soFar, 'encryptedPreviews', false, account)
+          : soFar,
+      state
+    );
+  }
+
   /** What the old store says that is not the default. */
   private oldEntries(of: (name: SettingName) => boolean): follow.Entries {
     const entries: follow.Entries = {};
@@ -380,14 +412,18 @@ export class AccountsLayer {
     before?.kept.forEach((_, account) => {
       if (!next.kept.has(account)) this.remove(accountSettingsKey(account));
     });
-    // After the record: another tab that hears of this finds it was us.
-    if (Object.keys(gives).length > 0) this.old.put(gives);
+    // After the record: another tab that hears of this finds it was us. The
+    // answers go first, as that tab looks at both when it hears of the rest.
     next.kept.forEach((kept, account) => {
-      const { value, chosen } = ofAccount.accountShown(kept, 'encryptedPreviews');
-      if (chosen && this.old.previews(account) !== value) {
+      const { value, chosen } = previewsIn(kept);
+      const was = before?.kept.get(account);
+      // A no there against a yes from before is taken with the next look at it.
+      const refused = value === true && was !== undefined && previewsIn(was).value === true;
+      if (chosen && !refused && this.old.previews(account) !== value) {
         this.old.putPreviews(account, value === true);
       }
     });
+    if (Object.keys(gives).length > 0) this.old.put(gives);
     this.tell();
     this.ask();
   }
@@ -495,10 +531,18 @@ export class AccountsLayer {
       this.once(`${account} ${part} choose`, () => requests.choose(account, { part, choice }));
     } else if (one.ask === 'offer') {
       const { part, values, later } = one;
+      const key = `${account} ${part} offer`;
+      const word = this.state?.known.get(account);
       this.once(
-        `${account} ${part} offer`,
+        key,
         () => requests.offer(account, { part, values, later }),
-        (answer) => this.you((you) => follow.offered(you, account, part, answer))
+        (answer) => {
+          if (answer.outcome !== 'waits') {
+            this.you((you) => follow.offered(you, account, part, answer));
+          } else if (this.state?.known.get(account) === word) this.holdUntilWord(key, account);
+          // It has spoken since.
+          else this.ask();
+        }
       );
     } else {
       const { changes } = one;
@@ -579,6 +623,25 @@ export class AccountsLayer {
         }, ASK_AGAIN);
       }
     );
+  }
+
+  /** Asks nothing of this kind again before the backend has spoken, or some time. */
+  private holdUntilWord(key: string, account: string): void {
+    this.asking.add(key);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const free = () => {
+      clearTimeout(timer);
+      this.answered = this.answered.filter((one) => one.key !== key);
+      this.asking.delete(key);
+    };
+    timer = setTimeout(() => {
+      free();
+      this.ask();
+    }, ASK_AGAIN);
+    const hear = (from: string) => {
+      if (from === account) free();
+    };
+    this.answered = [...this.answered, { key, hear }];
   }
 
   /**

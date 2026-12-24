@@ -490,7 +490,8 @@ export const asks = (you: You, known: Known, now: number): Ask[] => {
       const choice = half.state === 'apart' ? 'apart' : 'together';
       list.push({ ask: 'choose', account, part, choice });
     }
-    if (said.kept === 'unknown') return;
+    // Before that it could not be said what the account has.
+    if (!said.settled) return;
     const compares =
       half.state === 'starting' &&
       (half.how === 'give' || (half.how === 'hand' && said.kept === 'something'));

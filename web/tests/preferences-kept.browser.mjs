@@ -312,5 +312,44 @@ check(
   }
 );
 
+check('what a tab of an older version turns off is off here', async (view) => {
+  const { page, done } = await open(view, {
+    at: 'settings=privacy',
+    accounts: {
+      [MIKA]: { encryptedPreviews: true, activity: true },
+      [OWL]: { encryptedPreviews: true, activity: true },
+    },
+    query: 'accounts=2',
+  });
+  const shown = () =>
+    Promise.all(
+      [MIKA, OWL].flatMap((account) =>
+        ['encryptedPreviews', 'activity'].map((name) => get(page, name, account))
+      )
+    );
+  await eventually(shown, [true, true, true, true]);
+  // Such a tab knows nothing of the accounts' settings: it writes its own.
+  const old = await page.context().newPage();
+  await old.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+  await old.goto(new URL('/old', page.url()).href);
+  const inOld = (key, value) =>
+    old.evaluate(
+      ([name, more]) => {
+        const before = JSON.parse(localStorage.getItem(name) ?? '{}');
+        localStorage.setItem(name, JSON.stringify({ ...before, ...more }));
+      },
+      [key, value]
+    );
+  await inOld(`encUrlPreview${OWL}`, { decided: true, show: false });
+  await eventually(shown, [true, true, false, true]);
+  await eventually(async () => (await values(page, OWL)).encryptedPreviews, false);
+  await inOld('settings', { hideActivity: true });
+  await eventually(shown, [true, false, false, false]);
+  await eventually(async () => (await values(page, OWL)).activity, false);
+  assert.equal((await values(page)).encryptedPreviews, true);
+  await old.close();
+  await done();
+});
+
 suite.checkPage('kept-app', 'settings=app', '');
 await run();

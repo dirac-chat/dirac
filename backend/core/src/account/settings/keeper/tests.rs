@@ -776,6 +776,35 @@ fn a_page_that_offers_again_changes_nothing() {
     assert_eq!(device.value("levels.room"), None);
 }
 
+/// What the account had is known from an earlier run, and shows; whether it
+/// still has it only the first sync says, and that is a word of its own.
+#[test]
+fn a_part_is_settled_with_the_first_sync_of_each_run() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    let mine = [offered("theme", json!("dark"), true)];
+    let offer = |device: &mut Phone| {
+        let values = [offered("theme", json!("light"), true)];
+        let part = SettingsPart::You;
+        device.keeper.offer(part, &values, false, T0).unwrap().0
+    };
+    device.sync(&server, T0);
+    device
+        .keeper
+        .offer(SettingsPart::You, &mine, false, T0)
+        .unwrap();
+    calm(&mut server, &mut [&mut device], T0);
+    let mut device = device.restart(T0 + MINUTE);
+    let early = device.keeper.shown();
+    assert_eq!(early.you.kept, SettingsKept::Something);
+    assert!(!early.you.settled);
+    assert_eq!(offer(&mut device), OfferOutcome::Waits);
+    device.sync(&server, T0 + MINUTE);
+    let now = device.keeper.shown();
+    assert!(now.you.settled && now != early);
+    assert_eq!(offer(&mut device), OfferOutcome::Differs);
+}
+
 #[test]
 fn an_offer_of_the_users_part_is_answered_and_not_kept() {
     let mut server = Server::default();
