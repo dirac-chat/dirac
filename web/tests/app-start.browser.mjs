@@ -30,7 +30,7 @@ const open = async (query, mode) => {
   const held = [];
   let now = mode;
   let asked = 0;
-  await page.route('https://**', (route) => route.abort());
+  await page.route(/^https:/, (route) => route.abort());
   await page.route(CLIENT, (route) => {
     asked += 1;
     if (now === 'hold') held.push(route);
