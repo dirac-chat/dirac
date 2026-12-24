@@ -108,9 +108,17 @@ impl Active {
         };
         let mut shown = false;
         let mut there = 0;
+        self.pushes.load_posted().await;
         for event_id in events {
             if there == SHOWN_PER_ROOM {
                 break;
+            }
+            // Told by an earlier run of the process: asked for again, a long
+            // catch-up that Android stops each time would never end.
+            let told_here = self.told.lock().unwrap().was_told(&event_id);
+            if !told_here && self.pushes.lists(&event_id) {
+                there += 1;
+                continue;
             }
             // Older than anything the sync will bring: not waited for.
             self.told.lock().unwrap().silent.insert(event_id.clone());
@@ -499,7 +507,7 @@ mod tests {
     }
 
     /// A room's newest messages are told first, as many as its notification
-    /// shows, also over several tries.
+    /// shows, also over several tries, and runs of the process.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_s_newest_messages_are_told_first_and_no_more_than_show() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -512,40 +520,42 @@ mod tests {
                 "content": { "msgtype": "m.text", "body": "@me", "m.mentions": { "user_ids": ["@me:example.org"] } },
             })
         };
-        // The third newest cannot be had the first time.
+        // One of them cannot be had the first time.
         let failing = Arc::new(AtomicBool::new(true));
         let fails = failing.clone();
-        let (account, active, dir, _log) =
-            crate::account::auth::tests::signed_in(move |received| {
-                let path = received.path.replace("%24", "$");
-                if received.method == "POST" && path.contains("/join") {
-                    Some((200, json!({ "room_id": ROOM })))
-                } else if path.ends_with("/messages") {
-                    let chunk: Vec<_> = (0..12).rev().map(message).collect();
-                    Some((200, json!({ "start": "a", "chunk": chunk })))
-                } else if path.ends_with("/sync") {
-                    Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
-                } else if let Some((_, id)) = path.rsplit_once("$m") {
-                    let n: usize = id.parse().ok()?;
-                    if n == 9 && fails.load(Ordering::SeqCst) {
-                        return Some((500, json!({ "errcode": "M_UNKNOWN", "error": "no" })));
-                    }
-                    Some(if path.contains("/context/") {
-                        let around = json!({
-                            "event": message(n),
-                            "events_before": [], "events_after": [], "state": [],
-                        });
-                        (200, around)
-                    } else {
-                        (200, message(n))
-                    })
-                } else {
-                    None
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.replace("%24", "$");
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": ROOM })))
+            } else if path.ends_with("/messages") {
+                let chunk: Vec<_> = (0..13).rev().map(message).collect();
+                Some((200, json!({ "start": "a", "chunk": chunk })))
+            } else if path.ends_with("/sync") {
+                Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+            } else if let Some((_, id)) = path.rsplit_once("$m") {
+                let n: usize = id.parse().ok()?;
+                if n == 9 && fails.load(Ordering::SeqCst) {
+                    return Some((500, json!({ "errcode": "M_UNKNOWN", "error": "no" })));
                 }
-            })
-            .await;
+                Some(if path.contains("/context/") {
+                    let around = json!({
+                        "event": message(n),
+                        "events_before": [], "events_after": [], "state": [],
+                    });
+                    (200, around)
+                } else {
+                    (200, message(n))
+                })
+            } else {
+                None
+            }
+        })
+        .await;
         let hall = OwnedRoomId::try_from(ROOM).unwrap();
         active.client.join_room_by_id(&hall).await.unwrap();
+        // The run before told the newest.
+        let newest = OwnedEventId::try_from("$m12").unwrap();
+        active.pushes.note_posted(hall.clone(), newest, None);
         let _notifier = active.pushes.acknowledger();
         let mut feed = active.notifications.subscribe();
         let system = active.clone();
@@ -574,10 +584,9 @@ mod tests {
         failing.store(false, Ordering::SeqCst);
         assert_eq!(catch_up().await, PushOutcome::Notified);
         assert_eq!(catch_up().await, PushOutcome::Nothing);
-        assert_eq!(
-            *told.lock().unwrap(),
-            ["$m11", "$m10", "$m9", "$m8", "$m7", "$m6"]
-        );
+        assert_eq!(*told.lock().unwrap(), ["$m11", "$m10", "$m9", "$m8", "$m7"]);
+        let log = log.lock().unwrap().clone();
+        assert!(!log.iter().any(|line| line.contains("m12")), "{log:?}");
 
         account.shutdown().await;
         notifier.abort();

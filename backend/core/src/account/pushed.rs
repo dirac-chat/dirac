@@ -705,7 +705,7 @@ impl Pushes {
     /// Takes in what an earlier run listed, once; says whether it is in.
     /// A list that cannot be read now is read again later, and nothing is
     /// written over it meanwhile.
-    async fn load_posted(&self) -> bool {
+    pub(crate) async fn load_posted(&self) -> bool {
         let mut loaded = self.posted_loaded.lock().await;
         if *loaded {
             return true;
