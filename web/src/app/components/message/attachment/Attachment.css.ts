@@ -25,10 +25,16 @@ export const TopLine = style({
   padding: config.space.S300,
 });
 
+/**
+ * What does not fit scrolls under the line with the name, which stays. It begins
+ * within that line's padding, so that the ring of a button at its top is whole.
+ */
 export const Below = style({
   display: 'flex',
   flexDirection: 'column',
-  padding: `0 ${config.space.S300} ${config.space.S300}`,
+  marginTop: `calc(-1 * ${config.space.S100})`,
+  padding: `${config.space.S100} ${config.space.S300} ${config.space.S300}`,
+  overflow: 'hidden',
 });
 
 /** Has its size before anything has loaded, and cuts off what is larger. */

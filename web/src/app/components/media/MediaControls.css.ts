@@ -23,6 +23,8 @@ const THUMB_WIDTH = 12;
 
 export const Thumb = style({
   marginLeft: toRem(-THUMB_WIDTH / 2),
+  // Brought into sight at the start, it brings the edge of the card along.
+  scrollMarginLeft: toRem(THUMB_WIDTH),
   selectors: {
     // The input has the focus, and the thumb shows it.
     [`${Slider}:has(:focus-visible) &`]: { outline: vars.outline.FocusRing },
