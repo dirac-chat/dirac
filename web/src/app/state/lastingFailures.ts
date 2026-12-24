@@ -25,8 +25,9 @@ const keep = (next: readonly LastingFailure[]) => {
   listeners.forEach((listener) => listener());
 };
 
+/** A slot shows its account before it has read which sign-in it holds. */
 const isOf = (one: LastingFailure, { account, signIn }: FailureOwner): boolean =>
-  one.account === account && one.signIn === signIn;
+  one.account === account && (!one.signIn || !signIn || one.signIn === signIn);
 
 export const lastingFailures = (): readonly LastingFailure[] => failures;
 
@@ -46,10 +47,6 @@ export const tellLastingFailure = (failure: LastingFailure): void => {
   keep([...failures.filter((one) => !(isOf(one, failure) && one.key === failure.key)), failure]);
 };
 
-/** A slot shows its account before it has read which sign-in it holds. */
-const mayBeOf = (one: LastingFailure, { account, signIn }: FailureOwner): boolean =>
-  one.account === account && (!one.signIn || !signIn || one.signIn === signIn);
-
 onSignInsChanged(({ ended }) =>
-  keep(failures.filter((one) => !ended.some((owner) => mayBeOf(one, owner))))
+  keep(failures.filter((one) => !ended.some((owner) => isOf(one, owner))))
 );

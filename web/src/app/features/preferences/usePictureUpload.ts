@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useRef } from 'react';
+import { useCallback, useEffect, useId, useRef } from 'react';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import { useAccount, useSignIn } from '../../../backend/hooks';
 import { useAskUploadLimit } from '../../hooks/useAskUploadLimit';
@@ -9,7 +9,7 @@ import { seedAvatarMedia } from '../../utils/media/loadAvatarMedia';
 import { prepareAvatarMedia } from '../../utils/media/prepareAvatarMedia';
 import type { PreparedPackMedia } from '../../utils/media/preparePackMedia';
 import { useUploader } from '../../utils/upload';
-import { ReadFailuresContext } from '../room/NoticeToasts';
+import { useLastingFailure } from '../../hooks/useLastingFailure';
 import { reasonOf } from './useAct';
 
 /** Whose picture it is: its upload goes on when the page is left. */
@@ -46,7 +46,7 @@ export const usePictureUpload = (save: (mxc: string) => Promise<unknown>, of?: P
   const media = useMediaClient();
   const uploader = useUploader();
   const askLimit = useAskUploadLimit();
-  const reportFailure = useContext(ReadFailuresContext);
+  const reportFailure = useLastingFailure();
   const account = useAccount();
   const signIn = useSignIn();
   const own = useId();
@@ -136,7 +136,6 @@ export const usePictureUpload = (save: (mxc: string) => Promise<unknown>, of?: P
       reportFailure(key, {
         message: `The picture of ${latest.current.name} was not changed. ${reason}`,
         retry: () => go(),
-        lasts: true,
       });
     }
   }, [key, say, media, uploader, askLimit, reportFailure]);

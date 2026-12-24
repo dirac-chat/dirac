@@ -19,7 +19,6 @@ import React, {
   KeyboardEventHandler,
   MouseEventHandler,
   useCallback,
-  useContext,
   useMemo,
   useRef,
   useState,
@@ -44,7 +43,7 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAlive } from '../../hooks/useAlive';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { getMxIdServer } from '../../utils/matrix';
-import { ReadFailuresContext } from '../room/NoticeToasts';
+import { useLastingFailure } from '../../hooks/useLastingFailure';
 import { useSpaceChildState } from '../space-rooms/spaceChildren';
 import { addChildren } from './addChildren';
 import { RoomSummary } from '../../../backend/protocol.gen';
@@ -71,7 +70,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
   const { io } = useSpaceChildState();
   const ownUserId = useAccount();
   const alive = useAlive();
-  const reportFailure = useContext(ReadFailuresContext);
+  const reportFailure = useLastingFailure();
 
   const mDirects = useAtomValue(mDirectAtom);
   const rooms = useRooms();
@@ -152,7 +151,6 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
           const key = JSON.stringify(['add', parentId, ...selectedRooms.map((one) => one.roomId)]);
           const tell = (failed: typeof failures) =>
             reportFailure(key, {
-              lasts: true,
               message: `Not added to ${spaceName ?? 'the space'}: ${namesOf(failed)}.`,
               retry: async () => {
                 reportFailure(key);

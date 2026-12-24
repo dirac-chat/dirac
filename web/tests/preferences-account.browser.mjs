@@ -1113,7 +1113,7 @@ const chooseSlowly = async ({ page, row }) => {
   await inWorld(page, HOLD_UPLOAD);
   await chooseFiles(
     page,
-    row('picture').getByRole('button', { name: 'Change the picture of Mika Arai' }),
+    row('picture').getByRole('button', { name: /^Change the picture of / }),
     'tests/fixtures/pack-media/small.png'
   );
   await eventually(async () => (await asked(page, 'media.upload')).length, 1);
@@ -1183,6 +1183,24 @@ check('Account: a picture that fails after its page is left is told', async (vie
     .waitFor();
   assert.equal(await row('picture').getByRole('alert').count(), 0);
   assert.equal((await asked(page, 'media.upload')).length, 1);
+  await done();
+});
+
+check("Account: another account's picture that fails is told as its own", async (view) => {
+  const at = await open(view, {
+    at: `settings=account&settingsAccount=${encodeURIComponent(OWL)}`,
+  });
+  const { page, settings, done } = at;
+  await inWorld(page, `world.refuse('profile.setAvatar', 'The homeserver is away')`);
+  await chooseSlowly(at);
+  await goTo(page);
+  await settings.waitFor({ state: 'detached' });
+  await inWorld(page, LET_GO);
+  await page
+    .getByText(/was not changed\. The homeserver is away/)
+    .last()
+    .waitFor();
+  await page.getByText(OWL, { exact: true }).waitFor();
   await done();
 });
 

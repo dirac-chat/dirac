@@ -1,4 +1,4 @@
-import React, { FormEvent, useContext, useMemo, useRef, useState } from 'react';
+import React, { FormEvent, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { Icon, IconButton, Icons, Text } from 'folds';
 import { useCommand } from '../../../backend/hooks';
@@ -8,6 +8,7 @@ import { FullScreenView } from '../../components/FullScreenView';
 import { WhosePage } from '../../components/whose-page';
 import { HistoryShareNotice } from './HistoryShareNotice';
 import { useAlive } from '../../hooks/useAlive';
+import { useLastingFailure } from '../../hooks/useLastingFailure';
 import { useMembers } from '../../hooks/useMembers';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -17,7 +18,6 @@ import { BoxWindow } from '../create/BoxWindow';
 import * as box from '../create/create.css';
 import { escapeCloses, useHeldEscape } from '../create/heldEscape';
 import { Person, PeopleFinder, Standing, usePeopleFinder } from '../people-finder';
-import { ReadFailuresContext } from '../room/NoticeToasts';
 import { Reach } from '../space-rooms/page.css';
 import { Outcome, inviteAll, notInvited } from './inviteAll';
 import * as css from './invite.css';
@@ -77,7 +77,7 @@ export function InvitePeople({
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const command = useCommand();
   const sendInvite = useSendInvite();
-  const reportFailure = useContext(ReadFailuresContext);
+  const reportFailure = useLastingFailure();
   const alive = useAlive();
   const room = useRoomSummary(roomId);
   const members = useMembers(roomId);
@@ -146,7 +146,6 @@ export function InvitePeople({
     const tellMissed = (failed: Outcome[]) =>
       failed.length > 0 &&
       reportFailure(key, {
-        lasts: true,
         message: notInvited(failed, nameOf, room?.name),
         retry: async () => {
           reportFailure(key);

@@ -7,13 +7,12 @@ import React, {
 } from 'react';
 import { Box, Button, Icon, IconButton, Icons, Text } from 'folds';
 import { useAtom } from 'jotai';
-import { useAccount, useSignIn } from '../../../backend/hooks';
+import { useAccount } from '../../../backend/hooks';
 import { Announced } from '../../components/Announced';
 import {
   dropLastingFailure,
   lastingFailures,
   subscribeLastingFailures,
-  tellLastingFailure,
 } from '../../state/lastingFailures';
 import { Notice, noticesAtom } from '../../state/notices';
 // Reuse the download toast styling so the two bar systems are visually identical.
@@ -75,40 +74,28 @@ export function NoticeToastBar({
   );
 }
 
-type ReadFailure = {
-  message: string;
-  retry?: () => void;
-  /** Of something that goes on without its page: told with another account open too. */
-  lasts?: boolean;
-};
+type ReadFailure = { message: string; retry?: () => void };
 export const ReadFailuresContext = createContext<(key: string, failure?: ReadFailure) => void>(
   () => {}
 );
 
-/** Read failures stay with their sign-in across navigation, until dismissed or retried. */
+/**
+ * Read failures stay with their sign-in across navigation, until dismissed or
+ * retried. What failed without its page stands with them, of every account.
+ */
 export function ReadFailureToasts({ children }: { children: ReactNode }) {
   const account = useAccount();
-  const signIn = useSignIn();
   const [failures, setFailures] = useState(new Map<string, ReadFailure>());
   const lasting = useSyncExternalStore(subscribeLastingFailures, lastingFailures, lastingFailures);
-  const reportFailure = useCallback(
-    (key: string, failure?: ReadFailure) => {
-      if (failure?.lasts) {
-        const { message, retry } = failure;
-        tellLastingFailure({ account, signIn, key, message, retry });
-        return;
-      }
-      if (!failure) dropLastingFailure({ account, signIn }, key);
-      setFailures((current) => {
-        if (!failure && !current.has(key)) return current;
-        const next = new Map(current);
-        if (failure) next.set(key, failure);
-        else next.delete(key);
-        return next;
-      });
-    },
-    [account, signIn]
-  );
+  const reportFailure = useCallback((key: string, failure?: ReadFailure) => {
+    setFailures((current) => {
+      if (!failure && !current.has(key)) return current;
+      const next = new Map(current);
+      if (failure) next.set(key, failure);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
   const shown = [
     ...Array.from(failures, ([key, { message, retry }]) => ({
       id: key,
