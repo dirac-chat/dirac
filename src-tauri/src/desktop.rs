@@ -1684,6 +1684,14 @@ fn proxy_to_show(url: Option<&str>) -> Option<String> {
     url.filter(|url| *url != UNREAD_PROXY).map(str::to_owned)
 }
 
+/// Where settings from which no proxy could be read are kept
+/// ([`write_settings`]).
+fn kept_beside(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".unreadable");
+    path.with_file_name(name)
+}
+
 fn load_settings_from_path(path: &Path) -> DesktopSettings {
     match fs::read(path) {
         Ok(contents) => {
@@ -1693,7 +1701,11 @@ fn load_settings_from_path(path: &Path) -> DesktopSettings {
                 each_setting(&contents)
             })
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => DesktopSettings::default(),
+        // With one kept beside it, this is no first start: it was moved there
+        // and no new one was written.
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !kept_beside(path).exists() => {
+            DesktopSettings::default()
+        }
         Err(err) => {
             eprintln!("could not read the desktop settings: {err}");
             each_setting("")
@@ -1795,6 +1807,14 @@ fn ask_about_unread_proxy(app: &AppHandle) {
             let state = app.state::<DesktopState>();
             if let Err(err) = disable_proxy_and_restart(&app, &state) {
                 eprintln!("failed to connect without a proxy: {err}");
+                let told = Question {
+                    title: "Dirac is still offline".to_owned(),
+                    message: format!("Dirac could not save its settings: {err}"),
+                    warning: true,
+                    buttons: Vec::new(),
+                    update: false,
+                };
+                message_box::ask_user(&app, told).await;
             }
         }
     });
@@ -2133,19 +2153,23 @@ fn save_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<(
 /// beside them first, as it may still say to a person what it was.
 fn write_settings(path: &Path, contents: &[u8]) -> io::Result<()> {
     if validated_proxy_url(&load_settings_from_path(path)).as_deref() == Some(UNREAD_PROXY) {
-        let mut aside = path.file_name().unwrap_or_default().to_owned();
-        aside.push(".unreadable");
-        let aside = path.with_file_name(aside);
+        let aside = kept_beside(path);
         match fs::read(path) {
             // Written since, with the stand-in and nothing after it: it is
             // kept already.
             Ok(old) if String::from_utf8_lossy(&old).contains(&format!("\"{UNREAD_PROXY}\"")) => {}
             Ok(old) => write_private(&aside, &old)?,
-            // One that cannot be read can still be given a second name.
+            // Moved aside before, and the new ones never came.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            // One that cannot be read can still be given a second name, or,
+            // where the system refuses that for another user's, be moved.
             Err(_) => {
                 let partial = partial_name(&aside);
-                fs::hard_link(path, &partial)?;
-                fs::rename(&partial, &aside)?;
+                let linked = fs::hard_link(path, &partial);
+                if linked.and_then(|()| fs::rename(&partial, &aside)).is_err() {
+                    let _ = fs::remove_file(&partial);
+                    fs::rename(path, &aside)?;
+                }
             }
         }
     }
@@ -2657,6 +2681,32 @@ mod tests {
             assert_eq!(fs::read(&aside).unwrap(), other);
         }
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Settings that can neither be read nor given a second name, as those of
+    /// another user (here a folder in their place), are moved aside: the new
+    /// ones are saved all the same.
+    #[test]
+    fn settings_that_can_only_be_moved_do_not_hold_up_the_new_ones() {
+        let dir = std::env::temp_dir().join(format!("dirac-settings-moved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join(DESKTOP_SETTINGS_FILE);
+        fs::create_dir_all(path.join("old")).unwrap();
+        let contents = serde_json::to_vec(&DesktopSettings::default()).unwrap();
+        let aside = dir.join(format!("{DESKTOP_SETTINGS_FILE}.unreadable"));
+        write_settings(&path, &contents).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), contents);
+        assert!(aside.join("old").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+
+        // Moved, and the new ones not written: whether there is a proxy is
+        // as unknown as before, and the next ones are saved.
+        fs::remove_file(&path).unwrap();
+        let settings = load_settings_from_path(&path);
+        assert_eq!(validated_proxy_url(&settings).as_deref(), Some(UNREAD_PROXY));
+        write_settings(&path, &contents).unwrap();
+        assert_eq!(validated_proxy_url(&load_settings_from_path(&path)), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
