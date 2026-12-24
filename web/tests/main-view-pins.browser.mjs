@@ -3,7 +3,7 @@
 // refusal, a user who may not pin, and the page on a phone.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
-import { BesideList, lit } from './support/besideList.mjs';
+import { BesideList, NOT_DRAWN, lit, notDrawn } from './support/besideList.mjs';
 
 const HARBOR = '!harbor:example.org';
 const NOTICES = '!notices:example.org';
@@ -65,6 +65,21 @@ await mainViewSuite((define) => {
     assert.equal(await list.hasFocus(), true);
     await view.page.keyboard.press('Escape');
     await list.gone();
+  });
+
+  check('one that cannot be drawn leaves the others', { at: harbor }, async (view, list) => {
+    await view.message(PIER).waitFor();
+    await view.world('patch', HARBOR, '$planks', { body: await notDrawn(view.page) });
+    await pin(view, HARBOR, '$survey', '$planks', '$tides');
+    await list.toggle.click();
+    await list.lists('$tides', '$planks', '$survey');
+    await list.row('$survey').getByText('The dock survey is back').waitFor();
+    const row = list.row('$planks');
+    await row.getByText(NOT_DRAWN).waitFor();
+    // Who wrote it, the way to it and what can be done with it are still there.
+    await row.getByRole('button', { name: 'Go to the message of' }).waitFor();
+    await row.getByRole('button', { name: 'Unpin the message of' }).click();
+    await list.lists('$tides', '$survey');
   });
 
   check('a refusal is said above the rows, and tried again', { at: harbor }, async (view, list) => {

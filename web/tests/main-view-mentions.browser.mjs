@@ -4,7 +4,7 @@
 // it is in a narrow window and on a phone, and what each of it asks for.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
-import { BesideList, lit } from './support/besideList.mjs';
+import { BesideList, NOT_DRAWN, lit, notDrawn } from './support/besideList.mjs';
 
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -49,6 +49,15 @@ await mainViewSuite((define) => {
     await view.message('Trail note 600').waitFor();
   };
   const asks = async (view, command) => (await view.asked(command)).length;
+
+  check('one that cannot be drawn leaves the others', { at: trail }, async (view, list) => {
+    await mark(view, 258, 259);
+    await view.world('patch', TRAIL, '$note-259', { body: await notDrawn(view.page) });
+    await list.toggle.click();
+    await list.lists('$note-259', '$note-258');
+    await list.row('$note-258').getByText('Trail note 258').waitFor();
+    await list.row('$note-259').getByText(NOT_DRAWN).waitFor();
+  });
 
   check(
     'one goes from mention to mention, and is asked for once',

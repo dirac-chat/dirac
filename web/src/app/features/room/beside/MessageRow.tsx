@@ -1,6 +1,7 @@
 import React, { MouseEvent, ReactNode } from 'react';
 import { Avatar, Icon, Icons, Text, color } from 'folds';
 import type { EventItem } from '../../../../backend/protocol.gen';
+import { TimelineEventErrorBoundary } from '../../../components/error-boundary';
 import {
   AvatarBase,
   EmbeddedReply,
@@ -44,6 +45,12 @@ const marksText = (row: HTMLElement): boolean => {
   const selection = window.getSelection();
   return !!selection && !selection.isCollapsed && row.contains(selection.anchorNode);
 };
+
+type SaidProps = { item: EventItem; name: string; renderer: RoomEventSummaryRenderer };
+/** What the message says; apart, so that one that cannot be drawn leaves its row. */
+function Said({ item, name, renderer }: SaidProps) {
+  return renderContent(item, name, renderer);
+}
 
 export type MessageRowProps = {
   eventId: string;
@@ -158,18 +165,23 @@ export function MessageRow({
           </span>
           {end}
         </div>
-        {item.inReplyTo && (
-          <EmbeddedReply
-            roomId={roomId}
-            reply={item.inReplyTo}
-            threadRootId={item.threadRoot}
-            onClick={open}
-            senderLook={renderer.senderLook}
-          />
-        )}
-        <NotificationTextProvider roomId={roomId} senderId={sender} names={names}>
-          {renderContent(item, name, renderer)}
-        </NotificationTextProvider>
+        <TimelineEventErrorBoundary
+          eventType={'eventType' in item.body ? item.body.eventType : item.body.t}
+          inset="0"
+        >
+          {item.inReplyTo && (
+            <EmbeddedReply
+              roomId={roomId}
+              reply={item.inReplyTo}
+              threadRootId={item.threadRoot}
+              onClick={open}
+              senderLook={renderer.senderLook}
+            />
+          )}
+          <NotificationTextProvider roomId={roomId} senderId={sender} names={names}>
+            <Said item={item} name={name} renderer={renderer} />
+          </NotificationTextProvider>
+        </TimelineEventErrorBoundary>
       </ModernLayout>
     );
   }

@@ -124,6 +124,25 @@ export class BesideList {
   }
 }
 
+/** A message with a raised number, and a page that cannot make the element for it. */
+export const notDrawn = async (page) => {
+  await page.evaluate(() => {
+    const make = document.createElement.bind(document);
+    document.createElement = (name, options) => {
+      if (name === 'sup') throw new Error('No such element here');
+      return make(name, options);
+    };
+  });
+  const content = {
+    msgtype: 'm.text',
+    body: 'a2',
+    format: 'org.matrix.custom.html',
+    formatted_body: 'a<sup>2</sup>',
+  };
+  return { t: 'message', eventType: 'm.room.message', content };
+};
+export const NOT_DRAWN = "Couldn't display this message (m.room.message)";
+
 /** Which of the header's buttons for the place beside the room is lit, one at most. */
 export const lit = async (view, expected) => {
   const names = Object.keys(BUTTONS);
