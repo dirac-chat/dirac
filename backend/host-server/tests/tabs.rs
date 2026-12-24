@@ -775,7 +775,9 @@ async fn a_browser_has_a_session_of_its_own_over_https() {
     tabs = Tabs::start(&backend, &host, &dir, port).await;
     tabs.server.tabs().unwrap().offer(Some(offer.clone()));
     let _ = other.close(None).await;
-    let (other, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let (other, _) = tokio_tungstenite::connect_async(request.clone())
+        .await
+        .unwrap();
     assert!(stands(&secure, &first).await);
     tabs.server.end_left_sessions(Duration::ZERO);
     assert!(stands(&plain, &http).await);
@@ -807,6 +809,19 @@ async fn a_browser_has_a_session_of_its_own_over_https() {
     assert!(page.contains(&format!("data-to=\"{secure}\"")), "{page}");
     let page = get(format!("{secure}/_dirac/signin"), "").await;
     assert!(!page.text().await.unwrap().contains("<script"));
+
+    // A tab counts from the moment its browser has its socket.
+    for _ in 0..40 {
+        let http = open(&tabs, "").await;
+        let own = cookie_of(&go(&tabs, &http).await).unwrap();
+        assert!(stands(&secure, &own).await);
+        let mut request = request.clone();
+        let cookie = http.parse().unwrap();
+        request.headers_mut().insert("cookie", cookie);
+        let (_open, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        tabs.server.end_left_sessions(Duration::ZERO);
+        assert!(stands(&plain, &http).await);
+    }
 
     // Signing out ends every session of the browser, and no other's.
     let stranger = open(&tabs, "").await;

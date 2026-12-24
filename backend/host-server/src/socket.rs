@@ -46,11 +46,13 @@ pub(crate) async fn upgrade(
     Extension(reached): Extension<Reached>,
     ws: WebSocketUpgrade,
 ) -> Response<Body> {
+    // Before the answer, with which the browser has its socket; it goes with
+    // the task, also if there never is one.
+    let open = (!reached.https).then(|| Plain::new(server.clone(), &session));
     ws.max_message_size(MAX_FRAME)
         .max_frame_size(MAX_FRAME)
         .on_upgrade(move |socket| async move {
-            let plain = !reached.https;
-            let _open = plain.then(|| Plain::new(server.clone(), &session));
+            let _open = open;
             run(server, session, socket).await;
         })
 }
