@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import classNames from 'classnames';
 import {
   Box,
@@ -464,25 +465,31 @@ function AuthImg({
   useAuthentication: useAuth,
   accessToken,
   onResolvedClick,
+  place,
   ...imgProps
 }: Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'onClick' | 'alt'> & {
   alt: string;
+  /** The place kept for the image until it comes, where nothing else keeps one. */
+  place?: { width: number; height: number };
   useAuthentication: boolean;
   accessToken: string | null;
   onResolvedClick?: (resolvedSrc: string, downloadUrls: string[]) => void;
 }) {
   const blobSrc = useAuthenticatedImgSrc(src || null, useAuth, accessToken);
   const [errored, setErrored] = useState(false);
+  /** The source whose bytes are in, so that the image has its own size. */
+  const [loadedSrc, setLoadedSrc] = useState<string>();
   // Bytes fetched again after the last ones did not show get to try.
   useEffect(() => {
     setErrored(false);
   }, [blobSrc]);
   if (errored || blobSrc === false) return null;
+  const kept = place && ((src ? shownImageSize(src) : undefined) ?? place);
   if (!blobSrc) {
     // An image shown before whose copy is being fetched again (its cached
     // copy made room for newer ones): its place is kept, so that nothing
     // around it moves when it comes.
-    const shown = src ? shownImageSize(src) : undefined;
+    const shown = (src ? shownImageSize(src) : undefined) ?? place;
     if (!shown) return null;
     return (
       <span
@@ -500,6 +507,12 @@ function AuthImg({
   const imageNode = (
     <img
       {...imgProps}
+      style={{
+        ...imgProps.style,
+        ...(kept && loadedSrc !== blobSrc
+          ? { width: `${kept.width}px`, height: `${kept.height}px` }
+          : {}),
+      }}
       src={blobSrc}
       alt={alt}
       onError={() => {
@@ -508,7 +521,10 @@ function AuthImg({
       }}
       onLoad={(evt) => {
         imgProps.onLoad?.(evt);
-        const box = evt.currentTarget.getBoundingClientRect();
+        const image = evt.currentTarget;
+        // Its place is given up at once, to be measured by its own size.
+        if (kept) flushSync(() => setLoadedSrc(blobSrc));
+        const box = image.getBoundingClientRect();
         if (src && box.width > 0 && box.height > 0) keepShownImageSize(src, box);
       }}
     />
@@ -699,6 +715,18 @@ function toPositiveNumber(value: unknown): number | null {
   }
   return null;
 }
+
+/** How wide and high the picture beside a page's words is at most. */
+const BESIDE_IMAGE_PX = 100;
+
+/** The place that picture takes, as far as the preview tells its size. */
+const besidePlace = (prev: UrlPreviewResponse): { width: number; height: number } => {
+  const width = toPositiveNumber(prev['og:image:width']);
+  const height = toPositiveNumber(prev['og:image:height']);
+  if (!width || !height) return { width: BESIDE_IMAGE_PX, height: BESIDE_IMAGE_PX };
+  const scale = Math.min(1, BESIDE_IMAGE_PX / width, BESIDE_IMAGE_PX / height);
+  return { width: Math.round(width * scale), height: Math.round(height * scale) };
+};
 
 function toNonNegativeNumber(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
@@ -2397,10 +2425,11 @@ export const UrlPreviewCard = as<
               alt={previewTitle}
               title={previewTitle}
               onResolvedClick={openPreviewImage}
+              place={besidePlace(prev)}
               style={{
                 cursor: 'pointer',
-                maxWidth: '100px',
-                maxHeight: '100px',
+                maxWidth: `${BESIDE_IMAGE_PX}px`,
+                maxHeight: `${BESIDE_IMAGE_PX}px`,
                 objectFit: 'contain',
                 objectPosition: 'center',
                 flexShrink: 0,

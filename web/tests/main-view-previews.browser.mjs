@@ -87,6 +87,39 @@ await mainViewSuite((check) => {
     }
   );
 
+  check('the words of a preview stay as its picture comes', { at, screen: tall }, async (view) => {
+    const { server } = await opened(view);
+    server.has('wide', picture(300, 200));
+    server.has('high', picture(200, 400));
+    const words = { ...PAGE, 'og:description': 'Tides, berths and planks. '.repeat(8) };
+    const size = { 'og:image:width': 200, 'og:image:height': 400 };
+    const pages = {
+      wide: { ...words, 'og:image': mxc('wide') },
+      high: { ...words, 'og:image': mxc('high'), ...size },
+    };
+    const names = Object.keys(pages);
+    const release = names.map((name) => server.holds(name));
+    for (const name of names) {
+      await view.world('preview', address(name), pages[name]);
+      await say(view, link(name));
+    }
+    const title = (name) => rowOf(view, name).getByText('The harbor', { exact: true });
+    const places = async () => {
+      for (const name of names) await title(name).waitFor();
+      await view.page.waitForTimeout(200);
+      return Promise.all(
+        names.map(async (name) => [await height(view, name), await title(name).boundingBox()])
+      );
+    };
+    const before = await places();
+    release.forEach((go) => go());
+    for (const name of names) {
+      const drawn = rowOf(view, name).getByAltText('The harbor');
+      await eventually(() => drawn.evaluateAll((all) => all.some((one) => one.naturalWidth)), true);
+    }
+    assert.deepEqual(await places(), before);
+  });
+
   check('a page with little or nothing to show', { at }, async (view) => {
     const { page } = view;
     await opened(view);
