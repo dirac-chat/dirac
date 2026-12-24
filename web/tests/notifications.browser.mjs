@@ -53,6 +53,13 @@ const onlyOurs = (context) =>
       },
     })
   );
+/**
+ * Opens the Home of the account shown. WebKit loads the page anew for the
+ * address it has already, and what was recorded would be gone.
+ */
+const goHome = async (page) => {
+  if (page.url() !== `${base}/#/home/`) await page.goto(`${base}/#/home/`);
+};
 const logIn = async (page, account) => {
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(account.user);
@@ -263,7 +270,7 @@ const run = async (context, page) => {
   );
 
   // Every other kind of message, in the direct chat, which is off the screen.
-  await page.goto(`${base}/#/home/`);
+  await goHome(page);
   const shownFor = (eventId) =>
     eventually(async () => {
       const { notifications } = await recorded(page);
@@ -331,7 +338,7 @@ const run = async (context, page) => {
       ),
     PATIENCE
   );
-  await page.goto(`${base}/#/home/`);
+  await goHome(page);
 
   // A deleted message takes its notification along.
   const closedFor = (eventId) =>
@@ -421,7 +428,7 @@ const run = async (context, page) => {
   await page
     .locator(`[data-room-id="${doorstep}"] [data-testid="unread-badge"]`)
     .waitFor({ state: 'detached', ...PATIENCE });
-  await page.goto(`${base}/#/home/`);
+  await goHome(page);
 
   // The account is in the chat on another device. The notification of what
   // it has not read goes once it does; what it reads there as it comes is
@@ -567,7 +574,7 @@ const run = async (context, page) => {
   const second = await context.newPage();
   await second.goto(`${base}/#/home/`);
   await second.locator(`[data-room-id="${lounge}"]`).waitFor(PATIENCE);
-  await page.goto(`${base}/#/home/`);
+  await goHome(page);
   await page.locator(`[data-room-id="${lounge}"]`).waitFor(PATIENCE);
   const again = await stranger.sendEvent(lounge, 'm.room.message', {
     msgtype: 'm.text',
@@ -801,8 +808,10 @@ const run = async (context, page) => {
     });
 
   // Keep the tab claim in flight while switching away from its account.
-  await page.goto(`${base}/#/home/`);
+  await goHome(page);
   await page.locator(`[data-room-id="${lounge}"]`).waitFor(PATIENCE);
+  // What comes within a second of a ring has that one: past the last.
+  await page.waitForTimeout(1200);
   await holdClaim();
   const beforeSwitch = (await recorded(page)).sounds.length;
   const pending = await stranger.sendEvent(lounge, 'm.room.message', {
@@ -834,7 +843,7 @@ const run = async (context, page) => {
     me.userId,
     PATIENCE
   );
-  await page.goto(`${base}/#/home/`);
+  await goHome(page);
   await page.mouse.move(900, 200);
   const cancelled = [];
   const sendMention = (room, label) =>
@@ -868,7 +877,7 @@ const run = async (context, page) => {
     .getByTestId('timeline')
     .getByText('An editable message', { exact: true })
     .waitFor(PATIENCE);
-  await page.goto(`${base}/#/home/`);
+  await goHome(page);
   const addedMention = {
     msgtype: 'm.text',
     body: 'Mention added by an edit',
