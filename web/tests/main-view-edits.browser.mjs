@@ -78,6 +78,16 @@ const slowDown = async (page, times) => {
     }, 16);
   }, times - 1);
 };
+/** The page of the Mac app, which hears of nothing when the app quits. */
+const inMacApp = ({ context }) =>
+  context.addInitScript(() => {
+    Object.assign(window, { __TAURI__: {} });
+    Object.defineProperty(navigator, 'userAgent', {
+      value:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+    });
+    window.addEventListener('pagehide', (event) => event.stopImmediatePropagation(), true);
+  });
 const goByAddress = async (view, roomId, name) => {
   await view.page.evaluate((hash) => {
     window.location.hash = hash;
@@ -219,19 +229,7 @@ mainViewSuite((check) => {
 
   check(
     'an app that ends without a word to its page keeps it, also twice without a key',
-    {
-      at,
-      // The Mac app: it quits, and the page hears of nothing.
-      before: ({ context }) =>
-        context.addInitScript(() => {
-          Object.assign(window, { __TAURI__: {} });
-          Object.defineProperty(navigator, 'userAgent', {
-            value:
-              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
-          });
-          window.addEventListener('pagehide', (event) => event.stopImmediatePropagation(), true);
-        }),
-    },
+    { at, before: inMacApp },
     async (view) => {
       const { page } = view;
       await opened(view, 'Harbor Plans');
@@ -486,24 +484,57 @@ mainViewSuite((check) => {
     await eventually(() => wordsIn(view.composer), `${PIER} at two`);
   });
 
-  check('a save that fails after the room was left keeps the words', { at }, async (view) => {
-    const { page } = view;
-    await opened(view, 'Harbor Plans');
-    await view.world('hold', 'timeline.edit');
-    await startEdit(view, PIER, ' at two');
-    await page.keyboard.press('Enter');
-    await eventually(async () => (await edits(view)).length, 1);
-    await go(view, 'Trail Notes');
-    assert.deepEqual(await stored(view), []);
-    await view.world('refuse', 'timeline.edit');
-    await view.world('release', 'timeline.edit');
-    // It is told in its room, and not in the one that is open.
-    await page.waitForTimeout(500);
-    assert.equal(await page.getByText('Failed to save edit').count(), 0);
-    await go(view, 'Harbor Plans');
-    await page.getByText('Failed to save edit').waitFor();
-    await editing(view, `${PIER} at two`);
-  });
+  for (const [app, before] of [
+    ['', undefined],
+    [', in the Mac app', inMacApp],
+  ]) {
+    check(
+      `a save that fails after the room was left keeps the words${app}`,
+      { at, before },
+      async (view) => {
+        const { page } = view;
+        await opened(view, 'Harbor Plans');
+        await view.world('hold', 'timeline.edit');
+        await startEdit(view, PIER, ' at two');
+        await page.keyboard.press('Enter');
+        await eventually(async () => (await edits(view)).length, 1);
+        await go(view, 'Trail Notes');
+        assert.deepEqual(await stored(view), []);
+        await view.world('refuse', 'timeline.edit');
+        await view.world('release', 'timeline.edit');
+        // It is told in its room, and not in the one that is open.
+        await page.waitForTimeout(500);
+        assert.equal(await page.getByText('Failed to save edit').count(), 0);
+        await go(view, 'Harbor Plans');
+        await page.getByText('Failed to save edit').waitFor();
+        await editing(view, `${PIER} at two`);
+      }
+    );
+
+    check(
+      `a save that succeeds after the room was left leaves nothing${app}`,
+      { at, before },
+      async (view) => {
+        const { page } = view;
+        await opened(view, 'Harbor Plans');
+        await view.world('hold', 'timeline.edit');
+        await startEdit(view, PIER, ' at two');
+        await page.waitForTimeout(300);
+        await page.keyboard.press('Enter');
+        await eventually(async () => (await edits(view)).length, 1);
+        await go(view, 'Trail Notes');
+        assert.deepEqual(await stored(view), []);
+        await go(view, 'Harbor Plans');
+        await page.waitForTimeout(300);
+        assert.equal(await editorOf(view).count(), 0);
+        assert.equal(await waits(view).count(), 0);
+        await view.world('release', 'timeline.edit');
+        await page.waitForTimeout(300);
+        assert.equal(await editorOf(view).count(), 0);
+        assert.deepEqual(await stored(view), []);
+      }
+    );
+  }
 
   check('letters typed on the way back stay in the message box', { at }, async (view) => {
     const { page } = view;
