@@ -3,6 +3,7 @@ import { Avatar, Box, Icon, Icons, Text } from 'folds';
 import { useOpenPersonCard } from '../../state/personCard';
 import { SequenceCard } from '../../components/sequence-card';
 import { UserAvatar } from '../../components/user-avatar';
+import { IdBeside } from '../../components/user-id';
 import { getMouseEventCords } from '../../utils/dom';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
@@ -43,10 +44,11 @@ export function CallMemberCard({ roomId, userId, audioOnly }: CallMemberCardProp
             renderFallback={() => <Icon size="50" src={Icons.User} filled />}
           />
         </Avatar>
-        <Box grow="Yes">
+        <Box grow="Yes" direction="Column" style={{ minWidth: 0 }}>
           <Text size="L400" truncate>
             {name}
           </Text>
+          {member?.nameAmbiguous && <IdBeside userId={userId} />}
         </Box>
         {audioOnly && <Icon src={Icons.VideoCameraMute} size="100" />}
       </Box>

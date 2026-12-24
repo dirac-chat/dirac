@@ -8,6 +8,7 @@
 //
 // A suite changes the world from outside through `window.world`.
 
+import { namesShared } from './namesShared';
 import type { BackendError, CommandName } from '../../src/backend/client';
 import type {
   AccountPhase,
@@ -15,6 +16,9 @@ import type {
   ErrorCode,
   EventItem,
   EventSummary,
+  HeldHistory,
+  HistoryShare,
+  InviteResult,
   JsonValue,
   ListOp,
   ListedNotification,
@@ -296,6 +300,11 @@ export class World {
 
   /** Brings each open list of who is there up to date. */
   private readonly presences: (() => void)[] = [];
+
+  /** By room: whom its messages are held for, as their identity was replaced. */
+  private readonly replaced = new Map<string, string[]>();
+
+  private readonly heldHistory: Array<[roomId: string, userId: string]> = [];
 
   /** The rooms muted by the account's push rules. */
   private readonly muted = new Set<string>();
@@ -736,6 +745,14 @@ export class World {
       'userVerification',
       ({ userId }) => new ValueFixture<'userVerification'>(backend, this.vouchOf(userId))
     );
+    backend.onStream(
+      'replacedPeople',
+      ({ roomId }) => new ValueFixture<'replacedPeople'>(backend, this.replaced.get(roomId) ?? [])
+    );
+    backend.onStream(
+      'heldHistory',
+      ({ roomId }) => new ValueFixture<'heldHistory'>(backend, this.waitingIn(roomId))
+    );
     backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
   }
 
@@ -1154,7 +1171,20 @@ export class World {
           : {}),
         ...(focus.t === 'thread' ? { threadRoot: focus.rootId } : {}),
       });
-      setTimeout(() => this.patch(roomId, txn, { eventId, sendState: { t: 'sent' } }), 0);
+      const userIds = this.replaced.get(roomId) ?? [];
+      setTimeout(
+        () =>
+          this.patch(
+            roomId,
+            txn,
+            userIds.length > 0
+              ? {
+                  sendState: { t: 'failed', reason: { t: 'identityReplaced', userIds }, error: '' },
+                }
+              : { eventId, sendState: { t: 'sent' } }
+          ),
+        0
+      );
       return { txnId: txn, already: false };
     });
 
@@ -1264,6 +1294,21 @@ export class World {
       return null;
     });
 
+    this.on('room.shareHistory', ({ roomId, userId }) => {
+      const share: HistoryShare = this.anywhereReplaced(userId)
+        ? { t: 'identityReplaced' }
+        : { t: 'sent', devices: 2 };
+      return share;
+    });
+    this.on('user.giveUpVerification', ({ userIds }) => {
+      [...this.replaced].forEach(([roomId, all]) =>
+        this.setReplaced(
+          roomId,
+          all.filter((userId) => !userIds.includes(userId))
+        )
+      );
+      return null;
+    });
     this.on('timeline.retry', ({ roomId, itemId }) => {
       this.patch(roomId, itemId, { eventId: `$retried-${itemId}`, sendState: { t: 'sent' } });
       return null;
@@ -1344,7 +1389,12 @@ export class World {
     });
     this.on('room.invite', ({ roomId, userId, reason }) => {
       this.setMembership(roomId, userId, 'invited', ME, reason);
-      return {};
+      const done: InviteResult = {};
+      if (!this.anywhereReplaced(userId)) return done;
+      this.heldHistory.push([roomId, userId]);
+      this.setReplaced(roomId, [...(this.replaced.get(roomId) ?? []), userId]);
+      done.history = { t: 'identityReplaced' };
+      return done;
     });
     this.on('room.create', ({ request }) => {
       const {
@@ -1448,6 +1498,13 @@ export class World {
       return { ...mentionsIn(held, names), scanned: 0, reached: false };
     });
     this.on('room.mentionNames', () => ['Robin Vale', 'robin']);
+    this.on('user.namesShared', (params) => {
+      const members = params.roomId ? this.room(params.roomId).members : [];
+      return namesShared(
+        params,
+        members.filter(({ membership }) => membership === 'joined' || membership === 'invited')
+      );
+    });
     this.on('room.stopMentions', done);
     this.on('room.mention', ({ roomId, eventId, names }) => {
       const event = this.find(roomId, eventId);
@@ -1813,6 +1870,39 @@ export class World {
   setVouch(userId: string, vouch: UserVerification) {
     this.vouched.set(userId, vouch);
     this.backend.fixture('userVerification', { userId })?.set(vouch);
+  }
+
+  /**
+   * Whose identity was replaced since the user verified them: what is sent in
+   * the room is held for them, and goes once it is nobody any more.
+   */
+  setReplaced(roomId: string, userIds: string[]) {
+    this.replaced.set(roomId, userIds);
+    this.backend.fixture('replacedPeople', { roomId })?.set(userIds);
+    new Set(this.heldHistory.map(([room]) => room)).forEach((room) =>
+      this.backend.fixture('heldHistory', { roomId: room })?.set(this.waitingIn(room))
+    );
+    if (userIds.length > 0) return;
+    this.room(roomId).events.forEach(({ id, sendState }) => {
+      if (sendState?.t !== 'failed' || sendState.reason.t !== 'identityReplaced') return;
+      this.patch(roomId, id, { eventId: `$held-${id}`, sendState: { t: 'sent' } });
+    });
+  }
+
+  private anywhereReplaced(userId: string): boolean {
+    return [...this.replaced.values()].some((all) => all.includes(userId));
+  }
+
+  /** For whom the keys of a room's history wait that were to go with an invitation. */
+  private waitingIn(roomId: string): HeldHistory[] {
+    return this.heldHistory
+      .filter(([room, userId]) => room === roomId && this.anywhereReplaced(userId))
+      .map(([, userId]) => ({ userId, share: { t: 'identityReplaced' } }));
+  }
+
+  /** What the backend says of such keys by now, whatever waited. */
+  setHeldHistory(roomId: string, held: HeldHistory[]) {
+    this.backend.fixture('heldHistory', { roomId })?.set(held);
   }
 
   /** One person of a room joins, leaves or changes, as the sync brings it. */
@@ -2326,6 +2416,8 @@ export type WorldControl = Pick<
   | 'setProfile'
   | 'refuseProfile'
   | 'setVouch'
+  | 'setReplaced'
+  | 'setHeldHistory'
   | 'changeMember'
   | 'setPowers'
   | 'setLevelsThere'
@@ -2411,6 +2503,8 @@ export const controlOf = (world: World): WorldControl => ({
   setProfile: world.setProfile.bind(world),
   refuseProfile: world.refuseProfile.bind(world),
   setVouch: world.setVouch.bind(world),
+  setReplaced: world.setReplaced.bind(world),
+  setHeldHistory: world.setHeldHistory.bind(world),
   changeMember: world.changeMember.bind(world),
   setPowers: world.setPowers.bind(world),
   setLevelsThere: world.setLevelsThere.bind(world),

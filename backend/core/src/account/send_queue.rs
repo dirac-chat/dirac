@@ -303,7 +303,7 @@ impl Waits {
         for (room_id, messages) in held {
             self.change(&room_id, |queue| {
                 let mut known = std::mem::take(&mut queue.held_by);
-                for (message, since) in messages {
+                for (message, since, stored) in messages {
                     let before = known.iter().position(|held| held.message == message);
                     if before.is_none() {
                         queue.stopped = None;
@@ -311,7 +311,9 @@ impl Waits {
                     queue.held_by.push(Held {
                         message,
                         since,
-                        reason: before.and_then(|at| known.swap_remove(at).reason),
+                        reason: before
+                            .and_then(|at| known.swap_remove(at).reason)
+                            .or(stored),
                     });
                 }
             });
@@ -338,6 +340,17 @@ impl Waits {
     fn held_by(&self, room_id: &RoomId, message: &TransactionId) -> bool {
         let held_by = self.of(room_id).held_by;
         held_by.iter().any(|held| held.message == *message)
+    }
+
+    /// Whether something of the room may be held for somebody's identity: also
+    /// what was held in an earlier run, whose reason is not kept here.
+    pub(super) fn waits_for_identity(&self, room_id: &RoomId) -> bool {
+        self.of(room_id).held_by.iter().any(|held| {
+            matches!(
+                held.reason,
+                None | Some(SendFailure::IdentityReplaced { .. })
+            )
+        })
     }
 
     /// What the room's queue does now.
@@ -580,8 +593,21 @@ pub(super) fn edit_of(content: &Value) -> Option<(String, Value)> {
     ))
 }
 
-/// What failed for good in each room's queue, with when it was queued.
-pub(super) type HeldByRoom = HashMap<OwnedRoomId, Vec<(OwnedTransactionId, u64)>>;
+/// What failed for good in each room's queue, with when it was queued, and why
+/// as far as the queue's store knows ([`stored_reason`]).
+pub(super) type HeldByRoom =
+    HashMap<OwnedRoomId, Vec<(OwnedTransactionId, u64, Option<SendFailure>)>>;
+
+/// Why a request failed, where the queue's store says it in full: it waits for
+/// the user's word on somebody's identity.
+fn stored_reason(error: &QueueWedgeError) -> Option<SendFailure> {
+    match error {
+        QueueWedgeError::IdentityViolations { users } => Some(SendFailure::IdentityReplaced {
+            user_ids: users.iter().map(ToString::to_string).collect(),
+        }),
+        _ => None,
+    }
+}
 
 /// [`Held::since`] of a local echo.
 fn held_since(echo: &LocalEcho) -> u64 {
@@ -614,13 +640,33 @@ fn holds_room(error: &QueueWedgeError) -> bool {
     !matches!(error, QueueWedgeError::EncryptionHeld { hold } if hold.is_recoverable())
 }
 
-/// Whether what failed with `error` waits for a new sign-in or for the room's
-/// encryption.
+/// Whether what failed with `error` waits for a new sign-in, for the room's
+/// encryption, or for the user's word on somebody's identity.
 fn waits_for_user(error: Option<&QueueWedgeError>) -> bool {
     matches!(
         error,
-        Some(QueueWedgeError::EncryptionHeld { .. } | QueueWedgeError::ExpiredAccessToken)
+        Some(
+            QueueWedgeError::EncryptionHeld { .. }
+                | QueueWedgeError::ExpiredAccessToken
+                | QueueWedgeError::IdentityViolations { .. }
+        )
     )
+}
+
+/// Whether a send was refused because somebody in the room has another
+/// identity than the one the user verified (`replaced`).
+pub(super) fn waits_for_identity(error: &matrix_sdk::Error) -> bool {
+    matches!(
+        QueueWedgeError::from(error),
+        QueueWedgeError::IdentityViolations { .. }
+    )
+}
+
+/// Whether what failed with `error` and shows no message of its own stays in
+/// the queue: not for somebody's identity, as nothing on screen would say so
+/// or let the user answer.
+fn waits_unseen(error: Option<&QueueWedgeError>) -> bool {
+    waits_for_user(error) && !matches!(error, Some(QueueWedgeError::IdentityViolations { .. }))
 }
 
 /// What the queue holds from an earlier run: the content of each local echo
@@ -747,7 +793,7 @@ pub(super) async fn prepare(client: &Client) -> Queued {
         let mut failed = send_error.is_some_and(holds_room);
         if stale(handle.created_at, now) {
             if let Some(lost) = Lost::of(&room_id, &echo, true) {
-                if !waits_for_user(send_error) {
+                if !waits_unseen(send_error) {
                     match handle.abort().await {
                         Ok(true) => {
                             dropped += 1;
@@ -773,10 +819,11 @@ pub(super) async fn prepare(client: &Client) -> Queued {
             continue;
         }
         if failed {
-            kept.held_by
-                .entry(room_id.clone())
-                .or_default()
-                .push((echo.transaction_id.clone(), held_since(&echo)));
+            kept.held_by.entry(room_id.clone()).or_default().push((
+                echo.transaction_id.clone(),
+                held_since(&echo),
+                send_error.and_then(stored_reason),
+            ));
         }
         if let Some(content) = echo_content(&echo) {
             if let Some((target, new_content)) = edit_of(&content) {
@@ -977,6 +1024,9 @@ fn failure(error: &matrix_sdk::Error, recoverable: bool) -> Option<SendFailure> 
     Some(match QueueWedgeError::from(error) {
         QueueWedgeError::ExpiredAccessToken => SendFailure::SignedOut,
         QueueWedgeError::MissingMediaContent => SendFailure::FileMissing,
+        QueueWedgeError::IdentityViolations { users } => SendFailure::IdentityReplaced {
+            user_ids: users.into_iter().map(Into::into).collect(),
+        },
         QueueWedgeError::GenericApiError { msg } if msg == GIVEN_UP => SendFailure::TooOld,
         _ if too_large(error) => SendFailure::TooLarge,
         _ => match error.as_client_api_error() {
@@ -1173,10 +1223,39 @@ pub(super) fn shown_state(
             },
         };
     }
-    let is_held = queue
-        .held_by
-        .iter()
-        .any(|held| held.since <= since && Some(&*held.message) != message);
+    let holding = || {
+        queue
+            .held_by
+            .iter()
+            .filter(|held| held.since <= since && Some(&*held.message) != message)
+    };
+    // Held by an edit for somebody's identity: the message edited may be far
+    // up, or not loaded. This one waits for the same word of the user, who can
+    // give it here. A message that holds it stands right above, and says so.
+    if error.is_none()
+        && holding().next().is_some()
+        && holding().all(|held| {
+            held.since == 0 && matches!(held.reason, Some(SendFailure::IdentityReplaced { .. }))
+        })
+    {
+        let mut waits_for = Vec::new();
+        for held in holding() {
+            if let Some(SendFailure::IdentityReplaced { user_ids }) = &held.reason {
+                for user_id in user_ids {
+                    if !waits_for.contains(user_id) {
+                        waits_for.push(user_id.clone());
+                    }
+                }
+            }
+        }
+        return SendState::Failed {
+            reason: SendFailure::IdentityReplaced {
+                user_ids: waits_for,
+            },
+            error: String::new(),
+        };
+    }
+    let is_held = holding().next().is_some();
     match error {
         // The room's queue does not say yet that it stopped, or no longer:
         // it goes on either way.
@@ -1372,6 +1451,8 @@ pub(super) struct Lost {
     pub event_id: Option<OwnedEventId>,
     /// It was tried until it was too old, rather than refused.
     pub gave_up: bool,
+    /// Somebody in the room has another identity than the verified one.
+    pub identity_replaced: bool,
 }
 
 impl Lost {
@@ -1388,6 +1469,13 @@ impl Lost {
             room_id: room_id.to_owned(),
             event_id,
             gave_up,
+            identity_replaced: matches!(
+                &echo.content,
+                LocalEchoContent::Event {
+                    send_error: Some(QueueWedgeError::IdentityViolations { .. }),
+                    ..
+                }
+            ),
         })
     }
 }
@@ -1421,11 +1509,17 @@ async fn drop_refused(active: &Active, queue: &matrix_sdk::send_queue::SendQueue
         let refused = send_error.is_some();
         let now = MilliSecondsSinceUnixEpoch::now();
         let lost = Lost::of(&room_id, &echo, !refused);
-        if waits_for_user(send_error.as_ref()) || (refused && lost.is_none()) {
-            if send_error.as_ref().is_some_and(holds_room) {
-                held.entry(room_id)
-                    .or_default()
-                    .push((echo.transaction_id.clone(), held_since(&echo)));
+        let waits = match &lost {
+            Some(_) => waits_unseen(send_error.as_ref()),
+            None => refused || waits_for_user(send_error.as_ref()),
+        };
+        if waits {
+            if let Some(error) = send_error.as_ref().filter(|error| holds_room(error)) {
+                held.entry(room_id).or_default().push((
+                    echo.transaction_id.clone(),
+                    held_since(&echo),
+                    stored_reason(error),
+                ));
             }
             continue;
         }
@@ -1466,6 +1560,7 @@ pub(super) fn tell_dropped(active: &Active, lost: Lost) {
             room_id: lost.room_id.into(),
             event_id: lost.event_id.map(Into::into),
             gave_up: lost.gave_up,
+            identity_replaced: lost.identity_replaced,
         });
         if dropped.len() > MOST_DROPPED {
             dropped.remove(0);
@@ -1476,7 +1571,7 @@ pub(super) fn tell_dropped(active: &Active, lost: Lost) {
 /// How many dropped sends the session names at most, the last ones.
 const MOST_DROPPED: usize = 16;
 
-fn send_handle(echo: &LocalEcho) -> &matrix_sdk::send_queue::SendHandle {
+pub(super) fn send_handle(echo: &LocalEcho) -> &matrix_sdk::send_queue::SendHandle {
     match &echo.content {
         LocalEchoContent::Event { send_handle, .. }
         | LocalEchoContent::React { send_handle, .. }
@@ -1639,6 +1734,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                             active.check_in_background(&update.room_id);
                         }
                         let reason = failure(&error, false);
+                        let replaced = matches!(reason, Some(SendFailure::IdentityReplaced { .. }));
                         undropped = !Box::pin(drop_refused(&active, &queue)).await;
                         // Not what was dropped: nothing waits for it.
                         let waits = &active.queue_gate.waits;
@@ -1647,6 +1743,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         }
                         if undropped {
                             next_sweep = Box::pin(sleep(Duration::from_secs(5)));
+                        }
+                        if replaced {
+                            // The user may have answered while it was
+                            // refused, before it could be found held.
+                            active.send_what_was_held().await;
                         }
                     }
                     RoomSendQueueUpdate::RetryEvent { transaction_id } => {
@@ -1770,7 +1871,7 @@ pub(super) async fn purge(client: &Client, gate: &Gate) {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::UInt;
+    use matrix_sdk::ruma::{OwnedUserId, UInt};
 
     use super::*;
 
@@ -2358,7 +2459,7 @@ mod tests {
         let queued = prepare(&active.client).await;
         let held = queued.held_by[&hall]
             .iter()
-            .map(|(message, since)| (message.as_str(), *since))
+            .map(|(message, since, _)| (message.as_str(), *since))
             .collect::<Vec<_>>();
         let expected = kept.each_ref().map(|(body, days, _)| match *body {
             // It may go before what was queued earlier.
@@ -2570,6 +2671,7 @@ mod tests {
                             room_id: "!hall:example.org".try_into().unwrap(),
                             event_id: None,
                             gave_up: false,
+                            identity_replaced: false,
                         };
                         together.wait();
                         tell_dropped(&active, lost);
@@ -2761,6 +2863,78 @@ mod tests {
         assert!(waits_for(&shows(&waits, "m1", &error()), &Unknown));
     }
 
+    /// Held for somebody's identity: it says for whom, also when it is read
+    /// from the queue after a restart, holds back what comes after it, and is
+    /// never dropped, whatever it is.
+    #[test]
+    fn a_message_for_a_replaced_identity_waits_for_the_user() {
+        let replaced = || QueueWedgeError::IdentityViolations {
+            users: vec![matrix_sdk::ruma::owned_user_id!("@dov:example.org")],
+        };
+        let error = || matrix_sdk::Error::SendQueueWedgeError(Box::new(replaced()));
+        assert_eq!(
+            failure(&error(), false),
+            Some(SendFailure::IdentityReplaced {
+                user_ids: vec!["@dov:example.org".to_owned()]
+            })
+        );
+        assert!(waits_for_user(Some(&replaced())));
+        // But for what shows no message to say so.
+        assert!(!waits_unseen(Some(&replaced())));
+        assert!(waits_unseen(Some(&QueueWedgeError::ExpiredAccessToken)));
+        assert!(waits_for_identity(&error()));
+        assert!(holds_room(&replaced()));
+        let waits = Waits::default();
+        waits.hold(&room(), "m1".into(), failure(&error(), false));
+        assert!(matches!(
+            shows(&waits, "m1", &failed(error(), false)),
+            SendState::Failed {
+                reason: SendFailure::IdentityReplaced { .. },
+                ..
+            }
+        ));
+        // It stands above what it holds back, with its time as the queue has it.
+        waits.hold_only(HeldByRoom::from([(
+            room(),
+            vec![("m1".into(), 1, stored_reason(&replaced()))],
+        )]));
+        assert!(waits_for(
+            &shows(&waits, "m2", &QUEUED),
+            &SendWaitReason::Earlier
+        ));
+    }
+
+    /// An edit held for somebody's identity shows on the message it edits,
+    /// which may be out of sight: the next message asks the user the same.
+    #[test]
+    fn a_message_behind_an_edit_for_a_replaced_identity_can_be_answered() {
+        let edit = |id: &str, user: &str| {
+            let users = vec![OwnedUserId::try_from(user).unwrap()];
+            let error = QueueWedgeError::IdentityViolations { users };
+            (id.into(), 0, stored_reason(&error))
+        };
+        let waits = Waits::default();
+        let mut held = vec![
+            edit("e1", "@dov:example.org"),
+            edit("e2", "@cleo:example.org"),
+        ];
+        waits.hold_only(HeldByRoom::from([(room(), held.clone())]));
+        assert!(matches!(
+            shows(&waits, "m2", &QUEUED),
+            SendState::Failed {
+                reason: SendFailure::IdentityReplaced { user_ids },
+                ..
+            } if user_ids == ["@dov:example.org", "@cleo:example.org"]
+        ));
+        // Behind something else as well, the answer would not send it.
+        held.push(("m1".into(), 1, None));
+        waits.hold_only(HeldByRoom::from([(room(), held)]));
+        assert!(waits_for(
+            &shows(&waits, "m2", &QUEUED),
+            &SendWaitReason::Earlier
+        ));
+    }
+
     #[test]
     fn a_message_given_up_on_shows_why_and_holds_back_the_next() {
         let waits = Waits::default();
@@ -2804,7 +2978,9 @@ mod tests {
     fn several_messages_given_up_on_hold_back_what_came_after_each() {
         let waits = Waits::default();
         let held = |messages: &[(&str, u64)]| {
-            let messages = messages.iter().map(|(id, since)| ((*id).into(), *since));
+            let messages = messages
+                .iter()
+                .map(|(id, since)| ((*id).into(), *since, None));
             HeldByRoom::from([(room(), messages.collect())])
         };
         let is_held = || waits_for(&shows(&waits, "m3", &QUEUED), &SendWaitReason::Earlier);

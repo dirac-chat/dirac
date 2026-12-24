@@ -25,6 +25,7 @@ import { memberName, useMembersOf } from '../../hooks/useMembers';
 import type { CallEntry } from './entries';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { UserAvatar } from '../../components/user-avatar';
+import { IdBeside } from '../../components/user-id';
 import { useOpenPersonCard } from '../../state/personCard';
 import { getMouseEventCords } from '../../utils/dom';
 import { PopOut } from '../../components/popout';
@@ -112,9 +113,12 @@ export function LiveChip({ count, roomId, members }: LiveChipProps) {
                           </Avatar>
                         }
                       >
-                        <Text size="T300" truncate>
-                          {name}
-                        </Text>
+                        <Box direction="Column" style={{ minWidth: 0 }}>
+                          <Text size="T300" truncate>
+                            {name}
+                          </Text>
+                          {member?.nameAmbiguous && <IdBeside userId={userId} />}
+                        </Box>
                       </MenuItem>
                     );
                   })}

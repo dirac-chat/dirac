@@ -134,6 +134,8 @@ backend.value('recentEmoji', {}, { reaction: [], message: [] });
 backend.onStream('accountData', (_params, _account, on) => new ValueFixture(on, null));
 backend.onStream('presence', (_params, _account, on) => new KeyedFixture(on, 'userId', []));
 backend.onStream('typing', (_params, _account, on) => new ValueFixture(on, []));
+backend.onStream('replacedPeople', (_params, _account, on) => new ValueFixture(on, []));
+backend.onStream('heldHistory', (_params, _account, on) => new ValueFixture(on, []));
 backend.onStream('readers', (_params, _account, on) => new ValueFixture(on, []));
 backend.onStream('mentionRecency', (_params, _account, on) => new ValueFixture(on, []));
 backend.onStream('room', ({ roomId }, _account, on) => {

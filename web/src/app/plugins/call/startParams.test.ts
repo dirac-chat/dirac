@@ -42,3 +42,12 @@ test('an answer refused because its call is over is told as such; a call elsewhe
   assert.equal(startRefusal({ code: 'bad_request', message: 'the widget' }, true), undefined);
   assert.equal(startRefusal(new Error('gone'), true), undefined);
 });
+
+test('a call held for somebody whose identity was replaced asks the user, answered or not', () => {
+  const held = {
+    code: 'bad_request',
+    message: 'someone in the room has another identity than the verified one',
+  };
+  assert.equal(startRefusal(held, false), 'replaced');
+  assert.equal(startRefusal(held, true), 'replaced');
+});

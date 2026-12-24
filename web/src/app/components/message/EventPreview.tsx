@@ -4,7 +4,7 @@ import { Box, Chip, Icon, IconSrc, Icons, Text, toRem } from 'folds';
 import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
 import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../backend/hooks';
 import { EventItem, Focus } from '../../../backend/protocol.gen';
-import { memberName, useMember } from '../../hooks/useMembers';
+import { memberNameWithId, useMember } from '../../hooks/useMembers';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { nameApart } from '../nameApart';
 import { KeptPreview, keptPreviewOf } from './eventPreviewText';
@@ -89,7 +89,7 @@ export function EventPreview({
     muted,
   } = ignored ? { sender: undefined, body: 'Message unavailable', muted: true } : preview;
   const member = useMember(roomId, senderId ?? '');
-  const sender = senderId ? memberName(member, senderId) : undefined;
+  const sender = senderId ? memberNameWithId(member, senderId) : undefined;
 
   return (
     <Chip

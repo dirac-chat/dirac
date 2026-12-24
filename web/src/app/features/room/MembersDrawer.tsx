@@ -43,12 +43,12 @@ import { useSetting } from '../../state/preferences';
 import { millify } from '../../plugins/millify';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { UserAvatar } from '../../components/user-avatar';
+import { NameOverId } from '../../components/user-id';
 import { IPowerLevels } from '../../hooks/usePowerLevels';
 import { MembershipFilterMenu } from '../../components/MembershipFilterMenu';
 import { MemberSortMenu } from '../../components/MemberSortMenu';
 import { useOpenPersonCard, useOpenedPersonCard } from '../../state/personCard';
 import { ContainerColor } from '../../styles/ContainerColor.css';
-import { OwnDirection } from '../../styles/Text.css';
 import { TouchReach } from '../../styles/TouchReach.css';
 import { PopOut } from '../../components/popout';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
@@ -175,11 +175,7 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
         )
       }
     >
-      <Box grow="Yes">
-        <Text size="T400" dir="auto" className={OwnDirection} truncate>
-          {name}
-        </Text>
-      </Box>
+      <NameOverId name={name} userId={member.userId} shared={member.nameAmbiguous} />
     </MenuItem>
   );
 }

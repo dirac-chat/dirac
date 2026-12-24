@@ -28,6 +28,7 @@ import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { ownerCallMode } from '../../../backend/serverHost';
 import { RelayUnreachableMessage } from './CallEndedNotice';
+import { ReplacedWhileCalling } from '../replaced-identity';
 
 // Warning, not a block: joining stays the user's choice, but the proxy setting
 // promises to hide their IP and WebRTC media does not go through an HTTP/SOCKS
@@ -172,7 +173,9 @@ function CallPrescreen({ details, direct }: CallViewProps) {
   const callEmbed = useCallEmbed();
   const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
   const refusal = useAtomValue(callRefusedAtom);
-  const refused = refusal?.roomId === roomId && !callEmbed ? refusal.reason : undefined;
+  // `ReplacedInCall` asks about that one.
+  const told = refusal?.roomId === roomId && refusal.reason !== 'replaced' && !callEmbed;
+  const refused = told ? refusal.reason : undefined;
   // This device is in the room's call from another window: a second join
   // here would be refused.
   const inOtherWindow = !callEmbed && call?.mine === true;
@@ -329,6 +332,7 @@ function CallJoined({ joined, containerRef, errorMessage, canRetry }: CallJoined
       <Announced aria-live={live}>
         {errorMessage && <CallErrorBar message={errorMessage} canRetry={canRetry} />}
       </Announced>
+      {callEmbed && joined && !errorMessage && <ReplacedWhileCalling roomId={callEmbed.roomId} />}
       {callEmbed && joined && !errorMessage && <CallControls callEmbed={callEmbed} />}
     </Box>
   );
@@ -357,7 +361,7 @@ export function CallView({ details, direct }: CallViewProps) {
   return (
     <Box
       className={ContainerColor({ variant: 'Surface' })}
-      style={{ minWidth: toRem(280) }}
+      style={{ minWidth: `min(100%, ${toRem(280)})` }}
       grow="Yes"
     >
       <Announced aria-live={live}>

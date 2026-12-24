@@ -63,6 +63,7 @@ import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { DownloadToasts } from './DownloadToasts';
 import { NoticeToasts } from './NoticeToasts';
+import { ReplacedLine } from '../replaced-identity';
 import { useTypingNotice } from '../../hooks/useTypingNotice';
 import { usePrepareToEncrypt } from '../../hooks/usePrepareToEncrypt';
 import { useEscapeWhile } from '../../hooks/useEscapeWhile';
@@ -1834,6 +1835,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             <>
               <DownloadToasts />
               <NoticeToasts />
+              <ReplacedLine roomId={roomId} />
               {editWaitsIn === draftId && !editing && (
                 <Box
                   alignItems="Center"
@@ -1901,6 +1903,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                         {replyDraft.threadRoot && <ThreadIndicator />}
                         <ReplyLayout
                           userColor={replyUsernameColor}
+                          userId={
+                            replyMember?.nameAmbiguous && !replyIgnored ? replyUserID : undefined
+                          }
                           username={
                             <Text size="T300" truncate>
                               <b>

@@ -1,11 +1,10 @@
-import React, { MouseEvent, memo, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { MouseEvent, memo, useCallback, useMemo } from 'react';
 import { Icon, Icons, Spinner, Text } from 'folds';
 import { ListedNotification } from '../../../../backend/protocol.gen';
 import * as page from '../../../features/explore-rooms/explore.css';
 import { SearchResultGroup } from '../../../features/message-search/SearchResultGroup';
 import type { SearchEvent } from '../../../features/message-search/searchIndex';
 import type { ResultItem } from '../../../features/message-search/useMessageSearch';
-import { userIdName } from '../../../hooks/useMembers';
 import { useRoomSummary } from '../../../hooks/useRooms';
 import { useSetting } from '../../../state/preferences';
 import { markAsReadFailure } from '../../../utils/markRoomsRead';
@@ -77,28 +76,16 @@ export const RoomMessages = memo(
     const room = useRoomSummary(roomId);
     const [hour24Clock] = useSetting('clock24');
     const [dateFormatString] = useSetting('dateFormat');
-    const box = useRef<HTMLDivElement>(null);
     const shown = useMemo(() => rows.map(itemOf), [rows]);
     const roomName = room?.name;
 
     // The way to a message says whose it is, and where.
-    useLayoutEffect(() => {
-      const senders = new Map(
-        shown.map(({ event, context }) => [
-          event.event_id,
-          context.profile_info[event.sender]?.displayname || userIdName(event.sender),
-        ])
-      );
-      box.current?.querySelectorAll(OPEN).forEach((button) => {
-        const sender = senders.get(button.getAttribute('data-event-id') ?? '');
-        if (sender) button.setAttribute('aria-label', `Open: ${sender}, ${roomName}`);
-      });
-    });
+    const openLabel = useCallback((sender: string) => `Open: ${sender}, ${roomName}`, [roomName]);
 
     if (!room) return null;
     return (
       // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
-      <div ref={box} className={css.Room} onClick={openMessage} onContextMenu={openMenu}>
+      <div className={css.Room} onClick={openMessage} onContextMenu={openMenu}>
         <SearchResultGroup
           room={room}
           direct={room.isDirect}
@@ -107,6 +94,7 @@ export const RoomMessages = memo(
           narrow
           showReplyContext
           legacyUsernameColor={room.isDirect}
+          openLabel={openLabel}
           hour24Clock={hour24Clock}
           dateFormatString={dateFormatString}
           onOpen={onOpen}

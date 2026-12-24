@@ -1,14 +1,17 @@
 import { Box, Icon, Icons, Text, as, toRem } from 'folds';
 import React, { ReactNode } from 'react';
 import classNames from 'classnames';
+import { IdBeside } from '../user-id';
 import * as css from './Reply.css';
 
 type ReplyLayoutProps = {
   userColor?: string;
   username?: ReactNode;
+  /** The user ID, where the name does not tell who it is. */
+  userId?: string;
 };
 export const ReplyLayout = as<'div', ReplyLayoutProps>(
-  ({ username, userColor, className, children, ...props }, ref) => (
+  ({ username, userId, userColor, className, children, ...props }, ref) => (
     <Box
       className={classNames(css.Reply, className)}
       alignItems="Center"
@@ -16,9 +19,15 @@ export const ReplyLayout = as<'div', ReplyLayoutProps>(
       {...props}
       ref={ref}
     >
-      <Box style={{ color: userColor, maxWidth: toRem(200) }} alignItems="Center" shrink="No">
+      <Box
+        className={userId ? css.ReplyNameWithId : undefined}
+        style={{ color: userColor, maxWidth: userId ? undefined : toRem(200) }}
+        alignItems="Center"
+        shrink="No"
+      >
         <Icon className={css.ReplyArrow} size="100" src={Icons.ReplyArrow} />
-        {username}
+        {userId ? <span className={css.ReplyName}>{username}</span> : username}
+        {userId && <IdBeside userId={userId} />}
       </Box>
       <Box grow="Yes" className={css.ReplyContent}>
         {children}

@@ -44,16 +44,25 @@ import {
 } from '../../../components/message';
 import { trimReplyFromBody } from '../../../utils/room';
 import { shownTextOf } from '../../../utils/copyChatLog';
+import { useHeld } from '../../replaced-identity';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { useTimeZone, type SettingValue } from '../../../state/preferences';
 import * as css from './styles.css';
 import { useMessageViewerAtom } from './messageViewer';
 import { doubleClickReplies } from './doubleClickReply';
-import { QUIET_FOR_MS, failedState, failedText, sendingText, unsentState } from './sendStatus';
+import {
+  QUIET_FOR_MS,
+  canResend,
+  failedState,
+  failedText,
+  sendingText,
+  unsentState,
+} from './sendStatus';
 import { Announced } from '../../../components/Announced';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { MessageEditor } from './MessageEditor';
 import { UserAvatar } from '../../../components/user-avatar';
+import { IdBeside } from '../../../components/user-id';
 import { copyToClipboard, copyToClipboardWhenReady } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
 import { getMatrixToRoomEvent } from '../../../plugins/matrix-to';
@@ -95,7 +104,7 @@ import { EventItem, Focus, UserRef } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
 import { droppedHereAtom, droppedPlace, droppedText } from '../../../utils/droppedSends';
 import { usePushNotice } from '../../../hooks/useNotice';
-import { memberName, senderNameOf, useMember } from '../../../hooks/useMembers';
+import { memberName, senderNameOf, senderNameShared, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
 import { useQuickReactions } from '../../../hooks/useRecentEmoji';
 import { PackMedia } from '../../../components/PackMedia';
@@ -721,6 +730,7 @@ export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps
   const zone = useTimeZone();
   const unsent = unsentState(item);
   const failed = failedState(item);
+  const held = useHeld(roomId, failed?.reason);
   const late = useIsLate(unsent?.since);
   const uploading = isUploading(item);
   // Said once, it stays until the message is sent: a state in between two
@@ -750,18 +760,28 @@ export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps
             <Box alignItems="Center" gap="100">
               <Icon size="50" src={Icons.Warning} />
               <Text as="span" size="T200">
-                {failedText(failed.reason, remove, edit)}
+                {held?.text ?? failedText(failed.reason, remove, edit)}
               </Text>
             </Box>
+            {held?.problem && (
+              <Text as="span" size="T200" role="alert">
+                {held.problem}
+              </Text>
+            )}
             <Box
               className={css.MessageFailedToSendActions}
               alignItems="Center"
               gap="400"
               shrink="No"
             >
-              <button className={css.MessageFailedToSendAction} type="button" onClick={resend}>
+              <button
+                className={css.MessageFailedToSendAction}
+                type="button"
+                aria-busy={held?.busy || undefined}
+                onClick={held?.sendAnyway ?? resend}
+              >
                 <Text as="span" size="T200">
-                  Retry
+                  {held ? 'Send Anyway' : 'Retry'}
                 </Text>
               </button>
               <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
@@ -1092,7 +1112,7 @@ export const Message = as<'div', MessageProps>(
     // meanwhile must not put another item under the pointer.
     const offers = useHeldWhile(!!menuAnchor, {
       sent: !localEcho,
-      resend: failedToSend,
+      resend: failedToSend && canResend(item),
       discard: unsent || failedToSend,
       react: !!echoCanSendReaction,
       reactions: item.reactions.length > 0,
@@ -1147,6 +1167,7 @@ export const Message = as<'div', MessageProps>(
 
     const member = useMember(roomId, senderId);
     const senderDisplayName = senderNameOf(member, item.senderProfile, senderId);
+    const nameShared = senderNameShared(member, item.senderNameAmbiguous);
     // The member's picture can update before the profile on a timeline event;
     // until the member list is there, the picture it had when it last was.
     const lastPortrait = useLastKnownPortrait(roomId, senderId, member, item.ts);
@@ -1164,9 +1185,10 @@ export const Message = as<'div', MessageProps>(
         alignItems="Baseline"
         grow="Yes"
       >
-        <Box alignItems="Center" gap="200">
+        <Box className={nameShared ? css.SharedName : undefined} alignItems="Center" gap="200">
           <Username
             as="button"
+            className={nameShared && messageLayout !== 'compact' ? css.NameBesideId : undefined}
             style={{ color: usernameColor }}
             data-copy="name"
             data-user-id={senderId}
@@ -1178,9 +1200,10 @@ export const Message = as<'div', MessageProps>(
             </Text>
           </Username>
           {tagIcon && <PowerIcon size="100" iconSrc={tagIcon} name={senderLook?.tagName} />}
+          {nameShared && messageLayout !== 'compact' && <IdBeside userId={senderId} />}
         </Box>
         <Box shrink="No" gap="100">
-          {messageLayout === 'modern' && (
+          {messageLayout === 'modern' && !nameShared && (
             <span className={css.MessageHoverSenderId}>
               <Text as="span" size="T200" priority="300">
                 {senderId}
@@ -1221,6 +1244,12 @@ export const Message = as<'div', MessageProps>(
       </AvatarBase>
     );
 
+    const sendStatus = (unsent || failedToSend) && !hideSendState && (
+      <MessageSendStatus roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
+    );
+    // On a phone the compact layout leaves a message too narrow a column for
+    // what is said here and its buttons: it takes the whole width below.
+    const statusBelow = messageLayout === 'compact' && screenSize === ScreenSize.Mobile;
     const msgContentJSX = (
       <Box direction="Column" alignSelf="Start" style={{ maxWidth: '100%' }}>
         {reply}
@@ -1258,9 +1287,7 @@ export const Message = as<'div', MessageProps>(
           )}
         </div>
         <div data-copy="skip" style={{ display: 'contents' }}>
-          {(unsent || failedToSend) && !hideSendState && (
-            <MessageSendStatus roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
-          )}
+          {!statusBelow && sendStatus}
           {item.keyForwarder && <MessageKeyForwarder forwarder={item.keyForwarder} />}
           {isUploading(item) && !hideSendState && (
             <MessageUploading roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
@@ -1707,13 +1734,25 @@ export const Message = as<'div', MessageProps>(
         )}
         {messageLayout === 'compact' && (
           <CompactLayout
-            before={headerJSX}
+            before={
+              nameShared && headerJSX ? (
+                <Box direction="Column" grow="Yes" className={css.SharedName}>
+                  <Box shrink="No">{headerJSX}</Box>
+                  <Box data-copy="skip" justifyContent="End" className={css.SharedName}>
+                    <IdBeside userId={senderId} />
+                  </Box>
+                </Box>
+              ) : (
+                headerJSX
+              )
+            }
             onContextMenu={handleContextMenu}
             {...longPressHandlers}
           >
             {msgContentJSX}
           </CompactLayout>
         )}
+        {statusBelow && sendStatus && <div data-copy="skip">{sendStatus}</div>}
         {messageLayout !== 'compact' && (
           <ModernLayout before={avatarJSX} onContextMenu={handleContextMenu} {...longPressHandlers}>
             {headerJSX}

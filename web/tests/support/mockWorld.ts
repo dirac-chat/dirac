@@ -3,6 +3,7 @@
 // Everything is invented, and every time is measured from the page's clock,
 // so that the same world is drawn on every load.
 
+import { namesShared } from './namesShared';
 import type {
   AccountSummary,
   Device,
@@ -910,35 +911,43 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
       | EventItem
       | undefined;
 
-  backend.value('session', {}, {
-    userId: ME,
-    deviceId: 'MOCKDEVICE',
-    homeserver: HOMESERVER,
-    sync: 'running',
-    refused: false,
-    roomListLoaded: true,
-    roomCount: world.rooms.length,
-    recovery: 'enabled',
-    verified: true,
-    verificationError: false,
-    verificationChecking: false,
-    identityReplaced: false,
-    identityDamaged: false,
-    identityMissing: false,
-  });
+  backend.value(
+    'session',
+    {},
+    {
+      userId: ME,
+      deviceId: 'MOCKDEVICE',
+      homeserver: HOMESERVER,
+      sync: 'running',
+      refused: false,
+      roomListLoaded: true,
+      roomCount: world.rooms.length,
+      recovery: 'enabled',
+      verified: true,
+      verificationError: false,
+      verificationChecking: false,
+      identityReplaced: false,
+      identityDamaged: false,
+      identityMissing: false,
+    }
+  );
   backend.keyed('rooms', {}, world.rooms);
   backend.keyed('spaces', {}, SPACES);
   backend.keyed('typingRooms', {}, []);
   backend.value('inView', {}, true);
-  backend.value('keyBackup', {}, {
-    state: 'enabled',
-    waiting: 0,
-    uploadFailed: false,
-    restored: true,
-    recovering: false,
-    restoreFailed: false,
-    backupAvailable: true,
-  });
+  backend.value(
+    'keyBackup',
+    {},
+    {
+      state: 'enabled',
+      waiting: 0,
+      uploadFailed: false,
+      restored: true,
+      recovering: false,
+      restoreFailed: false,
+      backupAvailable: true,
+    }
+  );
   backend.value('devices', {}, { devices: world.devices, status: 'ready' });
   backend.value('devices.link', {}, null);
   backend.value('auth.qr', {}, null);
@@ -947,26 +956,34 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   backend.value('incomingCalls', {}, []);
   backend.value('readElsewhere', {}, null);
   backend.value('ownPresence', {}, { presence: 'online', disabled: false, untold: false });
-  backend.value('recentEmoji', {}, {
-    reaction: [{ key: '👍' }, { key: '🌿' }, { key: '🦆' }],
-    message: [{ key: '🙂' }, { key: picture('emote-avocet', 64), shortcode: 'avocet' }],
-  });
-  backend.value('searchIndex', {}, {
-    enabled: true,
-    settled: true,
-    roomsKnown: true,
-    withheld: 0,
-    stamp: STAMP,
-    rooms: [ROOMS.general, ROOMS.encrypted, ROOMS.heron].map((roomId, index) => ({
-      roomId,
-      messages: 1200 - index * 400,
-      picked: true,
-      history: 'complete',
-      oldest: now - 200 * DAY,
-      newest: now - MINUTE,
-      waitingForKeys: 0,
-    })) as never,
-  });
+  backend.value(
+    'recentEmoji',
+    {},
+    {
+      reaction: [{ key: '👍' }, { key: '🌿' }, { key: '🦆' }],
+      message: [{ key: '🙂' }, { key: picture('emote-avocet', 64), shortcode: 'avocet' }],
+    }
+  );
+  backend.value(
+    'searchIndex',
+    {},
+    {
+      enabled: true,
+      settled: true,
+      roomsKnown: true,
+      withheld: 0,
+      stamp: STAMP,
+      rooms: [ROOMS.general, ROOMS.encrypted, ROOMS.heron].map((roomId, index) => ({
+        roomId,
+        messages: 1200 - index * 400,
+        picked: true,
+        history: 'complete',
+        oldest: now - 200 * DAY,
+        newest: now - MINUTE,
+        waitingForKeys: 0,
+      })) as never,
+    }
+  );
   backend.onStream('notifications', (params, account, mock) =>
     mock.value('notifications', params, null, account)
   );
@@ -1020,6 +1037,12 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   );
   backend.onStream('eventChanges', (params, account, mock) =>
     mock.value('eventChanges', params, { seq: 0, recent: [], missed: 0 }, account)
+  );
+  backend.onStream('replacedPeople', (params, account, mock) =>
+    mock.value('replacedPeople', params, [], account)
+  );
+  backend.onStream('heldHistory', (params, account, mock) =>
+    mock.value('heldHistory', params, [], account)
   );
   backend.onStream('userVerification', (params, account, mock) =>
     mock.value(
@@ -1114,6 +1137,7 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   backend.handle('room.prepareToEncrypt', () => true);
   backend.handle('room.via', () => ['example.org', 'example.net']);
   backend.handle('room.mentionNames', () => []);
+  backend.handle('user.namesShared', (params) => namesShared(params));
   const mentions = () => ({
     found: [{ eventId: '$mention', ts: now - 40 * MINUTE }],
     scanned: 40,
@@ -1163,7 +1187,7 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   backend.handle('user.verification', () => ({ hasIdentity: true, verified: false }));
   backend.handle('homeserver.features', () => ({ reportRoom: true, reportRoomUnstable: false }));
   backend.handle('session.syncStalls', () => []);
-  backend.handle('call.transports', () => ({ transports: [] }) as never);
+  backend.handle('call.transports', () => ({ transports: [] } as never));
   backend.handle('account.listData', () =>
     Object.entries(world.accountData).map(([type, content]) => ({ type, content }))
   );
@@ -1236,7 +1260,7 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
     flows: [['m.login.dummy']],
     params: {},
   }));
-  backend.handle('accounts.beginLogin', () => ({ account: 'pending:slot-2' }) as never);
+  backend.handle('accounts.beginLogin', () => ({ account: 'pending:slot-2' } as never));
   backend.handle('raw.request', (request) => answerRaw(backend, world, request));
   return world;
 };

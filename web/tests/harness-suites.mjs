@@ -75,6 +75,8 @@ const SUITES = {
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'notification-tap': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-replaced': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-names': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'notifications-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'invites-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'profile-card': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

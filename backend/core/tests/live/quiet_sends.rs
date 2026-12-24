@@ -12,9 +12,9 @@ use std::{
 };
 
 use super::{
-    CancelEditParams, CreateRoomParams, EditParams, Focus, ItemParams, Ui, Value, Verdict,
-    data_dir, joined_in_list, json, live, live_timeline, login, messages, p, send_text_with_txn,
-    start, tokio,
+    CancelEditParams, CreateRoomParams, EditParams, Focus, ItemParams, RawRequestParams, Ui, Value,
+    Verdict, data_dir, joined_in_list, json, live, live_timeline, login, messages, p,
+    send_text_with_txn, start, tokio,
 };
 use crate::support::{Proxy, Seen};
 
@@ -38,6 +38,9 @@ const ASKS_TO_WAIT: u8 = 6;
 /// edit is tried for.
 const ASKS_FOR_LONG: u8 = 7;
 
+/// Every message arrives, and its answer is lost; no sync gets through.
+const LOSES: u8 = 8;
+
 const ASKED: Duration = Duration::from_secs(25);
 
 struct Opened {
@@ -46,6 +49,8 @@ struct Opened {
     how: Arc<AtomicU8>,
     /// The path of every message, a try each.
     tries: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The path of every redaction.
+    redactions: Arc<std::sync::Mutex<Vec<String>>>,
     timeline: u32,
     room_id: String,
     backend: dirac_core::Backend,
@@ -61,12 +66,31 @@ async fn opened(name: &str) -> Option<Opened> {
     };
     let how = Arc::new(AtomicU8::new(PASSES));
     let tries = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let redactions = Arc::new(std::sync::Mutex::new(Vec::new()));
     let proxy = Proxy::start(&homeserver, {
-        let (how, tries) = (how.clone(), tries.clone());
+        let (how, tries, redactions) = (how.clone(), tries.clone(), redactions.clone());
         move |seen: &Seen<'_>| {
             let send = seen.method == "PUT" && seen.path.contains("/send/");
             if send {
                 tries.lock().unwrap().push(seen.path.to_string());
+            }
+            if seen.method == "PUT" && seen.path.contains("/redact/") {
+                redactions.lock().unwrap().push(seen.path.to_string());
+            }
+            let lost = || {
+                let error = json!({ "errcode": "M_UNKNOWN", "error": "Bad gateway" });
+                (502, error)
+            };
+            if seen.path.ends_with("/sync") {
+                // One asked for before is lost as well.
+                let how = how.clone();
+                return Verdict::Edit(Box::new(move |status, body| {
+                    if how.load(SeqCst) == LOSES {
+                        lost()
+                    } else {
+                        (status, body)
+                    }
+                }));
             }
             let check = seen.method == "GET" && seen.path.contains("/state/m.room.encryption");
             let refusal = || {
@@ -87,6 +111,7 @@ async fn opened(name: &str) -> Option<Opened> {
             };
             match how.load(SeqCst) {
                 REFUSES if send => refusal(),
+                LOSES if send => Verdict::Edit(Box::new(move |_, _| lost())),
                 REFUSES_CHECKS if check => refusal(),
                 ASKS_TO_WAIT if send => {
                     how.store(PASSES, SeqCst);
@@ -129,6 +154,7 @@ async fn opened(name: &str) -> Option<Opened> {
         account,
         how,
         tries,
+        redactions,
         timeline,
         room_id,
         backend,
@@ -177,6 +203,26 @@ impl Opened {
             .await;
         eprintln!("{body}: {states:#?}");
         states
+    }
+
+    /// The message as the homeserver has it, by what it says.
+    async fn on_the_homeserver(&mut self, body: &str) -> Option<Value> {
+        let params = RawRequestParams {
+            method: "GET".to_owned(),
+            path: format!("/_matrix/client/v3/rooms/{}/messages", self.room_id),
+            query: Some(vec![
+                ("dir".to_owned(), "b".to_owned()),
+                ("limit".to_owned(), "30".to_owned()),
+            ]),
+            body: None,
+        };
+        let page = self
+            .ui
+            .request::<p::RawRequest>(Some(&self.account), params)
+            .await;
+        let events = page["chunk"].as_array().unwrap();
+        let said = |event: &&Value| event["content"]["body"] == body;
+        events.iter().find(said).cloned()
     }
 
     async fn close(self) {
@@ -588,5 +634,147 @@ async fn a_refused_edit_says_so_on_its_message() {
     open.how.store(PASSES, SeqCst);
     open.send("behind it").await;
     open.follow("behind it", |_| {}, |_| false).await;
+    open.close().await;
+}
+
+/// A message deleted while it waits for its next try is not sent again. One
+/// that had arrived, with its answer lost, never shows again, and is deleted
+/// on the homeserver once a sync brings it; one that had not is not heard of
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_message_whose_answer_was_lost_is_deleted_for_everybody() {
+    let Some(mut open) = opened("deleted").await else {
+        return;
+    };
+    let account = open.account.clone();
+    for (how, body, next) in [
+        (LOSES, "in the wrong room", "after it"),
+        (BREAKS, "never there", "after that"),
+    ] {
+        open.how.store(how, SeqCst);
+        open.send(body).await;
+        open.follow(body, |_| {}, |state| is(state, "waiting"))
+            .await;
+        // One that is being tried right then is not taken back.
+        loop {
+            let item = row(&open.ui.replica(open.timeline).list, body).unwrap();
+            assert!(!item["eventId"].is_string(), "{item:#?}");
+            let params = ItemParams {
+                room_id: open.room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id: item["id"].as_str().unwrap().to_owned(),
+            };
+            let taken = open
+                .ui
+                .request::<p::TimelineCancel>(Some(&account), params)
+                .await;
+            if taken.cancelled {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let tried = open.tries.lock().unwrap().len();
+        let there = open.on_the_homeserver(body).await;
+        assert_eq!(there.is_some(), how == LOSES, "{there:#?}");
+        assert!(open.redactions.lock().unwrap().is_empty() || how == BREAKS);
+
+        let timeline = open.timeline;
+        open.ui
+            .until_within(Duration::from_secs(60), "the message to be gone", |ui| {
+                row(&ui.replica(timeline).list, body)
+                    .is_none()
+                    .then_some(())
+            })
+            .await;
+        open.how.store(PASSES, SeqCst);
+        open.send(next).await;
+        let mut came_back = false;
+        let redactions = open.redactions.clone();
+        open.ui
+            .until_within(Duration::from_secs(120), "the next message", |ui| {
+                let list = &ui.replica(timeline).list;
+                came_back |= row(list, body).is_some();
+                let sent = row(list, next).is_some_and(|item| item["eventId"].is_string());
+                (sent && !redactions.lock().unwrap().is_empty()).then_some(())
+            })
+            .await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let list = &open.ui.replica(timeline).list;
+        assert!(!came_back && row(list, body).is_none(), "{list:#?}");
+        if let Some(event) = there {
+            let id = event["event_id"].as_str().unwrap();
+            assert!(!list.iter().any(|item| item["eventId"] == id), "{list:#?}");
+        }
+        assert!(open.on_the_homeserver(body).await.is_none());
+        // Once, for the one that had arrived.
+        assert_eq!(open.redactions.lock().unwrap().len(), 1);
+        // The next message alone.
+        assert_eq!(open.tries.lock().unwrap().len(), tried + 1);
+    }
+    open.close().await;
+}
+
+/// A message whose answer was lost is edited while it waits for its next try.
+/// The sync then brings it as it was first sent, before the edit can go out: it
+/// reads as edited all along, and is edited on the homeserver in the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_edited_after_a_lost_answer_never_reads_as_before() {
+    let Some(mut open) = opened("lost-edit").await else {
+        return;
+    };
+    let (account, timeline) = (open.account.clone(), open.timeline);
+    let (before, after) = ("we go by trian", "we go by train");
+    open.how.store(LOSES, SeqCst);
+    open.send(before).await;
+    open.follow(before, |_| {}, |state| is(state, "waiting"))
+        .await;
+    let item = row(&open.ui.replica(timeline).list, before).unwrap();
+    assert!(!item["eventId"].is_string(), "{item:#?}");
+    let edit = EditParams {
+        room_id: open.room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        item_id: item["id"].as_str().unwrap().to_owned(),
+        content: json!({ "msgtype": "m.text", "body": after }),
+        mentions: None,
+        edit_id: None,
+    };
+    open.ui
+        .request::<p::TimelineEdit>(Some(&account), edit)
+        .await;
+
+    // The sync gets through, and no message does.
+    open.how.store(BREAKS, SeqCst);
+    let mut edited = false;
+    let mut went_back = false;
+    let mut watch = |list: &[Value]| {
+        let now = row(list, after);
+        edited |= now.is_some();
+        went_back |= edited && (now.is_none() || row(list, before).is_some());
+        assert!(!went_back, "{list:#?}");
+        now.is_some_and(|item| item["eventId"].is_string())
+    };
+    let wait = Duration::from_secs(120);
+    open.ui
+        .until_within(wait, "the message as the homeserver has it", |ui| {
+            watch(&ui.replica(timeline).list).then_some(())
+        })
+        .await;
+    let there = format!("* {after}");
+    assert!(open.on_the_homeserver(&there).await.is_none());
+    open.how.store(PASSES, SeqCst);
+    while open.on_the_homeserver(&there).await.is_none() {
+        watch(&open.ui.replica(timeline).list);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    open.ui
+        .until_within(wait, "the edit to be sent", |ui| {
+            let list = &ui.replica(timeline).list;
+            watch(list);
+            let item = row(list, after)?;
+            (item["edited"] == true && item["sendState"].is_null()).then_some(())
+        })
+        .await;
     open.close().await;
 }

@@ -9,11 +9,12 @@ import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
-import { memberName, useMember } from '../../hooks/useMembers';
+import { memberName, memberNameWithId, useMember } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { mDirectAtom } from '../../state/mDirectList';
 import { UserAvatar } from '../../components/user-avatar';
+import { IdBeside } from '../../components/user-id';
 import { useNotifiesHere } from '../../state/hooks/notifiesHere';
 import { notificationPermission } from '../../utils/dom';
 import {
@@ -118,7 +119,8 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
 
   const name = memberName(member, sender);
   const inOtherCall = callEmbed !== undefined && callEmbed.roomId !== roomId;
-  const title = direct || !room ? name : `${nameInWords(name)} in ${nameInWords(room.name)}`;
+  const caller = memberNameWithId(member, sender);
+  const title = direct || !room ? caller : `${nameInWords(caller)} in ${nameInWords(room.name)}`;
   useRinging(useAccount(), ring, title);
 
   // The answer names the ring: the backend refuses it once that call is
@@ -149,7 +151,7 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
   });
 
   return (
-    <div className={css.IncomingCall} role="alertdialog" aria-label={`Call from ${name}`}>
+    <div className={css.IncomingCall} role="alertdialog" aria-label={`Call from ${caller}`}>
       <Box gap="300" alignItems="Center">
         <Avatar size="300">
           <UserAvatar
@@ -159,10 +161,11 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
             renderFallback={() => <Icon size="200" src={Icons.User} filled />}
           />
         </Avatar>
-        <Box grow="Yes" direction="Column">
+        <Box grow="Yes" direction="Column" style={{ minWidth: 0 }}>
           <Text size="H5" truncate>
             {name}
           </Text>
+          {member?.nameAmbiguous && <IdBeside userId={sender} />}
           <Text size="T200" priority="300" truncate>
             {ring.intent === 'video' ? 'Video call' : 'Call'}
             {!direct && room ? ` in ${room.name}` : ''}

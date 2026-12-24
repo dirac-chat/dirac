@@ -9,7 +9,7 @@ import { UserAvatar } from '../../components/user-avatar';
 import { useSetting } from '../../state/preferences';
 import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { useAccount, useStreamList } from '../../../backend/hooks';
-import { memberName, useMembersOf } from '../../hooks/useMembers';
+import { memberNameWithId, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 
 const FOLLOWING_AVATAR_LIMIT = 16;
@@ -61,7 +61,7 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
       const member = memberOf(readerId);
       return {
         readerId,
-        name: memberName(member, readerId),
+        name: memberNameWithId(member, readerId),
         avatarUrl: mediaUrl(member?.avatarUrl, 32),
       };
     });

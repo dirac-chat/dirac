@@ -14,6 +14,7 @@ import React, {
 import { FocusTrap } from 'focus-trap-react';
 import { Chip, Icon, IconButton, Icons, Menu, Text, toRem } from 'folds';
 import { PopOut } from '../../../components/popout';
+import { IdBeside } from '../../../components/user-id';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -262,6 +263,8 @@ export const useChoice = (
 export type InField = {
   key: string;
   name: string;
+  /** Of somebody whose name does not tell who it is: beside it. */
+  userId?: string;
   picture?: ReactNode;
   /** The picture says it all. */
   bare?: boolean;
@@ -331,9 +334,10 @@ export function PickField({
               {one.name}
             </Text>
           )}
+          {one.userId && <IdBeside userId={one.userId} />}
           <button
             type="button"
-            aria-label={`Remove ${one.name}`}
+            aria-label={`Remove ${one.userId ? `${one.name} (${one.userId})` : one.name}`}
             className={css.OutOfField}
             onClick={() => {
               onOut?.(one.key);

@@ -59,9 +59,9 @@ export const historyShareState = (
   userId: string
 ): HistoryShareState | undefined => entries.get(keyOf(account, roomId, userId))?.state;
 
-/** Whether the keys are where they can go: Try Again has nothing to add. */
+/** Whether Try Again has nothing to add: the keys are where they can go, or can go no more. */
 export const historyShareDone = (share: HistoryShare): boolean =>
-  share.t === 'sent' || share.t === 'noKeys';
+  share.t === 'sent' || share.t === 'noKeys' || share.t === 'tooLate';
 
 /**
  * Sends an invite through `invite`, which answers what became of the keys,
@@ -98,16 +98,20 @@ const reasonOf = (error: unknown): string =>
  * Sends the keys again through `share`, when the first share did not
  * complete (it failed, or went to some devices only). A Try Again started
  * while another is on its way supersedes it: whichever finishes, only the
- * newest attempt's answer is kept.
+ * newest attempt's answer is kept. `shown`: what the page says of them by
+ * now, where it knows that otherwise than from this session.
  */
 export const shareHistoryAgain = async (
   account: string,
   roomId: string,
   userId: string,
-  share: () => Promise<HistoryShare>
+  share: () => Promise<HistoryShare>,
+  shown?: HistoryShare
 ): Promise<void> => {
   const key = keyOf(account, roomId, userId);
-  const current = entries.get(key)?.state;
+  const current: HistoryShareState | undefined = shown
+    ? { status: 'done', share: shown }
+    : entries.get(key)?.state;
   if (!current || (current.status === 'done' && historyShareDone(current.share))) return;
   const attempt = begin(key, { status: 'sharing', share: current.share });
   let next: HistoryShare;
@@ -138,7 +142,10 @@ onSignInsChanged(({ ended }) => ended.forEach(({ account }) => forgetHistoryShar
 
 const deviceCount = (devices: number): string => (devices === 1 ? 'one' : `${devices}`);
 
-/** What the page says about `share` for the invitee `userId`: what is known, no more. */
+/**
+ * What the page says about `share` for the invitee `userId`, their ID or what
+ * they are called: what is known, no more.
+ */
 export const historyShareText = (share: HistoryShare, userId: string): string => {
   switch (share.t) {
     case 'sent':
@@ -153,6 +160,10 @@ export const historyShareText = (share: HistoryShare, userId: string): string =>
       )} of ${userId}'s devices, then sending stopped: ${
         share.error
       }. Try again to send them to all of them.`;
+    case 'identityReplaced':
+      return `Dirac sent the invite but hasn’t shared earlier messages. Verify ${userId}’s new identity to share them. Send Anyway marks them as unverified in every room and may also share pending messages, history from other rooms and call keys. Share within 7 days of the invite and no later than 24 hours after they join.`;
+    case 'tooLate':
+      return `${userId} joined at least 24 hours ago. It’s too late to share earlier messages through this invite.`;
     default:
       return `The keys of the room's earlier messages could not be sent to ${userId}: ${share.error}`;
   }

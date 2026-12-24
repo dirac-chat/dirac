@@ -696,10 +696,13 @@ check('Members: a press opens the profile, and Escape closes that alone', async 
   const { page, settings, done } = await open(view, { at: at(ASTRO, 'members') });
   await inWorld(
     page,
-    `world.backend.handle('user.rooms', () => ({ shared: [] }));
-     world.backend.value('userVerification', { userId: value }, null);
-     world.backend.keyed('presence', { users: [value] }, []);`,
-    '@nova:sky.example'
+    `const [room, nova] = value;
+     world.backend.handle('user.rooms', () => ({ shared: [] }));
+     world.backend.value('userVerification', { userId: nova }, null);
+     world.backend.value('replacedPeople', { roomId: room }, []);
+     world.backend.value('heldHistory', { roomId: room }, []);
+     world.backend.keyed('presence', { users: [nova] }, []);`,
+    [ASTRO, '@nova:sky.example']
   );
   const nova = settings.getByRole('button', { name: /^Nova/ });
   await nova.click();
@@ -723,6 +726,8 @@ check('Members: a card opened here acts as the account whose settings these are'
      world.rooms.arrive(room, [{ userId: nova, displayName: 'Nova' }]);
      world.backend.handle('user.rooms', () => ({ shared: [] }));
      world.backend.value('userVerification', { userId: nova }, null, who);
+     world.backend.value('replacedPeople', { roomId: room }, [], who);
+     world.backend.value('heldHistory', { roomId: room }, [], who);
      world.backend.keyed('presence', { users: [nova] }, [], who);`,
     [BRIEFS, STUDIO, '@nova:sky.example']
   );

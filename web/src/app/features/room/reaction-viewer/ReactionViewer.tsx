@@ -18,6 +18,7 @@ import * as css from './ReactionViewer.css';
 import { Reaction } from '../../../components/message';
 import { getHexcodeForEmoji, getShortcodeFor } from '../../../plugins/emoji';
 import { UserAvatar } from '../../../components/user-avatar';
+import { NameOverId } from '../../../components/user-id';
 import { EmojiPreview } from '../../../components/EmojiPreview';
 import { EventItem, ReactionGroup } from '../../../../backend/protocol.gen';
 import { memberName, useMembersOf } from '../../../hooks/useMembers';
@@ -155,11 +156,7 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
                         </Avatar>
                       }
                     >
-                      <Box grow="Yes">
-                        <Text size="T400" truncate>
-                          {name}
-                        </Text>
-                      </Box>
+                      <NameOverId name={name} userId={senderId} shared={!!member?.nameAmbiguous} />
                     </MenuItem>
                   );
                 })}

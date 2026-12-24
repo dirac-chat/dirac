@@ -1,7 +1,7 @@
 import React, { ReactNode } from 'react';
 import { IconSrc, Icons } from 'folds';
 import { EventBody } from '../../../backend/protocol.gen';
-import { userIdName } from '../../hooks/useMembers';
+import { nameWithId, userIdName } from '../../hooks/useMembers';
 
 export type ParsedMemberEvent = {
   icon: IconSrc;
@@ -21,14 +21,20 @@ const field = (content: unknown, key: string): string | undefined =>
 
 /**
  * Says what a membership change did. `senderName` is who made the change,
- * which is someone else for invites, kicks and bans.
+ * which is someone else for invites, kicks and bans; `shared` whether the name
+ * of whom it was made to does not tell who they are (`Member.nameAmbiguous`).
  */
-export const parseMembership = (body: MembershipBody, senderName: string): ParsedMemberEvent => {
+export const parseMembership = (
+  body: MembershipBody,
+  senderName: string,
+  shared = false
+): ParsedMemberEvent => {
   // A leave carries no name of its own; the state it replaced does.
-  const userName =
+  const called =
     field(body.content, 'displayname') ??
     field(body.prevContent, 'displayname') ??
     userIdName(body.userId);
+  const userName = nameWithId(called, body.userId, shared);
   const reason = field(body.content, 'reason');
   const sender = <b>{senderName}</b>;
   const user = <b>{userName}</b>;
@@ -183,13 +189,18 @@ export const parseMembership = (body: MembershipBody, senderName: string): Parse
 
 /**
  * Says what a member changed about their own profile. `userName` is what the
- * member is called now.
+ * member is called now, and `shared` whether that does not tell who it is.
  */
-export const parseProfileChange = (body: ProfileBody, userName: string): ParsedMemberEvent => {
+export const parseProfileChange = (
+  body: ProfileBody,
+  userName: string,
+  shared = false
+): ParsedMemberEvent => {
   const fallback = userName || userIdName(body.userId);
 
   if (body.displayName) {
-    const previous = text(body.displayName.old) ?? userIdName(body.userId);
+    const called = text(body.displayName.old) ?? userIdName(body.userId);
+    const previous = nameWithId(called, body.userId, shared);
     const next = text(body.displayName.new);
     return {
       icon: Icons.Mention,

@@ -26,14 +26,14 @@ const FAILED: Record<DroppedSendKind, { here: string; elsewhere: string }> = {
 
 /** What the user reads about it: under the message (`here`), or anywhere. */
 export const droppedText = (
-  { what, gaveUp }: Pick<DroppedSend, 'what' | 'gaveUp'>,
+  { what, gaveUp, identityReplaced }: Pick<DroppedSend, 'what' | 'gaveUp' | 'identityReplaced'>,
   here: boolean
-): string =>
-  `${FAILED[what][here ? 'here' : 'elsewhere']}: ${
-    gaveUp
-      ? 'your homeserver did not take it for seven days, and Dirac gave up'
-      : 'your homeserver refused it'
-  }.`;
+): string => {
+  let why = 'your homeserver refused it';
+  if (gaveUp) why = 'your homeserver did not take it for seven days, and Dirac gave up';
+  if (identityReplaced) why = 'someone’s identity changed. Try again after verifying them';
+  return `${FAILED[what][here ? 'here' : 'elsewhere']}: ${why}.`;
+};
 
 const keyOf = (signIn: string) => `dirac.droppedTold.${signIn}`;
 

@@ -119,6 +119,10 @@ export const MessageOptionsBar = style([
 // never forces a Message re-render either. `display: none` (not
 // `visibility`) so it takes no space in the flex row when hidden, matching
 // the previous not-rendered-at-all behavior.
+/** A name with the ID beside it: both give way, the ID first. */
+export const SharedName = style({ minWidth: 0 });
+export const NameBesideId = style({ flexShrink: 0, maxWidth: '60%' });
+
 export const MessageHoverSenderId = style({
   display: 'none',
   alignItems: 'baseline',

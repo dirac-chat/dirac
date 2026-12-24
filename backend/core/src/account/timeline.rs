@@ -3255,6 +3255,9 @@ impl Active {
     /// and answered with what the homeserver said; it is not shown before
     /// the homeserver has it.
     ///
+    /// Where the user has to say something about somebody's identity first
+    /// (`replaced`), it waits in the queue, as a message does.
+    ///
     /// One still on its way is edited in the send queue, which keeps the
     /// edit across restarts, and answered at once: the message shows the
     /// edit from then on. Not sent yet, it goes out as edited; being sent,
@@ -3312,7 +3315,7 @@ impl Active {
             self.timelines.remember(txn_id.as_str(), content.clone());
             let replaced = async {
                 handle
-                    .edit_raw_unless_being_sent(to_raw(&content)?, event_type.clone())
+                    .edit_raw_in_place(to_raw(&content)?, event_type.clone())
                     .await
                     .map_err(queue_error)
             }
@@ -3393,47 +3396,26 @@ impl Active {
         );
 
         // An earlier edit the send queue holds is not overtaken: this one
-        // goes behind it, and shows at once as that one does.
+        // goes behind it, and shows at once as that one does. So does one
+        // that waits for the user's word on somebody's identity: the message
+        // says so there, with what the user can do.
         let current = self.find(&timeline, &params.item_id).await.ok();
         if current
             .as_ref()
             .is_some_and(|item| self.timelines.queued_edit(item, None).is_some())
+            || !self.replaced_in(timeline.room()).await?.is_empty()
         {
             let _queueing = self.queue_gate.queueing().await?;
             cancel.check()?;
-            // Known before the queue has it, as above.
-            let edited = EditTarget::Event(target.to_string());
-            let earlier = self.timelines.queued_edit_of(&edited);
-            let known = edits_known_here(timeline.room(), target.as_str()).await;
-            self.timelines
-                .queue_edit(edited.clone(), None, params.content.clone(), known.clone());
-            let queued = async {
-                timeline
-                    .room()
-                    .send_queue()
-                    .send_raw(to_raw(&replacement)?, event_type)
-                    .await
-                    .map_err(|e| BackendError::internal(format!("queueing the edit: {e}")))
-            }
-            .await;
-            match queued {
-                Ok(handle) => {
-                    self.timelines.queue_edit(
-                        edited,
-                        Some(handle.transaction_id().to_string()),
-                        params.content,
-                        known,
-                    );
-                    return Ok(Edited { event_id: None });
-                }
-                Err(error) => {
-                    self.timelines.forget_queued_edit(&edited);
-                    if let Some(earlier) = earlier {
-                        self.timelines.restore_queued_edit(earlier);
-                    }
-                    return Err(error);
-                }
-            }
+            return self
+                .queue_edit_of_sent(
+                    &timeline,
+                    &target,
+                    &event_type,
+                    &replacement,
+                    params.content,
+                )
+                .await;
         }
 
         // Like the queue, sent only after this run's first sync: the room may
@@ -3499,6 +3481,20 @@ impl Active {
                 }
                 Err(error) => error,
             };
+            if super::send_queue::waits_for_identity(&error) {
+                // Found while it was on its way.
+                let _queueing = self.queue_gate.queueing().await?;
+                cancel.check()?;
+                return self
+                    .queue_edit_of_sent(
+                        &timeline,
+                        &target,
+                        &event_type,
+                        &replacement,
+                        params.content,
+                    )
+                    .await;
+            }
             let not_sent = match &error {
                 matrix_sdk::Error::EncryptionHeld(hold) => hold.is_recoverable(),
                 matrix_sdk::Error::RoomKeyRecipientsUnsettled => true,
@@ -3535,6 +3531,51 @@ impl Active {
                     cancel.check()?;
                 }
                 None => return Err(error).context("sending the edit"),
+            }
+        }
+    }
+
+    /// Puts an edit of a message the homeserver has into the send queue,
+    /// which the caller holds open: `replacement` is what is sent, `content`
+    /// what the message shows from then on.
+    async fn queue_edit_of_sent(
+        &self,
+        timeline: &SdkTimeline,
+        target: &matrix_sdk::ruma::EventId,
+        event_type: &str,
+        replacement: &Value,
+        content: Value,
+    ) -> Result<Edited> {
+        let raw = serde_json::value::to_raw_value(replacement)
+            .map(Raw::from_json)
+            .context("the content")?;
+        // Known before the queue has it: the update it sends may show the
+        // message again before the call returns.
+        let edited = EditTarget::Event(target.to_string());
+        let earlier = self.timelines.queued_edit_of(&edited);
+        let known = edits_known_here(timeline.room(), target.as_str()).await;
+        self.timelines
+            .queue_edit(edited.clone(), None, content.clone(), known.clone());
+        let queued = timeline
+            .room()
+            .send_queue()
+            .send_raw(raw, event_type.to_owned())
+            .await;
+        match queued {
+            Ok(handle) => {
+                let transaction_id = handle.transaction_id().to_string();
+                self.timelines
+                    .queue_edit(edited, Some(transaction_id), content, known);
+                Ok(Edited { event_id: None })
+            }
+            Err(error) => {
+                self.timelines.forget_queued_edit(&edited);
+                if let Some(earlier) = earlier {
+                    self.timelines.restore_queued_edit(earlier);
+                }
+                Err(BackendError::internal(format!(
+                    "queueing the edit: {error}"
+                )))
             }
         }
     }

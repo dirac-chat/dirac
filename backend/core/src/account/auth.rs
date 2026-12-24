@@ -3925,6 +3925,7 @@ impl Inner {
             unreachable: eyeball::SharedObservable::new(None),
             reach: eyeball::SharedObservable::new(super::stall::Reach::Well),
             queue_gate: Default::default(),
+            held_history: Default::default(),
             encryption_writes: Default::default(),
             restoring: Default::default(),
             presence: Default::default(),
@@ -4009,7 +4010,7 @@ impl Inner {
             };
             active.timelines.queue_edit(target, request, content, known);
         }
-        for (txn_id, _) in queued.held_by.values().flatten() {
+        for (txn_id, ..) in queued.held_by.values().flatten() {
             active.timelines.queued_edit_failed(txn_id.as_str(), true);
         }
         active.queue_gate.waits.hold_only(queued.held_by);
@@ -4350,6 +4351,10 @@ impl Inner {
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
+        active.keep(spawn(super::replaced::release_held(active.clone())));
+        active.keep(spawn(super::held_history::share_held_history(
+            active.clone(),
+        )));
         active.keep(spawn(super::send_queue::finish_encryption_writes(
             active.clone(),
         )));

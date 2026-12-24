@@ -59,6 +59,7 @@ mod prefetch_links;
 mod presence;
 pub use presence::set_in_background;
 pub use stall::came_back;
+mod held_history;
 mod profile;
 pub(crate) mod pushed;
 #[cfg(not(target_family = "wasm"))]
@@ -68,6 +69,7 @@ mod raw;
 mod readers;
 mod recency;
 mod reconcile;
+mod replaced;
 mod replies;
 mod rings;
 mod room;
@@ -123,9 +125,9 @@ use dirac_protocol::{
     SettingsOffer, SettingsSet, Subscribe, ThreadsMore, TimelineCancel, TimelineCancelEdit,
     TimelineEdit, TimelineFillGap, TimelineMarkRead, TimelinePaginate, TimelineReact,
     TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed,
-    UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept,
-    VerificationCancel, VerificationConfirm, VerificationRequest, VerificationRequestUser,
-    VerificationScan, VerificationStartSas,
+    UserGiveUpVerification, UserIgnore, UserNamesShared, UserRoomsOf, UserUnignore,
+    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, Attention, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -419,6 +421,8 @@ pub(crate) struct Active {
     pub reach: SharedObservable<stall::Reach>,
     /// What may start the send queue, and what may add to it.
     pub queue_gate: Arc<send_queue::Gate>,
+    /// The history keys that wait for somebody's identity.
+    held_history: held_history::HeldHistory,
     /// Wakes `send_queue::finish_encryption_writes` when a write of a room's
     /// encryption may not have arrived.
     pub encryption_writes: tokio::sync::Notify,
@@ -2684,6 +2688,9 @@ impl Inner {
                 active.keep_profile(self).await;
                 reply::<ProfileSetAvatar>(())
             }),
+            Request::UserNamesShared(p) => op!(reply::<UserNamesShared>(
+                self.bound(bound).await?.names_shared(p).await?
+            )),
             Request::UserRoomsOf(p) => op!(reply::<UserRoomsOf>(
                 self.bound(bound).await?.user_rooms(p).await?
             )),
@@ -2692,6 +2699,9 @@ impl Inner {
             )),
             Request::UserUnignore(p) => op!(reply::<UserUnignore>(
                 self.bound(bound).await?.ignore(p, false).await?
+            )),
+            Request::UserGiveUpVerification(p) => op!(reply::<UserGiveUpVerification>(
+                self.bound(bound).await?.give_up_verification(p).await?
             )),
             Request::HomeserverFeaturesOf(_) => op!(reply::<HomeserverFeaturesOf>(
                 self.bound(bound).await?.homeserver_features().await?
@@ -2773,6 +2783,10 @@ impl Inner {
             Subscribe::UserVerificationStream(p) => {
                 work(move || active.user_verification_stream(p, emitter))
             }
+            Subscribe::ReplacedPeopleStream(p) => {
+                work(move || active.replaced_people_stream(p, emitter))
+            }
+            Subscribe::HeldHistoryStream(p) => work(move || active.held_history_stream(p, emitter)),
             Subscribe::UserRoomsStream(p) => work(move || active.user_rooms_stream(p, emitter)),
             Subscribe::ReadersStream(p) => work(move || active.readers_stream(p, emitter)),
             Subscribe::SettingsStream(_) => work(move || active.settings_stream(emitter)),

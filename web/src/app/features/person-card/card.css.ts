@@ -228,6 +228,14 @@ export const Address = style({
   },
 });
 
+export const SameName = style({
+  margin: 0,
+  paddingTop: toRem(3),
+  fontSize: toRem(12),
+  lineHeight: toRem(18),
+  overflowWrap: 'anywhere',
+});
+
 export const Status = style({
   margin: 0,
   paddingTop: toRem(3),
@@ -259,6 +267,9 @@ export const Notice = style({
   borderRadius: toRem(9),
   backgroundColor: faint,
   selectors: {
+    '&[data-tone=warning]': {
+      backgroundColor: `color-mix(in srgb, ${color.Warning.Main} 14%, transparent)`,
+    },
     '&[data-tone=critical]': {
       backgroundColor: `color-mix(in srgb, ${color.Critical.Main} 14%, transparent)`,
     },

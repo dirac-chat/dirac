@@ -275,8 +275,16 @@ pub struct Member {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub power_level: Option<i64>,
-    /// Another member has the same display name.
+    /// The name does not say who this is: another member who is in the room,
+    /// invited or asking to join has the same one or one that looks the same
+    /// (`same_name`), or it looks like a user ID.
     pub name_ambiguous: bool,
+    /// For those who share a name: the first of them by user ID, the same
+    /// for each, so that the others are found by it. Absent where nobody
+    /// else has the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub same_name: Option<String>,
     pub ignored: bool,
     /// Who set the membership, when it was someone other than the member:
     /// for a member who left, the one who removed them (a kick, as long as
@@ -571,8 +579,9 @@ pub struct InviteResult {
 
 /// What became of the keys of a room's encrypted history sent to a user, by
 /// `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
-/// `room.shareHistory` tries the others again.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// `room.shareHistory` tries the others again, but for `tooLate`, and has what
+/// became of keys that waited (`identityReplaced`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", ts(export))]
@@ -589,6 +598,27 @@ pub enum HistoryShare {
     /// Nothing was sent: why ("none of their devices can receive the keys",
     /// "the user is neither invited to nor in the room", ...).
     Failed { error: String },
+    /// The user verified this person by hand, and they have another identity
+    /// since: nothing was sent. The keys go by themselves once the person is
+    /// verified again or their verification given up
+    /// (`user.giveUpVerification`); `heldHistory` has for whom they wait.
+    IdentityReplaced,
+    /// Nothing was sent, and nothing can be any more: the user joined the room
+    /// more than a day ago, and no device of theirs takes the keys now.
+    TooLate,
+}
+
+/// Somebody whose keys of a room's history waited for the user's word on their
+/// identity (`heldHistory`), and where they stand: `identityReplaced` while
+/// they wait, `failed` or `sentInPart` between two tries once the user
+/// decided, `tooLate` for a while where that came too late. Once the keys went
+/// the person is no longer listed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HeldHistory {
+    pub user_id: String,
+    pub share: HistoryShare,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -703,6 +733,18 @@ pub struct RoomStates {
 #[serde(rename_all = "camelCase")]
 pub struct UserParams {
     pub user_id: String,
+}
+
+/// People as they are shown together, by the names shown.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NamesSharedParams {
+    /// The room whose members they are among, if they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub room_id: Option<String>,
+    pub people: Vec<UserRef>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

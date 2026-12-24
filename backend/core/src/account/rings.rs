@@ -895,7 +895,14 @@ impl Active {
         // The ring stops once the homeserver has the decline: until then
         // the caller and the account's other devices go on ringing, so this
         // one does too.
-        room.send(content).await.context("sending the decline")?;
+        if let Err(error) = room.send(content).await {
+            if !super::send_queue::waits_for_identity(&error) {
+                return Err(error).context("sending the decline");
+            }
+            // Nothing encrypted goes to the caller, not even this: the ring
+            // stops here, and at the caller's by itself.
+            tracing::info!("declined here alone: the caller has another identity");
+        }
         self.rings.decline(event_id.to_owned());
         self.rings
             .accepted

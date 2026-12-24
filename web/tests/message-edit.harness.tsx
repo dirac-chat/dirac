@@ -133,6 +133,7 @@ const withComposer = scenario.has('composer');
 backend.value('accountData', { type: 'm.ignored_user_list' }, null);
 // Who spoke lately, which orders the suggestions for a mention: nobody.
 backend.value('mentionRecency', { roomId }, []);
+backend.value('replacedPeople', { roomId }, []);
 // `?touch` mounts the composer of a phone (the suite gives the page a phone's
 // user agent), editing the message in place.
 const touch = scenario.has('touch');

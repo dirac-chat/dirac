@@ -168,6 +168,8 @@ export class ExploreWorld {
     backend.keyed('typingRooms', {}, []);
     backend.value('ownPresence', {}, { presence: 'online', disabled: false, untold: false });
     backend.onStream('typing', () => new ValueFixture<'typing'>(backend, []));
+    backend.onStream('replacedPeople', () => new ValueFixture<'replacedPeople'>(backend, []));
+    backend.onStream('heldHistory', () => new ValueFixture<'heldHistory'>(backend, []));
     backend.onStream('presence', () => new KeyedFixture<'presence'>(backend, 'userId', []));
     backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
     backend.onStream('threads', () => new KeyedFixture<'threads'>(backend, 'rootId', []));

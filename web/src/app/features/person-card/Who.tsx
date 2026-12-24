@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { ReactNode, useEffect, useState } from 'react';
 import classNames from 'classnames';
 import { Avatar, Icon, Icons, Text, Tooltip, TooltipProvider } from 'folds';
 import { PresenceDot } from '../../components/presence-dot';
@@ -61,6 +61,7 @@ export function Who({
   presence,
   verified,
   nameId,
+  sameName,
 }: {
   userId: string;
   name: string;
@@ -69,6 +70,8 @@ export function Who({
   verified: boolean;
   /** Names the card by the name on it. */
   nameId: string;
+  /** Who else here has the name. */
+  sameName?: ReactNode;
 }) {
   const [viewed, setViewed] = useState(false);
   const color = useNameColor(undefined, picture);
@@ -109,6 +112,7 @@ export function Who({
           {verified && <VerifiedShield />}
         </h2>
         <Address userId={userId} />
+        {sameName}
         {presence?.status && (
           <p dir="auto" className={classNames(css.Status, OwnDirection)}>
             {presence.status}

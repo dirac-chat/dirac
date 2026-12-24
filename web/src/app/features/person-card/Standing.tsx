@@ -14,6 +14,7 @@ import type { Rights, Standing as RoomStanding } from './rules';
 import { useDoing } from './useDoing';
 import * as css from './card.css';
 import { nameInWords } from '../../utils/nameInWords';
+import { WHY } from '../replaced-identity';
 
 function Notice({
   title,
@@ -24,7 +25,7 @@ function Notice({
   children,
 }: {
   title: string;
-  tone?: 'critical';
+  tone?: 'critical' | 'warning';
   facts?: ReactNode;
   act?: ReactNode;
   problem?: string;
@@ -60,6 +61,22 @@ export function BlockedNotice({ onUnblock }: { onUnblock: () => Promise<unknown>
       act={
         <Act busy={busy} onClick={() => run(onUnblock)}>
           Unblock
+        </Act>
+      }
+    />
+  );
+}
+
+/** Somebody in the room whose identity is another than the one the user verified. */
+export function ReplacedNotice({ busy, onVerify }: { busy: boolean; onVerify: () => void }) {
+  return (
+    <Notice
+      title="The identity you verified has changed"
+      tone="warning"
+      facts={<Text size="T200">{WHY}</Text>}
+      act={
+        <Act busy={busy} onClick={onVerify}>
+          Verify Again
         </Act>
       }
     />
@@ -183,6 +200,7 @@ export function Standing({
   member,
   standing,
   rights,
+  replaced,
 }: {
   roomId: string;
   roomName: string;
@@ -190,6 +208,8 @@ export function Standing({
   member: Member | undefined;
   standing: RoomStanding;
   rights: Rights;
+  /** The card says already that they are to be verified again. */
+  replaced: boolean;
 }) {
   const command = useCommand();
   const { busy, problem, run } = useDoing(standing);
@@ -198,7 +218,7 @@ export function Standing({
   // Whether earlier messages went along with an invitation sent from here.
   const share = (
     <div className={css.Shared}>
-      <HistoryShareNotice roomId={roomId} userId={userId} />
+      <HistoryShareNotice roomId={roomId} userId={userId} verifyBeside={replaced} />
     </div>
   );
 

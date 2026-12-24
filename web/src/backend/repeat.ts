@@ -125,6 +125,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'room.mentions': 'read',
   'room.mention': 'read',
   'room.mentionNames': 'read',
+  'user.namesShared': 'read',
   'room.mentionsLoaded': 'read',
   'room.stopMentions': 'repeat',
   'room.warm': 'repeat',
@@ -206,6 +207,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   // It records when the user last gave input.
   'presence.inUse': 'repeat',
   'user.rooms': 'read',
+  'user.giveUpVerification': 'repeat',
   'user.ignore': 'repeat',
   'user.unignore': 'repeat',
   'homeserver.features': 'read',

@@ -694,6 +694,7 @@ impl Active {
             room_id,
             event_id: None,
             gave_up,
+            identity_replaced: false,
         };
         tell_dropped(self, lost);
     }

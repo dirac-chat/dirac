@@ -146,6 +146,7 @@ const people = few
     ];
 const members = backend.keyed('members', { roomId }, people);
 const recency = backend.value('mentionRecency', { roomId }, []);
+backend.value('replacedPeople', { roomId }, []);
 backend.value(
   'recentEmoji',
   {},

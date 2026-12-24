@@ -34,7 +34,7 @@ export function RelayUnreachableMessage({ port }: { port?: number }) {
 export function CallEndedNotice({ roomId }: { roomId: string }) {
   const callEmbed = useCallEmbed();
   const [refusal, setRefusal] = useAtom(callRefusedAtom);
-  if (callEmbed || refusal?.roomId !== roomId) return null;
+  if (callEmbed || refusal?.roomId !== roomId || refusal.reason === 'replaced') return null;
   const dismiss = (
     <Button size="300" variant="Secondary" fill="Soft" onClick={() => setRefusal(undefined)}>
       <Text size="B300">Dismiss</Text>

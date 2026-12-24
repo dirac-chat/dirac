@@ -1,6 +1,7 @@
 // An invented space with its rooms, for the harness pages of a space: every
 // room is kept as a homeserver keeps it, by its state events. What a page
 // writes is read back from there, and comes back in the streams.
+import { namesShared } from './namesShared';
 import type {
   AccountSummary,
   JsonValue,
@@ -151,6 +152,8 @@ export class SpaceWorld {
     backend.keyed('typingRooms', {}, []);
     backend.value('ownPresence', {}, { presence: 'online', disabled: false, untold: false });
     backend.onStream('typing', () => new ValueFixture<'typing'>(backend, []));
+    backend.onStream('replacedPeople', () => new ValueFixture<'replacedPeople'>(backend, []));
+    backend.onStream('heldHistory', () => new ValueFixture<'heldHistory'>(backend, []));
     backend.onStream('presence', () => new KeyedFixture<'presence'>(backend, 'userId', []));
     backend.onStream('room', ({ roomId }) => {
       const fixture = new ValueFixture<'room'>(backend, this.detailsOf(roomId));
@@ -686,6 +689,7 @@ export class SpaceWorld {
       this.change(roomId, { membership: 'left' });
       return null;
     });
+    backend.handle('user.namesShared', (params) => namesShared(params));
     backend.handle('room.via', () => [SERVER, 'sky.example']);
     backend.handle('account.setData', ({ type, content }) => {
       if (this.failing[type]) throw backendError('network', this.failing[type]);

@@ -808,9 +808,20 @@ commands! {
     "presence.inUse" => PresenceInUse(Empty) -> (), Account;
     /// The joined rooms this device knows a user to be in, or banned from.
     "user.rooms" => UserRoomsOf(UserParams) -> UserRooms, Account;
+    /// Whose name does not tell who they are, by user ID: another of them, or
+    /// a member this device knows of the room, has the same one or one that
+    /// looks the same, or it looks like a user ID (`Member::name_ambiguous`).
+    /// Asks the homeserver nothing.
+    "user.namesShared" => UserNamesShared(NamesSharedParams) -> Vec<String>, Account;
     /// Stops showing what these users send, invites included.
     "user.ignore" => UserIgnore(UsersParams) -> (), Account;
     "user.unignore" => UserUnignore(UsersParams) -> (), Account;
+
+    /// Gives up the verification of those of these users who have another
+    /// identity than the one the user verified by hand: they are then as if
+    /// never verified, until they are once more, and what was held for them
+    /// is sent (`replacedPeople`). Kept on this device alone.
+    "user.giveUpVerification" => UserGiveUpVerification(UsersParams) -> (), Account;
 
     /// What the homeserver offers, as its `/versions` answer says.
     "homeserver.features" => HomeserverFeaturesOf(Empty) -> HomeserverFeatures, Account;
@@ -893,6 +904,18 @@ streams! {
     /// it, again whenever the user's identity or the account's own changes,
     /// and when a verification is done.
     "userVerification" => UserVerificationStream(UserParams) -> Shape::Value, UserVerification, Account;
+    /// Those in an encrypted room whom the user verified by hand and whose
+    /// identity was replaced since, by user ID: nothing encrypted goes to the
+    /// room, and no call there is joined, until each is verified again or
+    /// their verification given up (`user.giveUpVerification`). Nobody where
+    /// only a device is new, or in a room that is not encrypted.
+    "replacedPeople" => ReplacedPeopleStream(RoomParams) -> Shape::Value, Vec<String>, Account;
+    /// For whom the keys of a room's history wait that were to go with an
+    /// invitation from this device, by user ID: those the user verified by
+    /// hand whose identity was replaced since, until each is verified again
+    /// or their verification given up. `room.shareHistory` then says what
+    /// became of them.
+    "heldHistory" => HeldHistoryStream(RoomParams) -> Shape::Value, Vec<HeldHistory>, Account;
     /// Where the account has met a user, as `user.rooms` reads it, again
     /// whenever a sync brings a membership of the user's or of the account's
     /// or a room the account left.

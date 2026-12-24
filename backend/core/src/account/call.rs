@@ -444,8 +444,11 @@ fn unchanged(
 /// removed: the member list is asked for first, and without it no key goes out
 /// (the bridge tries a key that could not go again). Where somebody only came,
 /// those stored as joined get the key, and the others once they are
-/// (`Active::learn_callers`). What it finds holds as long as [`unchanged`]
-/// says and none of the call memberships expires.
+/// (`Active::learn_callers`). Nobody gets one whose identity was replaced
+/// since the user verified it by hand, until the user decided (`replaced`): it
+/// waits in the bridge then, as for a device not in the call. What it finds
+/// holds as long as [`unchanged`] says, nobody's identity is replaced and none
+/// of the call memberships expires.
 fn in_call_now(
     active: Weak<Active>,
     room: matrix_sdk::Room,
@@ -479,8 +482,16 @@ fn in_call_now(
                 room.clone(),
                 &active.members_told,
             );
+            let identities_unchanged = active
+                .no_identity_replaced()
+                .await
+                .map_err(|error| error.message)?;
             // A store that cannot be read fails the send: nothing goes out,
             // and the widget is answered an error.
+            let replaced = active
+                .replaced_in(&room)
+                .await
+                .map_err(|error| error.message)?;
             let in_call = call_members::devices_listed(&room).await?;
             if !still_running(&calls, &id, &room, &place).await {
                 return Err("the call is over".to_owned());
@@ -493,10 +504,10 @@ fn in_call_now(
                         .iter()
                         .find(|known| known.user_id == *user && known.device_id == *device);
                     until = found.map_or(until, |known| until.min(known.expires_ts));
-                    found.is_some()
+                    found.is_some() && !replaced.contains(user)
                 })
                 .collect();
-            let still = Arc::new(move || now_ms() < until && unchanged());
+            let still = Arc::new(move || now_ms() < until && unchanged() && identities_unchanged());
             Ok(CheckedRecipients { devices, still })
         })
     })
@@ -589,6 +600,7 @@ impl Active {
             ));
         }
         let conn = emitter.connection();
+        self.may_call_everyone(&room).await?;
         // An answer, also a retry of one, only while the ring it answers is
         // that caller's call: never a plain join of whatever call is there.
         if let Some(ring) = &params.answering

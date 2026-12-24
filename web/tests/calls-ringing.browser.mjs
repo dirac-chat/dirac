@@ -48,6 +48,18 @@ await callSuite((check) => {
     assert.deepEqual(await call.calls('starts'), []);
   });
 
+  check('a caller whose name another has is told by the ID too', inHarbor, async (view, call) => {
+    await view.world('setMembers', ADA_CHAT, [
+      { userId: '@robin:example.org' },
+      { userId: ADA, nameAmbiguous: true },
+    ]);
+    await adaRings(call);
+    await view.sees(call.ring);
+    await eventually(() => call.ring.locator(`[data-id-beside="${ADA}"]`).count(), 1);
+    assert.equal(await call.ring.getAttribute('aria-label'), `Call from Ada Quill (${ADA})`);
+    await action(call, 'Decline').click();
+  });
+
   check('a ring is answered with voice', inHarbor, async (view, call) => {
     await adaRings(call);
     await action(call, 'Voice').click();

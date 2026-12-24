@@ -3,6 +3,7 @@ import { useAtomValue } from 'jotai';
 import { useCallEmbed } from '../hooks/useCallEmbed';
 import { callChatAtom } from '../state/callEmbed';
 import { CallStatus } from '../features/call-status';
+import { ReplacedWhileCalling } from '../features/replaced-identity';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { usePageCovered } from '../utils/pageCover';
@@ -22,5 +23,12 @@ export function CallStatusRenderer() {
   const callShows = callEmbed.roomId === selectedRoom && !covered && !chat;
   if (screenSize === ScreenSize.Mobile && callShows) return null;
 
-  return <CallStatus callEmbed={callEmbed} />;
+  // The call's own screen says it above its buttons, also beside its chat.
+  const own = callEmbed.roomId === selectedRoom && !covered && screenSize !== ScreenSize.Mobile;
+  return (
+    <>
+      {!own && <ReplacedWhileCalling roomId={callEmbed.roomId} />}
+      <CallStatus callEmbed={callEmbed} />
+    </>
+  );
 }

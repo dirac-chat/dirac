@@ -76,7 +76,7 @@ import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { InvitePeople } from '../invite-people';
 import { StackedAvatar } from '../../components/stacked-avatar';
 import { UserAvatar } from '../../components/user-avatar';
-import { memberName, useMembersOf } from '../../hooks/useMembers';
+import { memberNameWithId, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
 import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
@@ -314,7 +314,7 @@ function CallActivity({
       <Box as="span" className={css.CallAvatarStack}>
         {visible.map((userId) => {
           const member = lookup(userId);
-          const name = memberName(member, userId);
+          const name = memberNameWithId(member, userId);
           return (
             <StackedAvatar key={userId} size="200" variant="Background" radii="Pill" title={name}>
               <UserAvatar

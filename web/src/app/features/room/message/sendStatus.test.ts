@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { SendFailure, SendWaitReason } from '../../../../backend/protocol.gen';
-import { UnsentState, failedText, notSentYetText, sendingText } from './sendStatus';
+import type { EventItem, SendFailure, SendWaitReason } from '../../../../backend/protocol.gen';
+import { canResend, failedText, notSentYetText, sendingText, UnsentState } from './sendStatus';
 
 const SINCE = Date.UTC(2026, 0, 5, 12, 0, 0);
 const REASONS: SendWaitReason[] = [
@@ -98,4 +98,12 @@ test('a message Dirac gave up on says that it failed, why, and what to do', () =
     assert.match(text, /^Failed to send your edit: .+/);
     assert.doesNotMatch(text, /delete/i);
   });
+});
+
+test('a message held for a replaced identity is not simply sent again', () => {
+  const failed = (reason: SendFailure) =>
+    ({ sendState: { t: 'failed', reason, error: '' } } as unknown as EventItem);
+  assert.equal(canResend(failed({ t: 'other' })), true);
+  assert.equal(canResend(failed({ t: 'identityReplaced', userIds: ['@dov:example.org'] })), false);
+  assert.equal(canResend({ sendState: { t: 'sent' } } as unknown as EventItem), false);
 });

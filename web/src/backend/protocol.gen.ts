@@ -622,7 +622,12 @@ eventId?: string,
  * The homeserver did not refuse it, but it did not get through for as
  * long as Dirac tries.
  */
-gaveUp?: boolean, };
+gaveUp?: boolean,
+/**
+ * It was not sent, as somebody in the room has another identity than the
+ * one the user verified.
+ */
+identityReplaced?: boolean, };
 
 export type DroppedSendKind = "reaction" | "deletion" | "vote" | "pollEnd" | "pin" | "unpin" | "spaceOrder" | "pinnedRooms";
 
@@ -973,6 +978,15 @@ export type GetStatesParams = { roomIds: Array<string>, type: string, };
 export type HasKind = "image" | "video" | "audio" | "file" | "location" | "sticker" | "poll" | "url";
 
 /**
+ * Somebody whose keys of a room's history waited for the user's word on their
+ * identity (`heldHistory`), and where they stand: `identityReplaced` while
+ * they wait, `failed` or `sentInPart` between two tries once the user
+ * decided, `tooLate` for a while where that came too late. Once the keys went
+ * the person is no longer listed.
+ */
+export type HeldHistory = { userId: string, share: HistoryShare, };
+
+/**
  * The result of `app.hello`, the first command a UI sends.
  */
 export type Hello = { protocolVersion: number, host: HostKind, capabilities: Array<Capability>, };
@@ -986,9 +1000,10 @@ protocolVersion: number, };
 /**
  * What became of the keys of a room's encrypted history sent to a user, by
  * `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
- * `room.shareHistory` tries the others again.
+ * `room.shareHistory` tries the others again, but for `tooLate`, and has what
+ * became of keys that waited (`identityReplaced`).
  */
-export type HistoryShare = { "t": "sent", devices: number, } | { "t": "noKeys" } | { "t": "sentInPart", devices: number, error: string, } | { "t": "failed", error: string, };
+export type HistoryShare = { "t": "sent", devices: number, } | { "t": "noKeys" } | { "t": "sentInPart", devices: number, error: string, } | { "t": "failed", error: string, } | { "t": "identityReplaced" } | { "t": "tooLate" };
 
 /**
  * How far a room's history is indexed.
@@ -1505,9 +1520,17 @@ export type Member = { userId: string, displayName?: string, avatarUrl?: string,
  */
 powerLevel?: number,
 /**
- * Another member has the same display name.
+ * The name does not say who this is: another member who is in the room,
+ * invited or asking to join has the same one or one that looks the same
+ * (`same_name`), or it looks like a user ID.
  */
-nameAmbiguous: boolean, ignored: boolean,
+nameAmbiguous: boolean,
+/**
+ * For those who share a name: the first of them by user ID, the same
+ * for each, so that the others are found by it. Absent where nobody
+ * else has the name.
+ */
+sameName?: string, ignored: boolean,
 /**
  * Who set the membership, when it was someone other than the member:
  * for a member who left, the one who removed them (a kick, as long as
@@ -1652,6 +1675,15 @@ debugFilter?: SearchFilter, };
  * Mutes a room for the account, or unmutes it.
  */
 export type MuteRoomParams = { roomId: string, muted: boolean, };
+
+/**
+ * People as they are shown together, by the names shown.
+ */
+export type NamesSharedParams = {
+/**
+ * The room whose members they are among, if they are.
+ */
+roomId?: string, people: Array<UserRef>, };
 
 /**
  * `account.notePageDeletion`.
@@ -3016,7 +3048,7 @@ export type SendConfirmedParams = { roomId: string, eventType: string, content: 
 /**
  * Why Dirac gave up on a message, or what it needs the user for.
  */
-export type SendFailure = { "t": "tooLarge" } | { "t": "forbidden" } | { "t": "signedOut" } | { "t": "encryptionRefused" } | { "t": "reattach" } | { "t": "fileMissing" } | { "t": "tooOld" } | { "t": "refused", code: number, } | { "t": "other" };
+export type SendFailure = { "t": "tooLarge" } | { "t": "forbidden" } | { "t": "signedOut" } | { "t": "encryptionRefused" } | { "t": "reattach" } | { "t": "fileMissing" } | { "t": "identityReplaced", userIds: Array<string>, } | { "t": "tooOld" } | { "t": "refused", code: number, } | { "t": "other" };
 
 export type SendParams = { roomId: string, focus: Focus,
 /**
@@ -4167,8 +4199,10 @@ export interface Commands {
   'session.syncStalls': { params: Empty; result: Array<SyncStall> };
   'presence.inUse': { params: Empty; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
+  'user.namesShared': { params: NamesSharedParams; result: Array<string> };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
+  'user.giveUpVerification': { params: UsersParams; result: null };
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
   'call.fromWidget': { params: FromWidgetParams; result: null };
   'call.transports': { params: Empty; result: RtcTransports };
@@ -4204,6 +4238,8 @@ export interface Streams {
   'devices.link': { params: Empty; shape: 'value'; item: QrLogin | null; snapshot: QrLogin | null; op: never };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
+  'replacedPeople': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'heldHistory': { params: RoomParams; shape: 'value'; item: Array<HeldHistory>; snapshot: Array<HeldHistory>; op: never };
   'userRooms': { params: UserParams; shape: 'value'; item: UserRooms; snapshot: UserRooms; op: never };
   'readers': { params: ReadersParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
@@ -4367,8 +4403,10 @@ export const COMMANDS = {
   'session.syncStalls': { scope: 'account' },
   'presence.inUse': { scope: 'account' },
   'user.rooms': { scope: 'account' },
+  'user.namesShared': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },
+  'user.giveUpVerification': { scope: 'account' },
   'homeserver.features': { scope: 'account' },
   'call.fromWidget': { scope: 'account' },
   'call.transports': { scope: 'account' },
@@ -4398,6 +4436,8 @@ export const STREAMS = {
   'devices.link': { scope: 'account', shape: 'value' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
+  'replacedPeople': { scope: 'account', shape: 'value' },
+  'heldHistory': { scope: 'account', shape: 'value' },
   'userRooms': { scope: 'account', shape: 'value' },
   'readers': { scope: 'account', shape: 'value' },
   'searchIndex': { scope: 'account', shape: 'value' },
