@@ -5,6 +5,8 @@ name: Release
 # in-app updater reads), and deploys the web client to production.
 # A pre-release (vX.Y.Z-alpha.N, -beta.N, -rc.N; scripts/version.mjs) is released the same
 # way, as a normal release that becomes latest, so the updater carries testers to the next.
+# Everything in a release is compiled in its own run: no job here takes compiled code or
+# Gradle's files from a cache.
 # A manual rehearsal builds and validates those same files and leaves them in Actions artifacts.
 
 on:
@@ -154,6 +156,8 @@ jobs:
       - name: Install the web client's dependencies
         run: npm ci --prefix web
       - uses: ./.github/actions/backend-web
+        with:
+          cache: 'false'
       - name: Every file of the web client fits its deployment
         # Production is deployed after the release is published (the web job below). A file
         # too big for Cloudflare must stop the release here, before anything is public.
@@ -161,7 +165,7 @@ jobs:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
           npm run build --prefix web
-          printf '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n' >> web/dist/_headers
+          node scripts/web-asset-headers.mjs
           node scripts/check-web-dist.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: production-web
@@ -244,11 +248,6 @@ jobs:
             rustup target add aarch64-apple-darwin x86_64-apple-darwin
           fi
           rustc --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        # What SignPath signs is built from the source alone.
-        if: env.SIGN_WINDOWS != 'true'
-        with:
-          workspaces: src-tauri
       - name: Install dependencies
         run: |
           npm ci
@@ -257,12 +256,21 @@ jobs:
         with:
           name: backend-web
           path: web/backend-pkg
+      - name: Prepare the AppImage tools
+        if: matrix.name == 'linux'
+        run: node scripts/prepare-appimage-tools.mjs
+      - name: Make a key for this build alone
+        # The bundler signs the updater's files as it makes them and stops without a key. Its
+        # signatures stay here: the job "sign" makes the release's, on the finished files.
+        shell: bash
+        run: |
+          key="$RUNNER_TEMP/this-build.key"
+          node node_modules/@tauri-apps/cli/tauri.js signer generate --ci --write-keys "$key" > /dev/null
+          printf 'TAURI_SIGNING_PRIVATE_KEY=%s\nTAURI_SIGNING_PRIVATE_KEY_PASSWORD=\n' "$key" >> "$GITHUB_ENV"
       - name: Build and sign
         shell: bash
         env:
           NODE_OPTIONS: --max_old_space_size=4096
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           PLATFORM: ${{ matrix.name }}
           BUNDLE_ARGS: ${{ matrix.args }}
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
@@ -294,11 +302,7 @@ jobs:
             shopt -s globstar nullglob
             debs=(src-tauri/target/**/release/bundle/deb/*.deb)
             test "${#debs[@]}" -eq 1
-            version="${RELEASE_TAG#v}"
-            bash scripts/set-deb-version.sh "${debs[0]}" "$version"
-            if [[ "$version" = *-* ]]; then
-              npm run tauri -- signer sign --app-version "$version" "${debs[0]}"
-            fi
+            bash scripts/set-deb-version.sh "${debs[0]}" "${RELEASE_TAG#v}"
           fi
       # Windows, through SignPath: the app, its thumbnail worker and the uninstaller, then the
       # installer made with them. Each request waits for an approver there; a request nobody
@@ -333,9 +337,6 @@ jobs:
       - name: Make the installer again, with the signed files
         if: env.SIGN_WINDOWS == 'true'
         shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           node scripts/os-signing.mjs windows-config apply "$RUNNER_TEMP/signed-app" "$RUNNER_TEMP/signing.conf.json"
           # Unlike "build", "bundle" leaves the features of tauri.windows.conf.json out, and with
@@ -343,8 +344,6 @@ jobs:
           npm run tauri -- bundle --bundles nsis --features thumbnail-program,update-program --config "$(cygpath -m "$RUNNER_TEMP")/signing.conf.json"
           node scripts/os-signing.mjs windows-done apply "$RUNNER_TEMP/signed-app"
           mkdir -p "$RUNNER_TEMP/unsigned-setup"
-          # The updater's signature of this one is worthless: the next signature changes the file.
-          rm src-tauri/target/release/bundle/nsis/*-setup.exe.sig
           mv src-tauri/target/release/bundle/nsis/*-setup.exe "$RUNNER_TEMP/unsigned-setup/Dirac_x64-setup.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: unsigned-setup
@@ -388,18 +387,12 @@ jobs:
           ./scripts/check-windows-install.ps1
           -Trusted:($env:GITHUB_EVENT_NAME -eq 'push')
           "$env:RUNNER_TEMP/signed-setup/Dirac_x64-setup.exe"
-      - name: Sign the signed installer for the updater
+      - name: Take the signed installer for the release
         if: env.SIGN_WINDOWS == 'true'
         shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          RELEASE_VERSION: ${{ needs.check.outputs.version }}
         run: |
           node scripts/os-signing.mjs windows-same "$RUNNER_TEMP/unsigned-setup/Dirac_x64-setup.exe" "$RUNNER_TEMP/signed-setup/Dirac_x64-setup.exe"
-          setup=src-tauri/target/release/bundle/nsis/Dirac_x64-setup.exe
-          cp "$RUNNER_TEMP/signed-setup/Dirac_x64-setup.exe" "$setup"
-          npm run tauri -- signer sign --app-version "$RELEASE_VERSION" "$setup"
+          cp "$RUNNER_TEMP/signed-setup/Dirac_x64-setup.exe" src-tauri/target/release/bundle/nsis/Dirac_x64-setup.exe
       - name: Notarize the disk image and check both Mac downloads
         if: env.SIGN_MACOS == 'true'
         shell: bash
@@ -448,14 +441,53 @@ jobs:
         run: |
           mkdir -p out
           find src-tauri/target -path '*/release/bundle/*' -type f \
-            \( -name '*-setup.exe' -o -name '*-setup.exe.sig' -o -name '*.AppImage' -o -name '*.AppImage.sig' \
-               -o -name '*.deb' -o -name '*.deb.sig' -o -name '*.rpm' -o -name '*.rpm.sig' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \) \
+            \( -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.dmg' -o -name '*.app.tar.gz' \) \
             -exec cp -v {} out/ \;
           test -n "$(ls out)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.name }}
           path: out/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The updater's signatures, on the finished files. This job alone gets the key, and runs
+  # only the Tauri CLI of package-lock.json.
+  sign:
+    name: Sign the updates
+    needs: [check, desktop]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install the Tauri CLI
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          path: built
+      - name: Sign what the updater installs
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          shopt -s nullglob
+          files=(built/desktop-*/*{-setup.exe,.AppImage,.deb,.rpm,.app.tar.gz})
+          test "${#files[@]}" -eq 5 || { echo "::error::Expected 5 files to sign, found ${#files[@]}"; exit 1; }
+          for file in "${files[@]}"; do
+            node node_modules/@tauri-apps/cli/tauri.js signer sign --app-version "$RELEASE_VERSION" "$file"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: built/*/*.sig
           if-no-files-found: error
           overwrite: true
           retention-days: 7
@@ -498,9 +530,6 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-linux-android armv7-linux-androideabi
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri
       - name: Install dependencies
         run: |
           npm ci
@@ -516,12 +545,11 @@ jobs:
           npx tauri android init
           bash scripts/prepare-android-manifest.sh src-tauri/gen/android
           bash scripts/prepare-android-icons.sh
-      # Gradle's downloads, kept between runs. Here, after the generated project exists: the cache
-      # key is the hash of its build files. The MIT-licensed provider over the Actions cache; only
-      # runs on master write to it.
+      # After the generated project exists, whose Gradle wrapper it checks.
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
+          cache-disabled: true
           add-job-summary: on-failure
       - name: Build the APK
         env:
@@ -707,7 +735,7 @@ jobs:
 
   assemble:
     name: Assemble and verify release assets
-    needs: [check, desktop, android]
+    needs: [check, desktop, sign, android]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -718,7 +746,7 @@ jobs:
           node-version-file: .nvmrc
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{desktop-*,android,notes}'
+          pattern: '{desktop-*,signatures,android,notes}'
           path: built
       - name: Assemble the release files and the updater manifest
         env:

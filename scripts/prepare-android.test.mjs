@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, adaptiveIcon, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
+import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, adaptiveIcon, lockedVersion, prepareAndroid, revocationHosts, verifierFiles, verifierMetadata } from './prepare-android.mjs';
 import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, RESTART, START_RECEIVER } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
@@ -380,6 +380,30 @@ test('the revocation hosts are those of the verifier component both lock files p
   const moved = `[[package]]\nname = "${name}"\nversion = "9.9.9"\n`;
   assert.throws(() => revocationHosts(moved), /take the list from that version/);
   assert.throws(() => revocationHosts('[[package]]\nname = "other"\n'), /missing from Cargo\.lock/);
+});
+
+test('Gradle takes the verifier component only as the files of the version both lock files pin', (t) => {
+  const here = dirname(new URL(import.meta.url).pathname);
+  const f = fixture(t);
+  prepareAndroid(f.root);
+  const metadata = readFileSync(join(f.root, 'gradle/verification-metadata.xml'), 'utf8');
+  for (const lock of ['../src-tauri/Cargo.lock', '../backend/Cargo.lock']) {
+    assert.equal(verifierMetadata(readFileSync(join(here, lock), 'utf8')), metadata);
+  }
+  assert.match(metadata, /<verify-metadata>true<\/verify-metadata>/);
+  const component = metadata.match(/<component group="org\.rustls" name="rustls-platform-verifier" version="([^"]+)">([\s\S]*?)<\/component>/);
+  assert.equal(component[1], verifierFiles.version);
+  assert.deepEqual([...component[2].matchAll(/<artifact name="([^"]+)">\s*<sha256 value="([0-9a-f]{64})"/g)].map(([, name, sum]) => [name, sum]), [
+    [`rustls-platform-verifier-${verifierFiles.version}.aar`, verifierFiles.aar],
+    [`rustls-platform-verifier-${verifierFiles.version}.pom`, verifierFiles.pom],
+  ]);
+  // Every other group is taken as without the file.
+  const trusted = [...metadata.matchAll(/<trust group="([^"]+)" regex="true"\/>/g)].map(([, group]) => new RegExp(group));
+  assert.equal(trusted.length, 1);
+  for (const group of ['androidx.core', 'org.jetbrains.kotlin', 'org.rustls.other']) assert.match(group, trusted[0]);
+  assert.doesNotMatch('org.rustls', trusted[0]);
+  const moved = '[[package]]\nname = "rustls-platform-verifier-android"\nversion = "9.9.9"\n';
+  assert.throws(() => verifierMetadata(moved), /take the SHA-256 of that version's files/);
 });
 
 // MainActivity

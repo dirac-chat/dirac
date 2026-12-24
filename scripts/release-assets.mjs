@@ -51,6 +51,12 @@ export function assemble({ input, output, tag, repository, fullNotes = '', now =
     const signaturePattern = new RegExp(`${asset.pattern.source.replace(/\$$/, '')}\\.sig$`);
     const signature = readFileSync(only(signaturePattern, `signature for ${asset.name}`), 'utf8').trim();
     if (signature.length < 40) throw new Error(`the signature for ${asset.name} looks empty`);
+    // The app installs an update only if its signature names the version that latest.json does
+    // (requireSignedVersion in tauri.conf.json).
+    const comment = Buffer.from(signature, 'base64').toString('utf8').match(/^trusted comment: (.*)$/m)?.[1];
+    if (!comment?.split('\t').includes(`version:${tag.slice(1)}`)) {
+      throw new Error(`the signature for ${asset.name} does not name version ${tag.slice(1)}`);
+    }
     for (const platform of asset.updater) {
       platforms[platform] = {
         signature,

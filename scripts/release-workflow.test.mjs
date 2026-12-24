@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, createPublicKey, verify } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -73,6 +74,21 @@ test('a command on the line of its `run:` is one YAML reads as text', () => {
   assert.ok(commands > 10);
 });
 
+test('workflows compile with the versions of the lock files, and updates wait a week', () => {
+  const commands = [];
+  for (const file of new Set(USES.map(({ file }) => file))) {
+    const text = readFileSync(new URL(`../.github/${file}`, import.meta.url), 'utf8');
+    for (const [command] of text.matchAll(/\bcargo (?:build|test|clippy|run|install) .*/g)) {
+      commands.push(command);
+      assert.match(command, / --locked\b/, `${file}: ${command}`);
+    }
+  }
+  assert.ok(commands.length > 10);
+  const updates = readFileSync(new URL('../.github/dependabot.yml', import.meta.url), 'utf8').split(/^  - package-ecosystem: /m).slice(1);
+  assert.ok(updates.length >= 2);
+  for (const update of updates) assert.match(update, /^    cooldown:\n      default-days: 7$/m);
+});
+
 test('no workflow gives its jobs more than reading the code, and no checkout keeps the token', () => {
   const writes = new Map([['release publish', ['contents']], ['cla cla', ['actions', 'contents', 'pull-requests']]]);
   for (const file of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
@@ -108,7 +124,7 @@ test('a rehearsal and a tag use the same gated builds, with publication reserved
   assert.match(check, /^    needs: preflight\n    if: needs\.preflight\.outputs\.build == 'true'$/m);
   for (const [name, dependencies] of [
     ['backend', 'check'], ['desktop', '[check, backend]'], ['android', '[check, backend]'],
-    ['assemble', '[check, desktop, android]'],
+    ['sign', '[check, desktop]'], ['assemble', '[check, desktop, sign, android]'],
   ]) {
     assert.ok(releaseJobs.has(name), name);
     assert.doesNotMatch(releaseJobs.get(name), /^    if:/m, name);
@@ -119,7 +135,7 @@ test('a rehearsal and a tag use the same gated builds, with publication reserved
     if (['publish', 'web'].includes(name)) {
       assert.ok(job.split('\n').includes(`    if: ${tagPush}`), name);
     } else {
-      assert.doesNotMatch(job, /contents: write|wrangler-action|release-publication\.mjs publish|uses: .*workflows\/web\.yml/, name);
+      assert.doesNotMatch(job, /contents: write|wrangler|release-publication\.mjs publish|uses: .*workflows\/web\.yml/, name);
     }
   }
   assert.match(releaseJobs.get('publish'), /^    needs: \[assemble, backend\]$/m);
@@ -131,8 +147,9 @@ test('a rehearsal and a tag use the same gated builds, with publication reserved
   const deployments = jobs(workflow('web'));
   for (const name of ['staging', 'production']) {
     const job = deployments.get(name);
-    assert.ok(job.includes(`    needs: route\n    if: needs.route.outputs.target == '${name}'\n`));
-    assert.ok(job.includes(`          command: deploy --env ${name}\n`));
+    const needs = name === 'staging' ? '[route, staging-build]' : 'route';
+    assert.ok(job.includes(`    needs: ${needs}\n    if: needs.route.outputs.target == '${name}'\n`));
+    assert.ok(shellStep(job, 'Deploy to Cloudflare').endsWith(` deploy --env ${name}`));
   }
   assert.match(deployments.get('production'), /^    name: Deploy production$/m);
   assert.match(deployments.get('production'), /^          artifact-ids: \$\{\{ inputs\.web_artifact_id \}\}$/m);
@@ -152,7 +169,8 @@ test('release and staging use the existing repository secrets without environmen
   const distinct = (job) => [...new Set(references(job))];
   assert.doesNotMatch(release + web, /^    environment:/m);
   assert.deepEqual(references(releaseJobs.get('check')), [...cloudflare, ...android, tauri, ...signing].sort());
-  assert.deepEqual(distinct(releaseJobs.get('desktop')), [tauri, `${tauri}_PASSWORD`, ...signing].sort());
+  assert.deepEqual(distinct(releaseJobs.get('desktop')), signing.sort());
+  assert.deepEqual(references(releaseJobs.get('sign')), [tauri, `${tauri}_PASSWORD`]);
   const upload = ['ANDROID_UPLOAD_KEYSTORE', 'ANDROID_UPLOAD_KEYSTORE_PASSWORD', 'ANDROID_UPLOAD_KEY_ALIAS', 'ANDROID_UPLOAD_KEY_PASSWORD'];
   assert.deepEqual(references(releaseJobs.get('android')), ['ANDROID_GOOGLE_SERVICES_JSON', ...android, ...upload]);
   assert.deepEqual(references(releaseJobs.get('web')), cloudflare);
@@ -163,6 +181,42 @@ test('release and staging use the existing repository secrets without environmen
     assert.ok(web.includes(`      ${name}:\n        required: true\n`));
     assert.ok(releaseJobs.get('web').includes(`      ${name}: ${secret}\n`));
   }
+});
+
+test("jobs with Cloudflare's token build nothing and install only the locked Wrangler, without install scripts", () => {
+  const locked = 'npm ci --ignore-scripts --prefix scripts/wrangler';
+  const manifest = JSON.parse(readFileSync(new URL('./wrangler/package.json', import.meta.url), 'utf8'));
+  const lock = JSON.parse(readFileSync(new URL('./wrangler/package-lock.json', import.meta.url), 'utf8'));
+  assert.match(manifest.dependencies.wrangler, /^\d+\.\d+\.\d+$/);
+  assert.equal(lock.packages['node_modules/wrangler'].version, manifest.dependencies.wrangler);
+  for (const [path, { resolved, integrity }] of Object.entries(lock.packages)) {
+    if (!path) continue;
+    assert.ok(resolved.startsWith('https://registry.npmjs.org/') && integrity.startsWith('sha512-'), path);
+  }
+  const deploying = [];
+  for (const file of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
+    const text = workflow(file.replace(/\.yml$/, ''));
+    assert.doesNotMatch(text, /uses: cloudflare\/|npx [^\n]*wrangler|wrangler@/, file);
+    for (const [name, job] of jobs(text)) {
+      // "check" only looks whether it is set; "web" hands it to web.yml.
+      if (!job.includes('secrets.CLOUDFLARE_API_TOKEN') || (file === 'release.yml' && ['check', 'web'].includes(name))) continue;
+      deploying.push(`${file} ${name}`);
+      const installs = [...job.matchAll(/\b(?:npm|npx|cargo) .+/g)].map(([command]) => command);
+      assert.deepEqual(installs, [locked], `${file} ${name}`);
+      assert.doesNotMatch(job, /uses: \.\//);
+      assert.equal(shellStep(job, 'Install Wrangler'), locked);
+      const deploy = job.split(/^      - /m).find((step) => step.startsWith('name: Deploy to Cloudflare\n'));
+      assert.match(deploy, /^        run: node \S*scripts\/wrangler\/node_modules\/wrangler\/bin\/wrangler\.js"? deploy /m);
+    }
+  }
+  assert.deepEqual(deploying, ['gateway.yml deploy', 'web.yml staging', 'web.yml production']);
+
+  // Staging's builds are made, and so deployed, one after the other, from the run's own artifact.
+  const web = jobs(workflow('web'));
+  assert.match(web.get('staging-build'), /^    concurrency:\n(?:      #.*\n)*      group: web-staging-build\n      cancel-in-progress: false$/m);
+  assert.match(web.get('staging-build'), /^      artifact: \$\{\{ steps\.web\.outputs\.artifact-id \}\}$/m);
+  assert.match(web.get('staging-build'), /^        id: web\n        with:\n          name: staging-web-\$\{\{ github\.run_attempt \}\}\n          path: web\/dist\n          include-hidden-files: true$/m);
+  assert.match(web.get('staging'), /^          artifact-ids: \$\{\{ needs\.staging-build\.outputs\.artifact \}\}\n          path: web\/dist$/m);
 });
 
 test('production deploy shell steps work in a checkout with no installed packages', {
@@ -484,14 +538,31 @@ test('the app bundle for Google Play comes from the same build and cannot hold u
   assert.match(readFileSync(new URL('./android-upload-cert.sha256', import.meta.url), 'utf8'), /^[0-9a-f]{64}\n$/);
   // The release itself never waits for or contains the bundle.
   const assemble = jobs(workflow('release')).get('assemble');
-  assert.ok(assemble.includes("pattern: '{desktop-*,android,notes}'"));
+  assert.ok(assemble.includes("pattern: '{desktop-*,signatures,android,notes}'"));
   assert.ok(!ASSETS.some((asset) => asset.name.endsWith('.aab')));
 });
 
-test('both Android builds cache Gradle and retry only a repository or network failure', () => {
+test('a release takes no compiled code from a cache', () => {
+  const release = workflow('release');
+  assert.doesNotMatch(release, /rust-cache@|actions\/cache/);
+  for (const [name, job] of jobs(release)) {
+    for (const step of job.split(/^      - /m).filter((each) => /setup-gradle@|backend-web$/m.test(each.split('\n')[0]))) {
+      assert.match(step, step.includes('setup-gradle@') ? /^          cache-disabled: true$/m : /^          cache: 'false'$/m, name);
+    }
+  }
+  const action = readFileSync(new URL('../.github/actions/backend-web/action.yml', import.meta.url), 'utf8');
+  assert.match(action, /^inputs:\n  cache:\n    description: .+\n    default: 'true'$/m);
+  const caches = action.split(/^    - /m).filter((step) => /cache@/.test(step));
+  assert.equal(caches.length, 1);
+  assert.match(caches[0], /^      if: inputs\.cache == 'true'$/m);
+  assert.equal(release.match(/uses: \.\/\.github\/actions\/backend-web\n        with:\n          cache: 'false'\n/g).length, 1);
+});
+
+test('both Android builds check the Gradle wrapper and retry only a repository or network failure', () => {
   for (const name of ['release', 'test-builds']) {
     const android = jobs(workflow(name)).get('android');
     const cache = android.indexOf(`      - ${use('gradle/actions/setup-gradle')}\n        with:\n          cache-provider: basic\n`);
+    assert.doesNotMatch(android, /validate-wrappers: false/, name);
     assert.ok(cache > android.indexOf('bash scripts/prepare-android-icons.sh'), name);
     assert.ok(cache < android.indexOf('name: Build the APK'), name);
     assert.doesNotMatch(android, /cache-read-only: false|cache-write-only|cache-provider: enhanced/, name);
@@ -501,12 +572,10 @@ test('both Android builds cache Gradle and retry only a repository or network fa
   }
 });
 
-test('Linux release bundles use Debian ordering before signing with the updater version', () => {
+test('Linux release bundles use Debian ordering', () => {
   const build = shellStep(jobs(workflow('release')).get('desktop'), 'Build and sign');
-  const packageVersion = build.indexOf('bash scripts/set-deb-version.sh "${debs[0]}" "$version"');
-  const sign = build.indexOf('npm run tauri -- signer sign --app-version "$version" "${debs[0]}"');
-  assert.ok(packageVersion > build.indexOf('npm run tauri build') && sign > packageVersion);
-  assert.ok(build.includes('version="${RELEASE_TAG#v}"'));
+  const packageVersion = build.indexOf('bash scripts/set-deb-version.sh "${debs[0]}" "${RELEASE_TAG#v}"');
+  assert.ok(packageVersion > build.indexOf('npm run tauri build') && build.includes('npm run tauri build'));
   const testBuild = shellStep(jobs(workflow('test-builds')).get('desktop'), 'Check and collect the test app');
   assert.ok(testBuild.includes('bash scripts/set-deb-version.sh "$deb" "$TEST_VERSION"'));
 });
@@ -563,14 +632,14 @@ test('a test build run must choose a platform', { skip: process.platform === 'wi
 test('the push gateway deploys only from master and keeps its secrets out of pull requests', () => {
   const text = workflow('gateway');
   assert.match(text, /^permissions:\n  contents: read\n/m);
-  assert.match(text, /^  pull_request:\n    paths: \[gateway\/\*\*, \.github\/workflows\/gateway\.yml\]$/m);
+  assert.match(text, /^  pull_request:\n    paths: \[gateway\/\*\*, scripts\/wrangler\/\*\*, \.github\/workflows\/gateway\.yml\]$/m);
   assert.doesNotMatch(text, /pull_request_target|secrets: inherit|contents: write/);
   const gatewayJobs = jobs(text);
   assert.deepEqual([...gatewayJobs.keys()], ['test', 'deploy']);
   const testJob = gatewayJobs.get('test');
   assert.doesNotMatch(testJob, /secrets\./);
   const dryRun = shellStep(testJob, 'Dry-run the Worker with a fixture secret');
-  assert.ok(dryRun.includes('npx --yes wrangler@4.146.0 deploy --dry-run --secrets-file'));
+  assert.ok(dryRun.includes('node ../../scripts/wrangler/node_modules/wrangler/bin/wrangler.js deploy --dry-run --secrets-file'));
   for (const binding of ['FCM_SERVICE_ACCOUNT_JSON', 'ADDRESS_LIMITER', 'PUSHKEY_LIMITER']) {
     assert.ok(dryRun.includes(`grep -F 'env.${binding}' "$RUNNER_TEMP/dirac-push-dry-run.log"`), binding);
   }
@@ -581,7 +650,7 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
     assert.match(job, /uses: actions\/checkout@\S+(?: # v[\d.]+)?\n        with:\n          persist-credentials: false\n/, name);
   }
   const uses = [...deploy.matchAll(/uses: [^@\s]+@(\S+)/g)].map(([, ref]) => ref);
-  assert.equal(uses.length, 3);
+  assert.equal(uses.length, 2);
   for (const ref of uses) assert.match(ref, /^[a-f0-9]{40}$/);
   assert.ok(shellStep(deploy, 'Prepare Worker secret')
     .startsWith('test -n "$FCM_SERVICE_ACCOUNT_JSON" || { echo "::error::The repository secret FCM_SERVICE_ACCOUNT_JSON is missing or empty'));
@@ -591,7 +660,7 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
   assert.ok(edge > deploy.indexOf('name: Prepare Worker secret'));
   assert.ok(deploy.includes('        run: node gateway/push.dirac.chat/edge-rules.mjs\n'));
   const note = deploy.indexOf("      - name: Note missing edge rules\n        if: steps.edge.outcome == 'failure'\n        run: echo \"::warning::");
-  assert.ok(note > edge && note < deploy.indexOf('uses: cloudflare/wrangler-action@'));
+  assert.ok(note > edge && note < deploy.indexOf('name: Deploy to Cloudflare\n'));
   assert.equal(deploy.match(/continue-on-error/g).length, 1);
   assert.match(deploy, /name: Remove temporary Worker secret\n        if: always\(\)\n        run: rm -f "\$RUNNER_TEMP\/dirac-push-secrets\.json"\n/);
 });
@@ -732,7 +801,66 @@ test('a release from before the Store package is packed for a test only', { skip
   assert.equal(run('\0older\0', 'microsoft-store-test'), 0);
 });
 
-test("Windows is signed inside out, and the updater's signature comes last", () => {
+test("the updater's key is in one job, which builds nothing and signs the finished files", { skip: process.platform === 'win32' }, (t) => {
+  const release = jobs(workflow('release'));
+  const holders = [...release].filter(([, job]) => job.includes('secrets.TAURI_SIGNING_PRIVATE_KEY')).map(([name]) => name);
+  // "check" only looks whether it is set, before anything is installed.
+  assert.deepEqual(holders, ['check', 'sign']);
+  const check = release.get('check');
+  assert.doesNotMatch(check, /npm |npx |cargo /);
+  const sign = release.get('sign');
+  assert.deepEqual([...sign.matchAll(/npm .*|npx .*|tauri\.js .*/g)].map(([command]) => command), [
+    'npm ci --ignore-scripts', 'tauri.js signer sign --app-version "$RELEASE_VERSION" "$file"',
+  ]);
+  const withKey = sign.split(/^      - /m).filter((step) => step.includes('secrets.TAURI_SIGNING'));
+  assert.equal(withKey.length, 1);
+  assert.doesNotMatch(withKey[0], /npm ci/);
+  // No signature the bundler made with its own key reaches the release.
+  const collect = shellStep(release.get('desktop'), 'Collect installers and updater payloads');
+  assert.doesNotMatch(collect, /\.sig/);
+
+  const cwd = scratch(t);
+  symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), join(cwd, 'node_modules'));
+  const env = { PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`, HOME: cwd, RUNNER_TEMP: cwd };
+  const run = (job, name, extra) => {
+    const { status, stdout, stderr } = spawnSync('bash', ['-eo', 'pipefail', '-c', shellStep(release.get(job), name)],
+      { cwd, encoding: 'utf8', env: { ...env, ...extra } });
+    return { status, output: stdout + stderr };
+  };
+
+  const githubEnv = join(cwd, 'env');
+  assert.equal(run('desktop', 'Make a key for this build alone', { GITHUB_ENV: githubEnv }).status, 0);
+  const path = join(cwd, 'this-build.key');
+  assert.equal(readFileSync(githubEnv, 'utf8'), `TAURI_SIGNING_PRIVATE_KEY=${path}\nTAURI_SIGNING_PRIVATE_KEY_PASSWORD=\n`);
+
+  // That key stands in for the release's here.
+  const bundles = ['desktop-linux/a.AppImage', 'desktop-linux/a.deb', 'desktop-linux/a.rpm', 'desktop-windows/a-setup.exe', 'desktop-macos/a.app.tar.gz'];
+  for (const file of [...bundles, 'desktop-macos/a.dmg']) {
+    mkdirSync(dirname(join(cwd, 'built', file)), { recursive: true });
+    writeFileSync(join(cwd, 'built', file), `content of ${file}`);
+  }
+  const key = { TAURI_SIGNING_PRIVATE_KEY: readFileSync(path, 'utf8'), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '', RELEASE_VERSION: '2.0.0-alpha.1' };
+  const signed = run('sign', 'Sign what the updater installs', key);
+  assert.equal(signed.status, 0, signed.output);
+  assert.ok(!signed.output.includes(key.TAURI_SIGNING_PRIVATE_KEY));
+  assert.ok(!existsSync(join(cwd, 'built/desktop-macos/a.dmg.sig')));
+  const unpack = (text) => Buffer.from(text, 'base64').toString('utf8').split('\n');
+  const packed = Buffer.from(unpack(readFileSync(`${path}.pub`, 'utf8'))[1], 'base64');
+  const publicKey = createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: packed.subarray(10).toString('base64url') } });
+  for (const file of bundles) {
+    const [, line, comment] = unpack(readFileSync(join(cwd, 'built', `${file}.sig`), 'utf8'));
+    const digest = createHash('blake2b512').update(`content of ${file}`).digest();
+    assert.ok(verify(null, digest, publicKey, Buffer.from(line, 'base64').subarray(10)), file);
+    assert.ok(comment.startsWith('trusted comment: ') && comment.split('\t').includes('version:2.0.0-alpha.1'), comment);
+  }
+
+  rmSync(join(cwd, 'built/desktop-linux/a.rpm'));
+  const missing = run('sign', 'Sign what the updater installs', key);
+  assert.equal(missing.status, 1);
+  assert.match(missing.output, /Expected 5 files to sign, found 4/);
+});
+
+test('Windows is signed inside out', () => {
   const steps = desktopSteps();
   const at = (start) => {
     const index = steps.findIndex((step) => step.startsWith(start));
@@ -745,7 +873,7 @@ test("Windows is signed inside out, and the updater's signature comes last", () 
     'name: Make the installer again, with the signed files\n', `${use('actions/upload-artifact')}\n        id: unsigned-setup\n`,
     'name: Have SignPath sign the installer\n', 'name: Windows accepts the signatures\n',
     'name: Everything the installer installs is signed\n',
-    'name: Sign the signed installer for the updater\n', 'name: Collect installers and updater payloads\n',
+    'name: Take the signed installer for the release\n', 'name: Collect installers and updater payloads\n',
   ].map(at);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   const requests = steps.filter((step) => step.includes('uses: SignPath/'));
@@ -762,10 +890,10 @@ test("Windows is signed inside out, and the updater's signature comes last", () 
   // Both passes hold the same programs: "tauri bundle" takes no features from the configuration.
   const { features } = JSON.parse(readFileSync(new URL('../src-tauri/tauri.windows.conf.json', import.meta.url), 'utf8')).build;
   assert.ok(steps[at('name: Make the installer again')].includes(` bundle --bundles nsis --features ${features.join(',')} --config `));
-  const last = steps[at('name: Sign the signed installer for the updater\n')];
-  assert.ok(last.indexOf('os-signing.mjs windows-same') < last.indexOf('signer sign --app-version "$RELEASE_VERSION"'));
+  const last = steps[at('name: Take the signed installer for the release\n')];
+  assert.ok(last.includes('os-signing.mjs windows-same') && last.indexOf('os-signing.mjs windows-same') < last.indexOf('cp '));
   // The unsigned files are not among what is assembled into the release.
-  assert.ok(jobs(workflow('release')).get('assemble').includes("pattern: '{desktop-*,android,notes}'"));
+  assert.ok(jobs(workflow('release')).get('assemble').includes("pattern: '{desktop-*,signatures,android,notes}'"));
 });
 
 test('Windows release checks installer contents even without signing credentials', { skip: process.platform === 'win32' }, (t) => {

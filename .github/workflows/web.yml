@@ -15,7 +15,9 @@ on:
       - scripts/build-backend-web.mjs
       - scripts/check-web-dist.mjs
       - scripts/web-dist-files.mjs
+      - scripts/web-asset-headers.mjs
       - scripts/web-asset-history.mjs
+      - scripts/wrangler/**
       - .github/actions/backend-web/**
       - .github/workflows/web.yml
   workflow_call:
@@ -66,16 +68,17 @@ jobs:
             exit 1
           fi
 
-  staging:
-    name: Deploy staging
+  staging-build:
+    name: Build staging
     needs: route
     if: needs.route.outputs.target == 'staging'
     runs-on: ubuntu-24.04
     concurrency:
-      group: web-staging
-      # Once a job reads the live asset inventory, finish its deploy and
-      # verification before another job can read and replace that inventory.
+      # One build after the other, so that they are deployed in their order.
+      group: web-staging-build
       cancel-in-progress: false
+    outputs:
+      artifact: ${{ steps.web.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,26 +97,53 @@ jobs:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
           npm run build --prefix web
-          # Files under assets/ carry a hash of their content in their name,
-          # so browsers may keep them for good instead of asking every time.
-          # Added to web/public/_headers, which the build copied.
-          printf '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n' >> web/dist/_headers
+          node scripts/web-asset-headers.mjs
           # Keep the staging copy out of search engines.
           printf '/*\n  X-Robots-Tag: noindex\n' >> web/dist/_headers
       - name: Every file fits the deployment
         # Cloudflare refuses any file over 25 MiB. Fail here, naming the file, and list the
         # largest ones when all fit, so growth shows in the log before it fails.
         run: node scripts/check-web-dist.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: web
+        with:
+          name: staging-web-${{ github.run_attempt }}
+          path: web/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  staging:
+    name: Deploy staging
+    needs: [route, staging-build]
+    if: needs.route.outputs.target == 'staging'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: web-staging
+      # Once a job reads the live asset inventory, finish its deploy and
+      # verification before another job can read and replace that inventory.
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.staging-build.outputs.artifact }}
+          path: web/dist
       - name: Keep recently deployed assets
         run: node scripts/web-asset-history.mjs merge staging web/dist "$RUNNER_TEMP/web-assets-to-verify.json"
+      - name: Install Wrangler
+        run: npm ci --ignore-scripts --prefix scripts/wrangler
       - name: Deploy to Cloudflare
-        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: 4.146.0
-          workingDirectory: web
-          command: deploy --env staging
+        working-directory: web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node "$GITHUB_WORKSPACE/scripts/wrangler/node_modules/wrangler/bin/wrangler.js" deploy --env staging
       - name: Check that the previous build still loads
         run: node scripts/web-asset-history.mjs verify staging "$RUNNER_TEMP/web-assets-to-verify.json"
 
@@ -148,8 +178,6 @@ jobs:
           path: ${{ runner.temp }}/dirac-web/dist
       - name: Copy the production deployment configuration
         if: steps.publication.outputs.deploy == 'true'
-        # Wrangler Action installs Wrangler in its working directory. Keep that
-        # install outside the web package and its dependency tree.
         run: cp web/wrangler.jsonc "$RUNNER_TEMP/dirac-web/wrangler.jsonc"
       - name: Find the previous release's web artifact for the first deployment with retention
         id: previous
@@ -182,15 +210,16 @@ jobs:
             seed=("$RUNNER_TEMP/dirac-web-previous" "$PREVIOUS_CREATED")
           fi
           node scripts/web-asset-history.mjs merge production "$RUNNER_TEMP/dirac-web/dist" "$RUNNER_TEMP/web-assets-to-verify.json" "${seed[@]}"
+      - name: Install Wrangler
+        if: steps.publication.outputs.deploy == 'true'
+        run: npm ci --ignore-scripts --prefix scripts/wrangler
       - name: Deploy to Cloudflare
         if: steps.publication.outputs.deploy == 'true'
-        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: 4.146.0
-          workingDirectory: ${{ runner.temp }}/dirac-web
-          command: deploy --env production
+        working-directory: ${{ runner.temp }}/dirac-web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node "$GITHUB_WORKSPACE/scripts/wrangler/node_modules/wrangler/bin/wrangler.js" deploy --env production
       - name: Check that the previous build still loads
         if: steps.publication.outputs.deploy == 'true'
         run: node scripts/web-asset-history.mjs verify production "$RUNNER_TEMP/web-assets-to-verify.json"

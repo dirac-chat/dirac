@@ -6,6 +6,11 @@ description: >-
   runs. The index's SQLite is compiled from C with the runner's clang, which
   has the WebAssembly target.
 
+inputs:
+  cache:
+    description: Whether compiled dependencies are kept between runs ('true'), or everything is compiled here ('false').
+    default: 'true'
+
 runs:
   using: composite
   steps:
@@ -16,6 +21,7 @@ runs:
         rustup show active-toolchain || rustup toolchain install
         rustc --version
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: inputs.cache == 'true'
       with:
         workspaces: backend
         # Not shared with jobs that only check or test the backend: this one

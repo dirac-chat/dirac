@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### In the browser
+
+- A page opened just while a new version of Dirac is being put online loads that version's files at the next try.
+
 ### Desktop app
 
 - With a proxy set, a call in a browser tab contacts the call service through the proxy, as a call in the app's window does. The call's sound and video still go directly.

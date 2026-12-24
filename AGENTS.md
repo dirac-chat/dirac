@@ -11,7 +11,7 @@ If an untracked file named `AGENTS.local.md` exists next to this one, read it to
 - `gateway/`: the Matrix push gateway for the Android app, a Cloudflare Worker at `push.dirac.chat` that forwards homeservers' pushes to Firebase Cloud Messaging; `gateway/README.md` is its guide.
 - `src-tauri/`: the Tauri shell for desktop and Android, with its local plugins in `src-tauri/plugins/`.
 - `scripts/`: build, Android and release tooling. Each `*.test.mjs` tests the script beside it.
-- `.github/workflows/`: `checks.yml` (pushes to `master` and pull requests), `desktop.yml` (compiles the desktop app for Windows and macOS when its code changes on `master`), `backend-windows.yml` (the desktop backend on Windows, for changes to `backend/`), `web.yml` (web deployments), `release.yml` (releases), `test-builds.yml` (test builds of `master`, started by hand), `microsoft-store.yml` (packs a published release for the Microsoft Store, `docs/windows-store.md`), `gateway.yml` (tests and deploys the push gateway), `cla.yml` (contributor agreement on pull requests). `.github/actions/backend-web` builds the backend for the web client in those that need it.
+- `.github/workflows/`: `checks.yml` (pushes to `master` and pull requests), `desktop.yml` (compiles the desktop app for Windows and macOS when its code changes on `master`), `backend-windows.yml` (the desktop backend on Windows, for changes to `backend/`), `web.yml` (web deployments), `release.yml` (releases), `test-builds.yml` (test builds of `master`, started by hand), `microsoft-store.yml` (packs a published release for the Microsoft Store, `docs/windows-store.md`), `suites.yml` (the harness suites of any commit in any browser, started by hand), `gateway.yml` (tests and deploys the push gateway), `cla.yml` (contributor agreement on pull requests). `.github/actions/backend-web` builds the backend for the web client in those that need it.
 
 ## Commands
 
@@ -29,7 +29,7 @@ If an untracked file named `AGENTS.local.md` exists next to this one, read it to
 
 In a browser the web client neither builds nor runs without the backend package in `web/backend-pkg`, which `npm run backend:web` writes and which is not committed; the desktop and Android builds run the backend natively and leave it out. Build it again after changing anything in `backend/`. A change to the protocol also regenerates `web/src/backend/protocol.gen.ts`, which is committed; `backend/README.md` has the steps.
 
-The browser suites in `web/tests/` need a running dev server and do not run in CI. Run the ones covering what you changed; `web/tests/README.md` lists them.
+The browser suites in `web/tests/` need a running dev server and, but for the harness suites, do not run in CI. Run the ones covering what you changed; `web/tests/README.md` lists them.
 
 ## Rules
 

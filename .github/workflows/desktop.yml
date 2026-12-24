@@ -86,7 +86,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target/thumbnails
         # As it is shipped: unoptimized, a large picture takes all the time it has.
-        run: cargo test --release -p dirac-thumbnails
+        run: cargo test --locked --release -p dirac-thumbnails
       - name: What the backend asks of macOS
         # The marks of saved files, the browser tabs' port, and whose program
         # connects to them.

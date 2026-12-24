@@ -99,15 +99,15 @@ jobs:
       - name: Lints
         # With the live tests, which build only with their feature: checked
         # beside the other crates, they add no time here.
-        run: cargo clippy --workspace --all-targets --features dirac-core/live-tests,dirac-host-server/live-tests -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features dirac-core/live-tests,dirac-host-server/live-tests -- -D warnings
       - name: Tests
         # The live tests need their feature and a homeserver: not built here.
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: The web host builds for WebAssembly
         run: |
-          cargo clippy -p dirac-host-web --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --locked -p dirac-host-web --target wasm32-unknown-unknown -- -D warnings
           # SQLite in it is compiled from C, with the runner's clang.
-          cargo clippy -p dirac-index-web --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --locked -p dirac-index-web --target wasm32-unknown-unknown -- -D warnings
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -117,5 +117,5 @@ jobs:
         run: node ../scripts/licenses.mjs check
       - name: The UI's generated types are current
         run: |
-          cargo run -p dirac-protocol --bin gen_ts -- "$RUNNER_TEMP/protocol.gen.ts"
+          cargo run --locked -p dirac-protocol --bin gen_ts -- "$RUNNER_TEMP/protocol.gen.ts"
           diff "$RUNNER_TEMP/protocol.gen.ts" ../web/src/backend/protocol.gen.ts

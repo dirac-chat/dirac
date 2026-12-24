@@ -1,0 +1,158 @@
+name: Suites
+
+# The browser suites that need neither a homeserver nor the backend package
+# (web/tests/harness-suites.mjs), for any commit of this repository, in any of the
+# three browsers. Started by hand only. The suites are shared out over up to twelve
+# jobs in Playwright's own container. All runs together have twelve jobs at once, so
+# that Checks and Release always find a machine; the others wait for their turn.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or full commit hash to test
+        required: true
+        default: master
+      browsers:
+        description: Browser
+        type: choice
+        options: [chromium, firefox, webkit, all]
+        default: chromium
+      suites:
+        description: Only these suites (names separated by spaces); empty for all
+        default: ''
+      repeat:
+        description: How often each suite runs
+        default: '1'
+
+run-name: Suites of ${{ inputs.ref }} in ${{ inputs.browsers }}
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run of a ref in a browser at a time; the next one waits.
+  group: suites-${{ inputs.ref }}-${{ inputs.browsers }}
+  queue: max
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      playwright: ${{ steps.plan.outputs.playwright }}
+      suites: ${{ steps.plan.outputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the commit
+        # On a branch or tag of this repository: GitHub also has the commits of
+        # every fork under this repository's name.
+        id: commit
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          for name in "refs/remotes/origin/$REF" "refs/tags/$REF" "$REF"; do
+            commit="$(git rev-parse --verify --quiet --end-of-options "$name^{commit}")" && break
+          done
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]] ||
+             [ -z "$(git for-each-ref --contains "$commit" refs/remotes/origin refs/tags)" ]; then
+            echo "::error::No branch, tag or commit of this repository has this name"
+            exit 1
+          fi
+          echo "commit=$commit" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Share the suites out
+        id: plan
+        shell: bash
+        env:
+          COMMIT: ${{ steps.commit.outputs.commit }}
+          SUITES_BROWSERS: ${{ inputs.browsers }}
+          SUITES_NAMES: ${{ inputs.suites }}
+          SUITES_REPEAT: ${{ inputs.repeat }}
+        run: node scripts/suites.mjs plan "$COMMIT" | tee -a "$GITHUB_OUTPUT"
+
+  suites:
+    name: ${{ matrix.browser }} ${{ matrix.part }}/${{ matrix.parts }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    concurrency:
+      # Twelve machines for all runs of this workflow together.
+      group: suites-machine-${{ matrix.machine }}
+      queue: max
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.plan.outputs.playwright }}-noble
+      options: --init --ipc=host
+    defaults:
+      run:
+        shell: bash
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          # A cache saved here could be read by the builds of master.
+          package-manager-cache: false
+      - name: Install dependencies
+        run: npm ci
+      - name: Suites
+        timeout-minutes: 50
+        env:
+          # Firefox starts only in a home folder of the user it runs as.
+          HOME: /root
+          HARNESS_BROWSER: ${{ matrix.browser }}
+          HARNESS_CONCURRENCY: '2'
+          PART: ${{ matrix.part }}/${{ matrix.parts }}
+          REPEAT: ${{ inputs.repeat }}
+          SUITES: ${{ needs.plan.outputs.suites }}
+        run: node tests/harness-suites.mjs --part "$PART" --repeat "$REPEAT" --again --results tmp/suites -- "$SUITES"
+      - name: Keep the logs and pictures of failed suites
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suites-${{ matrix.browser }}-${{ matrix.part }}
+          path: web/tmp/suites
+          retention-days: 3
+          overwrite: true
+
+  summary:
+    name: Summary
+    needs: [plan, suites]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: suites-*
+          path: results
+      - name: What became of the suites
+        shell: bash
+        env:
+          SUITES_MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: node scripts/suites.mjs summary results | tee -a "$GITHUB_STEP_SUMMARY"
