@@ -110,7 +110,9 @@ function prepareMessages(notification) {
         // in place of those before it; the app checks what is unread then.
         priority: countOnly || prio === 'low' ? 'normal' : 'high',
         restricted_package_name: device.app_id,
-        ttl: wake ? '600s' : '86400s',
+        // As long as FCM keeps one (four weeks): it tells the app of pushes it
+        // dropped for their number, never of one that ran out.
+        ttl: wake ? '600s' : '2419200s',
         ...(countOnly && { collapse_key: tag }),
       },
     });

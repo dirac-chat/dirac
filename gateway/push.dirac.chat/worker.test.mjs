@@ -103,7 +103,8 @@ test('sends a data-only envelope and matches priority and package for both apps'
       v: '1',
       payload: JSON.stringify({ tag: 'test-tag', room_id: '!test:example.test', event_id: '$test-event', unread: 2 }),
     },
-    android: { priority: 'normal', restricted_package_name: 'chat.dirac', ttl: '86400s' },
+    // As long as FCM keeps one: it says nothing of a push that ran out.
+    android: { priority: 'normal', restricted_package_name: 'chat.dirac', ttl: '2419200s' },
   });
   assert.equal((await notify({
     ...notification, prio: 'high', devices: [{ ...device, app_id: 'chat.dirac.dev' }],
@@ -128,7 +129,7 @@ test('delivers a count alone, zero or not, without waking the phone', async () =
   assert.equal(messages.length, 3);
   for (const { android } of messages) {
     assert.deepEqual(android, {
-      priority: 'normal', restricted_package_name: 'chat.dirac', ttl: '86400s', collapse_key: 'test-tag',
+      priority: 'normal', restricted_package_name: 'chat.dirac', ttl: '2419200s', collapse_key: 'test-tag',
     });
   }
   const eventWithoutCounts = { ...notification, counts: undefined };
