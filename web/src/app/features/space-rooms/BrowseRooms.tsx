@@ -5,6 +5,7 @@ import classNames from 'classnames';
 import { Box, Button, Icon, IconButton, Icons, Line, Scroll, Text } from 'folds';
 import { useAccount } from '../../../backend/hooks';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { useMeantPress } from '../../hooks/useMeantPress';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useSetting } from '../../state/preferences';
@@ -229,6 +230,8 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
     () => new Map(groups.map((group) => [group.spaceId, group.space.name])),
     [groups]
   );
+  // Of those not joined, the next one takes the place of one that is.
+  const onlyMeant = useMeantPress(shown.flatMap(({ rooms }) => rooms.map(({ roomId }) => roomId)));
   if (!space) return null;
 
   const { name } = space;
@@ -414,7 +417,7 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
                 </div>
               )}
               <LeftOversOfSpaces spaces={names} />
-              <div className={css.Groups}>
+              <div className={css.Groups} onClickCapture={onlyMeant}>
                 {sections.map((section) => {
                   const { group } = section;
                   const id = group.spaceId;

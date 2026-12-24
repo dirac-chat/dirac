@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { BesideList, lit } from './support/besideList.mjs';
+import { apart, pressTwice } from './support/pressTwice.mjs';
 
 const HARBOR = '!harbor:example.org';
 const NOTICES = '!notices:example.org';
@@ -56,10 +57,12 @@ await mainViewSuite((define) => {
     await list.marks(undefined);
     // The keyboard is still in it, also once the last row is gone.
     assert.equal(await list.hasFocus(), true);
+    await apart(view.page);
     await list.row('$tides').getByRole('button', { name: 'Unpin' }).focus();
     await view.page.keyboard.press('Enter');
     await list.lists('$survey');
     await list.focuses('$survey');
+    await apart(view.page);
     await list.row('$survey').getByRole('button', { name: 'Unpin' }).click();
     await list.text('No pinned messages').waitFor();
     assert.equal(await list.hasFocus(), true);
@@ -266,6 +269,7 @@ await mainViewSuite((define) => {
       await view.sees(close);
       // The refusal stands above the messages, and both can be reached.
       await view.world('refuse', 'room.setPinned');
+      await apart(page);
       await list.row('$tides').getByRole('button', { name: 'Unpin' }).click();
       await view.sees(list.text('The message was not unpinned: Not now.'));
       await view.sees(list.button('Retry'));
@@ -299,5 +303,19 @@ await mainViewSuite((define) => {
     await page.goBack();
     await list.gone();
     await view.sees(view.message(PIER));
+  });
+
+  check('a double press unpins one, and not the next', { at: harbor }, async (view, list) => {
+    const { page } = view;
+    await view.message(PIER).waitFor();
+    await pin(view, HARBOR, '$survey', '$planks', '$tides');
+    await list.toggle.click();
+    await list.lists('$tides', '$planks', '$survey');
+    const unpin = (id) => list.row(id).getByRole('button', { name: 'Unpin the message of' });
+    await pressTwice(page, unpin('$tides'));
+    await list.lists('$planks', '$survey');
+    await pressTwice(page, unpin('$planks'), { still: ['button', 'Pinned messages, 1'] });
+    await list.lists('$survey');
+    assert.equal((await view.asked('room.setPinned')).length, 2);
   });
 });

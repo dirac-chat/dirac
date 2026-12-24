@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { unevenButtons } from './support/unevenButtons.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { apart, pressTwice } from './support/pressTwice.mjs';
 
 const origin = process.env.SPACE_ROOMS_TEST_URL ?? 'http://127.0.0.1:8098';
 const browser = await openHarnessBrowser(process.env.SPACE_ROOMS_TEST_BROWSER ?? 'msedge');
@@ -19,7 +20,7 @@ const VIEWS = {
   tablet: { viewport: { width: 1024, height: 1366 }, hasTouch: true, isMobile: true },
   phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
 };
-/** Playwright's phone in Firefox sends no events of a pointer, which a drag is made of. */
+/** Playwright's phone in Firefox sends no events of a pointer, which a drag and a double press are made of. */
 const DRAGGING =
   process.env.SPACE_ROOMS_TEST_BROWSER === 'firefox' ? { isMobile: false } : undefined;
 const SPACE = '!nightsky:harbor.example';
@@ -225,6 +226,21 @@ check('a press anywhere on a joined room opens it; Back leads to the same place'
   await at.done();
 });
 
+check('a double press on Join joins one room, and not the next', async (view) => {
+  const at = await open(view, '', DRAGGING);
+  const { main, page, rows, phone } = at;
+  await main
+    .getByRole(phone ? 'button' : 'radio', { name: 'Not joined 7' })
+    .filter({ visible: true })
+    .click();
+  const left = ['gear', 'editing', 'committee', 'telescope', 'radio'];
+  await eventually(rows, left);
+  await pressTwice(page, at.row('gear').getByRole('button', { name: 'Join: Gear' }));
+  await eventually(rows, left.slice(1), 'joined, it is no longer listed');
+  assert.equal((await at.calls('room.join')).length, 1);
+  await at.done();
+});
+
 check(
   'a press on a room not joined does nothing; Join goes in and stays on the page',
   async (view) => {
@@ -233,6 +249,7 @@ check(
     await at.page.waitForTimeout(100);
     assert.equal(await at.page.getByTestId('room').count(), 0);
     assert.equal((await at.calls('room.join')).length, 0);
+    await apart(at.page);
     await at.row('gear').getByRole('button', { name: 'Join: Gear' }).click();
     await eventually(() => at.row('gear').getAttribute('data-standing'), 'joined');
     const [{ params }] = await at.calls('room.join');
@@ -248,11 +265,13 @@ check('a join that fails says why beside the button, which becomes Try again', a
   await at.world(() => {
     window.spacePage.world.failing.join = 'You are banned from this room.';
   });
+  await apart(at.page);
   await at.row('gear').getByRole('button', { name: 'Join: Gear' }).click();
   await at.row('gear').getByRole('alert').getByText('You are banned from this room.').waitFor();
   await at.world(() => {
     delete window.spacePage.world.failing.join;
   });
+  await apart(at.page);
   await at.row('gear').getByRole('button', { name: 'Try again: Gear' }).click();
   await eventually(() => at.row('gear').getAttribute('data-standing'), 'joined');
   assert.equal(await at.row('gear').getByRole('alert').count(), 0);

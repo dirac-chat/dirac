@@ -2,6 +2,7 @@ import React, { ComponentProps, useEffect, useLayoutEffect, useState } from 'rea
 import { PopOut as FoldsPopOut } from 'folds';
 
 import { useMenuInDrawer } from '../../hooks/usePointerInput';
+import { owesFocus, placeIn, trailOf } from '../../utils/dialogFocus';
 import { focusInRow } from '../../utils/focusBack';
 import { MobileActionMenu } from '../mobile-action-menu';
 
@@ -9,8 +10,6 @@ type PopOutProps = ComponentProps<typeof FoldsPopOut> & {
   /** Whether it spans a tablet's window where it opens as a sheet (`Drawer`). */
   wideSheet?: boolean;
 };
-
-const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), [tabindex="0"]';
 
 /**
  * What was opened and closed with keys gives the focus back to what had it
@@ -21,10 +20,7 @@ const useFocusBack = (open: boolean) => {
   useLayoutEffect(() => {
     if (!open) return undefined;
     // The opener, and what it is in: the buttons of a row can go with the focus.
-    const trail: Element[] = [];
-    for (let at = document.activeElement; at && trail.length < 6; at = at.parentElement) {
-      trail.push(at);
-    }
+    const trail = trailOf(document.activeElement);
     let byKey = false;
     const onKey = () => {
       byKey = true;
@@ -40,17 +36,13 @@ const useFocusBack = (open: boolean) => {
       if (!byKey) return;
       // A room's row can be in another place by now, or gone.
       const inRow = focusInRow(trail[0]);
+      const given = owesFocus(trail);
       requestAnimationFrame(() => {
-        const nowhere = document.activeElement === document.body;
-        if (nowhere && !trail[0].isConnected && inRow()) return;
-        trail.some((near) => {
-          if (document.activeElement !== document.body) return true;
-          const back = near.matches(FOCUSABLE) ? near : near.querySelector(FOCUSABLE);
-          if (near !== document.body && back instanceof HTMLElement) {
-            back.focus({ preventScroll: true });
-          }
-          return false;
-        });
+        given();
+        // A dialog that the menu opened gives it back itself.
+        if (document.activeElement !== document.body) return;
+        if (!trail[0].isConnected && inRow()) return;
+        placeIn(trail)?.focus({ preventScroll: true });
       });
     };
   }, [open]);

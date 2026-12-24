@@ -1,6 +1,7 @@
 import React, { ReactNode } from 'react';
 import { Button, Icon, IconSrc, Text } from 'folds';
 import { AvatarBase, ModernLayout } from '../../../components/message';
+import { ACT } from '../../../hooks/useMeantPress';
 import * as css from './beside.css';
 
 /** A button with words, beside what it is about. */
@@ -21,11 +22,13 @@ type RowButtonProps = {
   title?: string;
   /** The one that opens the message: its row's own button. */
   opens?: boolean;
+  /** It does something at once: see `useMeantPress`. */
+  acts?: boolean;
   onClick: () => void;
 };
 
 /** A small button at the end of a row's first line. */
-export function RowButton({ icon, label, title = label, opens, onClick }: RowButtonProps) {
+export function RowButton({ icon, label, title = label, opens, acts, onClick }: RowButtonProps) {
   return (
     <button
       type="button"
@@ -34,6 +37,7 @@ export function RowButton({ icon, label, title = label, opens, onClick }: RowBut
       aria-label={label}
       title={title}
       onClick={onClick}
+      {...(acts ? ACT : undefined)}
     >
       <Icon size="100" src={icon} />
     </button>

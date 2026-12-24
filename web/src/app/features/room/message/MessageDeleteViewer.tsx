@@ -17,6 +17,7 @@ import { Focus } from '../../../../backend/protocol.gen';
 import { useCommand } from '../../../../backend/hooks';
 import { Announced } from '../../../components/Announced';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { MeantPresses } from '../../../hooks/useMeantPress';
 
 export type MessageDeleteViewerProps = {
   roomId: string;
@@ -109,20 +110,22 @@ export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
               )}
             </Announced>
           </Box>
-          <Button
-            type="submit"
-            variant="Critical"
-            before={
-              deleteState.status === AsyncStatus.Loading ? (
-                <Spinner fill="Solid" variant="Critical" size="200" />
-              ) : undefined
-            }
-            aria-disabled={deleteState.status === AsyncStatus.Loading}
-          >
-            <Text size="B400">
-              {deleteState.status === AsyncStatus.Loading ? 'Deleting...' : 'Delete'}
-            </Text>
-          </Button>
+          <MeantPresses opens>
+            <Button
+              type="submit"
+              variant="Critical"
+              before={
+                deleteState.status === AsyncStatus.Loading ? (
+                  <Spinner fill="Solid" variant="Critical" size="200" />
+                ) : undefined
+              }
+              aria-disabled={deleteState.status === AsyncStatus.Loading}
+            >
+              <Text size="B400">
+                {deleteState.status === AsyncStatus.Loading ? 'Deleting...' : 'Delete'}
+              </Text>
+            </Button>
+          </MeantPresses>
         </Box>
       </Box>
     );

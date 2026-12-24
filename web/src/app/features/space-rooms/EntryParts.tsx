@@ -73,6 +73,7 @@ export function JoinAct({ entry, doing }: { entry: Entry; doing: Doing }) {
   const words = doing.problem ? 'Try again' : 'Join';
   return (
     <Act
+      acts
       busy={doing.busy}
       label={`${words}: ${name}`}
       onClick={() => doing.run(() => join(parentId, roomId))}

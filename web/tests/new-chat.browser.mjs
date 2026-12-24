@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { unevenButtons } from './support/unevenButtons.mjs';
+import { apart, placeOf, pressTwice } from './support/pressTwice.mjs';
 
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -346,6 +347,7 @@ await mainViewSuite((check) => {
       await page.evaluate((to) => {
         window.location.hash = to;
       }, `${PAGE}?userId=${encodeURIComponent('@moss:example.org')}`);
+      await apart(view.page);
       await view.button('Start chat').click();
       await eventually(async () => (await view.asked('room.create')).length, 1);
     }
@@ -358,6 +360,7 @@ await mainViewSuite((check) => {
       await page.evaluate((to) => {
         window.location.hash = to;
       }, `${PAGE}?userId=${encodeURIComponent(FERN)}`);
+      await apart(view.page);
       await view.button('Start chat').click();
       await view.title.waitFor();
       return decodeURIComponent(new URL(page.url()).hash).split('/')[2];
@@ -571,5 +574,26 @@ await mainViewSuite((check) => {
     await field(view).press('Enter');
     await invite(view).click();
     await view.askedFor('room.invite', { roomId: '!guild:example.org', userId: FERN });
+  });
+
+  check('the press that picks somebody makes no chat', { at: PAGE }, async (view) => {
+    const { page } = view;
+    await introduce(view);
+    const pick = async () => {
+      await field(view).fill('cleo');
+      await option(view, '.*Cleo Marsh').waitFor();
+    };
+    await pick();
+    await option(view, '.*Cleo Marsh').click();
+    const answer = await placeOf(view.button('Start chat'));
+    await view.button('Someone else').click();
+    await pick();
+    await pressTwice(page, option(view, '.*Cleo Marsh'), {
+      under: ['Start chat', answer],
+      still: ['*', 'Start chat'],
+    });
+    assert.deepEqual(await view.asked('room.create'), []);
+    await view.button('Start chat').click();
+    await eventually(() => view.title.innerText(), 'Cleo Marsh');
   });
 });

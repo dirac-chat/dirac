@@ -1,6 +1,7 @@
 import React, { forwardRef, useCallback } from 'react';
 import { Dialog, Header, config, Box, Text, Button, Spinner, color } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
+import { MeantPresses } from '../hooks/useMeantPress';
 import { InfoCard } from './info-card';
 import { useAppBackend } from './BackendLoader';
 import { useAccount, useSignIn, useStreamItems, useStreamValue } from '../../backend/hooks';
@@ -81,14 +82,16 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
             </Text>
           )}
           <Box direction="Column" gap="200">
-            <Button
-              variant="Critical"
-              onClick={() => logout().catch(() => undefined)}
-              disabled={ongoingLogout}
-              before={ongoingLogout && <Spinner variant="Critical" fill="Solid" size="200" />}
-            >
-              <Text size="B400">Logout</Text>
-            </Button>
+            <MeantPresses opens>
+              <Button
+                variant="Critical"
+                onClick={() => logout().catch(() => undefined)}
+                disabled={ongoingLogout}
+                before={ongoingLogout && <Spinner variant="Critical" fill="Solid" size="200" />}
+              >
+                <Text size="B400">Logout</Text>
+              </Button>
+            </MeantPresses>
             <Button variant="Secondary" fill="Soft" onClick={handleClose} disabled={ongoingLogout}>
               <Text size="B400">Cancel</Text>
             </Button>

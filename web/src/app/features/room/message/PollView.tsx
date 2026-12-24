@@ -7,6 +7,7 @@ import { PollCreateDialog } from '../../../components/poll-create/PollCreateDial
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { Focus, JsonValue, PollState } from '../../../../backend/protocol.gen';
 import { usePushNotice } from '../../../hooks/useNotice';
+import { ACT, MeantPresses, useMeantPress } from '../../../hooks/useMeantPress';
 import { uncountedVoteKey, uncountedVotesAtom } from '../../../state/uncountedVotes';
 import { failureText } from '../../../utils/failureText';
 import { wasCancelled } from '../../../utils/quietRetry';
@@ -78,6 +79,7 @@ export function PollView({
   const command = useCommand();
   const pushNotice = usePushNotice();
   const uncountedId = useId();
+  const onlyMeant = useMeantPress('');
   const [busy, setBusy] = useState(false);
   const [endConfirmOpen, setEndConfirmOpen] = useState(false);
   const [endFailure, setEndFailure] = useState<string>();
@@ -180,6 +182,8 @@ export function PollView({
     <Box
       direction="Column"
       gap="200"
+      // Pressed twice, an answer is chosen, not taken back.
+      onClickCapture={onlyMeant}
       data-testid={closedCard ? 'poll-results' : 'poll'}
       style={{
         // A message is as wide as what it holds; a poll takes room for its
@@ -255,6 +259,7 @@ export function PollView({
               >
                 <button
                   type="button"
+                  {...ACT}
                   onClick={() => handleVote(answer.id)}
                   disabled={ended || !eventId}
                   // Not disabled while it is sent: that would take the focus away.
@@ -421,21 +426,23 @@ export function PollView({
               >
                 Cancel
               </button>
-              <button
-                type="button"
-                onClick={handleEnd}
-                // Not disabled while it is sent: that would take the focus away.
-                aria-disabled={busy || undefined}
-                style={{
-                  ...dialogButtonStyle,
-                  border: 'none',
-                  backgroundColor: color.Primary.Main,
-                  color: color.Primary.OnMain,
-                  fontWeight: 600,
-                }}
-              >
-                {busy ? 'Ending…' : 'End poll'}
-              </button>
+              <MeantPresses opens>
+                <button
+                  type="button"
+                  onClick={handleEnd}
+                  // Not disabled while it is sent: that would take the focus away.
+                  aria-disabled={busy || undefined}
+                  style={{
+                    ...dialogButtonStyle,
+                    border: 'none',
+                    backgroundColor: color.Primary.Main,
+                    color: color.Primary.OnMain,
+                    fontWeight: 600,
+                  }}
+                >
+                  {busy ? 'Ending…' : 'End poll'}
+                </button>
+              </MeantPresses>
             </Box>
           </Box>
         </DrawerOrModal>

@@ -3,6 +3,7 @@ import { Avatar, Text } from 'folds';
 import { RoomAvatar } from '../../../components/room-avatar';
 import * as page from '../../../features/explore-rooms/explore.css';
 import { Act } from '../../../components/act';
+import { ACT } from '../../../hooks/useMeantPress';
 import { Topic } from '../../../components/topic';
 import { useSetting, useTimeZone } from '../../../state/preferences';
 import { roomAvatarMxc } from '../../../state/rooms';
@@ -107,7 +108,7 @@ export function InviteRow({
           </Text>
         )}
       </div>
-      <div className={css.RowActs}>
+      <div className={css.RowActs} {...ACT}>
         <Act
           busy={answering?.decline}
           disabled={busy}

@@ -22,6 +22,7 @@ import * as page from '../space-rooms/page.css';
 import { chatWith, newChatProblem } from './chatRequest';
 import { pickedHere } from './pickedHere';
 import { useCopyUserLink } from './useCopyUserLink';
+import { MeantPresses } from '../../hooks/useMeantPress';
 import { useStartChat } from './useStartChat';
 import * as css from './newChat.css';
 
@@ -108,9 +109,11 @@ function Chosen({
         <Act disabled={busy} onClick={onOther}>
           Someone else
         </Act>
-        <Act tone="Primary" icon={Icons.Message} busy={busy} submit>
-          {looking ? 'Looking for a chat' : 'Start chat'}
-        </Act>
+        <MeantPresses opens>
+          <Act tone="Primary" icon={Icons.Message} busy={busy} submit>
+            {looking ? 'Looking for a chat' : 'Start chat'}
+          </Act>
+        </MeantPresses>
       </div>
     </form>
   );

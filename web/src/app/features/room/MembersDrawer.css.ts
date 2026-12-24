@@ -40,7 +40,9 @@ export const MembersGroup = style({
 export const MembersGroupLabel = style({
   padding: config.space.S200,
   selectors: {
-    '&:not(:first-child)': {
+    // Not `:first-child`: once the first is scrolled away and not rendered, the
+    // next would lose its space, move all below it and stop a scroll in WebKit.
+    '&:not([data-index="0"])': {
       paddingTop: config.space.S500,
     },
   },

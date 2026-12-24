@@ -9,6 +9,7 @@ import { useAct } from '../../features/preferences/useAct';
 import * as problemCss from '../../features/preferences/controls.css';
 import { Reach } from '../../features/space-rooms/page.css';
 import { useRoomSummary } from '../../hooks/useRooms';
+import { MeantPresses } from '../../hooks/useMeantPress';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
@@ -58,9 +59,11 @@ export function LeavePrompt({
       </Announced>
       <div className={classNames(css.Acts, Reach)} data-wide={sheet}>
         <Act onClick={onCancel}>Cancel</Act>
-        <Act tone="Critical" busy={leaving.busy} onClick={leave}>
-          Leave
-        </Act>
+        <MeantPresses opens>
+          <Act tone="Critical" busy={leaving.busy} onClick={leave}>
+            Leave
+          </Act>
+        </MeantPresses>
       </div>
     </div>
   );

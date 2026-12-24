@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { NOW, eventually, mainViewSuite } from './support/mainView.mjs';
 import { tooNearLines } from './support/listMeasure.mjs';
 import { unevenButtons } from './support/unevenButtons.mjs';
+import { apart, pressTwice } from './support/pressTwice.mjs';
 
 const ADA = { userId: '@ada:example.org', displayName: 'Ada Quill', avatarUrl: 'mxc://x.org/ada' };
 const KIT = { userId: '@kit:far.example', displayName: 'Kit Moreau', avatarUrl: 'mxc://f.org/kit' };
@@ -77,6 +78,8 @@ const open = async (view, ...invitations) => {
   for (const one of invitations) await view.world('addRoom', one);
   await view.page.getByTestId('home-invites').getByRole('link').click();
   await pageOf(view).waitFor();
+  // Nobody answers to what has just come.
+  await apart(view.page);
 };
 
 await mainViewSuite((check) => {
@@ -158,10 +161,12 @@ await mainViewSuite((check) => {
     await view.askedFor('room.leave', { roomId: KITS.roomId });
 
     await view.world('refuse', 'room.join', 'You are banned from it');
+    await apart(page);
     await view.button('Accept: Quiz night').click();
     await row(view, QUIZ).getByRole('alert').getByText('You are banned from it').waitFor();
     assert.equal(await view.button('Decline: Quiz night').isDisabled(), false);
     await view.world('allow', 'room.join');
+    await apart(page);
     await view.button('Accept: Quiz night').click();
     await eventually(() => view.title.innerText(), 'Quiz night');
     assert.deepEqual((await view.asked('room.join')).at(-1), { idOrAlias: QUIZ.roomId, via: [] });
@@ -192,6 +197,7 @@ await mainViewSuite((check) => {
     await eventually(() => row(view, KITS).getByRole('alert').innerText(), 'Not now');
     await eventually(() => row(view, ZOES).getByRole('alert').innerText(), 'Not now');
     await view.world('allow', 'room.leave');
+    await apart(page);
     await all.click();
     await lists(view, ['From people you know 1', 'Quiz night']);
     const kits = [{ roomId: KITS.roomId }, { roomId: ZOES.roomId }];
@@ -207,6 +213,7 @@ await mainViewSuite((check) => {
     await view.button('Block all').click();
     await view.askedFor('user.ignore', { userIds: [WIN.userId] });
     await eventually(() => view.button('Block all').count(), 0);
+    await apart(page);
     await view.button('Report all').click();
     await eventually(() => view.button('Report all').count(), 0);
     const reports = (await view.asked('raw.request')).filter(({ path }) => path.includes('report'));
@@ -223,9 +230,11 @@ await mainViewSuite((check) => {
 
     await fold(view).click();
     await view.world('refuse', 'room.leave', 'Not now');
+    await apart(page);
     await view.button('Decline all spam').click();
     await pageOf(view).getByRole('alert').getByText('Not now').waitFor();
     await view.world('allow', 'room.leave');
+    await apart(page);
     await view.button('Decline all spam').click();
     await pageOf(view).getByText('No invitations', { exact: true }).waitFor();
     await page.waitForTimeout(100);
@@ -250,9 +259,11 @@ await mainViewSuite((check) => {
 
     const block = view.button('Block all');
     await view.world('refuse', 'user.ignore', 'Not now');
+    await apart(view.page);
     await block.click();
     await pageOf(view).getByRole('alert').getByText('Not now').waitFor();
     await view.world('allow', 'user.ignore');
+    await apart(view.page);
     await block.click();
     await eventually(
       async () => (await view.asked('user.ignore')).map(({ userIds }) => userIds.sort()),
@@ -545,4 +556,48 @@ await mainViewSuite((check) => {
       await lists(view, ['From people you know 1', 'Quiz night']);
     }
   );
+
+  check('a double press answers one invitation, and nothing below it', { at: AT }, async (view) => {
+    const { page } = view;
+    const names = ['Ash', 'Birch', 'Cedar', 'Elm', 'Fir'];
+    const [ash, birch, cedar, elm, fir] = names.map((name, index) =>
+      invite(name.toLowerCase(), name, KIT, {}, index + 1)
+    );
+    for (const one of [ash, birch, cedar, elm, fir]) await view.world('addRoom', one);
+    await lists(view, ['From people you share no room with 5', ...names]);
+    await pressTwice(page, view.button('Decline: Ash'));
+    await lists(view, ['From people you share no room with 4', ...names.slice(1)]);
+    // The page stands still once the row is gone, and is told of the second press then.
+    await pressTwice(page, view.button('Decline: Birch'), { still: ['[data-invite]', 'Birch'] });
+    await lists(view, ['From people you share no room with 3', ...names.slice(2)]);
+    assert.deepEqual(
+      await view.asked('room.leave'),
+      [ash, birch].map(({ roomId }) => ({ roomId }))
+    );
+    await pressTwice(page, view.button('Accept: Cedar'));
+    await eventually(() => view.title.innerText(), 'Cedar');
+    await page.goBack();
+    await lists(view, ['From people you share no room with 2', 'Elm', 'Fir']);
+    assert.equal((await view.asked('room.join')).length, 1);
+    // A press that is meant counts.
+    await apart(page);
+    await view.button('Decline: Elm').click();
+    await lists(view, ['From people you share no room with 1', 'Fir']);
+  });
+
+  // Where the page is narrow, Report all takes the place of Block all.
+  const narrow = { screen: { viewport: { width: 390, height: 780 } } };
+  check('a double press on Block all reports nobody', narrow, async (view) => {
+    const { page } = view;
+    await open(view, SIGNALS, TIPS);
+    await fold(view).click();
+    await pressTwice(page, view.button('Block all'));
+    await eventually(() => view.button('Block all').count(), 0);
+    const reports = async () =>
+      (await view.asked('raw.request')).filter(({ path }) => path.includes('report')).length;
+    assert.equal(await reports(), 0);
+    await apart(page);
+    await view.button('Report all').click();
+    await eventually(reports, 2);
+  });
 });

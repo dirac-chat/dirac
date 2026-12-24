@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { openPage, settingsOf } from './support/openSettings.mjs';
+import { enterTwice, placeOf, pressTwice } from './support/pressTwice.mjs';
 
 const BRAM = '@bram:example.org';
 const HARBOR = '!harbor:example.org';
@@ -585,6 +586,84 @@ await mainViewSuite((check) => {
     assert.equal(await view.composer.innerText(), 'Dear all of you');
   });
 
+  // A busy browser draws late, and a closed menu gives the focus back only as
+  // the page is drawn: the dialog it opened comes before that.
+  const menus = {
+    message: {
+      at: `[data-item-id="$tides"]`,
+      menu: 'Message options',
+      items: {
+        'View Reactions': 'Reacted with',
+        'Read Receipts': 'Seen by',
+        Delete: 'Delete Message',
+        Report: 'Report Message',
+      },
+    },
+    header: {
+      at: 'button[aria-label="More options"]',
+      items: {
+        'Jump to Time': 'Jump to Time',
+        'Leave Room': 'Leave Harbor Plans?',
+        'Room Settings': undefined,
+      },
+    },
+    room: {
+      at: `[data-room-list] [data-room-id="${HARBOR}"] a[href]`,
+      byKey: true,
+      items: { Invite: 'Invite people', 'Leave Room': 'Leave Harbor Plans?' },
+    },
+  };
+  Object.entries(menus).forEach(([name, { at: place, menu, byKey, items }]) =>
+    check(`a dialog opened from a menu gives the focus back: ${name}`, { at }, async (view) => {
+      const { page, over } = view;
+      const { keyboard } = page;
+      const opener = page.locator(place).first();
+      const isOn = (locator) => locator.evaluate((one) => one === document.activeElement);
+      await view.sees(view.message(TIDES));
+      const late = (ms) =>
+        page.evaluate((by) => {
+          const own = /** @type {any} */ (window);
+          own.onTime ??= window.requestAnimationFrame.bind(window);
+          own.requestAnimationFrame = by
+            ? (run) => window.setTimeout(() => own.onTime(run), by)
+            : own.onTime;
+        }, ms);
+      const through = async (item, title, by) => {
+        const says = (what) => `${item}, ${by ? 'late' : 'at once'}: ${what}`;
+        await opener.focus();
+        for (let step = 0; menu && step < 14; step += 1) {
+          if ((await focused(view)) === `button: ${menu}`) break;
+          await keyboard.press('Tab');
+        }
+        if (byKey) await view.menuByKey();
+        else await keyboard.press('Enter');
+        const entry = over.getByRole('button', { name: item, exact: true });
+        await entry.waitFor();
+        for (let step = 0; step < 20 && !(await isOn(entry)); step += 1) {
+          await keyboard.press('ArrowDown');
+        }
+        await late(by);
+        await keyboard.press('Enter');
+        const shown = title ? over.getByText(title).first() : settingsOf(page);
+        await shown.waitFor();
+        await late(0);
+        await page.waitForTimeout(by);
+        await keyboard.press('Escape');
+        await shown.waitFor({ state: 'detached' });
+        // The list's menu stays open under its dialogs.
+        if ((await entry.count()) > 0) {
+          await eventually(() => isOn(entry), true, says('the focus is in the menu'));
+          await keyboard.press('Escape');
+        }
+        await eventually(() => isOn(opener), true, says('the focus is back'));
+      };
+      for (const [item, title] of Object.entries(items)) {
+        await through(item, title, 0);
+        await through(item, title, 500);
+      }
+    })
+  );
+
   for (const name of ['desktop', 'narrow window']) {
     check(
       `writing goes on after a dialog that a press opened: ${name}`,
@@ -706,4 +785,74 @@ await mainViewSuite((check) => {
     await page.waitForTimeout(300);
     assert.notEqual(await focused(view), 'the message box');
   });
+
+  const answered = async (view) => {
+    const asked = await Promise.all(
+      ['timeline.redact', 'room.leave', 'accounts.remove', 'raw.request'].map((method) =>
+        view.asked(method)
+      )
+    );
+    // The page asks for other things by itself.
+    return asked.flat().filter(({ path }) => !path || path.includes('/report/')).length;
+  };
+  const inOver = (view, name) => view.over.getByRole('button', { name, exact: true }).last();
+  // `answer` is the button of the dialog that acts for good.
+  Object.entries({
+    Delete: { open: (view) => view.openMenu(TIDES), shows: 'Delete Message', field: true },
+    'Leave Room': {
+      open: (view) => view.button('More options').first().click(),
+      shows: 'Leave Harbor Plans?',
+      answer: 'Leave',
+    },
+    'Log out': {
+      settings: true,
+      shows: 'You’re about to log out. Are you sure?',
+      answer: 'Logout',
+    },
+  }).forEach(([item, { open, settings, shows, answer = item, field }]) =>
+    check(`the press that opens it never answers: ${item}`, { at }, async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      if (settings) await view.button('Settings').click();
+      const opener = settings
+        ? settingsOf(page).getByRole('button', { name: item, exact: true }).first()
+        : inOver(view, item);
+      const question = page.getByText(shows).first();
+      const close = async () => {
+        await page.keyboard.press('Escape');
+        // The first one only leaves the field for the reason.
+        if (field) await page.keyboard.press('Escape');
+        await question.waitFor({ state: 'detached' });
+      };
+      const before = await answered(view);
+      // Where its answer stands, and then a press there at once.
+      await open?.(view);
+      await opener.click();
+      await question.waitFor();
+      const place = await placeOf(inOver(view, answer));
+      await close();
+      await open?.(view);
+      await pressTwice(page, opener, { under: [shows, place], still: ['*', shows] });
+      assert.equal(await answered(view), before, 'not answered');
+      await question.waitFor();
+      await close();
+
+      // Enter in the field for the reason gives the main answer, but not by itself.
+      if (field) {
+        await open(view);
+        await enterTwice(page, opener);
+        assert.equal(await answered(view), before, 'not answered with Enter');
+        await question.waitFor();
+        await close();
+      }
+
+      // One that is meant answers; the page's world has no account to remove.
+      if (settings) return;
+      await open(view);
+      await opener.click();
+      await question.waitFor();
+      await inOver(view, answer).click();
+      await eventually(() => answered(view), before + 1);
+    })
+  );
 });
