@@ -31,6 +31,7 @@ import {
   createRoutesFromElements,
 } from 'react-router-dom';
 import { PersonCardRenderer } from '../src/app/features/person-card';
+import { ReadFailureToasts } from '../src/app/features/room/NoticeToasts';
 import { ClientLayout } from '../src/app/pages/client/ClientLayout';
 import { AuthRouteThemeManager } from '../src/app/pages/ThemeManager';
 import { Page, PageHeader, PageNav, PageNavHeader, PageRoot } from '../src/app/components/page';
@@ -190,8 +191,7 @@ function Harness() {
 }
 
 const store = getDefaultStore();
-// What the accounts have already; then the settings follow them, where the
-// page has that on.
+// What the accounts have already; then the settings follow them.
 Object.entries(window.keptAtStart ?? {}).forEach(([id, values]) => world.kept.write(id, values));
 linkSettings(backend.app);
 
@@ -239,13 +239,15 @@ createRoot(document.getElementById('root')!).render(
           <MockBackendProvider backend={backend} media={media}>
             <AccountProvider account={backend.account} signIn={world.signIn}>
               <PlatformProvider value={(params.get('app') as Platform) ?? undefined}>
-                <ClientInitStorageAtom>
-                  <AuthRouteThemeManager>
-                    <MessageKeysProvider>
-                      <Harness />
-                    </MessageKeysProvider>
-                  </AuthRouteThemeManager>
-                </ClientInitStorageAtom>
+                <ReadFailureToasts>
+                  <ClientInitStorageAtom>
+                    <AuthRouteThemeManager>
+                      <MessageKeysProvider>
+                        <Harness />
+                      </MessageKeysProvider>
+                    </AuthRouteThemeManager>
+                  </ClientInitStorageAtom>
+                </ReadFailureToasts>
               </PlatformProvider>
             </AccountProvider>
           </MockBackendProvider>

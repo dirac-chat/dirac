@@ -12,6 +12,7 @@ import { PageId, rowOf, settingInfo } from './catalogue';
 import { Act, Pick } from './controls';
 import { AccountFace } from './faces';
 import { useFollow } from './links';
+import { usePlatform } from './platform';
 import { Mark, Row, Section, Toggle } from './rows';
 import * as css from './rows.css';
 
@@ -65,14 +66,20 @@ function useLessCareful(names: readonly SettingName[]): string | undefined {
       .filter((name) => (name === 'askBeforeLinks' && asks) !== on)
       .map(titleOf)
       .filter(Boolean);
-    return titles.length > 0 ? `turns ${on ? 'on' : 'off'} “${titles.join('” and “')}”` : undefined;
+    return titles.length > 0 ? `turn ${on ? 'on' : 'off'} “${titles.join('” and “')}”` : undefined;
   };
   const words = [turns(true), turns(false)].filter(Boolean);
-  return words.length > 0 ? `Going by them ${words.join(' and ')}.` : undefined;
+  // The sentence ends inside the last quotation marks.
+  return words.length > 0 ? `Syncing will ${words.join(' and ')}`.replace(/”$/, '.”') : undefined;
 }
+
+/** Said on a Dirac server alone: its browsers are devices of their own that share one backend. */
+const ONE_SET_OF_ALERTS =
+  'Whenever you open Dirac or change notification settings, this browser’s levels and keywords apply to alerts and unread counts in all your browsers on this server, even with “Keep separate.”';
 
 /** Whether this device goes by settings of its own that are not those of the others. */
 function Differs({ page }: { page: PageId }) {
+  const platform = usePlatform();
   const { state, differs, lessCareful, join, keepApart } = useSettingsSet('you');
   const less = useLessCareful(lessCareful);
   const here =
@@ -85,20 +92,26 @@ function Differs({ page }: { page: PageId }) {
   return (
     <Said
       icon={Icons.Monitor}
-      text="This device is set up differently from your others."
-      note={['It stays as it is until you choose.', less].filter(Boolean).join(' ')}
+      text="Which preferences should this device use?"
+      note={[
+        'Your choice applies to all accounts on this device. Until then, your settings stay as they are.',
+        platform === 'server' && ONE_SET_OF_ALERTS,
+        less,
+      ]
+        .filter(Boolean)
+        .join(' ')}
     >
       <Act tone="Primary" onClick={join}>
-        Same as my others
+        Use synced settings
       </Act>
-      <Act onClick={keepApart}>Keep this one apart</Act>
+      <Act onClick={keepApart}>Keep separate</Act>
     </Said>
   );
 }
 
 const PROBLEMS = {
-  refused: 'Your homeserver did not take your last change. It counts on this device only.',
-  tooLarge: 'This is more than your account can keep. Your last change counts on this device only.',
+  refused: 'Your homeserver couldn’t save your changes. They apply only on this device for now.',
+  tooLarge: 'Your settings are too large to sync. Your changes apply only on this device.',
 };
 
 /** Why the homeserver does not have what was changed here. */
@@ -111,10 +124,10 @@ function NotTaken({ names, account }: { names: readonly SettingName[]; account?:
 
 const NOTES = {
   carefulAfterReset:
-    'After the reset Dirac took the safer choice here. Set again what you want otherwise.',
-  nothingFound: 'No earlier choices were found in this account.',
+    'After the reset, Dirac used more private defaults for settings it couldn’t recover. Review your privacy settings.',
+  nothingFound: 'Dirac found no encrypted settings for this account. Review your privacy settings.',
   startedOver:
-    'Some settings stored on this device were damaged. Dirac took them from your account instead.',
+    'Dirac couldn’t read this device’s settings, so it used the settings saved in your account.',
 };
 
 /** Something that is said once: of the encrypted settings on Privacy, else on every page. */
@@ -148,13 +161,21 @@ export function SealedMark({ name, account }: { name: SettingName; account?: str
 }
 
 const LOCKS: Record<SettingsLock, string> = {
-  unverified: 'What you chose on your other devices shows once this one is verified.',
-  waitingForKeys: 'What you chose on your other devices shows once their keys have arrived.',
-  noIdentity: 'Only this device knows your choice until you set up verification.',
-  otherIdentity: 'What was chosen before was encrypted with keys your account no longer uses.',
-  damaged: 'What your account keeps of this cannot be read.',
-  newerDirac: 'A newer Dirac changed this. Update this one to go by it.',
-  tooLarge: 'What your account keeps of this is too large to read.',
+  unverified: 'Verify this device to sync encrypted settings.',
+  waitingForKeys: 'This device is waiting for the keys to your encrypted settings.',
+  noIdentity: 'Set up verification to sync encrypted settings.',
+  otherIdentity: 'This device’s keys can’t open the settings saved in your account.',
+  damaged:
+    'Dirac can’t read the saved settings. Replacing them may erase choices made on other devices.',
+  newerDirac:
+    'Update Dirac to read the saved settings. Replacing them may erase choices made on other devices.',
+  tooLarge:
+    'The saved settings are too large to open. Replacing them may erase choices made on other devices.',
+};
+/** What holds while a private setting is on its careful side. */
+const CAREFUL: { [K in SettingName]?: string } = {
+  askBeforeLinks: 'For now, Dirac asks before opening links.',
+  activity: 'For now, typing indicators and read receipts are off.',
 };
 /** Those that verifying this device, or the account, ends. */
 const VERIFY: SettingsLock[] = ['unverified', 'waitingForKeys', 'noIdentity'];
@@ -168,17 +189,13 @@ export function WhyLocked({ name, account }: { name: SettingName; account?: stri
   const follow = useFollow();
   if (!locked) return null;
   return (
-    <Said
-      icon={Icons.ShieldLock}
-      text={LOCKS[locked]}
-      note={careful ? 'Until then Dirac takes the safer choice.' : undefined}
-    >
+    <Said icon={Icons.ShieldLock} text={LOCKS[locked]} note={careful ? CAREFUL[name] : undefined}>
       {VERIFY.includes(locked) && (
         <Act onClick={() => follow({ page: 'devices', at: 'verified', account }, rowOf(name))}>
-          Devices
+          View devices
         </Act>
       )}
-      {OVERWRITE.includes(locked) && <Act onClick={overwrite}>Use this device’s settings</Act>}
+      {OVERWRITE.includes(locked) && <Act onClick={overwrite}>Replace saved settings</Act>}
     </Said>
   );
 }
@@ -191,7 +208,10 @@ export function YourPreferences({ accounts }: { accounts: AccountSummary[] }) {
   const holder = accounts.find((one) => one.account === keptIn);
   const own = new Set(others.map((one) => one.account));
   return (
-    <Section title="Your preferences" note="Appearance, Messages, Media and what notifies you.">
+    <Section
+      title="Your preferences"
+      note="Your homeserver can read synced settings like your theme and notification levels. Only your verified devices can read encrypted settings like your keywords and read receipt preferences. Zoom, time zone and notification sounds stay on this device."
+    >
       <Toggle
         s="sync"
         value={state !== 'apart' && state !== 'undecided'}
@@ -199,14 +219,18 @@ export function YourPreferences({ accounts }: { accounts: AccountSummary[] }) {
         onChange={(on) => (on ? join() : keepApart())}
       />
       {accounts.length > 1 && holder && state !== 'apart' && (
-        <Row name="kept-in" title="Kept in" before={<AccountFace who={holder} size={32} />}>
+        <Row
+          name="kept-in"
+          title="Account for shared preferences"
+          before={<AccountFace who={holder} size={32} />}
+        >
           <Pick
-            label="The account your preferences are kept in"
+            label="Choose the account for shared preferences like theme and layout"
             value={holder.account}
             options={accounts.map((one) => ({
               value: one.account,
               label: nameOf(one),
-              note: own.has(one.account) ? 'Has preferences of its own' : undefined,
+              note: own.has(one.account) ? 'Has different preferences' : undefined,
             }))}
             onChange={(account) => account !== holder.account && follow(account)}
           />

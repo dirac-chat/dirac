@@ -12,10 +12,9 @@ import { sameValue } from '../../src/app/state/preferences/same';
 import type { MockBackend } from './mockBackend';
 
 const PARTS: SettingsPart[] = ['you', 'youPrivate', 'account', 'accountPrivate'];
-const OF_ACCOUNT: SettingsPart[] = ['account', 'accountPrivate'];
 
 const partOfKey = (key: string): SettingsPart => {
-  if (key.startsWith(EXPLORE_SERVER_PREFIX)) return 'you';
+  if (key.startsWith(EXPLORE_SERVER_PREFIX)) return 'youPrivate';
   if (key.startsWith(KEYWORD_PREFIX)) return 'accountPrivate';
   return SETTINGS[key as keyof typeof SETTINGS].part;
 };
@@ -67,8 +66,8 @@ export class KeptSettings {
       const said = this.of(id).said[part];
       if (choice === 'noted') delete said.note;
       else if (choice === 'overwrite') delete said.locked;
-      else if (OF_ACCOUNT.includes(part)) said.state = choice;
-      if (choice === 'together') said.differs = [];
+      else delete said.state;
+      if (choice === 'together' || choice === 'apart') said.differs = [];
       this.tell(id);
       return null;
     });
@@ -111,6 +110,7 @@ export class KeptSettings {
       return {
         values: Object.fromEntries(own.filter(([key]) => key in SETTINGS)),
         kept: own.length > 0 ? 'something' : 'nothing',
+        settled: true,
         state: 'together',
         differs: [],
         careful: false,
@@ -128,3 +128,7 @@ export class KeptSettings {
     };
   }
 }
+
+/** Has the backend answer for the settings of these accounts, which have none yet. */
+export const keepSettings = (backend: MockBackend, ids: string[]): KeptSettings =>
+  new KeptSettings(backend, ids);

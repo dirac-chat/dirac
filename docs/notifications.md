@@ -196,9 +196,9 @@ Decrypted content used for these counts stays in memory. It is never written to 
 
 ### What syncs
 
-Only the per-room overrides sync. Global levels, keywords, the keyword matching mode and the two device switches stay per device.
+The per-room overrides sync as this section says. Global levels, keywords and the keyword matching mode are settings of the account and reach its devices with the others, see [settings.md](settings.md). The two device switches stay per device.
 
-Every device syncs them. One on which an earlier version was told not to (`syncRoomNotificationOverrides` false, a value of the device that never syncs) neither pushes nor adopts, and keeps its own overrides until the user presses "Same as my others" beside the list, in Settings, Notifications.
+Every device syncs them. One on which an earlier version was told not to (`syncRoomNotificationOverrides` false, a value of the device that never syncs) neither pushes nor adopts, and keeps its own overrides until the user presses "Sync across devices" beside the list, in Settings, Notifications.
 
 The overrides travel in two places.
 
@@ -243,7 +243,8 @@ Mute this room is the standard Matrix mute rule, stored in `m.push_rules` under 
 - No other push rule is read, written or deleted. This includes `room`-kind rules written by other clients.
 - Mute writes the rule above. Unmute deletes the rule only if a mute-shaped rule with that ID exists.
 - A mute made in Dirac shows in Element and Cinny, and the reverse. The homeserver stops email notifications and stops counting unread notifications for that room.
-- With sync off, mute is local only. No rule is written and rules written elsewhere are ignored on this device. Email still follows the account's rules.
+- With sync off, a mute made here is local: no rule is written. A mute the account has counts here all the same, wherever it was made. The homeserver sends no push for such a room, so a device could not notify of it whatever it showed; the room shows as muted, counts nothing and lets no call ring. Unmuting it here deletes the account's rule. Nothing else of the room's settings on the account is taken.
+- The backend adds the account's mutes to the rules the page hands it (`Rules::with_settings`), from its store at a start and with every change of `m.push_rules`, for every account signed in and for a push without a window. The page shows a room as muted where the backend says so, but hands back only what this device has of its own (`mutesOfAccount.ts`).
 
 ### Write order
 
@@ -272,7 +273,7 @@ A device has joined once the local storage key `roomNotificationsSyncJoined<user
 | has a picture | unset | empty, or equal to the account | adopt; with changes made before the gate opened, make them to it and push; set marker |
 | has a picture | unset | non-empty and different | pending join: ask the user |
 
-While a join is pending the device behaves exactly as if sync were off. What the per-room menu says of Mute this room names this device when sync is off or pending.
+While a join is pending the device behaves exactly as if sync were off. If the user then keeps this device's settings, the account keeps the mutes this device showed. What the per-room menu says of Mute this room names this device when sync is off or pending, but not where the mute is the account's (`useMuteStaysHere`): unmuting ends that one everywhere. Where that fails, the room shows as muted again and a bar says so (`ReadFailureToasts`).
 
 ### Prompts
 
@@ -280,14 +281,12 @@ The account wins by default, but never silently. The switch never changes on its
 
 | Prompt | Shown | Primary button | Secondary button |
 |---|---|---|---|
-| "Sync room notification settings?" | Turning sync on, unless there is nothing to lose | "Use account settings" | "Keep this device's settings" |
-| Same, opening with "This device's room notification settings differ from your account's." | At startup while a join is pending | "Use account settings" | "Keep this device's settings" |
-| "Stop syncing on this device?" | Always when turning sync off | "Keep current settings" | "Start fresh" |
+| "Which room notification settings should sync?" | Joining in from the settings, unless there is nothing to lose | "Use account settings" | "Use device settings" |
+| Same, opening with "This device and your account have different settings." | At startup while a join is pending | "Use account settings" | "Use device settings" |
 
 - There is nothing to lose when the account was never seeded, the device has no overrides, or both sides are equal.
 - The join prompt states how many rooms have custom settings on the device and on the account.
-- "Keep this device's settings" replaces the settings on all other devices, including which rooms are muted in other Matrix apps. It needs the network. On failure the prompt shows "Couldn't reach your homeserver." and sync stays off.
-- "Start fresh" clears this device's custom room settings. Turning sync off never changes the account.
+- "Use device settings" replaces the settings on all other devices, including which rooms are muted in other Matrix apps. It needs the network. On failure the prompt shows "Couldn't reach your homeserver." and sync stays off.
 - The choice applies to the account as it is when the button is pressed.
 - Dismissing the startup prompt lasts for the session. It returns on the next launch and the device stays unsynced meanwhile.
 - First-run prompts never stack. The order is media auto-load, then sync join, then encrypted link previews.
@@ -298,5 +297,5 @@ The account wins by default, but never silently. The switch never changes on its
 - Overrides for rooms the user has left or forgotten stay in the map.
 - An override for a room the device does not know yet applies when the room appears.
 - Two devices changing overrides at the same moment: the last writer wins. The account data event is always written as a whole map.
-- Turning sync off, or choosing a side in the join prompt, ends the record of an unsent change.
+- Choosing a side in the join prompt ends the record of an unsent change.
 - A muted room's stored selections for the other controls are kept on the account while it is muted.

@@ -64,7 +64,7 @@ export type AccountDataMirrorConfig<TLocal> = {
   /** Account data event types that can change the remote picture. */
   remoteEventTypes: string[];
   local: MirrorLocalStore<TLocal>;
-  /** The "nothing is customized" picture, written by `leave('none')`. */
+  /** The "nothing is customized" picture. */
   empty: TLocal;
   /**
    * Compose the remote picture out of every source it lives in, sanitized.
@@ -96,13 +96,13 @@ export type AccountDataMirrorConfig<TLocal> = {
   isEmpty: (local: TLocal) => boolean;
   /** Item count for the prompts' copy. */
   count: (local: TLocal) => number;
-  /** Write the per-device sync switch. Always the LAST step of join/leave. */
+  /** Write the per-device sync switch. Always the LAST step of `join()`. */
   setSyncEnabled: (enabled: boolean) => void;
 };
 
 /**
- * What the settings tile and the startup prompt drive the mirror through.
- * Kept free of the local picture's type so one tile and one prompt can serve
+ * What the settings and the startup prompt drive the mirror through. Kept
+ * free of the local picture's type so one notice and one prompt can serve
  * every feature.
  */
 export type SyncController = {
@@ -124,7 +124,6 @@ export type SyncController = {
    */
   needsJoinPrompt: () => boolean;
   join: (keep: 'remote' | 'local') => Promise<void>;
-  leave: (keep: 'current' | 'none') => void;
 };
 
 export const syncJoinedKey = (feature: string, userId: string): string =>
@@ -304,9 +303,10 @@ export class AccountDataMirror<TLocal> {
   }
 
   /**
-   * Follow the per-device switch. The switch's ONLY writers are `join()` and
-   * `leave()`, both of which set it themselves and call this with a value it
-   * already holds — so for them this must stay a no-op. Were anything else to
+   * Follow the per-device switch. It is off only where an earlier version was
+   * told so, and its ONLY writer is `join()`, which sets it itself and calls
+   * this with a value it already holds — so this must stay a no-op then. Were
+   * anything else to
    * flip the switch on, the reconcile below would be reached without a marker
    * and, on a device whose local picture differs, would land on `pending-join`
    * rather than silently joining; it must never adopt or push behind the
@@ -379,23 +379,6 @@ export class AccountDataMirror<TLocal> {
     this.config.setSyncEnabled(true);
     if (this.serverTruthReady) this.reconcile();
     else this.setStatus('synced');
-  }
-
-  /**
-   * Leave sync. The account is never touched: it keeps whatever it had and the
-   * other devices carry on syncing with each other.
-   */
-  leave(keep: 'current' | 'none'): void {
-    // Stop reacting before touching local, or the clearing write below would
-    // look like a local edit and be pushed up.
-    this.syncEnabled = false;
-    this.stopLocalSubscription();
-    this.localDirty = false;
-    this.forgetUnsent();
-    this.settleLost();
-    if (keep === 'none') this.config.local.write(this.config.empty);
-    this.setStatus('off');
-    this.config.setSyncEnabled(false);
   }
 
   private handleSource = (type?: string) => {

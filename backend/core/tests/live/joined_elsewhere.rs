@@ -14,6 +14,10 @@ const JOINED_ACCOUNTS: std::ops::Range<usize> = 61..67;
 /// which Matrix gives clients no way to prevent.
 pub(super) const INVITED_CALL_ACCOUNTS: std::ops::Range<usize> = 67..69;
 
+/// Held for the whole of a test that signs those in: the one above, and the
+/// one of a room muted in another app.
+pub(super) static INVITED_CALLS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The test accounts of the test of messages right after a join, for the
 /// same reason.
 const FIRST_MESSAGES_ACCOUNTS: std::ops::Range<usize> = 69..71;
@@ -466,4 +470,133 @@ async fn a_message_right_after_an_invitation_accepted_elsewhere_is_announced() {
     drop(ui);
     drop(backend);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A room muted in another app is muted here as well, though this device's
+/// own rules say nothing of it: it counts nothing and lets no call ring, and
+/// a start says so from its first word on. Unmuted here, it counts and rings
+/// again, and is unmuted for the other app.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_muted_in_another_app_is_muted_here() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let _taken = INVITED_CALLS.lock().await;
+    let ours = INVITED_CALL_ACCOUNTS;
+    assert!(
+        accounts.len() >= ours.end,
+        "this test needs accounts of its own"
+    );
+    let dir = data_dir("muted-elsewhere");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[ours.start]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[ours.start + 1]).await;
+    let whoami = "/_matrix/client/v3/account/whoami".to_owned();
+    let whoami = raw_get(&mut ui, &alice, whoami).await;
+    let device_id = whoami["device_id"].as_str().unwrap().to_owned();
+    let room_id = join_after(
+        &mut ui,
+        &alice,
+        &bob,
+        "Not now",
+        async |_: &mut Ui, _: &str| {},
+    )
+    .await;
+    let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+    let rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    send_now(&mut ui, &alice, &room_id, "m.room.message", text("Lunch?")).await;
+    ui.wait(rooms, "the message to count", |r| {
+        let (_, notifications, _, muted) = unread_of(r, &room_id)?;
+        (notifications > 0 && !muted).then_some(())
+    })
+    .await;
+
+    // The rule as Element writes it.
+    let rule = format!("/_matrix/client/v3/pushrules/global/override/{room_id}");
+    ui.request::<p::RawRequest>(
+        Some(&bob),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: rule.clone(),
+            query: None,
+            body: Some(json!({
+                "actions": [],
+                "conditions": [{ "kind": "event_match", "key": "room_id", "pattern": room_id }],
+            })),
+        },
+    )
+    .await;
+    let quiet = |r: &support::Replica| {
+        let (_, notifications, mentions, muted) = unread_of(r, &room_id)?;
+        (muted && notifications == 0 && mentions == 0).then_some(())
+    };
+    ui.wait(rooms, "the room to be muted", quiet).await;
+    let incoming = ui.subscribe::<p::IncomingCalls>(Some(&bob), Empty {}).await;
+    let ring = ring_bob(&mut ui, &alice, &device_id, &bob, &room_id).await;
+    send_now(&mut ui, &alice, &room_id, "m.room.message", text("Hello?")).await;
+    ui.wait(rooms, "what came after the call", |r| {
+        (unread_of(r, &room_id)?.0 >= 2).then_some(())
+    })
+    .await;
+    pump_for(&mut ui, std::time::Duration::from_secs(5)).await;
+    assert!(
+        !ui.replica(incoming)
+            .values
+            .iter()
+            .any(|calls| rings(calls, &room_id, &ring).is_some()),
+        "a call in a muted room does not ring"
+    );
+    assert!(quiet(ui.replica(rooms)).is_some(), "nothing counts");
+    hang_up(&mut ui, &alice, &device_id, &room_id).await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    let first = ui
+        .wait(rooms, "the room after a start", |r| unread_of(r, &room_id))
+        .await;
+    assert!(
+        first.3 && first.1 == 0,
+        "muted from the start on: {first:?}"
+    );
+
+    let unmute = p::notifications::MuteRoomParams {
+        room_id: room_id.clone(),
+        muted: false,
+    };
+    ui.request::<p::NotificationsMuteRoom>(Some(&bob), unmute)
+        .await;
+    ui.wait(rooms, "the messages to count again", |r| {
+        let (_, notifications, _, muted) = unread_of(r, &room_id)?;
+        (notifications > 0 && !muted).then_some(())
+    })
+    .await;
+    let gone = ui
+        .try_request::<p::RawRequest>(
+            Some(&bob),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: rule,
+                query: None,
+                body: None,
+            },
+        )
+        .await
+        .expect_err("the rule is gone");
+    assert_eq!(gone.matrix.unwrap().errcode, "M_NOT_FOUND");
+    let incoming = ui.subscribe::<p::IncomingCalls>(Some(&bob), Empty {}).await;
+    let ring = ring_bob(&mut ui, &alice, &device_id, &bob, &room_id).await;
+    ui.wait(incoming, "the call to ring", |r| {
+        rings(&r.value, &room_id, &ring)
+    })
+    .await;
+    hang_up(&mut ui, &alice, &device_id, &room_id).await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

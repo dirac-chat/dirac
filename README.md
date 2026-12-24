@@ -164,6 +164,7 @@ Tests: `npm test` for the tooling in `scripts/` and the push gateway in `gateway
 ## Documentation
 
 - [docs/notifications.md](docs/notifications.md): notification levels, per-room settings and how they sync
+- [docs/settings.md](docs/settings.md): where each setting is kept, how it reaches other devices, and what the homeserver can read
 - [docs/sending.md](docs/sending.md): the outbox, failed sends and offline behavior
 - [docs/media.md](docs/media.md): media loading, hiding, compression and caching
 - [docs/search.md](docs/search.md): the encrypted search index and Recent Mentions

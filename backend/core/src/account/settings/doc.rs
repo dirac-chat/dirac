@@ -456,6 +456,13 @@ pub(super) struct Own {
 
 pub(super) type OwnEntries = BTreeMap<String, Own>;
 
+/// What a device goes by that has values of its own.
+pub(super) fn in_force(own: &OwnEntries) -> Entries {
+    own.iter()
+        .map(|(name, own)| (name.clone(), own.entry.clone()))
+        .collect()
+}
+
 /// The names in which this device and the account differ.
 pub(super) fn differs(own: &OwnEntries, theirs: &Entries) -> Vec<String> {
     let their = |name: &str| {

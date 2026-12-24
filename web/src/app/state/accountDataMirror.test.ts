@@ -384,38 +384,6 @@ test("a rejected join('local') leaves the switch and the marker untouched", asyn
   assert.equal(mirror.status, 'pending-join');
 });
 
-test("leave('current') keeps this device's picture and never touches remote", async () => {
-  const { mirror, client, local, switchCalls } = await setup({
-    local: ['a'],
-    remote: ['a'],
-    joined: true,
-  });
-
-  mirror.leave('current');
-
-  assert.deepEqual(local.read(), ['a']);
-  assert.deepEqual(client.accountData.get(REMOTE_TYPE), { ids: ['a'] });
-  assert.equal(client.setAccountDataCalls.length, 0);
-  assert.deepEqual(switchCalls, [false]);
-  assert.equal(mirror.status, 'off');
-});
-
-test("leave('none') clears local without touching remote", async () => {
-  const { mirror, client, local, switchCalls } = await setup({
-    local: ['a'],
-    remote: ['a'],
-    joined: true,
-  });
-
-  mirror.leave('none');
-
-  assert.deepEqual(local.read(), []);
-  assert.deepEqual(client.accountData.get(REMOTE_TYPE), { ids: ['a'] });
-  assert.equal(client.setAccountDataCalls.length, 0);
-  assert.deepEqual(switchCalls, [false]);
-  assert.equal(mirror.status, 'off');
-});
-
 test('counts feed the prompt copy from both sides', async () => {
   const { mirror } = await setup({ local: ['b', 'c'], remote: ['a'] });
 
@@ -799,23 +767,24 @@ test('a mirror that is gone sends nothing more', async (t) => {
   assert.equal(waiting(), true);
 });
 
-test('leaving and joining end the record of an unsent change', async () => {
-  const left = await setup({ local: ['a'], remote: ['a'], joined: true });
-  left.client.failSetAccountData = true;
-  left.local.edit(['a', 'b']);
+test('joining ends the record of an unsent change', async () => {
+  const { mirror, client, local, waiting } = await setup({
+    local: ['a'],
+    remote: ['a'],
+    joined: true,
+  });
+  client.failSetAccountData = true;
+  local.edit(['a', 'b']);
   await settle();
-  left.mirror.leave('current');
-  assert.equal(left.waiting(), false);
-  left.client.failSetAccountData = false;
-  left.mirror.retry();
-  await settle();
-  assert.equal(left.client.setAccountDataCalls.length, 0);
+  assert.equal(waiting(), true);
+  client.failSetAccountData = false;
 
-  await left.mirror.join('remote');
+  await mirror.join('remote');
+  mirror.retry();
   await settle();
-  assert.deepEqual(left.local.read(), ['a']);
-  assert.equal(left.waiting(), false);
-  assert.equal(left.client.setAccountDataCalls.length, 0);
+  assert.deepEqual(local.read(), ['a']);
+  assert.equal(waiting(), false);
+  assert.equal(client.setAccountDataCalls.length, 0);
 });
 
 ['{', 'null', '7', '{"base":["b"]}', '{"base":3,"local":["a"]}'].forEach((damaged) => {

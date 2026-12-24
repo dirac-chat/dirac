@@ -1,18 +1,20 @@
 import React, { ReactNode, useEffect, useMemo, useRef } from 'react';
-import { useAtomValue } from 'jotai';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../backend/hooks';
-import { useGlobalNotificationSettings } from '../../hooks/useNotificationSettings';
+import {
+  useGlobalNotificationSettings,
+  useKeptByBackend,
+} from '../../hooks/useNotificationSettings';
 import { unreadRulesOf } from '../../notifications/unreadRules';
 import { OtherAccount } from '../../pages/client/sidebar/AccountRail';
 import { makeHiddenMediaAtom } from '../../state/hiddenMedia';
 import { HiddenMediaProvider } from '../../state/hooks/hiddenMedia';
 import { HiddenMediaSync } from '../../state/hooks/hiddenMediaSync';
+import { RoomNotificationOverridesProvider } from '../../state/hooks/roomNotificationOverrides';
 import {
-  RoomNotificationOverridesProvider,
-  useRoomNotificationOverridesAtom,
-} from '../../state/hooks/roomNotificationOverrides';
-import { RoomNotificationSync } from '../../state/hooks/roomNotificationSync';
+  RoomNotificationSync,
+  useOwnRoomNotificationOverrides,
+} from '../../state/hooks/roomNotificationSync';
 import { makeRoomNotificationOverridesAtom } from '../../state/roomNotificationOverrides';
 import { MessageKeysProvider } from '../recovery/MessageKeysProvider';
 
@@ -27,18 +29,19 @@ export function As({ who, children }: { who: AccountSummary; children: ReactNode
 function RoomRules() {
   const command = useCommand();
   const settings = useGlobalNotificationSettings();
-  const roomOverrides = useAtomValue(useRoomNotificationOverridesAtom());
+  const kept = useKeptByBackend();
+  const roomOverrides = useOwnRoomNotificationOverrides();
   const handed = useRef(roomOverrides);
   useEffect(() => {
     if (handed.current === roomOverrides) return;
     handed.current = roomOverrides;
-    command('notifications.setRules', unreadRulesOf({ ...settings, roomOverrides })).catch(
+    command('notifications.setRules', unreadRulesOf({ ...settings, roomOverrides }, kept)).catch(
       (error) => {
         // eslint-disable-next-line no-console
         console.warn('could not hand the unread rules to the backend', error);
       }
     );
-  }, [command, settings, roomOverrides]);
+  }, [command, settings, roomOverrides, kept]);
   return null;
 }
 

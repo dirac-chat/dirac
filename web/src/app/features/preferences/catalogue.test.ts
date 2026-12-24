@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PAGES, SETTINGS, SettingId, findSettings, isPage, rowOf, settingInfo } from './catalogue';
+import {
+  PAGES,
+  SETTINGS,
+  SettingId,
+  findSettings,
+  isPage,
+  layerOf,
+  pageInfo,
+  rowOf,
+  settingInfo,
+} from './catalogue';
+import { isDeviceSetting } from '../../state/preferences/table';
 import type { Platform } from './platform';
 
 const found = (query: string, platform: Platform = 'desktop', developer = false) =>
@@ -38,15 +49,22 @@ test('only what this kind of app has is found, and the developer page only while
 });
 
 test('every setting is found by its own title', () => {
-  // `sync` is there only once accounts keep settings.
-  const everywhere = (Object.keys(SETTINGS) as SettingId[]).filter(
-    (id) => !settingInfo(id).inTab && id !== 'sync'
-  );
-  assert.deepEqual(found('same on all my devices'), []);
+  const everywhere = (Object.keys(SETTINGS) as SettingId[]).filter((id) => !settingInfo(id).inTab);
   everywhere.forEach((id) => {
     const [platform] = settingInfo(id).on ?? ['desktop' as const];
     const ids = findSettings(SETTINGS[id].title, platform, true).map((one) => one.id);
     assert.ok(ids.includes(id), `${id} is not found by "${SETTINGS[id].title}"`);
+  });
+});
+
+test('a row says that its setting is this device s alone where its page is not', () => {
+  const rows = (Object.keys(SETTINGS) as SettingId[]).filter((id) => settingInfo(id).of);
+  rows.forEach((id) => {
+    const names = settingInfo(id).of ?? [];
+    const page = pageInfo(settingInfo(id).page).layer;
+    if (page === 'none') return;
+    const here = names.every((name) => isDeviceSetting(name));
+    assert.equal(layerOf(id) === 'device', here, id);
   });
 });
 

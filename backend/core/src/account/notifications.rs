@@ -11,7 +11,7 @@ use dirac_protocol::{
     timeline::Shield,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -27,7 +27,7 @@ use matrix_sdk::{
             push::{delete_pushrule, set_pushrule, set_pushrule_enabled},
             room::get_room_event,
         },
-        events::{AnySyncTimelineEvent, GlobalAccountDataEventType},
+        events::{AnyGlobalAccountDataEvent, AnySyncTimelineEvent, GlobalAccountDataEventType},
         push::{
             EventMatchConditionData, NewConditionalPushRule, NewPushRule, PushCondition, RuleKind,
         },
@@ -1414,27 +1414,35 @@ pub(super) async fn notice_unreadable_by(
     })
 }
 
-/// Whether the account's push rules, as `client` holds them, mute the room
-/// (`is_mute`): set by this app, or by another one.
+/// Whether the account's push rules, as `client` holds them, mute the room:
+/// set by this app, or by another one.
 pub(super) async fn muted_on_homeserver(client: &matrix_sdk::Client, room_id: &RoomId) -> bool {
-    let Ok(Some(raw)) = client
+    let muted = account_mutes(client).await;
+    muted.is_some_and(|muted| muted.contains(room_id.as_str()))
+}
+
+/// The rooms the account's push rules mute, as `client` holds them; None
+/// where it holds none, or none that can be read.
+pub(super) async fn account_mutes(client: &matrix_sdk::Client) -> Option<BTreeSet<String>> {
+    let rules = client
         .account()
         .account_data_raw(GlobalAccountDataEventType::PushRules)
         .await
-    else {
-        return false;
-    };
-    let Ok(rules) = raw.deserialize_as::<serde_json::Value>() else {
-        return false;
-    };
-    rules["global"]["override"]
-        .as_array()
-        .and_then(|rules| {
-            rules
-                .iter()
-                .find(|rule| rule["rule_id"] == room_id.as_str())
-        })
-        .is_some_and(|rule| is_mute(rule, room_id.as_str()))
+        .ok()??;
+    Some(mutes_in(&rules.deserialize_as().ok()?))
+}
+
+/// The rooms that the content of an `m.push_rules` mutes (`is_mute`).
+fn mutes_in(rules: &serde_json::Value) -> BTreeSet<String> {
+    let rules = rules["global"]["override"].as_array();
+    let named = rules
+        .into_iter()
+        .flatten()
+        .filter_map(|rule| Some((rule["rule_id"].as_str()?, rule)));
+    named
+        .filter(|(room_id, rule)| room_id.starts_with('!') && is_mute(rule, room_id))
+        .map(|(room_id, _)| room_id.to_owned())
+        .collect()
 }
 
 /// Whether an `override` push rule (as `m.push_rules` carries it) is the mute
@@ -1496,11 +1504,13 @@ impl Active {
     pub(super) async fn mute_room(&self, params: MuteRoomParams) -> Result<()> {
         let room_id = Self::room_id(&params.room_id)?;
         let existing = self.room_override(&room_id).await?;
+        let stored = existing
+            .as_ref()
+            .is_some_and(|rule| is_mute(rule, room_id.as_str()));
+        // What this device wrote since is in the rules before a sync brings it.
+        let known = self.rules().muted_there().contains(room_id.as_str());
         if params.muted {
-            if existing
-                .as_ref()
-                .is_some_and(|rule| is_mute(rule, room_id.as_str()))
-            {
+            if stored && known {
                 return Ok(());
             }
             let condition = PushCondition::EventMatch(EventMatchConditionData::new(
@@ -1522,9 +1532,10 @@ impl Active {
                     .await
                     .context("muting the room")?;
             }
+            self.muted_by_us(&room_id, true);
             return Ok(());
         }
-        if existing.is_some_and(|rule| is_mute(&rule, room_id.as_str())) {
+        if stored || known {
             self.client
                 .send(delete_pushrule::v3::Request::new(
                     RuleKind::Override,
@@ -1532,8 +1543,47 @@ impl Active {
                 ))
                 .await
                 .context("unmuting the room")?;
+            self.muted_by_us(&room_id, false);
         }
         Ok(())
+    }
+
+    /// The homeserver took a mute of this device, or its end: it counts from
+    /// now on, not only once a sync brings it.
+    fn muted_by_us(&self, room_id: &RoomId, muted: bool) {
+        self.rules_follow_mutes(|known| {
+            let mut rooms = known.clone();
+            match muted {
+                true => rooms.insert(room_id.to_string()),
+                false => rooms.remove(room_id.as_str()),
+            };
+            rooms
+        });
+    }
+
+    /// Follows the rooms the account mutes, from before the syncs start on:
+    /// a mute made in another app is one here, also where this device keeps
+    /// its rooms' settings to itself. The homeserver sends no push for such a
+    /// room, and nothing notifies (`muted_on_homeserver`); so it counts
+    /// nothing, rings nothing and shows as muted, too.
+    pub(super) fn follow_mutes(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.client
+            .add_event_handler(move |raw: Raw<AnyGlobalAccountDataEvent>| {
+                let weak = weak.clone();
+                async move {
+                    let event_type = raw.get_field::<String>("type").ok().flatten();
+                    if event_type.as_deref() != Some("m.push_rules") {
+                        return;
+                    }
+                    let content = raw.get_field::<serde_json::Value>("content");
+                    if let Some(active) = weak.upgrade()
+                        && let Ok(Some(rules)) = content
+                    {
+                        active.rules_follow_mutes(|_| mutes_in(&rules));
+                    }
+                }
+            });
     }
 
     /// The messages this device's rules count as unread notifications,

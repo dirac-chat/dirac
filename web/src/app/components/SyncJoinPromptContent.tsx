@@ -10,15 +10,15 @@ type SyncJoinPromptContentProps = {
   copy: SyncPromptCopy;
   /**
    * Sentence placed ahead of the body. Used by the startup prompt, which has
-   * to say why it is asking at all; the settings tile omits it because the
-   * user just tapped the switch.
+   * to say why it is asking at all; the settings omit it because the user
+   * just pressed the button.
    */
   lead?: string;
   onDone: () => void;
 };
 
 /**
- * The body of the "turning sync on" prompt, shared by the settings tile and
+ * The body of the "turning sync on" prompt, shared by the settings and
  * the startup join prompt so the two can never drift.
  *
  * The account-wins answer is the primary button on the right: a device with

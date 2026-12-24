@@ -790,10 +790,11 @@ commands! {
     "profile.setAvatar" => ProfileSetAvatar(SetAvatarParams) -> (), Account;
     /// Asks the homeserver for the account's own name and picture now, for
     /// a homeserver that does not tell the sync of a change and an account
-    /// in no room that would: the `accounts` stream carries what it says.
+    /// in no room that would: the `accounts` stream carries what it says,
+    /// and the answer is the whole profile, by the names of its fields.
     /// A fetch the backend has under way answers it if it started after the
     /// ask; fails `network` when the homeserver could not be read.
-    "profile.refresh" => ProfileRefresh(Empty) -> (), Account;
+    "profile.refresh" => ProfileRefresh(Empty) -> Json, Account;
     /// The device changed networks, or came back online: the connections to
     /// the homeserver are left, and the sync asks again at once.
     "session.networkChanged" => SessionNetworkChanged(Empty) -> (), Account;

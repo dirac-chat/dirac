@@ -3890,6 +3890,11 @@ impl Inner {
                     self.load_unread_rules().await,
                     &settings.current(),
                     Arc::new(stored_blocked.users),
+                    Arc::new(
+                        notifications::account_mutes(&client)
+                            .await
+                            .unwrap_or_default(),
+                    ),
                 )
                 // A fresh sign-in knows the list once its first sync is in.
                 .with_blocked_known(stored_blocked.any),
@@ -4016,7 +4021,7 @@ impl Inner {
         active.queue_gate.waits.hold_only(queued.held_by);
         // Before sync starts, so that no journal it brings is missed.
         let emoji = super::emoji::listen(&active, snapshot).await;
-        let settings = super::settings::listen(&client);
+        let settings = super::settings::listen(&client, &active.settings);
 
         self.update_summary(|s| {
             s.user_id = Some(user_id.to_string());
@@ -4054,6 +4059,7 @@ impl Inner {
         )));
         active.elsewhere.follow(&client).await;
         active.follow_blocked_mentions();
+        active.follow_mutes();
         let (live, handle) = notifications::live_updates(
             &client,
             active.sync.room_list_service().state(),

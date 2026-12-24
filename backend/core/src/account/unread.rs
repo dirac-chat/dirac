@@ -68,6 +68,9 @@ pub(crate) struct Rules {
     blocked_mentions: Arc<BTreeSet<String>>,
     /// Stable FNV-1a hash of `blocked_mentions`.
     blocked_hash: u64,
+    /// The rooms the account mutes on its homeserver, from this app or any
+    /// other: muted here too, whatever this device's own rules say of them.
+    muted_there: Arc<BTreeSet<String>>,
     /// Whether `blocked_mentions` is the account's list: false on a fresh
     /// sign-in until the account's data of its first sync is taken in.
     /// Counts meanwhile are as if nobody were blocked. Shared by the
@@ -95,17 +98,33 @@ fn chosen<T: DeserializeOwned>(of: &SettingsOf, key: SettingKey, default: T) -> 
         .unwrap_or(default)
 }
 
-/// `given`, with the levels and keywords of the account's settings where it
-/// goes by those and they are known.
-fn in_force(given: &UnreadRules, settings: &AccountSettings) -> UnreadRules {
+/// `given`, with the rooms the account mutes, and with the levels and
+/// keywords of the account's settings where it goes by those and they are
+/// known.
+fn in_force(
+    given: &UnreadRules,
+    settings: &AccountSettings,
+    muted_there: &BTreeSet<String>,
+) -> UnreadRules {
     let mut rules = given.clone();
-    if !given.from_settings {
-        return rules;
+    for rule in &mut rules.rooms {
+        rule.muted |= muted_there.contains(&rule.room_id);
     }
+    let named: HashSet<&str> = given.rooms.iter().map(|rule| &*rule.room_id).collect();
+    let others = muted_there
+        .iter()
+        .filter(|room_id| !named.contains(&***room_id));
+    rules.rooms.extend(others.map(|room_id| RoomUnreadRule {
+        room_id: room_id.clone(),
+        level: None,
+        special: None,
+        suppress_at_room: false,
+        muted: true,
+    }));
     let defaults = UnreadRules::default();
     let known = |of: &SettingsOf| of.kept != SettingsKept::Unknown || !of.values.is_empty();
     let account = &settings.account;
-    if known(account) {
+    if given.from_settings && known(account) {
         let level = |key, default| chosen(account, key, default);
         rules.defaults = LevelDefaults {
             dm: level(SettingKey::LevelDm, defaults.defaults.dm),
@@ -127,7 +146,7 @@ fn in_force(given: &UnreadRules, settings: &AccountSettings) -> UnreadRules {
         };
     }
     let private = &settings.account_private;
-    if known(private) || !settings.keywords.is_empty() {
+    if given.keywords_from_settings && (known(private) || !settings.keywords.is_empty()) {
         rules.keywords = settings.keywords.clone();
         rules.keyword_match = chosen(private, SettingKey::KeywordMatch, defaults.keyword_match);
     }
@@ -158,19 +177,23 @@ impl Rules {
             generation: hasher.finish(),
             blocked_mentions,
             blocked_hash,
+            muted_there: Arc::default(),
             blocked_known: Arc::new(true.into()),
         }
     }
 
-    /// The rules the UI gave, with what the account's settings say of them.
+    /// The rules the UI gave, with what the account's settings say of them
+    /// and the rooms the account mutes.
     pub fn with_settings(
         given: UnreadRules,
         settings: &AccountSettings,
         blocked_mentions: Arc<BTreeSet<String>>,
+        muted_there: Arc<BTreeSet<String>>,
     ) -> Self {
-        let rules = in_force(&given, settings);
+        let rules = in_force(&given, settings, &muted_there);
         Self {
             given,
+            muted_there,
             ..Self::new_with_blocked(rules, blocked_mentions)
         }
     }
@@ -185,6 +208,7 @@ impl Rules {
             generation: self.generation,
             blocked_mentions,
             blocked_hash,
+            muted_there: self.muted_there.clone(),
             blocked_known: Arc::new(true.into()),
         }
     }
@@ -210,6 +234,11 @@ impl Rules {
 
     pub fn room(&self, room_id: &str) -> Option<&RoomUnreadRule> {
         self.rooms.get(room_id)
+    }
+
+    /// The rooms the account mutes on its homeserver.
+    pub fn muted_there(&self) -> &BTreeSet<String> {
+        &self.muted_there
     }
 
     pub fn is_mention_blocked(&self, sender: &str) -> bool {
@@ -1891,14 +1920,8 @@ impl Inner {
             .await
             .context("storing the unread rules")?;
         let mut guard = active.rules_lock.lock().unwrap();
-        let (blocked, known) = {
-            let current = active.unread_rules.borrow();
-            (current.blocked_mentions().clone(), current.blocked_known())
-        };
-        let rules = Rules::with_settings(rules, &active.settings.current(), blocked);
-        active
-            .unread_rules
-            .send_replace(Arc::new(rules.with_blocked_known(known)));
+        let current = active.rules();
+        active.make_rules(&current, rules, current.muted_there.clone());
         *guard += 1;
         Ok(())
     }
@@ -1911,14 +1934,36 @@ impl Active {
         let mut guard = self.rules_lock.lock().unwrap();
         let current = self.rules();
         let settings = self.settings.current();
-        if in_force(&current.given, &settings) == current.rules {
+        if in_force(&current.given, &settings, &current.muted_there) == current.rules {
             return;
         }
+        self.make_rules(&current, current.given.clone(), current.muted_there.clone());
+        *guard += 1;
+    }
+
+    /// The rooms the account mutes are what `muted` makes of those known: the
+    /// rules, and all that goes by them, say so.
+    pub(super) fn rules_follow_mutes(
+        &self,
+        muted: impl FnOnce(&BTreeSet<String>) -> BTreeSet<String>,
+    ) {
+        let mut guard = self.rules_lock.lock().unwrap();
+        let current = self.rules();
+        let muted = muted(&current.muted_there);
+        if *current.muted_there == muted {
+            return;
+        }
+        self.make_rules(&current, current.given.clone(), Arc::new(muted));
+        *guard += 1;
+    }
+
+    /// Puts the rules in force together, with what `current` has of the
+    /// people blocked. For whoever holds `rules_lock`.
+    fn make_rules(&self, current: &Rules, given: UnreadRules, muted_there: Arc<BTreeSet<String>>) {
         let blocked = current.blocked_mentions().clone();
-        let rules = Rules::with_settings(current.given.clone(), &settings, blocked);
+        let rules = Rules::with_settings(given, &self.settings.current(), blocked, muted_there);
         self.unread_rules
             .send_replace(Arc::new(rules.with_blocked_known(current.blocked_known())));
-        *guard += 1;
     }
 
     pub(crate) fn rules(&self) -> Arc<Rules> {
@@ -2628,7 +2673,8 @@ mod tests {
         };
         let mut settings = AccountSettings::default();
         let rules = |given: &UnreadRules, settings: &AccountSettings| {
-            let rules = Rules::with_settings(given.clone(), settings, Arc::default());
+            let rules =
+                Rules::with_settings(given.clone(), settings, Arc::default(), Arc::default());
             assert_eq!(&rules.given, given);
             assert_eq!(rules.rules.rooms, given.rooms);
             rules
@@ -2645,9 +2691,25 @@ mod tests {
         settings.keywords = vec!["Engine".to_owned()];
         assert_eq!(rules(&given, &settings).rules, given, "not said");
 
+        // One part alone is the account's.
+        let levels_alone = UnreadRules {
+            from_settings: true,
+            ..given.clone()
+        };
+        let followed = rules(&levels_alone, &settings).rules;
+        assert_eq!(followed.defaults.room, MessageLevel::NotifyLoud);
+        assert_eq!(followed.keywords, ["given"]);
+        let keywords_alone = UnreadRules {
+            keywords_from_settings: true,
+            ..given.clone()
+        };
+        let followed = rules(&keywords_alone, &settings).rules;
+        assert_eq!(followed.defaults, given.defaults);
+        assert_eq!(followed.keywords, ["Engine"]);
+
         let given = UnreadRules {
             from_settings: true,
-            ..given
+            ..keywords_alone
         };
         let nothing_known = AccountSettings::default();
         assert_eq!(rules(&given, &nothing_known).rules, given);
@@ -2677,6 +2739,43 @@ mod tests {
         assert_eq!(rules(&given, &settings).rules.keywords, ["given"]);
         settings.account_private.kept = SettingsKept::Nothing;
         assert_eq!(rules(&given, &settings).rules.keywords, [""; 0]);
+    }
+
+    /// With and without a rule of this device's own for the room; what is
+    /// kept for the next start stays what the UI gave.
+    #[test]
+    fn the_rooms_the_account_mutes_are_muted_here() {
+        let given = UnreadRules {
+            rooms: vec![room(Some(MessageLevel::NotifyLoud), false)],
+            ..UnreadRules::default()
+        };
+        let own = given.rooms[0].room_id.clone();
+        let other = "!other:example.org".to_owned();
+        let muted = Arc::new(BTreeSet::from([own.clone(), other.clone()]));
+        let settings = AccountSettings::default();
+        let rules = Rules::with_settings(given.clone(), &settings, Arc::default(), muted);
+        for room_id in [&own, &other] {
+            assert!(rules.room(room_id).unwrap().muted);
+            let counts = Counts {
+                messages: 2,
+                notifications: 2,
+                mentions: 1,
+            };
+            let kind = RoomKind {
+                direct: true,
+                encrypted: false,
+            };
+            let shown = apply(&rules, room_id, kind, counts, false);
+            assert!(shown.muted && shown.notifications == 0 && shown.mentions == 0);
+        }
+        assert_eq!(
+            rules.room(&own).unwrap().level,
+            Some(MessageLevel::NotifyLoud)
+        );
+        assert_eq!(rules.given, given);
+        let again = rules.with_blocked_mentions(Arc::default());
+        assert_eq!(again.rules, rules.rules);
+        assert_eq!(again.muted_there(), rules.muted_there());
     }
 
     #[test]

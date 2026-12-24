@@ -5,7 +5,14 @@ import type {
   SettingsProblem,
 } from '../../../backend/protocol.gen';
 import { HALVES, type You, differsFrom, halfOf, keptOf, nameOf, others, shownOf } from './follow';
-import { type AccountKept, accountShown, unknownAccount, wordKey } from './ofAccount';
+import {
+  type AccountKept,
+  type AccountPart,
+  accountDiffers,
+  accountShown,
+  unknownAccount,
+  wordKey,
+} from './ofAccount';
 import { carefulOf, definitionOf, isAccountSetting, isSettingName, partOf } from './table';
 import type { SettingName } from './values';
 
@@ -32,7 +39,7 @@ export type SettingInfo = {
 
 /**
  * What a set of settings goes by on this device.
- * - `off`: this build keeps every setting on the device.
+ * - `off`: it is not known yet which accounts are signed in.
  * - `alone`: no account is signed in.
  * - `starting`: what the account has is not known yet; the device's own show.
  * - `together`: the same as on the user's other devices.
@@ -109,7 +116,9 @@ export const infoIn = (state: LayerState, name: SettingName, account?: string): 
   if (half && state.you.own[name]?.mine) {
     return { kept: 'device', chosen, careful, waiting: false, locked };
   }
-  if ((half ? state.you.halves[half].state : said?.state ?? 'together') !== 'together') {
+  const own = state.kept.get(keptIn)?.own?.[part as AccountPart];
+  const goesBy = half ? state.you.halves[half].state : own ?? said?.state;
+  if ((goesBy ?? 'together') !== 'together') {
     return { kept: 'device', chosen, careful, waiting: false, locked };
   }
   return {
@@ -137,13 +146,21 @@ export const accountSetIn = (state: LayerState, account: string): SetInfo => {
   if (!said) {
     return { state: 'starting', keptIn: account, differs: [], lessCareful: [], others: [] };
   }
-  const parts = [said.account, said.accountPrivate];
+  const kept = state.kept.get(account);
+  const parts = (['account', 'accountPrivate'] as const).map((part) => {
+    const own = kept?.own?.[part];
+    if (kept && own) {
+      const isKnown = own !== 'starting' && said[part].kept !== 'unknown';
+      return { state: own, differs: isKnown ? accountDiffers(kept, said, part) : [] };
+    }
+    return said[part];
+  });
   const is = (one: SetState) => parts.some((part) => part.state === one);
   const differs = unique(
     parts.flatMap((part) => part.differs).map((key) => (isSettingName(key) ? key : 'keywords'))
   );
   return {
-    state: (is('undecided') && 'undecided') || (is('apart') && 'apart') || said.account.state,
+    state: (is('undecided') && 'undecided') || (is('apart') && 'apart') || parts[0].state,
     keptIn: account,
     differs,
     lessCareful: lessCarefulOf(state, differs, account),
@@ -164,9 +181,11 @@ export const yourSetIn = (state: LayerState): SetInfo => {
   const asked =
     HALVES.some((half) => you.halves[half].state === 'undecided') ||
     accounts.some((one) => one.state === 'undecided');
+  // One of them alone, too: what it keeps to itself is offered to be given up.
+  const isApart = accounts.some((one) => one.state === 'apart');
   const differs = said ? HALVES.flatMap((half) => differsFrom(you, half, said)) : [];
   return {
-    state: asked ? 'undecided' : you.halves.you.state,
+    state: (asked && 'undecided') || (isApart && 'apart') || you.halves.you.state,
     keptIn: you.follows,
     differs: unique([...differs, ...accounts.flatMap((one) => one.differs)]),
     lessCareful: unique([

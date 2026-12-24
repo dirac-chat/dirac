@@ -7,7 +7,7 @@ use std::{
 };
 
 use dirac_protocol::{
-    BackendError, ErrorCode,
+    BackendError, ErrorCode, Json,
     accounts::UnreadTotals,
     session::{RecoveryState, Session, SyncState},
 };
@@ -560,8 +560,9 @@ impl Active {
 pub(crate) struct ProfileAsks {
     /// How many asks were made.
     asked: watch::Sender<u64>,
-    /// How many asks the last fetch answered, and whether it got the profile.
-    answered: watch::Sender<(u64, bool)>,
+    /// How many asks the last fetch answered, and the whole profile, if it
+    /// got it.
+    answered: watch::Sender<(u64, Option<Json>)>,
     /// How many times the profile shown changed other than by a fetch: the
     /// user changed it here, or a sync said it changed.
     revision: std::sync::atomic::AtomicU64,
@@ -574,7 +575,7 @@ impl Default for ProfileAsks {
     fn default() -> Self {
         Self {
             asked: watch::channel(0).0,
-            answered: watch::channel((0, false)).0,
+            answered: watch::channel((0, None)).0,
             revision: Default::default(),
             storing: Default::default(),
         }
@@ -624,10 +625,10 @@ impl Active {
         }
     }
 
-    /// `profile.refresh`: asks the homeserver for the account's name and
-    /// picture, which the account's summary then shows, and answers once a
-    /// fetch that started after the ask is through.
-    pub(super) async fn refresh_profile(&self) -> Result<()> {
+    /// `profile.refresh`: asks the homeserver for the account's profile,
+    /// whose name and picture the account's summary then shows, and answers
+    /// all of it once a fetch that started after the ask is through.
+    pub(super) async fn refresh_profile(&self) -> Result<Json> {
         let asks = &self.profile_asks;
         let mut answered = asks.answered.subscribe();
         let mut ask = 0;
@@ -638,16 +639,14 @@ impl Active {
         let got = answered
             .wait_for(|(covered, _)| *covered >= ask)
             .await
-            .map(|answer| answer.1)
+            .map(|answer| answer.1.clone())
             .map_err(|_| BackendError::new(ErrorCode::Cancelled, "the account stopped"))?;
-        if got {
-            Ok(())
-        } else {
-            Err(BackendError::new(
+        got.ok_or_else(|| {
+            BackendError::new(
                 ErrorCode::Network,
                 "could not read the account's profile from the homeserver",
-            ))
-        }
+            )
+        })
     }
 }
 
@@ -804,15 +803,17 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                         } else {
                             tracing::debug!("the profile changed while it was fetched");
                         }
-                        true
+                        let fields = profile.iter().map(|(name, value)| (name.clone(), value.clone()));
+                        Some(Json::Object(fields.collect()))
                     }
                     Err(error) => {
                         tracing::debug!(%error, "could not fetch the account's profile");
-                        false
+                        None
                     }
                 };
+                let is_read = got.is_some();
                 asks.answered.send_replace((covered, got));
-                got
+                is_read
             }};
         }
         let mut refresh = ProfileRefresh::default();
@@ -1290,7 +1291,8 @@ mod tests {
         account.inner.update_summary(|s| s.display_name = name);
         assert_eq!(shown().as_deref(), Some("Bea"));
 
-        asking.await.unwrap().expect("the profile was read");
+        let read = asking.await.unwrap().expect("the profile was read");
+        assert_eq!(read, json!({ "displayname": "Ann" }), "all of it, as read");
         assert_eq!(shown().as_deref(), Some("Bea"), "the older name came back");
 
         drop(active);

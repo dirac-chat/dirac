@@ -33,9 +33,9 @@ export function SettingsNews() {
   if (state === 'undecided' && !told) {
     const end = () => setTold(true);
     news = {
-      message: 'This device is set up differently from your others.',
+      message: 'This device has different settings from your other devices.',
       action: {
-        label: 'Choose',
+        label: 'Review',
         onClick: () => {
           end();
           openSettings({ page: 'app', at: 'sync' });
@@ -45,9 +45,9 @@ export function SettingsNews() {
     };
   } else if (other && holder) {
     news = {
-      message: `${nameInWords(
+      message: `Use ${nameInWords(
         nameOf(other)
-      )} has its own preferences. This device keeps ${nameInWords(nameOf(holder))}’s.`,
+      )}’s shared preferences on this device instead of ${nameInWords(nameOf(holder))}’s?`,
       action: { label: 'Switch', onClick: () => follow(other.account) },
       end: () => sawOther(other.account),
     };

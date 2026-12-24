@@ -50,6 +50,6 @@ test('a direct chat says other things than a room, and so does a device on its o
     [true, false].map((hereOnly) => switchesIn(of, hereOnly).mute)
   );
   assert.equal(new Set(mutes).size, 4);
-  assert.match(mutes[0], /on this device/);
-  assert.match(mutes[2], /on this device/);
+  assert.match(mutes[0], /marks here\./);
+  assert.match(mutes[2], /ring here\./);
 });

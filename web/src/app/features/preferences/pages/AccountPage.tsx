@@ -5,6 +5,7 @@ import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
 import { LogoutDialog } from '../../../components/LogoutDialog';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { useKeptRead } from '../../../hooks/useKeptRead';
+import { useRefreshProfile } from '../../../hooks/useProfile';
 import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
 import { copyToClipboard } from '../../../utils/dom';
@@ -67,6 +68,7 @@ const NOT_HERE = 'Your homeserver does not let you change it.';
 
 function ProfileSection({ who }: { who: AccountSummary }) {
   const command = useCommand();
+  const refresh = useRefreshProfile();
   const naming = useAct();
   const [copied, setCopied] = useTimeoutToggle();
   const allowed = useAllowed();
@@ -74,8 +76,8 @@ function ProfileSection({ who }: { who: AccountSummary }) {
   const mayName = allowed?.['m.set_displayname']?.enabled !== false;
   // Another app may have changed them. What shows stays if nobody answers.
   useEffect(() => {
-    command('profile.refresh', {}).catch(() => undefined);
-  }, [command]);
+    refresh().catch(() => undefined);
+  }, [refresh]);
   return (
     <Section title="Profile">
       <EditableProvider value={mayPicture}>

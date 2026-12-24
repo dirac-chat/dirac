@@ -68,7 +68,7 @@ export function useBackendAccountDataSource(types: string[]): AccountDataSource 
  * mid-session toggle.
  *
  * The returned controller's identity changes with `status` and `ready` and
- * with nothing else, so a tile that renders off it re-renders exactly when one
+ * with nothing else, so what renders off it re-renders exactly when one
  * of those moves.
  */
 export function useAccountDataMirror<TLocal>(
@@ -119,7 +119,6 @@ export function useAccountDataMirror<TLocal>(
       counts: () => mirrorRef.current?.counts() ?? { local: 0, remote: 0 },
       needsJoinPrompt: () => mirrorRef.current?.needsJoinPrompt() ?? false,
       join: (keep) => mirrorRef.current?.join(keep) ?? Promise.resolve(),
-      leave: (keep) => mirrorRef.current?.leave(keep),
     }),
     [status, ready]
   );

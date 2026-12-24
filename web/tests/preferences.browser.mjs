@@ -493,7 +493,7 @@ check(
         })
       );
     });
-    await at.page.reload();
+    // Loaded once: the mock backend forgets with the page what it was given.
     await at.page.goto(
       `${origin}/tests/preferences.html#${ROOM}?settings=media&settingsAt=compressKinds`
     );
@@ -933,7 +933,6 @@ const ASKED = {
     'GET /_matrix/client/v3/account/3pid',
     'GET /_matrix/client/v3/capabilities',
     'profile.refresh',
-    'GET /_matrix/client/v3/profile/%40mika%3Aharbor.example',
   ],
   notifications: ['GET /_matrix/client/v3/account/3pid', 'GET /_matrix/client/v3/pushers'],
   privacy: [],
@@ -1353,7 +1352,13 @@ check(
     const { page, context, row, done } = await open(view, { at: 'settings=messages' });
     const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('settings')));
     await flip('joins')({ row });
+    // The other tab finds it in the account, too.
+    const kept = () => page.evaluate((id) => window.preferences.world.kept.values(id), MIKA);
+    await eventually(async () => Object.keys(await kept()).length, 1);
     const other = await context.newPage();
+    await other.addInitScript(([id, values]) => {
+      window.keptAtStart = { [id]: values };
+    }, /** @type {const} */ ([MIKA, await kept()]));
     await other.goto(page.url());
     const joins = other.locator('[data-setting="joins"]').getByRole('switch');
     const markdown = other.locator('[data-setting="markdown"]').getByRole('switch');

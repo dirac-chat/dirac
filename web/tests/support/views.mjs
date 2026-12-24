@@ -11,6 +11,9 @@
 //   a Playwright browser server at `PW_WS`): the window signs in, and Open
 //   in Browser gives the tab.
 //
+// `BACKEND_TEST_BROWSER` (`chromium` unless set, `firefox` or `webkit`) is the
+// browser of the first two.
+//
 // What a view does differently is what web/page-policy.json says of it,
 // read here (`reachesHomeserver`), never a test of the view's name in a
 // suite: a suite asserts the same of every view.
@@ -18,6 +21,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
+import { launchBackendBrowser } from './backendBrowser.mjs';
 import { diracServer, signInToServer } from './diracServer.mjs';
 import { desktopSettings } from './desktopSettings.mjs';
 import { eventually, webdriver } from './webdriver.mjs';
@@ -53,7 +57,7 @@ export const missingFor = (view) => {
 export const reachesHomeserver = (view) => !hostPolicy(view, 'app', undefined).has('connect-src');
 
 /** Signs the desktop app's window in, with webdriver `session`. */
-const signInWindow = async (session, homeserver, account) => {
+export const signInWindow = async (session, homeserver, account) => {
   const js = (script, ...args) => session.execute(script, ...args);
   await eventually(
     () => js(`return !!document.querySelector('input[name="usernameInput"]') || null`),
@@ -84,7 +88,7 @@ const signInWindow = async (session, homeserver, account) => {
 };
 
 /** Opens a browser tab from the window's own settings: its address. */
-const openFromWindow = async (session, opened) => {
+export const openFromWindow = async (session, opened) => {
   const js = (script, ...args) => session.execute(script, ...args);
   const urls = () =>
     existsSync(opened) ? readFileSync(opened, 'utf8').trim().split('\n').filter(Boolean) : [];
@@ -108,7 +112,8 @@ const openFromWindow = async (session, opened) => {
  * signs in with), in a browser behind `proxy` (a trafficRecorder) if one is
  * given. Answers the page, the view's own address (`base`, where its pages
  * and anything it fetches for them come from) and `close`; `tail` is what a
- * server wrote, for a failure's report.
+ * server wrote, for a failure's report; `newContext` opens another browser
+ * that shares nothing with the page's, without the proxy.
  */
 export const openView = async (
   view,
@@ -147,12 +152,14 @@ export const openView = async (
       const page = await context.newPage();
       await page.goto(address);
       await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
-      return { view, page, context, base: new URL(page.url()).origin, close, tail };
+      const newContext = (more) => browser.newContext({ ignoreHTTPSErrors: true, ...more });
+      return { view, page, context, base: new URL(page.url()).origin, close, tail, newContext };
     }
-    const browser = await chromium.launch({
-      headless: true,
-      args: [...(proxy?.browserArgs ?? []), ...browserArgs],
-    });
+    const engine = process.env.BACKEND_TEST_BROWSER ?? 'chromium';
+    const args = [...(proxy?.browserArgs ?? []), ...browserArgs];
+    const browser = await (args.length > 0
+      ? chromium.launch({ headless: true, args })
+      : launchBackendBrowser(engine));
     cleanups.push(() => browser.close());
     const context = await browser.newContext({ viewport, ignoreHTTPSErrors: true });
     const page = await context.newPage();
@@ -219,7 +226,8 @@ export const openView = async (
         console.error(`at ${page.url()}: ${(await page.innerText('body')).slice(0, 600)}`);
         throw error;
       });
-    return { view, page, context, base, close, tail };
+    const newContext = (more) => browser.newContext({ ignoreHTTPSErrors: true, ...more });
+    return { view, page, context, base, close, tail, newContext };
   } catch (error) {
     await close();
     throw error;

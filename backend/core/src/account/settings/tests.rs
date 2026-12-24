@@ -157,6 +157,7 @@ fn change(key: &str, value: Value) -> SetSettingsParams {
             value,
             age: 0,
         }],
+        later: false,
     }
 }
 
@@ -448,19 +449,10 @@ fn file_with(dir: &std::path::Path, text: &str) -> Option<std::path::PathBuf> {
 async fn a_record_the_storage_cannot_give_stays_and_is_read_later() {
     use std::os::unix::fs::PermissionsExt;
 
-    use dirac_protocol::settings::{SettingsChoice, SettingsPart, SettingsState};
-
     let home = Shared::default();
     let of = home.clone();
     let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
     known(&active).await;
-    active
-        .choose_settings(ChooseSettingsParams {
-            part: SettingsPart::Account,
-            choice: SettingsChoice::Apart,
-        })
-        .await
-        .unwrap();
     let level = |value: &str| change("levels.dm", json!(value));
     active.set_settings(level("ignore")).await.unwrap();
     drop(active);
@@ -487,19 +479,25 @@ async fn a_record_the_storage_cannot_give_stays_and_is_read_later() {
     // It is read as soon as that works, and says what it said.
     let of = |active: &Active| {
         let account = active.settings.current().account;
-        (account.state, account.values.get("levels.dm").cloned())
+        account.values.get("levels.dm").cloned()
     };
     active
         .set_settings(change("theme", json!("dark")))
         .await
         .unwrap();
-    assert_eq!(of(&active), (SettingsState::Apart, Some(json!("ignore"))));
-    until("written", || home.lock().unwrap().has("theme") == "dark").await;
+    assert_eq!(of(&active), Some(json!("ignore")));
+    until("written", || {
+        let home = home.lock().unwrap();
+        let levels = home.events.get("chat.dirac.account_settings");
+        home.has("theme") == "dark"
+            && levels.is_some_and(|(_, content)| content["s"]["levels.dm"]["v"] == "ignore")
+    })
+    .await;
     drop(active);
     account.shutdown().await;
     let (account, active) = tests::restarted(account, &dir).await;
     known(&active).await;
-    assert_eq!(of(&active), (SettingsState::Apart, Some(json!("ignore"))));
+    assert_eq!(of(&active), Some(json!("ignore")));
     account.shutdown().await;
     drop((account, active));
     std::fs::remove_dir_all(dir).unwrap();
@@ -749,6 +747,65 @@ async fn a_private_choice_is_encrypted_and_read_again() {
         !log.iter()
             .any(|line| line.contains("kettle") || line.contains("/v3/sync"))
     );
+    account.shutdown().await;
+    drop((account, active));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn previews_in_encrypted_rooms_are_on_by_a_yes_that_can_be_read_now() {
+    const PRIVATE: &str = "chat.dirac.private";
+    let home = Shared::default();
+    let of = home.clone();
+    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    known(&active).await;
+    let choose = async |active: &Active, on: bool| {
+        let change = change("encryptedPreviews", json!(on));
+        active.set_settings(change).await.unwrap();
+    };
+    let says_yes = |active: &Active| {
+        let private = active.settings.current().account_private;
+        private.values.get("encryptedPreviews") == Some(&json!(true))
+    };
+    let previews = active.settings.encrypted_previews();
+    assert!(!previews.are_on(), "nobody chose");
+    choose(&active, true).await;
+    until("on", || previews.are_on()).await;
+    choose(&active, false).await;
+    assert!(!previews.are_on());
+    choose(&active, true).await;
+    until("written", || {
+        home.lock().unwrap().events.contains_key(PRIVATE)
+            && !active.settings.current().account_private.waiting
+    })
+    .await;
+    assert!(previews.are_on());
+
+    // A sync brought something that is not read yet, or cannot be.
+    active.settings.arriving.fetch_add(1, SeqCst);
+    assert!(!previews.are_on());
+    active.settings.arriving.fetch_sub(1, SeqCst);
+    assert!(previews.are_on());
+    let written = home.lock().unwrap().events[PRIVATE].1.clone();
+    let mut other = written.clone();
+    other["data"] = json!("AAAA");
+    home.lock().unwrap().put(PRIVATE, other);
+    until("off", || !previews.are_on()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!previews.are_on() && says_yes(&active));
+    home.lock().unwrap().put(PRIVATE, written);
+    until("on again", || previews.are_on()).await;
+
+    // After a start it is asked again only once the homeserver has answered.
+    drop(active);
+    home.lock().unwrap().away = true;
+    let (account, active) = tests::restarted(account, &dir).await;
+    let previews = active.settings.encrypted_previews();
+    until("read what was kept here", || says_yes(&active)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!previews.are_on());
+    home.lock().unwrap().away = false;
+    until("on after the start", || previews.are_on()).await;
     account.shutdown().await;
     drop((account, active));
     std::fs::remove_dir_all(dir).unwrap();

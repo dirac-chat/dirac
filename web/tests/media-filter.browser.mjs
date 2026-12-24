@@ -222,7 +222,8 @@ const run = async () => {
     settingsOf(page)
       .locator(`[data-row="${userId}"]`)
       .getByRole('button', { name: /: Media hidden$/ });
-  const ownList = (page) => settingsOf(page).getByText('This device keeps its own list.');
+  const ownList = (page) =>
+    settingsOf(page).getByText('Your hidden media lists aren’t syncing on this device.');
   const leaveSettings = async (page) => {
     await closeSettings(page, PATIENCE);
     await page.getByTestId('timeline').waitFor(PATIENCE);
@@ -377,7 +378,7 @@ const run = async () => {
   // differ; taking the account's allows the room's media again.
   await openSettings(second, 'Privacy', PATIENCE);
   await ownList(second).waitFor(PATIENCE);
-  await settingsOf(second).getByRole('button', { name: 'Same as my others' }).click();
+  await settingsOf(second).getByRole('button', { name: 'Sync across devices' }).click();
   await second.getByText('Sync hidden media lists?').waitFor(PATIENCE);
   await second.getByRole('button', { name: 'Use account lists', exact: true }).click();
   await ownList(second).waitFor({ state: 'detached', ...PATIENCE });

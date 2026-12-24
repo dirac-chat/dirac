@@ -3,7 +3,7 @@ import type { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomNotificationOverride } from '../../hooks/useNotificationSettings';
 import type { RoomNotificationOverride } from '../../notifications/types';
 import { useSetRoomNotificationOverrides } from '../../state/hooks/roomNotificationOverrides';
-import { useRoomNotificationSyncController } from '../../state/hooks/roomNotificationSync';
+import { useMuteStaysHere } from '../../state/hooks/roomNotificationSync';
 import { RoomKind, levelName, levelOf, regularOf, specialOf } from '../preferences/levels';
 import { Level, useLevels } from '../preferences/store';
 import { NotifyOption, optionsIn, switchesIn } from './options';
@@ -24,9 +24,7 @@ export const useRoomNotifications = (
   const [levels] = useLevels(of ?? open);
   const own = useRoomNotificationOverride(room.roomId);
   const set = useSetRoomNotificationOverrides();
-  // Until the user has joined in, what is set here stays on this device.
-  const { status } = useRoomNotificationSyncController();
-  const hereOnly = status === 'off' || status === 'pending-join';
+  const muteStaysHere = useMuteStaysHere(room.roomId);
   const change = (patch: Partial<RoomNotificationOverride>) =>
     set({ type: 'UPDATE', roomId: room.roomId, updater: (now) => ({ ...now, ...patch }) });
   const atRoom = !own.suppressAtRoom;
@@ -49,7 +47,7 @@ export const useRoomNotifications = (
       group('regular', 'Any message', regular),
       group('special', 'Mentions and keywords', special),
     ],
-    does: switchesIn(room, hereOnly),
+    does: switchesIn(room, muteStaysHere),
     muted: own.muted === true,
     atRoom,
     /** What the room has of its own, in a word; nothing where all is as usual. */

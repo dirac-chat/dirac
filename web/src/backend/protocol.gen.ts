@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 53;
+export const PROTOCOL_VERSION = 54;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -3312,7 +3312,11 @@ gateway?: string, };
 
 export type SetRoomPrefetchParams = { roomId: string, choice: RoomPrefetch, };
 
-export type SetSettingsParams = { changes: Array<SettingChange>, };
+export type SetSettingsParams = { changes: Array<SettingChange>,
+/**
+ * As `OfferSettingsParams::later`: they hold here at once.
+ */
+later?: boolean, };
 
 export type SetStateParams = { roomId: string, type: string, stateKey: string, content: JsonValue, };
 
@@ -3339,7 +3343,7 @@ age?: number, };
  * A setting kept in the account. A name never changes its meaning:
  * what means something else gets a name of its own.
  */
-export type SettingKey = "theme" | "monochrome" | "enterForNewline" | "markdown" | "formattingToolbar" | "mentionNames" | "messageLayout" | "messageSpacing" | "pictureNameColors" | "showMembership" | "showProfileChanges" | "linkPreviews" | "pictureRows" | "pictureThumbnails" | "pictureShrink" | "pictureHoverFit" | "viewerGallery" | "viewerInfo" | "compress" | "compress.quality" | "compress.askHuge" | "compress.lossy" | "compress.lossless" | "compress.transparent" | "compress.animated" | "askBeforeLinks" | "clock24" | "dateFormat" | "timeZone" | "showDeleted" | "showHiddenEvents" | "developerTools" | "viewerExtraMetadata" | "levels.dm" | "levels.encryptedDm" | "levels.room" | "levels.encryptedRoom" | "levels.userMention" | "levels.displayName" | "levels.username" | "levels.roomMention" | "levels.atRoom" | "levels.keyword" | "whoIsOnline" | "activity" | "encryptedPreviews" | "keywordMatch";
+export type SettingKey = "theme" | "monochrome" | "markdown" | "mentionNames" | "messageLayout" | "messageSpacing" | "pictureNameColors" | "showMembership" | "showProfileChanges" | "linkPreviews" | "pictureRows" | "pictureThumbnails" | "pictureShrink" | "pictureHoverFit" | "compress" | "compress.quality" | "compress.askHuge" | "compress.lossy" | "compress.lossless" | "compress.transparent" | "compress.animated" | "askBeforeLinks" | "clock24" | "dateFormat" | "showDeleted" | "levels.dm" | "levels.encryptedDm" | "levels.room" | "levels.encryptedRoom" | "levels.userMention" | "levels.displayName" | "levels.username" | "levels.roomMention" | "levels.atRoom" | "levels.keyword" | "whoIsOnline" | "activity" | "encryptedPreviews" | "keywordMatch";
 
 export type SettingsChoice = "together" | "apart" | "overwrite" | "noted";
 
@@ -3369,10 +3373,16 @@ export type SettingsOf = {
  */
 values: { [key in string]: JsonValue }, kept: SettingsKept,
 /**
- * What this device goes by, for the account's own parts. Whom the
- * user's parts follow is the UI's to decide; they are `together` here,
- * but for `undecided` when another device gave the account its settings
- * in the same moment as this one, and they differ.
+ * Whether that is what the account has now: this run's first sync is in,
+ * and what it brought can be read. Until then an offer of the user's
+ * part is answered `waits`.
+ */
+settled: boolean,
+/**
+ * `together`, but where another device gave the account its settings in
+ * the same moment as this one: the device's own are in force then until
+ * the user has chosen, and it is `starting` until that can be asked.
+ * What a page keeps to itself is not known here.
  */
 state: SettingsState,
 /**
@@ -3425,7 +3435,7 @@ export type SettingsProblem = "refused" | "tooLarge";
 /**
  * What this device goes by.
  */
-export type SettingsState = "starting" | "together" | "undecided" | "apart";
+export type SettingsState = "starting" | "together" | "undecided";
 
 export type Shield = "none" | "unverified" | "unsigned" | "insecure" | "sentInClear";
 
@@ -3772,11 +3782,16 @@ keywords: Array<string>, keywordMatch: KeywordMatch,
  */
 rooms: Array<RoomUnreadRule>,
 /**
- * The levels and keywords are the account's (`settings` stream): the
- * backend goes by what it knows of those, also while no UI runs, and
- * by the ones given here only where it knows nothing yet.
+ * The levels are the account's (`settings` stream): the backend goes by
+ * what it knows of those, also while no UI runs, and by the ones given
+ * here only where it knows nothing yet.
  */
-fromSettings: boolean, };
+fromSettings: boolean,
+/**
+ * The same for the keywords and how they match, which the account keeps
+ * encrypted.
+ */
+keywordsFromSettings: boolean, };
 
 export type UnreadTotals = { notifications: number, mentions: number, };
 
@@ -4194,7 +4209,7 @@ export interface Commands {
   'media.cancelUpload': { params: CancelUploadParams; result: null };
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
-  'profile.refresh': { params: Empty; result: null };
+  'profile.refresh': { params: Empty; result: JsonValue };
   'session.networkChanged': { params: Empty; result: null };
   'session.syncStalls': { params: Empty; result: Array<SyncStall> };
   'presence.inUse': { params: Empty; result: null };
@@ -4459,9 +4474,7 @@ export const STREAMS = {
 export const SETTINGS = {
   'theme': { part: 'you' },
   'monochrome': { part: 'you' },
-  'enterForNewline': { part: 'you' },
   'markdown': { part: 'you' },
-  'formattingToolbar': { part: 'you' },
   'mentionNames': { part: 'you' },
   'messageLayout': { part: 'you' },
   'messageSpacing': { part: 'you' },
@@ -4473,8 +4486,6 @@ export const SETTINGS = {
   'pictureThumbnails': { part: 'you' },
   'pictureShrink': { part: 'you' },
   'pictureHoverFit': { part: 'you' },
-  'viewerGallery': { part: 'you' },
-  'viewerInfo': { part: 'you' },
   'compress': { part: 'you' },
   'compress.quality': { part: 'you' },
   'compress.askHuge': { part: 'you' },
@@ -4485,11 +4496,7 @@ export const SETTINGS = {
   'askBeforeLinks': { part: 'youPrivate', careful: true },
   'clock24': { part: 'youPrivate' },
   'dateFormat': { part: 'youPrivate' },
-  'timeZone': { part: 'youPrivate' },
   'showDeleted': { part: 'youPrivate' },
-  'showHiddenEvents': { part: 'youPrivate' },
-  'developerTools': { part: 'youPrivate' },
-  'viewerExtraMetadata': { part: 'youPrivate' },
   'levels.dm': { part: 'account' },
   'levels.encryptedDm': { part: 'account' },
   'levels.room': { part: 'account' },

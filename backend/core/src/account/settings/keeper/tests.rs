@@ -116,7 +116,7 @@ impl Phone {
 
     fn set(&mut self, key: &str, value: Value, now: u64) {
         let now = self.clock(now);
-        self.keeper.set(&[change(key, value)], now).unwrap();
+        self.keeper.set(&[change(key, value)], false, now).unwrap();
     }
 
     fn value(&self, key: &str) -> Option<Value> {
@@ -132,7 +132,7 @@ impl Phone {
         self.keeper
             .offer(SettingsPart::Account, values, false, now)
             .unwrap()
-            .0
+            .outcome
     }
 }
 
@@ -466,7 +466,7 @@ fn more_than_fits_stays_here_and_is_told() {
     let words: Vec<_> = (0..=doc::MAX_KEYWORDS)
         .map(|at| change(&format!("{KEYWORD}{at}"), json!(true)))
         .collect();
-    device.keeper.set(&words, T0).unwrap();
+    device.keeper.set(&words, false, T0).unwrap();
     let shown = device.keeper.shown();
     assert_eq!(
         shown.account_private.problem,
@@ -512,7 +512,7 @@ fn a_list_that_is_given_keeps_its_order_and_says_no_times() {
     let answer = device
         .keeper
         .offer(SettingsPart::YouPrivate, &values, false, T0);
-    assert_eq!(answer.unwrap().0, OfferOutcome::Given);
+    assert_eq!(answer.unwrap().outcome, OfferOutcome::Given);
     assert_eq!(device.keeper.shown().explore_servers, names);
     device.set("exploreServer:four.example", json!(true), T0 + SECOND);
     calm(&mut server, &mut [&mut device], T0 + SECOND);
@@ -541,9 +541,12 @@ fn more_servers_than_an_account_keeps_are_told() {
     device.sync(&server, T0);
     let add = |at: usize| change(&format!("{EXPLORE_SERVER}s{at}.example"), json!(true));
     let most: Vec<_> = (0..doc::MAX_SERVERS).map(add).collect();
-    device.keeper.set(&most, T0).unwrap();
+    device.keeper.set(&most, false, T0).unwrap();
     assert_eq!(device.keeper.shown().you_private.problem, None);
-    device.keeper.set(&[add(doc::MAX_SERVERS)], T0).unwrap();
+    device
+        .keeper
+        .set(&[add(doc::MAX_SERVERS)], false, T0)
+        .unwrap();
     let shown = device.keeper.shown();
     assert_eq!(shown.you_private.problem, Some(SettingsProblem::TooLarge));
     assert_eq!(shown.explore_servers.len(), doc::MAX_SERVERS + 1);
@@ -564,7 +567,7 @@ fn what_is_no_setting_is_refused_whole() {
     ];
     for bad in bad {
         let good = change("theme", json!("dark"));
-        assert!(device.keeper.set(&[good, bad], T0).is_err());
+        assert!(device.keeper.set(&[good, bad], false, T0).is_err());
         assert_eq!(device.value("theme"), None);
     }
     let wrong = [offered("activity", json!(true), true)];
@@ -584,16 +587,13 @@ fn the_first_device_gives_the_account_what_was_chosen() {
         offered("levels.dm", json!("ignore"), true),
         offered("levels.room", json!("showUnread"), false),
     ];
+    // The page keeps them until it can be said what the account has.
     assert_eq!(device.offer(&values, T0), OfferOutcome::Waits);
-    assert_eq!(device.state(SettingsPart::Account), SettingsState::Starting);
-    assert_eq!(
-        device.value("levels.dm"),
-        Some(json!("ignore")),
-        "its own show meanwhile"
-    );
-    assert_eq!(device.value("levels.room"), Some(json!("showUnread")));
-    // Kept, and settled without the page.
+    assert_eq!(device.value("levels.dm"), None);
     let mut device = device.restart(T0);
+    device.sync(&server, T0);
+    assert_eq!(device.offer(&values, T0), OfferOutcome::Given);
+    assert_eq!(device.value("levels.dm"), Some(json!("ignore")));
     calm(&mut server, &mut [&mut device], T0);
     assert_eq!(device.state(SettingsPart::Account), SettingsState::Together);
     let content: Value = serde_json::from_str(&server.events[&Kind::Account]).unwrap();
@@ -606,9 +606,10 @@ fn the_first_device_gives_the_account_what_was_chosen() {
 }
 
 #[test]
-fn a_second_device_joins_where_it_is_equal_or_chose_nothing_and_keeps_its_own_otherwise() {
+fn a_second_device_joins_where_it_is_equal_or_chose_nothing_and_is_told_what_differs_otherwise() {
     let mut server = Server::default();
     let mut first = Phone::new();
+    first.sync(&server, T0);
     first.offer(&[offered("levels.dm", json!("ignore"), true)], T0);
     calm(&mut server, &mut [&mut first], T0);
 
@@ -632,15 +633,15 @@ fn a_second_device_joins_where_it_is_equal_or_chose_nothing_and_keeps_its_own_ot
         offered("levels.dm", json!("notifyLoud"), false),
         offered("whoIsOnline", json!(false), true),
     ];
-    assert_eq!(other.offer(&values, T0), OfferOutcome::Differs);
-    assert_eq!(other.state(SettingsPart::Account), SettingsState::Undecided);
-    assert_eq!(
-        other.keeper.shown().account.differs,
-        ["levels.dm", "whoIsOnline"]
-    );
-    assert_eq!(other.value("levels.dm"), Some(json!("notifyLoud")));
-    // Its changes stay here, also one that would make them equal but for one.
-    other.set("levels.room", json!("ignore"), T0 + MINUTE);
+    let answer = other
+        .keeper
+        .offer(SettingsPart::Account, &values, false, T0)
+        .unwrap();
+    assert_eq!(answer.outcome, OfferOutcome::Differs);
+    assert_eq!(answer.differs, ["levels.dm", "whoIsOnline"]);
+    // What it offered is the page's to keep: here the account's go on.
+    assert_eq!(other.state(SettingsPart::Account), SettingsState::Together);
+    assert_eq!(other.value("levels.dm"), Some(json!("ignore")));
     first.set("levels.atRoom", json!("disable"), T0 + MINUTE);
     calm(
         &mut server,
@@ -648,52 +649,45 @@ fn a_second_device_joins_where_it_is_equal_or_chose_nothing_and_keeps_its_own_ot
         T0 + MINUTE,
     );
     assert_eq!(server.writes, 2, "only the first device's");
-    assert_eq!(first.value("levels.room"), None);
-    assert_eq!(other.value("levels.atRoom"), None);
+    assert_eq!(first.value("whoIsOnline"), None);
     assert_eq!(equal.value("levels.atRoom"), Some(json!("disable")));
+}
 
-    // The user chooses the account's.
-    let mut other = other.restart(T0 + HOUR);
-    other.sync(&server, T0 + HOUR);
-    other
-        .keeper
-        .choose(SettingsPart::Account, SettingsChoice::Together, T0 + HOUR);
-    assert_eq!(other.value("levels.dm"), Some(json!("ignore")));
-    assert_eq!(other.value("levels.room"), None);
-    assert_eq!(other.due(T0 + HOUR), None);
+/// Two devices that gave the account other levels in the same moment: the
+/// second one's stand, and the first is asked.
+fn undecided(server: &mut Server) -> (Phone, Phone) {
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    a.sync(server, T0);
+    b.sync(server, T0);
+    a.offer(&[offered("levels.dm", json!("ignore"), true)], T0);
+    b.offer(&[offered("levels.room", json!("ignore"), true)], T0);
+    a.run(server, T0 + 2 * SECOND);
+    b.run(server, T0 + 2 * SECOND + 1);
+    calm(server, &mut [&mut a, &mut b], T0 + 3 * SECOND);
+    assert_eq!(a.state(SettingsPart::Account), SettingsState::Undecided);
+    (a, b)
 }
 
 #[test]
-fn a_device_kept_apart_stays_so_until_the_user_says_otherwise() {
-    let mut server = Server::default();
-    let (mut a, mut b) = (Phone::new(), Phone::new());
-    a.set("levels.dm", json!("ignore"), T0);
-    calm(&mut server, &mut [&mut a, &mut b], T0);
-    b.keeper
-        .choose(SettingsPart::Account, SettingsChoice::Apart, T0);
-    assert_eq!(b.value("levels.dm"), Some(json!("ignore")));
-    b.set("levels.room", json!("ignore"), T0);
-    a.set("levels.dm", json!("notifySilent"), T0 + MINUTE);
-    let mut b = b.restart(T0 + MINUTE);
-    calm(&mut server, &mut [&mut a, &mut b], T0 + MINUTE);
-    assert_eq!(b.state(SettingsPart::Account), SettingsState::Apart);
-    assert_eq!(b.value("levels.dm"), Some(json!("ignore")));
-    assert_eq!(a.value("levels.room"), None);
-    b.keeper
-        .choose(SettingsPart::Account, SettingsChoice::Together, T0 + HOUR);
-    assert_eq!(b.value("levels.dm"), Some(json!("notifySilent")));
-
-    // In an account that has nothing, turning it on gives the device's own.
-    let (mut empty, mut lone) = (Server::default(), Phone::new());
-    lone.sync(&empty, T0);
-    lone.keeper
-        .choose(SettingsPart::Account, SettingsChoice::Apart, T0);
-    lone.set("levels.dm", json!("ignore"), T0);
-    assert_eq!(lone.due(T0), None);
-    lone.keeper
-        .choose(SettingsPart::Account, SettingsChoice::Together, T0);
-    calm(&mut empty, &mut [&mut lone], T0);
-    assert!(empty.events[&Kind::Account].contains("ignore"));
+fn the_backends_own_question_ends_with_the_users_choice() {
+    let part = SettingsPart::Account;
+    for choice in [SettingsChoice::Together, SettingsChoice::Apart] {
+        let mut server = Server::default();
+        let (mut a, mut b) = undecided(&mut server);
+        // Its changes stay here until then.
+        a.set("levels.atRoom", json!("disable"), T0 + MINUTE);
+        let mut a = a.restart(T0 + MINUTE);
+        calm(&mut server, &mut [&mut a, &mut b], T0 + MINUTE);
+        assert_eq!(a.state(part), SettingsState::Undecided);
+        assert_eq!(a.value("levels.atRoom"), Some(json!("disable")));
+        // What it goes by for itself, the page keeps.
+        a.keeper.choose(part, choice, T0 + HOUR);
+        assert_eq!(a.state(part), SettingsState::Together);
+        assert_eq!(a.value("levels.dm"), None);
+        assert_eq!(a.value("levels.room"), Some(json!("ignore")));
+        assert_eq!(a.due(T0 + HOUR), None);
+        assert_eq!(server.writes, 2);
+    }
 }
 
 #[test]
@@ -759,21 +753,107 @@ fn two_devices_that_give_at_the_same_moment_do_not_mix_their_settings() {
 }
 
 #[test]
-fn a_page_that_offers_again_changes_nothing() {
+fn what_another_page_brings_is_compared_and_left_with_it() {
     let mut server = Server::default();
     let mut device = Phone::new();
+    let part = SettingsPart::Account;
     let mine = [offered("levels.dm", json!("ignore"), true)];
+    let again = |device: &mut Phone, values: &[OfferedSetting], now| {
+        let before = device.keeper.shown();
+        let offered = device.keeper.offer(part, values, false, now).unwrap();
+        assert!(device.keeper.shown() == before);
+        (offered.outcome, offered.differs)
+    };
+    let differs = |name: &str| (OfferOutcome::Differs, vec![name.to_owned()]);
+    let joined = (OfferOutcome::Joined, vec![]);
     device.sync(&server, T0);
     assert_eq!(device.offer(&mine, T0), OfferOutcome::Given);
     calm(&mut server, &mut [&mut device], T0);
-    device.set("levels.dm", json!("notifyLoud"), T0 + MINUTE);
+    assert_eq!(again(&mut device, &mine, T0 + SECOND), joined);
+    device.set("levels.dm", json!("notifySilent"), T0 + MINUTE);
+    calm(&mut server, &mut [&mut device], T0 + MINUTE);
     // Another browser of the same server, with what it had long ago.
-    assert_eq!(device.offer(&mine, T0 + MINUTE), OfferOutcome::Joined);
-    let old = [offered("levels.room", json!("ignore"), true)];
-    assert_eq!(device.offer(&old, T0 + MINUTE), OfferOutcome::Joined);
-    assert_eq!(device.state(SettingsPart::Account), SettingsState::Together);
-    assert_eq!(device.value("levels.dm"), Some(json!("notifyLoud")));
-    assert_eq!(device.value("levels.room"), None);
+    let old = again(&mut device, &mine, T0 + MINUTE);
+    assert_eq!(old, differs("levels.dm"));
+    let room = [offered("levels.room", json!("ignore"), true)];
+    let other = again(&mut device, &room, T0 + MINUTE);
+    assert_eq!(other, differs("levels.room"));
+    // One where nothing was ever chosen.
+    let untouched = [offered("levels.dm", json!("notifyLoud"), false)];
+    assert_eq!(again(&mut device, &untouched, T0 + MINUTE), joined);
+    assert_eq!(server.writes, 2);
+
+    // While the backend asks itself, the page is compared with what is in
+    // force.
+    let mut server = Server::default();
+    let (mut a, _) = undecided(&mut server);
+    assert_eq!(again(&mut a, &mine, T0 + MINUTE), joined);
+    let other = again(&mut a, &room, T0 + MINUTE);
+    assert_eq!(other, differs("levels.room"));
+}
+
+#[test]
+fn keywords_a_device_had_are_joined_with_the_accounts() {
+    let part = SettingsPart::AccountPrivate;
+    let word = |word: &str| offered(&format!("{KEYWORD}{word}"), json!(true), true);
+    let mut server = Server::default();
+    let (mut a, mut b) = (Phone::new(), Phone::new());
+    let mine = [
+        word("tea"),
+        word("milk"),
+        offered("activity", json!(false), true),
+    ];
+    for (phone, values) in [(&mut a, &mine[..]), (&mut b, &[word("comet")])] {
+        phone.keeper.key(Ok(()));
+        phone.sync(&Server::default(), T0);
+        phone.keeper.offer(part, values, false, T0).unwrap();
+    }
+    a.run(&mut server, T0 + 2 * SECOND);
+    b.run(&mut server, T0 + 2 * SECOND + 1);
+    calm(&mut server, &mut [&mut a, &mut b], T0 + 3 * SECOND);
+    assert_eq!(a.state(part), SettingsState::Undecided);
+    // One that was removed there since does not come back.
+    b.set("keyword:milk", json!(true), T0 + MINUTE);
+    b.set("keyword:milk", json!(null), T0 + 2 * MINUTE);
+    calm(&mut server, &mut [&mut a, &mut b], T0 + 2 * MINUTE);
+    a.keeper.choose(part, SettingsChoice::Together, T0 + HOUR);
+    calm(&mut server, &mut [&mut a, &mut b], T0 + HOUR);
+    for phone in [&a, &b] {
+        let mut words = phone.keeper.shown().keywords;
+        words.sort();
+        assert_eq!(words, ["comet", "tea"]);
+        assert_eq!(phone.value("activity"), None);
+    }
+}
+
+/// What the account had is known from an earlier run, and shows; whether it
+/// still has it only the first sync says, and that is a word of its own.
+#[test]
+fn a_part_is_settled_with_the_first_sync_of_each_run() {
+    let mut server = Server::default();
+    let mut device = Phone::new();
+    let mine = [offered("theme", json!("dark"), true)];
+    let offer = |device: &mut Phone| {
+        let values = [offered("theme", json!("light"), true)];
+        let part = SettingsPart::You;
+        let offered = device.keeper.offer(part, &values, false, T0);
+        offered.unwrap().outcome
+    };
+    device.sync(&server, T0);
+    device
+        .keeper
+        .offer(SettingsPart::You, &mine, false, T0)
+        .unwrap();
+    calm(&mut server, &mut [&mut device], T0);
+    let mut device = device.restart(T0 + MINUTE);
+    let early = device.keeper.shown();
+    assert_eq!(early.you.kept, SettingsKept::Something);
+    assert!(!early.you.settled);
+    assert_eq!(offer(&mut device), OfferOutcome::Waits);
+    device.sync(&server, T0 + MINUTE);
+    let now = device.keeper.shown();
+    assert!(now.you.settled && now != early);
+    assert_eq!(offer(&mut device), OfferOutcome::Differs);
 }
 
 #[test]
@@ -782,10 +862,11 @@ fn an_offer_of_the_users_part_is_answered_and_not_kept() {
     let mut device = Phone::new();
     let mine = [offered("theme", json!("dark"), true)];
     let offer = |device: &mut Phone, values: &[OfferedSetting]| {
-        device
+        let offered = device
             .keeper
             .offer(SettingsPart::You, values, false, T0)
-            .unwrap()
+            .unwrap();
+        (offered.outcome, offered.differs)
     };
     assert_eq!(offer(&mut device, &mine), (OfferOutcome::Waits, vec![]));
     assert_eq!(device.value("theme"), None);
@@ -825,6 +906,41 @@ fn an_account_that_writes_later_does_so_within_hours_and_across_a_restart() {
     .restart(T0 + HOUR);
     device.sync(&server, T0 + HOUR);
     assert_eq!(device.due(T0 + HOUR), Some(4 * HOUR + 7));
+}
+
+#[test]
+fn a_change_that_is_written_later_holds_at_once_and_goes_with_the_next_one() {
+    let server = Server::default();
+    let mut keeper = Keeper::new(Record::default(), T0, || 5 * HOUR + 7);
+    keeper.answered(T0);
+    let word = |word: &str| [change(&format!("keyword:{word}"), json!(true))];
+    keeper.set(&word("tea"), true, T0).unwrap();
+    assert_eq!(keeper.shown().keywords, ["tea"]);
+    let mut device = Phone {
+        keeper,
+        ..Phone::new()
+    }
+    .restart(T0 + HOUR);
+    device.keeper.key(Ok(()));
+    device.sync(&server, T0 + HOUR);
+    assert_eq!(device.keeper.shown().keywords, ["tea"]);
+    assert_eq!(device.due(T0 + HOUR), Some(4 * HOUR + 7));
+    // A change of the user's own does not wait, nor for one that does.
+    device.keeper.set(&word("milk"), false, T0 + HOUR).unwrap();
+    assert_eq!(device.due(T0 + HOUR), Some(WRITE_AFTER));
+    device.keeper = Keeper::new(device.keeper.record().clone(), T0 + HOUR, || 5 * HOUR + 7);
+    device.keeper.key(Ok(()));
+    device.sync(&server, T0 + HOUR);
+    device.keeper.set(&word("cup"), true, T0 + HOUR).unwrap();
+    assert_eq!(device.due(T0 + HOUR), Some(WRITE_AFTER));
+    let mut server = server;
+    device.run(&mut server, T0 + HOUR + WRITE_AFTER);
+    assert_eq!(server.writes, 1);
+    let mut other = Phone::new();
+    other.sync(&server, T0 + 2 * HOUR);
+    let mut words = other.keeper.shown().keywords;
+    words.sort();
+    assert_eq!(words, ["cup", "milk", "tea"]);
 }
 
 #[test]
@@ -1394,12 +1510,22 @@ fn settings_that_were_there_are_missed_and_not_taken_for_none() {
     }
 }
 
+/// As where another device gave the account its settings in the same moment.
+fn goes_by_its_own(phone: &mut Phone, part: SettingsPart) {
+    let device = Device {
+        state: SettingsState::Undecided,
+        entries: OwnEntries::new(),
+        later: false,
+    };
+    phone.keeper.record.device.insert(part, device);
+}
+
 #[test]
 fn a_word_of_a_newer_version_costs_only_itself() {
     let part = SettingsPart::Account;
     let mut phone = Phone::new();
     phone.sync(&Server::default(), T0);
-    phone.keeper.choose(part, SettingsChoice::Apart, T0);
+    goes_by_its_own(&mut phone, part);
     phone.set("levels.dm", json!("ignore"), T0);
     phone.set("theme", json!("dark"), T0);
     let kept = serde_json::to_value(phone.keeper.record()).unwrap();
@@ -1463,19 +1589,45 @@ fn a_word_of_a_newer_version_costs_only_itself() {
     }
 }
 
+/// A version that kept every setting on the device showed no note, and one of
+/// it is no news once this device takes part.
+#[test]
+fn a_note_from_before_this_device_took_part_ends_with_its_first_offer() {
+    let note = |phone: &Phone| phone.keeper.shown().part(HAS).note;
+    let mut phone = Phone::with(Record::started_over(), 0);
+    phone.sync(&Server::default(), T0);
+    assert_eq!(note(&phone), Some(SettingsNote::StartedOver));
+    // The user's own settings may be offered at any time: they say nothing.
+    let offer = |phone: &mut Phone, part| {
+        phone.keeper.offer(part, &[], false, T0).unwrap();
+    };
+    offer(&mut phone, SettingsPart::You);
+    assert_eq!(note(&phone), Some(SettingsNote::StartedOver));
+    offer(&mut phone, SettingsPart::Account);
+    assert_eq!(note(&phone), None);
+    assert_eq!(note(&phone.restart(T0)), None);
+
+    // Damaged later, it does start over from the account, and says so: the
+    // page has offered what it had, and does not again.
+    let mut phone = Phone::with(Record::started_over(), 0);
+    phone.sync(&Server::default(), T0);
+    phone.set("levels.dm", json!("ignore"), T0);
+    assert_eq!(note(&phone), Some(SettingsNote::StartedOver));
+}
+
 #[test]
 fn what_a_record_holds_of_a_setting_kept_elsewhere_is_left_out() {
     let part = SettingsPart::Account;
     let mut phone = Phone::new();
     phone.sync(&Server::default(), T0);
-    phone.keeper.choose(part, SettingsChoice::Apart, T0);
+    goes_by_its_own(&mut phone, part);
     phone.set("levels.dm", json!("ignore"), T0);
     phone.set("theme", json!("dark"), T0);
     phone.set("activity", json!(false), T0);
     let mut kept = serde_json::to_value(phone.keeper.record()).unwrap();
     // As a version kept them that had them in the other events.
-    let entry = json!({ "v": "America/Chicago", "t": 5 });
-    kept["known"]["preferences"]["parts"]["you"]["timeZone"] = entry.clone();
+    let entry = json!({ "v": "D MMM YYYY", "t": 5 });
+    kept["known"]["preferences"]["parts"]["you"]["dateFormat"] = entry.clone();
     kept["known"]["private"]["parts"]["accountPrivate"]["theme"] = entry.clone();
     kept["device"]["account"]["entries"]["keyword:tea"] =
         json!({ "v": true, "t": 5, "chosen": true });
@@ -1489,11 +1641,12 @@ fn what_a_record_holds_of_a_setting_kept_elsewhere_is_left_out() {
     phone.run(&mut server, T0 + MINUTE);
     let open = &server.events[&Kind::Preferences];
     assert!(open.contains("dark") && open.contains("later"), "{open}");
-    assert!(!open.contains("timeZone"), "{open}");
+    assert!(!open.contains("dateFormat"), "{open}");
     let sealed = &server.events[&Kind::Private];
     assert!(sealed.contains("activity"), "{sealed}");
     assert!(!sealed.contains("theme"), "{sealed}");
-    assert_eq!(phone.state(part), SettingsState::Apart);
+    // The account had none, and got them.
+    assert_eq!(phone.state(part), SettingsState::Together);
     assert_eq!(phone.value("levels.dm"), Some(json!("ignore")));
     assert!(phone.keeper.shown().keywords.is_empty());
 }
@@ -1542,7 +1695,7 @@ fn a_record_found_later_takes_in_what_the_run_heard() {
     calm(&mut server, &mut [&mut a], T0);
     let mut phone = Phone::new();
     phone.sync(&server, T0);
-    phone.keeper.choose(part, SettingsChoice::Apart, T0);
+    goes_by_its_own(&mut phone, part);
     phone.set("levels.dm", json!("ignore"), T0);
     let kept = serde_json::to_value(phone.keeper.record()).unwrap();
     a.set("theme", json!("dark"), T0 + HOUR);
@@ -1551,7 +1704,7 @@ fn a_record_found_later_takes_in_what_the_run_heard() {
     let mut again = Phone::new();
     again.sync(&server, T0 + DAY);
     again.keeper.found(Record::read(kept).0, T0 + DAY);
-    assert_eq!(again.state(part), SettingsState::Apart);
+    assert_eq!(again.state(part), SettingsState::Undecided);
     assert_eq!(again.value("levels.dm"), Some(json!("ignore")));
     assert_eq!(again.value("theme"), Some(json!("dark")));
     assert_eq!(again.due(T0 + DAY), None);

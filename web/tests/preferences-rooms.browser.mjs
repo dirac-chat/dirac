@@ -1325,6 +1325,83 @@ check('Notifications of a room: muted, its own levels, and @room', async (view) 
   await done();
 });
 
+check(
+  'A room muted in another app is muted on a device that shares no rooms, too',
+  async (view) => {
+    const { page, settings, done } = await open(view, {
+      at: at(ASTRO, 'mine-notifications'),
+      stored: { settings: { syncRoomNotificationOverrides: false } },
+    });
+    const mute = settings.getByRole('switch', { name: 'Mute this room' });
+    const here = () =>
+      page.evaluate((id) => localStorage.getItem(`roomNotificationOverrides${id}`), MIKA);
+    const elsewhere = (muted) =>
+      inWorld(page, 'world.mute(value.id, value.room, value.muted);', {
+        id: MIKA,
+        room: ASTRO,
+        muted,
+      });
+    // What stands under the switch, which says whom the mute is for.
+    const saysHere = () =>
+      mute.evaluate((one) => {
+        const does = document.getElementById(one.getAttribute('aria-describedby') ?? '');
+        return /marks here\./.test(does?.textContent ?? '');
+      });
+    await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
+    assert.equal(await saysHere(), true, 'a mute made here would stay here');
+    await settings
+      .getByText(
+        'Room notification settings aren’t syncing on this device. Rooms muted on your account stay muted here.',
+        { exact: true }
+      )
+      .waitFor();
+    const before = await here();
+    await elsewhere(true);
+    await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    assert.equal(await saysHere(), false, 'this one is the account’s');
+    assert.equal(
+      await settings.getByRole('switch', { name: 'Let @room notify you' }).isDisabled(),
+      true
+    );
+    assert.equal(await here(), before, 'none of this device’s own');
+    // What the backend is handed stays this device's own, or the mute would never end.
+    const rules = await asked(page, 'notifications.setRules');
+    assert.ok(rules.every(({ rooms }) => rooms.every(({ muted }) => !muted)));
+    await elsewhere(false);
+    await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
+
+    await elsewhere(true);
+    await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    await mute.click();
+    await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
+    await eventually(
+      () => asked(page, 'notifications.muteRoom'),
+      [{ roomId: ASTRO, muted: false }]
+    );
+    // A mute made here goes nowhere.
+    await mute.click();
+    await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    assert.equal(await saysHere(), true);
+    assert.equal((await asked(page, 'notifications.muteRoom')).length, 1);
+
+    // Unmuting that fails is told, and the room shows as it is: muted.
+    await mute.click();
+    await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
+    await elsewhere(true);
+    await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    await inWorld(page, `world.refuse('notifications.muteRoom', value);`, 'Not now');
+    await mute.click();
+    const told = page.getByText('Couldn’t unmute this room. Try again.', { exact: true });
+    await told.last().waitFor();
+    await mute.and(settings.getByRole('switch', { checked: true })).waitFor();
+    await inWorld(page, 'world.heal();', null);
+    await mute.click();
+    await told.last().waitFor({ state: 'detached' });
+    await mute.and(settings.getByRole('switch', { checked: false })).waitFor();
+    await done();
+  }
+);
+
 check('Media & Search of a room: hidden media, fetching ahead, the index', async (view) => {
   const { page, settings, heading, done } = await open(view, { at: at(ASTRO, 'mine-media') });
   await settings.getByRole('switch', { name: 'Load media in this room' }).click();

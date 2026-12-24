@@ -211,7 +211,12 @@ export const faultProxy = async (
     // The refresh token in a refresh request, to revoke its access token
     // once the refresh goes through.
     const chunks = [];
-    for await (const chunk of incoming) chunks.push(chunk);
+    try {
+      for await (const chunk of incoming) chunks.push(chunk);
+    } catch {
+      // The page went away with the request half sent.
+      return done(0, 'gone');
+    }
     let body = Buffer.concat(chunks);
     const headers = { ...incoming.headers, host: target.host };
     if (askRefresh && !preflight && /\/_matrix\/client\/[^/]+\/login$/.test(path)) {

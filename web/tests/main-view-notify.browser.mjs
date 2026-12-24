@@ -182,7 +182,7 @@ await mainViewSuite((check) => {
     const mute = menu.getByRole('menuitemcheckbox', { name: 'Mute this room' });
     assert.equal(
       await mute.getAttribute('aria-description'),
-      'No alerts or unread marks on this device, even for mentions.'
+      'No alerts or unread marks here. Unmuting also lifts any mute on your account.'
     );
   });
 

@@ -330,7 +330,7 @@ export class SettingsWorld {
     fixture?.set({ ...fixture.get(), ...fields });
   }
 
-  /** Mutes a room as every Matrix client does, with a push rule. */
+  /** Mutes a room as every Matrix client does, with a push rule; the backend goes by it. */
   mute(id: string, roomId: string, muted: boolean) {
     const now = this.read(id, AccountDataEvent.PushRules) as
       | { global: { override: { rule_id: string }[] } }
@@ -346,6 +346,9 @@ export class SettingsWorld {
     this.write(id, AccountDataEvent.PushRules, {
       global: { override: muted ? [rule, ...others] : others },
     } as JsonValue);
+    const rooms = this.backend.fixture('rooms', {}, id);
+    const room = rooms?.get(roomId);
+    if (room) rooms?.upsert({ ...room, unread: { ...room.unread, muted } });
   }
 
   /** Changes what the session of an account says. */
@@ -439,7 +442,7 @@ export class SettingsWorld {
         this.profile({ displayName }, id);
         return null;
       })
-      .handle('profile.refresh', () => null)
+      .handle('profile.refresh', (_, id = MIKA) => ({ ...this.profiles[id] }))
       .handle('profile.setAvatar', ({ url }, id = MIKA) => {
         this.profile({ avatarUrl: url }, id);
         return null;

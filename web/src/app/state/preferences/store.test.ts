@@ -24,12 +24,13 @@ after(() => {
 });
 beforeEach(() => items.clear());
 
-const open = (synced = true) => new Settings(new DeviceStore(), synced);
+const open = () => new Settings(new DeviceStore());
 const old = () => JSON.parse(items.get('settings') ?? '{}') as Record<string, unknown>;
 
 const part = (values: Record<string, unknown> = {}): SettingsOf => ({
   values: values as SettingsOf['values'],
   kept: Object.keys(values).length > 0 ? 'something' : 'nothing',
+  settled: true,
   state: 'together',
   differs: [],
   careful: false,
@@ -44,8 +45,8 @@ const says = (you = {}, account = {}, accountPrivate = {}): AccountSettings => (
   exploreServers: [],
 });
 
-test('without accounts that keep them, all settings are the device s', () => {
-  const settings = open(false);
+test('until the accounts are known, all settings are the device s', () => {
+  const settings = open();
   settings.set('theme', 'dark');
   settings.set('activity', false, ANN);
   settings.set('encryptedPreviews', true, ANN);
@@ -66,8 +67,8 @@ test('a page shows what it knew last from its first render on', () => {
   assert.equal(settings.get('theme'), 'system');
   settings.set('theme', 'dark');
   assert.equal(settings.get('theme'), 'dark', 'also before the accounts are known');
-  settings.layer?.accountsAre([ANN]);
-  settings.layer?.heard(ANN, says({ monochrome: true, theme: 'dark' }, { 'levels.dm': 'ignore' }));
+  settings.layer.accountsAre([ANN]);
+  settings.layer.heard(ANN, says({ monochrome: true, theme: 'dark' }, { 'levels.dm': 'ignore' }));
   settings = open();
   assert.deepEqual(
     [settings.get('theme'), settings.get('levels.dm', ANN), settings.get('levels.dm')],
@@ -81,8 +82,8 @@ test('a page shows what it knew last from its first render on', () => {
 
 test('the first paint and an older version find the theme that shows', () => {
   let settings = open();
-  settings.layer?.accountsAre([ANN]);
-  settings.layer?.heard(ANN, says({ theme: 'dark' }, {}, { encryptedPreviews: true }));
+  settings.layer.accountsAre([ANN]);
+  settings.layer.heard(ANN, says({ theme: 'dark' }, {}, { encryptedPreviews: true }));
   assert.deepEqual([old().useSystemTheme, old().themeId], [false, 'dark-theme']);
   assert.deepEqual(readEncUrlPreview(ANN), { decided: true, show: true });
   // An older version ran in between, and the user turned the theme off there.
@@ -96,41 +97,38 @@ test('the first paint and an older version find the theme that shows', () => {
 });
 
 test('what the storage lost goes on showing for who is signed in, and for nobody after', () => {
-  [true, false].forEach((synced) => {
-    items.clear();
-    const settings = open(synced);
-    settings.someoneIsIn(true);
-    settings.set('zoom', 125);
-    settings.set('keywords', ['kettle']);
-    items.clear();
-    settings.reload();
-    assert.deepEqual([settings.get('zoom'), settings.get('keywords')], [125, ['kettle']]);
-    assert.equal(items.size, 0, 'nothing is written back by itself');
-    settings.someoneIsIn(false);
-    assert.deepEqual([settings.get('zoom'), settings.get('keywords')], [100, []]);
+  const settings = open();
+  settings.someoneIsIn(true);
+  settings.set('zoom', 125);
+  settings.set('keywords', ['kettle']);
+  items.clear();
+  settings.reload();
+  assert.deepEqual([settings.get('zoom'), settings.get('keywords')], [125, ['kettle']]);
+  assert.equal(items.size, 0, 'nothing is written back by itself');
+  settings.someoneIsIn(false);
+  assert.deepEqual([settings.get('zoom'), settings.get('keywords')], [100, []]);
 
-    // The last sign-out may also be heard of before the storage is emptied.
-    settings.someoneIsIn(true);
-    settings.set('zoom', 125);
-    settings.someoneIsIn(false);
-    assert.equal(settings.get('zoom'), 125);
-    items.clear();
-    settings.reload();
-    assert.equal(settings.get('zoom'), 100);
-  });
+  // The last sign-out may also be heard of before the storage is emptied.
+  settings.someoneIsIn(true);
+  settings.set('zoom', 125);
+  settings.someoneIsIn(false);
+  assert.equal(settings.get('zoom'), 125);
+  items.clear();
+  settings.reload();
+  assert.equal(settings.get('zoom'), 100);
 });
 
 test('after the last sign-out the look and the device s own stay, and no more', () => {
   const settings = open();
   settings.set('zoom', 125);
-  settings.layer?.accountsAre([ANN]);
-  settings.layer?.heard(
+  settings.layer.accountsAre([ANN]);
+  settings.layer.heard(
     ANN,
     says({ theme: 'dark' }, { 'levels.dm': 'ignore' }, { activity: false })
   );
   settings.set('exploreServers', ['matrix.example.org']);
   assert.deepEqual(old().exploreServers, ['matrix.example.org']);
-  settings.layer?.accountsAre([]);
+  settings.layer.accountsAre([]);
   items.clear();
   settings.emptied();
   assert.deepEqual([settings.get('theme'), settings.get('zoom')], ['dark', 125]);
@@ -145,12 +143,12 @@ test('after the last sign-out the look and the device s own stay, and no more', 
 
 test('it says of a private setting of the user that it is only careful, until one is chosen', () => {
   const settings = open();
-  settings.layer?.accountsAre([ANN]);
+  settings.layer.accountsAre([ANN]);
   const shut: AccountSettings = {
     ...says(),
     youPrivate: { ...part(), careful: true, locked: 'unverified' },
   };
-  settings.layer?.heard(ANN, shut);
+  settings.layer.heard(ANN, shut);
   const info = () => {
     const { careful, chosen, locked } = settings.info('askBeforeLinks');
     return { careful, chosen, locked };

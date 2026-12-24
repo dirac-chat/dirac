@@ -502,10 +502,13 @@ check('a device with a list of its own can take the account’s', async (view) =
       [`hiddenMedia${MIKA}`]: [`user:${GALE}`],
     },
   });
-  await settings.getByText('This device keeps its own list.').waitFor();
-  await settings.getByRole('button', { name: 'Same as my others' }).click();
+  const own = settings.getByText('Your hidden media lists aren’t syncing on this device.', {
+    exact: true,
+  });
+  await own.waitFor();
+  await settings.getByRole('button', { name: 'Sync across devices', exact: true }).click();
   await page.getByRole('button', { name: 'Use account lists' }).click();
-  await settings.getByText('This device keeps its own list.').waitFor({ state: 'detached' });
+  await own.waitFor({ state: 'detached' });
   await eventually(
     () => settings.getByRole('button', { name: 'Rho: Media hidden' }).getAttribute('aria-pressed'),
     'true'
@@ -913,8 +916,10 @@ check('Account: a banner is cut out of a picture, kept and removed', async (view
   await chooseFiles(page, change, [PHOTO]);
   const box = page.getByTestId('banner-box');
   const stage = box.getByTestId('banner-stage');
-  await stage.locator('img').first().waitFor();
-  const place = () => stage.locator('img').first().getAttribute('style');
+  // The photo itself: until it has loaded, the avatar is the only picture there.
+  const photo = stage.locator('> img');
+  await photo.waitFor();
+  const place = () => photo.getAttribute('style');
   // Three to one of 768 by 512: moved to its upper end, and no further.
   const middle = await place();
   await stage.press('ArrowDown');
@@ -968,6 +973,12 @@ check('Account: a moving banner is kept under every name it has', async (view) =
   });
   const banner = row('banner');
   await shownBanner(banner).waitFor();
+  // The name, the picture and the banner come with one request.
+  assert.equal((await asked(page, 'profile.refresh')).length, 1);
+  assert.deepEqual(
+    (await asked(page, 'raw.request')).filter(({ path: at }) => at.includes('/profile/')),
+    []
+  );
   // One size for every width, and still with reduced motion, as the suites ask for.
   assert.deepEqual(
     (await page.evaluate(() => window.preferences.mediaAsked)).filter((at) =>

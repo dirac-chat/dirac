@@ -437,17 +437,20 @@ const run = async () => {
   second.on('pageerror', (error) => errors.push(error.message));
   await second.goto(`${base}/#/home/`);
   await second.locator(`[data-room-id="${attic}"]`).waitFor(PATIENCE);
-  await page.evaluate(() => {
-    const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
-    settings.notificationSettings = settings.notificationSettings ?? {};
-    settings.notificationSettings.defaults = {
-      ...settings.notificationSettings.defaults,
-      room: 'notify_loud',
-    };
-    localStorage.setItem('settings', JSON.stringify(settings));
-  });
-  await page.reload();
-  await page.locator(`[data-room-id="${attic}"]`).waitFor(PATIENCE);
+  const setRoomLevel = async (level) => {
+    await page.evaluate((room) => {
+      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+      settings.notificationSettings = settings.notificationSettings ?? {};
+      settings.notificationSettings.defaults = {
+        ...settings.notificationSettings.defaults,
+        room,
+      };
+      localStorage.setItem('settings', JSON.stringify(settings));
+    }, level);
+    await page.reload();
+    await page.locator(`[data-room-id="${attic}"]`).waitFor(PATIENCE);
+  };
+  await setRoomLevel('notify_loud');
   await second.locator(`[data-room-id="${attic}"]`).getByText('Attic', { exact: true }).click();
   await second.getByTestId('room-title').getByText('Attic', { exact: true }).waitFor(PATIENCE);
   await second.getByRole('button', { name: 'More options' }).click();
@@ -466,6 +469,9 @@ const run = async () => {
   await eventually(async () => (await badgeOf(harbor.roomId)) !== undefined, PATIENCE);
   assert.deepEqual(await badgeOf(harbor.roomId), { count: 1, highlight: true });
   await second.close();
+  // Back to where it was: the level is the account's, and the device below
+  // is to count nothing but what names the user.
+  await setRoomLevel('show_unread');
   // Read again, for the device below.
   await open(harbor, 'Harbor');
   await away(page);

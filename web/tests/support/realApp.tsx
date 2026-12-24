@@ -15,6 +15,7 @@ import { createRoot } from 'react-dom/client';
 import { configClass, varsClass } from 'folds';
 import type { BackendClaim } from '../../src/backend/webTransport.app';
 import type { ClientConfig } from '../../src/app/hooks/useClientConfig';
+import { keepSettings } from './keptSettings';
 import { MockBackend, exposeMockBackend } from './mockBackend';
 import { playTransport } from './mockTransport';
 
@@ -39,6 +40,8 @@ export const startRealApp = async (
     return fetch(input, init);
   };
   exposeMockBackend(backend);
+  // Its settings follow the account.
+  if (!backend.fixture('settings', {})) keepSettings(backend, [backend.account]);
   playTransport({ connect: () => backend.connect(), claim });
   document.body.classList.add(configClass, varsClass);
 
