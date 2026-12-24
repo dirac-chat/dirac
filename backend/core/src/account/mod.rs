@@ -68,6 +68,7 @@ mod raw;
 mod readers;
 mod recency;
 mod reconcile;
+mod replaced;
 mod replies;
 mod rings;
 mod room;
@@ -123,9 +124,9 @@ use dirac_protocol::{
     SettingsOffer, SettingsSet, Subscribe, ThreadsMore, TimelineCancel, TimelineCancelEdit,
     TimelineEdit, TimelineFillGap, TimelineMarkRead, TimelinePaginate, TimelineReact,
     TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed,
-    UserIgnore, UserNamesShared, UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept,
-    VerificationCancel, VerificationConfirm, VerificationRequest, VerificationRequestUser,
-    VerificationScan, VerificationStartSas,
+    UserGiveUpVerification, UserIgnore, UserNamesShared, UserRoomsOf, UserUnignore,
+    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, Attention, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -2696,6 +2697,9 @@ impl Inner {
             Request::UserUnignore(p) => op!(reply::<UserUnignore>(
                 self.bound(bound).await?.ignore(p, false).await?
             )),
+            Request::UserGiveUpVerification(p) => op!(reply::<UserGiveUpVerification>(
+                self.bound(bound).await?.give_up_verification(p).await?
+            )),
             Request::HomeserverFeaturesOf(_) => op!(reply::<HomeserverFeaturesOf>(
                 self.bound(bound).await?.homeserver_features().await?
             )),
@@ -2775,6 +2779,9 @@ impl Inner {
             Subscribe::VerificationStream(_) => work(move || active.verification_stream(emitter)),
             Subscribe::UserVerificationStream(p) => {
                 work(move || active.user_verification_stream(p, emitter))
+            }
+            Subscribe::ReplacedPeopleStream(p) => {
+                work(move || active.replaced_people_stream(p, emitter))
             }
             Subscribe::UserRoomsStream(p) => work(move || active.user_rooms_stream(p, emitter)),
             Subscribe::ReadersStream(p) => work(move || active.readers_stream(p, emitter)),

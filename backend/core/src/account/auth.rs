@@ -4350,6 +4350,7 @@ impl Inner {
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
+        active.keep(spawn(super::replaced::release_held(active.clone())));
         active.keep(spawn(super::send_queue::finish_encryption_writes(
             active.clone(),
         )));

@@ -589,6 +589,7 @@ impl Active {
             ));
         }
         let conn = emitter.connection();
+        self.may_call_everyone(&room).await?;
         // An answer, also a retry of one, only while the ring it answers is
         // that caller's call: never a plain join of whatever call is there.
         if let Some(ring) = &params.answering

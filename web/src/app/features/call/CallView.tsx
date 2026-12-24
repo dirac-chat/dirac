@@ -172,7 +172,9 @@ function CallPrescreen({ details, direct }: CallViewProps) {
   const callEmbed = useCallEmbed();
   const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
   const refusal = useAtomValue(callRefusedAtom);
-  const refused = refusal?.roomId === roomId && !callEmbed ? refusal.reason : undefined;
+  // `ReplacedInCall` asks about that one.
+  const told = refusal?.roomId === roomId && refusal.reason !== 'replaced' && !callEmbed;
+  const refused = told ? refusal.reason : undefined;
   // This device is in the room's call from another window: a second join
   // here would be refused.
   const inOtherWindow = !callEmbed && call?.mine === true;

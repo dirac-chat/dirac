@@ -48,7 +48,8 @@ import { MoreMenu } from './CardMenu';
 import { MutualRooms } from './MutualRooms';
 import { Question } from './Question';
 import { RoleChoice, RoleLine } from './RoleLine';
-import { BlockedNotice, Standing } from './Standing';
+import { BlockedNotice, ReplacedNotice, Standing } from './Standing';
+import { useReplacedPeople } from '../replaced-identity';
 import { Strip } from './Strip';
 import { Who } from './Who';
 import { SameName } from './SameName';
@@ -207,6 +208,7 @@ export function PersonCard({
   const { data: profile } = useProfile(userId, unknown || bannerAllowed);
   const person = member ?? { userId, ...personOf(profile) };
   const name = memberName(person, userId);
+  const replaced = useReplacedPeople(roomId)?.includes(userId);
   const picture = person.avatarUrl;
   const presence = profileBadge(useUserPresence(userId));
 
@@ -422,6 +424,7 @@ export function PersonCard({
               {doing.problem}
             </Text>
           )}
+          {replaced && <ReplacedNotice busy={doing.busy} onVerify={() => choose('verify')} />}
           {blocked && <BlockedNotice onUnblock={unblock} />}
           {details && known && (
             <Standing

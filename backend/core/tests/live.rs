@@ -31,6 +31,9 @@ mod pending_verification;
 #[path = "live/qr.rs"]
 mod qr;
 // Who read what in a direct chat.
+#[path = "live/replaced.rs"]
+mod replaced;
+
 #[path = "live/reads.rs"]
 mod reads;
 // The media pre-fetch.

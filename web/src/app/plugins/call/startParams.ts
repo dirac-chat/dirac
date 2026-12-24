@@ -21,16 +21,21 @@ export const startParams = (
 /** The backend's message when the ring a call answers no longer rings (RING_ENDED in rings.rs). */
 const RING_ENDED = 'This call has ended';
 
+/** The backend's message when a call would give its keys to somebody whose identity was replaced (REPLACED in replaced.rs). */
+const REPLACED = 'someone in the room has another identity than the verified one';
+
 /**
  * Why the backend refused to start a call, when the user is to be told: the
- * account's call in another window, or the end of the call it answered.
+ * account's call in another window, the end of the call it answered, or
+ * somebody in the room with another identity than the verified one.
  */
 export const startRefusal = (
   error: unknown,
   answering: boolean
-): 'elsewhere' | 'ended' | undefined => {
+): 'elsewhere' | 'ended' | 'replaced' | undefined => {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
   if (code === 'conflict') return 'elsewhere';
+  if (code === 'bad_request' && message === REPLACED) return 'replaced';
   if (answering && code === 'bad_request' && message === RING_ENDED) return 'ended';
   return undefined;
 };

@@ -207,6 +207,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   // It records when the user last gave input.
   'presence.inUse': 'repeat',
   'user.rooms': 'read',
+  'user.giveUpVerification': 'repeat',
   'user.ignore': 'repeat',
   'user.unignore': 'repeat',
   'homeserver.features': 'read',

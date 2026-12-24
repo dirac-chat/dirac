@@ -297,6 +297,9 @@ export class World {
   /** Brings each open list of who is there up to date. */
   private readonly presences: (() => void)[] = [];
 
+  /** By room: whom its messages are held for, as their identity was replaced. */
+  private readonly replaced = new Map<string, string[]>();
+
   /** The rooms muted by the account's push rules. */
   private readonly muted = new Set<string>();
 
@@ -736,6 +739,10 @@ export class World {
       'userVerification',
       ({ userId }) => new ValueFixture<'userVerification'>(backend, this.vouchOf(userId))
     );
+    backend.onStream(
+      'replacedPeople',
+      ({ roomId }) => new ValueFixture<'replacedPeople'>(backend, this.replaced.get(roomId) ?? [])
+    );
     backend.onStream('accountData', () => new ValueFixture<'accountData'>(backend, null));
   }
 
@@ -1154,7 +1161,20 @@ export class World {
           : {}),
         ...(focus.t === 'thread' ? { threadRoot: focus.rootId } : {}),
       });
-      setTimeout(() => this.patch(roomId, txn, { eventId, sendState: { t: 'sent' } }), 0);
+      const userIds = this.replaced.get(roomId) ?? [];
+      setTimeout(
+        () =>
+          this.patch(
+            roomId,
+            txn,
+            userIds.length > 0
+              ? {
+                  sendState: { t: 'failed', reason: { t: 'identityReplaced', userIds }, error: '' },
+                }
+              : { eventId, sendState: { t: 'sent' } }
+          ),
+        0
+      );
       return { txnId: txn, already: false };
     });
 
@@ -1264,6 +1284,15 @@ export class World {
       return null;
     });
 
+    this.on('user.giveUpVerification', ({ userIds }) => {
+      [...this.replaced].forEach(([roomId, all]) =>
+        this.setReplaced(
+          roomId,
+          all.filter((userId) => !userIds.includes(userId))
+        )
+      );
+      return null;
+    });
     this.on('timeline.retry', ({ roomId, itemId }) => {
       this.patch(roomId, itemId, { eventId: `$retried-${itemId}`, sendState: { t: 'sent' } });
       return null;
@@ -1817,6 +1846,20 @@ export class World {
     this.backend.fixture('userVerification', { userId })?.set(vouch);
   }
 
+  /**
+   * Whose identity was replaced since the user verified them: what is sent in
+   * the room is held for them, and goes once it is nobody any more.
+   */
+  setReplaced(roomId: string, userIds: string[]) {
+    this.replaced.set(roomId, userIds);
+    this.backend.fixture('replacedPeople', { roomId })?.set(userIds);
+    if (userIds.length > 0) return;
+    this.room(roomId).events.forEach(({ id, sendState }) => {
+      if (sendState?.t !== 'failed' || sendState.reason.t !== 'identityReplaced') return;
+      this.patch(roomId, id, { eventId: `$held-${id}`, sendState: { t: 'sent' } });
+    });
+  }
+
   /** One person of a room joins, leaves or changes, as the sync brings it. */
   changeMember(roomId: string, userId: string, fields: Partial<Member>) {
     const room = this.room(roomId);
@@ -2321,6 +2364,7 @@ export type WorldControl = Pick<
   | 'setProfile'
   | 'refuseProfile'
   | 'setVouch'
+  | 'setReplaced'
   | 'changeMember'
   | 'setPowers'
   | 'setLevelsThere'
@@ -2405,6 +2449,7 @@ export const controlOf = (world: World): WorldControl => ({
   setProfile: world.setProfile.bind(world),
   refuseProfile: world.refuseProfile.bind(world),
   setVouch: world.setVouch.bind(world),
+  setReplaced: world.setReplaced.bind(world),
   changeMember: world.changeMember.bind(world),
   setPowers: world.setPowers.bind(world),
   setLevelsThere: world.setLevelsThere.bind(world),

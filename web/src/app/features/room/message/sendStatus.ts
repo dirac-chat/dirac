@@ -103,6 +103,15 @@ export const sendingText = (
 };
 
 /**
+ * Whether sending it once more can help: not where it is held for somebody's
+ * identity, which the user answers for first.
+ */
+export const canResend = (item: EventItem): boolean => {
+  const failed = failedState(item);
+  return !!failed && failed.reason.t !== 'identityReplaced';
+};
+
+/**
  * Why Dirac gave up on a message, or on an edit of one (`edit`), and what the
  * user can do.
  */

@@ -234,6 +234,15 @@ pub enum SendFailure {
     Reattach,
     /// The file is no longer on this device.
     FileMissing,
+    /// The room is encrypted, and somebody in it whom the user verified by
+    /// hand has another identity since: these, then. It goes by itself once
+    /// each is verified again or their verification given up
+    /// (`user.giveUpVerification`); `replacedPeople` has whom it waits for by
+    /// now.
+    #[serde(rename_all = "camelCase")]
+    IdentityReplaced {
+        user_ids: Vec<String>,
+    },
     /// It could not be sent for seven days, and goes only when the user sends
     /// it again.
     TooOld,

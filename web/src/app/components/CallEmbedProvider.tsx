@@ -30,6 +30,7 @@ import { mediaParams, startRefusal } from '../plugins/call/startParams';
 import { ThemeKind, useTheme } from '../hooks/useTheme';
 import { useRoomSummary } from '../hooks/useRooms';
 import { ReadFailuresContext } from '../features/room/NoticeToasts';
+import { ReplacedInCall } from '../features/replaced-identity';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
@@ -95,7 +96,10 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   // controller, created once, always uses the current account, theme and container.
   const setCallRefused = useSetAtom(callRefusedAtom);
   const launchRef = useRef<(params: CallStartParams) => void>(undefined);
+  // The start last tried, for the user who joins all the same (`ReplacedInCall`).
+  const lastStart = useRef<CallStartParams>(undefined);
   launchRef.current = (params) => {
+    lastStart.current = params;
     const container = callEmbedRef.current;
     if (!container) {
       throw new Error('Failed to start call, No embed container element found!');
@@ -284,6 +288,9 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
         <CallEmbedRefContextProvider value={callEmbedRef}>
           <CallVisibleContext.Provider value={!!callVisible}>
             {children}
+            <ReplacedInCall
+              onJoin={() => lastStart.current && callRetry.start(lastStart.current)}
+            />
           </CallVisibleContext.Provider>
         </CallEmbedRefContextProvider>
       </CallRetryContextProvider>

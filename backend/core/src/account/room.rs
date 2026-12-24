@@ -275,7 +275,7 @@ type LastFetch = Arc<tokio::sync::Mutex<Option<MembersFetched>>>;
 pub(crate) struct MemberFetches {
     last: Mutex<HashMap<MembersKey, LastFetch>>,
     /// The rooms whose list just came.
-    came: tokio::sync::broadcast::Sender<OwnedRoomId>,
+    pub(super) came: tokio::sync::broadcast::Sender<OwnedRoomId>,
     /// The rooms whose list was all here once in this run.
     loaded: Mutex<HashSet<OwnedRoomId>>,
 }
@@ -2656,6 +2656,10 @@ impl Active {
         // Only with a window shown and the app in front; the request itself
         // comes from the room's view, its composer.
         if !self.keeps_ready() {
+            return Ok(false);
+        }
+        // It would be refused, as the message will be until the user answers.
+        if !self.replaced_in(&room).await?.is_empty() {
             return Ok(false);
         }
         let Some(_gate) = self.preparation_gate().await else {

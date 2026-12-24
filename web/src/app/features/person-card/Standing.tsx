@@ -14,6 +14,7 @@ import type { Rights, Standing as RoomStanding } from './rules';
 import { useDoing } from './useDoing';
 import * as css from './card.css';
 import { nameInWords } from '../../utils/nameInWords';
+import { unwritten } from '../../utils/unwritten';
 
 function Notice({
   title,
@@ -24,7 +25,7 @@ function Notice({
   children,
 }: {
   title: string;
-  tone?: 'critical';
+  tone?: 'critical' | 'warning';
   facts?: ReactNode;
   act?: ReactNode;
   problem?: string;
@@ -60,6 +61,22 @@ export function BlockedNotice({ onUnblock }: { onUnblock: () => Promise<unknown>
       act={
         <Act busy={busy} onClick={() => run(onUnblock)}>
           Unblock
+        </Act>
+      }
+    />
+  );
+}
+
+/** Somebody in the room whose identity is another than the one the user verified. */
+export function ReplacedNotice({ busy, onVerify }: { busy: boolean; onVerify: () => void }) {
+  return (
+    <Notice
+      title={unwritten('card.replaced')}
+      tone="warning"
+      facts={<Text size="T200">{unwritten('replaced.why')}</Text>}
+      act={
+        <Act busy={busy} onClick={onVerify}>
+          Verify Again
         </Act>
       }
     />

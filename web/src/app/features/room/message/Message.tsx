@@ -44,12 +44,20 @@ import {
 } from '../../../components/message';
 import { trimReplyFromBody } from '../../../utils/room';
 import { shownTextOf } from '../../../utils/copyChatLog';
+import { useHeld } from '../../replaced-identity';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { useTimeZone, type SettingValue } from '../../../state/preferences';
 import * as css from './styles.css';
 import { useMessageViewerAtom } from './messageViewer';
 import { doubleClickReplies } from './doubleClickReply';
-import { QUIET_FOR_MS, failedState, failedText, sendingText, unsentState } from './sendStatus';
+import {
+  QUIET_FOR_MS,
+  canResend,
+  failedState,
+  failedText,
+  sendingText,
+  unsentState,
+} from './sendStatus';
 import { Announced } from '../../../components/Announced';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { MessageEditor } from './MessageEditor';
@@ -722,6 +730,7 @@ export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps
   const zone = useTimeZone();
   const unsent = unsentState(item);
   const failed = failedState(item);
+  const held = useHeld(roomId, failed?.reason);
   const late = useIsLate(unsent?.since);
   const uploading = isUploading(item);
   // Said once, it stays until the message is sent: a state in between two
@@ -751,18 +760,28 @@ export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps
             <Box alignItems="Center" gap="100">
               <Icon size="50" src={Icons.Warning} />
               <Text as="span" size="T200">
-                {failedText(failed.reason, remove, edit)}
+                {held?.text ?? failedText(failed.reason, remove, edit)}
               </Text>
             </Box>
+            {held?.problem && (
+              <Text as="span" size="T200" role="alert">
+                {held.problem}
+              </Text>
+            )}
             <Box
               className={css.MessageFailedToSendActions}
               alignItems="Center"
               gap="400"
               shrink="No"
             >
-              <button className={css.MessageFailedToSendAction} type="button" onClick={resend}>
+              <button
+                className={css.MessageFailedToSendAction}
+                type="button"
+                aria-busy={held?.busy || undefined}
+                onClick={held?.sendAnyway ?? resend}
+              >
                 <Text as="span" size="T200">
-                  Retry
+                  {held ? 'Send Anyway' : 'Retry'}
                 </Text>
               </button>
               <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
@@ -1093,7 +1112,7 @@ export const Message = as<'div', MessageProps>(
     // meanwhile must not put another item under the pointer.
     const offers = useHeldWhile(!!menuAnchor, {
       sent: !localEcho,
-      resend: failedToSend,
+      resend: failedToSend && canResend(item),
       discard: unsent || failedToSend,
       react: !!echoCanSendReaction,
       reactions: item.reactions.length > 0,

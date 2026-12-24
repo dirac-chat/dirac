@@ -614,12 +614,16 @@ fn holds_room(error: &QueueWedgeError) -> bool {
     !matches!(error, QueueWedgeError::EncryptionHeld { hold } if hold.is_recoverable())
 }
 
-/// Whether what failed with `error` waits for a new sign-in or for the room's
-/// encryption.
+/// Whether what failed with `error` waits for a new sign-in, for the room's
+/// encryption, or for the user's word on somebody's identity.
 fn waits_for_user(error: Option<&QueueWedgeError>) -> bool {
     matches!(
         error,
-        Some(QueueWedgeError::EncryptionHeld { .. } | QueueWedgeError::ExpiredAccessToken)
+        Some(
+            QueueWedgeError::EncryptionHeld { .. }
+                | QueueWedgeError::ExpiredAccessToken
+                | QueueWedgeError::IdentityViolations { .. }
+        )
     )
 }
 
@@ -977,6 +981,9 @@ fn failure(error: &matrix_sdk::Error, recoverable: bool) -> Option<SendFailure> 
     Some(match QueueWedgeError::from(error) {
         QueueWedgeError::ExpiredAccessToken => SendFailure::SignedOut,
         QueueWedgeError::MissingMediaContent => SendFailure::FileMissing,
+        QueueWedgeError::IdentityViolations { users } => SendFailure::IdentityReplaced {
+            user_ids: users.into_iter().map(Into::into).collect(),
+        },
         QueueWedgeError::GenericApiError { msg } if msg == GIVEN_UP => SendFailure::TooOld,
         _ if too_large(error) => SendFailure::TooLarge,
         _ => match error.as_client_api_error() {
@@ -1476,7 +1483,7 @@ pub(super) fn tell_dropped(active: &Active, lost: Lost) {
 /// How many dropped sends the session names at most, the last ones.
 const MOST_DROPPED: usize = 16;
 
-fn send_handle(echo: &LocalEcho) -> &matrix_sdk::send_queue::SendHandle {
+pub(super) fn send_handle(echo: &LocalEcho) -> &matrix_sdk::send_queue::SendHandle {
     match &echo.content {
         LocalEchoContent::Event { send_handle, .. }
         | LocalEchoContent::React { send_handle, .. }
@@ -1639,6 +1646,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                             active.check_in_background(&update.room_id);
                         }
                         let reason = failure(&error, false);
+                        let replaced = matches!(reason, Some(SendFailure::IdentityReplaced { .. }));
                         undropped = !Box::pin(drop_refused(&active, &queue)).await;
                         // Not what was dropped: nothing waits for it.
                         let waits = &active.queue_gate.waits;
@@ -1647,6 +1655,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         }
                         if undropped {
                             next_sweep = Box::pin(sleep(Duration::from_secs(5)));
+                        }
+                        if replaced {
+                            // The user may have answered while it was
+                            // refused, before it could be found held.
+                            active.send_what_was_held().await;
                         }
                     }
                     RoomSendQueueUpdate::RetryEvent { transaction_id } => {
@@ -2759,6 +2772,38 @@ mod tests {
         // A stop whose notice was missed.
         waits.start(&room(), true, None, Duration::from_secs(5));
         assert!(waits_for(&shows(&waits, "m1", &error()), &Unknown));
+    }
+
+    /// Held for somebody's identity: it says for whom, also when it is read
+    /// from the queue after a restart, holds back what comes after it, and is
+    /// never dropped, whatever it is.
+    #[test]
+    fn a_message_for_a_replaced_identity_waits_for_the_user() {
+        let replaced = || QueueWedgeError::IdentityViolations {
+            users: vec![matrix_sdk::ruma::owned_user_id!("@dov:example.org")],
+        };
+        let error = || matrix_sdk::Error::SendQueueWedgeError(Box::new(replaced()));
+        assert_eq!(
+            failure(&error(), false),
+            Some(SendFailure::IdentityReplaced {
+                user_ids: vec!["@dov:example.org".to_owned()]
+            })
+        );
+        assert!(waits_for_user(Some(&replaced())));
+        assert!(holds_room(&replaced()));
+        let waits = Waits::default();
+        waits.hold(&room(), "m1".into(), failure(&error(), false));
+        assert!(matches!(
+            shows(&waits, "m1", &failed(error(), false)),
+            SendState::Failed {
+                reason: SendFailure::IdentityReplaced { .. },
+                ..
+            }
+        ));
+        assert!(waits_for(
+            &shows(&waits, "m2", &QUEUED),
+            &SendWaitReason::Earlier
+        ));
     }
 
     #[test]

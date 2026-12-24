@@ -45,7 +45,7 @@ import { MessageMenuItemText } from './styles.css';
 import { MediaShownForProvider } from '../../../hooks/useMediaShownFor';
 import { useHeldWhile } from '../../../hooks/useHeldWhile';
 import { canEditMessage } from './messageEdit';
-import { unsentState } from './sendStatus';
+import { canResend, unsentState } from './sendStatus';
 
 type GroupActions = {
   roomId: string;
@@ -130,7 +130,7 @@ function CompactedImageTile({
   // As in `Message`: what an open menu offers stays where it is.
   const offers = useHeldWhile(!!menuAnchor, {
     sent: !localEcho,
-    resend: failed,
+    resend: canResend(item),
     discard: unsent || failed,
     react: canReact,
     reactions: item.reactions.length > 0,

@@ -296,6 +296,41 @@ await callSuite((check) => {
     await view.seesNot(elsewhere);
   });
 
+  check('a call held for a replaced identity asks first', inHarbor, async (view, call) => {
+    const question = view.page.getByTestId('replaced-in-call');
+    const refused = 'someone in the room has another identity than the verified one';
+    const hold = async () => {
+      await view.world('setReplaced', HARBOR, [DOV]);
+      await call.calls('refuse', 'bad_request', refused);
+      await eventually(() => view.button('Start Call').isDisabled(), false);
+      await view.button('Start Call').click();
+      await view.sees(question);
+      assert.ok((await question.innerText()).includes('Dov Ashby'));
+    };
+    await hold();
+    assert.equal(await view.page.getByText('could not start').count(), 0);
+    await question.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await question.waitFor({ state: 'detached' });
+    await call.over();
+    assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+
+    await hold();
+    await question.getByRole('button', { name: 'Verify Again', exact: true }).click();
+    await eventually(
+      async () => (await view.asked('verification.requestUser')).map(({ userId }) => userId),
+      [DOV]
+    );
+    await question.waitFor({ state: 'detached' });
+    await call.over();
+
+    await hold();
+    await call.calls('refuse');
+    await question.getByRole('button', { name: '[[call.anyway]]', exact: true }).click();
+    await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
+    await question.waitFor({ state: 'detached' });
+    await call.joined();
+  });
+
   check('a call that cannot start says so', inHarbor, async (view, call) => {
     const trouble = view.page
       .getByText('The call in Harbor Plans could not start. Try again in a moment.')

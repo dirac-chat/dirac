@@ -3033,7 +3033,7 @@ export type SendConfirmedParams = { roomId: string, eventType: string, content: 
 /**
  * Why Dirac gave up on a message, or what it needs the user for.
  */
-export type SendFailure = { "t": "tooLarge" } | { "t": "forbidden" } | { "t": "signedOut" } | { "t": "encryptionRefused" } | { "t": "reattach" } | { "t": "fileMissing" } | { "t": "tooOld" } | { "t": "refused", code: number, } | { "t": "other" };
+export type SendFailure = { "t": "tooLarge" } | { "t": "forbidden" } | { "t": "signedOut" } | { "t": "encryptionRefused" } | { "t": "reattach" } | { "t": "fileMissing" } | { "t": "identityReplaced", userIds: Array<string>, } | { "t": "tooOld" } | { "t": "refused", code: number, } | { "t": "other" };
 
 export type SendParams = { roomId: string, focus: Focus,
 /**
@@ -4187,6 +4187,7 @@ export interface Commands {
   'user.namesShared': { params: NamesSharedParams; result: Array<string> };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
+  'user.giveUpVerification': { params: UsersParams; result: null };
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
   'call.fromWidget': { params: FromWidgetParams; result: null };
   'call.transports': { params: Empty; result: RtcTransports };
@@ -4222,6 +4223,7 @@ export interface Streams {
   'devices.link': { params: Empty; shape: 'value'; item: QrLogin | null; snapshot: QrLogin | null; op: never };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
+  'replacedPeople': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'userRooms': { params: UserParams; shape: 'value'; item: UserRooms; snapshot: UserRooms; op: never };
   'readers': { params: ReadersParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
@@ -4388,6 +4390,7 @@ export const COMMANDS = {
   'user.namesShared': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },
+  'user.giveUpVerification': { scope: 'account' },
   'homeserver.features': { scope: 'account' },
   'call.fromWidget': { scope: 'account' },
   'call.transports': { scope: 'account' },
@@ -4417,6 +4420,7 @@ export const STREAMS = {
   'devices.link': { scope: 'account', shape: 'value' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
+  'replacedPeople': { scope: 'account', shape: 'value' },
   'userRooms': { scope: 'account', shape: 'value' },
   'readers': { scope: 'account', shape: 'value' },
   'searchIndex': { scope: 'account', shape: 'value' },

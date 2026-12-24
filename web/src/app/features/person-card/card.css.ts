@@ -267,6 +267,9 @@ export const Notice = style({
   borderRadius: toRem(9),
   backgroundColor: faint,
   selectors: {
+    '&[data-tone=warning]': {
+      backgroundColor: `color-mix(in srgb, ${color.Warning.Main} 14%, transparent)`,
+    },
     '&[data-tone=critical]': {
       backgroundColor: `color-mix(in srgb, ${color.Critical.Main} 14%, transparent)`,
     },
