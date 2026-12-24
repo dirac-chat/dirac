@@ -699,28 +699,38 @@ impl Active {
         if !key_checks::recovery_in_reach(&self.client).await? {
             return Err(out_of_reach());
         }
-        self.client
+        let opened = self
+            .client
             .encryption()
             .recovery()
             // As typed: a passphrase is taken verbatim, and the SDK ignores
             // the spaces in a recovery key itself.
             .recover(key)
-            .await
-            .map_err(|error| match error {
-                // The key opens recovery, whose identity keys a reset has
-                // replaced since: it was not finished, or its new key was
-                // not kept. The SDK fork still takes the backup key.
-                RecoveryError::SecretStorage(SecretStorageError::ImportError {
-                    error: ImportError::MismatchedPublicKeys,
-                    ..
-                }) => BackendError::new(
-                    ErrorCode::NotFound,
-                    "This Recovery Key is from before your identity was reset. It brings back \
+            .await;
+        // Without a check value, only what it opens tells a wrong key.
+        if let Err(RecoveryError::SecretStorage(SecretStorageError::ImportError {
+            error: ImportError::Decryption(_),
+            ..
+        })) = &opened
+            && key_checks::is_unchecked(&self.client).await
+        {
+            return Err(key_checks::not_opened(&self.client, key).await);
+        }
+        opened.map_err(|error| match error {
+            // The key opens recovery, whose identity keys a reset has
+            // replaced since: it was not finished, or its new key was
+            // not kept. The SDK fork still takes the backup key.
+            RecoveryError::SecretStorage(SecretStorageError::ImportError {
+                error: ImportError::MismatchedPublicKeys,
+                ..
+            }) => BackendError::new(
+                ErrorCode::NotFound,
+                "This Recovery Key is from before your identity was reset. It brings back \
                      messages from the key backup it holds, but cannot verify this device: use \
                      the new Recovery Key for that.",
-                ),
-                other => recovery_error(other),
-            })?;
+            ),
+            other => recovery_error(other),
+        })?;
         // Read after the recovery, which takes the account's keys in anew:
         // whatever this device was verified by before may be gone. Success
         // means this device is verified now, its signature taken in, and

@@ -2,7 +2,7 @@
 //! that making the key of it is work this device can do, and that the key is
 //! the one the account's recovery is kept under.
 
-use dirac_protocol::BackendError;
+use dirac_protocol::{BackendError, ErrorCode};
 use matrix_sdk::{
     Client,
     encryption::secret_storage::{ImportError, SecretStorageError, SecretStore},
@@ -73,6 +73,52 @@ pub(super) async fn recovery_in_reach(client: &Client) -> Result<bool> {
     }))
 }
 
+/// What to tell of a key or passphrase that was `typed` and opened none of
+/// what the account keeps with recovery. A recovery with a passphrase and no
+/// check value takes a Recovery Key for a passphrase, so the right key fails
+/// there as a wrong one does.
+pub(super) async fn not_opened(client: &Client, typed: &str) -> BackendError {
+    let described = description(client).await.ok().flatten();
+    if let Some((kind, mut content)) = described
+        && !has_check(&content)
+        && let Some(object) = content.as_object_mut()
+        && object.remove("passphrase").is_some()
+        && opened_by(typed, &kind, &content)
+    {
+        return BackendError::new(
+            ErrorCode::NotFound,
+            "Your account's recovery was set up with a passphrase and does not open with a \
+             Recovery Key here. Enter the passphrase instead.",
+        );
+    }
+    BackendError::new(
+        ErrorCode::BadRequest,
+        "This Recovery Key or passphrase does not open your account's recovery. Check that it \
+         is the newest one and try again, or make a new Recovery Key in Settings on a verified \
+         device.",
+    )
+}
+
+/// Whether the description of a key holds a value to check the key with.
+fn has_check(content: &Value) -> bool {
+    content["iv"].is_string() && content["mac"].is_string()
+}
+
+/// Whether only what a key opens tells if it is the account's.
+pub(super) async fn is_unchecked(client: &Client) -> bool {
+    matches!(description(client).await, Ok(Some((_, content))) if !has_check(&content))
+}
+
+/// Whether `key` is a recovery key, written out, that fits its description.
+fn opened_by(key: &str, kind: &GlobalAccountDataEventType, content: &Value) -> bool {
+    Raw::new(content)
+        .ok()
+        .and_then(|raw| {
+            SecretStorageKeyEventContent::from_parts(&kind.to_string(), raw.json()).ok()
+        })
+        .is_some_and(|content| SecretStorageKey::from_account_data(key, content).is_ok())
+}
+
 /// Whether `store` was opened with the key the account's recovery is kept
 /// under. A description may come without a check value, and any key then
 /// opens the store: the key is the right one if what the homeserver has now
@@ -80,22 +126,12 @@ pub(super) async fn recovery_in_reach(client: &Client) -> Result<bool> {
 /// read says nothing of the key: that is an error, unless another opens.
 pub(super) async fn is_recovery_key(client: &Client, store: &SecretStore) -> Result<bool> {
     if let Some((kind, mut content)) = description(client).await?
-        && content["iv"].is_string()
-        && content["mac"].is_string()
+        && has_check(&content)
         && let Some(object) = content.as_object_mut()
     {
         // The key itself is checked, not a passphrase.
         object.remove("passphrase");
-        let checked = Raw::new(&content)
-            .ok()
-            .and_then(|raw| {
-                let kind = kind.to_string();
-                SecretStorageKeyEventContent::from_parts(&kind, raw.json()).ok()
-            })
-            .is_some_and(|content| {
-                SecretStorageKey::from_account_data(&store.secret_storage_key(), content).is_ok()
-            });
-        if checked {
+        if opened_by(&store.secret_storage_key(), &kind, &content) {
             return Ok(true);
         }
     }
@@ -344,6 +380,42 @@ mod tests {
         let storage = client.encryption().secret_storage();
         let store = storage.open_secret_store(&key.to_base58()).await.unwrap();
         assert!(is_recovery_key(&client, &store).await.is_err());
+    }
+
+    /// A recovery with a passphrase and no check value takes a Recovery Key
+    /// for a passphrase: it asks for the passphrase then, and tells any
+    /// other key as one that does not open it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_recovery_that_takes_only_its_passphrase_asks_for_it() {
+        use dirac_protocol::crypto::RecoverParams;
+
+        let key = SecretStorageKey::new_from_passphrase("green tea");
+        let change = |content: &mut Value| {
+            without_check(content);
+            content["passphrase"]["iterations"] = json!(1);
+        };
+        let kept = data(&key, change, Some(&key));
+        let (account, active, dir, _) =
+            super::super::auth::tests::signed_in(move |received| given(&kept, received)).await;
+        for (typed, code, says) in [
+            (
+                key.to_base58(),
+                ErrorCode::NotFound,
+                "the passphrase instead",
+            ),
+            ("black tea".to_owned(), ErrorCode::BadRequest, "try again"),
+        ] {
+            let params = || RecoverParams { key: typed.clone() };
+            for error in [
+                active.recover(params()).await.unwrap_err(),
+                active.set_up_backup(params()).await.unwrap_err(),
+            ] {
+                assert_eq!(error.code, code, "{error:?}");
+                assert!(error.message.contains(says), "{error:?}");
+            }
+        }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Setting up a backup and recovering look before they do anything.

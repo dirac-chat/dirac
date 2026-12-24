@@ -1460,12 +1460,7 @@ impl Active {
             .map_err(|error| recovery_error(error.into()))?;
         // Before the backup is made and its key stored under it.
         if !key_checks::is_recovery_key(&self.client, &store).await? {
-            return Err(BackendError::new(
-                ErrorCode::BadRequest,
-                "This Recovery Key or passphrase does not open your account's recovery. Check that \
-                 it is the newest one and try again, or make a new Recovery Key in Settings on a \
-                 verified device.",
-            ));
+            return Err(key_checks::not_opened(&self.client, &params.key).await);
         }
         if !self.holds_current_backup().await? {
             encryption

@@ -5,6 +5,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - In encrypted rooms, notifications, unread counts, quotes, threads and Recent mentions go by the same edits of a message as the room's timeline.
+- Setting up message backup checks your Recovery Key or passphrase first, and says what to do when it does not open your recovery or when that needs your passphrase. When the homeserver fails, it says so instead of calling the key wrong.
 - In the desktop and Android apps, a Recovery Key you copy is marked as a secret, as an access token is: the system shows no preview of it and leaves it out of the clipboard's history.
 - "Copy details" on an error screen says on which kind of page the error came and leaves out rooms, people, messages and the addresses of homeservers, for you to paste into a public report.
 
