@@ -86,7 +86,8 @@ pub(crate) struct Record {
     unknown: (u32, u32),
     server: ServerUnread,
     latest_unread: bool,
-    notifying: Vec<OwnedEventId>,
+    #[serde(rename = "notifying")]
+    unread_threads: Vec<OwnedEventId>,
     through_all: bool,
     through_main: bool,
     through_threads: Vec<OwnedEventId>,
@@ -267,7 +268,7 @@ impl Record {
             unknown: (counting.unknown.total, counting.unknown.highlight),
             server: counting.server,
             latest_unread: counting.latest_unread,
-            notifying: counting.notifying.to_vec(),
+            unread_threads: counting.unread_threads.to_vec(),
             through_all: counting.through.all,
             through_main: counting.through.main,
             through_threads,
@@ -345,7 +346,7 @@ impl Record {
                 unknown: Unknown { total, highlight },
                 server: self.server,
                 latest_unread: self.latest_unread,
-                notifying: Arc::new(self.notifying),
+                unread_threads: Arc::new(self.unread_threads),
                 through: Through {
                     all: self.through_all,
                     main: self.through_main,

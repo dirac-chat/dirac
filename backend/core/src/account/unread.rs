@@ -1162,14 +1162,36 @@ pub(crate) async fn check_new_edit(
     check_edit(found.as_ref(), &edit, false)
 }
 
+/// The threads marking a room as read considers beside the room's own
+/// timeline.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Threads<'a> {
+    /// None of them.
+    Leave,
+    /// Those with something unread (`Counting::unread_threads`).
+    Unread(&'a [OwnedEventId]),
+    /// Every one held: the room's count is not this run's, and which of them
+    /// have something unread is not known.
+    Held,
+}
+
+impl Threads<'_> {
+    fn has(self, root: &OwnedEventId) -> bool {
+        match self {
+            Threads::Leave => false,
+            Threads::Unread(roots) => roots.contains(root),
+            Threads::Held => true,
+        }
+    }
+}
+
 /// The event marking a room as read puts both its read receipt and its
 /// fully-read marker on, as v1.9.3 chose it (`markAsRead`, with
 /// `clearThreads` for `threads`), among the events this device holds: the
 /// latest event of the room's own timeline, in its order (whatever it is: a
 /// message, a change of state, the account's own message, which this device
-/// may have sent and the event cache not have yet), and, with `threads`,
-/// the latest event, in its order, of each thread in `threads` (those with
-/// something unread that notifies, `Counting::notifying`), whoever sent it.
+/// may have sent and the event cache not have yet), and the latest event, in
+/// its order, of each thread in `threads`, whoever sent it.
 /// An event lives in the timeline `placement` puts it in: a reaction to a
 /// thread reply, or an edit of one, is the thread's, not the room's own.
 /// Of those, the target is the one with the latest time, the room's own on
@@ -1186,7 +1208,7 @@ pub(crate) async fn check_new_edit(
 pub(crate) async fn read_target_in(
     room: &Room,
     cache: &RoomEventCache,
-    threads: Option<&[OwnedEventId]>,
+    threads: Threads<'_>,
     newest: Option<&EventId>,
 ) -> (Option<OwnedEventId>, bool) {
     // Every event held, newest first, with what places it.
@@ -1224,9 +1246,7 @@ pub(crate) async fn read_target_in(
             }
         }
         super::placement::Lives::Thread(root) => {
-            if threads.is_some_and(|threads| threads.contains(&root))
-                && tails.iter().all(|(other, ..)| *other != root)
-            {
+            if threads.has(&root) && tails.iter().all(|(other, ..)| *other != root) {
                 tails.push((root, event_id, ts));
             }
         }

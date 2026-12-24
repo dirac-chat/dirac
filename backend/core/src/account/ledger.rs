@@ -108,8 +108,9 @@ use super::{
     placement::{Links, Lives, Placer},
     unread::{
         self, Counted, Counts, Edit, EditMemo, Peek, Revision, RoomKind, Rules, Tallied, Tally,
-        Unknown, is_join, is_message, is_notice, is_replacement, latest_revision, level_of, peek,
-        pushed, redaction_target, sdk_counts, specials_shown, thread_root, with_unknown,
+        Threads, Unknown, is_join, is_message, is_notice, is_replacement, latest_revision,
+        level_of, peek, pushed, redaction_target, sdk_counts, specials_shown, thread_root,
+        with_unknown,
     },
     walks::{self, page_config},
 };
@@ -341,9 +342,10 @@ pub(crate) struct Counting {
     /// v1.9.3's `roomHaveUnread`: the newest message of the room's own
     /// timeline held is unread.
     pub latest_unread: bool,
-    /// The threads with something unread that notifies, as their pushes
-    /// tell: the ones Mark as Read considers.
-    pub notifying: Arc<Vec<OwnedEventId>>,
+    /// The threads with something unread, whether or not it notifies: the
+    /// ones Mark as Read considers, since each of them leaves the room
+    /// marked.
+    pub unread_threads: Arc<Vec<OwnedEventId>>,
     /// What the receipts held read of what is not held.
     pub through: Through,
     /// The rules it was counted by.
@@ -1629,7 +1631,7 @@ impl Book {
             },
             server: ServerUnread::default(),
             latest_unread: counts.messages > 0,
-            notifying: Arc::default(),
+            unread_threads: Arc::default(),
             through: Through::default(),
             rules: rules.clone(),
             provisional: true,
@@ -3426,15 +3428,6 @@ impl Book {
             self.highlights.cancel(room_id);
         }
 
-        let mut notifying: Vec<OwnedEventId> = Vec::new();
-        for (counted, h) in &held {
-            if let Some(root) = &h.root
-                && (counted.pushed.notifications > 0 || counted.pushed.mentions > 0)
-                && !notifying.contains(root)
-            {
-                notifying.push(root.clone());
-            }
-        }
         let mut entries: Vec<Counted> = held.into_iter().map(|(counted, _)| counted).collect();
         entries.extend(edited);
         let edited_ids: HashSet<OwnedEventId> =
@@ -3445,6 +3438,12 @@ impl Book {
                 .filter(|counted| counted.edit.is_some() && !edited_ids.contains(&counted.id)),
         );
         entries.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
+        let mut unread_threads: Vec<OwnedEventId> = Vec::new();
+        for root in entries.iter().filter_map(|entry| entry.root.as_ref()) {
+            if !unread_threads.contains(root) {
+                unread_threads.push(root.clone());
+            }
+        }
         let counts = entries
             .iter()
             .fold(Counts::default(), |sum, entry| sum.plus(entry.counts));
@@ -3466,7 +3465,7 @@ impl Book {
             unknown,
             server,
             latest_unread: walk.latest_unread.unwrap_or(false),
-            notifying: Arc::new(notifying),
+            unread_threads: Arc::new(unread_threads),
             through,
             rules: rules.clone(),
             provisional,
@@ -3512,6 +3511,16 @@ impl Book {
 }
 
 impl Counting {
+    /// The threads the user has read with the room by marking it as read:
+    /// each with something unread, since a reply marks the room also where
+    /// it notifies nobody.
+    pub fn threads_to_read(&self) -> Threads<'_> {
+        match self.provisional {
+            true => Threads::Held,
+            false => Threads::Unread(&self.unread_threads),
+        }
+    }
+
     /// A room with nothing to go by yet.
     fn pending(kind: RoomKind, rules: &Arc<Rules>) -> Counting {
         Counting {
@@ -3522,7 +3531,7 @@ impl Counting {
             unknown: Unknown::default(),
             server: ServerUnread::default(),
             latest_unread: false,
-            notifying: Arc::default(),
+            unread_threads: Arc::default(),
             through: Through::default(),
             rules: rules.clone(),
             provisional: true,
@@ -3553,7 +3562,7 @@ impl Counting {
             self.entries = Arc::default();
             self.unknown = Unknown::default();
             self.latest_unread = false;
-            self.notifying = Arc::default();
+            self.unread_threads = Arc::default();
             self.floor = None;
             return true;
         }
@@ -3606,7 +3615,7 @@ impl Counting {
             && self.entries == other.entries
             && self.latest_unread == other.latest_unread
             && self.pending == other.pending
-            && self.notifying == other.notifying
+            && self.unread_threads == other.unread_threads
             && self.through == other.through
             && self.provisional == other.provisional
             && self.marked_unread == other.marked_unread

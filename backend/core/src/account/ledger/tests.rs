@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{Book, Counting, Driver, Hold, ReadHere, Scope, drive};
 use crate::account::{
-    unread::{self, Counts, Rules, Unknown},
+    unread::{self, Counts, Rules, Threads, Unknown},
     walks::Walk,
 };
 
@@ -362,6 +362,27 @@ impl Lab {
             .unwrap();
     }
 
+    /// The account has no push rules from here on: nothing notifies.
+    async fn no_push_rules(&mut self) {
+        self.pos += 1;
+        self.server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": format!("s{}", self.pos),
+                "account_data": { "events": [{
+                    "type": "m.push_rules",
+                    "content": { "global": {} },
+                }] },
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        self.client
+            .sync_once(SyncSettings::default())
+            .await
+            .unwrap();
+    }
+
     /// A sync response delivered in a task of its own, given back once the
     /// homeserver has answered it: taking it in waits for any count that
     /// holds what the syncs applied (`Client::hold_applied_sync`).
@@ -472,8 +493,8 @@ impl Lab {
 
     /// Marks the room read from its own menu, as `mark_room_read` does.
     async fn mark_read(&self) {
-        let notifying = self.book.get(&self.room(), &self.rules).await.notifying;
-        crate::account::spaces::mark_read(&self.room(), false, Some(&notifying))
+        let counting = self.book.get(&self.room(), &self.rules).await;
+        crate::account::spaces::mark_read(&self.room(), false, counting.threads_to_read())
             .await
             .unwrap();
     }
@@ -1860,7 +1881,7 @@ async fn r6_a_row_is_unread_by_its_own_message() {
 
 /// From a room's own menu, Mark as Read puts both markers on the latest of
 /// the room's own latest event and the latest event of each thread with
-/// something unread that notifies, by time, the room's own on a tie; for a
+/// something unread, by time, the room's own on a tie; for a
 /// whole list of rooms, on the room's own latest event.
 #[tokio::test]
 async fn r7_mark_as_read_takes_the_latest_by_time_across_timelines() {
@@ -1878,8 +1899,8 @@ async fn r7_mark_as_read_takes_the_latest_by_time_across_timelines() {
         let tail = lab.event_at(FRIEND, "$tail", reply_ts, Lab::reply_content("$root"));
         lab.sync(vec![root, main, tail], (3, 0)).await;
         let counting = lab.count().await;
-        assert_eq!(counting.notifying.as_slice(), [id("$root")]);
-        crate::account::spaces::mark_read(&lab.room(), false, Some(&counting.notifying))
+        assert_eq!(counting.unread_threads.as_slice(), [id("$root")]);
+        crate::account::spaces::mark_read(&lab.room(), false, counting.threads_to_read())
             .await
             .unwrap();
         assert_eq!(
@@ -1887,7 +1908,7 @@ async fn r7_mark_as_read_takes_the_latest_by_time_across_timelines() {
             vec![(json!(expected), json!(expected))],
             "thread tail at {reply_ts}"
         );
-        crate::account::spaces::mark_read(&lab.room(), false, None)
+        crate::account::spaces::mark_read(&lab.room(), false, Threads::Leave)
             .await
             .unwrap();
         assert_eq!(
@@ -2107,7 +2128,7 @@ async fn mark_room_read_uses_events_ahead_of_the_book() {
     lab.sync(vec![two], (0, 0)).await;
     hold.reached.notified().await;
     let room = lab.room();
-    crate::account::spaces::mark_read(&room, false, Some(&[]))
+    crate::account::spaces::mark_read(&room, false, Threads::Unread(&[]))
         .await
         .unwrap();
     hold.go.notify_one();
@@ -2316,7 +2337,7 @@ async fn unknown_highlights_show_no_mention_where_mentions_are_turned_off() {
 
 /// Mark as Read as v1.9.3 did it: the receipt and the fully-read marker on
 /// one event, the newest of the room's own latest event and the latest
-/// reply of each thread with something that notifies after where it was
+/// reply of each thread with something unread after where it was
 /// read; a newer reply in a thread read already does not take them. The
 /// room's details place the marker on the room's own timeline, where a room
 /// opened afterwards finds it.
@@ -2356,13 +2377,75 @@ async fn mark_room_read_marks_the_newest_unread_thread_reply() {
     lab.sync_with(vec![later, reply], (0, 0), None, Some(thread_receipt))
         .await;
     let counting = lab.count().await;
-    assert!(counting.notifying.is_empty(), "{:?}", counting.notifying);
+    assert!(
+        counting.unread_threads.is_empty(),
+        "{:?}",
+        counting.unread_threads
+    );
     lab.mark_read().await;
     assert_eq!(
         lab.read_markers().await[1..],
         [(json!("$later"), json!("$later"))]
     );
     assert_eq!(lab.history_requests().await, 0);
+}
+
+/// A reply that notifies nobody marks the room as any message does, and Mark
+/// as Read takes it too.
+#[tokio::test]
+async fn mark_room_read_takes_a_thread_whose_replies_notify_nobody() {
+    let mut lab = Lab::new().await;
+    lab.server
+        .mock_send_read_markers()
+        .ok()
+        .named("read markers")
+        .mount()
+        .await;
+    lab.no_push_rules().await;
+    let root = lab.message("$root");
+    let main = lab.message("$main");
+    let reply = lab.reply("$reply", "$root");
+    lab.sync(vec![root, main, reply], (0, 0)).await;
+    let counting = lab.count_all().await;
+    assert_eq!(ids(&counting), ["$root", "$main", "$reply"]);
+    assert!(
+        counting
+            .entries
+            .iter()
+            .all(|entry| entry.pushed == Counts::default())
+    );
+    lab.mark_read().await;
+    assert_eq!(
+        lab.read_markers().await,
+        vec![(json!("$reply"), json!("$reply"))]
+    );
+}
+
+/// The same by a count that still uses the room's record of the run before,
+/// which may lack a thread that has something unread now.
+#[tokio::test]
+async fn mark_room_read_takes_the_threads_a_record_does_not_name() {
+    let mut lab = Lab::new().await;
+    lab.server
+        .mock_send_read_markers()
+        .ok()
+        .named("read markers")
+        .mount()
+        .await;
+    let root = lab.message("$root");
+    let main = lab.message("$main");
+    let reply = lab.reply("$reply", "$root");
+    lab.sync(vec![root, main, reply], (0, 0)).await;
+    let mut counting = lab.count_all().await;
+    counting.provisional = true;
+    counting.unread_threads = Arc::default();
+    crate::account::spaces::mark_read(&lab.room(), false, counting.threads_to_read())
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.read_markers().await,
+        vec![(json!("$reply"), json!("$reply"))]
+    );
 }
 
 /// A room not held back to its read, whose held events count nothing (a
@@ -2915,7 +2998,7 @@ async fn mark_room_read_passes_over_an_own_thread_reply_across_a_gap() {
     lab.sync_with(vec![reply], (1, 0), Some("gap"), None).await;
     // As long as the history does not say what lies before it, the room is
     // not told as read.
-    let read = async || crate::account::spaces::mark_read(&lab.room(), false, None).await;
+    let read = async || crate::account::spaces::mark_read(&lab.room(), false, Threads::Leave).await;
     assert!(read().await.is_err());
     assert_eq!(lab.read_markers().await, vec![]);
     lab.history("gap", vec![], None).await;
@@ -6088,7 +6171,7 @@ async fn messages_nobody_holds_count_as_the_homeserver_lists_them() {
     let counting = shows(&lab, &all).await;
     assert_eq!(counting.counts, counts(4, 2), "{counting:?}");
     assert!(!counting.provisional);
-    assert_eq!(*counting.notifying, [id("$root")]);
+    assert_eq!(*counting.unread_threads, [id("$root")]);
     assert_eq!(asked(&lab).await, ["limit=100"]);
 
     // The room is opened: the same messages, now held.
