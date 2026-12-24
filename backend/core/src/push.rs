@@ -102,8 +102,8 @@ pub enum CatchUpRooms {
     /// Every room of the account.
     Every,
     /// These rooms, each with how many of its alerts collapsed; one with
-    /// none asks nothing. A catch-up judges a room's newest messages, as
-    /// many as its conversation shows.
+    /// none asks nothing. A catch-up judges a room's newest messages, until
+    /// it announced as many as the room's notification shows.
     Named(Vec<(String, u32)>),
 }
 
@@ -113,8 +113,8 @@ pub enum CatchUpRooms {
 #[cfg(not(target_family = "wasm"))]
 pub const EVERY_ACCOUNT: &str = "*";
 
-/// How many alerts of one room a catch-up announces at most: what a
-/// conversation notification on Android shows.
+/// How many of a room's messages a catch-up judges at most, for the few it
+/// announces: the newest ones may not notify.
 #[cfg(not(target_family = "wasm"))]
 pub const CATCH_UP_PER_ROOM: u32 = 25;
 

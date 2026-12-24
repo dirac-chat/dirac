@@ -467,6 +467,14 @@ impl Pushes {
         }
     }
 
+    /// Whether the event is on the list of what was told, by this run or an
+    /// earlier one, and not read or deleted since.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn lists(&self, id: &EventId) -> bool {
+        let posted = self.posted.lock().unwrap();
+        posted.iter().any(|p| p.event_id == id && !p.deleted)
+    }
+
     /// Lists a notification told, for clears of this run and later ones;
     /// `edits`, the message it edits, for an edit.
     pub(crate) fn note_posted(

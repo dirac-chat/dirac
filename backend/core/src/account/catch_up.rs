@@ -10,14 +10,34 @@ use dirac_protocol::{BackendError, ErrorCode, RawRequestParams};
 use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, time::Instant};
 
 use super::{Active, walks::Walk};
-use crate::push::{CATCH_UP_PER_ROOM, CatchUpRooms, Push, PushOutcome};
+use crate::push::{
+    BRIEF_SYNC_BUDGET, BriefSync, CATCH_UP_PER_ROOM, CatchUpRooms, Push, PushOutcome,
+};
 
 /// Events a catch-up reads of a room per request, and requests at most.
 const MESSAGE_PAGE: u32 = 50;
 const MESSAGE_PAGES: usize = 4;
 
+/// Messages a room's notification shows at most (`KEEP_MESSAGES` in
+/// `DiracNotifications.kt`): further ones could only push these out of it.
+const SHOWN_PER_ROOM: usize = 6;
+
 /// Rooms a catch-up of every room looks at at most.
 const EVERY_ROOM_LIMIT: usize = 50;
+
+/// Notifications a catch-up of every room reads of the homeserver's record
+/// per request, and requests at most.
+const RECORD_PAGE: usize = 100;
+const RECORD_PAGES: usize = 10;
+
+/// A room something may be owed in.
+#[derive(Debug, PartialEq)]
+struct Owing {
+    room_id: OwnedRoomId,
+    /// The messages it is, newest first, where the homeserver's record says
+    /// which; otherwise the room's newest ones are asked for.
+    events: Option<Vec<OwnedEventId>>,
+}
 
 impl Active {
     /// Announces what is still unread in `rooms`, by `deadline`: `Notified`
@@ -31,23 +51,31 @@ impl Active {
         rooms: &CatchUpRooms,
         deadline: Instant,
     ) -> PushOutcome {
-        let rooms: Vec<OwnedRoomId> = match rooms {
+        let mut failed = None;
+        let rooms: Vec<Owing> = match rooms {
             CatchUpRooms::Named(named) => named
                 .iter()
                 .filter(|(_, count)| *count > 0)
                 .filter_map(|(room, _)| OwnedRoomId::try_from(room.as_str()).ok())
+                .map(|room_id| Owing {
+                    room_id,
+                    events: None,
+                })
                 .collect(),
-            CatchUpRooms::Every => match self.rooms_with_unread().await {
-                Ok(rooms) => rooms,
-                Err(error) => return PushOutcome::Failed(error),
-            },
+            CatchUpRooms::Every => {
+                // What is found all the same is told, and the rest is owed.
+                failed = self.count_anew(deadline).await.err();
+                match self.rooms_with_unread().await {
+                    Ok(rooms) => rooms,
+                    Err(error) => return PushOutcome::Failed(error),
+                }
+            }
         };
         let mut shown = false;
         // A room that cannot be read keeps back no other, unless nothing
         // answers.
-        let mut failed = None;
-        for room_id in rooms {
-            match self.catch_up_room(tag, &room_id, deadline).await {
+        for room in rooms {
+            match self.catch_up_room(tag, room, deadline).await {
                 Ok(told) => shown |= told,
                 Err(error) => {
                     let silent = matches!(error.code, ErrorCode::Network | ErrorCode::Timeout);
@@ -65,15 +93,25 @@ impl Active {
         }
     }
 
-    /// Announces what is still unread in the room. Whether anything was.
+    /// Announces what is still unread in the room, newest first, until its
+    /// notification shows no more: a notifier puts each in its place, and
+    /// sounds for the first alone. Whether anything was.
     async fn catch_up_room(
         self: &Arc<Self>,
         tag: &str,
-        room_id: &OwnedRoomId,
+        Owing { room_id, events }: Owing,
         deadline: Instant,
     ) -> Result<bool, BackendError> {
+        let events = match events {
+            Some(events) => events,
+            None => self.catch_up_alerts(&room_id).await?,
+        };
         let mut shown = false;
-        for event_id in self.catch_up_alerts(room_id).await? {
+        let mut there = 0;
+        for event_id in events {
+            if there == SHOWN_PER_ROOM {
+                break;
+            }
             // Older than anything the sync will bring: not waited for.
             self.told.lock().unwrap().silent.insert(event_id.clone());
             let push = Push {
@@ -85,15 +123,20 @@ impl Active {
             };
             match self.handle_push(&push, deadline).await {
                 PushOutcome::Failed(error) => return Err(error),
-                PushOutcome::Notified => shown = true,
+                PushOutcome::Notified => {
+                    shown = true;
+                    there += 1;
+                }
+                // Told before this: by its own push, or an earlier try.
+                _ if self.pushes.lists(&event_id) => there += 1,
                 _ => {}
             }
         }
         Ok(shown)
     }
 
-    /// The room's alerts to judge, oldest first: its newest messages from
-    /// others, as many as its conversation shows. How many alerts collapsed
+    /// The room's alerts to judge, newest first: its newest messages from
+    /// others, more than its conversation shows. How many alerts collapsed
     /// does not narrow it: which messages notify is for this device's rules to
     /// say (a mentions-only room can have newer messages that do not), and
     /// whether each is unread is for the push path, as for a push of its own.
@@ -165,52 +208,120 @@ impl Active {
         }
         walk.finish();
         found.truncate(count);
-        found.reverse();
         Ok(found)
     }
 
-    /// The rooms with something unread: those the homeserver's record of
-    /// notifications lists unread, where it keeps one, and those this
-    /// device counts unread.
-    async fn rooms_with_unread(&self) -> Result<Vec<OwnedRoomId>, BackendError> {
-        let mut rooms: Vec<OwnedRoomId> = Vec::new();
-        match self
-            .raw_request(RawRequestParams {
-                method: "GET".to_owned(),
-                path: "/_matrix/client/v3/notifications".to_owned(),
-                query: Some(vec![("limit".to_owned(), "100".to_owned())]),
-                body: None,
-            })
-            .await
-        {
-            Ok(response) => {
-                for item in response["notifications"].as_array().into_iter().flatten() {
-                    if item["read"].as_bool() == Some(true) {
-                        continue;
-                    }
-                    if let Some(room) = item["room_id"]
-                        .as_str()
-                        .and_then(|r| OwnedRoomId::try_from(r).ok())
-                        && !rooms.contains(&room)
-                    {
-                        rooms.push(room);
-                    }
+    /// The rooms with something unread, those of the latest first: what the
+    /// homeserver's record of notifications lists unread, which is what it
+    /// pushed, and then those this device counts unread. Continuwuity keeps
+    /// no such record, and Synapse most of it for a day.
+    async fn rooms_with_unread(&self) -> Result<Vec<Owing>, BackendError> {
+        let mut rooms: Vec<Owing> = Vec::new();
+        let mut from: Option<String> = None;
+        for _ in 0..RECORD_PAGES {
+            let mut query = vec![("limit".to_owned(), RECORD_PAGE.to_string())];
+            if let Some(from) = &from {
+                query.push(("from".to_owned(), from.clone()));
+            }
+            let response = match self
+                .raw_request(RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: "/_matrix/client/v3/notifications".to_owned(),
+                    query: Some(query),
+                    body: None,
+                })
+                .await
+            {
+                Ok(response) => response,
+                // Some homeservers keep no such record.
+                Err(error)
+                    if error.matrix.as_ref().is_some_and(|m| {
+                        m.errcode == "M_UNRECOGNIZED"
+                            || (m.status == 404 && m.errcode == "M_NOT_FOUND")
+                    }) =>
+                {
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            let page = response["notifications"].as_array();
+            for item in page.into_iter().flatten() {
+                if item["read"].as_bool() != Some(true) {
+                    self.owe(&mut rooms, item);
                 }
             }
-            // Some homeservers keep no such record.
-            Err(error)
-                if error.matrix.as_ref().is_some_and(|m| {
-                    m.errcode == "M_UNRECOGNIZED" || (m.status == 404 && m.errcode == "M_NOT_FOUND")
-                }) => {}
-            Err(error) => return Err(error),
+            // A busy room can fill page after page: the others are behind it.
+            // Synapse names a next page also after the last one.
+            let next = response["next_token"].as_str().map(ToOwned::to_owned);
+            let last = next.is_none() || next == from || page.is_none_or(Vec::is_empty);
+            if last || rooms.len() >= EVERY_ROOM_LIMIT {
+                break;
+            }
+            from = next;
         }
         for room in self.client.joined_rooms() {
-            if room.num_unread_notifications() > 0 && !rooms.iter().any(|r| r == room.room_id()) {
-                rooms.push(room.room_id().to_owned());
+            if room.num_unread_notifications() > 0
+                && !rooms.iter().any(|r| r.room_id == room.room_id())
+            {
+                rooms.push(Owing {
+                    room_id: room.room_id().to_owned(),
+                    events: None,
+                });
             }
         }
         rooms.truncate(EVERY_ROOM_LIMIT);
         Ok(rooms)
+    }
+
+    /// Has the account sync for a moment, so that its rooms' counts are of
+    /// now and not of when the app was last open. The host asks for no other
+    /// after the catch-up then ([`BriefSync::Recent`]).
+    async fn count_anew(self: &Arc<Self>, deadline: Instant) -> Result<(), BackendError> {
+        match self
+            .sync_briefly(deadline.min(Instant::now() + BRIEF_SYNC_BUDGET))
+            .await
+        {
+            // Without a position only the app's next opening counts anew.
+            BriefSync::Completed
+            | BriefSync::Recent
+            | BriefSync::InFront
+            | BriefSync::NoPosition
+            | BriefSync::UnknownAccount => Ok(()),
+            BriefSync::Cut | BriefSync::Failed | BriefSync::OutOfTime => Err(BackendError::new(
+                ErrorCode::Network,
+                "the account did not sync to say what is unread",
+            )),
+        }
+    }
+
+    /// Adds an unread notification of the homeserver's record to `rooms`.
+    fn owe(&self, rooms: &mut Vec<Owing>, item: &serde_json::Value) {
+        let room_id = item["room_id"].as_str().map(OwnedRoomId::try_from);
+        let event_id = item["event"]["event_id"]
+            .as_str()
+            .map(OwnedEventId::try_from);
+        let (Some(Ok(room_id)), Some(Ok(event_id))) = (room_id, event_id) else {
+            return;
+        };
+        if let Some(room) = rooms.iter_mut().find(|r| r.room_id == room_id) {
+            if let Some(events) = &mut room.events
+                && events.len() < CATCH_UP_PER_ROOM as usize
+            {
+                events.push(event_id);
+            }
+        } else if rooms.len() < EVERY_ROOM_LIMIT {
+            // The record keeps what was unread in a room when it was left.
+            // One left as far as this device knows is asked for its messages,
+            // which says whether the account is in it.
+            let left = self.client.get_room(&room_id).is_some_and(|room| {
+                use matrix_sdk::RoomState;
+                matches!(room.state(), RoomState::Left | RoomState::Banned)
+            });
+            rooms.push(Owing {
+                room_id,
+                events: (!left).then(|| vec![event_id]),
+            });
+        }
     }
 }
 
@@ -305,6 +416,161 @@ mod tests {
         for dir in dirs {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// The homeserver's record of notifications is read past the page a busy
+    /// room fills, up to its end or a number of pages, and says which
+    /// messages are unread: nothing else is asked for them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_busy_room_hides_no_other_behind_it() {
+        const BUSY: &str = "!busy:example.org";
+        const DIRECT: &str = "!direct:example.org";
+        let item = |room: &str, id: String, read: bool| {
+            json!({
+                "room_id": room, "read": read, "ts": 1, "actions": ["notify"],
+                "event": {
+                    "type": "m.room.message", "event_id": id,
+                    "sender": "@ann:example.org", "origin_server_ts": 1,
+                    "content": { "msgtype": "m.text", "body": "words" },
+                },
+            })
+        };
+        for endless in [false, true] {
+            let (account, active, dir, log) =
+                crate::account::auth::tests::signed_in(move |received| {
+                    if !received.path.ends_with("/v3/notifications") {
+                        return None;
+                    }
+                    let busy = |from: usize| -> Vec<_> {
+                        (from..from + 100)
+                            .map(|n| item(BUSY, format!("$busy-{n}"), false))
+                            .collect()
+                    };
+                    let page = |from: &str| received.target.contains(&format!("from={from}"));
+                    let (items, next) = if endless {
+                        (busy(0), crate::util::random_id())
+                    } else if page("third") {
+                        (vec![], "fourth".to_owned())
+                    } else if page("second") {
+                        let mut items = busy(100);
+                        items.truncate(20);
+                        items.push(item(DIRECT, "$new".to_owned(), false));
+                        items.push(item(DIRECT, "$older".to_owned(), false));
+                        items.push(item(DIRECT, "$read".to_owned(), true));
+                        (items, "third".to_owned())
+                    } else {
+                        (busy(0), "second".to_owned())
+                    };
+                    Some((200, json!({ "notifications": items, "next_token": next })))
+                })
+                .await;
+            let rooms = active.rooms_with_unread().await.unwrap();
+            let busy = &rooms[0];
+            assert_eq!(busy.room_id, BUSY);
+            let events = busy.events.as_ref().unwrap();
+            assert_eq!(events.len(), CATCH_UP_PER_ROOM as usize);
+            assert_eq!(events[0], "$busy-0", "the newest");
+            let log = log.lock().unwrap().clone();
+            let asked = log.iter().filter(|l| l.contains("/v3/notifications"));
+            let asked = asked.count();
+            assert!(!log.iter().any(|line| line.contains("/messages")));
+            if endless {
+                assert_eq!((rooms.len(), asked), (1, RECORD_PAGES));
+            } else {
+                assert_eq!((rooms.len(), asked), (2, 3));
+                assert_eq!(rooms[1].room_id, DIRECT);
+                assert_eq!(rooms[1].events.as_ref().unwrap(), &["$new", "$older"]);
+            }
+            account.shutdown().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A room's newest messages are told first, as many as its notification
+    /// shows, also over several tries.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_room_s_newest_messages_are_told_first_and_no_more_than_show() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const ROOM: &str = "!hall:example.org";
+        let message = |n: usize| {
+            json!({
+                "type": "m.room.message", "event_id": format!("$m{n}"), "room_id": ROOM,
+                "sender": "@ann:example.org", "origin_server_ts": 1_000 + n,
+                "content": { "msgtype": "m.text", "body": "@me", "m.mentions": { "user_ids": ["@me:example.org"] } },
+            })
+        };
+        // The third newest cannot be had the first time.
+        let failing = Arc::new(AtomicBool::new(true));
+        let fails = failing.clone();
+        let (account, active, dir, _log) =
+            crate::account::auth::tests::signed_in(move |received| {
+                let path = received.path.replace("%24", "$");
+                if received.method == "POST" && path.contains("/join") {
+                    Some((200, json!({ "room_id": ROOM })))
+                } else if path.ends_with("/messages") {
+                    let chunk: Vec<_> = (0..12).rev().map(message).collect();
+                    Some((200, json!({ "start": "a", "chunk": chunk })))
+                } else if path.ends_with("/sync") {
+                    Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+                } else if let Some((_, id)) = path.rsplit_once("$m") {
+                    let n: usize = id.parse().ok()?;
+                    if n == 9 && fails.load(Ordering::SeqCst) {
+                        return Some((500, json!({ "errcode": "M_UNKNOWN", "error": "no" })));
+                    }
+                    Some(if path.contains("/context/") {
+                        let around = json!({
+                            "event": message(n),
+                            "events_before": [], "events_after": [], "state": [],
+                        });
+                        (200, around)
+                    } else {
+                        (200, message(n))
+                    })
+                } else {
+                    None
+                }
+            })
+            .await;
+        let hall = OwnedRoomId::try_from(ROOM).unwrap();
+        active.client.join_room_by_id(&hall).await.unwrap();
+        let _notifier = active.pushes.acknowledger();
+        let mut feed = active.notifications.subscribe();
+        let system = active.clone();
+        let told: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let heard = told.clone();
+        let notifier = tokio::spawn(async move {
+            while let Ok(notification) = feed.recv().await {
+                heard.lock().unwrap().push(notification.event_id.clone());
+                system.pushes.ack(dirac_protocol::notifications::AckParams {
+                    event_ids: vec![notification.event_id],
+                    ..Default::default()
+                });
+            }
+        });
+        let catch_up = async || {
+            let active = active.clone();
+            let rooms = CatchUpRooms::Named(vec![(ROOM.to_owned(), 1)]);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            // On a task of its own, as the host hands it over.
+            let run = tokio::spawn(async move { active.catch_up("", &rooms, deadline).await });
+            run.await.unwrap()
+        };
+        let outcome = catch_up().await;
+        assert!(matches!(outcome, PushOutcome::Failed(_)), "{outcome:?}");
+        assert_eq!(*told.lock().unwrap(), ["$m11", "$m10"]);
+        failing.store(false, Ordering::SeqCst);
+        assert_eq!(catch_up().await, PushOutcome::Notified);
+        assert_eq!(catch_up().await, PushOutcome::Nothing);
+        assert_eq!(
+            *told.lock().unwrap(),
+            ["$m11", "$m10", "$m9", "$m8", "$m7", "$m6"]
+        );
+
+        account.shutdown().await;
+        notifier.abort();
+        drop((account, active));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// An empty page with a further token is read past, and a room the

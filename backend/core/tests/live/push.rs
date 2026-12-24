@@ -2739,6 +2739,100 @@ async fn a_catch_up_announces_what_is_still_unread() {
     let _ = std::fs::remove_dir_all(&other_dir);
 }
 
+/// Pushes the platform dropped, without saying which, while a busy room came
+/// after a quiet one: both are told, the busy one's newest messages first and
+/// no more than its notification shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catch_up_of_every_room_finds_the_one_behind_a_busy_one() {
+    a_quiet_room_behind_a_busy_one("push-every", 10, true).await;
+}
+
+/// The same where the homeserver keeps no record of notifications, as
+/// Continuwuity: this device's own counts say which rooms, once it synced.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catch_up_of_every_room_needs_no_record_of_notifications() {
+    a_quiet_room_behind_a_busy_one("push-every-counted", 7, false).await;
+}
+
+async fn a_quiet_room_behind_a_busy_one(name: &str, reader: usize, record: bool) {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if !record && seen.path.ends_with("/v3/notifications") {
+            let error = json!({ "errcode": "M_UNRECOGNIZED", "error": "Not Found" });
+            Verdict::Answer(404, error)
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir(name);
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let gwen = login(&mut ui, &proxy.url, &accounts[reader]).await;
+    ui.request::<p::NotificationsSetRules>(Some(&gwen), every_message())
+        .await;
+    set_token(&mut ui, &gwen, &format!("{run}-key")).await;
+    let tag = kept_tag(&mut ui, &host, &gwen).await;
+    let mut n = notifier(&mut ui, &gwen).await;
+    let sender_dir = data_dir(&format!("{name}-sender"));
+    let sender = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    let mut rooms = Vec::new();
+    for room in ["Quiet", "Busy"] {
+        let request = json!({ "name": room, "invite": [gwen.as_str()] });
+        let made = sender_ui
+            .request::<p::RoomCreate>(Some(&kim), CreateRoomParams { request })
+            .await;
+        join(&mut ui, &gwen, &made.room_id).await;
+        joined_in_list(&mut ui, &gwen, &made.room_id).await;
+        rooms.push(made.room_id);
+    }
+    until_sync(&mut ui, &gwen, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &gwen, "idle").await;
+
+    let quiet = send(&mut sender_ui, &kim, &rooms[0], text("in the quiet room")).await;
+    // More than the homeserver's record says in one answer.
+    let mut busy = Vec::new();
+    for i in 0..110 {
+        let message = text(&format!("busy {i}"));
+        busy.push(send(&mut sender_ui, &kim, &rooms[1], message).await);
+    }
+
+    let outcome =
+        catch_up_through(&backend, &mut ui, &mut [&mut n], &tag, CatchUpRooms::Every).await;
+    assert_eq!(outcome, PushOutcome::Notified);
+    let told = ui
+        .wait(n.told, "the quiet room's message, announced", |r| {
+            r.values
+                .iter()
+                .any(|v| v["eventId"] == quiet.as_str())
+                .then(|| r.values.clone())
+        })
+        .await;
+    let told: Vec<_> = told
+        .iter()
+        .filter(|v| v["roomId"] == rooms[1].as_str())
+        .map(|v| v["eventId"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    busy.reverse();
+    assert_eq!(told, busy[..6], "the busy room's newest, newest first");
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
 /// A message in an encrypted room, sent while the app was not running, is
 /// told decrypted by a push that starts the backend without a window: the
 /// room key comes with the push's own encryption sync.

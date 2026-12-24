@@ -6,7 +6,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Android
 
-- After a time without a connection in which more than a hundred notifications waited, Dirac tells what is still unread. Google drops them all then, and nothing was told.
+- After a time without a connection in which more than a hundred notifications waited, Dirac tells the newest unread messages of up to fifty rooms of each account. Google drops them all then, and nothing was told.
 - A notification that your homeserver has to send again, because it could not be delivered at first, no longer gets lost when another one starts Dirac in the meantime.
 - A room's notification shows its messages in the order they were sent, also when an older one arrives after a newer one. The newest could be pushed out of it.
 - A notification that comes late, because the phone was off or without a connection, says when its message was sent. It said "now".
