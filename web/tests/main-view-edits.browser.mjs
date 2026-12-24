@@ -251,6 +251,8 @@ mainViewSuite((check) => {
       HARBOR
     );
     await view.world('history', HARBOR, [...before, ...more], 30);
+    // The app loads what is further back by itself.
+    await view.world('hold', 'timeline.paginate');
     await go(view, 'Harbor Plans');
     await waiting(view);
     await view.sees(view.message('Later 399'));
@@ -273,7 +275,26 @@ mainViewSuite((check) => {
     await page.keyboard.press('Escape');
     await editorOf(view).waitFor({ state: 'detached' });
     assert.equal(await waits(view).count(), 0);
+    await view.world('release', 'timeline.paginate');
     assert.deepEqual(await stored(view), []);
+  });
+
+  check('asked for where its message is, it takes the keys at once', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await view.world('push', HARBOR, { id: '$ropes', sender: ME, text: 'Bring the ropes' });
+    await startEdit(view, PIER, ' at two');
+    // Another edit is begun and ended: the one left open waits.
+    await view.act('Bring the ropes', 'Edit Message');
+    await eventually(() => wordsIn(editorOf(view)), 'Bring the ropes');
+    await page.keyboard.press('Escape');
+    await waiting(view);
+    await view.composer.click();
+    await page.keyboard.type('Dear all');
+    await view.button('Continue Editing').click();
+    await page.keyboard.type(' sharp');
+    await editing(view, `${PIER} at two sharp`);
+    assert.equal(await wordsIn(view.composer), 'Dear all');
   });
 
   check('a message changed meanwhile is told of', { at }, async (view) => {
