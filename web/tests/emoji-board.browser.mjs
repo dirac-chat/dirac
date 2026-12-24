@@ -753,17 +753,60 @@ check('a pack is shown by its picture', {}, async (board, page) => {
   assert.equal(await board.button('Mine').getByRole('img').getAttribute('alt'), 'Mine');
 });
 
-check('a pack without a picture has its own first one', {}, async (board) => {
-  // The first in the pack, whatever order the board shows them in.
+check('a pack without a picture has that of the first it shows', {}, async (board, page) => {
+  const picture = () => board.button(OWN).getByRole('img').getAttribute('data-mxc');
+  // By the names, whatever order the pack has them in.
   await eventually(
     async () => (await board.groups())[1],
     [OWN, 'acorn', 'zebra'],
     'in the order of their names'
   );
-  assert.equal(
-    await board.button(OWN).getByRole('img').getAttribute('data-mxc'),
-    'mxc://example.org/zebra'
+  assert.equal(await picture(), 'mxc://example.org/acorn');
+  await page.evaluate(() => window.emojiBoard.props({ tab: 'Sticker' }));
+  await eventually(picture, 'mxc://example.org/acorn');
+});
+
+check('every pack keeps its own name, whatever is in it', {}, async (board, page) => {
+  await page.evaluate(() =>
+    window.emojiBoard.setOwnPack({
+      pack: { display_name: 'Two\nlines' },
+      images: { acorn: { url: 'mxc://example.org/acorn' } },
+    })
   );
+  await eventually(
+    async () => (await board.groups(0)).slice(0, 5).flat(),
+    ['Recent', 'Two\nlines', 'Tools', 'Tea Club', 'House']
+  );
+  assert.deepEqual((await board.sidebar()).slice(2, 5), ['Tools', 'Tea Club', 'House']);
+});
+
+check(
+  'a group that is in sight already is marked when it is gone to',
+  { open: { tab: 'Sticker' } },
+  async (board, page) => {
+    await page.evaluate(() => window.emojiBoard.setOwnPack(null));
+    await eventually(() => board.sidebar(), ['Tea Club', 'Stamps', 'House']);
+    // At the end of the list the last group does not come to the top.
+    await board.button('Stamps').click();
+    await eventually(() => board.marked(), ['Stamps']);
+    await board.button('House').click();
+    await eventually(() => board.marked(), ['House']);
+    await board.quiet();
+    assert.deepEqual(await board.marked(), ['House']);
+    // Once others are in sight, the first of them is.
+    await page.mouse.move(150, 300);
+    await page.mouse.wheel(0, -5000);
+    await eventually(() => board.marked(), ['Tea Club']);
+  }
+);
+
+check('over what was found the first group is marked', {}, async (board) => {
+  await board.search.fill('zebra');
+  await board.finds('zebra', 'zebra');
+  assert.deepEqual(await board.marked(), ['Recent']);
+  await board.search.fill('nothing at all');
+  await eventually(() => board.found(), []);
+  assert.deepEqual(await board.marked(), ['Recent']);
 });
 
 check('a pack without a name has its room’s, as that is now', {}, async (board, page) => {

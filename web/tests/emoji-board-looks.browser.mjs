@@ -387,8 +387,91 @@ const sizes = async () => {
   console.log('sizes: by itself, in a sheet and in the page');
 };
 
+/** How many emoji stand side by side, and how high names, pictures and the column are. */
+const places = async () => {
+  /** How many of the smileys are in the first row. */
+  const inRow = (/** @type {Page} */ page) =>
+    button(page, 'grinning face emoji')
+      .first()
+      .evaluate((first) => {
+        const { top } = first.getBoundingClientRect();
+        const all = Array.from(first.parentElement.querySelectorAll('button'));
+        return all.filter((one) => one.getBoundingClientRect().top === top).length;
+      });
+  for (const [width, props, expected] of /** @type {[number, object, number][]} */ ([
+    [320, {}, 4],
+    [390, {}, 5],
+    [1280, {}, 7],
+    [390, { host: 'drawer' }, 6],
+    [800, { host: 'drawer' }, 14],
+    [390, { host: 'panel', inline: true }, 5],
+  ])) {
+    const page = await open(props, { width, query: '&packs=none' });
+    const what = `side by side in ${JSON.stringify(props)} ${width} px wide`;
+    await eventually(() => inRow(page), expected, what);
+    await page.close();
+  }
+
+  // A long name takes the lines it needs, and moves its emoji down.
+  const page = await open();
+  const name = `A pack ${'with a name that goes on and on '.repeat(3)}`.trim();
+  await page.evaluate(
+    (given) =>
+      window.emojiBoard.setOwnPack({
+        pack: { display_name: given },
+        images: { acorn: { url: 'mxc://example.org/acorn' } },
+      }),
+    name
+  );
+  const label = page.locator('[data-group-id] label', { hasText: name });
+  await label.waitFor();
+  const [over, item] = [await box(label), await box(button(page, 'acorn emoji'))];
+  assert.equal(over.height, 56, 'three lines');
+  assert.equal(item.top - over.bottom, 8, 'under its name');
+  const group = label.locator('..');
+  const next = page.locator('[data-group-id]', { hasText: 'Tools' });
+  assert.equal((await box(next)).top - (await box(group)).bottom, 8, 'above the next group');
+  await page.close();
+
+  // In a low column the kinds of emoji reach beyond its end by two thirds of its height.
+  const low = await open({ host: 'panel', inline: true }, { width: 390 });
+  await button(low, 'House').waitFor();
+  for (let index = 0; index < 8; index += 1) {
+    await low.evaluate(
+      (key) =>
+        window.emojiBoard.setRoomPack('!club:example.org', `extra ${key}`, {
+          pack: { display_name: `Extra ${key}` },
+          images: { one: { url: 'mxc://example.org/one' } },
+        }),
+      index
+    );
+  }
+  await button(low, 'Extra 7').waitFor({ state: 'attached' });
+  const flags = await box(button(low, 'Flags'));
+  const panel = await box(low.getByTestId('panel'));
+  assert.ok(Math.abs(flags.bottom - panel.bottom - 201) < 1, `${flags.bottom - panel.bottom}`);
+  await low.close();
+
+  // Without its picture an emoji is its name, as large as an emoji is.
+  const bare = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await bare.route('**/pack-media/**', (route) => route.fulfill({ status: 404, body: '' }));
+  await bare.goto(`${base}/tests/emoji-board.html`);
+  await bare.waitForFunction(() => window.emojiBoard);
+  await bare.evaluate(() => window.emojiBoard.show({ tab: 'Sticker', stays: true }));
+  const sticker = button(bare, 'teapot emoji');
+  await assertStyles('a sticker without its picture', sticker.getByText(':teapot:'), {
+    fontSize: '25.6px',
+  });
+  // The line at the bottom offers to load it.
+  await sticker.focus();
+  await bare.getByRole('button', { name: 'Load teapot', exact: true }).waitFor();
+  await bare.close();
+  console.log('places: emoji side by side, long names, the low column and lost pictures');
+};
+
 try {
   await frame();
+  await places();
   await items();
   await sidebar();
   await react();

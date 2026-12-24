@@ -323,6 +323,16 @@ await mainViewSuite((define) => {
     await find.open();
   });
 
+  check('the shortcut works over the settings', {}, async (find, view) => {
+    await view.button('Settings').first().click();
+    const about = view.page.getByRole('button', { name: 'About', exact: true });
+    await about.waitFor();
+    await find.open();
+    await view.page.keyboard.press('Escape');
+    await find.closed();
+    assert.equal(await about.count(), 1, 'the settings stay');
+  });
+
   check(
     'the shortcut works while a message is written',
     { at: `/home/${encodeURIComponent(TRAIL)}` },

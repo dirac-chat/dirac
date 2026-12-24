@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { eventually } from './support/mainView.mjs';
+import { decodePng } from './support/png.mjs';
 import { assertStyles, box, freeBeside, paintedOn, styles } from './support/seen.mjs';
 
 const browser = await openHarnessBrowser(process.env.QUICK_SWITCHER_TEST_BROWSER ?? 'msedge');
@@ -265,6 +266,134 @@ const searching = async () => {
   console.log('searching: nothing is said before the search is done');
 };
 
+/** Rooms found equally well, and spaces, come as the account has them, whatever they are called. */
+const order = async () => {
+  const page = await open({});
+  await page.evaluate(() => {
+    const { world } = window.quickSwitcher;
+    const child = (roomId) => ({ roomId, via: [], suggested: false, ts: 1 });
+    world.addRooms([
+      { roomId: '!z:example.org', name: 'Shed 9', isSpace: true },
+      { roomId: '!y:example.org', name: 'Shed 1', isDirect: true, dmPartner: '@y:example.org' },
+      { roomId: '!x:example.org', name: 'Shed 7' },
+      { roomId: '!a:example.org', name: 'Shed 3' },
+      { roomId: '!b:example.org', name: 'Annex', isSpace: true },
+    ]);
+    world.setSpaces([{ roomId: '!b:example.org', children: [child('!guild:example.org')] }]);
+  });
+  const found = () =>
+    rows(page).evaluateAll((all) =>
+      all.map((one) => one.textContent.match(/Shed \d|Annex|Makers Guild|Crafts/)?.[0])
+    );
+  // Rooms before chats before spaces.
+  await page.getByRole('textbox').fill('shed');
+  await eventually(found, ['Shed 7', 'Shed 3', 'Shed 1', 'Shed 9']);
+  await page.getByRole('textbox').fill('*');
+  await eventually(found, ['Makers Guild', 'Crafts', 'Shed 9', 'Annex']);
+  await close(page);
+  console.log('order: rooms, chats and spaces found equally well, and the spaces');
+};
+
+/** Rows of an earlier query are not there under a newer one, not for a frame. */
+const newer = async () => {
+  const page = await open({});
+  await eventually(() => rows(page).count(), 10);
+  const seen = await page.evaluate(async () => {
+    const input = document.querySelector('input');
+    const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    set.call(input, 'trail');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const frames = [];
+    for (let frame = 0; frame < 10; frame += 1) {
+      await new Promise((resolve) => {
+        requestAnimationFrame(resolve);
+      });
+      const names = Array.from(document.querySelectorAll('button[data-room-id]'), (one) =>
+        one.getAttribute('data-room-id')
+      );
+      frames.push(names.join(' '));
+    }
+    return [...new Set(frames)];
+  });
+  assert.deepEqual(
+    seen.filter((names) => names !== ''),
+    ['!trail:example.org']
+  );
+  await close(page);
+  console.log('newer: only rooms found for what is typed are there to pick');
+};
+
+/** Where the words stand while nothing is listed, a host's own line, and a larger text size. */
+const places = async () => {
+  for (const [width, height] of [
+    [1280, 800],
+    [390, 780],
+  ]) {
+    const page = await open({}, { width, height });
+    const foot = page.getByText('Type # for rooms');
+    await slidIn(page);
+    await page.getByRole('textbox').fill('Nowhere');
+    const why = page.getByText('No rooms matched "nowhere".', { exact: true });
+    await why.waitFor();
+    const top = (await box(page.getByText('No Rooms Found', { exact: true }))).top;
+    const middle = (top + (await box(why)).bottom) / 2;
+    // Below 32 px it is in the middle of what is left; the foot has 9 px over its words.
+    const from = (await box(page.getByRole('textbox').locator('..'))).bottom + 32;
+    const to = width === 390 ? height : (await box(foot)).top - 9;
+    assert.ok(Math.abs(middle - (from + to) / 2) <= 1, `${middle} between ${from} and ${to}`);
+    await close(page);
+  }
+
+  const empty = await open({}, { query: '&late=1' });
+  // The spinner goes round without an end: only its place is waited for.
+  const across = (one) => (one.left + one.right) / 2;
+  await eventually(
+    async () => {
+      const spinner = await box(empty.getByTestId('search-rooms-loading').locator('svg'));
+      return Math.abs(across(spinner) - across(await box(dialog(empty)))) < 1.5;
+    },
+    true,
+    'the spinner is in the middle'
+  );
+  await empty.close();
+
+  const host = await open({ header: true });
+  await slidIn(host);
+  const own = await box(host.getByText('What is shared', { exact: true }));
+  const field = await box(host.getByRole('textbox').locator('..'));
+  assert.equal(field.top - own.bottom, 17, 'a line is between them');
+  await close(host);
+
+  const large = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await large.goto(`${base}/tests/quick-switcher.html`);
+  await large.waitForFunction(() => window.quickSwitcher);
+  await large.evaluate(() => {
+    document.documentElement.style.fontSize = '20px';
+    window.quickSwitcher.show({});
+  });
+  await rows(large).first().waitFor();
+  await slidIn(large);
+  const [first, second] = [await box(rows(large).first()), await box(rows(large).nth(1))];
+  const over = await box(large.getByRole('textbox').locator('..'));
+  assert.deepEqual([first.top - over.bottom, first.height, second.top - first.bottom], [20, 50, 0]);
+  await large.close();
+
+  // The frame of a row with the focus is whole: it lies over the next one.
+  const ring = await open({});
+  await slidIn(ring);
+  await ring.keyboard.press('Tab');
+  await rows(ring).nth(3).focus();
+  const { left, top, bottom } = await box(rows(ring).nth(3));
+  const colorAt = async (y) => {
+    const clip = { x: Math.round(left) + 100, y: Math.round(y), width: 1, height: 1 };
+    return [...decodePng(await ring.screenshot({ clip })).data.subarray(0, 3)];
+  };
+  assert.deepEqual(await colorAt(bottom + 1), await colorAt(top - 2), 'below as above');
+  assert.notDeepEqual(await colorAt(bottom + 1), await colorAt(bottom + 5));
+  await close(ring);
+  console.log('places: words, spinner, a host’s own line, a larger text size and the focus');
+};
+
 /** The dialog, the search box, the rows and the foot. */
 const looks = async () => {
   for (const name of THEMES) {
@@ -481,6 +610,9 @@ try {
   await late();
   await marks();
   await searching();
+  await order();
+  await newer();
+  await places();
   await keys();
   await looks();
   await sizes();
