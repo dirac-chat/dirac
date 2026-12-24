@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.22] - 2026-12-24
+
 ### Settings across devices
 
 - Your theme, chat layout and other preferences now follow you to other devices. Zoom, time zone and notification sounds stay local.
