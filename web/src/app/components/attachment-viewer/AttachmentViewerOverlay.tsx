@@ -1,4 +1,4 @@
-import React, { ReactNode } from 'react';
+import React, { ReactNode, useMemo } from 'react';
 import { Modal, Overlay, OverlayBackdrop } from 'folds';
 import { OverlayCenter } from '../OverlayCenter';
 import { DialogTrap } from '../DialogTrap';
@@ -43,6 +43,15 @@ export function AttachmentViewerOverlay({
   children,
 }: AttachmentViewerOverlayProps) {
   const fullScreen = useMediaQuery(ATTACHMENT_VIEWER_FULLSCREEN_QUERY);
+  const waiting = useMemo(
+    () => (
+      <LazyFrameWaiting
+        historyScope={openerHandlesBack ? undefined : 'attachment-viewer-loading'}
+        requestClose={requestClose}
+      />
+    ),
+    [openerHandlesBack, requestClose]
+  );
 
   if (fullScreen) {
     return open ? (
@@ -54,16 +63,7 @@ export function AttachmentViewerOverlay({
         manageHistory={false}
         startAtFrame
       >
-        <FrameWaitingContext.Provider
-          value={
-            <LazyFrameWaiting
-              historyScope={openerHandlesBack ? undefined : 'attachment-viewer-loading'}
-              requestClose={requestClose}
-            />
-          }
-        >
-          {children}
-        </FrameWaitingContext.Provider>
+        <FrameWaitingContext.Provider value={waiting}>{children}</FrameWaitingContext.Provider>
       </FullScreenView>
     ) : null;
   }
