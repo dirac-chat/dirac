@@ -81,6 +81,8 @@ pub(super) struct Listing {
     asking: bool,
     /// The next page; none before the first, and after the last.
     next: Option<String>,
+    /// The tokens the pages gave since the list was read from its start.
+    tokens: BTreeSet<String>,
     /// The first page answered.
     started: bool,
     /// The last page answered.
@@ -131,6 +133,7 @@ impl Listing {
             return None;
         }
         self.order = Order::default();
+        self.tokens.clear();
         self.next = None;
         self.whole = false;
         self.again = self.started;
@@ -175,9 +178,12 @@ impl Listing {
     ) -> (Vec<TimelineEvent>, Option<PageOf>) {
         self.asking = false;
         let first = self.next.is_none();
-        // A homeserver that gives the same token again would give the same
-        // page again.
-        self.whole = next.is_none() || next == self.next;
+        // A homeserver that gives a token again would give the same page
+        // again, and those after it.
+        self.whole = match &next {
+            Some(token) => !self.tokens.insert(token.clone()),
+            None => true,
+        };
         self.next = next;
         self.started = true;
         let newest = listed.values().copied().max().flatten();
@@ -410,6 +416,28 @@ mod tests {
     /// Threads whose order by start says nothing of the one by activity.
     fn mixed(count: u64) -> Vec<(u64, u64)> {
         (1..=count).map(|n| (n, 1000 + n * 37 % 1009)).collect()
+    }
+
+    /// Pages that lead back to one another are the end of the list.
+    #[test]
+    fn a_list_that_goes_in_a_circle_ends() {
+        let mut listing = Listing::default();
+        let mut page = Some(listing.start());
+        let mut asked = 0;
+        while let Some(at) = page {
+            asked += 1;
+            assert!(asked < 10, "asked again and again");
+            let next = match at.from.as_deref() {
+                Some("a") => "b",
+                _ => "a",
+            };
+            // By the start of the threads: the list is read to its end.
+            let threads = vec![thread(9, 1), thread(8, 2)];
+            page = listing
+                .take(threads, Some(next.to_owned()), &BTreeMap::new())
+                .1;
+        }
+        assert_eq!(asked, 3);
     }
 
     #[test]
