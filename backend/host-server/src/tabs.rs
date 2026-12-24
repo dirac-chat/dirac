@@ -145,6 +145,8 @@ struct Plain {
     /// The keys of the sessions over HTTPS that came after it.
     after: HashSet<String>,
     ended: bool,
+    /// Whether it ended because its browser signed out.
+    signed_out: bool,
 }
 
 /// See [`Tabs::before_asking`].
@@ -191,6 +193,7 @@ impl Tabs {
             sockets: 0,
             after: HashSet::new(),
             ended: false,
+            signed_out: false,
         }))
     }
 
@@ -243,14 +246,26 @@ impl Tabs {
     pub(crate) fn of_one_browser(&self, token: &str) -> Vec<String> {
         let key = Auth::session_key(token);
         let first = came_after(token).unwrap_or(&key).to_owned();
+        let after = self.plain(&first, |session| {
+            session.ended = true;
+            session.signed_out = true;
+            std::mem::take(&mut session.after)
+        });
         let mut all = vec![key.clone()];
-        if let Some(session) = self.plain.lock().unwrap().remove(&first) {
-            all.extend(session.after.into_iter().filter(|each| *each != key));
-        }
+        all.extend(after.into_iter().filter(|each| *each != key));
         if first != key {
             all.push(first);
         }
         all
+    }
+
+    /// Whether the browser that has the session `token` over HTTPS signed out
+    /// over HTTP before it used this one since the app started: it ends now.
+    pub(crate) fn signed_out(&self, token: &str) -> bool {
+        came_after(token).is_some_and(|before| {
+            let plain = self.plain.lock().unwrap();
+            plain.get(before).is_some_and(|session| session.signed_out)
+        })
     }
 
     /// Answers HTTPS with `offer` from now on, or with `None` not at all.

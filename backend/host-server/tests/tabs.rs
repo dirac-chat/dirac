@@ -848,6 +848,26 @@ async fn a_browser_has_a_session_of_its_own_over_https() {
     tabs.server.end_left_sessions(Duration::ZERO);
     assert!(stands(&secure, &own).await && !stands(&secure, &shared).await);
 
+    // Signing out over HTTP reaches a session over HTTPS that no tab used
+    // since the app started.
+    let http = open(&tabs, "").await;
+    let unused = cookie_of(&go(&tabs, &http).await).unwrap();
+    tabs.stop().await;
+    tabs = Tabs::start(&backend, &host, &dir, port).await;
+    tabs.server.tabs().unwrap().offer(Some(offer));
+    let out = client
+        .post(tabs.url("/_dirac/signout"))
+        .header("cookie", &http)
+        .header("origin", &plain)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), 303);
+    let page = get(format!("{secure}/"), &unused).await;
+    assert_eq!(page.headers()["location"], "/_dirac/signin");
+    assert!(!tabs.server.auth.check(value(&unused).as_str()));
+    assert!(stands(&secure, &own).await);
+
     tabs.stop().await;
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(root);

@@ -512,7 +512,12 @@ impl Server {
             .iter()
             .filter_map(|v| v.to_str().ok())
             .flat_map(|header| self.cookie_values(header))
-            .find_map(|token| Some((token.to_owned(), self.auth.live(token)?)))
+            .find_map(|token| {
+                if self.tabs().is_some_and(|tabs| tabs.signed_out(token)) {
+                    self.end_session(auth::Auth::session_key(token));
+                }
+                Some((token.to_owned(), self.auth.live(token)?))
+            })
     }
 
     /// Ends the session known by `key`, and closes its sockets.
