@@ -45,7 +45,9 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
         .background_color(background)
         .inner_size(WIDTH, HEIGHT)
         .decorations(false)
-        .resizable(false)
+        // GTK takes no size for a window that is not: `take_size` keeps it to
+        // one there.
+        .resizable(cfg!(target_os = "linux"))
         .maximizable(false)
         .visible(false)
         .center()
@@ -94,6 +96,42 @@ pub(crate) fn keep(app: &AppHandle, title: Option<&str>) {
     };
 }
 
+#[cfg(not(target_os = "linux"))]
+fn take_size(window: &tauri::WebviewWindow, size: LogicalSize<f64>) -> tauri::Result<()> {
+    window.set_size(size)
+}
+
+#[cfg(target_os = "linux")]
+fn take_size(window: &tauri::WebviewWindow, size: LogicalSize<f64>) -> tauri::Result<()> {
+    window.set_min_size(Some(size))?;
+    window.set_max_size(Some(size))?;
+    window.set_size(size)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn center(window: &tauri::WebviewWindow, _size: LogicalSize<f64>) -> tauri::Result<()> {
+    window.center()
+}
+
+/// By the size it is about to have: the window says that of before.
+#[cfg(target_os = "linux")]
+fn center(window: &tauri::WebviewWindow, size: LogicalSize<f64>) -> tauri::Result<()> {
+    let monitor = match window.current_monitor()? {
+        Some(monitor) => monitor,
+        None => match window.primary_monitor()? {
+            Some(monitor) => monitor,
+            None => return window.center(),
+        },
+    };
+    let scale = monitor.scale_factor();
+    let at = monitor.position().to_logical::<f64>(scale);
+    let screen = monitor.size().to_logical::<f64>(scale);
+    window.set_position(tauri::LogicalPosition::new(
+        at.x + (screen.width - size.width) / 2.0,
+        at.y + (screen.height - size.height) / 2.0,
+    ))
+}
+
 /// The page's question needs this height: the window takes it, and shows.
 #[tauri::command]
 pub fn question_window_fits(webview: tauri::WebviewWindow, height: f64) -> Result<(), String> {
@@ -102,9 +140,10 @@ pub fn question_window_fits(webview: tauri::WebviewWindow, height: f64) -> Resul
     }
     let height = if height.is_finite() { height } else { HEIGHT };
     let fit = || -> tauri::Result<()> {
-        webview.set_size(LogicalSize::new(WIDTH, height.clamp(80.0, HIGHEST)))?;
+        let size = LogicalSize::new(WIDTH, height.clamp(80.0, HIGHEST));
+        take_size(&webview, size)?;
         if !webview.is_visible()? {
-            webview.center()?;
+            center(&webview, size)?;
             webview.show()?;
             webview.set_focus()?;
         }

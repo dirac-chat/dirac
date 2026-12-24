@@ -451,6 +451,17 @@ async fn finish_look(app: &AppHandle) {
             .found
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(update.clone());
+        // The version that is offered already, as its file is described now.
+        for (_, offered) in app
+            .state::<Updates>()
+            .offered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter_mut()
+            .filter(|(_, offered)| offered.version == update.version)
+        {
+            *offered = update.clone();
+        }
     }
     let version = match &found {
         Ok(update) => Ok(update.as_ref().map(|update| update.version.as_str())),
