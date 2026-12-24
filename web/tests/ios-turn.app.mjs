@@ -165,18 +165,20 @@ const run = async () => {
         wide ? 'PORTRAIT' : 'LANDSCAPE',
         'form[data-create] button[type="submit"]'
       );
-      const { rooms } = await eventually(
+      // It is joined a moment before it has its name.
+      const { created } = await eventually(
         async () => {
           const { joined_rooms: joined } = await me.get('/joined_rooms');
-          const added = joined.filter((id) => ![harbor, quay].includes(id));
-          return added.length > (wide ? 1 : 0) && { rooms: added };
+          const names = await Promise.all(
+            joined.map((id) =>
+              me.get(`/rooms/${encodeURIComponent(id)}/state/m.room.name`).catch(() => undefined)
+            )
+          );
+          const at = names.findIndex((one) => one?.name === made);
+          return at >= 0 && { created: joined[at] };
         },
         { ...PATIENCE, what: 'the new room' }
       );
-      const names = await Promise.all(
-        rooms.map((id) => me.get(`/rooms/${encodeURIComponent(id)}/state/m.room.name`))
-      );
-      const created = rooms[names.findIndex((one) => one.name === made)];
       await opens(created, `a room created as the iPad is turned, from ${name}, opens`);
       check(
         !(await it.js('return !!document.querySelector("form[data-create]")')),
