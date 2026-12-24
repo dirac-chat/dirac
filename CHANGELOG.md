@@ -216,6 +216,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When signing in with a QR code fails on the device that scanned the code, the other device says so too. It could go on asking for a number that was no longer shown.
 - When the answer to setting up your message backup is lost, trying again finishes it. Dirac said that your account has a message backup already until you restarted it.
 - When someone signs in on a new device while your homeserver has trouble, your next messages can be read there too.
+- When your homeserver refuses several of your changes at the same moment, such as a new order of your spaces and a pinned room, Dirac tells you of each. Now and then it told you of only one.
 
 ### Signing in
 

@@ -1454,22 +1454,23 @@ async fn drop_refused(active: &Active, queue: &matrix_sdk::send_queue::SendQueue
     all
 }
 
-/// Adds to what the user is told was dropped (`Session::dropped`).
+/// Adds to what the user is told was dropped (`Session::dropped`). Several
+/// tasks do so, maybe at the same moment.
 pub(super) fn tell_dropped(active: &Active, lost: Lost) {
-    let mut dropped = active.dropped.get();
-    let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
-    let id = dropped.last().map_or(now, |last| now.max(last.id + 1));
-    dropped.push(DroppedSend {
-        id,
-        what: lost.what,
-        room_id: lost.room_id.into(),
-        event_id: lost.event_id.map(Into::into),
-        gave_up: lost.gave_up,
+    active.dropped.update(|dropped| {
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        let id = dropped.last().map_or(now, |last| now.max(last.id + 1));
+        dropped.push(DroppedSend {
+            id,
+            what: lost.what,
+            room_id: lost.room_id.into(),
+            event_id: lost.event_id.map(Into::into),
+            gave_up: lost.gave_up,
+        });
+        if dropped.len() > MOST_DROPPED {
+            dropped.remove(0);
+        }
     });
-    if dropped.len() > MOST_DROPPED {
-        dropped.remove(0);
-    }
-    active.dropped.set(dropped);
 }
 
 /// How many dropped sends the session names at most, the last ones.
@@ -2548,6 +2549,35 @@ mod tests {
             "the user's Retry sends them: {:?}",
             log.lock().unwrap()
         );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Of several things dropped at the same moment, the user is told of each.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn all_that_is_dropped_at_once_is_told() {
+        const AT_ONCE: usize = 8;
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        for _ in 0..200 {
+            let together = std::sync::Barrier::new(AT_ONCE);
+            std::thread::scope(|scope| {
+                for _ in 0..AT_ONCE {
+                    scope.spawn(|| {
+                        let lost = Lost {
+                            what: DroppedSendKind::PinnedRooms,
+                            room_id: "!hall:example.org".try_into().unwrap(),
+                            event_id: None,
+                            gave_up: false,
+                        };
+                        together.wait();
+                        tell_dropped(&active, lost);
+                    });
+                }
+            });
+            let told = active.dropped.take();
+            assert_eq!(told.len(), AT_ONCE);
+            assert!(told.is_sorted_by(|one, next| one.id < next.id));
+        }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
