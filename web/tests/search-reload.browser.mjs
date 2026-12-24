@@ -76,6 +76,8 @@ const fill = async (sender, roomId, count) => {
   }
 };
 
+const BROKEN_OFF = /error loading dynamically imported module|Importing a module script failed/i;
+
 const run = async () => {
   const outside = await device(homeserver, accounts[0]);
   // An encrypted room, as the index is for those, with a long history from
@@ -125,10 +127,11 @@ const run = async () => {
   await keepLinkPreviewsOff(page);
   // The sign-in asks to verify this device; this suite is not about it.
   await page.addLocatorHandler(signInPrompt(page), () => continueForNow(page, PATIENCE));
-  // Firefox calls it an error of the page when a reload breaks off a module.
+  // Firefox and WebKit call it an error of the page when a reload breaks off
+  // a module.
   let reloading = false;
   page.on('pageerror', ({ message }) => {
-    if (reloading && /error loading dynamically imported module/i.test(message)) return;
+    if (reloading && BROKEN_OFF.test(message)) return;
     errors.push(message);
   });
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
