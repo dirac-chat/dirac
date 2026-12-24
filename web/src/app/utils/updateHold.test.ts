@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { followHold, followSendsInHand, isInstallingUpdate } from './updateHold';
+import {
+  followHold,
+  followSendsInHand,
+  isInstallingUpdate,
+  noteSendsInHand,
+  someSendsInHand,
+} from './updateHold';
 
 /** The app's side of the hold, driven by the test. */
 const app = () => {
@@ -138,4 +144,13 @@ test('a hold said again keeps submissions stopped past the limit', async () => {
     shell.say(true);
   }
   assert.equal(isInstallingUpdate(), true, 'the renewed hold ran out');
+});
+
+test('an account that is done says nothing about another', () => {
+  noteSendsInHand('@kit:example.org', true);
+  noteSendsInHand('@ada:example.org', true);
+  noteSendsInHand('@ada:example.org', false);
+  assert.equal(someSendsInHand(), true);
+  noteSendsInHand('@kit:example.org', false);
+  assert.equal(someSendsInHand(), false);
 });
