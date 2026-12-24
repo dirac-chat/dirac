@@ -150,6 +150,101 @@ const reloadedIntoB = (page) =>
     undefined,
     PATIENCE
   );
+/** The last warnings and errors of a tab's console, for `evidence`. */
+const heard = new WeakMap();
+const listen = (page) => {
+  const lines = [];
+  heard.set(page, lines);
+  const note = (line) => {
+    lines.push(`${new Date().toISOString().slice(11, 23)} ${line.slice(0, 300)}`);
+    if (lines.length > 40) lines.shift();
+  };
+  page.on('console', (message) => {
+    if (['warning', 'error'].includes(message.type())) note(message.text());
+  });
+  page.on('pageerror', (error) => note(`uncaught ${error.message}`));
+};
+/**
+ * What two tabs on different builds stand at, for a hand-over that went
+ * wrong: which page still has the keyboard and what it shows, which worker
+ * holds or waits for which lock, and what the homeserver has not answered.
+ */
+const evidence = async (tabs) => {
+  const shown = await Promise.all(
+    Object.entries(tabs).map(async ([name, page]) => [
+      name,
+      await page
+        .evaluate(() => ({
+          composer: document.querySelector('[data-editable-name="RoomInput"]')?.textContent,
+          focus: document.activeElement?.outerHTML.slice(0, 120),
+          dialog: document.querySelector('[role="dialog"]')?.textContent?.slice(0, 120),
+          page: document.body.innerText.slice(-1500),
+        }))
+        .catch((error) => `no answer: ${error.message}`),
+      heard.get(page),
+    ])
+  );
+  const locks = await Object.values(tabs)[0]
+    .evaluate(async () => {
+      const { held, pending } = await navigator.locks.query();
+      const named = (list) =>
+        list
+          ?.filter(({ name }) => name?.startsWith('dirac-'))
+          .map(({ name, mode, clientId }) => `${name} ${mode} ${clientId}`);
+      return { held: named(held), pending: named(pending) };
+    })
+    .catch((error) => `no answer: ${error.message}`);
+  const requests = [...gate.open].map(({ at, what }) => `${Date.now() - at} ms ${what}`);
+  return JSON.stringify({ shown, locks, requests }, null, 1);
+};
+/** Notes which parts of the page go away or are made anew from here on (`changedParts`). */
+const watchParts = (page) =>
+  page.evaluate(() => {
+    const parts = {
+      composer: '[data-editable-name="RoomInput"]',
+      timeline: '[data-testid="timeline"]',
+      rail: '[data-testid="home-tab"]',
+    };
+    const changed = new Set();
+    const were = Object.entries(parts).map(([name, query]) => ({
+      name,
+      query,
+      element: document.querySelector(query),
+    }));
+    const look = () => {
+      were.forEach(({ name, query, element }) => {
+        if (!element || document.querySelector(query) !== element) changed.add(name);
+      });
+      if (document.querySelector('[data-testid="client-restarting"]')) changed.add('covered');
+    };
+    look();
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true });
+    Object.assign(window, { diracChangedParts: changed });
+  });
+const changedParts = (page) =>
+  page.evaluate(() => [.../** @type {any} */ (window).diracChangedParts]);
+/**
+ * Asks for the lock a tab holds while it has a message or an upload in hand
+ * (`updateHold.ts`), as one sent at this moment would: it is granted once the
+ * older hub, which waits for it already, has had it and stopped.
+ */
+const holdInHand = (page) =>
+  page.evaluate(() => {
+    const ask = () =>
+      navigator.locks
+        .request(
+          'dirac-sends-in-hand',
+          { mode: 'shared' },
+          () => /** @type {any} */ (window).diracInHand
+        )
+        .catch(() => ask());
+    Object.assign(window, {
+      diracInHand: new Promise((resolve) => {
+        Object.assign(window, { diracLetGo: resolve });
+      }),
+    });
+    ask();
+  });
 /** The first message reaching into the timeline's view, and how far below its top. */
 const topMessage = (page) =>
   page.getByTestId('timeline').evaluate((scroll) => {
@@ -503,6 +598,7 @@ try {
     });
     await config(elsewhere);
     const left = await elsewhere.newPage();
+    listen(left);
     await prepare(left);
     await signIn(left, accounts[0]);
     await left.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
@@ -523,6 +619,7 @@ try {
     await eventually(() => gate.holding === 1, PATIENCE);
     await showBuild(b);
     const opened = await elsewhere.newPage();
+    listen(opened);
     await prepare(opened);
     await opened.goto(base);
     await opened
@@ -530,8 +627,38 @@ try {
       .getByText(/still being sent in another Dirac tab/)
       .waitFor(PATIENCE);
     await shot(opened, `desktop-${scheme}-8-newer-tab-waits-for-upload`);
+    // The older tab moves while its user writes, and has something in hand
+    // again by then, which waits for the newer backend: that one starts all
+    // the same, and nothing on the older tab goes away or is made anew.
+    await left.bringToFront();
+    await watchParts(left);
+    await holdInHand(left);
+    const across = `Written across the move, ${scheme}`;
+    await left.locator('[data-editable-name="RoomInput"]').click();
+    const writing = left.keyboard.type(across, { delay: 100 });
     gate.release('stand-in');
-    await opened.getByTestId('home-tab').waitFor(PATIENCE);
+    await opened
+      .getByTestId('home-tab')
+      .waitFor(PATIENCE)
+      .catch(async () => {
+        throw new Error(`the newer tab did not start: ${await evidence({ left, opened })}`);
+      });
+    await writing;
+    assert.deepEqual(await changedParts(left), [], 'parts of the older tab that went away');
+    assert.equal(
+      await left.evaluate(() => document.activeElement?.getAttribute('data-editable-name')),
+      'RoomInput',
+      'the older tab keeps the keyboard'
+    );
+    await left.keyboard.press('Enter');
+    await eventually(
+      async () => (await me.latest(harbor, 20)).some((event) => event.content?.body === across),
+      PATIENCE
+    ).catch(async () => {
+      throw new Error(`"${across}" is not on the homeserver: ${await evidence({ left, opened })}`);
+    });
+    await left.getByTestId('timeline').getByText(across).waitFor(PATIENCE);
+    await left.evaluate(() => /** @type {any} */ (window).diracLetGo());
     await eventually(
       async () =>
         (
@@ -555,16 +682,15 @@ try {
       async () => (await me.latest(harbor)).some((event) => event.content?.body === afterMove),
       PATIENCE
     ).catch(async () => {
-      // Whether it is still in the composer, waits or failed, or is gone.
-      const now = await left.evaluate(() => ({
-        composer: document.querySelector('[data-editable-name="RoomInput"]')?.textContent,
-        focus: document.activeElement?.outerHTML.slice(0, 120),
-        dialog: document.querySelector('[role="dialog"]')?.textContent?.slice(0, 120),
-        page: document.body.innerText.slice(-600),
-      }));
-      throw new Error(`"${afterMove}" is not on the homeserver: ${JSON.stringify(now)}`);
+      throw new Error(
+        `"${afterMove}" is not on the homeserver: ${await evidence({ left, opened })}`
+      );
     });
     await left.getByTestId('timeline').getByText(afterMove).waitFor(PATIENCE);
+    const bodies = (await me.latest(harbor, 20)).map((event) => event.content?.body);
+    [`Written across the move, ${scheme}`, 'Second timetable scan', afterMove].forEach((body) =>
+      assert.equal(bodies.filter((one) => one === body).length, 1, `"${body}" is sent once`)
+    );
     await left.locator(`[data-room-id="${railway}"]`).first().click();
     await left
       .locator('[data-editable-name="RoomInput"]')

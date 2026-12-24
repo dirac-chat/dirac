@@ -54,6 +54,28 @@ const focused = (view) =>
     );
   });
 
+/**
+ * Whether the words of a line, from the one it names, stand one after the
+ * other from left to right.
+ */
+const runsOn = (line, from) =>
+  line.evaluate((element, start) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const places = [];
+    let begun = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const { 0: word, index } of (node.nodeValue ?? '').matchAll(/\S+/g)) {
+        begun ||= word === start;
+        if (!begun) continue;
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + word.length);
+        places.push(range.getBoundingClientRect().left);
+      }
+    }
+    return places.length > 1 && places.every((x, at) => at === 0 || x > places[at - 1]);
+  }, from);
+
 /** Remembers everything the rows are made of, to tell later what is new or gone. */
 const remember = (view) =>
   view.page.evaluate(() => {
@@ -148,6 +170,133 @@ await mainViewSuite((check) => {
     assert.ok((await view.offered()).includes('View Reactions'));
     await page.keyboard.press('Escape');
     await view.button('Copy Text').waitFor({ state: 'detached' });
+  });
+
+  check('the text of a message is copied as it shows', { at }, async (view) => {
+    const cases = [
+      ['two lines', 'One line\nand the next\n\n', undefined, 'One line\nand the next'],
+      [
+        'paragraphs and lists',
+        'Said otherwise',
+        '<p>Bring   <b>both</b>:</p>\n<ol start="9"><li>rope</li><li>oars<ul><li>long</li><li>short</li></ul></li></ol><p>and<br>water</p>\n',
+        'Bring both:\n\n9. rope\n10. oars\n    - long\n    - short\n\nand\nwater',
+      ],
+      [
+        'code and a quote',
+        'Said otherwise',
+        '<blockquote><p>It leaks</p></blockquote><pre><code>if wet:\n    bail()\n</code></pre>Use <code>bail</code>',
+        '> It leaks\n\nif wet:\n    bail()\n\nUse bail',
+      ],
+      [
+        'links, a name and an emoji',
+        'Said otherwise',
+        '<a href="https://example.org/tides">the tides</a>, <a href="https://matrix.to/#/@bram:example.org">someone</a> <img data-mx-emoticon src="mxc://example.org/wave" alt=":wave:">!',
+        'the tides, @Bram Tenfold :wave:!',
+      ],
+      [
+        'a table',
+        'Said otherwise',
+        '<table><tr><th></th><th>High</th></tr><tr><td>Noon</td><td>4 m</td></tr></table>',
+        '\tHigh\nNoon\t4 m',
+      ],
+      [
+        'a spoiler and a closed section',
+        'Said otherwise',
+        'It is <span data-mx-spoiler="the end">sunk</span><details><summary>More</summary>much more</details>',
+        'It is [Spoiler: the end]\nMore',
+      ],
+      ['nothing that can be shown', 'Said plainly', '<script>1</script>', 'Said plainly'],
+    ];
+    for (const [index, [what, body, formatted, copied]] of cases.entries()) {
+      const id = `$copy${index}`;
+      const html = formatted && { format: 'org.matrix.custom.html', formatted_body: formatted };
+      await view.world('push', HARBOR, { id, sender: ADA, body: words(body, html) });
+      // Beside its text: a link in it has a menu of its own.
+      await rowOf(view, id).click({ button: 'right', position: { x: 6, y: 6 } });
+      await view.choose('Copy Text');
+      await view.copies(copied, what);
+    }
+
+    // It says who does something, whom the copy leaves out as it does the sender.
+    await view.world('push', HARBOR, {
+      id: '$waves',
+      sender: ADA,
+      body: words('waves', { msgtype: 'm.emote' }),
+    });
+    await rowOf(view, '$waves').getByText('waves').click({ button: 'right' });
+    await view.choose('Copy Text');
+    await view.copies('waves');
+  });
+
+  check('a name keeps to its own place in a line', { at }, async (view) => {
+    const { page } = view;
+    // One that runs from the right on purpose, and one with a sign that turns what follows.
+    for (const [index, name] of ['דוד 2', 'Dov \u202EAshby', 'Dov \u2067Ashby'].entries()) {
+      await view.world('setMembers', HARBOR, [{ userId: BRAM, displayName: name }]);
+      const id = `$joined${index}`;
+      await view.world('push', HARBOR, {
+        id,
+        sender: BRAM,
+        body: {
+          t: 'membership',
+          userId: BRAM,
+          change: 'joined',
+          content: { membership: 'join', displayname: name },
+          prevContent: null,
+        },
+      });
+      const line = rowOf(view, id).getByText('joined the room');
+      assert.ok(await runsOn(line, 'joined'), `the line of ${JSON.stringify(name)}`);
+
+      await view.world('type', HARBOR, [BRAM]);
+      const typing = page.getByTestId('room-view-typing').getByText('is typing...').locator('..');
+      assert.ok(await runsOn(typing, 'is'), `the typing of ${JSON.stringify(name)}`);
+      await view.world('type', HARBOR, []);
+
+      await view.world('patch', HARBOR, '$pier', { reactions: [reacted('🎉', BRAM)] });
+      await view.timeline.getByRole('button', { name: '🎉 1' }).hover();
+      const tooltip = page.getByText('reacted with').locator('..');
+      assert.ok(await runsOn(tooltip, 'reacted'), `the reaction of ${JSON.stringify(name)}`);
+      await page.mouse.move(0, 0);
+      await tooltip.waitFor({ state: 'detached' });
+    }
+  });
+
+  check('the words of a reaction are told from its count', { at }, async (view) => {
+    const { page, timeline } = view;
+    await view.world('patch', HARBOR, '$pier', {
+      reactions: [reacted('👍 250', ADA), reacted('', BRAM), reacted('👍', CLEO)],
+    });
+    const words = timeline.getByRole('button', { name: '“👍 250”, 1', exact: true });
+    const nothing = timeline.getByRole('button', { name: 'No text, 1', exact: true });
+    const emoji = timeline.getByRole('button', { name: '👍 1', exact: true });
+    await emoji.waitFor();
+    assert.equal(await nothing.innerText(), 'No text\n1');
+
+    // A line from edge to edge stands between them, and only where there are words.
+    const line = (button) =>
+      button.evaluate((element) => {
+        const outer = element.getBoundingClientRect();
+        const [text, between, count] = Array.from(element.children, (part) =>
+          part.getBoundingClientRect()
+        );
+        return (
+          !!count &&
+          between.width >= 1 &&
+          outer.height - between.height <= 2.5 &&
+          text.right < between.left &&
+          between.right < count.left
+        );
+      });
+    assert.deepEqual(
+      [await line(words), await line(nothing), await line(emoji)],
+      [true, true, false]
+    );
+
+    await nothing.hover();
+    await page.getByText('reacted with no text').waitFor();
+    await nothing.click({ button: 'right' });
+    await view.over.getByText('Reacted with no text', { exact: true }).waitFor();
   });
 
   check('a message sent while its menu is open moves nothing in it', { at }, async (view) => {
@@ -658,7 +807,7 @@ await mainViewSuite((check) => {
           );
           assert.equal(
             await rowOf(view, '$many')
-              .getByRole('button', { name: /^r\d+ 1$/ })
+              .getByRole('button', { name: /^“r\d+”, 1$/ })
               .count(),
             300
           );

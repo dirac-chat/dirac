@@ -127,6 +127,27 @@ test('before the first word of the backend a private choice is on its careful si
   );
 });
 
+test('what a backend that started over does not know yet stays as this page knew it', () => {
+  const known = says({ 'levels.dm': 'ignore' }, { activity: true }, ['tea']);
+  const kept = accountHeard(unknownAccount(), known);
+  const nothing = (one: AccountSettings, state: SettingsOf['state'] = 'together') => ({
+    ...one,
+    account: { ...one.account, kept: 'unknown' as const, state },
+    accountPrivate: { ...one.accountPrivate, kept: 'unknown' as const, state },
+  });
+  const seen = (one: AccountKept) => [
+    show(one, 'levels.dm'),
+    show(one, 'activity'),
+    show(one, 'keywords'),
+  ];
+  const between = accountHeard(kept, nothing(says({}, {}, [], true)));
+  assert.deepEqual(seen(between), ['ignore', true, ['tea']]);
+  // Its next word counts, and so do values that are this device's own.
+  assert.deepEqual(seen(accountHeard(between, says({}))), ['notifyLoud', true, []]);
+  const own = nothing(says({ 'levels.dm': 'showUnread' }, { activity: false }), 'apart');
+  assert.deepEqual(seen(accountHeard(between, own)), ['showUnread', false, []]);
+});
+
 test('what this device had is offered whole, and shows until the backend has it', () => {
   let kept = unknownAccount({
     'levels.dm': { v: 'ignore' },

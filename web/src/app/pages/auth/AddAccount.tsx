@@ -51,12 +51,10 @@ import { Register } from './register';
 import { ResetPassword } from './reset-password';
 import { ServerInfoLoader } from './ServerInfoLoader';
 import { ServerPicker } from './ServerPicker';
+import { serverFromInput } from './serverAddress';
 import { KeptFieldsScope } from './keptFields';
 import { setOverlayBackHandler } from '../client/androidBack';
 import * as css from './styles.css';
-
-/** A homeserver as typed: no surrounding spaces, no slash at the end. */
-export const normalizeServer = (server: string): string => server.trim().replace(/\/+$/, '');
 
 /** The channel the sign-on window hands its token over on (`public/sso-return.js`). */
 const SSO_CHANNEL = 'dirac-add-account-sso';
@@ -199,8 +197,17 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
     current.cancel();
     ended.add(current.id);
   }, []);
+  const opening = useRef(false);
+  // The account that signed in and is about to be opened.
+  const openingFor = useRef<string | undefined>(undefined);
+  /** Whether a sign-in is on its way: sent, or answered with its account still starting. */
+  const underWay = useCallback(
+    () => attempt.current?.busy() || (openingFor.current !== undefined && !opening.current),
+    []
+  );
   const renew = useCallback(() => {
     giveUp();
+    openingFor.current = undefined;
     attempt.current = new AddAccountAttempt(
       backend,
       addAccountRecovery(latestLocation.current.search)
@@ -223,7 +230,6 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
 
   // Closed without an account opened (Back, a route change, the client
   // leaving): the attempt is given up.
-  const opening = useRef(false);
   useEffect(
     () => () => {
       leaveAuthFlow();
@@ -238,13 +244,13 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   useEffect(() => {
     if (shownView.current === view) return;
     shownView.current = view;
-    if (attempt.current?.busy()) renew();
-  }, [view, renew]);
+    if (underWay()) renew();
+  }, [view, renew, underWay]);
 
   const maxHeight = useAuthKeyboard();
   const defaultServer = clientDefaultServer(clientConfig);
   const asked = addAccountServer(location.search);
-  let server = asked !== undefined ? normalizeServer(asked) : defaultServer;
+  let server = asked !== undefined ? serverFromInput(asked) : defaultServer;
   if (!server || !clientAllowedServer(clientConfig, server)) server = defaultServer;
   useEffect(() => {
     if (stale) return;
@@ -257,15 +263,15 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   const [edited, setEdited] = useState(false);
   const selectServer = useCallback(
     (picked: string) => {
-      const next = normalizeServer(picked);
+      const next = serverFromInput(picked);
       if (next === server) {
         setLookup((n) => n + 1);
         return;
       }
-      if (attempt.current?.busy()) renew();
+      if (underWay()) renew();
       navigate(getAddAccountViewPath(location, view, next), { replace: true });
     },
-    [navigate, location, view, server, renew]
+    [navigate, location, view, server, renew, underWay]
   );
 
   useEffect(() => {
@@ -274,13 +280,19 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
     channel.onmessage = (event: MessageEvent) => {
       const data = event.data as { attempt?: unknown; loginToken?: unknown } | null;
       if (typeof data?.attempt !== 'string' || typeof data.loginToken !== 'string') return;
-      const awaited = attempt.current?.arrive(data.attempt);
-      if (!awaited) {
-        if (wasVoided(data.attempt)) setFailure(CANCELED_OR_REPLACED);
-        return;
-      }
-      setFailure(undefined);
-      setSsoToken({ token: data.loginToken, departure: data.attempt, slot: awaited.slot });
+      const { attempt: departure, loginToken: token } = data;
+      const { current } = attempt;
+      const take = () => {
+        const awaited = attempt.current?.arrive(departure);
+        if (awaited) {
+          setFailure(undefined);
+          setSsoToken({ token, departure, slot: awaited.slot });
+        } else if (wasVoided(departure) && !attempt.current?.succeeded) {
+          setFailure(CANCELED_OR_REPLACED);
+        }
+      };
+      if (current) current.idle().then(take);
+      else take();
     };
     return () => channel.close();
   }, []);
@@ -338,13 +350,13 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   // the account opens.
   const latest = useRef({ switchTo, navigate });
   latest.current = { switchTo, navigate };
-  const openingFor = useRef<string | undefined>(undefined);
   const openAccount = useCallback(
     ({ account, switched, sessionLeft, recovery }: SignedIn) => {
       const mine = attempt.current;
       if (!mine || mine.canceled || openingFor.current === account) return;
       openingFor.current = account;
       setFailure(undefined);
+      const givenUp = () => mine.canceled || attempt.current !== mine;
       const run = async () => {
         let restored: string | undefined;
         if (recovery) {
@@ -358,6 +370,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
           // comes from another): waited for, never taken for a sign-in of
           // someone else's.
           await waitForAccount(backend, account);
+          if (givenUp()) return;
           // A sign-in of an attempt given up is not this one's to open (its
           // own end signs it out again).
           if (`pending:${backend.accounts.get(account)?.slot}` !== mine.taken) {
@@ -366,9 +379,9 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
           }
         }
         // Given up while the account started: signed out again by that.
-        if (mine.canceled || attempt.current !== mine) return;
+        if (givenUp()) return;
         opening.current = true;
-        mine.finish();
+        mine.finish(switched);
         ended.add(mine.id);
         const shown = pickActiveAccount(backend.accounts.all(), backend.lastActive)?.account;
         if (switched && account === shown) {
@@ -401,6 +414,8 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
         if (switched && outcome.status === 'opened') tellAlreadySignedIn({ account, sessionLeft });
       };
       run().catch((error: unknown) => {
+        // What came of one given up is nothing to the one after it.
+        if (givenUp()) return;
         openingFor.current = undefined;
         opening.current = false;
         setFailure(error instanceof Error ? error.message : String(error));
@@ -465,7 +480,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
       <AuthFlowProvider value={flow}>
         <AuthServerProvider value={server}>
           <ServerPendingProvider value={edited}>
-            <KeptFieldsScope key={`${generation}:${view}`}>
+            <KeptFieldsScope key={view}>
               <ServerInfoLoader key={generation} lookup={lookup}>
                 {ssoToken && (
                   <TokenLogin
@@ -530,6 +545,8 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
             size="300"
             variant="Surface"
             flexHeight
+            role="dialog"
+            aria-modal
             aria-label={title}
             data-testid="add-account-dialog"
           >
@@ -549,9 +566,6 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
 export function AddAccount() {
   const backend = useAppBackend();
   const { search } = useLocation();
-  const dbgLocation = useLocation();
-  const dbgType = useNavigationType();
-  useEffect(() => {}, [dbgLocation, dbgType]);
   useEffect(() => {
     settleClaims(backend);
     return backend.accounts.subscribe(() => settleClaims(backend));

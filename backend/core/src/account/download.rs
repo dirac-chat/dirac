@@ -176,6 +176,20 @@ async fn read_within(download: &mut MediaDownload, body: &mut Vec<u8>, limit: u6
     Ok(true)
 }
 
+/// The first `bytes` of `download`, or all of a shorter one. The rest is
+/// not read: the transfer ends as the download is dropped.
+async fn read_head(mut download: MediaDownload, bytes: usize) -> Result<Vec<u8>> {
+    let mut head = Vec::new();
+    while head.len() < bytes {
+        let Some(part) = download.next_part().await? else {
+            break;
+        };
+        let wanted = part.len().min(bytes - head.len());
+        head.extend_from_slice(&part[..wanted]);
+    }
+    Ok(head)
+}
+
 /// The session a download was made in, to learn when it ends (a logout, the
 /// account's removal), and with it what the host keeps for it.
 #[derive(Clone)]
@@ -811,6 +825,47 @@ impl Active {
         Ok(Within::Body(body))
     }
 
+    /// The first `bytes` of a file or a thumbnail that is not encrypted, from
+    /// what is kept of it, else from the homeserver, whose transfer ends
+    /// there. They are not the file: the media cache does not get them.
+    pub(super) async fn media_head(
+        &self,
+        request: &MediaRequestParameters,
+        bytes: usize,
+    ) -> Result<Vec<u8>> {
+        let _waiting = self.waiting_for_media();
+        let MediaSource::Plain(mxc) = &request.source else {
+            return Err(BackendError::bad_request("encrypted media has no head"));
+        };
+        let kept = match self.prefetched(request).await? {
+            Some(body) => Some(body),
+            None => match cached_within(&self.client, request, CACHED_WITHIN).await? {
+                Cached::Body(body) => Some(body),
+                Cached::Larger(_) | Cached::None => None,
+            },
+        };
+        if let Some(mut body) = kept {
+            body.truncate(bytes);
+            return Ok(body);
+        }
+        let download = match &request.format {
+            MediaFormat::Thumbnail(settings) => {
+                let response = self.download_response(mxc, Some(settings)).await?;
+                MediaDownload {
+                    length: response.content_length(),
+                    body: Body::Homeserver(response),
+                    declared: None,
+                    received: 0,
+                    idle: IDLE_WAIT,
+                    decrypt: None,
+                    bounds: None,
+                }
+            }
+            MediaFormat::File => self.download(&request.source, None).await?,
+        };
+        read_head(download, bytes).await
+    }
+
     /// The request for `mxc` on the endpoint the homeserver has: the
     /// authenticated one (stable or unstable, as Ruma chooses), or the
     /// legacy one.
@@ -1209,6 +1264,88 @@ mod tests {
             .await
             .unwrap();
         assert!(kept(&other).await, "other media are kept");
+    }
+
+    #[tokio::test]
+    async fn the_head_of_a_file_is_never_kept_as_the_file() {
+        let (_account, active, _dir, _) = crate::account::auth::tests::signed_in(|received| {
+            received
+                .path
+                .contains("/media/")
+                .then(|| (200, serde_json::json!("pixels")))
+        })
+        .await;
+        let file = MediaRequestParameters {
+            source: MediaSource::Plain("mxc://example.org/moving".into()),
+            format: MediaFormat::File,
+        };
+        // At the same time as someone who wants all of it.
+        let (head, whole) = tokio::join!(
+            active.media_head(&file, 3),
+            active.media_content_within(&file, 1024, None)
+        );
+        assert_eq!(head.unwrap(), b"\"pi");
+        assert!(matches!(whole.unwrap(), Within::Body(body) if body == b"\"pixels\""));
+        // From what is kept, and one that was only looked at is not kept.
+        assert_eq!(active.media_head(&file, 3).await.unwrap(), b"\"pi");
+        let other = MediaRequestParameters {
+            source: MediaSource::Plain("mxc://example.org/looked-at".into()),
+            format: MediaFormat::File,
+        };
+        assert_eq!(active.media_head(&other, 100).await.unwrap(), b"\"pixels\"");
+        let kept = active
+            .client
+            .media()
+            .get_cached_media_content(&other)
+            .await
+            .unwrap();
+        assert!(kept.is_none(), "the head was kept");
+    }
+
+    #[tokio::test]
+    async fn the_homeservers_transfer_ends_at_the_head() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        const SIZE: usize = 64 * 1024 * 1024;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let counted = sent.clone();
+        let served = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut asked = [0u8; 4096];
+            let _ = socket.read(&mut asked).await;
+            let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\n\r\n");
+            socket.write_all(header.as_bytes()).await.unwrap();
+            let part = vec![7u8; 16 * 1024];
+            while counted.load(Ordering::SeqCst) < SIZE {
+                if socket.write_all(&part).await.is_err() {
+                    return;
+                }
+                counted.fetch_add(part.len(), Ordering::SeqCst);
+            }
+        });
+        let download = MediaDownload {
+            body: Body::Homeserver(answer(&format!("http://{address}/file")).await),
+            length: Some(SIZE as u64),
+            declared: None,
+            received: 0,
+            idle: IDLE_WAIT,
+            decrypt: None,
+            bounds: None,
+        };
+        let head = read_head(download, 64 * 1024).await.unwrap();
+        assert_eq!(head, vec![7u8; 64 * 1024]);
+        // The connection is gone: the homeserver cannot send any more of it.
+        tokio::time::timeout(Duration::from_secs(10), served)
+            .await
+            .expect("the transfer goes on")
+            .unwrap();
+        // What the sockets took in before that is all there is over it.
+        let sent = sent.load(Ordering::SeqCst);
+        assert!(sent < SIZE / 4, "{sent} bytes were sent");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

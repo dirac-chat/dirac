@@ -235,6 +235,71 @@ await mainViewSuite((check) => {
     );
 
     check(
+      `the view stays when the start is known before the older messages are here${on}`,
+      { screen },
+      async (view) => {
+        await view.world('hold', 'timeline.paginate');
+        await view.world('delayRows', TRAIL, 300);
+        await view.openRoom('Trail Notes');
+        await view.sees(view.message('Trail note 260'));
+        await eventually(async () => {
+          await view.wheel(-600);
+          return view.inSight(view.message('Trail note 203'));
+        }, true);
+        const before = await view.settled('Trail note');
+        await view.world('release', 'timeline.paginate');
+        // The answer to the third says that there are no more.
+        await eventually(async () => (await view.asked('timeline.paginate')).length, 3);
+        await view.message('Trail note 200').waitFor({ state: 'attached' });
+        const after = await view.settled('Trail note');
+        before.forEach((line) => {
+          assert.ok(
+            after.some(({ text, top }) => text === line.text && Math.abs(top - line.top) <= 1),
+            `${line.text} stays where it was`
+          );
+        });
+      }
+    );
+
+    check(`what stands for older messages goes if none come${on}`, { screen }, async (view) => {
+      const older = view.timeline.locator('[data-older-placeholders]');
+      await view.world('delayRows', TRAIL, null);
+      await view.openRoom('Trail Notes');
+      await view.sees(view.message('Trail note 260'));
+      await view.wheel(-20_000);
+      await older.waitFor({ state: 'detached' });
+      assert.equal((await view.asked('timeline.paginate')).length, 3, 'nothing is asked again');
+    });
+
+    check(
+      `around a linked message the end is not passed before its messages are here${on}`,
+      { screen },
+      async (view) => {
+        await view.link('Trail Notes').waitFor();
+        await view.world('hold', 'timeline.paginate');
+        await view.page.evaluate((room) => {
+          window.location.hash = `/home/${room}/$note-200`;
+        }, TRAIL);
+        await view.sees(view.message('Trail note 200'), 'the linked message');
+        // The last one that came with it. The next page is the last.
+        await eventually(async () => {
+          await view.wheel(3_000);
+          return view.inSight(view.message('Trail note 212'));
+        }, true);
+        const before = await view.settled('Trail note');
+        await view.world('delayRows', TRAIL, 300);
+        await view.world('release', 'timeline.paginate');
+        await view.message('Trail note 213').waitFor({ state: 'attached' });
+        const after = await view.settled('Trail note');
+        assert.ok(
+          after.some(({ text }) => text === before.at(-1).text),
+          `${before.at(-1).text} is still in view: ${after[0].text} to ${after.at(-1).text}`
+        );
+        assert.ok(decodeURIComponent(view.page.url()).includes('$note-200'), 'the address stays');
+      }
+    );
+
+    check(
       `a link to an old message opens around it, and leads on to the newest${on}`,
       { at: `/home/${TRAIL}/$note-40`, screen },
       async (view) => {
@@ -334,6 +399,82 @@ await mainViewSuite((check) => {
       }
     );
   });
+
+  // Firefox moves the view up a second time by what the rows got shorter, if
+  // the wheel is turned meanwhile. Any browser is made to do so here.
+  check(
+    'the wheel turned down as the rows get shorter leaves the view at the newest message',
+    {},
+    async (view) => {
+      await view.openRoom('Trail Notes');
+      await view.sees(view.message('Trail note 260'));
+      await view.settled('Trail note');
+      const left = () =>
+        view.timeline.evaluate((scroll) =>
+          Math.round(
+            scroll.firstElementChild.getBoundingClientRect().bottom -
+              scroll.getBoundingClientRect().bottom
+          )
+        );
+      /** Turns the wheel down, makes the rows shorter and moves the view up, by as much if not told. */
+      const turnDown = async (shorter, up) => {
+        const space = (px) =>
+          view.timeline.evaluate(async (scroll, height) => {
+            const row = scroll.querySelector('[data-message-id]');
+            row.style.paddingTop = `${height}px`;
+            await new Promise((done) => {
+              requestAnimationFrame(() => requestAnimationFrame(done));
+            });
+          }, px);
+        await space(shorter);
+        await eventually(left, 0, 'at the newest message');
+        await view.timeline.evaluate(
+          async (scroll, { px }) => {
+            // Told alone: what a real turn scrolls can come after the move.
+            scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: 300, bubbles: true }));
+            const before = scroll.scrollHeight;
+            scroll.querySelector('[data-message-id]').style.paddingTop = '';
+            await new Promise((done) => {
+              requestAnimationFrame(() => requestAnimationFrame(done));
+            });
+            const by = px ?? before - scroll.scrollHeight;
+            scroll.scrollBy({ top: -by, behavior: 'instant' });
+            // At once: what is drawn before the event puts the view back.
+            scroll.dispatchEvent(new Event('scroll'));
+          },
+          { px: up }
+        );
+      };
+      const down = async (by) => {
+        await view.timeline.evaluate((scroll, px) => {
+          scroll.scrollBy({ top: px, behavior: 'instant' });
+          scroll.dispatchEvent(new Event('scroll'));
+        }, by);
+        await eventually(left, 0, 'down again');
+      };
+      await turnDown(38);
+      await eventually(left, 0, 'back at the newest message');
+      await view.world('push', TRAIL, {
+        id: '$last',
+        sender: '@ada:example.org',
+        text: 'The last',
+      });
+      await view.sees(view.message('The last'), 'the view still follows');
+      await eventually(left, 0, 'nothing is left below it');
+      // Another move up is the user's, by a key or to what has the focus.
+      await turnDown(38, 20);
+      await view.settled('Trail note');
+      assert.equal(await left(), 20, 'moved up by less than the rows got shorter');
+      await down(20);
+      await turnDown(38, 120);
+      await view.settled('Trail note');
+      assert.equal(await left(), 120, 'moved up by more than the rows got shorter');
+      await down(120);
+      await turnDown(0, 38);
+      await view.settled('Trail note');
+      assert.equal(await left(), 38, 'moved up without shorter rows');
+    }
+  );
 
   // WebKit on a Mac (the app there, and Safari) tells the page what it
   // scrolled before the page moved the view only after that, and corrects this

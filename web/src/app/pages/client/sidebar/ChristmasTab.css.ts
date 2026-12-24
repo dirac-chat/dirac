@@ -10,9 +10,13 @@ export const Corner = style({
   position: 'relative',
   flexShrink: 0,
   display: 'flex',
-  justifyContent: 'center',
+  flexDirection: 'column',
+  alignItems: 'center',
   padding: `${toRem(4)} 0 ${toRem(6)}`,
 });
+
+/** Where the control of the snow hangs, over the tree: there before it is loaded. */
+export const Above = style({ display: 'flex', minHeight: toRem(42), marginBottom: toRem(4) });
 
 export const Tile = style({ display: 'flex', width: toRem(42), height: toRem(42) });
 

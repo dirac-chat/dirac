@@ -1,5 +1,5 @@
 import React, { useCallback } from 'react';
-import { Box, Icon, IconButton, Icons, Text, Spinner } from 'folds';
+import { Box, Button, Icon, IconButton, Icons, Text, Spinner } from 'folds';
 import classNames from 'classnames';
 import { useAtom } from 'jotai';
 import { DownloadTask, abortDownload, downloadTasksAtom } from '../../state/downloads';
@@ -26,10 +26,24 @@ function DownloadToastBar({
       <div className={css.DownloadToastRow}>
         {downloading && <Spinner size="100" variant="Secondary" />}
         <Box className={css.DownloadToastText}>
-          <Text size="T200" truncate>
+          <Text size="T200" truncate={!task.openUrl}>
             {statusText(task)}
           </Text>
         </Box>
+        {task.openUrl && (
+          <Button
+            as="a"
+            href={task.openUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            variant="Secondary"
+            fill="Soft"
+            size="300"
+            radii="300"
+          >
+            <Text size="B300">Open Picture</Text>
+          </Button>
+        )}
         <IconButton
           // Red while downloading to signal that clicking cancels the transfer;
           // neutral once finished, where dismissing is purely visual.

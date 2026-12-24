@@ -160,7 +160,8 @@ const backend = {
       }
       if (method === 'auth.discover') {
         if (view === 'refresh') {
-          if (api.sent.length === 2) throw new Error('Lookup failed');
+          const asked = api.sent.filter((sent) => sent === 'auth.discover').length;
+          if (asked === 2) throw new Error('Lookup failed');
           return info;
         }
         // Limited the first time, as Continuwuity limits it, with no time given.

@@ -1,18 +1,6 @@
 import React, { FormEventHandler, useCallback, useRef, useState } from 'react';
-import {
-  Box,
-  Button,
-  Dialog,
-  Input,
-  Overlay,
-  OverlayBackdrop,
-  Spinner,
-  Text,
-  color,
-  config,
-} from 'folds';
+import { Box, Button, Dialog, Input, Text, color, config } from 'folds';
 import { useNavigate } from 'react-router-dom';
-import { OverlayCenter } from '../../../components/OverlayCenter';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer, useServerPending } from '../../../hooks/useAuthServer';
 import { useServerInfo } from '../../../hooks/useServerInfo';
@@ -29,8 +17,11 @@ import {
   useUia,
 } from '../../../components/uia';
 import { BackendError } from '../../../../backend/client';
+import { AuthWaiting } from '../AuthWaiting';
 import { useAuthFlow } from '../authFlow';
 import { useKeptFields } from '../keptFields';
+import { useLeaveAddress } from '../useLeaveAddress';
+import { useSentFrom } from '../useSentFrom';
 import { DIALOG_START } from '../../../utils/dialogFocus';
 
 export function ResetPasswordComplete({ email }: { email?: string }) {
@@ -52,7 +43,7 @@ export function ResetPasswordComplete({ email }: { email?: string }) {
       label="Password reset complete"
       requestClose={handleClick}
     >
-      <Dialog>
+      <Dialog role="dialog" aria-modal aria-label="Password reset complete">
         <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
           <Text>Password has been reset successfully. Please login with your new password.</Text>
           <Button {...DIALOG_START} variant="Primary" onClick={handleClick}>
@@ -71,6 +62,9 @@ const failureText = (error: unknown, fallback: string): string => {
   if (error instanceof BackendError && error.errcode) return `${error.errcode}: ${error.message}`;
   return (error instanceof Error && error.message) || fallback;
 };
+
+/** What a link to the page fills in. */
+const GIVEN = ['email'];
 
 type PasswordResetFormProps = {
   defaultEmail?: string;
@@ -120,12 +114,16 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
   const resetPending =
     resetState.status === AsyncStatus.Loading ||
     (resetState.status === AsyncStatus.Success && resetState.data);
+  const letGoOfFocus = useSentFrom(!!resetPending);
   // Synchronous guard for rapid double-taps or keyboard submits before
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
   const submittingRef = useRef(false);
 
+  /** The form was sent with two passwords that are not the same. */
+  const [passwordsDiffer, setPasswordsDiffer] = useState(false);
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
+  useLeaveAddress(GIVEN);
   // The homeserver shown is not found yet: nothing is sent.
   const serverPending = useServerPending();
 
@@ -144,11 +142,14 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
       emailInput.focus();
       return;
     }
-    if (password !== confirmPasswordInput.value) return;
-    setEmail(address);
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
+    const differs = password !== confirmPasswordInput.value;
+    setPasswordsDiffer(differs);
+    if (differs) {
+      confirmPasswordInput.focus();
+      return;
     }
+    setEmail(address);
+    letGoOfFocus();
     submittingRef.current = true;
     reset(address, password).then(
       (completed) => {
@@ -220,6 +221,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
                 outlined
                 required
               />
+              {passwordsDiffer && !match && <FieldError message="The passwords do not match." />}
             </Box>
           </>
         )}
@@ -248,14 +250,9 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
         </UiaQuestionOverlay>
       )}
 
-      <Overlay
-        open={resetState.status === AsyncStatus.Loading && !question}
-        backdrop={<OverlayBackdrop />}
-      >
-        <OverlayCenter>
-          <Spinner variant="Secondary" size="600" />
-        </OverlayCenter>
-      </Overlay>
+      {resetState.status === AsyncStatus.Loading && !question && (
+        <AuthWaiting label="Resetting your password" />
+      )}
     </Box>
   );
 }

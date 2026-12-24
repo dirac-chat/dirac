@@ -200,6 +200,11 @@ await mainViewSuite((check) => {
       true
     );
     assert.ok(decodeURIComponent(view.page.url()).includes(BRAM));
+    // Picked here: Enter starts the chat.
+    await eventually(
+      () => view.page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+      'New chat with Bram Tenfold'
+    );
   });
 
   check('its other ways out close it and lead there', { at }, async (view) => {
@@ -464,11 +469,10 @@ await mainViewSuite((check) => {
       const after = [await boxOf(card(view)), await boxOf(name)];
       assert.ok(Math.abs(after[0].height - before[0].height - 53) <= 1, 'as high as a third');
       assert.ok(Math.abs(after[1].y - before[1].y) <= 1, 'the name stays where it is');
-      assert.deepEqual(view.fetched.filter((one) => one.startsWith('red')).length, 1);
-      assert.match(
-        view.fetched.find((one) => one.startsWith('red')),
-        /width=800&height=600/
-      );
+      // Its picture, and once a look at whether the file itself moves.
+      const fetched = () => view.fetched.filter((one) => one.startsWith('red'));
+      await eventually(() => fetched().length, 2);
+      assert.match(fetched()[0], /width=800&height=600/);
 
       await close(view);
       await open(view, 'Ada Quill');
@@ -479,7 +483,7 @@ await mainViewSuite((check) => {
         path.endsWith('/capabilities')
       );
       assert.equal(capabilities.length, 1, 'the card asks no second time for them');
-      assert.equal(view.fetched.filter((one) => one.startsWith('red')).length, 1, 'one download');
+      assert.equal(fetched().length, 2, 'nothing is loaded again');
 
       // Hidden, the colors take its place and nothing moves.
       const shown = await boxOf(name);

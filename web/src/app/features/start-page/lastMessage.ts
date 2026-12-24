@@ -1,5 +1,6 @@
 import type { RoomSummary } from '../../../backend/protocol.gen';
 import { hiddenText, hidesSomething } from './hiddenText';
+import { nameInWords } from '../../utils/nameInWords';
 
 type Content = Record<string, unknown>;
 
@@ -107,5 +108,5 @@ export const lastMessage = (
   if (latest.sender === own) return `You: ${line}`;
   // In a chat with one person it is clear who wrote.
   if (room.isDirect && room.directTargets.length <= 1) return line;
-  return `${latest.senderProfile?.displayName || nameOf(latest.sender)}: ${line}`;
+  return `${nameInWords(latest.senderProfile?.displayName || nameOf(latest.sender))}: ${line}`;
 };

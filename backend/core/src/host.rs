@@ -242,6 +242,13 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         Ok(())
     }
 
+    /// Puts what is stored under `key` under `aside`, as it is, if it is
+    /// there but can never be read again, so that a new value can take its
+    /// place. False where there is none, or it only cannot be read now.
+    async fn set_aside(&self, _key: &str, _aside: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// Changes the value under `key` in one step: no other change to it, by
     /// any backend that keeps its values where this host does, comes between
     /// reading it and writing what `change` makes of it. This way of making
@@ -690,6 +697,15 @@ pub mod native {
         }
     }
 
+    /// Whether the disk itself cannot give a file back.
+    fn is_lost(error: &std::io::Error) -> bool {
+        // ERROR_CRC and ERROR_FILE_CORRUPT; EIO.
+        let codes: &[i32] = if cfg!(windows) { &[23, 1392] } else { &[5] };
+        error
+            .raw_os_error()
+            .is_some_and(|code| codes.contains(&code))
+    }
+
     async fn read_staged(path: &std::path::Path) -> Option<Vec<u8>> {
         match tokio::fs::read(path).await {
             Ok(data) => Some(data),
@@ -885,6 +901,26 @@ pub mod native {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e.to_string()),
             }
+        }
+
+        async fn set_aside(&self, key: &str, aside: &str) -> Result<bool, String> {
+            let path = self.value_path(key);
+            let readable = match std::fs::read(&path) {
+                Ok(bytes) => match self.store_key.get() {
+                    Some(store_key) => self
+                        .open_value(store_key, key, &bytes)
+                        .is_ok_and(|value| std::str::from_utf8(&value).is_ok()),
+                    // An encrypted one opens where there is a key.
+                    None => is_sealed(&bytes) || std::str::from_utf8(&bytes).is_ok(),
+                },
+                Err(error) => !is_lost(&error),
+            };
+            if readable {
+                return Ok(false);
+            }
+            std::fs::rename(&path, self.value_path(aside)).map_err(|e| e.to_string())?;
+            sync_dir(&path)?;
+            Ok(true)
         }
 
         async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
@@ -1142,7 +1178,7 @@ pub mod native {
     mod tests {
         use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
 
-        use super::{DirHost, Host, Stores, StoresSize};
+        use super::{DirHost, Host, StoreKey, Stores, StoresSize};
 
         #[tokio::test]
         async fn a_slot_s_size_is_that_of_its_logins_databases_by_kind() {
@@ -1181,6 +1217,44 @@ pub mod native {
             );
             assert_eq!(host.stores_size("other").await, Some(StoresSize::default()));
             fs::remove_dir_all(root).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_value_that_can_never_be_read_again_is_put_aside() {
+            let (key, aside) = ("settings/slot", "settings-damaged/slot");
+            for store_key in [None, Some(StoreKey::generate().unwrap())] {
+                let root = std::env::temp_dir()
+                    .join(format!("dirac-host-test-{}", crate::util::random_id()));
+                let host = DirHost::new(&root, "Dirac test");
+                let encrypted = store_key.is_some();
+                if let Some(store_key) = store_key {
+                    host.set_store_key(store_key).unwrap();
+                }
+                assert_eq!(host.set_aside(key, aside).await, Ok(false), "nothing there");
+                host.save(key, "text").await.unwrap();
+                assert_eq!(host.set_aside(key, aside).await, Ok(false));
+                let file = host.value_path(key);
+                // It may be readable later.
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+                assert_eq!(host.set_aside(key, aside).await, Ok(false));
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+                let mut bytes = fs::read(&file).unwrap();
+                *bytes.last_mut().unwrap() ^= 0x80;
+                fs::write(&file, &bytes).unwrap();
+                assert!(host.load(key).await.is_err());
+                assert_eq!(host.set_aside(key, aside).await, Ok(true));
+                assert_eq!(host.load(key).await, Ok(None));
+                assert_eq!(fs::read(host.value_path(aside)).unwrap(), bytes);
+                if encrypted {
+                    // One that is encrypted opens where the key is.
+                    host.save(key, "text").await.unwrap();
+                    let without = DirHost::new(&root, "Dirac test");
+                    assert!(without.load(key).await.is_err());
+                    assert_eq!(without.set_aside(key, aside).await, Ok(false));
+                    assert_eq!(host.load(key).await, Ok(Some("text".to_owned())));
+                }
+                fs::remove_dir_all(root).unwrap();
+            }
         }
 
         #[tokio::test]
@@ -1703,6 +1777,10 @@ pub(crate) mod flaky {
 
         async fn discard_unsaved(&self, key: &str) -> Result<(), String> {
             self.inner.discard_unsaved(key).await
+        }
+
+        async fn set_aside(&self, key: &str, aside: &str) -> Result<bool, String> {
+            self.inner.set_aside(key, aside).await
         }
 
         async fn set_media_session(

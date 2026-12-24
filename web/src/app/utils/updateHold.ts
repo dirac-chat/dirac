@@ -59,10 +59,22 @@ export const noteSendsInHand = (owner: string, inHand: boolean) => {
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
   if (!locks) return;
   if (sendingOwners.size > 0 && !releaseSending) {
+    let release = () => undefined as void;
     const held = new Promise<void>((resolve) => {
-      releaseSending = resolve;
+      release = resolve;
     });
-    locks.request(SENDING_LOCK, { mode: 'shared' }, () => held).catch(() => undefined);
+    releaseSending = release;
+    // A newer build's worker takes it from the tabs when an older worker
+    // waits for it that they no longer use (`letOlderWorkerStop`): asked for
+    // again, for as long as something is in hand.
+    const hold = () => {
+      locks
+        .request(SENDING_LOCK, { mode: 'shared' }, () => held)
+        .catch((error: unknown) => {
+          if (releaseSending === release && (error as Error)?.name === 'AbortError') hold();
+        });
+    };
+    hold();
   } else if (sendingOwners.size === 0 && releaseSending) {
     releaseSending();
     releaseSending = undefined;

@@ -15919,6 +15919,14 @@ async fn streams_opened_again_keep_what_they_showed() {
         )
         .await
         .room_id;
+    // Frank types in it further down: nothing is done in a room before the
+    // sync has brought it.
+    let rooms = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
+    ui.wait(rooms, "the room Frank made", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.unsubscribe(rooms);
     ui.request::<p::RoomJoin>(
         Some(&grace),
         JoinParams {

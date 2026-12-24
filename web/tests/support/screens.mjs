@@ -329,7 +329,8 @@ export const SCREENS = [
       'space menu': (app) => app.press(app.wide ? 'Space options' : 'More options'),
       add: then(press(/^Add to /)),
       arrange: then(async (app) => {
-        if (app.wide) await app.press('Arrange');
+        // The page is too narrow for the button of its own beside the room list.
+        if (app.desktop) await app.press('Arrange');
         else {
           await app.press('More options');
           await app.press('Arrange rooms', 'menuitem');

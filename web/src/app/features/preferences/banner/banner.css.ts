@@ -29,13 +29,6 @@ export const Face = style({
 });
 // Its name is short, and the buttons stay on its line.
 globalStyle(`${Face} + *`, { minWidth: toRem(64) });
-export const Fill = style({
-  position: 'absolute',
-  inset: 0,
-  width: '100%',
-  height: '100%',
-  objectFit: 'cover',
-});
 /**
  * The person's picture out of focus, for who has no banner. Past the edges, or
  * they would fade; drawn narrow and pulled wide, so that its colors run into

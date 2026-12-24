@@ -39,6 +39,7 @@ import { openExternalUrl } from '../../utils/desktop';
 import { copyToClipboard, selectFile } from '../../utils/dom';
 import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { personOf } from '../../utils/profilePerson';
+import { pickForNewChat } from '../new-chat/pickedHere';
 import { bannerOf, hasProfileFields, maySetBanner } from '../places/profileBanner';
 import { hasCamera } from '../verification/qr';
 import { MoreMenu } from './CardMenu';
@@ -61,6 +62,7 @@ import {
 import { useDoing } from './useDoing';
 import type { WayOut } from './useWaysOut';
 import * as css from './card.css';
+import { nameInWords } from '../../utils/nameInWords';
 
 /** What the lower half of the card asks or says in place of what it has. */
 type Asked =
@@ -210,6 +212,7 @@ export function PersonCard({
       (room) => room.isDirect && room.membership === 'joined' && room.directTargets.includes(userId)
     );
     const [chat] = chats.sort((a, b) => (b.recencyTs ?? 0) - (a.recencyTs ?? 0));
+    if (!chat) pickForNewChat(userId);
     onLeave(
       chat
         ? { to: 'room', roomId: chat.roomId }
@@ -291,7 +294,7 @@ export function PersonCard({
       const words = asked.ban ? 'Ban' : 'Kick';
       return (
         <Question
-          title={`${words} ${name} from ${roomName}?`}
+          title={`${words} ${nameInWords(name)} from ${nameInWords(roomName)}?`}
           reason="optional"
           act={words}
           onAnswer={(reason) =>
@@ -304,7 +307,7 @@ export function PersonCard({
     if (asked.t === 'report') {
       return (
         <Question
-          title={`Report ${name}?`}
+          title={`Report ${nameInWords(name)}?`}
           reason="required"
           act="Report"
           why={userReportFailure}
@@ -322,7 +325,11 @@ export function PersonCard({
     const { choice, resign } = asked;
     return (
       <Question
-        title={resign ? `Become ${choice.tag.name}?` : `Make ${name} your equal?`}
+        title={
+          resign
+            ? `Become ${nameInWords(choice.tag.name)}?`
+            : `Make ${nameInWords(name)} your equal?`
+        }
         act={`${resign ? 'Become' : 'Make'} ${choice.tag.name}`}
         tone={resign ? 'Critical' : 'Primary'}
         onAnswer={() => setRole(choice.level)}

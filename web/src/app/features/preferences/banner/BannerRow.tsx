@@ -1,7 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Icons } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
-import { BannerBox } from '../../../components/banner';
+import { BannerBox, BannerPicture } from '../../../components/banner';
 import { useAvatarMedia } from '../../../hooks/useAvatarMedia';
 import { useProfile, useSetBanner } from '../../../hooks/useProfile';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
@@ -15,28 +15,13 @@ import * as css from './banner.css';
 
 /** The account's banner as its card shows it; without one the colors that stand there. */
 function BannerFace({ who, banner }: { who: AccountSummary; banner?: string }) {
-  const media = useAvatarMedia(banner, { banner: true, eager: true });
   const picture = useAvatarMedia(who.avatarUrl, { size: 64, eager: true, enabled: !banner });
-  // The last one stays until another can be drawn.
-  const last = useRef<string>(undefined);
-  if (media.src) last.current = media.src;
-  if (!banner) last.current = undefined;
-  const shown = last.current;
   return (
     <div className={css.Face} style={{ color: colorMXID(who.account) }} data-testid="banner-face">
       {!banner && picture.src && (
         <img className={css.Blurred} src={picture.src} alt="" draggable={false} />
       )}
-      {shown && (
-        <img
-          className={css.Fill}
-          src={shown}
-          alt=""
-          draggable={false}
-          onError={media.onError}
-          data-banner
-        />
-      )}
+      <BannerPicture banner={banner} />
     </div>
   );
 }

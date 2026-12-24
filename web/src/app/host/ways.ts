@@ -234,10 +234,27 @@ export const backendRuns = (): 'app' | 'server' | 'page' => {
  * the web client, or on a page of a Dirac server the server, whose pages
  * connect to it alone so that the browser never asks the homeserver
  * (page-policy.json, `noHomeserver`). A browser tab of the desktop app
- * fetches them itself, as the app's window does.
+ * loads pictures and videos itself, as the app's window does.
  */
 export const otherSitesFetchedBy = (): 'page' | 'server' =>
   serverHostAvailable() && !desktopTabHost() ? 'server' : 'page';
+
+/**
+ * What asks another site for something a script reads (FxTwitter's answers, a
+ * linked picture to save): the browser tells that site the page's address
+ * (`Origin`), which for a browser tab of the desktop app is its secret name.
+ * So the app asks there, as a Dirac server does for its pages.
+ */
+export const otherSitesAskedBy = (): 'page' | 'server' =>
+  serverHostAvailable() ? 'server' : 'page';
+
+/**
+ * How the page has a picture of a homeserver nobody is signed in to yet:
+ * `read`, by a script, which checks it before it is shown; or `shown`, by an
+ * element alone, in a browser tab of the desktop app, whose address a script's
+ * request would tell the homeserver.
+ */
+export const signInPictures = (): 'read' | 'shown' => (desktopTabHost() ? 'shown' : 'read');
 
 /**
  * Which program keeps this page's sessions, and so what the homeserver

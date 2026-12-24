@@ -136,6 +136,8 @@ const person = (userId: string, fields: Partial<Member> = {}): Member =>
 export type WorldStart = {
   /** What the homeserver says of what it can. */
   capabilities?: JsonValue;
+  /** Where the homeserver is, for a suite that has a server for its media. */
+  homeserver?: string;
   /** The account's own picture. */
   ownPicture?: string;
   /** Another account that is logged in here. */
@@ -322,6 +324,8 @@ export class World {
 
   /** Whether what loading more brings waits for `bringLoaded`. */
   private loadedLate = false;
+
+  private readonly lateRows = new Map<string, number | null>();
 
   /** Commands refused until the suite says otherwise, with the error. */
   private readonly refused = new Map<string, Refusal>();
@@ -595,7 +599,9 @@ export class World {
     return {
       userId,
       deviceId: 'MOCKDEVICE',
-      homeserver: 'https://matrix.example.org',
+      homeserver:
+        (typeof window === 'undefined' ? undefined : window.worldStart)?.homeserver ??
+        'https://matrix.example.org',
       sync: 'running',
       refused: false,
       roomListLoaded: true,
@@ -841,6 +847,12 @@ export class World {
 
   /** Brings the open timelines of a room up to date, change by change. */
   private refresh(roomId: string) {
+    const lateness = this.lateRows.get(roomId);
+    if (lateness === undefined) this.showRows(roomId);
+    else if (lateness !== null) setTimeout(() => this.showRows(roomId), lateness);
+  }
+
+  private showRows(roomId: string) {
     this.threads.get(roomId)?.reset(this.threadsOf(roomId));
     this.timelines
       .filter(({ params }) => params.roomId === roomId)
@@ -1964,6 +1976,11 @@ export class World {
     index?.set({ ...index.get(), withheld: rooms });
   }
 
+  /** A room's timelines show what changes only so many ms later, `null`: never. */
+  delayRows(roomId: string, ms: number | null) {
+    this.lateRows.set(roomId, ms);
+  }
+
   /** Keeps back the details of a room not asked for yet, until `releaseRoom`. */
   holdRoom(roomId: string) {
     this.heldRooms.add(roomId);
@@ -2092,6 +2109,7 @@ export type WorldControl = Pick<
   | 'preview'
   | 'hold'
   | 'release'
+  | 'delayRows'
   | 'holdRoom'
   | 'lateLoaded'
   | 'bringLoaded'
@@ -2154,6 +2172,7 @@ export const controlOf = (world: World): WorldControl => ({
   preview: world.preview.bind(world),
   hold: world.hold.bind(world),
   release: world.release.bind(world),
+  delayRows: world.delayRows.bind(world),
   holdRoom: world.holdRoom.bind(world),
   lateLoaded: world.lateLoaded.bind(world),
   bringLoaded: world.bringLoaded.bind(world),

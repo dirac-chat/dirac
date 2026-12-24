@@ -1,6 +1,5 @@
-import { Box, Icon, Icons, Overlay, OverlayBackdrop, Spinner, Text, color, config } from 'folds';
+import { Box, Icon, Icons, Text, color, config } from 'folds';
 import React, { useCallback, useEffect, useState } from 'react';
-import { OverlayCenter } from '../../../components/OverlayCenter';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
@@ -17,11 +16,15 @@ import {
   redirected,
   takeSsoAttempt,
 } from './loginUtil';
+import { AuthWaiting } from '../AuthWaiting';
+import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
 import type { LoggedIn } from '../../../../backend/protocol.gen';
 
 export function LoginTokenError({ message }: { message: string }) {
   return (
     <Box
+      role="alert"
       style={{
         backgroundColor: color.Critical.Container,
         color: color.Critical.OnContainer,
@@ -57,11 +60,13 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
   // there or nowhere.
   const [attempt] = useState(() => slot ?? takeSsoAttempt());
 
+  const handOver = useHandOver();
   const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, []>(
-    useCallback(
-      () => loginWithToken(backend, account, server, token, displayName, attempt),
-      [backend, account, server, token, displayName, attempt]
-    )
+    useCallback(async () => {
+      const result = await loginWithToken(backend, account, server, token, displayName, attempt);
+      handOver(result);
+      return result;
+    }, [backend, account, server, token, displayName, attempt, handOver])
   );
 
   useEffect(() => {
@@ -73,6 +78,8 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
     loginState.status === AsyncStatus.Success ? loginState.data : undefined,
     ssoAttempt
   );
+  const pending = loginState.status !== AsyncStatus.Error && !switchFailure;
+  useSignInUnderWay(pending);
 
   return (
     <>
@@ -108,14 +115,7 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
           )}
         </>
       )}
-      <Overlay
-        open={loginState.status !== AsyncStatus.Error && !switchFailure}
-        backdrop={<OverlayBackdrop />}
-      >
-        <OverlayCenter>
-          <Spinner size="600" variant="Secondary" />
-        </OverlayCenter>
-      </Overlay>
+      {pending && <AuthWaiting label="Signing in" />}
     </>
   );
 }

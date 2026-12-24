@@ -28,6 +28,7 @@ test('every word has to be found', () => {
 
 test('only what this kind of app has is found, and the developer page only while it shows', () => {
   assert.ok(found('tray').includes('tray'));
+  assert.ok(found('menu bar').includes('tray'), 'what a Mac calls it');
   assert.ok(!found('tray', 'web').includes('tray'));
   assert.ok(!found('tray', 'ios').includes('tray'));
   assert.ok(found('short code', 'ios').includes('uniqueNames'));

@@ -61,8 +61,16 @@ export function Register() {
       </Box>
     );
   }
+  const askAgain = () => {
+    loadFlows().catch(() => undefined);
+  };
   if (flowsState.status === AsyncStatus.Error) {
-    return <AuthLayoutError message="Failed to get authentication flow information." />;
+    return (
+      <AuthLayoutError
+        message="Failed to get authentication flow information."
+        onRetry={askAgain}
+      />
+    );
   }
   if (flowsState.status !== AsyncStatus.Success) {
     return <AuthLayoutLoading message="Loading authentication flow..." />;
@@ -84,14 +92,16 @@ export function Register() {
         </Text>
       )}
       {registration.status === 'limited' && !sso && (
-        <Text style={{ color: color.Critical.Main }} size="T300">
-          {`Too many attempts to register. ${tryAgainIn(registration.retryAfterMs)}`}
-        </Text>
+        <AuthLayoutError
+          message={`Too many attempts to register. ${tryAgainIn(registration.retryAfterMs)}`}
+          onRetry={askAgain}
+        />
       )}
       {registration.status === 'invalid' && !sso && (
-        <Text style={{ color: color.Critical.Main }} size="T300">
-          Invalid Request! Failed to get any registration options.
-        </Text>
+        <AuthLayoutError
+          message="Invalid Request! Failed to get any registration options."
+          onRetry={askAgain}
+        />
       )}
       {open &&
         (supportedFlows.length === 0 ? (
@@ -107,10 +117,7 @@ export function Register() {
             defaultRegisterToken={registerSearchParams.token}
           />
         ))}
-      {open &&
-        supportedFlows.length > 0 &&
-        sso &&
-        <OrDivider />}
+      {open && supportedFlows.length > 0 && sso && <OrDivider />}
       {sso && ssoReturn(backend.capabilities) === 'backend' && (
         <BrowserSSOLogin
           providers={sso.providers.length > 0 ? sso.providers : undefined}

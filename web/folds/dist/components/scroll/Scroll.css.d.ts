@@ -95,14 +95,14 @@ export declare const Scroll: import("@vanilla-extract/recipes").RuntimeFn<{
     };
     direction: {
         Horizontal: {
-            overflowX: "scroll";
+            overflowX: "auto";
         };
         Vertical: {
             overflowY: "auto";
             scrollbarGutter: "stable";
         };
         Both: {
-            overflow: "scroll";
+            overflow: "auto";
         };
     };
 }>;

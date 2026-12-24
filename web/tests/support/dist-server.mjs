@@ -31,10 +31,14 @@ const TYPES = {
 /** Element Call's folder in the build. */
 const ELEMENT_CALL = '/public/element-call/';
 
-/** Starts the server on 127.0.0.1 and answers with a function that stops it. */
-export const serveDist = async (dir, port) => {
+/**
+ * Starts the server on 127.0.0.1 and answers with a function that stops it.
+ * `heard`, when given, gets every request it answers.
+ */
+export const serveDist = async (dir, port, heard = undefined) => {
   const rules = readFileSync(join(dir, '_headers'), 'utf8');
   const server = http.createServer((request, response) => {
+    heard?.(request);
     const path = decodeURIComponent(new URL(request.url, 'http://host').pathname);
     effectiveHeaders(rules, path).forEach((value, name) => response.setHeader(name, value));
     const file = normalize(join(dir, path));

@@ -286,6 +286,29 @@ await mainViewSuite((check) => {
   );
 
   check(
+    'an address alone starts no chat by Enter; whoever is picked then has the keys',
+    { at: `${PAGE}?userId=${encodeURIComponent(FERN)}` },
+    async (view) => {
+      const { page } = view;
+      await introduce(view);
+      await card(view).getByText(FERN).waitFor();
+      await focused(view, page.getByRole('heading', { name: 'New chat' }), 'the title is first');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      assert.deepEqual(await view.asked('room.create'), []);
+      assert.equal(await card(view).count(), 1);
+
+      await view.button('Someone else').click();
+      await field(view).fill(FERN);
+      await field(view).press('Enter');
+      await focused(view, card(view), 'the keys are on the card');
+      await page.keyboard.press('Enter');
+      await eventually(async () => (await view.asked('room.create')).length, 1);
+    }
+  );
+
+  check(
     'while the rooms still load no second chat is made with someone',
     { at: `${PAGE}?userId=${encodeURIComponent(FERN)}` },
     async (view) => {

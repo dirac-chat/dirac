@@ -109,7 +109,7 @@ function DeviceRow({
       }
       title={
         <>
-          {name}{' '}
+          <bdi>{name}</bdi>{' '}
           {device.current && (
             <Badge as="span" variant="Secondary" fill="Soft" size="400" radii="300">
               <Text as="span" size="L400">

@@ -36,6 +36,14 @@ export const useCreateIO = (): CreateIO => {
       read: homeserverStateReader(command),
       write: (roomId, type, stateKey, content) =>
         command('room.setState', { roomId, type, stateKey, content: content as JsonValue }),
+      writeNew: (roomId, type, content) =>
+        command('raw.request', {
+          method: 'PUT',
+          path: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/${encodeURIComponent(
+            type
+          )}/`,
+          body: content as JsonValue,
+        }),
       via: (roomId) => command('room.via', { roomId }),
       create: (request) => command('room.create', { request }),
       arrived: (roomId) => {

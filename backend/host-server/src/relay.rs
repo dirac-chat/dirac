@@ -25,7 +25,7 @@
 //! the request.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -162,7 +162,7 @@ fn origin_of(url: &url::Url) -> Option<String> {
 
 /// Where an SFU is: its origin, and the path it is under there, which many
 /// share with other services (`/livekit/sfu`), empty at the root.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Sfu {
     origin: String,
     base: String,
@@ -195,16 +195,40 @@ impl Sfu {
     }
 }
 
+/// How many SFUs are kept, far more than one's calls use at a time, and the
+/// longest address of one.
+const SFUS_KEPT: usize = 256;
+const MAX_SFU_ADDRESS: usize = 2048;
+
+/// The SFUs learned last, the latest at the end. One that is forgotten is
+/// learned again with the next token for it.
+#[derive(Default)]
+struct Sfus(VecDeque<Sfu>);
+
+impl Sfus {
+    fn learn(&mut self, sfu: Sfu) {
+        self.0.retain(|known| *known != sfu);
+        if self.0.len() == SFUS_KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back(sfu);
+    }
+
+    fn any(&self, is: impl Fn(&Sfu) -> bool) -> bool {
+        self.0.iter().any(is)
+    }
+}
+
 pub struct Relay {
     /// For addresses that passed the checks, private ones included.
     open: reqwest::Client,
     /// For the rest: reaches public addresses only.
     public: reqwest::Client,
-    /// The SFUs that token answers passed on here named.
-    sfus: Mutex<HashSet<Sfu>>,
-    /// Of those, the ones the account's own call services named, which may
+    /// The SFUs that token answers of other call services named.
+    sfus: Mutex<Sfus>,
+    /// The ones the account's own call services named, which may
     /// be on a private address.
-    own_sfus: Mutex<HashSet<Sfu>>,
+    own_sfus: Mutex<Sfus>,
     /// Each account's own call services, by origin, and when they were
     /// asked.
     own_services: Mutex<HashMap<String, (Instant, HashSet<String>)>>,
@@ -292,8 +316,10 @@ impl Relay {
     /// Whether an SFU a token answer named has what `is` asks for, and if so
     /// whether one the account's own call services named has.
     fn sfu(&self, is: impl Fn(&Sfu) -> bool) -> Option<bool> {
-        let known = self.sfus.lock().unwrap().iter().any(&is);
-        known.then(|| self.own_sfus.lock().unwrap().iter().any(&is))
+        if self.own_sfus.lock().unwrap().any(&is) {
+            return Some(true);
+        }
+        self.sfus.lock().unwrap().any(&is).then_some(false)
     }
 
     /// Learns the SFU a token answer names (`url`), as one of the account's
@@ -305,6 +331,7 @@ impl Relay {
         let Some(sfu) = answer
             .get("url")
             .and_then(|url| url.as_str())
+            .filter(|url| url.len() <= MAX_SFU_ADDRESS)
             .and_then(|url| url::Url::parse(url).ok())
             .as_ref()
             .and_then(Sfu::of)
@@ -312,9 +339,10 @@ impl Relay {
             return;
         };
         if own {
-            self.own_sfus.lock().unwrap().insert(sfu.clone());
+            self.own_sfus.lock().unwrap().learn(sfu);
+        } else {
+            self.sfus.lock().unwrap().learn(sfu);
         }
-        self.sfus.lock().unwrap().insert(sfu);
     }
 
     /// Whether `ip`, an address a request names itself, may be reached.
@@ -611,9 +639,37 @@ mod tests {
         );
         relay.learn_sfu(br#"{"url":"javascript:alert(1)"}"#, true);
         relay.learn_sfu(b"not json", true);
-        assert_eq!(relay.sfus.lock().unwrap().len(), 1);
+        assert_eq!(relay.sfus.lock().unwrap().0.len(), 1);
         relay.learn_sfu(br#"{"url":"ws://10.0.0.7:7880"}"#, true);
         assert_eq!(asked(&relay, "ws://10.0.0.7:7880/rtc"), Some(true));
+    }
+
+    #[test]
+    fn the_sfus_learned_last_are_kept_and_no_more() {
+        let relay = Relay::new(false).unwrap();
+        relay.learn_sfu(br#"{"url":"wss://own.example.org"}"#, true);
+        let named = |n: usize| format!(r#"{{"url":"wss://sfu{n}.example.org"}}"#);
+        for n in 0..1000 {
+            relay.learn_sfu(named(n).as_bytes(), false);
+            // One in use is named again and again.
+            relay.learn_sfu(named(0).as_bytes(), false);
+        }
+        assert_eq!(relay.sfus.lock().unwrap().0.len(), SFUS_KEPT);
+        for (url, known) in [
+            ("https://sfu999.example.org/rtc", Some(false)),
+            ("https://sfu0.example.org/rtc", Some(false)),
+            ("https://sfu1.example.org/rtc", None),
+            ("https://own.example.org/rtc", Some(true)),
+        ] {
+            assert_eq!(asked(&relay, url), known, "{url}");
+        }
+        let long = format!(
+            r#"{{"url":"wss://long.example.org/{}"}}"#,
+            "a".repeat(MAX_SFU_ADDRESS)
+        );
+        relay.learn_sfu(long.as_bytes(), false);
+        assert_eq!(asked(&relay, "https://long.example.org/rtc"), None);
+        assert_eq!(relay.sfus.lock().unwrap().0.len(), SFUS_KEPT);
     }
 
     #[test]
@@ -651,7 +707,7 @@ mod tests {
                 assert_eq!(asked(&relay, &url), None, "{named} {path}");
             }
             // The regions are asked for, never signaled with.
-            let sfu = relay.sfus.lock().unwrap().iter().next().unwrap().clone();
+            let sfu = relay.own_sfus.lock().unwrap().0.front().unwrap().clone();
             assert!(!sfu.signals_at("https://example.org:443", "/settings/regions"));
         }
         // Another service's word for a place beside an own SFU makes that

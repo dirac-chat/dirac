@@ -10,6 +10,7 @@ import { leftOversAtom, setLeftOverAtom } from './leftOvers';
 import { useCreateIO } from './useCreateIO';
 import { Reach } from '../space-rooms/page.css';
 import * as css from './create.css';
+import { nameInWords } from '../../utils/nameInWords';
 
 /** What is to be done, and why it failed, with the way to try it again. */
 function Line({
@@ -44,7 +45,7 @@ function Line({
 /** Says what is still to be done for a room that was made, and does it when asked. */
 export function LeftOverNotice({
   left,
-  subject = `“${left.name}”`,
+  subject = `“${nameInWords(left.name)}”`,
   space,
   className,
 }: {

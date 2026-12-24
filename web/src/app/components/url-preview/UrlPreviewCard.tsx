@@ -588,9 +588,8 @@ function YouTubeFacade({
         src={`https://www.youtube-nocookie.com/embed/${videoId}?${params.toString()}`}
         title={title}
         // YouTube's player refuses to start (error 153) without the page's
-        // origin as its referrer, which a Dirac server's page withholds from
-        // every other request (Referrer-Policy: same-origin): it gets the
-        // origin alone, as the desktop window and the web app give it.
+        // origin as its referrer, which the client withholds from every other
+        // request (Referrer-Policy: same-origin): it gets the origin alone.
         referrerPolicy="strict-origin-when-cross-origin"
         loading="lazy"
         style={{

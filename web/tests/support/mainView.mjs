@@ -501,13 +501,16 @@ export async function mainViewSuite(define) {
       }, world);
       const page = await context.newPage();
       const view = new MainView(context, page);
-      await context.route('**/_matrix/client/v1/media/**', (route) => {
-        const { pathname, search } = new URL(route.request().url());
-        const id = pathname.split('/').at(-1);
-        view.fetched.push(id + search);
-        const body = view.pictures[id];
-        return body ? route.fulfill({ body }) : route.fulfill({ status: 404, body: '{}' });
-      });
+      // A suite with a server of its own for media asks that.
+      if (!start.homeserver) {
+        await context.route('**/_matrix/client/v1/media/**', (route) => {
+          const { pathname, search } = new URL(route.request().url());
+          const id = pathname.split('/').at(-1);
+          view.fetched.push(id + search);
+          const body = view.pictures[id];
+          return body ? route.fulfill({ body }) : route.fulfill({ status: 404, body: '{}' });
+        });
+      }
       view.pictures = { ...pictures };
       const started = Date.now();
       try {

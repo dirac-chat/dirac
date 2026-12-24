@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   fxTwitterApiUrl,
+  fxTwitterAskerNote,
   getPreviewUrl,
   getTwitterProfileHandle,
   getTwitterStatusApiUrl,
@@ -139,15 +140,16 @@ test('unrelated hosts, lookalike domains, invalid URLs, and non-web schemes stay
   });
 });
 
-// A page marked as served by a Dirac server, for the length of `run`.
-function onServedPage(run: () => void) {
+// A page marked as served by a Dirac server, or by the desktop app, for the
+// length of `run`.
+function onServedPage(run: () => void, mark = 'server') {
   const page = globalThis as { document?: unknown; location?: unknown };
   const before = page.document;
   const beforeLocation = page.location;
   page.location = { origin: 'https://dirac.example.org' };
   page.document = {
     querySelector: (selector: string) =>
-      selector === 'meta[name="dirac-host"]' ? { getAttribute: () => 'server' } : null,
+      selector === 'meta[name="dirac-host"]' ? { getAttribute: () => mark } : null,
   };
   try {
     run();
@@ -186,6 +188,15 @@ test('a page of a Dirac server asks its own server for tweets and their media', 
       'not an address',
     ].forEach((elsewhere) => assert.equal(tweetMediaUrl(elsewhere), elsewhere, elsewhere));
   });
+});
+
+test('a browser tab of the desktop app asks the app for tweets, and loads their media itself', () => {
+  const photo = 'https://pbs.twimg.com/media/sample.jpg?name=orig';
+  onServedPage(() => {
+    assert.equal(fxTwitterApiUrl('/someone'), '/_dirac/tweets/api/someone');
+    assert.equal(tweetMediaUrl(photo), photo);
+    assert.equal(fxTwitterAskerNote(), null);
+  }, 'desktop');
 });
 
 test("only X's own media hosts count as a tweet's media", () => {

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
+import { movingGif } from './support/movingPictures.mjs';
 
 // A bundled engine by name, or an installed browser by channel. The profile is
 // a fresh one on disk: a browser's own throwaway context is a private session,
@@ -20,6 +21,15 @@ const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
 const graphic = await readFile(new URL('./fixtures/pack-media/small.png', import.meta.url));
 const animation = await readFile(new URL('./fixtures/pack-media/animation.gif', import.meta.url));
+const largeMoving = movingGif({
+  width: 90,
+  height: 90,
+  colors: [
+    [230, 30, 30],
+    [30, 40, 230],
+  ],
+  padding: 3 * 1024 * 1024,
+});
 const base = process.env.AVATAR_TEST_URL ?? 'http://127.0.0.1:8087';
 // One red pixel.
 const bmp = Buffer.alloc(58);
@@ -59,6 +69,10 @@ await context.route('**/_matrix/**', async (route) => {
   }
   if (url.pathname.endsWith('/oversize')) {
     await route.fulfill({ contentType: 'image/png', body: Buffer.alloc(2 * 1024 * 1024 + 1) });
+    return;
+  }
+  if (url.pathname.endsWith('/large-moving')) {
+    await route.fulfill({ contentType: 'image/gif', body: largeMoving });
     return;
   }
   if (url.pathname.endsWith('/animated')) {
@@ -142,7 +156,14 @@ try {
     'authentication errors never try an anonymous/static bypass'
   );
   await assert.rejects(run('load', 'mxc://server/oversize'));
-  await assert.rejects(run('load', 'mxc://server/animated', { animated: false }));
+  // Some homeservers send the file itself for a preview, also when a still one
+  // is asked for: its first frame stands for the picture then.
+  const frame = await run('load', 'mxc://server/animated', { animated: false });
+  assert.ok(frame > 0 && frame < animation.length, `the first frame has ${frame} bytes`);
+  const before = requests.length;
+  const large = await run('load', 'mxc://server/large-moving');
+  assert.ok(large > 0 && large < 100_000, `the first frame has ${large} bytes`);
+  assert.equal(requests.length - before, 1, 'one request');
   await run('load', 'mxc://server/corrupt-network');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await run('mount', 1, 'mxc://server/reduced');

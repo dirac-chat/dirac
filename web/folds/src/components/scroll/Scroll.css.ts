@@ -135,18 +135,19 @@ export const Scroll = recipe({
         },
       },
     },
+    // A bar is there only when there is something to scroll: some systems draw
+    // an empty one of their own.
     direction: {
       Horizontal: {
-        overflowX: "scroll",
+        overflowX: "auto",
       },
-      // Room for the bar is always kept, and the bar is there only when there is
-      // something to scroll: some systems draw an empty one of their own.
+      // Room for the bar is always kept: a list does not get narrower as it grows.
       Vertical: {
         overflowY: "auto",
         scrollbarGutter: "stable",
       },
       Both: {
-        overflow: "scroll",
+        overflow: "auto",
       },
     },
   },

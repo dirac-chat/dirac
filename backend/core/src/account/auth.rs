@@ -2010,6 +2010,7 @@ async fn erase_stored(
         for key in [
             super::settings::record_key(slot),
             super::settings::aside_key(slot),
+            super::settings::damaged_key(slot),
         ] {
             host.remove(&key)
                 .await
@@ -2832,7 +2833,7 @@ impl Inner {
         };
         // Where discovery led, `.well-known` included.
         #[cfg(not(target_family = "wasm"))]
-        crate::transport::check(probe.homeserver().as_str())?;
+        crate::transport::check_found(server, &probe.homeserver())?;
 
         let versions = probe
             .supported_versions()

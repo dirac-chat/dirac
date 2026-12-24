@@ -179,7 +179,10 @@ globalStyle(`${messageText} ${':is(sup, sub) '.repeat(3).trim()}`, {
 });
 // Other clients write bold as `b` or `strong`: both show the same in a message.
 // The name before an emote's words is Dirac's own, and less heavy.
-globalStyle(`${messageText} b:not([data-emote-name])`, { fontWeight: 'bolder' });
+globalStyle(`${messageText} b:not([data-emote-name])`, {
+  fontWeight: 'bolder',
+  unicodeBidi: 'normal',
+});
 
 export const MessageTextBody = recipe({
   base: [messageText],

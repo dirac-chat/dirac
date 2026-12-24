@@ -1,15 +1,17 @@
 import React, { useCallback, useState } from 'react';
-import { Button, Overlay, OverlayBackdrop, Spinner, Text } from 'folds';
+import { Button, Text } from 'folds';
 import { LoggedIn, QrLoginSupport } from '../../../../backend/protocol.gen';
 import { useStreamValue } from '../../../../backend/hooks';
 import { useAppBackend } from '../../../components/BackendLoader';
-import { OverlayCenter } from '../../../components/OverlayCenter';
 import { QrSignInDialog } from '../../../features/qr-sign-in/QrSignInDialog';
 import { shownQrLogin } from '../../../features/qr-sign-in/qrSignIn';
 import { useQrAttempt } from '../../../features/qr-sign-in/useQrAttempt';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { useServerInfo } from '../../../hooks/useServerInfo';
+import { AuthWaiting } from '../AuthWaiting';
+import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
 import { LoginTokenError } from './TokenLogin';
 import { LoginFailure, loginWithQr, useLoginComplete } from './loginUtil';
 
@@ -81,14 +83,21 @@ export function QrLogin({ support, canScan }: { support: QrLoginSupport; canScan
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<LoggedIn>();
   const switchFailure = useLoginComplete(done);
-  const finish = useCallback((result: LoggedIn) => {
-    // The phone's page gives its place in the history back before the app
-    // takes the sign-in pages'.
-    navigateAfterModalHistory(() => {
-      setOpen(false);
-      setDone(result);
-    });
-  }, []);
+  const pending = !!done && !switchFailure;
+  const otherUnderWay = useSignInUnderWay(pending);
+  const handOver = useHandOver();
+  const finish = useCallback(
+    (result: LoggedIn) => {
+      if (handOver(result)) return;
+      // The phone's page gives its place in the history back before the app
+      // takes the sign-in pages'.
+      navigateAfterModalHistory(() => {
+        setOpen(false);
+        setDone(result);
+      });
+    },
+    [handOver]
+  );
   return (
     <>
       <Button
@@ -96,6 +105,7 @@ export function QrLogin({ support, canScan }: { support: QrLoginSupport; canScan
         fill="Soft"
         size="500"
         outlined
+        disabled={pending || otherUnderWay}
         onClick={() => {
           setDone(undefined);
           setOpen(true);
@@ -115,11 +125,7 @@ export function QrLogin({ support, canScan }: { support: QrLoginSupport; canScan
           onClose={() => setOpen(false)}
         />
       )}
-      <Overlay open={!!done && !switchFailure} backdrop={<OverlayBackdrop />}>
-        <OverlayCenter>
-          <Spinner variant="Secondary" size="600" />
-        </OverlayCenter>
-      </Overlay>
+      {pending && <AuthWaiting label="Signing in" />}
     </>
   );
 }

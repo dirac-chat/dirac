@@ -1,19 +1,13 @@
-import React, { ChangeEventHandler, Fragment, useCallback, useEffect, useRef } from 'react';
+import React, {
+  ChangeEventHandler,
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Box,
-  Button,
-  Checkbox,
-  Dialog,
-  Input,
-  Overlay,
-  OverlayBackdrop,
-  Spinner,
-  Text,
-  color,
-  config,
-} from 'folds';
-import { OverlayCenter } from '../../../components/OverlayCenter';
+import { Box, Button, Checkbox, Dialog, Input, Text, color, config } from 'folds';
 import { PasswordInput } from '../../../components/password-input';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
@@ -25,8 +19,9 @@ import { REGISTER_STAGES, UiaQuestionOverlay, UiaStep, useUia } from '../../../c
 import { TERMS_UNAVAILABLE, termsConsent, termsPolicies } from '../../../components/uia/terms';
 import type { JsonValue, Registered, UiaAnswer, UiaAsk } from '../../../../backend/protocol.gen';
 import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
+import { AuthWaiting } from '../AuthWaiting';
 import { useAuthFlow } from '../authFlow';
-import { pendingAccountUsed, usablePendingAccount, useLoginComplete } from '../login/loginUtil';
+import { pendingAccountUsed, slotToSendOn, useLoginComplete } from '../login/loginUtil';
 import { runOnSlot } from '../addAccountAttempt';
 import {
   RegisterError,
@@ -37,6 +32,10 @@ import {
 import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerificationState';
 import { useKeptFields } from '../keptFields';
+import { useLeaveAddress } from '../useLeaveAddress';
+import { useHandOver } from '../leftLogin';
+import { useSignInUnderWay } from '../signInUnderWay';
+import { useSentFrom } from '../useSentFrom';
 import { useServerPending } from '../../../hooks/useAuthServer';
 
 const TOKEN = 'm.login.registration_token';
@@ -75,6 +74,9 @@ const pickStages = (flows: string[][], formData: FormData): string[] => {
   return picked;
 };
 
+/** What a link to the page fills in. */
+const GIVEN = ['username', 'email', 'token'];
+
 type PasswordRegisterFormProps = {
   flows: string[][];
   params: { [key in string]: JsonValue };
@@ -103,6 +105,7 @@ export function PasswordRegisterForm({
   const { policies } = terms;
   const shownTerms = termsConsent(terms);
 
+  const handOver = useHandOver();
   const [registerState, register] = useAsyncCallback<
     Registered | undefined,
     RegisterFailure,
@@ -125,7 +128,7 @@ export function PasswordRegisterForm({
           return undefined;
         };
         try {
-          const target = await usablePendingAccount(backend, account, server);
+          const target = await slotToSendOn(backend, account, server);
           const registered = await runOnSlot(
             backend,
             target,
@@ -158,12 +161,13 @@ export function PasswordRegisterForm({
             accountSignedIn(registered.account);
             markSignIn(registered.account, registered.deviceId);
           }
+          if (registered.signedIn) handOver(registered);
           return registered;
         } catch (error) {
           throw toRegisterFailure(error);
         }
       },
-      [run, backend, server, account, displayName, flows, language]
+      [run, backend, server, account, displayName, flows, language, handOver]
     )
   );
   const registerError =
@@ -178,6 +182,8 @@ export function PasswordRegisterForm({
   const registerPending =
     registerState.status === AsyncStatus.Loading ||
     (registered !== undefined && (!registered.signedIn || !switchFailure));
+  const letGoOfFocus = useSentFrom(registerPending);
+  const otherUnderWay = useSignInUnderWay(registerPending);
   // Synchronous guard for rapid double-taps or keyboard submits before
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
   const submittingRef = useRef(false);
@@ -197,14 +203,17 @@ export function PasswordRegisterForm({
     );
   }, [registered, navigate, server, loginPath]);
 
+  /** The form was sent with two passwords that are not the same. */
+  const [passwordsDiffer, setPasswordsDiffer] = useState(false);
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
+  useLeaveAddress(GIVEN);
   // The homeserver shown is not found yet: nothing is sent.
   const serverPending = useServerPending();
 
   const handleSubmit: ChangeEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (submittingRef.current || registerPending || serverPending) return;
+    if (submittingRef.current || registerPending || serverPending || otherUnderWay) return;
     const {
       usernameInput,
       passwordInput,
@@ -215,14 +224,17 @@ export function PasswordRegisterForm({
     } = evt.target as HTMLFormElement & RegisterFormInputs;
     const username = usernameInput.value.trim();
     const password = passwordInput.value;
-    if (password !== confirmPasswordInput.value) return;
+    const differs = password !== confirmPasswordInput.value;
+    setPasswordsDiffer(differs);
+    if (differs) {
+      confirmPasswordInput.focus();
+      return;
+    }
     if (!username) {
       usernameInput.focus();
       return;
     }
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
+    letGoOfFocus();
     submittingRef.current = true;
     register({
       username,
@@ -253,6 +265,8 @@ export function PasswordRegisterForm({
             name="usernameInput"
             id="auth-usernameInput"
             autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
             size="500"
             disabled={registerPending}
             outlined
@@ -323,6 +337,7 @@ export function PasswordRegisterForm({
                   outlined
                   required
                 />
+                {passwordsDiffer && !match && <FieldError message="The passwords do not match." />}
               </Box>
             </>
           )}
@@ -338,6 +353,8 @@ export function PasswordRegisterForm({
               name="tokenInput"
               id="auth-tokenInput"
               autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
               size="500"
               disabled={registerPending}
               required={requiresStage(flows, TOKEN)}
@@ -402,7 +419,7 @@ export function PasswordRegisterForm({
           variant="Primary"
           size="500"
           type="submit"
-          disabled={registerPending || serverPending}
+          disabled={registerPending || serverPending || otherUnderWay}
         >
           <Text as="span" size="B500">
             Register
@@ -422,13 +439,7 @@ export function PasswordRegisterForm({
           </Dialog>
         </UiaQuestionOverlay>
       )}
-      {registerPending && !question && (
-        <Overlay open backdrop={<OverlayBackdrop />}>
-          <OverlayCenter>
-            <Spinner variant="Secondary" size="600" />
-          </OverlayCenter>
-        </Overlay>
-      )}
+      {registerPending && !question && <AuthWaiting label="Creating your account" />}
     </>
   );
 }

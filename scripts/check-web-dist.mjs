@@ -3,7 +3,8 @@
 // be under the limit Cloudflare Workers puts on one file, and the headers file
 // must keep other sites from showing the client in a frame of theirs, where a
 // page could trick the user into clicking in it, while the client may still
-// frame Element Call from its own origin. When all is well, prints the
+// frame Element Call from its own origin, and send the client's page so that
+// no window that opened it keeps a hold of it. When all is well, prints the
 // largest files, so growth shows in the build log before it fails.
 //
 //   node scripts/check-web-dist.mjs [directory]
@@ -45,6 +46,19 @@ export const REQUIRED_HEADERS = [
     ],
   },
   {
+    // Where single sign-on in a window of its own ends: the client's page
+    // keeps its hold of that window.
+    what: 'the return from single sign-on',
+    paths: ['/sso-return.html', '/sso-return'],
+    headers: [
+      ['Content-Security-Policy', APP_CSP],
+      ...servedHeaders('app').map(([name, value]) => [
+        name,
+        name === 'Cross-Origin-Opener-Policy' ? undefined : value,
+      ]),
+    ],
+  },
+  {
     // Every other page, which no page may frame.
     what: 'the client',
     paths: [
@@ -65,7 +79,8 @@ export const REQUIRED_HEADERS = [
 
 /**
  * Why a Cloudflare `_headers` file does not send each path what it must be
- * sent with (each header exactly so, nothing joined to it), or nothing when
+ * sent with (each header exactly so, nothing joined to it, and none where it
+ * must not be sent), or nothing when
  * it does.
  */
 export function headersProblem(text) {
@@ -78,7 +93,7 @@ export function headersProblem(text) {
         .map(
           ([name, value]) =>
             `${path} (${what}) is sent ${name}: ${sent.get(name.toLowerCase()) ?? '(nothing)'}, ` +
-            `not ${value}.`
+            `not ${value ?? '(nothing)'}.`
         );
     })
   );

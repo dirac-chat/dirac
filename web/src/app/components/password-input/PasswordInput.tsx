@@ -13,6 +13,9 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
       <UseStateProvider initial={false}>
         {(visible, setVisible) => (
           <Input
+            // While it is shown, it is a field of text like others.
+            autoCapitalize="none"
+            spellCheck={false}
             {...props}
             ref={ref}
             style={{ paddingRight, ...style }}
