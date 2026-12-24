@@ -442,7 +442,7 @@ const run = async () => {
 
   // A message is begun, then one edit is left for another, and that one is
   // canceled: the message is back in the box, and the edit left open waits
-  // while it is written to its end.
+  // while it is written to its end, with a line that offers to go on with it.
   await tap(composer);
   await eventually(keyboardShown, { timeout: 10_000 });
   await shell('input text "Dear%s"');
@@ -456,6 +456,8 @@ const run = async () => {
   await tap(page.getByRole('button', { name: 'Cancel editing', exact: true }));
   await isEdited.waitFor({ state: 'detached', ...PATIENCE });
   await holds('Dear');
+  const goOn = page.getByRole('button', { name: 'Continue Editing', exact: true });
+  await goOn.waitFor(PATIENCE);
   await sleep(2_000);
   assert.equal(await isEdited.count(), 0, 'the edit took the place of a message begun');
   if (!(await keyboardShown())) await keyboardUp();
@@ -474,19 +476,22 @@ const run = async () => {
   await sleep(1_000);
   assert.equal(await composerFocused(), true, 'the box lost the keyboard');
   assert.equal(await isEdited.count(), 0, 'the edit opened in the box still in use');
-  // Left: a tap beside it, with the keyboard away.
+  // Nor once it is left, by a tap beside it with the keyboard away: only by the line.
   if (await keyboardShown()) {
     await shell('input keyevent KEYCODE_BACK');
     await sleep(700);
   }
   await tap(rowOf(written));
+  await sleep(2_000);
+  assert.equal(await isEdited.count(), 0, 'the edit opened by itself');
+  await tap(goOn);
   await isEdited.waitFor(PATIENCE);
   await holds(`${OIL} tonight please`);
   await capture('edit-opens-later');
   await tap(send);
   await eventually(async () => (await editOf(oil)) === `${OIL} tonight please`, PATIENCE);
   assert.equal(await editOf(wick), undefined);
-  console.log('EDIT kept back while a message was written, and open once the box was left');
+  console.log('EDIT kept back while a message was written, and open once asked for');
 };
 
 let failed = false;

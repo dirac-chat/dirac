@@ -112,7 +112,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Copy Text" and "Select Text" give the text of a message as it shows: lists with their numbers and marks, quotes, code, tables column by column, and no empty line at the end.
 - A name that runs from the right keeps to its own place in a sentence, and the words after it run their own way: in the lines about the room, who is typing or reacted, questions, notices and notifications.
 - A line stands between a reaction made of words and how many gave it. A reaction without any text says "No text"; it showed only a number.
-- An edit you leave open is kept like a draft: go to another room, a thread or a search result, or reload, and the message is open again with what you wrote. It was lost without a word. If the message was deleted or can no longer be edited meanwhile, Dirac says so and puts your words into the message box, and it says so when the message was changed.
+- An edit you leave open is kept like a draft: go to another room, a thread or a search result, or reload, and the message is open again with what you wrote. It was lost without a word. What you type goes into the message box until you go into the edit yourself, with the up arrow or a press on it. Where the edit does not open by itself, the message box says "Unfinished edit" and "Continue Editing" opens it. If the message was deleted or can no longer be edited meanwhile, Dirac says so and puts your words into the message box, and it says so when the message was changed.
 
 ### Everything else
 

@@ -16,8 +16,9 @@ import { mobileOrTablet } from '../utils/user-agent';
 export type RoomOnScreen = {
   account: string;
   roomId: string;
-  /** The key of the address the view was drawn for. */
+  /** The address the view was drawn for: its key, which one that was typed lacks, and its path. */
   locationKey: string;
+  path: string;
   element: HTMLElement;
   /** Whether an address names this room. */
   isNamedBy: (roomIdOrAlias: string) => boolean;
@@ -54,10 +55,11 @@ const isLeft = (view: RoomOnScreen): boolean => {
     if (choice.roomId !== undefined && choice.roomId !== view.roomId) return true;
   }
   const next = source?.state.navigation.location ?? source?.state.location;
-  // Drawn for the address there is: never left.
-  if (!next || next.key === view.locationKey) return false;
+  if (!next) return false;
   const base = source?.basename?.replace(/\/+$/, '') ?? '';
   const path = next.pathname.startsWith(base) ? next.pathname.slice(base.length) : next.pathname;
+  // Drawn for the address there is: never left.
+  if (next.key === view.locationKey && path === view.path) return false;
   // Every address of a room has this form, in Home too.
   const named = matchPath(SPACE_ROOM_PATH, path)?.params.roomIdOrAlias;
   if (named === undefined) return true;

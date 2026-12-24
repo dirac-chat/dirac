@@ -92,6 +92,7 @@ test('the room that is left', async (t) => {
       account,
       roomId,
       locationKey,
+      path: router.state.location.pathname.slice('/app'.length),
       element: element as unknown as HTMLElement,
       isNamedBy: (named) => named === roomId || named === `#alias-of-${roomId}`,
       type: (text) => {
@@ -132,6 +133,19 @@ test('the room that is left', async (t) => {
       one.hide();
     }
   );
+
+  await t.test('an address without a key of its own after another', () => {
+    router.state.location = address('/app/home/!one:x/', 'default');
+    const one = show('@me:x', '!one:x', 'default');
+    router.state.navigation = { location: address('/app/home/!two:x/', 'default') };
+    router.tell();
+    assert.equal(one.element.inert, true);
+    router.state.navigation = {};
+    router.tell();
+    assert.equal(one.element.inert, false);
+    one.hide();
+    router.state.location = address('/app/home/!one:x/', 'one');
+  });
 
   await t.test('a room chosen whose address is looked up', async () => {
     const one = show('@me:x', '!one:x', 'one');
