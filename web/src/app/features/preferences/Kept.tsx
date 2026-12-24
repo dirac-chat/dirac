@@ -35,7 +35,7 @@ function Said({
   return (
     <div className={css.Notice}>
       <Icon src={icon} size="100" />
-      <div className={css.NoticeText}>
+      <div className={css.NoticeWords}>
         <Text size="T300">{text}</Text>
         {note && (
           <Text size="T200" priority="300">

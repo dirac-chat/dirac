@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import * as page from '../../../features/explore-rooms/explore.css';
+import { noticeWords } from '../../../features/preferences/rows.css';
 import { BUTTON, GROUP_HEADING, LINE_DISTANCE } from '../../../styles/listMeasure';
 
 /*
@@ -62,7 +63,7 @@ export const Notice = style({
   },
 });
 export const NoticeWords = style({
-  flex: `1 1 min(${toRem(220)}, 70%)`,
+  flex: noticeWords,
   minWidth: 0,
   overflowWrap: 'anywhere',
 });

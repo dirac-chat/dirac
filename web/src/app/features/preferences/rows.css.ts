@@ -203,8 +203,14 @@ export const State = style({
   },
 });
 
-// Buttons go below the words where there is no room beside them.
-export const NoticeText = style({ flex: `1 1 min(${toRem(220)}, 70%)`, minWidth: 0 });
+/**
+ * The least width of a notice's words with its button beside them: one goes
+ * below them only with letters larger than usual.
+ */
+export const noticeWords = `1 1 min(${toRem(140)}, 70%)`;
+export const NoticeText = style({ flex: noticeWords, minWidth: 0 });
+// With several buttons, or a long one.
+export const NoticeWords = style({ flex: `1 1 min(${toRem(220)}, 70%)`, minWidth: 0 });
 
 export const Notice = style({
   display: 'flex',

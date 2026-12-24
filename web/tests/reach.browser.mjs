@@ -275,6 +275,19 @@ mainViewSuite((check) => {
   });
 
   check(
+    'with letters of the usual size the button of a notice stays beside its words',
+    { ...LARGE, settings: {}, at: '/home/notifications/' },
+    async (view) => {
+      await view.world('refuse', 'notifications.list', 'The homeserver could not be reached.');
+      await view.button('Refresh').click();
+      const words = view.page.getByRole('alert');
+      await words.waitFor();
+      const [a, b] = [await words.boundingBox(), await view.button('Try again').boundingBox()];
+      assert.ok(b.x >= a.x + a.width && b.y < a.y + a.height, JSON.stringify([a, b]));
+    }
+  );
+
+  check(
     'a contrast theme shows what a field is for once, not twice',
     { ...contrast, at: `/home/${HARBOR}` },
     async (view) => {

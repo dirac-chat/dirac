@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { BUTTON, GROUP_HEADING, LINE, LINE_DISTANCE } from '../../styles/listMeasure';
+import { noticeWords } from '../preferences/rows.css';
 
 export { Spoken } from '../../styles/Text.css';
 
@@ -326,7 +327,7 @@ export const Notice = style({
   backgroundColor: color.SurfaceVariant.Container,
 });
 export const NoticeWords = style({
-  flex: `1 1 min(${toRem(220)}, 70%)`,
+  flex: noticeWords,
   minWidth: 0,
   overflowWrap: 'anywhere',
 });
