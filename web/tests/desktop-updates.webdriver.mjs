@@ -373,7 +373,14 @@ const inItsWindow = async () => {
   feed.release();
   await says(inWindow, UP_TO_DATE);
   shot('up-to-date');
-  // With the answer open the item looks for nothing.
+  // With the answer open the item looks for nothing. The app has just looked
+  // by itself, and does not again while this is found out.
+  const own = feed.looks;
+  await eventually(() => feed.looks > own || undefined, {
+    timeout: EVERY * 2,
+    interval: 500,
+    what: 'a look while the answer is open',
+  });
   await itemSays(CHECK, true);
   const answered = feed.looks;
   await choose(CHECK);
