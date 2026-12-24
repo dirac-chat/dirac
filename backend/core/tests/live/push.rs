@@ -24,6 +24,11 @@ mod elsewhere;
 const APP_ID: &str = "chat.dirac.dev";
 const NOWHERE: &str = "https://push.dirac.invalid/_matrix/push/v1/notify";
 
+/// The senders whose identity a test sets up on a client of its own. Nobody
+/// else signs in to them: an app that signs in at the same moment sets one up
+/// as well, and the last one taken leaves the other's device unsigned.
+const SENDER_ACCOUNTS: std::ops::Range<usize> = 98..101;
+
 /// The rig's fake gateway, when it has one.
 fn fake_gateway() -> Option<String> {
     std::env::var("DIRAC_TEST_PUSH_URL")
@@ -3002,7 +3007,12 @@ async fn a_cold_start_decrypts_a_message_from_another_client() {
     let dir = data_dir("push-cold-other");
     let (backend, host) = start_with_host(&dir).await;
     // The other client and its identity first, as a contact's exist.
-    let other = super::sdk_client(&homeserver, &accounts[4]).await;
+    assert!(
+        accounts.len() >= SENDER_ACCOUNTS.end,
+        "this test needs a sender of its own"
+    );
+    let sender = &accounts[SENDER_ACCOUNTS.start];
+    let other = super::sdk_client(&homeserver, sender).await;
     // A first identity is taken without the password on the test
     // homeservers; a later one asks for it.
     if other
@@ -3012,7 +3022,7 @@ async fn a_cold_start_decrypts_a_message_from_another_client() {
         .expect("the identity is made")
         .is_some()
     {
-        super::reset_identity_on(&other, &accounts[4].password).await;
+        super::reset_identity_on(&other, &sender.password).await;
     }
     super::send_outgoing(&other).await;
     let mut ui = Ui::connect(&backend);
@@ -3142,7 +3152,12 @@ async fn a_push_is_handled_once_the_messages_its_key_reads_have_their_text() {
         })
         .await
     };
-    let other = super::sdk_client(&proxy.url, &accounts[13]).await;
+    assert!(
+        accounts.len() >= SENDER_ACCOUNTS.end,
+        "this test needs a sender of its own"
+    );
+    let sender = &accounts[SENDER_ACCOUNTS.start + 1];
+    let other = super::sdk_client(&proxy.url, sender).await;
     if other
         .encryption()
         .reset_cross_signing()
@@ -3150,7 +3165,7 @@ async fn a_push_is_handled_once_the_messages_its_key_reads_have_their_text() {
         .expect("the identity is made")
         .is_some()
     {
-        super::reset_identity_on(&other, &accounts[13].password).await;
+        super::reset_identity_on(&other, &sender.password).await;
     }
     super::send_outgoing(&other).await;
     let mut ui = Ui::connect(&backend);
@@ -3305,7 +3320,12 @@ async fn a_pushed_message_whose_key_came_earlier_in_the_run_keeps_its_text() {
     let dir = data_dir("push-key-earlier");
     let (backend, host) = start_with_host(&dir).await;
     // The other client and its identity first, as a contact's exist.
-    let other = super::sdk_client(&homeserver, &accounts[13]).await;
+    assert!(
+        accounts.len() >= SENDER_ACCOUNTS.end,
+        "this test needs a sender of its own"
+    );
+    let sender = &accounts[SENDER_ACCOUNTS.start + 2];
+    let other = super::sdk_client(&homeserver, sender).await;
     // A first identity is taken without the password on the test
     // homeservers; a later one asks for it.
     if other
@@ -3315,7 +3335,7 @@ async fn a_pushed_message_whose_key_came_earlier_in_the_run_keeps_its_text() {
         .expect("the identity is made")
         .is_some()
     {
-        super::reset_identity_on(&other, &accounts[13].password).await;
+        super::reset_identity_on(&other, &sender.password).await;
     }
     super::send_outgoing(&other).await;
     let mut ui = Ui::connect(&backend);
