@@ -146,6 +146,12 @@ impl Verifications {
     /// As `settle_request`, from where nothing can wait.
     pub(super) fn settle_soon(self: &Arc<Self>, flow_id: &str) {
         let Some(active) = self.active.get().and_then(Weak::upgrade) else {
+            // Unit tests drive a `Verifications` no account was attached to.
+            #[cfg(test)]
+            self.pending
+                .lock()
+                .unwrap()
+                .take_if(|kept| kept.flow_id() == flow_id);
             return;
         };
         let this = self.clone();

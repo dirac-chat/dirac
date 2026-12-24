@@ -207,6 +207,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### When your homeserver is slow or refuses requests
 
 - A room that got a new message after you read it shows as unread as soon as Dirac starts, also when your homeserver had not taken note of what you read before Dirac was closed. It looked read until Dirac was connected again, which takes a while on a poor connection.
+- Verifying a device or a person goes on when your homeserver refuses one of its steps or the connection drops for a moment. Dirac sends the step again by itself, and Try Again does so too. Before, one side could wait until the verification ran out. When your homeserver keeps refusing a step, the verification ends after a few seconds, and Dirac says so.
+- When another person asks you to verify while you verify one of your own devices, you are asked about it afterwards. People you ignore are not asked about.
+- When signing in with a QR code fails on the device that scanned the code, the other device says so too. It could go on asking for a number that was no longer shown.
+- When the answer to setting up your message backup is lost, trying again finishes it. Dirac said that your account has a message backup already until you restarted it.
 
 ### Signing in
 

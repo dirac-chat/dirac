@@ -5,7 +5,8 @@
 // and the verification goes through; and where one side cancels or says that
 // the emoji differ, the other hears it.
 // With `ELEMENT_TEST_URL`, the address of an Element Web, the same with
-// Element as the other device.
+// Element as the other device, and between two people in a direct chat, one of
+// whom uses Element: there each step is a message in the room.
 // It needs what the `app` suite needs, and Chromium, whose camera can be
 // played; see the README.
 
@@ -14,7 +15,16 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { cameraFilm } from './support/cameraFilm.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
-import { eventually, keepLinkPreviewsOff, signInPrompt } from './support/homeserver.mjs';
+import { device, eventually, signInPrompt } from './support/homeserver.mjs';
+import {
+  askFirst,
+  dialogOf,
+  emojis,
+  inPhase,
+  PATIENCE,
+  press,
+  verifyingDevices,
+} from './support/verifying.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -30,7 +40,6 @@ if (browserName === 'firefox' || browserName === 'webkit') {
   process.exit(0);
 }
 
-const PATIENCE = { timeout: 60_000 };
 const browser = await chromium.launch({
   headless: true,
   args: cameraFilm().args,
@@ -50,11 +59,16 @@ const sentSoFar = () => round?.sent.join(', ');
 /** Which device an access token is of. */
 const deviceOf = new Map();
 const proxy = await matrixProxy(homeserver, async (method, url, headers) => {
-  if (method !== 'PUT' || !url.pathname.includes('/sendToDevice/m.key.verification.')) {
-    return undefined;
-  }
-  const kind = url.pathname.split('/sendToDevice/m.key.verification.')[1].split('/')[0];
+  const [, what] =
+    (method === 'PUT' && url.pathname.match(/\/(?:sendToDevice|send)\/(m\.[^/]+)/)) || [];
   const from = deviceOf.get(headers.authorization) ?? 'unknown';
+  let kind = what?.split('m.key.verification.')[1];
+  // What an encrypted room's messages are cannot be told; the first of each
+  // side, once the users picked, is its start.
+  if (what === 'm.room.encrypted' && round && url.pathname.includes('/rooms/')) {
+    kind = round.sent.includes(`${from} start`) ? 'a later step' : 'start';
+  }
+  if (!kind) return undefined;
   round?.sent.push(`${from} ${kind}`);
   if (kind !== 'start' || !round) return undefined;
   const { late, held } = round;
@@ -69,58 +83,20 @@ const proxy = await matrixProxy(homeserver, async (method, url, headers) => {
 const errors = [];
 const pages = [];
 
-/** Gives the device that signs in from `context` its ID. */
-const signInAs = (context, deviceId) =>
-  context.route(
-    (url) => /\/_matrix\/client\/[^/]+\/login$/.test(url.pathname),
-    async (route) => {
-      if (route.request().method() !== 'POST') {
-        await route.continue();
-        return;
-      }
-      const response = await route.fetch({
-        postData: { ...route.request().postDataJSON(), device_id: deviceId },
-      });
-      const session = await response.json();
-      // Element goes on with the homeserver this names, past the proxy.
-      delete session.well_known;
-      deviceOf.set(`Bearer ${session.access_token}`, session.device_id);
-      await route.fulfill({ response, json: session });
-    }
-  );
-
-/** A device of the account with the device ID given, in a browser of its own. */
-const newDevice = async (deviceId, { camera = false, account = accounts[0] } = {}) => {
-  const context = await browser.newContext();
-  if (camera) await context.grantPermissions(['camera'], { origin: base });
-  // The routes below see the requests of a dedicated worker only.
-  await context.addInitScript(() => {
-    delete window.SharedWorker;
-  });
-  await context.route('**/config.json', (route) =>
-    route.fulfill({
-      json: {
-        defaultHomeserver: 0,
-        homeserverList: [proxy.url],
-        allowCustomHomeservers: false,
-        hashRouter: { enabled: true, basename: '/' },
-      },
-    })
-  );
-  await signInAs(context, deviceId);
-  const page = await context.newPage();
-  await keepLinkPreviewsOff(page);
-  page.on('pageerror', (error) => errors.push(error.message));
-  pages.push(page);
-  await page.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
-  await page.locator('input[name="usernameInput"]').fill(account.user);
-  await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
-  return page;
-};
+const { signInAs, newDevice } = verifyingDevices({
+  browser,
+  base,
+  homeserver: proxy.url,
+  account: accounts[0],
+  signedIn: (session) => deviceOf.set(`Bearer ${session.access_token}`, session.device_id),
+  opened: (page) => {
+    page.on('pageerror', (error) => errors.push(error.message));
+    pages.push(page);
+  },
+});
 
 /** Element Web as the device of the account with the device ID given. */
-const newElement = async (deviceId) => {
+const newElement = async (deviceId, account = accounts[1]) => {
   const context = await browser.newContext();
   await context.route('**/config*.json*', async (route) => {
     const response = await route.fetch();
@@ -136,37 +112,11 @@ const newElement = async (deviceId) => {
   const page = await context.newPage();
   pages.push(page);
   await page.goto(`${element}/#/login`);
-  await page.locator('input[name="username"]').fill(accounts[1].user, PATIENCE);
-  await page.locator('input[name="password"]').fill(accounts[1].password);
+  await page.locator('input[name="username"]').fill(account.user, PATIENCE);
+  await page.locator('input[name="password"]').fill(account.password);
   await page.locator('input[type="submit"], button[type="submit"]').first().click();
   await page.getByText('Welcome dirac-test', { exact: false }).waitFor(PATIENCE);
   return page;
-};
-
-const dialogOf = (page) => page.getByTestId('verification-dialog');
-const inPhase = (page, phase) =>
-  page.locator(`[data-testid="verification-dialog"][data-phase="${phase}"]`);
-// The last of them: "Close" is also the name of the dialog's own cross.
-const press = (page, name) =>
-  dialogOf(page).getByRole('button', { name, exact: true }).last().click(PATIENCE);
-const emojis = (page) => page.getByTestId('verification-emojis').innerText(PATIENCE);
-
-/** The new device asks from its sign-in's prompt, and the first accepts. */
-const askFirst = async (from, first) => {
-  await signInPrompt(from).getByRole('button', { name: 'Use Another Device' }).click(PATIENCE);
-  await inPhase(from, 'requested').waitFor(PATIENCE);
-  await eventually(async () => {
-    const arrived = await inPhase(first, 'requested')
-      .waitFor({ timeout: 8_000 })
-      .then(
-        () => true,
-        () => false
-      );
-    // The first may not have heard of the new device yet.
-    if (!arrived) await press(from, 'Ask Again');
-    return arrived;
-  }, PATIENCE);
-  await press(first, 'Accept');
 };
 
 const FIRST = 'MMMMMMMMMM';
@@ -329,12 +279,97 @@ const runWithElement = async () => {
   return rounds.length;
 };
 
+/**
+ * Two people verify each other in their direct chat, one with Element. Both
+ * verify from one device each, which hold their accounts' keys.
+ */
+const runWithPerson = async () => {
+  const [me, them] = accounts.slice(2, 4);
+  const mine = await device(homeserver, me);
+  const theirs = await device(homeserver, them);
+  const chat = await mine.createRoom({
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [theirs.userId],
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+  await theirs.join(chat);
+  await mine.setAccountData('m.direct', { [theirs.userId]: [chat] });
+  await theirs.setAccountData('m.direct', { [mine.userId]: [chat] });
+  await theirs.send(chat, 'is this really you?');
+
+  const first = await newElement(FIRST, them);
+  const other = await newDevice(LARGER, { camera: true, account: me });
+  await other.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);
+  await other.locator(`[data-room-id="${chat}"]`).first().click(PATIENCE);
+  const timeline = other.getByTestId('timeline');
+  await timeline.getByText('is this really you?').waitFor(PATIENCE);
+  await timeline
+    .locator(`button[data-user-id="${theirs.userId}"]`)
+    .filter({ has: other.locator('svg, img') })
+    .first()
+    .click(PATIENCE);
+  const ask = other.getByTestId('user-verify');
+  const ends = ['cancel', 'match'];
+  for (const end of ends) {
+    await ask.click(PATIENCE);
+    await inPhase(other, 'requested').waitFor(PATIENCE);
+    // Element's notice of the request comes first on the page, and counts down
+    // on its other button. The profile left open by the round before has both
+    // buttons too, which do something else.
+    await first.getByRole('button', { name: /^ignore \(\d+\)$/i }).waitFor(PATIENCE);
+    await first
+      .getByRole('button', { name: /^(verify user|start verification|accept)$/i })
+      .first()
+      .click(PATIENCE);
+    const choice = inPhase(other, 'ready').getByTestId('verification-emoji');
+    await choice.waitFor(PATIENCE);
+    const there = first.getByRole('button', { name: /^(verify by emoji|start)$/i }).first();
+    await there.waitFor(PATIENCE);
+    const { held, sent } = crossStarts();
+    await Promise.all([choice.click(), there.click()]);
+    await inPhase(other, 'compare').waitFor(PATIENCE);
+    assert.equal(held.length, 2, 'both people sent a start');
+    const match = first.getByRole('button', { name: /they match/i }).first();
+    await match.waitFor(PATIENCE);
+    const names = (await emojis(other))
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => /^[A-Za-z ]+$/.test(line));
+    assert.equal(names.length, 7, names.join(', '));
+    const shown = (await first.evaluate(() => document.body.innerText)).toLowerCase();
+    names.forEach((name) => assert.ok(shown.includes(name.toLowerCase()), `Element shows ${name}`));
+    if (end === 'cancel') {
+      await press(other, 'Cancel');
+      await dialogOf(other).waitFor({ state: 'detached', ...PATIENCE });
+      await match.waitFor({ state: 'detached', ...PATIENCE });
+    } else {
+      await press(other, 'They Match');
+      await match.click();
+      await inPhase(other, 'done').getByText('is verified').waitFor(PATIENCE);
+      await press(other, 'Done');
+      await other.getByTestId('user-verified').waitFor(PATIENCE);
+    }
+    console.log(`Element and a person: ${end} (${sent.join(', ')})`);
+    round = undefined;
+    const close = first.getByRole('button', { name: /^(got it|ok|done)$/i });
+    if (await close.count()) await close.last().click();
+  }
+  assert.deepEqual(errors, []);
+  return ends.length;
+};
+
 try {
   let rounds;
   let withElement = 0;
+  let withPerson = 0;
   try {
-    rounds = process.env.CROSSED_ONLY === 'element' ? 0 : await run();
-    if (element) withElement = await runWithElement();
+    const only = process.env.CROSSED_ONLY;
+    rounds = only ? 0 : await run();
+    if (element && only !== 'person') withElement = await runWithElement();
+    if (element && only !== 'element') withPerson = await runWithPerson();
   } catch (error) {
     // What the pages showed when a step failed says more than the failure.
     for (const page of pages) {
@@ -344,7 +379,7 @@ try {
     console.error(`SENT: ${sentSoFar()}`);
     throw error;
   }
-  console.log(JSON.stringify({ browser: browserName, rounds, withElement }));
+  console.log(JSON.stringify({ browser: browserName, rounds, withElement, withPerson }));
 } finally {
   proxy.close();
   await browser.close();

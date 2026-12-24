@@ -23,7 +23,7 @@ mod pending;
 mod wake;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     pin::pin,
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
@@ -77,7 +77,7 @@ use tokio::sync::watch;
 use super::{Active, walks::asked_again};
 use crate::{
     conn::Emitter,
-    error::{Context, Result, resend_pause},
+    error::{Context, RESENDS, Result, by_homeserver, from_sdk, passes, resend_pause},
     util::boxed,
 };
 
@@ -107,6 +107,21 @@ const ANSWERS_PAGES: usize = 4;
 const ANSWERS_AGAIN: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const ANSWERS_AGAIN: Duration = Duration::from_millis(20);
+/// How long at least until what could not be sent in a verification is sent
+/// again without the user, see `insist_pauses`.
+#[cfg(not(test))]
+const INSIST: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const INSIST: Duration = Duration::from_millis(20);
+/// How long the homeserver refuses a message before its verification is
+/// canceled. In a room a refusal can be over a moment later, as when the
+/// account was only just allowed to write there.
+#[cfg(not(test))]
+const REFUSED_FOR: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const REFUSED_FOR: Duration = Duration::from_secs(1);
+/// The code of that cancel.
+const NOT_TAKEN: &str = "chat.dirac.not_taken";
 /// How long a request found that way waits at most for the next sync.
 const SETTLE: Duration = Duration::from_secs(3);
 /// How long a request the SDK announces waits before it is followed, by
@@ -128,6 +143,14 @@ const READ_BACK: [Duration; 7] = [
 const REQUEST_LIFETIME: u64 = 10 * 60 * 1000;
 /// The most joins, requests and rooms remembered for looking through.
 const REMEMBERED: usize = 256;
+/// The most flow IDs kept, see `FlowIds`.
+const FLOW_IDS: usize = 1024;
+/// How long the end of a verification stays before a request that waited for
+/// it is shown, see `Verifications::follow_later`.
+#[cfg(not(test))]
+const END_SHOWN: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const END_SHOWN: Duration = Duration::from_millis(20);
 
 fn now() -> u64 {
     MilliSecondsSinceUnixEpoch::now().get().into()
@@ -233,6 +256,12 @@ impl Shown {
     }
 }
 
+/// Whether a request goes through a room the account is in.
+fn in_joined_room(client: &Client, request: &VerificationRequest) -> bool {
+    let room = request.room_id().and_then(|id| client.get_room(id));
+    room.is_some_and(|room| room.state() == matrix_sdk::RoomState::Joined)
+}
+
 /// Whether two requests are the same verification: the same flow ID, from
 /// the same user, through the same room or none. A flow ID alone is chosen by
 /// whoever asked.
@@ -259,19 +288,31 @@ fn flow_key(request: &VerificationRequest) -> FlowKey {
 /// took the same ID, from another user or through another room. The other
 /// one is not followed: a flow ID is chosen at random, or is the event ID of
 /// the request, so only someone who copies one takes it.
-struct FlowIds(HashMap<String, FlowKey>);
+///
+/// At most `FLOW_IDS` are kept, and the oldest go first: the one shown is
+/// among the latest.
+#[derive(Default)]
+struct FlowIds {
+    of: HashMap<String, FlowKey>,
+    /// In the order they came.
+    order: VecDeque<String>,
+}
 
 impl FlowIds {
     /// Takes the flow ID of `key` for it, unless another verification has
     /// it. Says whether it is the key's.
     fn claim(&mut self, key: FlowKey) -> bool {
-        match self.0.get(&key.0) {
-            Some(known) => *known == key,
-            None => {
-                self.0.insert(key.0.clone(), key);
-                true
-            }
+        if let Some(known) = self.of.get(&key.0) {
+            return *known == key;
         }
+        if self.order.len() >= FLOW_IDS
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.of.remove(&oldest);
+        }
+        self.order.push_back(key.0.clone());
+        self.of.insert(key.0.clone(), key);
+        true
     }
 }
 
@@ -499,6 +540,9 @@ struct Flow {
     /// Held while this device's own start of a comparison is on its way: the
     /// other side's is accepted only after it, see `follow_sas`.
     starting: Arc<tokio::sync::Mutex<()>>,
+    /// Held while something that could not be sent is sent again, see
+    /// `Verifications::insist`.
+    insisting: Arc<tokio::sync::Mutex<()>>,
     /// The verification by QR code under way, with its code's content to
     /// tell it apart: the code this device shows, or the other side's once
     /// this device scanned it.
@@ -558,6 +602,22 @@ impl Flow {
     fn over(&self) -> bool {
         self.request.is_done() || self.request.is_cancelled()
     }
+
+    /// Whether it is one between the account's own devices that goes on: it
+    /// is not over, nor went through.
+    fn between_own_devices(&self) -> bool {
+        self.request.is_self_verification() && !self.over() && !self.vouching
+    }
+
+    fn handles(&self) -> Handles {
+        Handles {
+            request: self.request.clone(),
+            sas: self.sas.clone(),
+            starting: self.starting.clone(),
+            insisting: self.insisting.clone(),
+            qr: self.qr.as_ref().map(|(_, qr)| qr.clone()),
+        }
+    }
 }
 
 /// The account's verification with another of its devices: what the UIs are
@@ -588,6 +648,9 @@ pub(crate) struct Verifications {
     shown: Mutex<Shown>,
     /// See `FlowIds`.
     flow_ids: Mutex<FlowIds>,
+    /// Another user's request that waits until the verification between the
+    /// account's own devices is over, see `follow_later`: the latest one.
+    waiting: Mutex<Option<VerificationRequest>>,
     /// The in-room requests from other users whose answers were read when
     /// they were taken in, by room and event ID, for as long as they could be
     /// answered, see `read_answers_once`.
@@ -609,7 +672,8 @@ impl Verifications {
             requests_handed: Mutex::new(Remembered::new()),
             look_again: Mutex::new(Remembered::new()),
             shown: Mutex::new(Shown(Remembered::new())),
-            flow_ids: Mutex::new(FlowIds(HashMap::new())),
+            flow_ids: Mutex::new(FlowIds::default()),
+            waiting: Mutex::new(None),
             answers_read: Mutex::new(Remembered::new()),
             pending: Mutex::new(None),
         })
@@ -646,13 +710,32 @@ impl Verifications {
         let mut requests = pin!(requests);
         while let Some(request) = requests.next().await {
             let this = self.clone();
+            let client = client.clone();
             self.keep(spawn(async move {
                 sleep(ANNOUNCED_SETTLE).await;
-                if !request.we_started() {
+                if !request.we_started() && this.is_asked_here(&client, &request).await {
                     this.follow_announced_request(request);
                 }
             }));
         }
+    }
+
+    /// Whether a request of another device is asked here. The account's own
+    /// devices ask from device to device; another user asks in a direct chat,
+    /// as Dirac, Element and Element X do, which the account is in still, and
+    /// is not ignored. One that is not asked is forgotten, and nobody is told.
+    async fn is_asked_here(&self, client: &Client, request: &VerificationRequest) -> bool {
+        let user = request.other_user_id();
+        let ignored = !request.is_self_verification() && client.is_user_ignored(user).await;
+        // Looked at last: the account can leave the room meanwhile.
+        let asked = request.is_self_verification() || !ignored && in_joined_room(client, request);
+        if !asked {
+            client
+                .encryption()
+                .forget_verification_request(request)
+                .await;
+        }
+        asked
     }
 
     /// Looks through the rooms in `look_again` again once keys of theirs
@@ -926,7 +1009,11 @@ impl Verifications {
                         .get_verification_request(&event.sender, &event.content.transaction_id)
                         .await;
                     match request {
-                        Some(request) => this.follow(request, true, false),
+                        Some(request) => {
+                            if this.is_asked_here(&client, &request).await {
+                                this.follow(request, true, false);
+                            }
+                        }
                         // The SDK sets a request from a device whose keys it
                         // has not seen aside, and a device that just logged in
                         // can ask before the homeserver has said that it
@@ -962,9 +1049,10 @@ impl Verifications {
         );
     }
 
-    /// Follows a request another user sent in a room. False when the SDK
-    /// does not know it: the keys of the device that sent it are not known
-    /// yet.
+    /// Follows a request another user sent in a room, unless it is not asked
+    /// here, see `is_asked_here`. False when the SDK does not know it, as the
+    /// keys of the device that sent it are not known yet, or when the account
+    /// left the room: it can be handed over again, as after another join.
     async fn take_room_request(
         self: &Arc<Self>,
         client: &Client,
@@ -990,9 +1078,14 @@ impl Verifications {
         };
         // A request the sync brings again, long after it was answered or gave
         // up, is not asked anew.
-        if !request.is_done() && !request.is_cancelled() {
-            self.follow(request, true, false);
+        if request.is_done() || request.is_cancelled() {
+            return true;
         }
+        // The keys can take a while to come.
+        if !self.is_asked_here(client, &request).await {
+            return in_joined_room(client, &request);
+        }
+        self.follow(request, true, false);
         true
     }
 
@@ -1134,7 +1227,7 @@ impl Verifications {
             }
         }
         let mut look_again = self.look_again.lock().unwrap();
-        if unfinished {
+        if unfinished && still() {
             look_again.insert(room.room_id().to_owned(), now() + REQUEST_LIFETIME);
         } else {
             look_again.remove(&room.room_id().to_owned());
@@ -1239,6 +1332,16 @@ impl Verifications {
         }
         {
             let mut flow = self.flow.lock().unwrap();
+            // Nothing another user asks takes the place of a verification
+            // between the account's own devices: it is asked after that.
+            if incoming
+                && !request.is_self_verification()
+                && flow.as_ref().is_some_and(Flow::between_own_devices)
+            {
+                drop(flow);
+                self.follow_later(request);
+                return false;
+            }
             // A verification the user is in the middle of is not pushed
             // aside by another device, or another user, asking.
             if incoming && flow.as_ref().is_some_and(Flow::engaged) {
@@ -1312,6 +1415,7 @@ impl Verifications {
                 request: request.clone(),
                 sas: None,
                 starting: Default::default(),
+                insisting: Default::default(),
                 qr: None,
                 can_scan,
                 vouching: false,
@@ -1389,8 +1493,12 @@ impl Verifications {
                             match request.start_sas().await {
                                 Ok(Some(sas)) => return this.follow_sas(&request, sas).await,
                                 Ok(None) => {}
+                                // The request goes by it all the same, and
+                                // nobody is there to try again.
                                 Err(error) => {
                                     tracing::warn!(%error, "could not start the comparison");
+                                    let refused = Refused::by(&error);
+                                    this.insist(this.handles(&request, None), refused);
                                 }
                             }
                         }
@@ -1425,6 +1533,46 @@ impl Verifications {
             }
         }));
         true
+    }
+
+    /// Whether a verification between the account's own devices goes on.
+    fn own_devices_verify(&self) -> bool {
+        let flow = self.flow.lock().unwrap();
+        flow.as_ref().is_some_and(Flow::between_own_devices)
+    }
+
+    /// `follow` for another user's request, once the verification between the
+    /// account's own devices is over and the user saw how it ended. One waits
+    /// at most, the latest.
+    fn follow_later(self: &Arc<Self>, request: VerificationRequest) {
+        if self.waiting.lock().unwrap().replace(request).is_some() {
+            return;
+        }
+        let this = self.clone();
+        // Subscribed before the flow is looked at, so that no change between
+        // the two is lost.
+        let mut state = self.state.subscribe();
+        self.keep(spawn(async move {
+            loop {
+                if !this.own_devices_verify() {
+                    break;
+                }
+                if state.changed().await.is_err() {
+                    return;
+                }
+            }
+            sleep(END_SHOWN).await;
+            let request = this.waiting.lock().unwrap().take();
+            let Some(request) = request else { return };
+            let active = this.active.get().and_then(Weak::upgrade);
+            let asked = match &active {
+                Some(active) => this.is_asked_here(&active.client, &request).await,
+                None => true,
+            };
+            if asked {
+                this.follow(request, true, false);
+            }
+        }));
     }
 
     /// Keeps a request another user sent in a room until it is answered.
@@ -1708,6 +1856,8 @@ impl Verifications {
                     let _started = starting.lock().await;
                     if let Err(error) = sas.accept().await {
                         tracing::warn!(%error, "could not accept the comparison");
+                        let refused = Refused::by(&error);
+                        self.insist(self.handles(request, Some(sas)), refused);
                     }
                 }
                 SasState::KeysExchanged { emojis, decimals } => {
@@ -1901,20 +2051,159 @@ impl Verifications {
         self.update(request, |v| unless_ended(v, change))
     }
 
-    /// Starts comparing emoji. If the other side's start was taken up first,
-    /// the comparison asked for is under way, and there is nothing to start.
-    async fn start_sas(&self, flow_id: &str) -> Result<()> {
+    /// Accepts the request.
+    async fn accept(self: &Arc<Self>, flow_id: &str, can_scan: bool) -> Result<()> {
+        let handles = self.request_with(flow_id, |flow| flow.can_scan = can_scan)?;
+        let accepted = handles.request.accept_with_methods(methods(can_scan)).await;
+        self.sent(&handles, accepted)
+            .await
+            .context("accepting the verification")
+    }
+
+    /// The user says that both sides show the same, or that the other side
+    /// shows that it scanned this device's code.
+    async fn confirm(self: &Arc<Self>, flow_id: &str) -> Result<()> {
         let handles = self.request(flow_id)?;
-        let request = handles.request;
+        let confirmed = match (&handles.sas, &handles.qr) {
+            (Some(sas), _) => sas.confirm().await,
+            // Also again, once the first confirmation failed.
+            (None, Some(qr)) if qr.has_been_scanned() || qr.has_been_confirmed() => {
+                qr.confirm().await
+            }
+            _ => return Err(BackendError::bad_request("nothing to confirm yet")),
+        };
+        self.sent(&handles, confirmed)
+            .await
+            .context("confirming the verification")
+    }
+
+    /// The outcome of a step the user took, `step`, which this device has
+    /// taken by now whether the other side could be told or not. If it could
+    /// not, that is sent again at once and a second later, before the user is
+    /// told that it failed.
+    async fn sent(
+        self: &Arc<Self>,
+        handles: &Handles,
+        step: matrix_sdk::Result<()>,
+    ) -> matrix_sdk::Result<()> {
+        let Err(mut error) = step else { return Ok(()) };
+        let mut refused = Refused::by(&error);
+        for pause in RESENDS {
+            if refused.for_good {
+                break;
+            }
+            sleep(pause).await;
+            match handles.send_unsent().await {
+                Ok(true) => return Ok(()),
+                // It ended meanwhile, which every view shows.
+                Ok(false) if handles.request.is_cancelled() => return Ok(()),
+                // It failed before there was anything to send.
+                Ok(false) => return Err(error),
+                Err(again) => {
+                    refused.again(&again);
+                    error = again;
+                }
+            }
+        }
+        self.insist(handles.clone(), refused);
+        Err(error)
+    }
+
+    /// Goes on sending what this device could not send in this verification
+    /// until it is sent, or the verification is over: this device moved on
+    /// with it, so the other side would wait for it until it gave up. It goes
+    /// on beside a verification that takes this one's place.
+    ///
+    /// What the homeserver has `refused` for `REFUSED_FOR`, by now or as this
+    /// goes on, will not be taken later either: the verification is canceled
+    /// then, rather than leaving both sides to wait.
+    fn insist(self: &Arc<Self>, handles: Handles, mut refused: Refused) {
+        let this = self.clone();
+        self.keep(spawn(async move {
+            // One at a time: the next finds nothing left to send.
+            let _insisting = handles.insisting.lock().await;
+            for pause in insist_pauses() {
+                if refused.for_good {
+                    return this.give_up(&handles).await;
+                }
+                sleep(INSIST * pause).await;
+                match handles.send_unsent().await {
+                    Ok(_) => {
+                        // The user's answer to the request is out by now,
+                        // whoever sent it.
+                        if !handles.request.is_cancelled() {
+                            this.settle_soon(handles.request.flow_id());
+                        }
+                        return;
+                    }
+                    Err(error) => {
+                        refused.again(&error);
+                        tracing::debug!(%error, "still cannot send a verification's message");
+                    }
+                }
+            }
+        }));
+    }
+
+    /// Cancels a verification one of whose messages the homeserver does not
+    /// take. One that is done here stays so.
+    async fn give_up(&self, handles: &Handles) {
+        tracing::warn!("the homeserver does not take a verification's message");
+        if let Err(error) = handles
+            .request
+            .cancel_with_code(CancelCode::from(NOT_TAKEN))
+            .await
+        {
+            tracing::debug!(%error, "could not cancel a verification");
+        }
+    }
+
+    /// The handles to go on with a verification by, also once it is no longer
+    /// the one shown: with `sas`, the comparison it goes by.
+    fn handles(&self, request: &VerificationRequest, sas: Option<&SasVerification>) -> Handles {
+        let shown = self
+            .flow
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|flow| same_flow(&flow.request, request))
+            .map(Flow::handles);
+        shown.unwrap_or_else(|| Handles {
+            request: request.clone(),
+            sas: sas.cloned(),
+            starting: Default::default(),
+            insisting: Default::default(),
+            qr: None,
+        })
+    }
+
+    /// Starts comparing emoji. If the other side's start was taken up first,
+    /// the comparison asked for is under way, and there is nothing to start; so
+    /// it is if this device's own start went out by itself since it failed.
+    async fn start_sas(self: &Arc<Self>, flow_id: &str) -> Result<()> {
+        let handles = self.request(flow_id)?;
+        let request = &handles.request;
         // The request moves on to the comparison, which `follow` reports on.
         let started = {
             let _starting = handles.starting.lock().await;
             request.start_sas().await
         };
-        if matches!(started, Ok(Some(_))) || comparison_of(&request.state()).is_some_and(theirs) {
+        let comparison = comparison_of(&request.state()).filter(|sas| !sas.is_cancelled());
+        let under_way = match &started {
+            Ok(started) => started.is_some() || comparison.is_some(),
+            Err(_) => comparison.is_some_and(theirs),
+        };
+        if under_way {
+            // Sent with it if it was not yet: the answer to the request.
+            self.settle_soon(flow_id);
             return Ok(());
         }
-        started.context("starting the comparison")?;
+        if started.is_err() {
+            return self
+                .sent(&handles, started.map(|_| ()))
+                .await
+                .context("starting the comparison");
+        }
         Err(BackendError::bad_request(
             "the verification cannot compare emoji now",
         ))
@@ -1930,12 +2219,7 @@ impl Verifications {
             .filter(|flow| flow.request.flow_id() == flow_id)
             .map(|flow| {
                 change(flow);
-                Handles {
-                    request: flow.request.clone(),
-                    sas: flow.sas.clone(),
-                    starting: flow.starting.clone(),
-                    qr: flow.qr.as_ref().map(|(_, qr)| qr.clone()),
-                }
+                flow.handles()
             })
             .ok_or_else(|| BackendError::not_found("this verification is no longer shown"))
     }
@@ -1959,12 +2243,76 @@ fn theirs(sas: SasVerification) -> bool {
     !matches!(sas.state(), SasState::Created { .. })
 }
 
+/// How long the homeserver has refused a message.
+#[derive(Clone, Copy, Debug, Default)]
+struct Refused {
+    since: Option<Instant>,
+    /// It has for `REFUSED_FOR`, or the account left the verification's room.
+    for_good: bool,
+}
+
+impl Refused {
+    fn by(error: &matrix_sdk::Error) -> Self {
+        let mut refused = Self::default();
+        refused.again(error);
+        refused
+    }
+
+    /// The message failed once more, with `error`.
+    fn again(&mut self, error: &matrix_sdk::Error) {
+        if matches!(error, matrix_sdk::Error::WrongRoomState(_)) {
+            self.for_good = true;
+        } else if is_refusal(error) {
+            let since = self.since.get_or_insert_with(Instant::now);
+            self.for_good |= since.elapsed() >= REFUSED_FOR;
+        }
+    }
+}
+
+/// Whether a message failed with an answer of the homeserver that does not
+/// come from its state or the connection's. The sign-in page of a plane's or a
+/// hotel's network, which answers for every address, is none.
+fn is_refusal(error: &matrix_sdk::Error) -> bool {
+    error
+        .as_client_api_error()
+        .is_some_and(|answer| by_homeserver(answer) && !passes(&from_sdk(error)))
+}
+
+/// The pauses, in `INSIST`, between the sends of a message that fails: as long
+/// as a verification can take, and ever longer, as a comparison ends after a
+/// minute without a message.
+fn insist_pauses() -> impl Iterator<Item = u32> {
+    let often = [1, 2, 4, 6].into_iter().chain([10; 5]);
+    often.chain([30; 18])
+}
+
 /// What the commands act on.
+#[derive(Clone)]
 struct Handles {
     request: VerificationRequest,
     sas: Option<SasVerification>,
+    /// See `Flow::starting`.
     starting: Arc<tokio::sync::Mutex<()>>,
+    /// See `Flow::insisting`.
+    insisting: Arc<tokio::sync::Mutex<()>>,
     qr: Option<QrVerification>,
+}
+
+impl Handles {
+    /// Sends what this device could not send in this verification yet, in
+    /// order. Says whether there was anything. What a verification that was
+    /// canceled had to send is not sent.
+    async fn send_unsent(&self) -> matrix_sdk::Result<bool> {
+        // A start may be among it, see `follow_comparison`.
+        let _starting = self.starting.lock().await;
+        let any = self.request.send_unsent().await?;
+        // The request forgets its comparison as it is done.
+        let sas = comparison_of(&self.request.state()).or_else(|| self.sas.clone());
+        Ok(match sas {
+            Some(sas) => sas.send_unsent().await? || any,
+            None => any,
+        })
+    }
 }
 
 /// What the UIs are told of a request another device of the account took up,
@@ -2003,6 +2351,9 @@ fn cancel_reason(code: &CancelCode) -> Option<&'static str> {
         CancelCode::MismatchedCommitment => {
             "What one device sent did not match what it announced. Try again, and if it \
              happens again, do not trust that device."
+        }
+        code if code.as_str() == NOT_TAKEN => {
+            "The homeserver did not take a message of this verification."
         }
         // The SDK's code for a result one side could not save.
         code if code.as_str() == "chat.dirac.store_failed" => {
@@ -2311,14 +2662,9 @@ impl Active {
     }
 
     pub(super) async fn accept_verification(&self, params: AcceptVerificationParams) -> Result<()> {
-        let handles = self
-            .verifications
-            .request_with(&params.flow_id, |flow| flow.can_scan = params.can_scan)?;
-        handles
-            .request
-            .accept_with_methods(methods(params.can_scan))
-            .await
-            .context("accepting the verification")?;
+        self.verifications
+            .accept(&params.flow_id, params.can_scan)
+            .await?;
         self.verifications
             .settle_request(&self.client, &params.flow_id)
             .await;
@@ -2365,6 +2711,13 @@ impl Active {
             let data = QrVerificationData::from_bytes(&params.data).map_err(|error| {
                 BackendError::bad_request(format!("not a verification code: {error}"))
             })?;
+            // The acceptance first, if it did not go out yet: the code is not
+            // taken until then.
+            handles
+                .send_unsent()
+                .await
+                .context("accepting the verification")?;
+            self.verifications.settle_soon(&params.flow_id);
             // The request moves on to the scanned code, which `follow` reports
             // on.
             match request.scan_qr_code(data).await {
@@ -2411,13 +2764,7 @@ impl Active {
     /// The user says that both devices show the same, or that the other side
     /// shows that it scanned this device's code.
     pub(super) async fn confirm_verification(&self, params: VerificationParams) -> Result<()> {
-        let handles = self.verifications.request(&params.flow_id)?;
-        match (handles.sas, handles.qr) {
-            (Some(sas), _) => sas.confirm().await,
-            (None, Some(qr)) if qr.has_been_scanned() => qr.confirm().await,
-            _ => return Err(BackendError::bad_request("nothing to confirm yet")),
-        }
-        .context("confirming the verification")
+        self.verifications.confirm(&params.flow_id).await
     }
 
     pub(super) async fn cancel_verification(&self, params: CancelVerificationParams) -> Result<()> {
@@ -2445,7 +2792,10 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{device_id, event_id, room_id, serde::Raw, user_id};
+    use matrix_sdk::{
+        ruma::{device_id, event_id, events::AnyToDeviceEvent, room_id, serde::Raw, user_id},
+        test_utils::mocks::encryption::Lost,
+    };
     use serde_json::json;
 
     use super::*;
@@ -3057,7 +3407,7 @@ mod tests {
     #[test]
     fn a_flow_id_names_one_verification_for_the_session() {
         let bob = user_id!("@bob:example.org").to_owned();
-        let mut ids = FlowIds(HashMap::new());
+        let mut ids = FlowIds::default();
         let first: FlowKey = (
             "$first".to_owned(),
             bob.clone(),
@@ -3183,6 +3533,12 @@ mod tests {
         fn sas(&self, flow_id: &str) -> SasVerification {
             self.verifications.request(flow_id).unwrap().sas.unwrap()
         }
+
+        /// What the app does by itself after a message failed.
+        async fn resend(&self, flow_id: &str) -> matrix_sdk::Result<bool> {
+            let handles = self.verifications.request(flow_id).unwrap();
+            handles.send_unsent().await
+        }
     }
 
     /// What two sides of a verification send each other, which reaches them
@@ -3190,7 +3546,20 @@ mod tests {
     struct Between {
         server: matrix_sdk::test_utils::mocks::MatrixMockServer,
         sent: Arc<Mutex<matrix_sdk::test_utils::mocks::encryption::PendingToDeviceMessages>>,
+        /// The message that is lost once.
+        losing: Arc<Mutex<Option<Losing>>>,
+        /// Another user, where the two sides are devices of one account.
+        other_user: Option<Client>,
         _captures: Box<dyn std::any::Any>,
+    }
+
+    /// Which message is lost: the `nth` of its kind, from one, or each with
+    /// zero, and what of it.
+    #[derive(Clone, Copy, Debug)]
+    struct Losing {
+        kind: &'static str,
+        nth: usize,
+        what: Lost,
     }
 
     impl Between {
@@ -3202,44 +3571,75 @@ mod tests {
             let server = MatrixMockServer::new().await;
             server.mock_crypto_endpoints_preset().await;
             let sent = Arc::new(Mutex::new(Default::default()));
-            let captures = server.capture_put_to_device_traffic(sent.clone()).await;
+            let losing: Arc<Mutex<Option<Losing>>> = Default::default();
+            let lost = losing.clone();
+            let captures = server
+                .capture_put_to_device_traffic_losing(sent.clone(), move |kind, _| {
+                    let mut lost = lost.lock().unwrap();
+                    let losing = lost
+                        .as_mut()
+                        .filter(|losing| kind == format!("m.key.verification.{}", losing.kind))?;
+                    if losing.nth == 0 {
+                        return Some(losing.what);
+                    }
+                    losing.nth -= 1;
+                    (losing.nth == 0).then(|| lost.take().unwrap().what)
+                })
+                .await;
             let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
-            let (smaller, larger) = if one_account {
+            let (smaller, larger, other_user) = if one_account {
                 let other = server
                     .set_up_new_device_for_encryption(&alice, device_id!("ZZZZ"), vec![])
                     .await;
-                (alice, other)
+                (alice, other, Some(bob))
             } else {
-                (alice, bob)
+                (alice, bob, None)
             };
             let between = Self {
                 server,
                 sent,
+                losing,
+                other_user,
                 _captures: Box::new(captures),
             };
             (between, Side::new(smaller), Side::new(larger))
         }
 
-        /// Brings a side what was sent to it until now.
+        /// Brings a side what was sent to it until now, and a sync with
+        /// nothing, as syncs go on in the app: the SDK sends what it queued
+        /// again with each.
         async fn bring(&self, to: &Side) {
             self.server
                 .sync_back_pending_to_device_messages(self.sent.clone(), &to.client)
                 .await;
+            self.server.mock_sync().ok_and_run(&to.client, |_| {}).await;
         }
 
         /// Brings both sides what they send until `reached`.
         async fn until(&self, what: &str, sides: [&Side; 2], reached: impl Fn() -> bool) {
+            if let Err(shown) = self.reaches(what, sides, reached).await {
+                panic!("{shown}");
+            }
+        }
+
+        /// `until`, or what the sides show if it was never reached.
+        async fn reaches(
+            &self,
+            what: &str,
+            sides: [&Side; 2],
+            reached: impl Fn() -> bool,
+        ) -> std::result::Result<(), String> {
             for _ in 0..200 {
                 for side in sides {
                     self.bring(side).await;
                 }
                 if reached() {
-                    return;
+                    return Ok(());
                 }
                 sleep(Duration::from_millis(20)).await;
             }
             let shown = sides.map(|side| side.shown().phase);
-            panic!("never {what}: the sides show {shown:?}");
+            Err(format!("never {what}: the sides show {shown:?}"))
         }
 
         /// `asks` asks the other side, which accepts, and both can pick how
@@ -3428,5 +3828,730 @@ mod tests {
                 .await;
             assert_eq!(smaller.shown().emojis, larger.shown().emojis);
         }
+    }
+
+    /// What the user does, and once more, as with Try Again, if it failed.
+    async fn act<F: Future<Output = Result<()>>>(
+        action: impl Fn() -> F,
+    ) -> std::result::Result<(), String> {
+        if action().await.is_ok() {
+            return Ok(());
+        }
+        action()
+            .await
+            .map_err(|error| format!("Try Again fails: {}", error.message))
+    }
+
+    /// A verification by emoji from the accept to the end, in which
+    /// `losing` is lost. `picks`: both could scan, and the one that was
+    /// asked picks emoji; otherwise the one that asked starts by itself.
+    async fn verified_losing(losing: Losing, picks: bool) -> std::result::Result<(), String> {
+        let (between, asks, asked) = Between::new(true).await;
+        let sides = [&asks, &asked];
+        let request = asks
+            .client
+            .encryption()
+            .get_device(
+                asked.client.user_id().unwrap(),
+                asked.client.device_id().unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .request_verification_with_methods(methods(picks))
+            .await
+            .unwrap();
+        let flow_id = request.flow_id();
+        asks.verifications.follow(request.clone(), false, picks);
+        between.bring(&asked).await;
+        let taken = asked
+            .client
+            .encryption()
+            .get_verification_request(asks.client.user_id().unwrap(), flow_id)
+            .await
+            .unwrap();
+        asked.verifications.follow(taken, true, picks);
+
+        *between.losing.lock().unwrap() = Some(losing);
+        act(|| asked.verifications.accept(flow_id, picks)).await?;
+        if picks {
+            let choosing = || sides.iter().all(|side| side.shown().can_scan);
+            between.reaches("ready", sides, choosing).await?;
+            act(|| asked.verifications.start_sas(flow_id)).await?;
+        }
+        let all = |phase| move |sides: [&Side; 2]| sides.iter().all(|s| s.shown().phase == phase);
+        between
+            .reaches("comparing", sides, || {
+                all(VerificationPhase::Compare)(sides)
+            })
+            .await?;
+        assert_eq!(asks.shown().emojis, asked.shown().emojis);
+        act(|| asks.verifications.confirm(flow_id)).await?;
+        act(|| asked.verifications.confirm(flow_id)).await?;
+        between
+            .reaches("done", sides, || {
+                sides.iter().all(|side| side.sas(flow_id).is_done())
+            })
+            .await?;
+        assert!(
+            between.losing.lock().unwrap().is_none(),
+            "{losing:?} was sent"
+        );
+        Ok(())
+    }
+
+    /// Each message of a verification by emoji is lost once, from either
+    /// side: the homeserver did not take it, or took it and its answer was
+    /// lost. With at most one Try Again where the user is told, both sides
+    /// finish.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_lost_once_leaves_no_side_waiting() {
+        let mut cases = Vec::new();
+        for (kind, nth) in [
+            ("ready", 1),
+            ("start", 1),
+            ("accept", 1),
+            ("key", 1),
+            ("key", 2),
+            ("mac", 1),
+            ("mac", 2),
+            ("done", 1),
+            ("done", 2),
+        ] {
+            for what in [Lost::Message, Lost::Answer] {
+                for picks in [true, false] {
+                    let losing = Losing { kind, nth, what };
+                    cases.push(async move {
+                        let how = verified_losing(losing, picks).await.err()?;
+                        Some(format!("{losing:?}, picks {picks}: {how}"))
+                    });
+                }
+            }
+        }
+        // Several at a time: each has a server and two devices of its own.
+        let stuck: Vec<_> = stream::iter(cases)
+            .buffer_unordered(6)
+            .filter_map(future::ready)
+            .collect()
+            .await;
+        assert!(stuck.is_empty(), "{}", stuck.join("\n"));
+    }
+
+    impl Between {
+        /// How many messages of a kind reached the homeserver and wait for
+        /// their device.
+        fn waiting(&self, kind: &str) -> usize {
+            let sent = self.sent.lock().unwrap();
+            sent.values()
+                .flat_map(|devices| devices.values())
+                .flatten()
+                .filter(|event| type_of(event) == format!("m.key.verification.{kind}"))
+                .count()
+        }
+
+        /// How often a message of a kind was sent, taken or not.
+        async fn sends(&self, kind: &str) -> usize {
+            let path = format!("sendToDevice/m.key.verification.{kind}");
+            let sent = self.server.received_requests().await.unwrap();
+            sent.iter()
+                .filter(|request| request.url.path().contains(&path))
+                .count()
+        }
+
+        fn lose(&self, losing: impl Into<Option<Losing>>) {
+            *self.losing.lock().unwrap() = losing.into();
+        }
+
+        /// Both compare emoji, which the first started.
+        async fn comparing(&self, sides: [&Side; 2]) -> String {
+            let flow_id = self.agreed(sides[0], sides[1]).await;
+            sides[0].verifications.start_sas(&flow_id).await.unwrap();
+            self.until("comparing", sides, || {
+                sides
+                    .iter()
+                    .all(|side| side.shown().phase == VerificationPhase::Compare)
+            })
+            .await;
+            flow_id
+        }
+    }
+
+    fn type_of(event: &Raw<AnyToDeviceEvent>) -> String {
+        event.get_field("type").unwrap().unwrap()
+    }
+
+    /// The confirmation of one side is unsent when the other side's comes and
+    /// does not match: the verification is over for both, and what was
+    /// unsent stays so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_is_sent_once_a_comparison_did_not_match() {
+        let (between, a, b) = Between::new(true).await;
+        let flow_id = between.comparing([&a, &b]).await;
+        b.sas(&flow_id).confirm().await.unwrap();
+        between.lose(Losing {
+            kind: "mac",
+            nth: 1,
+            what: Lost::Message,
+        });
+        a.sas(&flow_id).confirm().await.unwrap_err();
+        for event in between
+            .sent
+            .lock()
+            .unwrap()
+            .values_mut()
+            .flat_map(|devices| devices.values_mut())
+            .flatten()
+        {
+            if type_of(event) == "m.key.verification.mac" {
+                let mut other: serde_json::Value = event.deserialize_as_unchecked().unwrap();
+                other["content"]["keys"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+                *event = serde_json::from_value(other).unwrap();
+            }
+        }
+        between.bring(&a).await;
+
+        assert!(a.sas(&flow_id).is_cancelled());
+        assert_eq!(between.waiting("mac"), 0);
+        assert!(!a.resend(&flow_id).await.unwrap());
+        assert_eq!(between.waiting("mac"), 0);
+        let request = a.verifications.request(&flow_id).unwrap().request;
+        assert!(request.is_cancelled(), "the request ends with it");
+        between
+            .until("canceled", [&a, &b], || {
+                [&a, &b]
+                    .iter()
+                    .all(|side| side.shown().phase == VerificationPhase::Cancelled)
+            })
+            .await;
+    }
+
+    /// A request that comes again after it was canceled here is a new one:
+    /// it gets its own answer, and none the first one had to send.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_that_comes_again_gets_its_own_answer_alone() {
+        let (between, a, b) = Between::new(true).await;
+        let request = a
+            .client
+            .encryption()
+            .get_device(b.client.user_id().unwrap(), b.client.device_id().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .request_verification_with_methods(methods(false))
+            .await
+            .unwrap();
+        let again = between.sent.lock().unwrap().clone();
+        between.bring(&b).await;
+        let taken = || async {
+            b.client
+                .encryption()
+                .get_verification_request(a.client.user_id().unwrap(), request.flow_id())
+                .await
+                .unwrap()
+        };
+        let first = taken().await;
+        between.lose(Losing {
+            kind: "ready",
+            nth: 1,
+            what: Lost::Message,
+        });
+        first.accept_with_methods(methods(false)).await.unwrap_err();
+        first.cancel().await.unwrap();
+        for _ in 0..3 {
+            between.bring(&b).await;
+        }
+
+        *between.sent.lock().unwrap() = again;
+        between.bring(&b).await;
+        let second = taken().await;
+        assert!(!second.is_cancelled());
+        second.accept_with_methods(methods(false)).await.unwrap();
+        assert_eq!(between.waiting("ready"), 1);
+        // Nor does the first one touch what the second has to send.
+        assert!(!first.send_unsent().await.unwrap());
+    }
+
+    /// The word of the side that showed the code does not get through: Try
+    /// Again sends it, and both finish.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_confirmation_of_a_scan_can_be_tried_again() {
+        let (between, a, b) = Between::new(false).await;
+        for side in [&a, &b] {
+            let encryption = side.client.encryption();
+            encryption.bootstrap_cross_signing(None).await.unwrap();
+        }
+        for (side, other) in [(&a, &b), (&b, &a)] {
+            let other = other.client.user_id().unwrap();
+            let encryption = side.client.encryption();
+            assert!(
+                encryption
+                    .request_user_identity(other)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let flow_id = between.agreed(&a, &b).await;
+        let code = || a.verifications.request(&flow_id).unwrap().qr;
+        between.until("a code", [&a, &b], || code().is_some()).await;
+        let shown = code().unwrap();
+        let data = QrVerificationData::from_bytes(shown.to_bytes().unwrap()).unwrap();
+        let scans = b.verifications.request(&flow_id).unwrap().request;
+        let scanned = scans.scan_qr_code(data).await.unwrap().expect("taken");
+        between
+            .until("scanned", [&a, &b], || {
+                a.shown().phase == VerificationPhase::Compare
+            })
+            .await;
+
+        between.lose(Losing {
+            kind: "done",
+            nth: 0,
+            what: Lost::Failed,
+        });
+        a.verifications.confirm(&flow_id).await.unwrap_err();
+        between.lose(None);
+        a.verifications.confirm(&flow_id).await.unwrap();
+        between
+            .until("done", [&a, &b], || shown.is_done() && scanned.is_done())
+            .await;
+    }
+
+    /// The start went out by itself just before the user tries again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_that_went_out_meanwhile_is_no_failure() {
+        let (between, a, b) = Between::new(true).await;
+        let flow_id = between.agreed(&a, &b).await;
+        between.lose(Losing {
+            kind: "start",
+            nth: 0,
+            what: Lost::Failed,
+        });
+        a.verifications.start_sas(&flow_id).await.unwrap_err();
+        between.lose(None);
+        let _ = a.resend(&flow_id).await.unwrap();
+        a.verifications.start_sas(&flow_id).await.unwrap();
+        assert_eq!(between.waiting("start"), 1);
+    }
+
+    /// A message the homeserver refuses at first and then takes: both sides
+    /// finish.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_refused_for_a_moment_ends_nothing() {
+        let (between, a, b) = Between::new(true).await;
+        let flow_id = between.comparing([&a, &b]).await;
+        between.lose(Losing {
+            kind: "mac",
+            nth: 0,
+            what: Lost::Message,
+        });
+        a.verifications.confirm(&flow_id).await.unwrap_err();
+        assert_eq!(between.sends("mac").await, 3);
+        between.lose(None);
+        b.verifications.confirm(&flow_id).await.unwrap();
+        let (ours, theirs) = (a.sas(&flow_id), b.sas(&flow_id));
+        between
+            .until("done", [&a, &b], || ours.is_done() && theirs.is_done())
+            .await;
+    }
+
+    /// The keys to compare, which the sync sends, are refused for good: the
+    /// verification ends on both sides, and they are not sent any more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn keys_refused_for_good_end_the_verification() {
+        let (between, a, b) = Between::new(true).await;
+        let flow_id = between.agreed(&a, &b).await;
+        between.lose(Losing {
+            kind: "key",
+            nth: 0,
+            what: Lost::Message,
+        });
+        a.verifications.start_sas(&flow_id).await.unwrap();
+        let ended = || {
+            [&a, &b]
+                .iter()
+                .all(|side| side.shown().phase == VerificationPhase::Cancelled)
+        };
+        for _ in 0..60 {
+            between.bring(&a).await;
+            between.bring(&b).await;
+            if ended() {
+                break;
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+        assert!(ended());
+        let said = "The homeserver did not take a message of this verification.";
+        for side in [&a, &b] {
+            assert_eq!(side.shown().cancel_reason.as_deref(), Some(said));
+        }
+        let sends = between.sends("key").await;
+        for _ in 0..3 {
+            between.bring(&a).await;
+            between.bring(&b).await;
+        }
+        assert_eq!(between.sends("key").await, sends);
+    }
+
+    /// The answer to a request goes out with the comparison the user starts:
+    /// the request is not asked again by the next run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_sent_with_the_start_settles_the_request() {
+        let (between, a, b) = Between::new(true).await;
+        let ours = asked(&between, &a.client, &b).await;
+        a.verifications.follow(ours.clone(), false, false);
+        let flow_id = ours.flow_id();
+        let come = b
+            .client
+            .encryption()
+            .get_verification_request(a.client.user_id().unwrap(), flow_id)
+            .await
+            .unwrap();
+        b.verifications.follow(come, true, true);
+        let content = serde_json::from_value(json!({
+            "from_device": a.client.device_id(), "methods": ["m.sas.v1"],
+            "timestamp": MilliSecondsSinceUnixEpoch::now(), "transaction_id": flow_id,
+        }))
+        .unwrap();
+        b.verifications
+            .take_device_request(&b.client, &content)
+            .await;
+        let kept = || b.verifications.pending.lock().unwrap().is_some();
+        assert!(kept());
+
+        between.lose(Losing {
+            kind: "ready",
+            nth: 0,
+            what: Lost::Failed,
+        });
+        b.verifications.accept(flow_id, true).await.unwrap_err();
+        // What goes on sending is held back.
+        let insisting = b.verifications.request(flow_id).unwrap().insisting;
+        let _pause = insisting.lock().await;
+        assert!(kept());
+        between.lose(None);
+        b.verifications.start_sas(flow_id).await.unwrap();
+        for _ in 0..50 {
+            if !kept() {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the request is still kept");
+    }
+
+    /// A message the homeserver refuses for good is tried for a while, and
+    /// then the verification ends, which the other side hears.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_refused_for_good_ends_the_verification() {
+        let (between, a, b) = Between::new(true).await;
+        let flow_id = between.comparing([&a, &b]).await;
+        between.lose(Losing {
+            kind: "mac",
+            nth: 0,
+            what: Lost::Message,
+        });
+        a.verifications.confirm(&flow_id).await.unwrap_err();
+        sleep(Duration::from_secs(15)).await;
+        let sends = between.sends("mac").await;
+        assert!((4..=12).contains(&sends), "{sends} sends");
+        between
+            .until("canceled", [&a, &b], || {
+                [&a, &b]
+                    .iter()
+                    .all(|side| side.shown().phase == VerificationPhase::Cancelled)
+            })
+            .await;
+        let said = "The homeserver did not take a message of this verification.";
+        assert_eq!(a.shown().cancel_reason.as_deref(), Some(said));
+        assert!(!b.shown().cancelled_here);
+    }
+
+    /// The user turns to another verification while the last message of the
+    /// one before is unsent: it goes out all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_last_message_goes_out_beside_another_verification() {
+        for turns in [false, true] {
+            let (between, a, b) = Between::new(true).await;
+            let flow_id = between.comparing([&a, &b]).await;
+            b.verifications.confirm(&flow_id).await.unwrap();
+            between.bring(&a).await;
+            // What goes on sending waits until this is let go.
+            let insisting = a
+                .verifications
+                .flow
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .insisting
+                .clone();
+            let pause = insisting.lock().await;
+            between.lose(Losing {
+                kind: "done",
+                nth: 0,
+                what: Lost::Failed,
+            });
+            a.verifications.confirm(&flow_id).await.unwrap_err();
+            between.lose(None);
+            let (ours, theirs) = (a.sas(&flow_id), b.sas(&flow_id));
+            between
+                .until("done here", [&a, &b], || ours.is_done())
+                .await;
+            assert!(!theirs.is_done());
+            if turns {
+                let next = a
+                    .client
+                    .encryption()
+                    .get_device(b.client.user_id().unwrap(), b.client.device_id().unwrap())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .request_verification_with_methods(methods(false))
+                    .await
+                    .unwrap();
+                a.verifications.follow(next, false, false);
+                // It is another device's to answer.
+                between.sent.lock().unwrap().clear();
+            }
+            drop(pause);
+            for _ in 0..50 {
+                between.bring(&b).await;
+                sleep(Duration::from_millis(20)).await;
+            }
+            assert!(theirs.is_done(), "another verification: {turns}");
+        }
+    }
+
+    /// How often a message is sent at most that fails each time in a way that
+    /// may pass: as long as a verification can take, ever more seldom.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_that_fails_for_now_is_sent_a_bounded_number_of_times() {
+        let sends = [Lost::Failed, Lost::Limited].map(async |what| {
+            let (between, a, b) = Between::new(true).await;
+            let flow_id = between.agreed(&a, &b).await;
+            between.lose(Losing {
+                kind: "start",
+                nth: 0,
+                what,
+            });
+            a.verifications.start_sas(&flow_id).await.unwrap_err();
+            // All the pauses after one another, in the tests' time.
+            sleep(INSIST * 1000).await;
+            between.sends("start").await
+        });
+        assert_eq!(future::join_all(sends).await, [30, 30]);
+    }
+
+    /// Which failures end a verification, and how long the others are met
+    /// with another send.
+    #[test]
+    fn only_an_answer_that_stays_the_same_ends_a_verification() {
+        use matrix_sdk::{
+            HttpError, RumaApiError,
+            ruma::api::{EndpointError, error::FromHttpResponseError},
+        };
+
+        let answered = |status: u16, body: &'static [u8]| {
+            let response = matrix_sdk::ruma::exports::http::Response::builder()
+                .status(status)
+                .body(body)
+                .unwrap();
+            let error = FromHttpResponseError::Server(RumaApiError::from_http_response(response));
+            matrix_sdk::Error::Http(Box::new(HttpError::Api(Box::new(error))))
+        };
+        let refusal = br#"{"errcode":"M_FORBIDDEN","error":"no"}"#;
+        assert!(is_refusal(&answered(403, refusal)));
+        let unknown = br#"{"errcode":"M_UNRECOGNIZED","error":"no"}"#;
+        assert!(is_refusal(&answered(404, unknown)));
+        assert!(!is_refusal(&answered(403, b"<!DOCTYPE html><html>")));
+        for status in [429, 500, 502, 503, 504] {
+            assert!(!is_refusal(&answered(status, refusal)), "{status}");
+        }
+        assert!(!is_refusal(&matrix_sdk::Error::NoOlmMachine));
+
+        assert_eq!(insist_pauses().count(), 27);
+        let lifetime = u32::try_from(REQUEST_LIFETIME / 1000).unwrap();
+        assert!((lifetime..lifetime + 30).contains(&insist_pauses().sum::<u32>()));
+    }
+
+    /// A request from `from` to the device of `to`, which has come.
+    async fn asked(between: &Between, from: &Client, to: &Side) -> VerificationRequest {
+        let request = from
+            .encryption()
+            .get_device(to.client.user_id().unwrap(), to.client.device_id().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .request_verification_with_methods(methods(false))
+            .await
+            .unwrap();
+        between.bring(to).await;
+        request
+    }
+
+    /// From device to device only the account's own devices ask: a request of
+    /// another user that comes so is not shown, and nobody is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_own_devices_ask_from_device_to_device() {
+        let (between, a, b) = Between::new(true).await;
+        a.verifications.listen(&a.client);
+        let (following, client) = (a.verifications.clone(), a.client.clone());
+        let following = spawn(async move { following.follow_announced(&client).await });
+        sleep(Duration::from_millis(100)).await;
+
+        let other = between.other_user.clone().unwrap();
+        let theirs = asked(&between, &other, &a).await;
+        sleep(ANNOUNCED_SETTLE + Duration::from_millis(500)).await;
+        assert!(a.verifications.state.borrow().is_none());
+        let known = a
+            .client
+            .encryption()
+            .get_verification_request(theirs.own_user_id(), theirs.flow_id())
+            .await;
+        assert!(known.is_none());
+        assert_eq!(between.sends("cancel").await, 0);
+
+        let ours = asked(&between, &b.client, &a).await;
+        assert_eq!(a.shown().flow_id, ours.flow_id());
+        following.abort();
+    }
+
+    /// Another user asks while the account's own devices verify each other:
+    /// that goes on, and they are asked about after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_user_is_asked_about_after_own_devices() {
+        let (between, a, b) = Between::new(true).await;
+        let other = between.other_user.clone().unwrap();
+        let ours = asked(&between, &a.client, &b).await;
+        a.verifications.follow(ours.clone(), false, false);
+        let theirs = asked(&between, &other, &a).await;
+        let come = a
+            .client
+            .encryption()
+            .get_verification_request(theirs.own_user_id(), theirs.flow_id())
+            .await
+            .unwrap();
+        a.verifications.follow(come, true, false);
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(a.shown().flow_id, ours.flow_id());
+        assert!(!ours.is_cancelled());
+
+        ours.cancel().await.unwrap();
+        between
+            .until("asked", [&a, &b], || a.shown().flow_id == theirs.flow_id())
+            .await;
+        assert_eq!(a.shown().phase, VerificationPhase::Requested);
+    }
+
+    /// What a user asks in a direct chat is shown, unless they are ignored or
+    /// the account left the chat meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_user_asks_in_a_chat_the_account_is_in() {
+        use matrix_sdk::ruma::events::GlobalAccountDataEventType;
+
+        for (ignored, left) in [(false, false), (true, false), (false, true)] {
+            let (between, a, _) = Between::new(true).await;
+            let other = between.other_user.clone().unwrap();
+            let (own, theirs) = (a.client.user_id().unwrap(), other.user_id().unwrap());
+            let room_id = room_id!("!direct:example.org");
+            let members: Vec<serde_json::Value> = [own, theirs]
+                .into_iter()
+                .map(|user| {
+                    json!({
+                        "type": "m.room.member", "event_id": format!("${}", user.localpart()),
+                        "room_id": room_id, "sender": user, "state_key": user,
+                        "origin_server_ts": 1,
+                        "content": { "membership": "join" },
+                    })
+                })
+                .collect();
+            let server = &between.server;
+            server
+                .mock_room_state_encryption()
+                .expect_any_access_token()
+                .plain()
+                .mount()
+                .await;
+            let all = members
+                .iter()
+                .map(|member| serde_json::from_value(member.clone()).unwrap());
+            server.mock_get_members().ok(all.collect()).mount().await;
+            let room = crate::account::fake::sync_joined_room(server, &a.client, room_id).await;
+            if ignored {
+                let mut changes = matrix_sdk_base::StateChanges::default();
+                let list = json!({
+                    "type": "m.ignored_user_list",
+                    "content": { "ignored_users": { theirs.as_str(): {} } },
+                });
+                changes.account_data.insert(
+                    GlobalAccountDataEventType::IgnoredUserList,
+                    Raw::new(&list).unwrap().cast_unchecked(),
+                );
+                let store = a.client.state_store();
+                store.save_changes(&changes).await.unwrap();
+            }
+
+            let event = json!({
+                "type": "m.room.message", "event_id": "$asked", "sender": theirs,
+                "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
+                "content": {
+                    "msgtype": "m.key.verification.request", "body": "Verify?",
+                    "from_device": other.device_id(), "methods": ["m.sas.v1"], "to": own,
+                },
+            });
+            let taken: AnySyncMessageLikeEvent = serde_json::from_value(event.clone()).unwrap();
+            let encryption = a.client.encryption();
+            encryption
+                .receive_room_verification_event(room_id, &taken, None)
+                .await
+                .unwrap();
+            let known = || encryption.get_verification_request(theirs, "$asked");
+            assert!(known().await.is_some());
+            let event: OriginalSyncRoomMessageEvent = serde_json::from_value(event).unwrap();
+            if left {
+                let leaving = server.mock_room_leave().expect_any_access_token();
+                leaving.ok(room_id).mount().await;
+                room.leave().await.unwrap();
+            }
+            let taken = a.verifications.take_room_request(&a.client, &event).await;
+            assert_eq!(taken, !left, "after another join it can come again");
+            let asked = !ignored && !left;
+            assert_eq!(a.verifications.state.borrow().is_some(), asked);
+            assert_eq!(known().await.is_some(), asked);
+
+            if asked {
+                // The account leaves before the user accepts: nothing waits
+                // for the other side.
+                let leaving = server.mock_room_leave().expect_any_access_token();
+                leaving.ok(room_id).mount().await;
+                room.leave().await.unwrap();
+                a.verifications.accept("$asked", false).await.unwrap_err();
+                for _ in 0..50 {
+                    if a.shown().phase == VerificationPhase::Cancelled {
+                        break;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+                assert_eq!(a.shown().phase, VerificationPhase::Cancelled);
+            }
+        }
+    }
+
+    /// The flow IDs of the oldest verifications make room.
+    #[test]
+    fn so_many_flow_ids_are_kept() {
+        let mut ids = FlowIds::default();
+        let key = |n: usize| {
+            (
+                format!("flow{n}"),
+                user_id!("@bob:example.org").to_owned(),
+                None,
+            )
+        };
+        for n in 0..FLOW_IDS + 5 {
+            assert!(ids.claim(key(n)));
+        }
+        assert_eq!((ids.of.len(), ids.order.len()), (FLOW_IDS, FLOW_IDS));
     }
 }
