@@ -55,7 +55,7 @@ jobs:
       - name: Whose program a connection to the browser tabs comes from
         # Beside the app's crate, whose features the backend is built with.
         run: |
-          cargo test -p dirac-host-tauri -p dirac-host-server --no-default-features --lib -- neighbor::
+          cargo test --locked -p dirac-host-tauri -p dirac-host-server --no-default-features --lib -- neighbor::
       - name: The thumbnail worker, and that it is shut in
         # As it is shipped: unoptimized, a large picture takes all the time it has.
         run: cargo test --release -p dirac-thumbnails

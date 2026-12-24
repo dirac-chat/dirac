@@ -95,7 +95,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target/backend
         run: |
-          cargo test -p dirac-host-tauri -p dirac-host-server --no-default-features --lib -- neighbor:: marked both_loopback
+          cargo test --locked -p dirac-host-tauri -p dirac-host-server --no-default-features --lib -- neighbor:: marked both_loopback
       - name: Notifications against macOS
         if: runner.os == 'macOS'
         timeout-minutes: 5
