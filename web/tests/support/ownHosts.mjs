@@ -108,12 +108,18 @@ export const isReserved = (host) => RESERVED.test(host);
  */
 export const answeredHosts = new Set();
 
+/**
+ * What a browser asks by itself, whatever the page: Chrome, unlike Playwright's
+ * Chromium, asks how to fill in the fields of a form. Refused as any other.
+ */
+const BROWSERS_OWN = new Set(['content-autofill.googleapis.com']);
+
 const asked = new Set();
 /** @type {Promise<string> | undefined} */
 let proxy;
 keepToOwnHosts([chromium, firefox, webkit], () => {
   proxy ??= refusingProxy((host) => {
-    if (!isReserved(host) && !answeredHosts.has(host)) asked.add(host);
+    if (!isReserved(host) && !answeredHosts.has(host) && !BROWSERS_OWN.has(host)) asked.add(host);
   });
   return proxy;
 });
