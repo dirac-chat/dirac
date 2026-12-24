@@ -116,18 +116,24 @@ export const createRouter = (
   const { hashRouter } = clientConfig;
   // A login token in the address leaves it before any route sees it.
   captureSsoReturn(hashRouter);
-  // An index page that only leads on to another replaces its own history
-  // entry when the app starts on it, so that Back does not come back to it.
-  // Reached from inside the app, the page it leads to takes the place of
-  // the navigation: replacing would erase the entry of the page before it.
   let started = false;
-  const leadOn = (path: string) => (started ? pushRedirect(path) : redirect(path));
   // An old address that now has another one (Direct and Inbox became parts of
   // Home) takes the place of its own history entry when the browser is
   // already on it: at the start, and on Back or Forward to an entry saved
   // before. A link followed inside the app arrives at the new address.
   let committedHref = window.location.href;
   let carriedOwner: EntryOwner | undefined;
+  /** Whether the browser is on the entry that is being opened already. */
+  const onItsEntry = () => !started || window.location.href !== committedHref;
+  // An index page that only leads on to another does the same: Back would
+  // come to it again and again, and be led on each time. Followed inside the
+  // app, the page it leads to takes the place of the navigation: replacing
+  // would erase the entry of the page before it.
+  const leadOn = (path: string) => {
+    if (!onItsEntry()) return pushRedirect(path);
+    carriedOwner = switchedOwner(window.history.state);
+    return redirect(path);
+  };
   const appBase = hashRouter?.enabled ? hashRouter.basename : import.meta.env.BASE_URL;
   // The fragment of the address being opened, which never reaches the
   // request. A navigation inside the app carries it in its location; one the
@@ -152,7 +158,7 @@ export const createRouter = (
   const aliasLoader = ({ request }: { request: Request }) => {
     const url = new URL(request.url);
     const pathname = ownPath(url.pathname);
-    const arrived = !started || window.location.href !== committedHref;
+    const arrived = onItsEntry();
     // The entry the browser is on belongs to an account; the one the
     // redirect puts in its place belongs to the same one.
     if (arrived) carriedOwner = switchedOwner(window.history.state);
