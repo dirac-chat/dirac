@@ -3,36 +3,43 @@ import classNames from 'classnames';
 import { toRem } from 'folds';
 import * as css from './Attachment.css';
 
-type AttachmentProps = {
-  outlined?: boolean;
-  /** What stands above the rest: the type and the name of the file. */
-  header?: ReactNode;
+/** A picture that would stand higher is shown within this. */
+const MAX_HEIGHT = 400;
+
+type TileProps = {
+  width: number;
+  height: number;
   children: ReactNode;
 };
 
-/** A picture, sticker or film: a tile whose size is known before anything has loaded. */
-export function AttachmentTile({
-  width,
-  height,
-  bare,
-  outlined,
-  header,
-  children,
-}: AttachmentProps & { width: number; height: number; bare?: boolean }) {
+/** A picture, sticker or film: its size is known before anything has loaded. */
+export function AttachmentTile({ width, height, children }: TileProps) {
   return (
-    <div className={css.Attachment({ outlined, bare })} style={{ width: toRem(width) }}>
-      {header && <div className={css.AttachmentHeader}>{header}</div>}
-      <div style={{ height: toRem(height) }}>{children}</div>
+    <div
+      className={css.Tile}
+      style={{ width: toRem(width), height: toRem(Math.min(height, MAX_HEIGHT)) }}
+    >
+      {children}
     </div>
   );
 }
 
-/** A sound or another file. */
-export function AttachmentCard({ outlined, header, children }: AttachmentProps) {
+type CardProps = {
+  outlined?: boolean;
+  /** What stands above the rest: the type and the name of the file. */
+  header?: ReactNode;
+  /** A tile, which goes from edge to edge. */
+  tile?: ReactNode;
+  children?: ReactNode;
+};
+
+/** The ground a file is shown on, with what can be done with it. */
+export function AttachmentCard({ outlined, header, tile, children }: CardProps) {
   return (
-    <div className={classNames(css.Attachment({ outlined }), css.AttachmentCard)}>
-      <div className={css.AttachmentHeader}>{header}</div>
-      <div className={css.AttachmentBody}>{children}</div>
+    <div className={classNames(css.Frame, outlined && css.FrameLine)}>
+      {header && <div className={css.TopLine}>{header}</div>}
+      {tile}
+      {children && <div className={css.Below}>{children}</div>}
     </div>
   );
 }

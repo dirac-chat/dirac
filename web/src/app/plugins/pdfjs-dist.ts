@@ -27,12 +27,22 @@ export const readPdf = async (file: Blob): Promise<Pdf> => {
 export const isLockedPdf = (error: unknown): boolean =>
   error instanceof Error && error.name === 'PasswordException';
 
-/** The most pixels a page is drawn with: some devices draw nothing larger. */
-const MAX_PIXELS = 4096 * 4096;
+/** The most pixels a page is drawn with, in all and along a side: some devices draw no more. */
+const MOST = { pixels: 4096 * 4096, side: 16_384 };
 
 /** How many pixels a page has for each of its own on the screen. */
 export const pageSharpness = (width: number, height: number, screen: number): number =>
-  Math.min(screen, Math.sqrt(MAX_PIXELS / (width * height)));
+  Math.min(
+    screen,
+    Math.sqrt(MOST.pixels / (width * height)),
+    MOST.side / width,
+    MOST.side / height
+  );
+
+/** Frees the pixels of pages that are not shown any more, without waiting for the browser to. */
+export const freeCanvases = (canvases: Iterable<HTMLCanvasElement>): void => {
+  Array.from(canvases).forEach((canvas) => Object.assign(canvas, { width: 0, height: 0 }));
+};
 
 /**
  * Draws a page as sharp as the screen, `zoom` times its size, on a canvas of
@@ -45,24 +55,27 @@ export const drawPdfPage = async (
   signal: AbortSignal
 ): Promise<HTMLCanvasElement> => {
   const page = await pdf.getPage(number);
-  signal.throwIfAborted();
-  const { width, height } = page.getViewport({ scale: zoom });
-  const sharpness = pageSharpness(width, height, window.devicePixelRatio || 1);
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.floor(width * sharpness));
-  canvas.height = Math.max(1, Math.floor(height * sharpness));
-  canvas.style.width = `${width}px`;
-  canvas.style.height = `${height}px`;
-  const drawing = page.render({
-    canvas,
-    viewport: page.getViewport({ scale: zoom * sharpness }),
-  });
-  const giveUp = () => drawing.cancel();
-  signal.addEventListener('abort', giveUp);
   try {
+    signal.throwIfAborted();
+    const { width, height } = page.getViewport({ scale: zoom });
+    const sharpness = pageSharpness(width, height, window.devicePixelRatio || 1);
+    canvas.width = Math.max(1, Math.floor(width * sharpness));
+    canvas.height = Math.max(1, Math.floor(height * sharpness));
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+    const drawing = page.render({
+      canvas,
+      viewport: page.getViewport({ scale: zoom * sharpness }),
+    });
+    signal.addEventListener('abort', () => drawing.cancel(), { once: true });
     await drawing.promise;
+    signal.throwIfAborted();
+    return canvas;
+  } catch (error) {
+    freeCanvases([canvas]);
+    throw error;
   } finally {
-    signal.removeEventListener('abort', giveUp);
+    page.cleanup();
   }
-  return canvas;
 };

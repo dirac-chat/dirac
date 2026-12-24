@@ -41,7 +41,6 @@ type RenderMessageContentProps = {
   msgType: string;
   ts: number;
   edited?: boolean;
-  decryptionFailureReason?: string | null;
   getContent: <T>() => T;
   mediaAutoLoad?: boolean;
   urlPreview?: boolean;
@@ -79,7 +78,6 @@ export function MessageContent({
   msgType,
   ts,
   edited,
-  decryptionFailureReason,
   getContent,
   mediaAutoLoad,
   urlPreview,
@@ -314,7 +312,7 @@ export function MessageContent({
   }
 
   if (msgType === 'm.bad.encrypted') {
-    return <MBadEncrypted reason={decryptionFailureReason} />;
+    return <MBadEncrypted />;
   }
 
   return <UnsupportedContent />;

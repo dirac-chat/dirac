@@ -1,5 +1,5 @@
 import React, { ReactNode } from 'react';
-import { Box, Icon, IconSrc, config } from 'folds';
+import { Box, Icon, IconSrc } from 'folds';
 import { CompactLayout, ModernLayout } from '../layout';
 import type { SettingValue } from '../../../state/preferences';
 
@@ -12,34 +12,28 @@ type EventContentProps = {
 
 /** A line that tells of something that happened in the room. */
 export function EventContent({ messageLayout, time, iconSrc, content }: EventContentProps) {
-  const icon = <Icon size="100" src={iconSrc} style={{ opacity: config.opacity.P300 }} />;
+  const compact = messageLayout === 'compact';
+  const Layout = compact ? CompactLayout : ModernLayout;
+  const icon = <Icon size="50" src={iconSrc} style={{ opacity: 0.6 }} />;
 
-  if (messageLayout === 'compact') {
-    return (
-      <CompactLayout
-        before={
-          <Box grow="Yes" alignItems="Center" justifyContent="SpaceBetween" gap="200">
-            {time}
-            {icon}
-          </Box>
-        }
-      >
-        {content}
-      </CompactLayout>
-    );
-  }
   return (
-    <ModernLayout
+    <Layout
       before={
-        <Box grow="Yes" alignItems="Center" justifyContent="Center">
+        <Box
+          grow="Yes"
+          alignItems="Center"
+          justifyContent={compact ? 'SpaceBetween' : 'Center'}
+          gap="300"
+        >
+          {compact && time}
           {icon}
         </Box>
       }
     >
-      <Box alignItems="Center" justifyContent="SpaceBetween" gap="200">
+      <Box alignItems="Baseline" justifyContent="SpaceBetween" gap="200">
         {content}
-        {time}
+        {!compact && time}
       </Box>
-    </ModernLayout>
+    </Layout>
   );
 }

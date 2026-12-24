@@ -3,8 +3,7 @@ import type { IThumbnailContent } from '../../../../types/matrix/common';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { usePictureTurn } from '../../../hooks/useNearViewport';
-import { useReducedMotion } from '../../../hooks/useCachedMediaSrc';
-import { useStillPicture } from '../../../utils/media/firstFrame';
+import type { PictureFile } from './pictureFiles';
 import { usePicture, useShownAddress } from './usePicture';
 import * as css from './style.css';
 
@@ -19,16 +18,16 @@ export function ThumbnailContent({ info, renderImage }: ThumbnailContentProps) {
   const [place, setPlace] = useState<HTMLDivElement | null>(null);
   const { thumbnail_file: sealed, thumbnail_url: plain, thumbnail_info: about } = info;
 
-  const files = useMemo(() => {
-    const mxc: unknown = sealed ? sealed.url : plain;
+  const files = useMemo((): PictureFile[] => {
+    const mxc: unknown = sealed?.url ?? plain;
     const src = typeof mxc === 'string' ? media.mxcUrlToHttp(mxc) : null;
     const mimeType = typeof about?.mimetype === 'string' ? about.mimetype : undefined;
-    return src ? [{ src, encInfo: sealed, mimeType, small: true }] : [];
+    return src ? [{ src, encInfo: sealed, mimeType, kind: 'own' }] : [];
   }, [media, sealed, plain, about]);
 
   const { load, onScreen } = usePictureTurn(place);
-  const { picture } = usePicture(files, { wanted: true, load, onScreen, kind: 'video-thumbnail' });
-  const src = useShownAddress(useStillPicture(picture?.blob, useReducedMotion()));
+  const { drawn } = usePicture(files, { wanted: true, load, onScreen });
+  const src = useShownAddress(drawn);
 
   return (
     <div ref={setPlace} className={css.Layer}>

@@ -1,7 +1,7 @@
 import React, {
   ReactNode,
-  VideoHTMLAttributes,
   RefAttributes,
+  VideoHTMLAttributes,
   useEffect,
   useRef,
   useState,
@@ -13,16 +13,14 @@ import {
   IVideoInfo,
   MATRIX_BLUR_HASH_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
-import { PlayableFile, playAlone, usePlayableFile } from '../../../hooks/media';
-import { useNearViewport } from '../../../hooks/useNearViewport';
+import { PlayableFile, letGoOfPlayer, playAlone, usePlayableFile } from '../../../hooks/media';
+import { usePictureTurn } from '../../../hooks/useNearViewport';
 import { useReducedMotion } from '../../../hooks/useCachedMediaSrc';
-import { useMediaVisibility } from '../../../state/hooks/hiddenMedia';
 import { useVideoVolume } from '../../../state/hooks/videoVolume';
-import { hiddenMediaKey, revealedMediaKey } from '../../../state/hiddenMedia';
 import { nextVideoVolume } from '../../../state/videoVolume';
 import { readableBlurHash } from '../../../utils/blurHash';
 import { millisecondsToMinutesAndSeconds } from '../../../utils/common';
-import { shownFileName } from '../../../utils/downloadName';
+import { observeIntersection, packScrollRoot } from '../../../utils/media/packMediaVisibility';
 import {
   loopsByRestart,
   notePause,
@@ -34,12 +32,13 @@ import {
 import { BlurhashCanvas } from './BlurhashCanvas';
 import {
   AskButton,
-  RetryButton,
+  CoverProps,
   TileCover,
   TileFoot,
-  TileHideButton,
   TileNote,
   TileSpinner,
+  TryAgainButton,
+  useCover,
 } from './MediaTile';
 import * as css from './style.css';
 
@@ -48,40 +47,50 @@ const LOOP_LIMIT_MS = 5 * 60_000;
 
 type RenderVideoProps = VideoHTMLAttributes<HTMLVideoElement> & RefAttributes<HTMLVideoElement>;
 
-export type VideoContentProps = PlayableFile & {
-  /** The name of the film. */
-  body: string;
-  info: IVideoInfo & IThumbnailContent;
-  markedAsSpoiler?: boolean;
-  spoilerReason?: string;
-  /** It starts by itself. */
-  autoPlay?: boolean;
-  senderId?: string;
-  renderThumbnail?: () => ReactNode;
-  renderVideo: (props: RenderVideoProps) => ReactNode;
-};
+export type VideoContentProps = PlayableFile &
+  CoverProps & {
+    /** What the message says of the film: a caption, or its name. */
+    body: string;
+    info: IVideoInfo & IThumbnailContent;
+    /** It starts by itself. */
+    autoPlay?: boolean;
+    renderThumbnail?: () => ReactNode;
+    renderVideo: (props: RenderVideoProps) => ReactNode;
+  };
+
+/** Whether someone hears a film, or sees it apart from its message. */
+const isFollowed = (video: HTMLVideoElement): boolean =>
+  !video.muted ||
+  document.pictureInPictureElement === video ||
+  !!document.fullscreenElement?.contains(video);
 
 /**
- * Pauses a film that started by itself while it is out of sight, unless someone
- * listens to it, and lets it go on once it is back.
+ * Pauses a film that started by itself while its tile is out of sight, unless
+ * someone follows it, and lets it go on once that is back.
  */
-const usePauseUnseen = (video: HTMLVideoElement | null, wanted: boolean) => {
+const usePauseUnseen = (
+  tile: Element | null,
+  video: HTMLVideoElement | null,
+  startedItself: boolean
+) => {
   useEffect(() => {
-    if (!video || !wanted) return undefined;
+    if (!tile || !video || !startedItself) return undefined;
     let paused = false;
-    const observer = new IntersectionObserver((entries) => {
-      const { isIntersecting } = entries[entries.length - 1];
-      if (!isIntersecting && !video.paused && video.muted) {
-        paused = true;
-        video.pause();
-      } else if (isIntersecting && paused) {
-        paused = false;
-        playWhenLoaded(video);
-      }
-    });
-    observer.observe(video);
-    return () => observer.disconnect();
-  }, [video, wanted]);
+    return observeIntersection(
+      packScrollRoot(tile),
+      tile,
+      (seen) => {
+        if (!seen && !video.paused && !isFollowed(video)) {
+          paused = true;
+          video.pause();
+        } else if (seen && paused) {
+          paused = false;
+          playWhenLoaded(video);
+        }
+      },
+      '0px'
+    );
+  }, [tile, video, startedItself]);
 };
 
 /** A film in the tile of its message, which has its size already. */
@@ -105,18 +114,13 @@ export function VideoContent({
   const [askedFor, setAskedFor] = useState<string>();
   const asked = askedFor === url;
   const [drawn, setDrawn] = useState(false);
-  const near = useNearViewport(tile);
-  const visibility = useMediaVisibility({
-    hideKey: hiddenMediaKey(url),
-    revealKey: revealedMediaKey(url),
-    senderId,
-    markedAsSpoiler,
-    spoilerReason,
-  });
+  const isNear = usePictureTurn(tile).load;
+  const visibility = useCover(url, { senderId, markedAsSpoiler, spoilerReason });
   const covered = visibility.blurred;
 
   const byItself = !!autoPlay && !reducedMotion && !asked;
-  const wanted = !covered && (asked || (byItself && near));
+  // Nothing plays under a cover, where it would still be heard.
+  const wanted = !covered && (asked || (byItself && isNear));
   useEffect(() => {
     // Uncovered, it waits to be asked for again.
     if (covered) setAskedFor(undefined);
@@ -139,64 +143,54 @@ export function VideoContent({
     begin.current?.(video);
     return () => {
       setDrawn(false);
-      // Frees what it decodes with, which a film taken out of the page may hold on to.
-      video.pause();
-      video.removeAttribute('src');
-      video.load();
+      letGoOfPlayer(video);
     };
   }, [video]);
-  usePauseUnseen(video, byItself);
+  usePauseUnseen(tile, video, byItself);
 
   const { duration, size, thumbnail_info: about } = info;
-  const known = typeof duration === 'number' && duration > 0;
-  const loops = !known || duration <= LOOP_LIMIT_MS;
-  const hash = readableBlurHash(
-    about?.[MATRIX_BLUR_HASH_PROPERTY_NAME] ??
-      (info as Record<string, unknown>)[MATRIX_BLUR_HASH_PROPERTY_NAME]
-  );
+  const length = typeof duration === 'number' ? duration : 0;
+  const loops = length <= LOOP_LIMIT_MS;
+  const restarts = loops && loopsByRestart();
+  const hash = readableBlurHash(about?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
 
   const renderWaiting = () => {
-    if (covered || drawn) return null;
-    if (!wanted && !(byItself && !near)) {
+    if (covered) return null;
+    if (!wanted) {
+      if (byItself) return null;
       return <AskButton label="Watch" icon={Icons.Play} onClick={() => setAskedFor(url)} />;
     }
     if (state === 'too-large') return <TileNote>Too large to play here</TileNote>;
-    if (state === 'failed') {
-      return (
-        <div className={css.Layer}>
-          <RetryButton why="Failed to load video!" onClick={load} />
-        </div>
-      );
-    }
-    return <TileSpinner />;
+    if (state === 'failed') return <TryAgainButton why="Failed to load video!" onClick={load} />;
+    return src ? null : <TileSpinner />;
   };
 
   return (
     <div ref={setTile} className={css.RelativeBase}>
-      {!drawn && (
-        <div className={classNames(css.Layer, covered && css.Blurred)} aria-hidden={covered}>
-          {hash && <BlurhashCanvas hash={hash} style={{ width: '100%', height: '100%' }} />}
-          {renderThumbnail?.()}
-        </div>
+      {hash && !drawn && <BlurhashCanvas hash={hash} style={{ width: '100%', height: '100%' }} />}
+      {renderThumbnail && !drawn && (
+        <div className={classNames(css.Layer, covered && css.Blurred)}>{renderThumbnail()}</div>
       )}
       {wanted && src && (
         <div className={css.Layer}>
           {renderVideo({
             ref: setVideo,
             src,
-            title: shownFileName(body),
-            controls: true,
-            playsInline: true,
-            loop: loops && !loopsByRestart(),
-            preload: startsAfterMetadata() ? 'metadata' : 'auto',
-            onLoadedData: () => setDrawn(true),
+            title: body,
+            // One that must not be played before its metadata is there cannot be told to yet.
+            controls: drawn || !startsAfterMetadata(),
+            loop: loops && !restarts,
+            preload: startsAfterMetadata() ? 'metadata' : undefined,
+            onLoadedMetadata: () => setDrawn(true),
             onPlay: ({ currentTarget }) => {
-              notePlay(currentTarget);
               playAlone(currentTarget);
+              if (restarts) notePlay(currentTarget);
             },
-            onPause: ({ currentTarget }) => notePause(currentTarget),
+            onPause: ({ currentTarget }) => {
+              if (restarts) notePause(currentTarget);
+            },
             onEnded: ({ currentTarget }) => {
-              if (loops && loopsByRestart()) restartVideo(currentTarget);
+              if (restarts) restartVideo(currentTarget);
             },
             onVolumeChange: ({ currentTarget }) => {
               playAlone(currentTarget);
@@ -208,14 +202,9 @@ export function VideoContent({
           })}
         </div>
       )}
+      {covered && <TileCover visibility={visibility} onUncover={visibility.reveal} />}
       {renderWaiting()}
-      {!covered && !drawn && (
-        <TileFoot
-          start={known ? millisecondsToMinutesAndSeconds(duration) : undefined}
-          size={size}
-        />
-      )}
-      {covered ? <TileCover visibility={visibility} /> : <TileHideButton visibility={visibility} />}
+      {!drawn && <TileFoot start={millisecondsToMinutesAndSeconds(length)} size={size} />}
     </div>
   );
 }

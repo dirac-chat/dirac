@@ -1,67 +1,53 @@
 import { globalStyle, style } from '@vanilla-extract/css';
-import { DefaultReset, color, config, toRem } from 'folds';
-
-const THUMB = toRem(16);
+import { DefaultReset, toRem, vars } from 'folds';
 
 /** What a slider looks like; the input that takes the presses lies unseen over it. */
-export const Slider = style([
-  DefaultReset,
-  {
-    position: 'relative',
-    display: 'flex',
-    alignItems: 'center',
-    height: toRem(24),
-    minWidth: 0,
-    flexGrow: 1,
-    borderRadius: config.radii.R300,
-    selectors: {
-      '&:has(:focus-visible)': {
-        outline: `${config.borderWidth.B500} solid ${color.Secondary.MainLine}`,
-      },
-    },
-  },
-]);
+export const Slider = style([DefaultReset, { position: 'relative' }]);
 
-export const SliderTrack = style({
-  width: '100%',
-});
+export const VolumeSlider = style({ flexShrink: 0, width: toRem(48) });
 
-export const SliderThumb = style([
+/** As wide as the slider, and moved with its value: the thumb at its start goes along. */
+export const ThumbRail = style([
   DefaultReset,
   {
     position: 'absolute',
-    width: THUMB,
-    height: THUMB,
-    left: `calc((100% - ${THUMB}) * var(--slider-at))`,
-    borderRadius: config.radii.Pill,
-    backgroundColor: color.Secondary.Container,
-    border: `${config.borderWidth.B500} solid ${color.Secondary.OnContainer}`,
+    inset: 0,
+    display: 'flex',
+    alignItems: 'center',
     pointerEvents: 'none',
+    transform: 'translateX(calc(var(--at) * 100%))',
   },
 ]);
 
+const THUMB_WIDTH = 12;
+
+export const Thumb = style({
+  marginLeft: toRem(-THUMB_WIDTH / 2),
+  selectors: {
+    // The input has the focus, and the thumb shows it.
+    [`${Slider}:has(:focus-visible) &`]: { outline: vars.outline.FocusRing },
+  },
+});
+
 export const SliderInput = style({
   position: 'absolute',
-  inset: 0,
-  width: '100%',
-  height: '100%',
+  // The thumb reaches over each end by half of its width.
+  inset: `${toRem(-2)} ${toRem(-THUMB_WIDTH / 2)}`,
+  width: `calc(100% + ${toRem(THUMB_WIDTH)})`,
+  height: `calc(100% + ${toRem(4)})`,
   margin: 0,
   opacity: 0,
   cursor: 'pointer',
   appearance: 'none',
+  touchAction: 'none',
+  ':active': { cursor: 'grabbing' },
 });
-const inputThumb = { width: THUMB, height: THUMB, border: 0, appearance: 'none' } as const;
+const inputThumb = {
+  width: toRem(THUMB_WIDTH),
+  height: toRem(THUMB_WIDTH),
+  border: 0,
+  appearance: 'none',
+  cursor: 'inherit',
+} as const;
 globalStyle(`${SliderInput}::-webkit-slider-thumb`, inputThumb);
 globalStyle(`${SliderInput}::-moz-range-thumb`, inputThumb);
-
-export const VolumeSlider = style({
-  flexGrow: 0,
-  flexShrink: 1,
-  width: toRem(72),
-});
-
-/** Times are as wide as each other: the words beside them stand still. */
-export const Time = style({
-  fontVariantNumeric: 'tabular-nums',
-  whiteSpace: 'nowrap',
-});

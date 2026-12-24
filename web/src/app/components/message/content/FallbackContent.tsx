@@ -1,71 +1,71 @@
 import React, { ReactNode } from 'react';
-import { Box, Icon, Icons, IconSrc, Text, config } from 'folds';
+import { Box, Icon, Icons, IconSrc, Text, color, config } from 'folds';
 
 type NoteProps = {
   icon?: IconSrc;
+  /** Something is wrong with it, more than that it cannot be read. */
+  fault?: boolean;
   children: ReactNode;
 };
 
 /** What stands in the place of a message that has nothing to show, within its line. */
-export function MessageNote({ icon = Icons.Warning, children }: NoteProps) {
+export function MessageNote({ icon = Icons.Warning, fault, children }: NoteProps) {
   return (
-    <span style={{ opacity: config.opacity.P300 }}>
-      <Icon
-        size="50"
-        src={icon}
-        style={{ marginRight: config.space.S100, verticalAlign: '-3px' }}
-      />
+    <Box
+      as="span"
+      alignItems="Center"
+      gap="100"
+      style={{
+        color: fault ? color.Critical.Main : color.Warning.Main,
+        opacity: config.opacity.P300,
+      }}
+    >
+      <Icon size="50" src={icon} />
       <i>{children}</i>
-    </span>
+    </Box>
   );
 }
 
 export function MessageDeletedContent({ reason }: { reason?: unknown }) {
-  const why = typeof reason === 'string' ? reason.trim() : '';
+  const said = 'This message has been deleted';
   return (
     <MessageNote icon={Icons.Delete}>
-      {why ? `This message has been deleted. ${why}` : 'This message has been deleted'}
+      {typeof reason === 'string' && reason ? `${said}. ${reason}` : said}
     </MessageNote>
   );
 }
 
 export function MessageUnsupportedContent() {
-  return <MessageNote>Unsupported message</MessageNote>;
+  return <MessageNote fault>Unsupported message</MessageNote>;
 }
 
 export function MessageFailedContent() {
-  return <MessageNote>Failed to load message</MessageNote>;
+  return <MessageNote fault>Failed to load message</MessageNote>;
 }
 
 export function MessageBrokenContent() {
-  return <MessageNote>Broken message</MessageNote>;
+  return <MessageNote fault>Broken message</MessageNote>;
 }
 
 /** Why a message cannot be read, by the cause the backend names. */
 const UTD_REASONS = new Map([
-  [
-    'sentBeforeWeJoined',
-    'This message was sent before you joined the room, so this device has no room key for it.',
-  ],
-  [
-    'verificationViolation',
-    'The sender was verified and their identity has changed since, so this message is not shown.',
-  ],
-  ['unsignedDevice', 'This message was sent from a device its owner has not verified.'],
-  ['unknownDevice', 'This message was sent from an unknown or deleted device.'],
+  ['sentBeforeWeJoined', 'This message was sent before you joined the room.'],
+  ['verificationViolation', 'The sender identity changed after previously being verified.'],
+  ['unsignedDevice', 'The sender device is not trusted.'],
+  ['unknownDevice', 'The sender device is unknown.'],
   [
     'historicalMessageAndBackupIsDisabled',
-    'This message predates this login, and there is no key backup to read it from.',
+    'This message predates this login and no server backup is available.',
   ],
   [
     'historicalMessageAndDeviceIsUnverified',
-    'Verify this device to read messages from before this login.',
+    'This message predates this login. Verify this device to load it from the backup.',
   ],
   [
     'withheldForUnverifiedOrInsecureDevice',
     'Sender withheld the room key because this device is unverified.',
   ],
-  ['withheldBySender', 'Sender withheld the room key for this message.'],
+  ['withheldBySender', 'Sender withheld the room key.'],
 ]);
 
 export function UtdContent({ cause }: { cause: string }) {
@@ -76,15 +76,6 @@ export function UtdContent({ cause }: { cause: string }) {
   );
 }
 
-/** What a message that was a file was, where no words of it are kept. */
-const MEDIA_NAMES = new Map([
-  ['m.image', 'Image'],
-  ['m.video', 'Video'],
-  ['m.audio', 'Audio'],
-  ['m.file', 'File'],
-  ['m.location', 'Location'],
-]);
-
 type RedactedContentProps = {
   reason?: unknown;
   /** The words of the message, where this device kept them and they are asked for. */
@@ -93,24 +84,19 @@ type RedactedContentProps = {
 };
 
 export function RedactedContent({ reason, cachedBody, cachedMsgtype }: RedactedContentProps) {
-  const media = cachedMsgtype && MEDIA_NAMES.get(cachedMsgtype);
+  const kind = cachedMsgtype?.replace('m.', '');
+  // Anything but words says what it was: "[image] boat.png".
+  const kept = kind && kind !== 'text' ? `[${kind}] ${cachedBody ?? ''}` : cachedBody;
   return (
     <Box direction="Column" gap="100">
+      {kept && (
+        <Text style={{ color: '#e53935', opacity: 0.8, textDecoration: 'line-through' }}>
+          {kept}
+        </Text>
+      )}
       <Text>
         <MessageDeletedContent reason={reason} />
       </Text>
-      {(cachedBody || media) && (
-        <Text
-          priority="300"
-          style={{
-            textDecoration: 'line-through',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-          }}
-        >
-          {cachedBody || media}
-        </Text>
-      )}
     </Box>
   );
 }

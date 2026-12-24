@@ -7,7 +7,7 @@ import React, {
   useState,
 } from 'react';
 import classNames from 'classnames';
-import FocusTrap from 'focus-trap-react';
+import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
   Button,
@@ -23,12 +23,16 @@ import {
   Spinner,
   Text,
   as,
-  color,
   config,
 } from 'folds';
 import { PopOut } from '../popout';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../drawer/focusTrap';
 import { useZoom } from '../../hooks/useZoom';
-import { Pdf, drawPdfPage, isLockedPdf, readPdf } from '../../plugins/pdfjs-dist';
+import { Pdf, drawPdfPage, freeCanvases, isLockedPdf, readPdf } from '../../plugins/pdfjs-dist';
+import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
 import * as css from './PdfViewer.css';
 
@@ -65,57 +69,50 @@ const usePdf = (file: Blob): [Reading, () => void] => {
   return [reading, useCallback(() => setRound((value) => value + 1), [])];
 };
 
-/** Words in the place of a page. */
-function Said({ children, below }: { children: ReactNode; below?: ReactNode }) {
-  return (
-    <Box
-      direction="Column"
-      alignItems="Center"
-      justifyContent="Center"
-      gap="300"
-      style={{ minHeight: '100%', padding: config.space.S400 }}
-    >
-      <Text role="status" align="Center">
-        {children}
-      </Text>
-      {below}
-    </Box>
-  );
-}
+/** Puts what is drawn of a page in the place of the one before. */
+const putOn = (sheet: HTMLElement | null, ...pages: HTMLCanvasElement[]) => {
+  const before = sheet?.querySelectorAll('canvas') ?? [];
+  sheet?.replaceChildren(...pages);
+  freeCanvases(before);
+};
 
 /** One page. The one before stays until it is drawn, or known to be damaged. */
 function Page({ pdf, number, zoom }: { pdf: Pdf; number: number; zoom: number }) {
-  const sheet = useRef<HTMLDivElement>(null);
-  const [damaged, setDamaged] = useState<number>();
+  const scroll = useRef<HTMLDivElement>(null);
+  const [sheet, setSheet] = useState<HTMLDivElement | null>(null);
+  const [damaged, setDamaged] = useState(false);
 
   useEffect(() => {
+    if (!sheet) return undefined;
     const drawing = new AbortController();
+    setDamaged(false);
     drawPdfPage(pdf, number, zoom, drawing.signal).then(
       (canvas) => {
-        if (drawing.signal.aborted) return;
-        setDamaged(undefined);
-        sheet.current?.replaceChildren(canvas);
+        putOn(sheet, canvas);
+        scroll.current?.scrollTo({ top: 0 });
       },
       () => {
         if (drawing.signal.aborted) return;
-        sheet.current?.replaceChildren();
-        setDamaged(number);
+        putOn(sheet);
+        setDamaged(true);
       }
     );
     return () => drawing.abort();
-  }, [pdf, number, zoom]);
+  }, [pdf, number, zoom, sheet]);
+
+  useEffect(() => () => putOn(sheet), [sheet]);
 
   return (
-    <>
-      <div
-        ref={sheet}
-        className={css.PdfViewerSheet}
-        role="img"
-        aria-label={`Page ${number}`}
-        style={damaged === undefined ? undefined : { display: 'none' }}
-      />
-      {damaged !== undefined && <Said>This page could not be shown.</Said>}
-    </>
+    <Scroll ref={scroll} direction="Both" size="300" variant="Surface" visibility="Hover">
+      <Box>
+        {damaged && <Text className={css.Damaged}>This page could not be shown.</Text>}
+        <div
+          ref={setSheet}
+          className={css.Sheet}
+          style={damaged ? { display: 'none' } : undefined}
+        />
+      </Box>
+    </Scroll>
   );
 }
 
@@ -132,12 +129,12 @@ function PageNumber({
   const [anchor, setAnchor] = useState<RectCords>();
   const close = () => setAnchor(undefined);
 
+  // The browser itself says which numbers are pages.
   const jump: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    const typed = Number(new FormData(evt.currentTarget).get('page') || NaN);
-    // Another number can be typed for one that is no page.
-    if (!Number.isInteger(typed) || typed < 1 || typed > count) return;
-    onJump(typed);
+    const typed = new FormData(evt.currentTarget).get('page');
+    if (!typed) return;
+    onJump(Number(typed));
     close();
   };
 
@@ -149,26 +146,25 @@ function PageNumber({
       content={
         <FocusTrap
           focusTrapOptions={{
+            initialFocus: false,
             onDeactivate: close,
-            clickOutsideDeactivates: true,
+            allowOutsideClick: drawerAwareAllowOutsideClick,
+            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
             escapeDeactivates: stopPropagation,
           }}
         >
           <Menu variant="Surface">
             <Box
               as="form"
-              noValidate
               onSubmit={jump}
               direction="Column"
               gap="200"
               style={{ padding: config.space.S200 }}
             >
               <Input
-                className={css.PdfPageField}
                 name="page"
                 type="number"
                 aria-label="Page Number"
-                placeholder="Page Number"
                 min={1}
                 max={count}
                 step={1}
@@ -176,7 +172,7 @@ function PageNumber({
                 size="300"
                 variant="Background"
                 radii="300"
-                autoFocus
+                outlined
               />
               <Button type="submit" size="300" variant="Primary" radii="300">
                 <Text size="B300">Jump To Page</Text>
@@ -189,9 +185,8 @@ function PageNumber({
       <Chip
         variant="SurfaceVariant"
         radii="300"
-        aria-haspopup="dialog"
-        aria-expanded={!!anchor}
-        onClick={(evt) => setAnchor(anchor ? undefined : evt.currentTarget.getBoundingClientRect())}
+        aria-pressed={!!anchor}
+        onClick={(evt) => setAnchor(evt.currentTarget.getBoundingClientRect())}
       >
         <Text size="B300">{`${number}/${count}`}</Text>
       </Chip>
@@ -199,116 +194,153 @@ function PageNumber({
   );
 }
 
+/** Makes the pages larger or smaller; it is lit while they are. */
+function ZoomButton({
+  label,
+  lit,
+  onClick,
+}: {
+  label: 'In' | 'Out';
+  lit: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <IconButton
+      variant={lit ? 'Success' : 'SurfaceVariant'}
+      outlined={lit}
+      size="300"
+      radii="Pill"
+      onClick={onClick}
+      aria-label={`Zoom ${label}`}
+    >
+      <Icon size="50" src={label === 'In' ? Icons.Plus : Icons.Minus} />
+    </IconButton>
+  );
+}
+
+/** Saves the file under its name, and says why where that did not work. */
+const useSave = (file: Blob, name: string) => {
+  const saving = useRef(false);
+  const [fault, setFault] = useState<string>();
+  const save = async () => {
+    if (saving.current) return;
+    saving.current = true;
+    setFault(undefined);
+    try {
+      await saveFile(file, name);
+    } catch (error) {
+      setFault(error instanceof Error ? error.message : String(error));
+    } finally {
+      saving.current = false;
+    }
+  };
+  return { save, fault };
+};
+
 export type PdfViewerProps = {
   name: string;
   file: Blob;
-  onDownload: () => void;
   requestClose: () => void;
 };
 
 /** Reads a PDF page by page. */
 export const PdfViewer = as<'div', PdfViewerProps>(
-  ({ className, name, file, onDownload, requestClose, ...props }, ref) => {
+  ({ className, name, file, requestClose, ...props }, ref) => {
     const [reading, readAgain] = usePdf(file);
+    const { save, fault } = useSave(file, name);
     const [number, setNumber] = useState(1);
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
-    const count = reading.state === 'read' ? reading.pdf.numPages : 0;
 
-    const step = (label: string, to: number) => {
-      const there = to >= 1 && to <= count;
+    const renderPages = (): ReactNode => {
+      if (reading.state === 'read') return <Page pdf={reading.pdf} number={number} zoom={zoom} />;
+      if (reading.state === 'reading') return <Spinner variant="Secondary" size="600" />;
+      if (reading.locked) {
+        return <Text>This PDF is locked with a password. Download it to open it.</Text>;
+      }
       return (
-        <Chip
-          variant="Primary"
-          radii="300"
-          aria-disabled={!there}
-          onClick={() => there && setNumber(to)}
-        >
-          <Text size="B300">{label}</Text>
-        </Chip>
+        <>
+          <Text>Failed to load PDF</Text>
+          <Button
+            variant="Critical"
+            fill="Soft"
+            size="300"
+            radii="300"
+            onClick={readAgain}
+            before={<Icon size="50" src={Icons.Warning} />}
+          >
+            <Text size="B300">Retry</Text>
+          </Button>
+        </>
+      );
+    };
+
+    const renderFooter = ({ numPages: count }: Pdf) => {
+      const turn = (by: 1 | -1) => {
+        const to = number + by;
+        const there = to >= 1 && to <= count;
+        return { 'aria-disabled': !there, onClick: () => there && setNumber(to) };
+      };
+      return (
+        <Header as="footer" className={css.Bar} size="400">
+          <Chip
+            variant="Secondary"
+            radii="300"
+            before={<Icon size="50" src={Icons.ChevronLeft} />}
+            {...turn(-1)}
+          >
+            <Text size="B300">Previous</Text>
+          </Chip>
+          <Box grow="Yes" alignItems="Center" justifyContent="Center">
+            <PageNumber number={number} count={count} onJump={setNumber} />
+          </Box>
+          <Chip
+            variant="Primary"
+            radii="300"
+            after={<Icon size="50" src={Icons.ChevronRight} />}
+            {...turn(1)}
+          >
+            <Text size="B300">Next</Text>
+          </Chip>
+        </Header>
       );
     };
 
     return (
       <Box className={classNames(css.PdfViewer, className)} direction="Column" {...props} ref={ref}>
-        <Header className={css.PdfViewerHeader} size="400">
-          <Box grow="Yes" alignItems="Center" gap="200" style={{ minWidth: 0 }}>
-            <IconButton size="300" radii="300" onClick={requestClose} aria-label="Close">
+        <Header className={css.Bar} size="400">
+          <div className={css.WhichFile}>
+            <IconButton aria-label="Close" onClick={requestClose} size="300" radii="300">
               <Icon size="50" src={Icons.ArrowLeft} />
             </IconButton>
-            <Text size="T300" truncate>
+            <Text truncate size="T300">
               {name}
             </Text>
-          </Box>
-          <Box shrink="No" alignItems="Center" gap="200">
-            <IconButton size="300" radii="300" onClick={zoomOut} aria-label="Zoom Out">
-              <Icon size="50" src={Icons.Minus} />
-            </IconButton>
-            <Chip variant="SurfaceVariant" radii="300" onClick={() => setZoom(zoom === 1 ? 2 : 1)}>
+          </div>
+          <div className={css.Tools}>
+            <ZoomButton label="Out" lit={zoom < 1} onClick={zoomOut} />
+            <Chip variant="SurfaceVariant" radii="Pill" onClick={() => setZoom(zoom === 1 ? 2 : 1)}>
               <Text size="B300">{`${Math.round(zoom * 100)}%`}</Text>
             </Chip>
-            <IconButton size="300" radii="300" onClick={zoomIn} aria-label="Zoom In">
-              <Icon size="50" src={Icons.Plus} />
-            </IconButton>
+            <ZoomButton label="In" lit={zoom > 1} onClick={zoomIn} />
             <Chip
               variant="Primary"
               radii="300"
-              onClick={onDownload}
+              onClick={save}
               before={<Icon size="50" src={Icons.Download} />}
             >
               <Text size="B300">Download</Text>
             </Chip>
-          </Box>
+          </div>
         </Header>
-
-        <Box grow="Yes" className={css.PdfViewerContent}>
-          <Scroll
-            direction="Both"
-            size="300"
-            variant="Background"
-            visibility="Hover"
-            hideTrack
-            tabIndex={0}
-          >
-            {reading.state === 'read' && <Page pdf={reading.pdf} number={number} zoom={zoom} />}
-            {reading.state === 'reading' && (
-              <Box alignItems="Center" justifyContent="Center" style={{ minHeight: '100%' }}>
-                <Spinner variant="Secondary" size="600" />
-              </Box>
-            )}
-            {reading.state === 'failed' && reading.locked && (
-              <Said>This PDF is locked with a password. Download it to open it.</Said>
-            )}
-            {reading.state === 'failed' && !reading.locked && (
-              <Said
-                below={
-                  <Button
-                    variant="Critical"
-                    fill="Soft"
-                    size="300"
-                    radii="300"
-                    outlined
-                    onClick={readAgain}
-                    before={<Icon size="50" src={Icons.Warning} filled />}
-                  >
-                    <Text size="B300">Retry</Text>
-                  </Button>
-                }
-              >
-                <span style={{ color: color.Critical.Main }}>Failed to load PDF</span>
-              </Said>
-            )}
-          </Scroll>
-        </Box>
-
-        {count > 0 && (
-          <Header as="footer" className={css.PdfViewerFooter} size="400">
-            <Box grow="Yes" alignItems="Center" justifyContent="Center" gap="300">
-              {step('Previous', number - 1)}
-              <PageNumber number={number} count={count} onJump={setNumber} />
-              {step('Next', number + 1)}
-            </Box>
-          </Header>
+        {fault !== undefined && (
+          <Text className={css.NotSaved} size="T200" align="Center" data-testid="pdf-not-saved">
+            <b>{fault}</b> Try Download again.
+          </Text>
         )}
+        <Box grow="Yes" direction="Column" alignItems="Center" justifyContent="Center" gap="200">
+          {renderPages()}
+        </Box>
+        {reading.state === 'read' && renderFooter(reading.pdf)}
       </Box>
     );
   }

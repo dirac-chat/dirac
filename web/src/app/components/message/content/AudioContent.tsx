@@ -1,10 +1,10 @@
 import React, { ReactNode, useEffect, useRef, useState } from 'react';
-import { Badge, Text } from 'folds';
+import { Chip, Icon, Icons, Text } from 'folds';
 import type { IAudioInfo } from '../../../../types/matrix/common';
 import { PlayableFile, usePlayableFile, usePlayer } from '../../../hooks/media';
 import { playWhenLoaded, startsAfterMetadata } from '../../../utils/media/videoLoop';
 import type { MediaControlProps } from '../../media';
-import { RetryButton } from './MediaTile';
+import { Hint } from './MediaTile';
 
 export type AudioContentProps = PlayableFile & {
   info?: IAudioInfo;
@@ -14,6 +14,24 @@ export type AudioContentProps = PlayableFile & {
 /** A length in seconds as a message tells it, or none. */
 const toldLength = (duration: unknown): number =>
   typeof duration === 'number' && duration > 0 && duration < Infinity ? duration / 1000 : 0;
+
+function PlayAgain({ onClick }: { onClick: () => void }) {
+  return (
+    <Hint text="Failed to load audio!" fault>
+      {(ref) => (
+        <Chip
+          ref={ref}
+          variant="Critical"
+          radii="300"
+          onClick={onClick}
+          before={<Icon size="50" src={Icons.Warning} filled />}
+        >
+          <Text size="B300">Retry</Text>
+        </Chip>
+      )}
+    </Hint>
+  );
+}
 
 /** A sound with what plays it. Nothing of it is loaded before Play. */
 export function AudioContent({ info, renderMediaControl, ...file }: AudioContentProps) {
@@ -34,38 +52,29 @@ export function AudioContent({ info, renderMediaControl, ...file }: AudioContent
     load();
   };
   const handlePlay = () => {
-    if (!audio || state === 'loading') return;
+    if (!audio) return;
     if (!src) loadAndPlay();
     else if (player.playing) audio.pause();
     else playWhenLoaded(audio);
   };
 
   let failure: ReactNode;
-  if (state === 'failed') {
-    failure = <RetryButton why="Failed to load audio!" onClick={loadAndPlay} />;
-  } else if (state === 'too-large') {
-    failure = (
-      <Badge size="500" variant="Secondary" fill="Soft" radii="300" role="status">
-        <Text as="span" size="T200">
-          Too large to play here
-        </Text>
-      </Badge>
-    );
-  }
+  if (state === 'failed') failure = <PlayAgain onClick={loadAndPlay} />;
+  if (state === 'too-large') failure = <Text size="T200">Too large to play here</Text>;
 
-  return (
-    <>
-      {renderMediaControl({ player, loading: state === 'loading', onPlay: handlePlay, failure })}
-      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+  return renderMediaControl({
+    player,
+    loading: state === 'loading',
+    onPlay: handlePlay,
+    failure,
+    children: (
+      // eslint-disable-next-line jsx-a11y/media-has-caption
       <audio
         ref={setAudio}
         src={src}
         preload={startsAfterMetadata() ? 'metadata' : undefined}
-        onError={(evt) => {
-          if (src) broken(evt.currentTarget);
-        }}
-        hidden
+        onError={(evt) => broken(evt.currentTarget)}
       />
-    </>
-  );
+    ),
+  });
 }

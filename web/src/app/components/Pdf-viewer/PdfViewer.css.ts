@@ -1,61 +1,47 @@
-import { globalStyle, style } from '@vanilla-extract/css';
-import { DefaultReset, color, config, toRem } from 'folds';
+import { style } from '@vanilla-extract/css';
+import { DefaultReset, color, config } from 'folds';
 
-export const PdfViewer = style([
+export const PdfViewer = style([DefaultReset, { height: '100%' }]);
+
+const line = config.borderWidth.B300;
+
+/** The bar above the pages, or below them, with a line on the side of these. */
+export const Bar = style([
   DefaultReset,
   {
-    height: '100%',
-  },
-]);
-
-export const PdfViewerHeader = style([
-  DefaultReset,
-  {
-    paddingLeft: config.space.S200,
-    paddingRight: config.space.S200,
-    borderBottomWidth: config.borderWidth.B300,
     flexShrink: 0,
     gap: config.space.S200,
+    padding: `0 ${config.space.S200}`,
+    borderWidth: `0 0 ${line}`,
+    selectors: {
+      'footer&': { borderWidth: `${line} 0 0` },
+    },
   },
 ]);
 
-export const PdfViewerFooter = style([
-  PdfViewerHeader,
-  {
-    borderBottomWidth: 0,
-    borderTopWidth: config.borderWidth.B300,
-  },
-]);
+const inBar = style([DefaultReset, { display: 'flex', alignItems: 'center', gap: 'inherit' }]);
 
-export const PdfViewerContent = style([
-  DefaultReset,
-  {
-    minHeight: 0,
-    backgroundColor: color.Background.Container,
-    color: color.Background.OnContainer,
-    overflow: 'hidden',
-  },
-]);
+/** The start of the bar, which gives way to the end. */
+export const WhichFile = style([inBar, { flexGrow: 1, minWidth: 0 }]);
+export const Tools = style([inBar, { flexShrink: 0 }]);
 
 /** The page, in the middle while it is smaller than the window and scrolled when larger. */
-export const PdfViewerSheet = style([
+export const Sheet = style([
   DefaultReset,
   {
-    display: 'flex',
-    width: 'fit-content',
-    minWidth: '100%',
-    minHeight: '100%',
-    padding: config.space.S400,
+    display: 'inline-block',
+    margin: 'auto',
+    backgroundColor: color.Surface.Container,
   },
 ]);
 
-globalStyle(`${PdfViewerSheet} > canvas`, {
-  display: 'block',
-  flexShrink: 0,
+export const Damaged = style({
   margin: 'auto',
-  boxShadow: config.shadow.E200,
+  padding: config.space.S700,
 });
 
-export const PdfPageField = style({
-  width: toRem(120),
+export const NotSaved = style({
+  flexShrink: 0,
+  padding: config.space.S200,
+  color: color.Critical.Main,
 });

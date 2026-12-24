@@ -1,42 +1,43 @@
 import { style } from '@vanilla-extract/css';
-import { recipe } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config, toRem } from 'folds';
 
-export const Attachment = recipe({
-  base: [
-    DefaultReset,
-    {
-      maxWidth: '100%',
-      borderRadius: config.radii.R400,
-      overflow: 'hidden',
-      backgroundColor: color.SurfaceVariant.Container,
-      color: color.SurfaceVariant.OnContainer,
-    },
-  ],
-  variants: {
-    outlined: {
-      true: {
-        border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
-      },
-    },
-    /** A sticker stands on the page itself. */
-    bare: {
-      true: {
-        backgroundColor: 'transparent',
-      },
-    },
-  },
+/** What a sent file stands in, as wide as every other one. */
+export const Frame = style({
+  display: 'inline-flex',
+  flexDirection: 'column',
+  width: toRem(300),
+  maxWidth: '100%',
+  borderRadius: config.radii.R400,
+  overflow: 'hidden',
+  backgroundColor: color.SurfaceVariant.Container,
+  color: color.SurfaceVariant.OnContainer,
 });
 
-export const AttachmentHeader = style({
-  padding: `${config.space.S200} ${config.space.S200} ${config.space.S200} ${config.space.S300}`,
+/** Sets it off from a ground of its own color. */
+export const FrameLine = style({
+  boxShadow: `inset 0 0 0 ${config.borderWidth.B300} ${color.SurfaceVariant.ContainerLine}`,
 });
 
-export const AttachmentBody = style({
+/** The line with the type and the name. */
+export const TopLine = style({
+  display: 'flex',
+  flexShrink: 0,
+  padding: config.space.S300,
+});
+
+export const Below = style({
+  display: 'flex',
+  flexDirection: 'column',
   padding: `0 ${config.space.S300} ${config.space.S300}`,
 });
 
-/** The card of a sound or another file. */
-export const AttachmentCard = style({
-  width: toRem(400),
-});
+/** Has its size before anything has loaded, and cuts off what is larger. */
+export const Tile = style([
+  DefaultReset,
+  {
+    display: 'flex',
+    flexDirection: 'column',
+    maxWidth: '100%',
+    overflow: 'hidden',
+  },
+]);

@@ -1,52 +1,30 @@
+import { withType } from '../../backend/hostFile';
+
 /** The type of a file of which nothing is known but that it is one. */
 export const FALLBACK_MIMETYPE = 'application/octet-stream';
 
 /** Text whose name does not say so, but whose type does. */
 export const READABLE_TEXT_MIME_TYPES = [
-  'text/plain',
+  'application/ecmascript',
+  'application/javascript',
+  'application/json',
+  'application/x-sh',
+  'application/xhtml+xml',
+  'application/xml',
   'text/css',
   'text/csv',
   'text/html',
   'text/javascript',
   'text/markdown',
-  'text/xml',
-  'text/yaml',
+  'text/plain',
+  'text/tab-separated-values',
   'text/x-c',
-  'text/x-c++',
-  'text/x-csharp',
-  'text/x-diff',
-  'text/x-go',
-  'text/x-java',
   'text/x-java-source,java',
-  'text/x-kotlin',
-  'text/x-lua',
-  'text/x-markdown',
-  'text/x-php',
-  'text/x-python',
-  'text/x-ruby',
-  'text/x-rust',
-  'text/x-scala',
-  'text/x-sh',
-  'text/x-sql',
-  'text/x-swift',
-  'text/x-toml',
-  'text/x-yaml',
-  'application/javascript',
-  'application/json',
-  'application/sql',
-  'application/toml',
-  'application/typescript',
-  'application/x-httpd-php',
-  'application/x-javascript',
-  'application/x-sh',
-  'application/x-yaml',
-  'application/xml',
-  'application/yaml',
+  'text/yaml',
 ];
 
 /** What a browser shows or plays by itself. */
 const SHOWN_MIME_TYPES = [
-  'application/ogg',
   'application/pdf',
   'audio/aac',
   'audio/flac',
@@ -57,20 +35,16 @@ const SHOWN_MIME_TYPES = [
   'audio/wave',
   'audio/webm',
   'audio/x-flac',
-  'audio/x-m4a',
   'audio/x-pn-wav',
   'audio/x-wav',
   'image/apng',
   'image/avif',
-  'image/bmp',
   'image/gif',
   'image/jpeg',
   'image/png',
-  'image/svg+xml',
   'image/webp',
   'video/mp4',
   'video/ogg',
-  'video/quicktime',
   'video/webm',
 ];
 
@@ -82,12 +56,18 @@ export const normalizeMimeType = (mimeType: unknown): string | undefined => {
   return mimeType.split(';', 1)[0].trim().toLowerCase() || undefined;
 };
 
+/** A type that every client knows for what is said to be `mimeType`, or that of mere bytes. */
+export const knownMimeType = (mimeType: unknown): string => {
+  const type = normalizeMimeType(mimeType) ?? '';
+  // Chromium plays it as what it nearly is, and not under its own name.
+  if (type === 'video/quicktime') return 'video/mp4';
+  return KNOWN_MIME_TYPES.has(type) ? type : FALLBACK_MIMETYPE;
+};
+
 /** A picked file under a type that every client knows, or as mere bytes. */
 export const safeFile = (file: File): File => {
-  const type = normalizeMimeType(file.type) ?? '';
-  const safe = KNOWN_MIME_TYPES.has(type) ? type : FALLBACK_MIMETYPE;
-  if (file.type === safe) return file;
-  return new File([file], file.name, { type: safe, lastModified: file.lastModified });
+  const type = knownMimeType(file.type);
+  return file.type === type ? file : withType(file, type);
 };
 
 /** A file's name without its ending. One that is nothing but an ending is kept. */
@@ -97,8 +77,14 @@ export const getFileNameWithoutExt = (name: string): string => {
 };
 
 /** Whether the name or type of a picture says that it moves. */
-export const isAnimatedImageSource = (name?: string, mimeType?: string): boolean => {
+export const isAnimatedImageSource = (name?: unknown, mimeType?: string): boolean => {
   const type = normalizeMimeType(mimeType);
   if (type === 'image/gif' || type === 'image/apng') return true;
-  return /\.(?:gif|apng)$/i.test(name?.trim() ?? '');
+  return typeof name === 'string' && /\.(?:gif|apng)$/i.test(name);
 };
+
+/** The names an SVG goes by. It can hold more than a picture, so none is drawn. */
+const DRAWING_MIME_TYPES = ['image/svg+xml', 'image/svg', 'image/svg-xml'];
+
+export const isDrawingMimeType = (mimeType: unknown): boolean =>
+  DRAWING_MIME_TYPES.includes(normalizeMimeType(mimeType) ?? '');
