@@ -714,9 +714,18 @@ fn without_ipv6(error: &std::io::Error) -> bool {
             .is_some_and(|code| unknown.contains(&code))
 }
 
+/// Whether a program answers on `port` of ::1. One of this machine does at
+/// once, or not at all.
+async fn answered_on_v6(port: u16) -> bool {
+    let asked = tokio::net::TcpStream::connect(("::1", port));
+    let asked = tokio::time::timeout(Duration::from_secs(1), asked).await;
+    asked.is_ok_and(|connected| connected.is_ok())
+}
+
 /// Listens on `port` of 127.0.0.1 (0: one the system picks) and, with `v6`,
 /// on the same port of ::1, which browsers try first: on both, or, on a
-/// machine without IPv6, on the first alone. A port that is free on one of
+/// machine without IPv6 or where a firewall or a sandbox gives the app no
+/// port of ::1 at all, on the first alone. A port that is free on one of
 /// them only counts as taken.
 async fn both<T>(
     port: u16,
@@ -730,6 +739,18 @@ async fn both<T>(
             Ok(v6) => return Ok((v4, Some(v6))),
             Err(error) if without_ipv6(&error) => {
                 tracing::info!(%error, port = bound, "the browser tabs listen on 127.0.0.1 alone");
+                return Ok((v4, None));
+            }
+            // This port may be another program's all the same: Windows says
+            // so of one that is held for its holder alone.
+            Err(error)
+                if error.kind() == ErrorKind::PermissionDenied
+                    && v6(0)
+                        .await
+                        .is_err_and(|any| any.kind() == ErrorKind::PermissionDenied)
+                    && !answered_on_v6(bound).await =>
+            {
+                tracing::warn!(%error, port = bound, "the app may not listen on ::1: the browser tabs listen on 127.0.0.1 alone");
                 return Ok((v4, None));
             }
             Err(error) => {
@@ -1209,8 +1230,19 @@ mod tests {
         let port = kept.local_addr().unwrap().port();
         drop(kept);
         for kind in [ErrorKind::AddrInUse, ErrorKind::PermissionDenied] {
-            let error = both(port, refused(kind)).await.unwrap_err();
+            // Refused this port alone, not any the system picks.
+            let one = async |port| if port == 0 { Ok(()) } else { Err(kind.into()) };
+            let error = both(port, one).await.unwrap_err();
             assert_eq!(error.kind(), ErrorKind::AddrInUse, "{kind}");
+        }
+        // Refused every port of ::1, as by a firewall or a sandbox: the
+        // tabs have the other address, on the kept port and on a new one.
+        for port in [port, 0] {
+            let (v4, v6) = both(port, refused(ErrorKind::PermissionDenied))
+                .await
+                .unwrap();
+            assert!(v6.is_none());
+            assert!(port == 0 || v4.local_addr().unwrap().port() == port);
         }
         // One the system picks: the next, until one is free on both.
         let mut left = std::cell::Cell::new(3);
@@ -1240,6 +1272,9 @@ mod tests {
         let port = held.local_addr().unwrap().port();
         let error = both(port, bind).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::AddrInUse);
+        // Refused every port, but a program answers on this one.
+        let error = both(port, refused(ErrorKind::PermissionDenied)).await;
+        assert_eq!(error.unwrap_err().kind(), ErrorKind::AddrInUse);
         let (v4, v6) = both(0, bind).await.unwrap();
         assert_eq!(
             v6.unwrap().local_addr().unwrap().port(),
