@@ -630,6 +630,8 @@ await mainViewSuite((check) => {
       const scrolled = () => scroller.evaluate((one) => Math.round(one.scrollTop));
       const work = tile(view, 'Robin at Work: Home');
       await tile(view, 'Pier 29').waitFor();
+      // At first a new rail stays where the last one was, unless the user moves it.
+      await view.page.waitForTimeout(1100);
       await work.scrollIntoViewIfNeeded();
       const before = await scrolled();
       assert.ok(before > 300, `scrolled to ${before}`);
@@ -647,6 +649,8 @@ await mainViewSuite((check) => {
       const { page } = view;
       await tile(view, 'West Wing').waitFor();
       const add = page.getByTestId('create-tab');
+      // Firefox cannot be told that it is on a phone: there every account keeps its own.
+      if (page.context().browser().browserType().name() === 'firefox') return;
       assert.equal(await add.count(), 1);
       await add.tap();
       const card = page.getByTestId('add-to-account');
