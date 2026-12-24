@@ -335,11 +335,18 @@ object DiracNotifications {
     style.messages.clear()
     style.messages.addAll(left)
     val last = left.last()
+    val title = shown.notification.extras.getString(EXTRA_PUBLIC_NAME) ?: ""
+    // A tap opens the newest message left, not the one taken out.
+    val open = tap(context, tag, "room", account, room, last.extras.getString(EXTRA_EVENT_ID))
+    val unread = Unread.of(shown.notification.number - 1, left.size)
+    val time = left.maxOf { it.timestamp }
     val updated = NotificationCompat.Builder(context, shown.notification)
       .setStyle(style)
       .setContentText(last.text)
-      // A tap opens the newest message left, not the one taken out.
-      .setContentIntent(tap(context, tag, "room", account, room, last.extras.getString(EXTRA_EVENT_ID)))
+      .setNumber(unread)
+      .setWhen(time)
+      .setPublicVersion(hiding(context, shown.notification.channelId, account, title, unread, time, open))
+      .setContentIntent(open)
       .setSilent(true)
       .build()
     return if (send(context, tag, ID_ROOM, updated)) true else null

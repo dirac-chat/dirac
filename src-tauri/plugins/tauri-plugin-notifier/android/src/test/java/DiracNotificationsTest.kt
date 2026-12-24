@@ -209,4 +209,26 @@ class DiracNotificationsTest {
     assertEquals("on a lock screen too", now - 8 * hour, summary.publicVersion.`when`)
     assertEquals(now - 9 * hour, room("b").publicVersion.`when`)
   }
+
+  @Test
+  fun whatIsTakenOutCountsNoMore() {
+    for (i in 1..3) post(message("a", "$i", now - hour + i * minute, unread = i))
+    fun takeOut(event: String) = assertTrue(DiracNotifications.cancel(app,
+      JSONObject().put("account", account).put("roomId", "a").put("eventId", event).toString()))
+    takeOut("3")
+    assertEquals(listOf("says 1", "says 2"), says("a"))
+    assertEquals("2 new messages", text(room("a").publicVersion))
+    assertEquals(now - hour + 2 * minute, room("a").`when`)
+    takeOut("1")
+    val left = room("a")
+    assertEquals(1, left.number)
+    assertEquals("New message", text(left.publicVersion))
+    assertEquals("Room a", left.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+    assertEquals(DiracNotifications.CHANNEL_ROOMS, left.channelId)
+    assertFalse(sounds("a"))
+    // Those beyond the messages shown still count.
+    post(message("a", "4", now, unread = 9))
+    takeOut("4")
+    assertEquals(8, room("a").number)
+  }
 }
