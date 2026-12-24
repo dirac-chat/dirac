@@ -34,6 +34,25 @@ export const loadSignedInAhead = (): void => {
   loadSignedIn()?.catch(() => undefined);
 };
 
+/** How long to wait before each further try of `loadSignedInForPage`. */
+const TRY_AGAIN_MS = [500, 1500, 3000];
+
+/**
+ * Loads it for a page about to open, once a sign-in went through: a moment
+ * without a connection then is no reason to say that something broke.
+ */
+export const loadSignedInForPage = (): Promise<void> | undefined =>
+  TRY_AGAIN_MS.reduce<Promise<void> | undefined>(
+    (tried, ms) =>
+      tried?.catch(async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, ms);
+        });
+        await loadSignedIn();
+      }),
+    loadSignedIn()
+  );
+
 /** The database in which the browser's backend keeps the accounts. */
 const REGISTRY = 'dirac-app';
 

@@ -69,14 +69,33 @@ const signedIn = async () => {
   console.log('ok the splash stays until the signed-in client is there');
 };
 
+const signIn = async (page) => {
+  await page.locator('input[name="usernameInput"]').fill('wren');
+  await password(page).fill('a password');
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+};
+
+const signsInOffline = async () => {
+  const { page, release, close } = await open('?signed=out', 'refuse');
+  await password(page).waitFor();
+  await page.waitForTimeout(1000);
+  const failed = page.waitForEvent('requestfailed', (request) => CLIENT.test(request.url()));
+  await signIn(page);
+  await failed;
+  await page.waitForTimeout(100);
+  assert.ok(await password(page).count(), 'the sign-in page stays while it is tried again');
+  await release();
+  await rooms(page).waitFor();
+  await close();
+  console.log('ok a client that did not load as somebody signed in is tried again');
+};
+
 const signsIn = async () => {
   const { page, asked, release, close } = await open('?signed=out', 'hold');
   await password(page).waitFor();
   await page.waitForTimeout(1000);
   assert.equal(asked(), 1, 'the client is asked for once the sign-in page shows');
-  await page.locator('input[name="usernameInput"]').fill('wren');
-  await password(page).fill('a password');
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await signIn(page);
   await page.waitForTimeout(1000);
   assert.ok(await password(page).count(), 'the sign-in page stays until the client is there');
   await release();
@@ -97,7 +116,7 @@ const fails = async () => {
 };
 
 try {
-  await Promise.all([signedIn(), signsIn(), fails()]);
+  await Promise.all([signedIn(), signsIn(), signsInOffline(), fails()]);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

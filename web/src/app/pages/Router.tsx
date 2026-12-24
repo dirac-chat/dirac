@@ -52,7 +52,7 @@ import { ServerInfoLoader } from './auth/ServerInfoLoader';
 import { captureSsoReturn } from './auth/ssoReturn';
 import { RouteErrorScreen } from '../components/error-boundary';
 import { LazyPartBoundary, lazyPlace } from '../components/lazy-part';
-import { loadSignedIn, signedInPage } from './signedIn';
+import { loadSignedInForPage, signedInPage } from './signedIn';
 import { ConfigConfigLoading } from './ConfigConfig';
 
 const SignedInClient = signedInPage('SignedInClient');
@@ -213,7 +213,7 @@ export const createRouter = (
             return redirect(getLoginPath());
           }
           // The page that is open stays until the client is loaded.
-          return loadSignedIn()?.then(() => null) ?? null;
+          return loadSignedInForPage()?.then(() => null) ?? null;
         }}
         element={<SignedInClient />}
       >
