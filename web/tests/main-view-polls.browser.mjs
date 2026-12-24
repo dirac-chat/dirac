@@ -144,6 +144,32 @@ await mainViewSuite((check) => {
     assert.equal(await timeline.getByText('not counted yet').count(), 0);
   });
 
+  check('a poll made again after a lost connection is the same one', { at }, async (view) => {
+    const { page } = view;
+    const made = async () => (await view.asked('timeline.send')).map(({ txnId }) => txnId);
+    const make = () => page.getByRole('button', { name: 'Create poll', exact: true }).click();
+    await view.message(TIDES).waitFor();
+    await view.button('Poll').click();
+    await page.getByPlaceholder('Ask a question…').fill('Which pier?');
+    await page.getByPlaceholder('Option 1').fill('North');
+    await page.getByPlaceholder('Option 2').fill('South');
+    await view.world('refuse', 'timeline.send', REASON, 'network');
+    await make();
+    await page.getByText(REASON).waitFor();
+    await make();
+    await eventually(async () => (await made()).length, 2);
+    await page.getByText(REASON).waitFor();
+    // Changed, it is another poll.
+    await page.getByPlaceholder('Option 2').fill('West');
+    await make();
+    await eventually(async () => (await made()).length, 3);
+    const [first, again, changed] = await made();
+    assert.equal(typeof first, 'string');
+    assert.equal(again, first);
+    assert.equal(typeof changed, 'string');
+    assert.notEqual(changed, first);
+  });
+
   check('a poll that is not ended says why, and is asked again', { at }, async (view) => {
     const { timeline, over } = view;
     await view.hear(TIDES);
