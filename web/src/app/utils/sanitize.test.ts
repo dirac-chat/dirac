@@ -118,14 +118,6 @@ test('colors are taken as three or six digits only', () => {
   );
 });
 
-test('a matrix: link is the link of the web that leads there', () => {
-  assert.match(
-    sanitizeCustomHtml('<a href="matrix:u/ann:example.org">a</a>'),
-    /^<a href="https:\/\/matrix\.to\/#\/%40ann:example\.org" /
-  );
-  assert.equal(sanitizeCustomHtml('<a href="matrix:x/ann">a</a>'), '<a>a</a>');
-});
-
 test('a picture from elsewhere is a link that says what it is, or its address', () => {
   const link = /^<a href="https:\/\/example\.org\/a\.png" [^>]*>([^<]*)<\/a>$/;
   const picture = (more: string) =>

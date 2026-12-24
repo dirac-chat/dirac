@@ -1,5 +1,4 @@
 import sanitizeHtml, { Attributes, IOptions, Tag } from 'sanitize-html';
-import { fromMatrixUri } from '../plugins/matrix-to';
 
 const ESCAPED: Record<string, string> = {
   '&': '&amp;',
@@ -45,10 +44,8 @@ const linkTo = (href: string): Attributes => ({
 const kept = (attribs: Attributes, ...names: string[]): Attributes =>
   Object.fromEntries(names.filter((name) => name in attribs).map((name) => [name, attribs[name]]));
 
-const cleanLink = (attribs: Attributes): Attributes => {
-  const href = /^matrix:/i.test(attribs.href) ? fromMatrixUri(attribs.href) : attribs.href;
-  return href && LINK.test(href.trim()) ? linkTo(href) : {};
-};
+const cleanLink = ({ href }: Attributes): Attributes =>
+  href && LINK.test(href.trim()) ? linkTo(href) : {};
 
 const cleanColors = (attribs: Attributes): Attributes => {
   const colors = [

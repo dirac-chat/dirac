@@ -586,8 +586,6 @@ export const getHtmlParser = (
             </ol>
           );
         }
-        case 'hr':
-          return <hr className={css.Rule} />;
         case 'table':
           return (
             <div className={css.TableScroll} dir="auto">

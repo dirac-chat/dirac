@@ -1,4 +1,4 @@
-import React, { ReactNode, useMemo } from 'react';
+import React, { ReactNode } from 'react';
 import type { HTMLReactParserOptions } from 'html-react-parser';
 import type { Opts as LinkifyOpts } from 'linkifyjs';
 import { config } from 'folds';
@@ -39,19 +39,8 @@ import { RenderBody } from './message/RenderBody';
 import { TextViewer } from './text-viewer';
 import { UrlPreviewCard, UrlPreviewHolder } from './url-preview';
 
-const HTML_FORMAT = 'org.matrix.custom.html';
 /** A video starts by itself only when it is shorter than this. */
 const AUTOPLAY_BELOW_MS = 16_000;
-
-type Content = Record<string, unknown>;
-
-/** The content without formatted text that is in another format than the one Dirac reads. */
-const withKnownFormat = (content: Content): Content => {
-  const { format } = content;
-  if (format === undefined || format === null || format === HTML_FORMAT) return content;
-  const { formatted_body: other, ...rest } = content;
-  return other === undefined ? content : rest;
-};
 
 type MessageContentProps = {
   roomId: string;
@@ -90,8 +79,7 @@ export function MessageContent({
   imageThumbnailPreference,
   showDeveloperTools,
 }: MessageContentProps) {
-  const given = getContent<Content>();
-  const content = useMemo(() => withKnownFormat(given), [given]);
+  const content = getContent<Record<string, unknown>>();
 
   const textProps = {
     content,
