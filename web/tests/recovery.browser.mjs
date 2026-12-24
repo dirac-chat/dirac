@@ -415,10 +415,13 @@ const run = async () => {
       await page.close();
       return url;
     };
+    const pageRow = settingsOf(second)
+      .locator('div')
+      .filter({ has: second.getByText("Your homeserver's page of your devices", { exact: true }) })
+      .filter({ has: second.getByRole('button', { name: 'Open', exact: true }) })
+      .last();
     const dashboard = await opened(() =>
-      settingsOf(second)
-        .getByRole('button', { name: "Open your homeserver's page of your devices" })
-        .click()
+      pageRow.getByRole('button', { name: 'Open', exact: true }).click(PATIENCE)
     );
     assert.equal(dashboard.pathname, pageAt.pathname);
     assert.equal(dashboard.searchParams.get('action'), 'org.matrix.devices_list');
