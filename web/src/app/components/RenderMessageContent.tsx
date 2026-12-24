@@ -40,8 +40,8 @@ import { TextViewer } from './text-viewer';
 import { UrlPreviewCard, UrlPreviewHolder } from './url-preview';
 
 const HTML_FORMAT = 'org.matrix.custom.html';
-/** A longer video starts only when it is asked to. */
-const MAX_AUTOPLAY_MS = 15_000;
+/** A video starts by itself only when it is shorter than this. */
+const AUTOPLAY_BELOW_MS = 16_000;
 
 type Content = Record<string, unknown>;
 
@@ -109,7 +109,8 @@ export function MessageContent({
           const shown = previewedUrls(urls);
           if (shown.length === 0) return null;
           return (
-            <UrlPreviewHolder>
+            // Its words are not the sender's: what copies the message leaves them out.
+            <UrlPreviewHolder data-copy="skip" data-testid="url-previews">
               {shown.map((url) => (
                 <UrlPreviewCard
                   key={url}
@@ -127,42 +128,40 @@ export function MessageContent({
       : undefined,
   };
 
-  /** Media with the words that came with it, if any. */
-  const withCaption = (media: ReactNode): ReactNode => {
-    const { filename, body } = content;
-    const captioned =
-      typeof filename === 'string' && typeof body === 'string' && body !== '' && body !== filename;
-    return (
-      <>
-        {media}
-        {captioned && <MText {...textProps} style={{ marginTop: config.space.S200 }} />}
-      </>
-    );
-  };
-
-  const file = () => (
-    <MFile
-      content={content as IFileContent}
-      outlined={outlineAttachment}
-      renderFileContent={({ body, mimeType, info, encInfo, url }) => {
-        const source = { body, mimeType, url, encInfo };
-        return (
-          <FileContent
-            body={body}
-            mimeType={mimeType}
-            renderAsTextFile={() => (
-              <ReadTextFile {...source} renderViewer={(props) => <TextViewer {...props} />} />
-            )}
-            renderAsPdfFile={() => (
-              <ReadPdfFile {...source} renderViewer={(props) => <PdfViewer {...props} />} />
-            )}
-          >
-            <DownloadFile {...source} info={info} />
-          </FileContent>
-        );
-      }}
-    />
+  /** Media with the words that came with it: its body, where that is not the name of the file. */
+  const withCaption = (media: ReactNode): ReactNode => (
+    <>
+      {media}
+      {!!content.filename && content.filename !== content.body && (
+        <MText {...textProps} style={{ marginTop: config.space.S200 }} />
+      )}
+    </>
   );
+
+  const file = () =>
+    withCaption(
+      <MFile
+        content={content as IFileContent}
+        outlined={outlineAttachment}
+        renderFileContent={({ body, mimeType, info, encInfo, url }) => {
+          const source = { body, mimeType, url, encInfo };
+          return (
+            <FileContent
+              body={body}
+              mimeType={mimeType}
+              renderAsTextFile={() => (
+                <ReadTextFile {...source} renderViewer={(props) => <TextViewer {...props} />} />
+              )}
+              renderAsPdfFile={() => (
+                <ReadPdfFile {...source} renderViewer={(props) => <PdfViewer {...props} />} />
+              )}
+            >
+              <DownloadFile {...source} info={info} />
+            </FileContent>
+          );
+        }}
+      />
+    );
 
   switch (msgType) {
     case 'm.text':
@@ -204,7 +203,7 @@ export function MessageContent({
               autoPlay={
                 mediaAutoLoad &&
                 typeof info.duration === 'number' &&
-                info.duration <= MAX_AUTOPLAY_MS
+                info.duration < AUTOPLAY_BELOW_MS
               }
               renderThumbnail={
                 mediaAutoLoad
@@ -212,7 +211,7 @@ export function MessageContent({
                       <ThumbnailContent
                         info={info}
                         renderImage={(src) => (
-                          <Image alt={props.body} title={props.body} src={src} />
+                          <Image alt={props.body} title={props.body} src={src} loading="lazy" />
                         )}
                       />
                     )
@@ -238,7 +237,7 @@ export function MessageContent({
         />
       );
     case 'm.file':
-      return withCaption(file());
+      return file();
     case 'm.location':
       return <MLocation content={content} />;
     case 'm.bad.encrypted':
