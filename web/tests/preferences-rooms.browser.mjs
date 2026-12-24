@@ -122,6 +122,22 @@ check('the keyboard goes back to what was changed once it is saved', async (view
     await bar(at_.settings).waitFor({ state: 'detached' });
     await eventually(async () => /^Invite: /.test(await label(at_.page)()), true);
   }
+
+  // Also after Tab went over everything between it and the bar.
+  const { page, settings } = at_;
+  await settings.getByRole('button', { name: /^Write messages: / }).press('Enter');
+  await page.getByRole('menuitemradio', { name: 'Moderators' }).press('Enter');
+  await page.getByRole('menu').waitFor({ state: 'detached' });
+  const apply = bar(settings).getByRole('button', { name: 'Apply' });
+  let steps = 0;
+  while (steps < 60 && !(await apply.evaluate((one) => one === document.activeElement))) {
+    await page.keyboard.press('Tab');
+    steps += 1;
+  }
+  assert.ok(steps > 5 && steps < 60, `${steps} steps to Apply`);
+  await page.keyboard.press('Enter');
+  await bar(settings).waitFor({ state: 'detached' });
+  await eventually(label(page), 'Write messages: Moderators');
   await at_.done();
 });
 

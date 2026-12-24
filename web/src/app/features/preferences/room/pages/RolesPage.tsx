@@ -396,6 +396,7 @@ export function RolesPage() {
       </Section>
       {draft && can.stateEvent(TYPE) && (
         <SaveBar
+          changes={draft}
           saving={saving}
           held={unnamed ? 'A role needs a name first.' : undefined}
           onSave={save}

@@ -173,6 +173,7 @@ export function PermissionsPage() {
         <SaveBar
           words="Not applied yet"
           save="Apply"
+          changes={chosen}
           saving={saving}
           onSave={start}
           onDiscard={() => {

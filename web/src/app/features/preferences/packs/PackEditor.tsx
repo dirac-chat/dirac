@@ -331,6 +331,7 @@ export function PackEditor({
       )}
       {editable && editing.changed && (
         <SaveBar
+          changes={editing.draft}
           saving={saving}
           held={editing.held ?? (unnamed ? 'The pack needs a name first.' : undefined)}
           onSave={editing.save}

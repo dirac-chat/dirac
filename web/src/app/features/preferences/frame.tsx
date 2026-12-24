@@ -26,6 +26,7 @@ import { focusLost } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import { RadioGroup, radioTab } from './controls';
 import { AccountFace } from './faces';
+import { LastUsedProvider, useKeepLastUsed } from './lastUsed';
 import { Saying } from './said';
 import * as rows from './rows.css';
 import * as css from './frame.css';
@@ -273,6 +274,7 @@ function PageFrame({
   const { key } = useLocation();
   const scroll = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const { last, keep } = useKeepLastUsed();
   const entry = useRef(key);
   entry.current = key;
   useLayoutEffect(() => {
@@ -331,6 +333,8 @@ function PageFrame({
           hideTrack
           visibility="Hover"
           data-testid="settings-page"
+          onClickCapture={keep}
+          onInputCapture={keep}
           onScroll={(evt) => {
             if (evt.target === evt.currentTarget) {
               scrolledTo.set(entry.current, evt.currentTarget.scrollTop);
@@ -346,7 +350,7 @@ function PageFrame({
                 </Text>
               </button>
             )}
-            {children}
+            <LastUsedProvider value={last}>{children}</LastUsedProvider>
           </div>
         </Scroll>
       </Box>

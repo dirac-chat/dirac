@@ -1,6 +1,7 @@
 import React, { FocusEvent, useLayoutEffect, useRef } from 'react';
 import { Text } from 'folds';
 import { Act } from './controls';
+import { useLastUsed } from './lastUsed';
 import { Doing, Problem } from './useAct';
 import * as css from './rows.css';
 
@@ -14,6 +15,7 @@ export function SaveBar({
   saving,
   /** Why it cannot be saved as it is. */
   held,
+  changes,
   onSave,
   onDiscard,
 }: {
@@ -21,19 +23,28 @@ export function SaveBar({
   save?: string;
   saving: Doing;
   held?: string;
+  /** What is not saved, another value after each change. */
+  changes: unknown;
   onSave: () => void;
   onDiscard: () => void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const cameFrom = useRef<HTMLElement>(null);
+  const lastUsed = useLastUsed();
+  const changed = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!bar.current?.contains(lastUsed.current)) changed.current = lastUsed.current;
+  }, [changes, lastUsed]);
   // It goes with the button that was pressed: the keyboard goes back to what
-  // it came from. Not a finger, for which a field would bring up its keys.
+  // was changed last, or, once that is gone, to what it came from. Not a
+  // finger, for which a field would bring up its keys.
   useLayoutEffect(() => {
     const { current } = bar;
     return () => {
       const { activeElement } = document;
       if (!current?.contains(activeElement) || !activeElement?.matches(':focus-visible')) return;
-      cameFrom.current?.focus({ preventScroll: true });
+      const back = changed.current?.isConnected ? changed.current : cameFrom.current;
+      back?.focus();
     };
   }, []);
   const keepWhereFrom = ({ currentTarget, relatedTarget }: FocusEvent) => {
