@@ -123,23 +123,67 @@ try {
 
   // WebKit can name a place beyond the end of a text that was just cut short,
   // as when something other than a key changes it. Made up here for every browser.
-  await check('a selection beyond the end of its text harms nothing', async (page, field) => {
-    await field.click();
-    await page.keyboard.type('one two');
-    await holds(page, 'one two');
-    await page.waitForTimeout(200);
-    await page.evaluate(async () => {
+  const nameBeyond = (page) =>
+    page.evaluate(() => {
       const names = ['anchorOffset', 'focusOffset'];
       const real = names.map((name) => Object.getOwnPropertyDescriptor(Selection.prototype, name));
       names.forEach((name) =>
         Object.defineProperty(Selection.prototype, name, { configurable: true, get: () => 99 })
       );
+      window.nameRightly = () =>
+        names.forEach((name, i) => Object.defineProperty(Selection.prototype, name, real[i]));
+    });
+  const nameRightly = async (page) => {
+    await page.waitForTimeout(200);
+    await page.evaluate(() => window.nameRightly());
+  };
+  await check('a selection beyond the end of its text harms nothing', async (page, field) => {
+    await field.click();
+    await page.keyboard.type('one two');
+    await holds(page, 'one two');
+    await page.waitForTimeout(200);
+    await nameBeyond(page);
+    await page.evaluate(() => {
       window.editorTests.redraw();
       document.dispatchEvent(new Event('selectionchange'));
-      await new Promise((resolve) => {
-        setTimeout(resolve, 200);
-      });
-      names.forEach((name, i) => Object.defineProperty(Selection.prototype, name, real[i]));
+    });
+    await nameRightly(page);
+    await page.keyboard.type(' and');
+    await holds(page, 'one two and');
+  });
+
+  await check('a click beyond the end of its text types at the end', async (page, field) => {
+    await page.evaluate(() => {
+      window.editorTests.reset('one two');
+      window.editorTests.deselect();
+      window.editorTests.redraw();
+    });
+    await nameBeyond(page);
+    await field.evaluate((element) => {
+      element.focus();
+      const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode();
+      window.getSelection().collapse(text, 2);
+      window.editorTests.redraw();
+    });
+    await nameRightly(page);
+    await page.keyboard.type(' and');
+    await holds(page, 'one two and');
+  });
+
+  await check('a key meant for a place beyond the text is typed', async (page, field) => {
+    await field.click();
+    await page.keyboard.type('one two');
+    await holds(page, 'one two');
+    await page.evaluate(() => {
+      const real = InputEvent.prototype.getTargetRanges;
+      InputEvent.prototype.getTargetRanges = function beyond() {
+        return real
+          .call(this)
+          .map(
+            ({ startContainer, endContainer }) =>
+              new StaticRange({ startContainer, startOffset: 99, endContainer, endOffset: 99 })
+          );
+      };
     });
     await page.keyboard.type(' and');
     await holds(page, 'one two and');
