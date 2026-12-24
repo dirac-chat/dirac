@@ -27,6 +27,7 @@ export const MenuItem = as<"button", MenuItemProps & css.MenuItemVariants>(
   ) => (
     <AsMenuItem
       className={classNames(css.MenuItem({ variant, fill, size, radii }), className)}
+      data-ui-menu-item
       data-ui-before={before ? true : undefined}
       data-ui-after={after ? true : undefined}
       aria-busy={busyWith(before, after)}

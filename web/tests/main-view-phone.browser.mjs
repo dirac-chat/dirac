@@ -87,6 +87,14 @@ class Finger {
     );
   }
 
+  /** Each row of the menu is as high as a finger; the reactions above them are smaller. */
+  async rowsFitFinger() {
+    const rows = await this.sheet.getByRole('button', { name: /^(?!React with)/ }).all();
+    const boxes = await Promise.all(rows.map((row) => row.boundingBox()));
+    const heights = new Set(boxes.map(({ height }) => Math.round(height)));
+    assert.deepEqual([...heights], [48], 'the heights there are');
+  }
+
   /** Opens a room from the list, and waits until it has slid in. */
   async open(room, text) {
     await this.view.row(room).tap();
@@ -169,12 +177,15 @@ await mainViewSuite((define) => {
       'Pin Message',
       'Delete',
     ]);
+    await finger.rowsFitFinger();
     // Back puts the menu away, and stays in the room.
     await page.goBack();
     await finger.gone();
     await view.sees(view.message(PIER));
 
     await finger.hold(TIDES);
+    await finger.sheet.getByRole('button', { name: 'Report', exact: true }).waitFor();
+    await finger.rowsFitFinger();
     await finger.pick('React with heart');
     await view.timeline.getByRole('button', { name: '❤️ 1', exact: true }).waitFor();
     await view.askedFor('timeline.react', {
@@ -328,6 +339,7 @@ await mainViewSuite((define) => {
     await view.row('Garden Club').click({ button: 'right' });
     await finger.sheet.getByRole('button', { name: 'Leave Room' }).waitFor();
     await finger.settled();
+    await finger.rowsFitFinger();
     await page.goBack();
     await finger.gone();
     await view.row('Garden Club').click({ button: 'right' });

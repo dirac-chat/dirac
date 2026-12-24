@@ -16,7 +16,6 @@ import { TextViewer } from '../../../components/text-viewer';
 import { MessageDeleteViewer } from './MessageDeleteViewer';
 import { MessageReportViewer } from './MessageReportViewer';
 import { MessageSourceViewer } from './MessageSourceViewer';
-import { Drawer } from '../../../components/drawer/Drawer';
 import { MessageEmojisViewer } from './MessageEmojisViewer';
 
 // A menu can open a viewer after it closes. Keep that update in its own timeline.
@@ -63,9 +62,16 @@ export function MessageViewerRenderer() {
 
   if (viewer.kind === 'emojis') {
     return (
-      <Drawer open requestClose={close} scope="message-emojis" label="Emojis" maxWidth={480}>
+      <DrawerOrModal
+        open
+        requestClose={close}
+        scope="message-emojis"
+        label="Emojis"
+        drawerMaxWidth={480}
+        modalFlexHeight
+      >
         <MessageEmojisViewer emojis={viewer.emojis} roomId={viewer.roomId} requestClose={close} />
-      </Drawer>
+      </DrawerOrModal>
     );
   }
 

@@ -103,6 +103,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In Firefox, a message that arrives as you scroll down to the newest one is shown whole, and the chat goes on following. It could stop one line short.
 - When you wait at the top of a room for older messages, they appear once they are here. At times they came only after you scrolled again, and on an iPhone or iPad the view jumped down.
 - When you scroll down from an old message to the newest ones, the last messages on the way are no longer skipped if they arrive a moment late.
+- On a computer, "View emojis" opens as a window in the middle. It slid up from the bottom, as on a phone.
 - The list of who reacted to a message follows its reactions while it is open. It kept showing those from when you opened it.
 - "View Source" opens at once and says that it is loading. It opened whenever your homeserver had answered, also over what you had opened meanwhile, such as the question whether to delete another message with the reason you were typing.
 - "Copy All" of a file or a source, and the ID of an event with the developer tools, say so when nothing was copied. They said "Copied".
@@ -138,6 +139,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - For those who host the web client themselves: with the sample nginx files, signing in through a provider while adding an account now finishes. The sample files for nginx and Caddy also send the headers the client is meant to have; take them again if you use them.
 - In browser tabs of the desktop app, posts on X (Twitter) are looked up by the app and no longer by the tab.
 - When a picture from another website cannot be saved in a browser tab of the desktop app, the notice shows the whole reason and has a button that opens the picture.
+- In what opens from the bottom of a phone, buttons have one height, with an icon or without and also while they work, and so have the rows of a menu.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 - A large moving profile picture shows on every homeserver, standing still. On some only initials stood there, with reduced motion for every moving picture.
