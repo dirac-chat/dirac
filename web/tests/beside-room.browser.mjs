@@ -9,6 +9,7 @@ import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, goOnUnverified, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
 import { closeSettings, openRoomSettings } from './support/openSettings.mjs';
+import { apart } from './support/pressTwice.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -166,11 +167,14 @@ try {
   await lists(pins, [second, first], AT_ONCE);
   await button('Pinned messages, 2').waitFor(AT_ONCE);
   // So does one unpinned, and neither comes back while it is tried again.
-  const unpin = (id) =>
-    pins
+  const unpin = async (id) => {
+    // Nobody answers to a list that has just moved at once.
+    await apart(page);
+    await pins
       .locator(`[data-beside-row="${id}"]`)
       .getByRole('button', { name: /^Unpin / })
       .click();
+  };
   await unpin(first);
   await lists(pins, [second], AT_ONCE);
   await page.evaluate(() => {
