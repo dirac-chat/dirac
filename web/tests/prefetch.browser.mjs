@@ -109,8 +109,9 @@ const openStorage = async (page) => {
 /** What a kind of what Dirac keeps takes, as the page says it; nothing for none. */
 const sizeOf = async (page, name) => {
   const part = settingRow(page, 'used').locator('[data-part]').filter({ hasText: name });
-  if ((await part.count()) === 0) return undefined;
-  return (await part.innerText()).replace(name, '').trim();
+  // In one look: it can go at any moment.
+  const [shown] = await part.allInnerTexts();
+  return shown?.replace(name, '').trim();
 };
 
 /** Switches the setting `id` to `on`. */
