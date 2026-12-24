@@ -198,6 +198,12 @@ audio:not([controls]) {
     outline-offset: -2px;
   }
 
+  /* A tile of the rail has it around it: its picture lies over what is within. */
+  :root [data-selected='true'][aria-current],
+  :root [data-selected='true'][aria-current]:focus-visible {
+    outline-offset: 1px;
+  }
+
   /* A switch: a track with a line around it, filled when it is on, and its knob. */
   :root [role='switch'] {
     border: 1px solid ButtonText;

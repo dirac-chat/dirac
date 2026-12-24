@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { lostNames } from './support/largeLetters.mjs';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { openPage, openSettings, settingRow } from './support/openSettings.mjs';
+import { decodePng } from './support/png.mjs';
 
 const HARBOR = '!harbor:example.org';
 const ADA = '@ada:example.org';
@@ -257,6 +258,22 @@ mainViewSuite((check) => {
     }
   );
 
+  check('a contrast theme shows a whole frame around the open account', contrast, async (view) => {
+    if (!(await hasContrast(view))) return;
+    const tile = view.page.locator('[data-selected=true][aria-current]').first();
+    await tile.waitFor();
+    // The picture of the tile lies over what is drawn within it.
+    const { x, y, width } = await tile.boundingBox();
+    const clip = { x: Math.round(x + width / 3), y: Math.round(y) - 6, width: 1, height: 12 };
+    const color = await tile.evaluate((one) => getComputedStyle(one).outlineColor);
+    const { data, channels, height } = decodePng(await view.page.screenshot({ clip }));
+    const seen = Array.from(
+      { length: height },
+      (_, at) => `rgb(${data.subarray(at * channels, at * channels + 3).join(', ')})`
+    );
+    assert.ok(seen.includes(color), `${color} among ${seen.join(' ')}`);
+  });
+
   check(
     'a contrast theme shows what a field is for once, not twice',
     { ...contrast, at: `/home/${HARBOR}` },
@@ -321,14 +338,29 @@ mainViewSuite((check) => {
 
   check(
     'a contrast theme shows whom the arrow keys are at',
-    { ...contrast, at: '/home/new-chat/' },
+    {
+      ...contrast,
+      at: '/home/!birds:example.org',
+      // Nobody is in it yet: everybody can be picked.
+      world: [['addRoom', { roomId: '!birds:example.org', name: 'Birds', membership: 'joined' }]],
+    },
     async (view) => {
       if (!(await hasContrast(view))) return;
+      // Where several people are picked, being picked is what is told of each.
+      await view.button('More options').first().click();
+      await view.choose('Invite');
       const people = view.page.getByRole('option');
       await people.nth(1).waitFor();
+      assert.equal(await people.first().getAttribute('aria-selected'), 'false');
       await view.page.getByRole('combobox').press('ArrowDown');
-      await eventually(async () => (await outlineOf(people.first())) !== 'none', true, 'the first');
-      assert.equal(await outlineOf(people.nth(1)), 'none');
+      const at = view.page.locator('[role=option][data-active=true]');
+      await at.waitFor();
+      assert.equal(await at.getAttribute('aria-selected'), 'false', 'not picked');
+      await eventually(async () => (await outlineOf(at)) !== 'none', true, 'its frame');
+      const framed = await people.evaluateAll(
+        (all) => all.filter((one) => getComputedStyle(one).outlineStyle !== 'none').length
+      );
+      assert.equal(framed, 1, 'the others have none');
     }
   );
 });
