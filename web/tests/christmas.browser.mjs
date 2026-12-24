@@ -95,6 +95,17 @@ const layout = (view) =>
     );
   });
 
+/** The same once nothing moves by itself any more. */
+const atRest = async (view) => {
+  let last = await layout(view);
+  await eventually(async () => {
+    const before = last;
+    last = await layout(view);
+    return last.join() === before.join();
+  }, true);
+  return last;
+};
+
 /**
  * The hats of the pictures in sight, those of them that something cuts (a
  * box around them that hides what stands out of it), and the text they cover.
@@ -561,6 +572,58 @@ await mainViewSuite((check) => {
     await eventually(() => snowing(view), true);
   });
 
+  check(
+    'none falls behind a page that fills a phone',
+    { now, phone: true, at: `/home/${HARBOR}/` },
+    async (view) => {
+      const { page } = view;
+      await letItSnow(view);
+      await view.sees(view.message('See you at the pier'));
+      await tree(view).evaluate((button) => button.click());
+      await eventually(() => snowing(view), true);
+      await view.button('More options').click();
+      await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
+      await page.locator('[data-mobile-fullscreen]').waitFor();
+      await eventually(() => snowing(view), false);
+      await page.keyboard.press('Escape');
+      await eventually(() => snowing(view), true, 'and on once it is closed');
+    }
+  );
+
+  check(
+    'without a graphics card the snow only lies',
+    {
+      now,
+      // WebKit on Linux, which names no card and has the snow cost the most.
+      screen: {
+        userAgent:
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+      },
+    },
+    async (view) => {
+      const { page } = view;
+      await page.evaluate(() => {
+        const { getContext } = HTMLCanvasElement.prototype;
+        HTMLCanvasElement.prototype.getContext = function asked(kind, ...more) {
+          if (kind !== 'webgl2') return getContext.call(this, kind, ...more);
+          const RENDERER = 1;
+          const MAX_SAMPLES = 2;
+          const getParameter = (name) => (name === MAX_SAMPLES ? 4 : 'Apple GPU');
+          return { RENDERER, MAX_SAMPLES, getExtension: () => null, getParameter };
+        };
+      });
+      await view.openRoom('Harbor Plans');
+      await tree(view).click();
+      const lying = page.locator('[data-snow=lying] path:not([d=""])');
+      await eventually(async () => (await lying.count()) > 0, true);
+      await page.waitForTimeout(300);
+      assert.equal(await snowing(view), false);
+      assert.equal(await page.locator('[data-snow=fall]').count(), 0);
+      await crystal(view).click();
+      await eventually(() => ofSnow(view), 0, 'and is taken away like any other');
+    }
+  );
+
   check('it greets once after a start, and then nothing moves', { now }, async (view) => {
     const { page } = view;
     // A greeting is over within seconds, on a busy machine before one could
@@ -674,7 +737,7 @@ await mainViewSuite((check) => {
           });
         });
         const turn = () => tree(view).evaluate((button) => button.click());
-        const before = await layout(view);
+        const before = await atRest(view);
         await turn();
         await eventually(async () => (await snowfall(view))?.heaps.composer, 1, 'snow lies');
         assert.equal(await isOn(view), true);

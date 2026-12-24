@@ -18,9 +18,12 @@ const layer = {
   // Where the system sets the colors there is none.
   '@media': { '(forced-colors: active)': { display: 'none' } },
 } as const;
+const come = keyframes({ from: { opacity: 0 } });
+/** In a part of the app that has just opened the snow comes in softly. */
 export const Canvas = style({
   ...layer,
   display: 'block',
+  '@media': { ...layer['@media'], [moving]: { animation: `${come} 500ms ease-out` } },
   selectors: { '&[hidden]': { display: 'none' } },
 });
 export const Sheet = style({ ...layer, overflow: 'visible' });
@@ -36,7 +39,6 @@ globalStyle(':where([data-snow-beside])', { position: 'relative' });
 // that it is pointed at, pressed or chosen.
 globalStyle('html [data-snow-clear]', { backgroundColor: 'transparent' });
 
-const come = keyframes({ from: { opacity: 0 } });
 export const Heap = style({
   transition: 'opacity 500ms ease',
   '@media': { [moving]: { animation: `${come} 700ms ease-out` } },

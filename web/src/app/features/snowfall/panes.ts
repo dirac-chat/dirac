@@ -26,8 +26,12 @@ export class Panes {
 
   private hidden = false;
 
-  /** Gives each of these panels its canvas, and takes away those of panels that are gone. */
-  put(panels: { host: HTMLElement; box: Box }[], asked: number) {
+  /**
+   * Gives each of these panels its canvas, and takes away those of panels that
+   * are gone. Tells whether one is empty now: a new one, or of another size.
+   */
+  put(panels: { host: HTMLElement; box: Box }[], asked: number): boolean {
+    let empty = false;
     const area = panels.reduce((sum, { box }) => sum + wide(box) * high(box), 1);
     this.scale = Math.min(asked, Math.sqrt(MOST_PIXELS / area));
     const before = this.all;
@@ -45,6 +49,7 @@ export class Panes {
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width;
         canvas.height = height;
+        empty = true;
       }
       canvas.style.width = `${wide(box)}px`;
       canvas.style.height = `${high(box)}px`;
@@ -54,7 +59,7 @@ export class Panes {
     before.forEach(({ canvas }) => {
       if (!this.all.some((pane) => pane.canvas === canvas)) canvas.remove();
     });
-    if (this.hidden) return;
+    if (this.hidden) return false;
     // Where a panel's own origin is only shows in where its canvas came to lie.
     const places = this.all.map(({ canvas }) => canvas.getBoundingClientRect());
     this.all.forEach(({ canvas: { style }, box }, index) => {
@@ -64,6 +69,7 @@ export class Panes {
       style.setProperty('left', `${(parseFloat(style.left) || 0) + x}px`);
       style.setProperty('top', `${(parseFloat(style.top) || 0) + y}px`);
     });
+    return empty;
   }
 
   /** While nothing falls the browser need not carry them along. Tells whether that changed. */

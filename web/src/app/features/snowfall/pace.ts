@@ -1,16 +1,20 @@
+/** How the snow moves: slowly, as nearly always, in a gust, or as powder that flies. */
+export type Air = 'calm' | 'windy' | 'wild';
+
 /**
  * What a machine is asked for, from the most to the least: how many frames a
- * second, and while powder flies quickly; which share of the flakes; how many
- * pixels of a canvas for one of the page's.
+ * second, by how quickly the snow moves; which share of the flakes; how many
+ * pixels of a canvas for one of the page's. A flake in calm air moves so
+ * little that twenty show it as evenly as more would.
  */
 const STEPS = [
-  { calm: 30, quick: 60, share: 1, scale: 2 },
-  { calm: 30, quick: 30, share: 0.8, scale: 1.5 },
-  { calm: 30, quick: 30, share: 0.6, scale: 1.25 },
-  { calm: 20, quick: 20, share: 0.35, scale: 1 },
-  { calm: 15, quick: 15, share: 0.2, scale: 0.8 },
+  { calm: 20, windy: 30, wild: 60, share: 1, scale: 2 },
+  { calm: 20, windy: 30, wild: 30, share: 0.8, scale: 1.5 },
+  { calm: 20, windy: 20, wild: 30, share: 0.6, scale: 1.25 },
+  { calm: 20, windy: 20, wild: 20, share: 0.35, scale: 1 },
+  { calm: 15, windy: 15, wild: 15, share: 0.2, scale: 0.8 },
   // Snow lies, and none falls.
-  { calm: 10, quick: 10, share: 0, scale: 0.8 },
+  { calm: 10, windy: 10, wild: 10, share: 0, scale: 0.8 },
 ];
 const LEAST = STEPS.length - 1;
 /** Where a phone or a battery starts, and never gets above. */
@@ -69,9 +73,8 @@ export class Pace {
   }
 
   /** How far apart frames are, in milliseconds. */
-  every(quick: boolean): number {
-    const { calm, quick: most } = STEPS[this.step];
-    return 1000 / (quick ? most : calm);
+  every(air: Air): number {
+    return 1000 / STEPS[this.step][air];
   }
 
   /** How many of the flakes there are, as a share. */

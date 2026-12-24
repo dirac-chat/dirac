@@ -21,7 +21,7 @@ export type Push = { x: number; y: number; reach: number; vx: number; vy: number
 const PLENTY = [320, 265, 25];
 const ALL = PLENTY.reduce((sum, count) => sum + count, 0);
 /** A window as small as a phone's has at least this many. */
-const LEAST = 280;
+const LEAST = 420;
 /** How wide the strips of the window are of which it is known how much of them words fill. */
 export const STRIP = 32;
 /** How much of the wind each depth takes, and how soon. */
