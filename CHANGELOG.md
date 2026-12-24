@@ -81,7 +81,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - When a room opens at one of its first messages, a click goes to the message under the pointer from the start. The messages stood in another place for a moment, and a quick click could go to the wrong one.
 - In the picture viewer, a pinch on a touchpad zooms smoothly and about the pointer in the app on macOS and in Safari. The app went in steps about the middle, and Safari zoomed the whole page.
-- What you select in the message box is what the next key acts on, however fast you press it. Ctrl+A and the right arrow followed by a letter could replace all you had written.
 - A GIF in an encrypted room stands still too when your system is set to reduce motion. It moves while your pointer is on it, and in the picture viewer.
 - A spoiler that goes over several paragraphs, list items, table cells or a block of code reads "Spoiler" in a notification from its start to its end.
 - A message whose formatted text is empty or cannot be shown keeps its line breaks. All of it stood in one line.
@@ -109,11 +108,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Copy All" of a file or a source, and the ID of an event with the developer tools, say so when nothing was copied. They said "Copied".
 - A report that your homeserver refuses keeps the reason you typed. It was gone, and had to be typed again.
 - After midnight, the messages of the day before and the line above them say "Yesterday" by themselves. They stayed as if they were of today.
-- Keys that a text expander, a password manager or a similar tool types into the message box arrive in order and in the right place. A selection it made could be missed, and Delete then took one letter instead of the line.
-- What you dictate, or write with an input method, right after you select something in the message box replaces the selection. In Firefox, the message box could disappear with the text when the selection held an emoji.
-- The message box no longer blinks when you open a room for the first time. Its buttons were off, and the one for polls missing, until what you may do in the room was known.
-- With the caret on an emoji, a mention or a command in the message box, as after one press of the left arrow behind it, what you type, paste or dictate is written beside it. It was dropped, and so was the first of several pasted lines.
-- On macOS, the message box no longer stops taking keys after a quotation mark, two hyphens or three dots, which the system replaces by typographic ones as you type.
 - In Firefox, a right click on a message opens its menu every time. Just after a room had opened, it could open the browser's menu instead.
 - "Copy Text" and "Select Text" give the text of a message as it shows: lists with their numbers and marks, quotes, code, tables column by column, and no empty line at the end.
 - A name that runs from the right keeps to its own place in a sentence, and the words after it run their own way: in the lines about the room, who is typing or reacted, questions, notices and notifications.
@@ -216,6 +210,17 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The steps your homeserver asks for, such as a token or an email, can be gone through with the keyboard alone, and screen readers read out why a step was refused.
 - Screen readers name the dialogs of adding an account, of your homeserver's steps and of a password reset, and read out why a single sign-on was refused.
 - While an account you add is being signed in, also by single sign-on or a QR code, you can press Cancel or choose another homeserver. Only Escape and Back worked.
+
+## [v2.0.0-alpha.20] - 2026-12-23
+
+### Messages and pictures
+
+- On macOS, the message box no longer stops taking keys after a quotation mark, two hyphens or three dots, which the system replaces by typographic ones as you type.
+- What you select in the message box is what the next key acts on, however fast you press it. Ctrl+A and the right arrow followed by a letter could replace all you had written.
+- Keys that a text expander, a password manager or a similar tool types into the message box arrive in order and in the right place. A selection it made could be missed, and Delete then took one letter instead of the line.
+- With the caret on an emoji, a mention or a command in the message box, as after one press of the left arrow behind it, what you type, paste or dictate is written beside it. It was dropped, and so was the first of several pasted lines.
+- What you dictate, or write with an input method, right after you select something in the message box replaces the selection. In Firefox, the message box could disappear with the text when the selection held an emoji.
+- The message box no longer blinks when you open a room for the first time. Its buttons were off, and the one for polls missing, until what you may do in the room was known.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

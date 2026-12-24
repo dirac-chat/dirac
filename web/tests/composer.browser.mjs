@@ -905,12 +905,23 @@ const run = async (page) => {
     await board.getByText(name).waitFor(PATIENCE);
   };
   const quote = page.getByRole('button', { name: 'Cancel reply' });
+  // A room that has just opened still places its messages: a click could land
+  // beside the one it is meant for.
+  const standsStill = (row) =>
+    eventually(async () => {
+      await row.scrollIntoViewIfNeeded(PATIENCE);
+      const before = await row.boundingBox();
+      await page.waitForTimeout(300);
+      const after = await row.boundingBox();
+      return !!before && !!after && before.x === after.x && before.y === after.y;
+    });
   const pickThreadReply = async (previous = openingQuestion, root = asked) => {
     const opener = timeline.locator(`[data-message-id="${previous}"]`);
     const rootRow = timeline.locator(`[data-message-id="${root}"]`);
     // In a room that had only just opened, Firefox once gave the press to the
     // message and its menu to something else. Not known is to what, and why.
     const openMenu = async (row, item) => {
+      await standsStill(row);
       if (!(await rightClick(row, item, PATIENCE))) clicksWithoutMenu += 1;
       await item.click(PATIENCE);
     };
