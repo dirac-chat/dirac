@@ -47,7 +47,7 @@ const search = async (view, field, words = 'note 7') => {
 const bar = (view) => view.page.getByRole('textbox', { name: 'Search messages' });
 const pageField = (view) => view.page.getByPlaceholder('Search for keyword');
 
-/** The search is asked once more; its rows stay as they are until the answer, and then join it. */
+/** The search is asked once more; its rows stay where they are, and what is new joins them above. */
 const asksAgain = async (view, field, id, count) => {
   const before = await rows(view);
   const asked = await asks(view);
@@ -57,9 +57,12 @@ const asksAgain = async (view, field, id, count) => {
   await eventually(() => asks(view), asked + 1, 'asked once more');
   assert.deepEqual(await rows(view), before, 'the rows stay while it is asked');
   await counts(view, count - 1);
+  const top = view.page.locator(`[data-testid="search-result"][data-event-id="${before[0]}"]`);
+  const { y } = await view.atRest(top);
   await view.world('releaseSearches');
   await counts(view, count);
-  await view.sees(view.page.locator(`[data-testid="search-result"][data-event-id="$${id}"]`));
+  const after = await view.atRest(top);
+  assert.ok(Math.abs(after.y - y) <= 1, `the rows on screen stay: from ${y} to ${after.y}`);
   assert.equal((await rows(view))[0], `$${id}`, 'the newest first');
   assert.equal(await asks(view), asked + 1, 'and not more than once');
 };
