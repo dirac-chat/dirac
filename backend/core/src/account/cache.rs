@@ -279,6 +279,13 @@ pub(super) async fn sweep_sent_files(client: &Client) -> Result<()> {
 /// writes to its stores.
 pub(super) async fn alone(client: &Client) -> bool {
     client.http_client().end_requests(ANSWER_PATIENCE);
+    let_go(client, ALONE_PATIENCE).await
+}
+
+/// Waits until nothing but `client` itself holds the client, for `patience`
+/// at most, and says whether it came to that. Its requests are to be ending
+/// already (`HttpClient::end_requests`).
+pub(super) async fn let_go(client: &Client, patience: std::time::Duration) -> bool {
     let weak = client.downgrade();
     let step = std::time::Duration::from_millis(if cfg!(test) { 20 } else { 50 });
     let let_go = async {
@@ -286,9 +293,7 @@ pub(super) async fn alone(client: &Client) -> bool {
             matrix_sdk::sleep::sleep(step).await;
         }
     };
-    let alone = matrix_sdk::timeout::timeout(let_go, ALONE_PATIENCE)
-        .await
-        .is_ok();
+    let alone = matrix_sdk::timeout::timeout(let_go, patience).await.is_ok();
     if !alone {
         let holders = weak.strong_count().saturating_sub(1);
         tracing::warn!(holders, "the client is still in use");

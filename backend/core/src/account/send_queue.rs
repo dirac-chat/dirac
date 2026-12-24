@@ -2299,6 +2299,8 @@ mod tests {
         let room = active.client.join_room_by_id(&hall).await.expect("joined");
         // What the account runs beside the queue drops an old deletion too.
         account.shutdown().await;
+        // The test goes on with the client, which makes no request any more.
+        active.client.http_client().resume_requests();
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
         let days_ago = |days: u64| at(now - days * 24 * 60 * 60 * 1000);
         let store = active.client.state_store();
@@ -3094,5 +3096,294 @@ mod tests {
         assert_eq!(pause(1), Duration::from_secs(10));
         assert_eq!(pause(3), Duration::from_secs(60));
         assert_eq!(pause(u32::MAX), Duration::from_secs(60));
+    }
+
+    const STOPPING_HALL: &str = "!hall:example.org";
+
+    /// How the homeserver of a test answers a message.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Answers {
+        /// Not before this changes.
+        Later,
+        Now,
+    }
+
+    /// An account in a room whose queue runs, for the tests of its stop, with
+    /// what says how its messages are answered.
+    async fn about_to_stop() -> (
+        crate::account::AccountBackend,
+        Arc<Active>,
+        std::path::PathBuf,
+        Arc<std::sync::Mutex<Vec<String>>>,
+        Arc<watch::Sender<Answers>>,
+    ) {
+        use serde_json::json;
+
+        let answers = Arc::new(watch::Sender::new(Answers::Now));
+        let how = answers.clone();
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": STOPPING_HALL })))
+            } else if path.contains("/state/m.room.encryption") {
+                Some((
+                    404,
+                    json!({ "errcode": "M_NOT_FOUND", "error": "not encrypted" }),
+                ))
+            } else if received.method == "PUT" && path.contains("/send/") {
+                // Not for good: a test that failed is to end.
+                let given_up = Instant::now() + Duration::from_secs(30);
+                tokio::task::block_in_place(|| {
+                    while *how.borrow() == Answers::Later && Instant::now() < given_up {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                });
+                Some((200, json!({ "event_id": "$sent" })))
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(STOPPING_HALL).unwrap())
+            .await
+            .expect("joined");
+        active.queue_gate.released().await.expect("released");
+        (account, active, dir, log, answers)
+    }
+
+    /// Stops the account, and says how long that took. Nothing uses its stores
+    /// any more then. Only a write that the disk keeps for longer than a stop
+    /// waits may still be there (a busy machine's stands still for seconds at
+    /// times): it was waited for, and ends with the disk's answer.
+    async fn stop_for_good(
+        account: &crate::account::AccountBackend,
+        active: Arc<Active>,
+    ) -> Duration {
+        let weak = active.client.downgrade();
+        drop(active);
+        let started = Instant::now();
+        account.shutdown().await;
+        let took = started.elapsed();
+        if weak.strong_count() > 0 {
+            assert!(
+                took >= crate::account::LET_GO_PATIENCE,
+                "not waited for what uses the stores: it took {took:?}"
+            );
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while weak.strong_count() > 0 {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("something still uses the stores");
+        }
+        took
+    }
+
+    /// Hands a message over as a page does, under an ID of its own.
+    fn hand_over(
+        account: &crate::account::AccountBackend,
+        txn_id: &str,
+    ) -> tokio::sync::oneshot::Receiver<Option<BackendError>> {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let tell = std::sync::Mutex::new(Some(tell));
+        let conn = crate::Connection::new(Arc::new(move |down| {
+            if let dirac_protocol::Down::Res { id: 1, error, .. } = down
+                && let Some(tell) = tell.lock().unwrap().take()
+            {
+                let _ = tell.send(error);
+            }
+        }));
+        account.request(
+            &conn,
+            1,
+            dirac_protocol::Request::TimelineSend(dirac_protocol::timeline::SendParams {
+                room_id: STOPPING_HALL.to_owned(),
+                focus: dirac_protocol::timeline::Focus::Live,
+                show_hidden: false,
+                content: serde_json::json!({ "msgtype": "m.text", "body": "on the way" }),
+                event_type: None,
+                reply_to: None,
+                txn_id: Some(txn_id.to_owned()),
+            }),
+            None,
+            None,
+        );
+        told
+    }
+
+    /// The transaction IDs of the messages that reached the homeserver.
+    fn reached(log: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+        let log = log.lock().unwrap();
+        log.iter()
+            .filter(|line| line.starts_with("PUT") && line.contains("/send/"))
+            .map(|line| line.rsplit('/').next().unwrap().to_owned())
+            .collect()
+    }
+
+    async fn until_reached(log: &std::sync::Mutex<Vec<String>>, count: usize) {
+        for _ in 0..800 {
+            if reached(log).len() >= count {
+                return;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        panic!("not sent: {:?}", log.lock().unwrap());
+    }
+
+    async fn queued(active: &Active) -> usize {
+        let room_id = RoomId::parse(STOPPING_HALL).unwrap();
+        let store = active.client.state_store();
+        store
+            .load_send_queue_requests(&room_id)
+            .await
+            .unwrap()
+            .len()
+    }
+
+    async fn until_empty(active: &Active) {
+        for _ in 0..800 {
+            if queued(active).await == 0 {
+                return;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the message is still queued");
+    }
+
+    /// An account that stops lets a message being handed over get into the
+    /// queue, and sends it no more: the next run does, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stopping_waits_for_a_message_being_queued() {
+        let (account, active, dir, log, _answers) = about_to_stop().await;
+        let holding = active.clone();
+        let (held, is_held) = tokio::sync::oneshot::channel();
+        let hold = tokio::spawn(async move {
+            let _queueing = holding.queue_gate.queueing.write().await;
+            held.send(()).unwrap();
+            sleep(Duration::from_millis(400)).await;
+        });
+        is_held.await.unwrap();
+        drop(active);
+        let mut told = hand_over(&account, "handed-over");
+        account.shutdown().await;
+        assert!(
+            matches!(told.try_recv(), Ok(None)),
+            "the account stopped before the message was queued"
+        );
+        hold.await.unwrap();
+        assert_eq!(reached(&log), [""; 0], "sent by the account that stopped");
+
+        let (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+        until_reached(&log, 1).await;
+        until_empty(&active).await;
+        assert_eq!(reached(&log), ["handed-over"]);
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A message that does not get into the queue in time does not keep the
+    /// account from stopping, and gets in no more afterwards: the page hands
+    /// it to the next run under the same ID, and it goes out once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_that_hangs_does_not_keep_the_account_from_stopping() {
+        let (account, active, dir, log, _answers) = about_to_stop().await;
+        let queueing = active.queue_gate.queueing.write().await;
+        let mut told = hand_over(&account, "hangs");
+        // On its way to the queue.
+        sleep(Duration::from_millis(200)).await;
+        let started = Instant::now();
+        account.shutdown().await;
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "it took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(told.try_recv(), Ok(Some(_))),
+            "the message was still being handed over"
+        );
+        drop(queueing);
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(queued(&active).await, 0, "queued by the stopped account");
+        drop(active);
+
+        let (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+        assert!(hand_over(&account, "hangs").await.unwrap().is_none());
+        until_reached(&log, 1).await;
+        until_empty(&active).await;
+        assert_eq!(reached(&log), ["hangs"]);
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An account that stops takes in the answer to the message on its way:
+    /// the next run does not send it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stopping_takes_in_the_answer_to_a_message_on_its_way() {
+        let (account, active, dir, log, answers) = about_to_stop().await;
+        answers.send_replace(Answers::Later);
+        assert!(hand_over(&account, "answered").await.unwrap().is_none());
+        until_reached(&log, 1).await;
+        drop(active);
+        let later = tokio::spawn(async move {
+            sleep(Duration::from_millis(400)).await;
+            answers.send_replace(Answers::Now);
+        });
+        let (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+        later.await.unwrap();
+        active.queue_gate.released().await.expect("released");
+        assert_eq!(queued(&active).await, 0, "the answer was not taken in");
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(reached(&log), ["answered"]);
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A message whose answer does not come does not keep the account from
+    /// stopping: it stays queued, and the next run sends it again under the
+    /// same ID, which the homeserver takes once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_answer_that_does_not_come_does_not_keep_the_account_from_stopping() {
+        let (account, active, dir, log, answers) = about_to_stop().await;
+        answers.send_replace(Answers::Later);
+        assert!(hand_over(&account, "unanswered").await.unwrap().is_none());
+        until_reached(&log, 1).await;
+        let took = stop_for_good(&account, active).await;
+        assert!(took < Duration::from_secs(15), "it took {took:?}");
+        assert_eq!(reached(&log).len(), 1, "sent again while stopping");
+        answers.send_replace(Answers::Now);
+
+        let (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+        until_reached(&log, 2).await;
+        until_empty(&active).await;
+        assert_eq!(reached(&log), ["unanswered", "unanswered"]);
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An account with nothing under way stops at once: no wait is for
+    /// something that never lets go. The best of three, for a machine whose
+    /// disk stands still at times.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_idle_account_stops_at_once() {
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let (account, active, dir, _log, _answers) = about_to_stop().await;
+            // What the start does by itself is over.
+            sleep(Duration::from_secs(2)).await;
+            best = best.min(stop_for_good(&account, active).await);
+            let _ = std::fs::remove_dir_all(&dir);
+            if best < Duration::from_secs(1) {
+                return;
+            }
+        }
+        panic!("it took {best:?} at best");
     }
 }

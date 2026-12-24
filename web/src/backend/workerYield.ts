@@ -26,6 +26,9 @@ export class WorkerYield<Port> {
 
   private stopped = false;
 
+  /** Tells the newer build that this worker waits for what is in hand. */
+  private telling: ReturnType<typeof setTimeout> | undefined;
+
   private readonly options: {
     locks: LockManager | undefined;
     /** Tells the newer build's worker, whose tabs say why they wait. */
@@ -78,9 +81,9 @@ export class WorkerYield<Port> {
     if (this.waitsForSends) return;
     this.waitsForSends = true;
     // Said only if it has to wait: the lock comes at once when nothing is in hand.
-    const told = setTimeout(() => tellNewer({ [WAITS_FOR_SENDS]: true }), 1_000);
+    this.telling = setTimeout(() => tellNewer({ [WAITS_FOR_SENDS]: true }), 1_000);
     const over = () => {
-      clearTimeout(told);
+      clearTimeout(this.telling);
       this.waitsForSends = false;
     };
     locks
@@ -98,6 +101,8 @@ export class WorkerYield<Port> {
   private stop() {
     if (this.stopped) return;
     this.stopped = true;
+    // Stopped for another reason than the lock, it waits for nothing.
+    clearTimeout(this.telling);
     this.options.stop();
   }
 }
@@ -110,6 +115,14 @@ export class WorkerYield<Port> {
  * `WorkerYield.left`, would wait for it for good. Taking the lock from the
  * tabs lets the older worker have it next, and stop. A tab with something in
  * hand asks for the lock again (`updateHold.ts`).
+ *
+ * Every other request that waits for the lock gets its turn as well before
+ * the tabs have it again: a tab about to reload for the update
+ * (`noSendsInAnyTab`) may do so while another tab has something in hand. It
+ * waits for its own all the same (`anySendsInHand`), and the other tab holds
+ * the lock again for the next worker to stop. Only a tab of a build that does
+ * not ask again may have an upload cut off by that one, which then starts
+ * over under the same transaction ID.
  */
 export const letOlderWorkerStop = (locks: LockManager | undefined): void => {
   locks?.request(SENDING_LOCK, { steal: true }, () => undefined).catch(() => undefined);

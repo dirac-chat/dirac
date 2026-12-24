@@ -1461,8 +1461,9 @@ pub fn end<R: Runtime>(app: &AppHandle<R>) {
         if !tauri::async_runtime::block_on(closing).unwrap_or(false) {
             tracing::warn!("a session renewal was still under way as the app ended");
         }
-        // The stores survive a hard stop; this only lets the syncs end their
-        // requests cleanly. On a worker, whose stack the backend's work
+        // The stores survive a hard stop, and what was on its way goes out
+        // in the next run; this lets the syncs end their requests cleanly,
+        // and what is under way reach the stores. On a worker, whose stack the backend's work
         // fits, not on the thread that ends the app; dropped where it
         // stands when the time is up.
         let mut shutdown = tauri::async_runtime::spawn(async move { backend.shutdown().await });
