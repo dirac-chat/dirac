@@ -111,6 +111,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The message box no longer blinks when you open a room for the first time. Its buttons were off, and the one for polls missing, until what you may do in the room was known.
 - With the caret on an emoji, a mention or a command in the message box, as after one press of the left arrow behind it, what you type, paste or dictate is written beside it. It was dropped, and so was the first of several pasted lines.
 - On macOS, the message box no longer stops taking keys after a quotation mark, two hyphens or three dots, which the system replaces by typographic ones as you type.
+- "Copy Text" and "Select Text" give the text of a message as it shows: lists with their numbers and marks, quotes, code, tables column by column, and no empty line at the end.
+- A name that runs from the right keeps to its own place in a sentence, and the words after it run their own way: in the lines about the room, who is typing or reacted, questions, notices and notifications.
+- A line stands between a reaction made of words and how many gave it. A reaction without any text says "No text"; it showed only a number.
 
 ### Everything else
 
@@ -178,6 +181,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Screen readers and the keyboard
 
 - The menu key, or Shift+F10, opens the menu of the message you went to with Tab. It opened the browser's menu, and the menu key moved to the message box.
+
+### When your homeserver is slow or refuses requests
+
+- A room that got a new message after you read it shows as unread as soon as Dirac starts, also when your homeserver had not taken note of what you read before Dirac was closed. It looked read until Dirac was connected again, which takes a while on a poor connection.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 

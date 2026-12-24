@@ -33,6 +33,10 @@ struct Server {
     pins: Mutex<Vec<String>>,
     /// Nobody may pin.
     no_pins: AtomicBool,
+    /// Nor mark as read.
+    no_reads: AtomicBool,
+    /// No sync gets through.
+    out_of_reach: AtomicBool,
     /// The room as the first sync brings it.
     hall: Mutex<Value>,
 }
@@ -48,6 +52,9 @@ impl Server {
     fn answer(&self, received: &Received) -> Option<(u16, Value)> {
         let path = received.path.replace("%21", "!").replace("%3A", ":");
         if path.ends_with("simplified_msc3575/sync") {
+            if self.out_of_reach.load(Ordering::SeqCst) {
+                return Some((502, json!({})));
+            }
             if received.body["conn_id"] != "room-list" {
                 std::thread::sleep(Duration::from_millis(100));
                 return Some((200, json!({ "pos": "1", "lists": {}, "rooms": {} })));
@@ -74,6 +81,9 @@ impl Server {
         if away {
             self.failed.fetch_add(1, Ordering::SeqCst);
             return Some((502, json!({})));
+        }
+        if path.contains("/read_markers") && self.no_reads.load(Ordering::SeqCst) {
+            return Some((403, json!({ "errcode": "M_FORBIDDEN", "error": "no" })));
         }
         if path.contains("pinned_events") {
             if received.method == "GET" {
@@ -123,13 +133,19 @@ fn message(id: &str) -> Value {
     })
 }
 
-/// The hall as the first sync brings it: read up to `$one`, then `$two`.
+/// The hall as the first sync brings it: read up to `$one`, then `$two`. With
+/// the account's own member event, without which a room keeps no record of
+/// what is unread in it.
 fn hall(marked: bool) -> Value {
     let mut data = vec![json!({ "type": "m.fully_read", "content": { "event_id": "$one" } })];
     if marked {
         data.push(json!({ "type": "m.marked_unread", "content": { "unread": true } }));
     }
     json!({
+        "state": { "events": [{
+            "type": "m.room.member", "state_key": ME, "event_id": "$joined", "sender": ME,
+            "origin_server_ts": 500, "content": { "membership": "join" },
+        }] },
         "timeline": {
             "events": [message("$one"), message("$two")],
             "limited": true, "prev_batch": "before",
@@ -174,6 +190,13 @@ impl Lab {
             acts: Mutex::default(),
         };
         eventually("the unread message", || lab.unread() == Some(1)).await;
+        let store = lab.active.client.state_store();
+        let record = format!("chat.dirac.unread.{ROOM}").into_bytes();
+        let until = Instant::now() + PATIENCE;
+        while store.get_custom_value(&record).await.unwrap().is_none() {
+            assert!(Instant::now() < until, "not in time: the record");
+            sleep(Duration::from_millis(10)).await;
+        }
         lab
     }
 
@@ -691,6 +714,61 @@ async fn what_is_under_way_is_saved_as_the_app_leaves_for_a_brief_sync() {
     lab.nothing_left().await;
     assert_eq!(lab.server.taken("/read_markers").len(), 1);
     lab.ends().await;
+}
+
+/// A message that came with a brief sync while a read was kept is unread from
+/// the next start's first moment on, also while no sync gets through then.
+/// What the read cleared is unread again only once the homeserver refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_came_after_a_kept_read_is_unread_at_the_next_start() {
+    for refused in [false, true] {
+        let lab = Lab::new(false).await;
+        lab.away(&["/read_markers"]);
+        lab.reads().await;
+        let lab = lab.restart_in(true, None).await;
+        let syncing = lab.brief_sync("$three");
+        lab.comes("$three").await;
+        assert_eq!(syncing.await.unwrap(), BriefSync::Completed);
+        // A room whose record was read before the sync's answer came shows it
+        // there too. Another one is counted once the app is open.
+        eventually("the new message", || {
+            let published = lab.active.book.published(lab.room().room_id());
+            published.is_none_or(|counting| counting.counts.messages == 1)
+        })
+        .await;
+
+        lab.server.out_of_reach.store(true, Ordering::SeqCst);
+        let lab = lab.restart().await;
+        let shown = || {
+            let published = lab.active.book.published(lab.room().room_id())?;
+            let ids = published.entries.iter().map(|entry| entry.id.to_string());
+            Some((published.counts.messages, ids.collect::<Vec<_>>()))
+        };
+        eventually("the room", || shown().is_some()).await;
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            assert_eq!(shown(), Some((1, vec!["$three".to_owned()])));
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        lab.server.no_reads.store(refused, Ordering::SeqCst);
+        lab.server.is_back();
+        lab.server.out_of_reach.store(false, Ordering::SeqCst);
+        lab.nothing_left().await;
+        let unread = match refused {
+            true => vec!["$two".to_owned(), "$three".to_owned()],
+            false => vec!["$three".to_owned()],
+        };
+        eventually("what is unread in the end", || {
+            let mut now = shown().map(|(_, ids)| ids).unwrap_or_default();
+            now.sort_by_key(|id| id != "$two");
+            now == unread
+        })
+        .await;
+        let taken = lab.server.taken("/read_markers").len();
+        assert_eq!(taken, usize::from(!refused));
+        lab.ends().await;
+    }
 }
 
 /// A read that is tried again and again goes through during a brief sync:

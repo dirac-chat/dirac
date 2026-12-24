@@ -12,6 +12,7 @@ import { Act } from '../../components/act';
 import type { Rights, Standing as RoomStanding } from './rules';
 import { useDoing } from './useDoing';
 import * as css from './card.css';
+import { nameInWords } from '../../utils/nameInWords';
 
 function Notice({
   title,
@@ -100,7 +101,7 @@ function Facts({ roomId, member }: { roomId: string; member: Member }) {
   const name = useMember(roomId, by ?? '')?.displayName ?? by;
   const when =
     ts === undefined ? undefined : timeDateAndTime(ts, dateFormatString, hour24Clock, zone);
-  const facts = [name && `By ${name}`, when].filter(Boolean).join(', ');
+  const facts = [name && `By ${nameInWords(name)}`, when].filter(Boolean).join(', ');
   return (
     <>
       {facts && <Text size="T200">{facts}</Text>}

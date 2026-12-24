@@ -1,5 +1,6 @@
 import type { Notification } from '../../backend/protocol.gen';
 import { getMxIdLocalPart } from '../utils/matrix';
+import { nameInWords } from '../utils/nameInWords';
 
 /** The type of a message told before this device could read it. */
 const SEALED = 'm.room.encrypted';
@@ -18,6 +19,6 @@ export const notificationBody = (
   content: boolean
 ): string => {
   const name = senderName?.trim() ? senderName : getMxIdLocalPart(sender) ?? sender;
-  if (!content) return `New inbox notification from ${name}`;
-  return direct ? text : `${name}: ${text}`;
+  if (!content) return `New inbox notification from ${nameInWords(name)}`;
+  return direct ? text : `${nameInWords(name)}: ${text}`;
 };

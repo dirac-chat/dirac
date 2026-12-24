@@ -366,7 +366,7 @@ impl SignInRequest {
     }
 
     pub fn text(&self) -> String {
-        let device = self.device_name.as_deref().unwrap_or("Another device");
+        let device = name_in_words(self.device_name.as_deref().unwrap_or("Another device"));
         if self.verifies {
             format!("{device} signed in to your account. If it is you, verify it.")
         } else {
@@ -1044,6 +1044,35 @@ impl State {
         self.subs.insert(id, sub);
         id
     }
+}
+
+/// A name for a sentence: it runs its own way, from the right too, and the
+/// words around it run theirs. The web client does the same
+/// (`nameInWords.ts`).
+pub fn name_in_words(name: &str) -> String {
+    let turns = |sign| {
+        matches!(sign,
+            '\u{590}'..='\u{8FF}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}'
+            | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
+    };
+    if !name.contains(turns) {
+        return name.to_owned();
+    }
+    // What is set apart in the name ends in it, and nothing in it ends the name.
+    let mut open = 0;
+    let mut apart = String::from('\u{2068}');
+    for sign in name.chars() {
+        match sign {
+            '\u{2066}'..='\u{2068}' => open += 1,
+            '\u{2069}' if open == 0 => continue,
+            '\u{2069}' => open -= 1,
+            _ => {}
+        }
+        apart.push(sign);
+    }
+    apart.extend(std::iter::repeat_n('\u{2069}', open + 1));
+    apart
 }
 
 /// The name of who sent the message, or the local part of their ID.

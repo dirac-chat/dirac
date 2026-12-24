@@ -25,6 +25,8 @@ import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useOpenPersonCard } from '../../../state/personCard';
 import { getMouseEventCords } from '../../../utils/dom';
 import { shownReactions } from '../message/reactionOrder';
+import { NO_TEXT, reactionKind } from '../../../components/message/reactionText';
+import { nameInWords } from '../../../utils/nameInWords';
 
 export type ReactionViewerProps = {
   roomId: string;
@@ -68,6 +70,11 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
     const selectedShortcode =
       selected?.shortcode ?? getShortcodeFor(getHexcodeForEmoji(selectedKey)) ?? selectedKey;
 
+    const title =
+      reactionKind(selectedKey) === 'nothing'
+        ? NO_TEXT.toLowerCase()
+        : `:${nameInWords(selectedShortcode)}:`;
+
     return (
       <Box
         className={classNames(css.ReactionViewer, className)}
@@ -109,7 +116,7 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
           <Header className={css.Header} variant="Surface" size="600">
             <Box grow="Yes">
               <Text size="H3" truncate>
-                {selected ? `Reacted with :${selectedShortcode}:` : 'No Reactions'}
+                {selected ? `Reacted with ${title}` : 'No Reactions'}
               </Text>
             </Box>
             <IconButton size="300" aria-label="Close reactions" onClick={requestClose}>

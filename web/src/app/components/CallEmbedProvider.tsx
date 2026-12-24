@@ -34,6 +34,7 @@ import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
 import { usePageCovered } from '../utils/pageCover';
+import { nameInWords } from '../utils/nameInWords';
 
 /** Whether the page on the screen is the call's, and shows it. */
 const CallVisibleContext = createContext(false);
@@ -83,7 +84,9 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const tellTrouble = useCallback(
     (what: string) => {
       const name = callRoomName.current;
-      report(CALL_TROUBLE, { message: `The call${name ? ` in ${name}` : ''} ${what}` });
+      report(CALL_TROUBLE, {
+        message: `The call${name ? ` in ${nameInWords(name)}` : ''} ${what}`,
+      });
     },
     [report]
   );

@@ -1,5 +1,6 @@
 import { atom } from 'jotai';
 import type { Verification } from '../../backend/protocol.gen';
+import { nameInWords } from '../utils/nameInWords';
 
 /**
  * Asks the account's verification to come into view, also one the user
@@ -30,9 +31,11 @@ export const signInNotice = (verification: Verification, verifiedHere: boolean) 
   verifiedHere
     ? {
         title: 'New sign-in to verify',
-        body: `${signInName(verification)} signed in to your account. If it is you, verify it.`,
+        body: `${nameInWords(
+          signInName(verification)
+        )} signed in to your account. If it is you, verify it.`,
       }
     : {
         title: 'Verify this device',
-        body: `${signInName(verification)} asks to verify this device.`,
+        body: `${nameInWords(signInName(verification))} asks to verify this device.`,
       };

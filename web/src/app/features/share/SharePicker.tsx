@@ -12,6 +12,7 @@ import { accountOpening, loggedInAccounts } from '../../state/backend';
 import { MediaClientProvider, useMediaClient } from '../../hooks/useMediaClient';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { AccountPicture, nameOf, OtherAccount } from '../../pages/client/sidebar/AccountRail';
+import { nameInWords } from '../../utils/nameInWords';
 
 /** Where a pick of the share goes: an account, by its sign-in. */
 export type ShareTarget = { account: string; signIn?: string; name: string };
@@ -100,7 +101,7 @@ function ShareAccounts({ accounts, open, chosen, onChoose, disabled }: ShareAcco
   const chosenSummary = accounts.find((summary) => summary.account === chosen);
   const label =
     toldSummary && toldWhy
-      ? `${nameOf(toldSummary)} ${toldWhy}`
+      ? `${nameInWords(nameOf(toldSummary))} ${toldWhy}`
       : `Share as ${chosenSummary ? nameOf(chosenSummary) : ''}`;
 
   return (

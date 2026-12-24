@@ -27,6 +27,7 @@ import { ringToneSwitch, startRingtone } from './ringtone';
 import { claimRing, ringRef, ringRevision, ringTag, ringing, watchRingEnds } from './rings';
 import { answerBlocked } from './answer';
 import * as css from './IncomingCalls.css';
+import { nameInWords } from '../../utils/nameInWords';
 
 const ringFailed = (error: unknown) => {
   // eslint-disable-next-line no-console
@@ -117,7 +118,7 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
 
   const name = memberName(member, sender);
   const inOtherCall = callEmbed !== undefined && callEmbed.roomId !== roomId;
-  const title = direct || !room ? name : `${name} in ${room.name}`;
+  const title = direct || !room ? name : `${nameInWords(name)} in ${nameInWords(room.name)}`;
   useRinging(useAccount(), ring, title);
 
   // The answer names the ring: the backend refuses it once that call is
