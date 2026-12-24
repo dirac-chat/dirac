@@ -1,0 +1,115 @@
+// No suite reaches a host but the servers it was given: whatever a page, its
+// workers or its service worker asks elsewhere is refused here, and the suite
+// fails with the names of those hosts, unless they are names kept for examples
+// and tests, which are nobody's homeserver. A suite has this by whatever opens its
+// browser: `homeserver.mjs`, `backendBrowser.mjs` and `harnessBrowser.mjs`
+// load it, the others do so themselves (`ownHosts.test.mjs`).
+
+/* eslint-disable no-param-reassign */
+
+import http from 'node:http';
+import { chromium, firefox, webkit } from 'playwright-core';
+
+/** This machine; a suite adds an address it means to ask itself. */
+export const ownHosts = ['127.0.0.1', 'localhost', '[::1]'];
+const CONFIG = '**/config.json';
+// RFC 2606 and RFC 6761.
+const RESERVED = /(?:^|\.)(?:test|example|invalid|localhost|example\.(?:com|net|org))$/i;
+
+/**
+ * WebKit routes nothing once the page has its service worker: after a reload
+ * the app would read its own `config.json`, which names public homeservers.
+ * What a suite routes that file to is given by the page itself instead.
+ */
+const giveConfigInPage = (context) => {
+  const route = context.route.bind(context);
+  context.route = async (url, handler, options) => {
+    if (url === CONFIG) {
+      const fulfill = ({ json }) =>
+        context.addInitScript((config) => {
+          const fetchFromNetwork = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            const { href, origin } = window.location;
+            const asked = new URL(input instanceof Request ? input.url : input, href);
+            return asked.origin === origin && asked.pathname.endsWith('/config.json')
+              ? Promise.resolve(Response.json(config))
+              : fetchFromNetwork(input, init);
+          };
+        }, json);
+      await handler({ fulfill });
+    }
+    return route(url, handler, options);
+  };
+};
+
+/** A proxy that lets nothing through and tells `told` which host was asked for. */
+export const refusingProxy = (told) =>
+  new Promise((resolve) => {
+    const server = http.createServer((request) => {
+      told(new URL(request.url ?? '', 'http://unknown').hostname);
+      request.socket.destroy();
+    });
+    server.on('connect', (request, socket) => {
+      told((request.url ?? 'unknown').replace(/:\d+$/, ''));
+      socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+    });
+    // Nothing of it keeps a suite running that is through.
+    server.on('connection', (socket) => socket.unref());
+    server.listen(0, '127.0.0.1', () => {
+      server.unref();
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      resolve(`http://127.0.0.1:${port}`);
+    });
+  });
+
+/** Has every context that `engines` open ask `proxy()` for any host but `own`. */
+export const keepToOwnHosts = (engines, proxy, own = ownHosts) => {
+  const guarded = async (options = {}) =>
+    options.proxy
+      ? options
+      : { ...options, proxy: { server: await proxy(), bypass: own.join(',') } };
+  engines.forEach((engine) => {
+    const opened = (context) => {
+      if (engine.name() === 'webkit') giveConfigInPage(context);
+      return context;
+    };
+    ['launch', 'connect'].forEach((name) => {
+      const open = engine[name].bind(engine);
+      engine[name] = async (...args) => {
+        const browser = await open(...args);
+        // One that is sent elsewhere as a whole keeps its way.
+        const { args: flags = [], proxy: ownProxy } = (name === 'launch' && args[0]) || {};
+        if (ownProxy || flags.some((flag) => /^--(proxy-server|host-resolver-rules)=/.test(flag))) {
+          return browser;
+        }
+        // `browser.newPage` makes its context with this as well.
+        const newContext = browser.newContext.bind(browser);
+        browser.newContext = async (options) => opened(await newContext(await guarded(options)));
+        return browser;
+      };
+    });
+    const persistent = engine.launchPersistentContext.bind(engine);
+    engine.launchPersistentContext = async (folder, options) =>
+      opened(await persistent(folder, await guarded(options)));
+  });
+};
+
+/** Whether a name is kept for examples and tests. */
+export const isReserved = (host) => RESERVED.test(host);
+
+const asked = new Set();
+/** @type {Promise<string> | undefined} */
+let proxy;
+keepToOwnHosts([chromium, firefox, webkit], () => {
+  proxy ??= refusingProxy((host) => {
+    if (!isReserved(host)) asked.add(host);
+  });
+  return proxy;
+});
+process.on('exit', () => {
+  if (asked.size === 0) return;
+  console.error(
+    `FAILED: asked for hosts that are not the suite's: ${[...asked].sort().join(', ')}`
+  );
+  process.exitCode ||= 1;
+});

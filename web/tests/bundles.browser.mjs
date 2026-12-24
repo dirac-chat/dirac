@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import { ownHosts } from './support/ownHosts.mjs';
 
 const PROTOCOL_VERSION = Number(
   /export const PROTOCOL_VERSION = (\d+);/.exec(
@@ -24,6 +25,8 @@ const PROTOCOL_VERSION = Number(
   )[1]
 );
 
+// No one is there, and nothing says so: a request to it stays open.
+ownHosts.push('10.255.255.1');
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const port = Number(new URL(base).port);
 /** Where the two builds are served, and the homeserver proxy listens. */

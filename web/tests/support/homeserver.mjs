@@ -1,6 +1,7 @@
 // What the suites that run against a real homeserver share: a second device
 // of a test account, and a picture to upload.
 
+import './ownHosts.mjs';
 import { randomBytes } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 

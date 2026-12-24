@@ -2,6 +2,7 @@
 // homeserver, from two tabs of one browser. Unlike the other suites this one
 // needs a homeserver and accounts; see the README.
 
+import './support/ownHosts.mjs';
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { readFileSync } from 'node:fs';

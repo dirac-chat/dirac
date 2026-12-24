@@ -6,6 +6,7 @@
 // server, on another port and so another origin, that plays another site.
 // Needs no homeserver.
 
+import './support/ownHosts.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';

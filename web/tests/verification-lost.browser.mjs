@@ -8,6 +8,7 @@
 // It needs what the `app` suite needs; see the README.
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
+import './support/ownHosts.mjs';
 import assert from 'node:assert/strict';
 import { chromium, firefox } from 'playwright-core';
 import { matrixProxy } from './support/matrixProxy.mjs';

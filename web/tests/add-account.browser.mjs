@@ -118,20 +118,7 @@ const countPrompts = async (page) => {
 const newContext = async (servers, options = {}) => {
   const context = await browser.newContext(options);
   const json = config(servers);
-  if (browserName === 'webkit') {
-    await context.addInitScript((testConfig) => {
-      const fetchFromNetwork = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        const url = new URL(input instanceof Request ? input.url : input, location.href);
-        if (url.origin === location.origin && url.pathname === '/config.json') {
-          return Promise.resolve(Response.json(testConfig));
-        }
-        return fetchFromNetwork(input, init);
-      };
-    }, json);
-  } else {
-    await context.route('**/config.json', (route) => route.fulfill({ json }));
-  }
+  await context.route('**/config.json', (route) => route.fulfill({ json }));
   const page = watch(await context.newPage());
   const seen = await countPrompts(page);
   return { context, page, seen };

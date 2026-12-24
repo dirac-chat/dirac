@@ -13,6 +13,7 @@
 // module loads are measured on their own, and once with the first-paint
 // script removed as well: the page's own style then follows the OS.
 
+import './support/ownHosts.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';

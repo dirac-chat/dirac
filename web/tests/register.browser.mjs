@@ -4,6 +4,7 @@
 // token, so it makes no account. None of them sends email, so a password
 // reset stops at the homeserver's refusal to send one. See the README.
 
+import './support/ownHosts.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';

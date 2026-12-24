@@ -1,3 +1,4 @@
+import './ownHosts.mjs';
 import { chromium, firefox, webkit } from 'playwright-core';
 
 const engines = { chromium, firefox, webkit };

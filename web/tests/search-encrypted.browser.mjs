@@ -234,7 +234,8 @@ const run = async () => {
   await eventuallyFinds(first, 2);
   assert.deepEqual(
     slowIndexDownloads,
-    { script: 1, code: 1 },
+    // WebKit does not say what a worker downloads itself.
+    { script: 1, code: browserName === 'webkit' ? 0 : 1 },
     'the slow search index worker was started once'
   );
   await results(first).first().getByText('lantern', { exact: true }).waitFor();
