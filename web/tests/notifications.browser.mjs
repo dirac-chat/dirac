@@ -188,8 +188,12 @@ const run = async (context, page) => {
   // announces one that names the user.
   // The room's avatar takes its time: the notification does not wait for
   // it, and shows it once it is there.
+  // Firefox and WebKit do not let the suite hold what a service worker
+  // fetches: there it only shows, in time.
   const slow = `**/thumbnail/${loungeAvatar.slice('mxc://'.length)}?*`;
+  let held = !(browserName in engines) || browserName === 'chromium';
   await context.route(slow, async (route) => {
+    held = true;
     await new Promise((resolve) => {
       setTimeout(resolve, 4_000);
     });
@@ -212,7 +216,7 @@ const run = async (context, page) => {
   );
   const meanwhile = await pictured(page, `${me.userId}:${naming}`);
   assert.ok(meanwhile, 'a notification without any picture');
-  assert.notDeepEqual(meanwhile, loungeColor, 'the avatar was not held back');
+  if (held) assert.notDeepEqual(meanwhile, loungeColor, 'the avatar was not held back');
   await showsAvatar(page, `${me.userId}:${naming}`, loungeColor);
   await context.unroute(slow);
   // And the icon now says that something names the user.

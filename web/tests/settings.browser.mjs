@@ -234,7 +234,10 @@ const run = async (page) => {
   // whose backend runs in a worker of its page, where requests can be
   // stopped) says why, clears nothing and reloads nothing: its draft stays.
   {
-    const isolated = await browser.newContext();
+    // WebKit lets no request be stopped once a service worker has the page.
+    const isolated = await browser.newContext(
+      browserName === 'webkit' ? { serviceWorkers: 'block' } : {}
+    );
     await isolated.addInitScript(() => {
       delete window.SharedWorker;
     });
