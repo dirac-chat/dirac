@@ -71,6 +71,15 @@ const within = `:is(${BlockQuote}, ${List}) `.repeat(DEEP);
   globalStyle(`${within}${block}`, { paddingInlineStart: 0, borderInlineStartWidth: 0 })
 );
 
+export const Rule = style({
+  // The text is as wide as its widest part: this one asks for all the room there is.
+  width: '100vw',
+  maxWidth: '100%',
+  margin: `${config.space.S200} 0`,
+  border: 0,
+  borderTop: line,
+});
+
 export const TableScroll = style([apart(), { maxWidth: '100%', overflowX: 'auto' }]);
 export const Table = style({ borderCollapse: 'collapse' });
 globalStyle(`${Table} :is(td, th)`, {

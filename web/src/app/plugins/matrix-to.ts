@@ -1,3 +1,5 @@
+import { tryDecodeURIComponent } from '../utils/dom';
+
 const START = 'https://matrix.to/#/';
 
 /** Where a link to a room or to a message in it leads. */
@@ -40,7 +42,7 @@ const namedBy = (href: string): string | undefined =>
   /^https?:\/\/matrix\.to\/#\/(\S+)$/.exec(href)?.[1];
 
 export const parseMatrixToUser = (href: string): string | undefined => {
-  const named = namedBy(href)?.replace(/\/$/, '');
+  const named = namedBy(href)?.replace(/\/?(?:\?via=.*)?$/, '');
   return named && /^@[^:]+:[^/?]+$/.test(named) ? named : undefined;
 };
 
@@ -62,4 +64,27 @@ export const parseMatrixToRoom = (href: string): MatrixToRoom | undefined => {
 export const parseMatrixToRoomEvent = (href: string): MatrixToRoomEvent | undefined => {
   const target = roomTarget(href);
   return target?.eventId ? { ...target, eventId: target.eventId } : undefined;
+};
+
+/** The kinds of a `matrix:` link, with the sign that begins their IDs. */
+const SIGILS = new Map([
+  ['u', '@'],
+  ['user', '@'],
+  ['r', '#'],
+  ['room', '#'],
+  ['roomid', '!'],
+]);
+
+/** The same link as a `matrix:` one leads to; undefined when it leads nowhere. */
+export const fromMatrixUri = (uri: string): string | undefined => {
+  const [, kind, id, , event, query] =
+    /^matrix:([a-z]+)\/([^/?#]+)(\/(?:e|event)\/([^?#]+))?(?:\?([^#]*))?$/i.exec(uri) ?? [];
+  const sigil = kind && SIGILS.get(kind.toLowerCase());
+  if (!sigil) return undefined;
+  const path = `${encodeURIComponent(sigil)}${id}${event ? `/%24${event}` : ''}`;
+  const href = linkTo(path, new URLSearchParams(query).getAll('via'));
+  const decoded = tryDecodeURIComponent(href);
+  return parseMatrixToUser(decoded) || parseMatrixToRoom(decoded) || parseMatrixToRoomEvent(decoded)
+    ? href
+    : undefined;
 };

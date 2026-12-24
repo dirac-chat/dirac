@@ -135,6 +135,16 @@ test('a link that reads as another address carries its own', () => {
   );
 });
 
+test('a person is mentioned also by a link that says more, or that begins with matrix:', () => {
+  [
+    'https://matrix.to/#/@ann:example.org?via=example.org',
+    'https://matrix.to/#/%40ann%3Aexample.org?via=example.org',
+    'matrix:u/ann:example.org',
+  ].forEach((href) => assert.equal(words(`<a href="${href}">whoever</a>`), '@Ann B', href));
+  assert.equal(words('<a href="matrix:roomid/harbor:example.org">a</a>'), 'a');
+  assert.equal(words('<a href="matrix:r/harbor:example.org"></a>'), '#Harbor');
+});
+
 test('a mention of oneself stands out', () => {
   const html = (userId: string) =>
     renderToStaticMarkup(

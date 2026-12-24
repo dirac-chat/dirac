@@ -96,6 +96,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A mention of a room shows the room's own name, or its address if you are not in it. A link to a room or a message with words of its own shows as a link.
 - The title of a code block is the name of its file, in the letters of code, or its language.
 - A link whose words are one address and that leads to another shows where it leads and asks before it opens.
+- A link to a person that also names servers, and a link that begins with `matrix:`, are mentions like any other, and open in Dirac.
+- A line that divides a message is as wide as the message can be. It was only as wide as the words around it.
+- A message whose formatted text is in another format than the one Dirac knows shows its plain text.
+- The line above a reply and the line of a pinned message run from the right in Arabic, Hebrew and the like, too.
 - Words after a link or a name that runs from the right keep their own direction.
 - Custom emoji keep the proportions of their picture, and pictures within a text are never taller than a tall phone screenshot.
 - Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  fromMatrixUri,
   getMatrixToRoom,
   getMatrixToRoomEvent,
   getMatrixToUser,
@@ -56,9 +57,10 @@ test('a slash at the end belongs to no ID, and a room needs no server', () => {
   assert.equal(parseMatrixToRoomEvent(link('!harbor:example.org/$a/b')), undefined);
 });
 
-test('a link to a person says nothing but whom', () => {
-  assert.equal(parseMatrixToUser(link('@ann:example.org?via=example.org')), undefined);
-  assert.equal(parseMatrixToUser(link('@ann:example.org/$message')), undefined);
+test('a person is named by the ID alone, whatever follows it', () => {
+  ['@ann:example.org?via=example.org', '@ann:example.org/?via=a.example&via=b.example'].forEach(
+    (to) => assert.equal(parseMatrixToUser(link(to)), '@ann:example.org', to)
+  );
 });
 
 test('what names no one and nothing is none of these', () => {
@@ -87,4 +89,19 @@ test('what names no one and nothing is none of these', () => {
     assert.equal(testMatrixTo(href), false, href);
     assert.equal(parseMatrixToUser(href), undefined, href);
   });
+});
+
+test('a matrix: link leads where the same link of the web does', () => {
+  const uris: [string, string | undefined][] = [
+    ['matrix:u/ann:example.org?action=chat', '%40ann:example.org'],
+    ['matrix:r/harbor:example.org', '%23harbor:example.org'],
+    ['matrix:roomid/harbor:example.org?via=example.net', '!harbor:example.org?via=example.net'],
+    ['MATRIX:roomid/harbor:example.org/e/message', '!harbor:example.org/%24message'],
+    ['matrix:u/ann', undefined],
+    ['matrix:x/ann:example.org', undefined],
+    ['matrix:constructor/ann:example.org', undefined],
+    ['matrix:u/ann:example.org/e/message', undefined],
+    ['matrix:', undefined],
+  ];
+  uris.forEach(([uri, to]) => assert.equal(fromMatrixUri(uri), to && link(to), uri));
 });

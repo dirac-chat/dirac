@@ -399,6 +399,59 @@ await check('a screen reader hears who, when and the words in their order', asyn
   );
 });
 
+await check('formatted text in another format than HTML is left out', async () => {
+  const written = (format) =>
+    said({ body: 'one *two*', formatted_body: 'one <b>three</b>', ...(format && { format }) });
+  const [other, unnamed] = await show(written('org.example.markup'), written(undefined));
+  assert.deepEqual(await words(other), ['one *two*']);
+  assert.deepEqual(await words(unnamed), ['one three']);
+});
+
+await check('a rule is as wide as a message can be, whatever stands around it', async () => {
+  const [short, long, quoted] = await show(
+    html('a<hr>b'),
+    html(`${'many words '.repeat(60)}<hr>b`),
+    html('<blockquote>a<hr>b</blockquote>')
+  );
+  const widthOf = async (row) => (await row.locator('hr').boundingBox()).width;
+  assert.equal(await widthOf(short), await widthOf(long));
+  assert.ok((await widthOf(short)) > 300);
+  assert.ok((await widthOf(quoted)) > (await widthOf(short)) - 40);
+});
+
+await check('the line above a reply runs the way its own words do', async () => {
+  const HELLO = '\u05E9\u05DC\u05D5\u05DD';
+  const answering = (content) => text('indeed', { answers: { content } });
+  const [plain, spoiled, left] = await show(
+    answering({ msgtype: 'm.text', body: `${HELLO}, world.` }),
+    answering({
+      msgtype: 'm.text',
+      body: `${HELLO}.`,
+      format: 'org.matrix.custom.html',
+      formatted_body: `${HELLO}, world <span data-mx-spoiler>x</span>.`,
+    }),
+    answering({ msgtype: 'm.text', body: 'hello.' })
+  );
+  /** Whether the first letter of the line stands left of its full stop. */
+  const runsRight = (row, line) =>
+    row.getByText(line).evaluate((e) => {
+      const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      const at = (node, index) => {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        return range.getBoundingClientRect().left;
+      };
+      const end = nodes.at(-1);
+      return at(nodes[0], 0) < at(end, end.textContent.length - 1);
+    });
+  assert.equal(await runsRight(plain, /world/), false);
+  assert.equal(await runsRight(spoiled, /world/), false);
+  assert.equal(await runsRight(left, 'hello.'), true);
+});
+
 const HUGE = `<table>${`<tr>${'<td>cell</td>'.repeat(20)}</tr>`.repeat(250)}</table>`;
 await check('a huge table, and thousands of formatted words, show at once', async () => {
   const started = Date.now();
