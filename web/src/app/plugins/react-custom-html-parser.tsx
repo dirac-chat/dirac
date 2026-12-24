@@ -179,11 +179,19 @@ export const makeMentionCustomProps = (
 });
 
 /** Someone's name. The reader's own stands out, unless its sender's mentions are blocked. */
-function PersonMention({ isReader, children, ...props }: LinkProps & { isReader: boolean }) {
+function PersonMention({
+  link,
+  isReader,
+  children,
+}: {
+  link: LinkProps;
+  isReader: boolean;
+  children: ReactNode;
+}) {
   const highlight = !useMentionHighlightSuppressed() && isReader;
   return (
     <a
-      {...props}
+      {...link}
       className={css.Mention({ highlight })}
       data-mention-highlight={highlight || undefined}
     >
@@ -231,13 +239,9 @@ export const renderMention = (
   const userId = parseMatrixToUser(href);
   if (userId) {
     const name = context.memberName(userId) ?? getMxIdLocalPart(userId) ?? userId;
+    const link = { ...customProps, href, 'data-mention-id': userId };
     return (
-      <PersonMention
-        {...customProps}
-        href={href}
-        data-mention-id={userId}
-        isReader={userId === context.userId}
-      >
+      <PersonMention link={link} isReader={userId === context.userId}>
         {context.liveMemberName ? context.liveMemberName(userId, name) : nameApart(name)}
       </PersonMention>
     );

@@ -254,6 +254,18 @@ test('a mention carries the ID of its room and the servers that its link names',
   assert.match(html, /tabindex="-1"/);
 });
 
+test('of the addresses in a text with a sign for its direction only those of people are not apart', () => {
+  const apart = (address: string) =>
+    /data-apart/.test(markup(`<b>\u2067x</b> ${address} <i>y</i>`));
+  assert.equal(apart('https://example.org/x'), false);
+  const together = (address: string) => /data-apart/.test(markup(`\u2067x ${address} y`));
+  assert.equal(together('https://example.org/x'), true);
+  assert.equal(together('https://matrix.to/#/!harbor:example.org'), true);
+  assert.equal(together('https://matrix.to/#/@ann:example.org'), false);
+  // One that is written as a link is.
+  assert.equal(together('<a href="https://matrix.to/#/@ann:example.org">x</a>'), true);
+});
+
 test('a mention of the room one is in stands out, and one of a message in it', () => {
   const look = (to: string) =>
     /class="([^"]*)"/.exec(markup(`<a href="https://matrix.to/#/${to}"></a>`))?.[1];

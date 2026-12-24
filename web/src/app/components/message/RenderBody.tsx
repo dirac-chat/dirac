@@ -33,13 +33,10 @@ export const RenderBody = memo(
       />
     );
     if (customBody === undefined) return plain;
-    return (
-      // Around formatted text the lines of the source are none of the message's.
-      <span style={{ whiteSpace: 'pre-wrap' }}>
-        {/* The plain text does not say which part of it is the spoiler: all of it is covered. */}
-        {hasSpoiler(customBody) ? <Spoiler>{plain}</Spoiler> : plain}
-      </span>
-    );
+    // Any of these words may be those that the sender covered.
+    const shown = hasSpoiler(customBody) ? <Spoiler>{plain}</Spoiler> : plain;
+    // Around formatted text the lines of the source are none of the message's.
+    return <span style={{ whiteSpace: 'pre-wrap' }}>{shown}</span>;
   }
 );
 RenderBody.displayName = 'RenderBody';
