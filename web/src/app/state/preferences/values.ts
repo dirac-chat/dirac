@@ -20,10 +20,7 @@ type AccountValues = {
   monochrome: boolean;
   clock24: boolean;
   dateFormat: string;
-  timeZone: string;
-  enterForNewline: boolean;
   markdown: boolean;
-  formattingToolbar: boolean;
   mentionNames: boolean;
   messageLayout: 'modern' | 'compact';
   messageSpacing: '0' | '100' | '200' | '300' | '400' | '500';
@@ -31,15 +28,11 @@ type AccountValues = {
   showMembership: boolean;
   showProfileChanges: boolean;
   showDeleted: boolean;
-  showHiddenEvents: boolean;
   linkPreviews: boolean;
   pictureRows: 'separate' | 'row' | 'wrapped';
   pictureThumbnails: boolean;
   pictureShrink: boolean;
   pictureHoverFit: boolean;
-  viewerGallery: boolean;
-  viewerInfo: boolean;
-  viewerExtraMetadata: boolean;
   compress: boolean;
   'compress.quality': 'smaller' | 'balanced' | 'higher';
   'compress.askHuge': boolean;
@@ -47,7 +40,6 @@ type AccountValues = {
   'compress.lossless': CompressKind;
   'compress.transparent': CompressKind;
   'compress.animated': CompressKind;
-  developerTools: boolean;
   askBeforeLinks: boolean;
   'levels.dm': MessageLevel;
   'levels.encryptedDm': MessageLevel;
@@ -65,7 +57,10 @@ type AccountValues = {
   keywordMatch: KeywordMatch;
 };
 
-/** What stays on this device, never in an account. */
+/**
+ * What stays on this device, never in an account: what depends on the machine
+ * or the place, and how a view was left.
+ */
 type DeviceValues = {
   /** Percent. */
   zoom: number;
@@ -77,10 +72,20 @@ type DeviceValues = {
   notifyContent: boolean;
   downloadNames: 'off' | 'generic' | 'all';
   downloadPlace: 'ask' | 'default';
+  /** An IANA name; empty for the system's. */
+  timeZone: string;
+  enterForNewline: boolean;
+  developerTools: boolean;
+  showHiddenEvents: boolean;
   /** As last left. */
+  formattingToolbar: boolean;
   memberColumn: boolean;
   memberSort: number;
+  viewerGallery: boolean;
+  viewerInfo: boolean;
   viewerInfoTab: 'metadata' | 'character-card' | 'generation-metadata';
+  /** Whether the viewer looks for character cards and generation data by itself. */
+  viewerExtraMetadata: boolean;
   /** Leave with the pages that still show them. */
   themeWhenLight: 'light' | 'dark';
   themeWhenDark: 'light' | 'dark';

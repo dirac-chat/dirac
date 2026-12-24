@@ -15,7 +15,7 @@ const PARTS: SettingsPart[] = ['you', 'youPrivate', 'account', 'accountPrivate']
 const OF_ACCOUNT: SettingsPart[] = ['account', 'accountPrivate'];
 
 const partOfKey = (key: string): SettingsPart => {
-  if (key.startsWith(EXPLORE_SERVER_PREFIX)) return 'you';
+  if (key.startsWith(EXPLORE_SERVER_PREFIX)) return 'youPrivate';
   if (key.startsWith(KEYWORD_PREFIX)) return 'accountPrivate';
   return SETTINGS[key as keyof typeof SETTINGS].part;
 };
@@ -128,3 +128,7 @@ export class KeptSettings {
     };
   }
 }
+
+/** Has the backend answer for the settings of these accounts, which have none yet. */
+export const keepSettings = (backend: MockBackend, ids: string[]): KeptSettings =>
+  new KeptSettings(backend, ids);

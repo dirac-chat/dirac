@@ -680,8 +680,15 @@ impl Keeper {
                 .collect(),
             later,
         };
-        if part.is_accounts() && !self.record.offered.insert(part) {
-            return Ok((OfferOutcome::Joined, Vec::new()));
+        if part.is_accounts() {
+            if !self.record.offered.insert(part) {
+                return Ok((OfferOutcome::Joined, Vec::new()));
+            }
+            // Until now everything was kept on this device: what was noted of
+            // the account's settings meanwhile showed nowhere, and nothing
+            // came from them.
+            let old = [SettingsNote::StartedOver, SettingsNote::NothingFound];
+            self.record.note.take_if(|note| old.contains(note));
         }
         if !self.settled(part) {
             if part.is_accounts() {

@@ -190,8 +190,7 @@ function Harness() {
 }
 
 const store = getDefaultStore();
-// What the accounts have already; then the settings follow them, where the
-// page has that on.
+// What the accounts have already; then the settings follow them.
 Object.entries(window.keptAtStart ?? {}).forEach(([id, values]) => world.kept.write(id, values));
 linkSettings(backend.app);
 

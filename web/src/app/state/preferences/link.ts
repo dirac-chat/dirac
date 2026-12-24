@@ -12,7 +12,6 @@ export const linkSettings = ({
   accounts,
 }: Pick<AppBackend, 'client' | 'replica' | 'accounts'>): (() => void) => {
   const { layer } = settings;
-  if (!layer) return () => undefined;
 
   const streams = new Map<string, () => void>();
   const listen = (account: string, signIn: string | undefined): (() => void) => {

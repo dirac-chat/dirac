@@ -310,10 +310,7 @@ const definitions: Definitions = {
   monochrome: flag('monochromeMode', false),
   clock24: flag('hour24Clock', false),
   dateFormat: text('dateFormatString', 'D MMM YYYY', false),
-  timeZone: text('timeZone', '', true),
-  enterForNewline: flag('enterForNewline', false),
   markdown: flag('isMarkdown', true),
-  formattingToolbar: flag('editorToolbar', false),
   mentionNames: flag('recentMentionsIncludeNames', false),
   messageLayout: choice('messageLayout', { modern: 0, compact: 1 }, () => 'modern'),
   messageSpacing: choice(
@@ -325,15 +322,11 @@ const definitions: Definitions = {
   showMembership: flag('hideMembershipEvents', true, true),
   showProfileChanges: flag('hideNickAvatarEvents', false, true),
   showDeleted: flag('showRedactedContent', false),
-  showHiddenEvents: flag('showHiddenEvents', false),
   linkPreviews: flag('urlPreview', true),
   pictureRows,
   pictureThumbnails: flag('timelineImageThumbnails', true),
   pictureShrink: flag('shrinkTimelineImages', true),
   pictureHoverFit: flag('hoverSwapTimelineImageFit', true),
-  viewerGallery: flag('imageViewerThumbnailGallery', true),
-  viewerInfo: flag('imageViewerInfoPanel', false),
-  viewerExtraMetadata: flag('imageViewerAutoLoadExtraMetadata', false),
   compress: within('imageCompression', flag('enabled', true)),
   'compress.quality': within(
     'imageCompression',
@@ -344,7 +337,6 @@ const definitions: Definitions = {
   'compress.lossless': compressKind('lossless', 3.5),
   'compress.transparent': compressKind('transparent', 6),
   'compress.animated': compressKind('animated', 2),
-  developerTools: flag('developerTools', false),
 
   askBeforeLinks: flag('confirmExternalLinks', true),
 
@@ -383,6 +375,14 @@ const definitions: Definitions = {
     isAndroid() ? 'all' : 'generic'
   ),
   downloadPlace: choice('downloadSaveMode', same('ask', 'default'), () => 'ask'),
+  timeZone: text('timeZone', '', true),
+  enterForNewline: flag('enterForNewline', false),
+  developerTools: flag('developerTools', false),
+  showHiddenEvents: flag('showHiddenEvents', false),
+  formattingToolbar: flag('editorToolbar', false),
+  viewerGallery: flag('imageViewerThumbnailGallery', true),
+  viewerInfo: flag('imageViewerInfoPanel', false),
+  viewerExtraMetadata: flag('imageViewerAutoLoadExtraMetadata', false),
   memberColumn: flag('isPeopleDrawer', true),
   memberSort: whole('memberSortFilterIndex', 0, 0, 3),
   viewerInfoTab: choice(

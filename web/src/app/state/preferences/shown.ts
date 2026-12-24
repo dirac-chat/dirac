@@ -32,7 +32,7 @@ export type SettingInfo = {
 
 /**
  * What a set of settings goes by on this device.
- * - `off`: this build keeps every setting on the device.
+ * - `off`: it is not known yet which accounts are signed in.
  * - `alone`: no account is signed in.
  * - `starting`: what the account has is not known yet; the device's own show.
  * - `together`: the same as on the user's other devices.

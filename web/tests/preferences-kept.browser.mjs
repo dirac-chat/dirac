@@ -1,8 +1,7 @@
 // Where the settings are kept, once they follow the user's accounts: the
 // section "Your preferences", what is said where this device goes by its own
 // or cannot read what the account has, and what is told once outside of the
-// settings. The accounts of the harness page keep settings here; elsewhere
-// (`preferences`) each stays on the device.
+// settings.
 //
 // PREFERENCES_ONLY and PREFERENCES_SHOTS as for the other suites of the
 // settings (`support/preferencesSuite.mjs`).
@@ -28,7 +27,6 @@ const open = (view, { accounts = {}, here, ...options } = {}) =>
     ...options,
     stored: { ...(here && { settings: here }), keptAtStart: accounts },
     before: () => {
-      localStorage.setItem('settingsSync', 'on');
       window.keptAtStart = JSON.parse(localStorage.getItem('keptAtStart') ?? '{}');
     },
   });

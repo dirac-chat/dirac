@@ -1463,6 +1463,32 @@ fn a_word_of_a_newer_version_costs_only_itself() {
     }
 }
 
+/// A version that kept every setting on the device showed no note, and one of
+/// it is no news once this device takes part.
+#[test]
+fn a_note_from_before_this_device_took_part_ends_with_its_first_offer() {
+    let note = |phone: &Phone| phone.keeper.shown().part(HAS).note;
+    let mut phone = Phone::with(Record::started_over(), 0);
+    phone.sync(&Server::default(), T0);
+    assert_eq!(note(&phone), Some(SettingsNote::StartedOver));
+    // The user's own settings may be offered at any time: they say nothing.
+    let offer = |phone: &mut Phone, part| {
+        phone.keeper.offer(part, &[], false, T0).unwrap();
+    };
+    offer(&mut phone, SettingsPart::You);
+    assert_eq!(note(&phone), Some(SettingsNote::StartedOver));
+    offer(&mut phone, SettingsPart::Account);
+    assert_eq!(note(&phone), None);
+    assert_eq!(note(&phone.restart(T0)), None);
+
+    // Damaged later, it does start over from the account, and says so: the
+    // page has offered what it had, and does not again.
+    let mut phone = Phone::with(Record::started_over(), 0);
+    phone.sync(&Server::default(), T0);
+    phone.set("levels.dm", json!("ignore"), T0);
+    assert_eq!(note(&phone), Some(SettingsNote::StartedOver));
+}
+
 #[test]
 fn what_a_record_holds_of_a_setting_kept_elsewhere_is_left_out() {
     let part = SettingsPart::Account;
@@ -1474,8 +1500,8 @@ fn what_a_record_holds_of_a_setting_kept_elsewhere_is_left_out() {
     phone.set("activity", json!(false), T0);
     let mut kept = serde_json::to_value(phone.keeper.record()).unwrap();
     // As a version kept them that had them in the other events.
-    let entry = json!({ "v": "America/Chicago", "t": 5 });
-    kept["known"]["preferences"]["parts"]["you"]["timeZone"] = entry.clone();
+    let entry = json!({ "v": "D MMM YYYY", "t": 5 });
+    kept["known"]["preferences"]["parts"]["you"]["dateFormat"] = entry.clone();
     kept["known"]["private"]["parts"]["accountPrivate"]["theme"] = entry.clone();
     kept["device"]["account"]["entries"]["keyword:tea"] =
         json!({ "v": true, "t": 5, "chosen": true });
@@ -1489,7 +1515,7 @@ fn what_a_record_holds_of_a_setting_kept_elsewhere_is_left_out() {
     phone.run(&mut server, T0 + MINUTE);
     let open = &server.events[&Kind::Preferences];
     assert!(open.contains("dark") && open.contains("later"), "{open}");
-    assert!(!open.contains("timeZone"), "{open}");
+    assert!(!open.contains("dateFormat"), "{open}");
     let sealed = &server.events[&Kind::Private];
     assert!(sealed.contains("activity"), "{sealed}");
     assert!(!sealed.contains("theme"), "{sealed}");

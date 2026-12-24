@@ -9,8 +9,7 @@
 // its careful side until it is verified. Every frame's theme is recorded:
 // none may show another than the one that holds.
 // The requests are counted: one write for one round of changes, and none that
-// reads the settings. The switch the app has for this until its pages are
-// there (`settingsSync`) is turned on. It needs what the `app` suite needs
+// reads the settings. It needs what the `app` suite needs
 // and three accounts that keep no settings yet, the third without an
 // encryption identity; see the README.
 
@@ -68,7 +67,7 @@ const looksOf = (page) => page.evaluate(() => /** @type {any} */ (window).looks)
  * A device: a browser of its own, which reaches the homeserver through a
  * proxy that lists its requests and can be out of reach.
  */
-const openDevice = async (name, { sync = true } = {}) => {
+const openDevice = async (name) => {
   const proxy = await faultProxy(homeserver);
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.route('**/config.json', (route) =>
@@ -102,8 +101,6 @@ const openDevice = async (name, { sync = true } = {}) => {
     proxy,
     page,
     tab,
-    /** From the next load on. */
-    turnOn: () => page.evaluate(() => localStorage.setItem('settingsSync', 'on')),
     goAway: () => {
       proxy.faults = { resetShare: 1 };
       proxy.drop();
@@ -115,11 +112,6 @@ const openDevice = async (name, { sync = true } = {}) => {
     writes: (event = PREFERENCES) =>
       proxy.log.filter(({ method, path }) => method === 'PUT' && path.endsWith(event)).length,
   };
-  if (sync) {
-    await one.turnOn();
-    await page.reload();
-    await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
-  }
   open.push(one);
   return one;
 };
@@ -136,6 +128,31 @@ const change = (page, values) =>
     const { settings } = await import('/src/app/state/preferences/store.ts');
     settings.setAll(all);
   }, values);
+
+/**
+ * Makes a device that is signed in one of an earlier version, which kept
+ * `values` in the page's storage and knew of no settings in accounts. This
+ * version starts there with the next load.
+ */
+const comesFromEarlier = async ({ page }, values) => {
+  const kept = await page.evaluate(async (all) => {
+    const { settings } = await import('/src/app/state/preferences/store.ts');
+    settings.device.setAll(all);
+    return localStorage.getItem('settings');
+  }, values);
+  // Another document of the same origin: no page of the app writes meanwhile.
+  await page.goto(`${base}/config.json`);
+  await page.evaluate((text) => {
+    Object.keys(localStorage)
+      .filter((key) => key.startsWith('settingsOf'))
+      .forEach((key) => localStorage.removeItem(key));
+    localStorage.setItem('settings', text);
+  }, kept);
+};
+const startsApp = async ({ page }) => {
+  await page.goto(`${base}/`);
+  await page.getByTestId('account-tab').waitFor(PATIENCE);
+};
 
 const shown = (page, names) =>
   page.evaluate(async (all) => {
@@ -216,12 +233,10 @@ const oneAccount = async (me) => {
   // What a device had chosen before this goes to its account, in one write,
   // and does not say when it was chosen: that is not known.
   const chosen = { theme: 'dark', monochrome: true, messageSpacing: '200' };
-  const first = await openDevice('first', { sync: false });
+  const first = await openDevice('first');
   await signIn(first, accounts[0]);
-  await change(first.page, chosen);
-  await first.turnOn();
-  await first.page.reload();
-  await first.page.getByTestId('account-tab').waitFor(PATIENCE);
+  await comesFromEarlier(first, chosen);
+  await startsApp(first);
   await keeps(me, chosen, 'the account has what the first device had chosen');
   const { s: entries } = await me.getAccountData(PREFERENCES);
   assert.deepEqual(Object.keys(entries).sort(), Object.keys(chosen).sort(), 'and only that');
@@ -268,13 +283,13 @@ const oneAccount = async (me) => {
   await shows(tab, chosen, 'a second tab shows the same');
   const before = second.writes();
   await change(second.page, { monochrome: false });
-  await change(second.page, { enterForNewline: true });
+  await change(second.page, { mentionNames: true });
   const took = await shows(
     first.page,
-    { monochrome: false, enterForNewline: true },
+    { monochrome: false, mentionNames: true },
     'a change reaches the other device'
   );
-  await shows(tab, { monochrome: false, enterForNewline: true }, 'and its second tab');
+  await shows(tab, { monochrome: false, mentionNames: true }, 'and its second tab');
   await pause(WRITTEN);
   assert.equal(second.writes() - before, 1, 'two changes at once are one write');
   await change(tab, { monochrome: true });
@@ -322,19 +337,15 @@ const twoAtOnce = async (me) => {
     { theme: 'dark', messageSpacing: '100' },
     { theme: 'light', messageSpacing: '300' },
   ];
-  const pair = await Promise.all(
-    ['left', 'right'].map((name) => openDevice(name, { sync: false }))
-  );
+  const pair = await Promise.all(['left', 'right'].map((name) => openDevice(name)));
   await Promise.all(
     pair.map(async (one, index) => {
-      await change(one.page, own[index]);
       await signIn(one, accounts[1]);
-      await one.turnOn();
+      await comesFromEarlier(one, own[index]);
     })
   );
-  assert.equal(await keptBy(me), undefined, 'nothing is kept before the switch is on');
-  await Promise.all(pair.map(({ page }) => page.reload()));
-  await Promise.all(pair.map(({ page }) => page.getByTestId('account-tab').waitFor(PATIENCE)));
+  assert.equal(await keptBy(me), undefined, 'nothing is kept before either starts');
+  await Promise.all(pair.map(startsApp));
   // One of them gave the account its settings; the other is asked.
   let states = [];
   await eventually(async () => {
@@ -392,9 +403,9 @@ const twoAtOnce = async (me) => {
   // next start no frame shows those, and the user is asked.
   await pair[1 - asked].context.close();
   // Something the user chose here: one that only follows is not asked.
-  await change(page, { enterForNewline: true });
-  await keeps(me, { enterForNewline: true }, 'a choice made here goes up');
-  const mine = { ...own[1 - asked], enterForNewline: true };
+  await change(page, { mentionNames: true });
+  await keeps(me, { mentionNames: true }, 'a choice made here goes up');
+  const mine = { ...own[1 - asked], mentionNames: true };
   const theirs = {
     theme: { v: own[asked].theme, t: 0 },
     messageLayout: { v: 'compact', t: 0 },
@@ -496,8 +507,8 @@ const secondAccount = async ({ page, proxy }, mine, merged, other) => {
 
 /** `keptIn`, the account the settings are kept in, signs out first. */
 const signOutAll = async ({ page }, merged, keptIn) => {
-  // The servers go with the account they are kept in, and the time zone
-  // stays with this device while somebody is signed in.
+  // The servers go with the account they are kept in; the time zone is this
+  // device's, whoever is signed in.
   const zone = 'America/Chicago';
   await change(page, { timeZone: zone, exploreServers: ['one.example'] });
   await page
@@ -514,14 +525,9 @@ const signOutAll = async ({ page }, merged, keptIn) => {
     await logOut(page, PATIENCE);
     await page.getByTestId('logout-dialog').waitFor({ state: 'detached', ...PATIENCE });
     await eventually(async () => (await setOf(page)).keptIn !== keptIn, PATIENCE);
-    await shows(
-      page,
-      { ...merged, timeZone: left === 2 ? zone : '', exploreServers: [] },
-      'the look stays'
-    );
+    await shows(page, { ...merged, timeZone: zone, exploreServers: [] }, 'the look stays');
     if (left === 2) {
-      // The other account looks different, and the user goes by it: it says
-      // nothing of a time zone, so this device keeps its own.
+      // The other account looks different, and the user goes by it.
       await stateIs(page, 'undecided', 'the other account is compared');
       await page.evaluate(async () => {
         const { settings } = await import('/src/app/state/preferences/store.ts');
@@ -573,10 +579,13 @@ const encrypted = async (me) => {
     askBeforeLinks: false,
     activity: false,
     keywords: ['teapot', 'kettle'],
-    timeZone: 'America/Chicago',
+    dateFormat: 'YYYY-MM-DD',
     exploreServers: ['one.example'],
   };
   await change(first.page, mine);
+  // What depends on the device or the place goes nowhere.
+  const here = { timeZone: 'America/Chicago', enterForNewline: true, developerTools: true };
+  await change(first.page, here);
   let event;
   await eventually(async () => {
     event = await me.getAccountData(PRIVATE).catch(() => undefined);
@@ -584,7 +593,7 @@ const encrypted = async (me) => {
   }, PATIENCE);
   assert.deepEqual(Object.keys(event).sort(), ['data', 'key', 'nonce', 'v']);
   const text = JSON.stringify(event);
-  ['askBeforeLinks', 'activity', 'keyword', 'teapot', 'kettle', 'Chicago', 'one.example'].forEach(
+  ['askBeforeLinks', 'activity', 'keyword', 'teapot', 'kettle', 'YYYY', 'one.example'].forEach(
     (word) => assert.ok(!text.includes(word), `the homeserver does not read ${word}`)
   );
   await pause(WRITTEN);
@@ -628,6 +637,12 @@ const encrypted = async (me) => {
   await verify.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
   await verify.getByRole('button', { name: 'Done', exact: true }).click();
   await shows(second.page, mine, 'once verified it has them');
+  assert.deepEqual(
+    await shown(second.page, Object.keys(here)),
+    { timeZone: '', enterForNewline: false, developerTools: false },
+    'and nothing of what is the first device’s own'
+  );
+  await shows(first.page, here, 'which keeps it');
   assert.deepEqual(await infoOf(second.page, 'askBeforeLinks'), {
     careful: false,
     locked: undefined,

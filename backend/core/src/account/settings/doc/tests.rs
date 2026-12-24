@@ -183,7 +183,7 @@ fn an_entry_that_is_none_is_left_out_and_the_others_stay() {
         "compress.animated": { "v": (0..600).collect::<Vec<u32>>(), "t": 5 },
         "messageLayout": { "v": "compact", "t": 5 },
         // Of another part.
-        "timeZone": { "v": "America/Chicago", "t": 5 },
+        "dateFormat": { "v": "D MMM YYYY", "t": 5 },
     }));
     assert_eq!(found.keys().collect::<Vec<_>>(), ["messageLayout"]);
     let words = private(json!({

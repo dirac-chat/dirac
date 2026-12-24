@@ -77,6 +77,14 @@ const shownActivity = (state: LayerState, account: string): boolean => {
   return !kept || ofAccount.accountShown(kept, 'activity').value === true;
 };
 
+/** Whether the activity is hidden only until the account's backend knows what was chosen. */
+const hiddenForNow = (state: LayerState, account: string): boolean => {
+  const kept = state.kept.get(account);
+  const said = state.known.get(account)?.accountPrivate;
+  const known = said !== undefined && (said.kept !== 'unknown' || said.locked !== undefined);
+  return !known && kept !== undefined && ofAccount.accountShown(kept, 'activity').careful;
+};
+
 /** Whether a backend says what was changed. */
 const saysSo = (said: AccountSettings, { key, value }: SettingChange): boolean => {
   if (key.startsWith(KEYWORD_PREFIX)) {
@@ -348,13 +356,17 @@ export class AccountsLayer {
   private keep(next: LayerState, copy = false): void {
     const before = this.state;
     this.state = next;
-    if (!copy && before && before.you === next.you && sameKept(before.kept, next.kept)) {
+    const gives = this.copyOf(next);
+    const nothingToKeep =
+      before?.you === next.you &&
+      sameKept(before.kept, next.kept) &&
+      Object.keys(gives).length === 0;
+    if (!copy && before && nothingToKeep) {
       // Only what a backend knows is new.
       this.tell();
       this.ask();
       return;
     }
-    const gives = this.copyOf(next);
     const gave = { ...this.gave, ...gives };
     const youChanged = !sameValue(before?.you, next.you) || Object.keys(gives).length > 0;
     this.gave = gave;
@@ -389,8 +401,10 @@ export class AccountsLayer {
       if (!isAccountSetting(name)) value = follow.keptOf(state.you.own, name);
       else if (name === 'activity') {
         // One switch there for all: it hides as soon as one of them does.
-        const hides = Array.from(state.kept.keys()).some((one) => !shownActivity(state, one));
-        value = hides ? false : null;
+        const hiding = Array.from(state.kept.keys()).filter((one) => !shownActivity(state, one));
+        // Nobody chose that: an old tab would hand it back as a choice.
+        if (hiding.length > 0 && hiding.every((one) => hiddenForNow(state, one))) return;
+        value = hiding.length > 0 ? false : null;
       } else {
         value = followed ? keptValue(name, ofAccount.accountShown(followed, name).value) : null;
       }

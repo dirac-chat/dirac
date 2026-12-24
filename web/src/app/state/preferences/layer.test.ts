@@ -11,13 +11,14 @@ import {
   type SettingsPart,
 } from '../../../backend/protocol.gen';
 import { AccountsLayer, type OldSettings, YOU_KEY, accountSettingsKey } from './layer';
-import { infoIn, shownIn, yourSetIn } from './shown';
+import { shownIn, yourSetIn } from './shown';
 import { sameValue } from './same';
 import type { SettingName } from './values';
 
 const ANN = '@ann:example.org';
 const WORK = '@ann:example.com';
 const PARTS: SettingsPart[] = ['you', 'youPrivate', 'account', 'accountPrivate'];
+const SETTINGS_PRIVATE: SettingsPart[] = ['youPrivate', 'accountPrivate'];
 
 const tick = () =>
   new Promise<void>((resolve) => {
@@ -72,6 +73,9 @@ class Backend {
 
   known = true;
 
+  /** Why the private ones cannot be read. */
+  locked?: SettingsOf['locked'];
+
   state: SettingsOf['state'] = 'together';
 
   asked: string[] = [];
@@ -93,8 +97,9 @@ class Backend {
           (!this.known && 'unknown') || (Object.keys(values).length > 0 ? 'something' : 'nothing'),
         state: 'together',
         differs: [],
-        careful: false,
+        careful: SETTINGS_PRIVATE.includes(part) && (!this.known || this.locked !== undefined),
         waiting: false,
+        ...(SETTINGS_PRIVATE.includes(part) && this.locked && { locked: this.locked }),
       };
     };
     const [you, youPrivate, account, accountPrivate] = PARTS.map(of);
@@ -219,38 +224,6 @@ test('an account the page has not taken in yet is on its careful side', async ()
   await settle();
   assert.deepEqual([show('activity', ANN), show('activity', WORK)], [true, false]);
   assert.equal(show('levels.dm', WORK), show('levels.dm', ANN));
-});
-
-test('a time zone that stayed here is said to be on this device, and is no question', async () => {
-  const device = newDevice();
-  const ann = new Backend({ timeZone: 'America/Chicago', clock24: true });
-  const work = new Backend({ clock24: true, 'levels.dm': 'ignore' });
-  const { layer, show, settle } = open(
-    device,
-    new Map([
-      [ANN, ann],
-      [WORK, work],
-    ])
-  );
-  layer.accountsAre([ANN, WORK]);
-  await settle();
-  const kept = (name: SettingName) => layer.state && infoIn(layer.state, name).kept;
-  assert.deepEqual([kept('timeZone'), kept('clock24')], ['encrypted', 'encrypted']);
-  layer.accountsAre([WORK]);
-  await settle();
-  assert.deepEqual([show('timeZone'), show('clock24')], ['America/Chicago', true]);
-  assert.deepEqual([kept('timeZone'), kept('clock24')], ['device', 'encrypted']);
-  assert.ok(layer.state);
-  assert.deepEqual(yourSetIn(layer.state).differs, []);
-  layer.join();
-  await settle();
-  assert.equal(show('timeZone'), 'America/Chicago');
-  assert.ok(!('timeZone' in work.values));
-  // Chosen again it is the account's.
-  layer.set('timeZone', 'America/Denver');
-  await settle();
-  assert.equal(work.values.timeZone, 'America/Denver');
-  assert.equal(kept('timeZone'), 'encrypted');
 });
 
 test('a change shows at once, is asked once, and nothing said before it takes it back', async () => {
@@ -388,6 +361,26 @@ test('an older version finds what shows, and what it changes counts, the private
   await settle();
   assert.deepEqual([show('activity', ANN), show('activity', WORK)], [false, false]);
   assert.deepEqual([show('keywords', ANN), show('theme')], [['tea'], 'light']);
+});
+
+test('an older version is told that the activity is hidden only once that is known', async () => {
+  const device = newDevice();
+  const ann = new Backend();
+  ann.known = false;
+  const { layer, show, settle } = open(device, new Map([[ANN, ann]]));
+  layer.accountsAre([ANN]);
+  assert.equal(show('activity', ANN), false, 'nobody sees it until it is known');
+  assert.deepEqual(device.old.values, {});
+  await settle();
+  assert.deepEqual(device.old.values, {});
+  // There is something, which this device cannot read: it stays hidden.
+  ann.locked = 'unverified';
+  await settle();
+  assert.equal(device.old.values.activity, false);
+  ann.locked = undefined;
+  ann.known = true;
+  await settle();
+  assert.deepEqual([show('activity', ANN), device.old.values.activity], [true, null]);
 });
 
 test('what a backend does not take is asked again later', async () => {

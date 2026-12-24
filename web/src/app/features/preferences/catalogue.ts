@@ -1,6 +1,6 @@
 import { IconSrc, Icons } from 'folds';
 import { backendRuns } from '../../host/ways';
-import { settings, type SettingName } from '../../state/preferences';
+import type { SettingName } from '../../state/preferences';
 import { isMacOS } from '../../utils/user-agent';
 import type { Platform } from './platform';
 import { LEVEL_NAMES } from './store';
@@ -369,6 +369,7 @@ export const SETTINGS = list({
     section: 'Date and time',
     title: 'Time zone',
     words: 'timezone utc',
+    layer: 'device',
     of: ['timeZone'],
   },
 
@@ -378,6 +379,7 @@ export const SETTINGS = list({
     section: 'Writing',
     title: 'Enter key',
     words: 'enter for newline send ctrl command return',
+    layer: 'device',
     of: ['enterForNewline'],
   },
   markdown: {
@@ -685,8 +687,6 @@ export const layerOf = (id: SettingId): Layer | 'none' =>
 
 export const offeredOn = (id: SettingId, platform: Platform): boolean =>
   (settingInfo(id).on?.includes(platform) ?? true) &&
-  // Nothing to choose where no account keeps settings.
-  (id !== 'sync' || settings.layer !== undefined) &&
   (!settingInfo(id).inTab || backendRuns() === 'server');
 
 /** The row that shows a stored setting; none for one that no page has. */

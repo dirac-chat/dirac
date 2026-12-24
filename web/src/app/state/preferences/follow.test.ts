@@ -10,7 +10,6 @@ import {
   asks,
   begin,
   changed,
-  differsFrom,
   follow,
   heard,
   join,
@@ -482,23 +481,18 @@ test('while the backend does not know whether to ask, nothing changes here', () 
   assert.deepEqual(show(you, 'theme', 'askBeforeLinks'), ['dark', false]);
 });
 
-test('added servers and the time zone are not handed to the next account', () => {
+test('added servers are not handed to the next account', () => {
   const ann = lists('home.ann.example');
-  ann.youPrivate.values = { timeZone: 'America/Chicago', clock24: true };
+  ann.youPrivate.values = { clock24: true };
   const start = heard(begin({}, [ANN, WORK]), ANN, knows([ANN, ann]));
   let you = accountsAre(start, [WORK]);
   const none = knows([WORK, says({})]);
   you = heard(you, WORK, none);
-  // The time zone goes on showing here; the servers were the account's.
-  assert.deepEqual(show(you, 'timeZone', 'clock24', 'exploreServers'), [
-    'America/Chicago',
-    true,
-    [],
-  ]);
+  assert.deepEqual(show(you, 'clock24', 'exploreServers'), [true, []]);
   you = changed(you, 'askBeforeLinks', false, NOW);
-  const offered_ = (one: You, known: Known) =>
-    offers(asks(one, known, NOW)).flatMap((ask) => (ask.ask === 'offer' ? ask.values : []));
-  const handed = offered_(you, none);
+  const handed = offers(asks(you, none, NOW)).flatMap((ask) =>
+    ask.ask === 'offer' ? ask.values : []
+  );
   assert.deepEqual(
     handed
       .filter(({ chosen }) => chosen)
@@ -506,81 +500,10 @@ test('added servers and the time zone are not handed to the next account', () =>
       .sort(),
     ['askBeforeLinks', 'clock24']
   );
-  assert.ok(!handed.some(({ key }) => key === 'timeZone' || key.startsWith('exploreServer')));
+  assert.ok(!handed.some(({ key }) => key.startsWith('exploreServer')));
   you = settle(you, none, answer('given'));
   assert.deepEqual([...you.waiting].sort(), ['askBeforeLinks', 'clock24']);
   you = settle(you, none);
   you = heard(you, WORK, knows([WORK, says({}, { askBeforeLinks: false, clock24: true })]));
-  assert.deepEqual(show(you, 'timeZone'), ['America/Chicago']);
   assert.deepEqual(states(you), ['together', 'together']);
-
-  // With settings of its own it is compared, and the time zone is no question.
-  const same = knows([WORK, says({}, { clock24: true })]);
-  const compared = heard(accountsAre(start, [WORK]), WORK, same);
-  assert.ok(!offered_(compared, same).some(({ key }) => key === 'timeZone'));
-  assert.deepEqual(states(settle(compared, same, answer('joined'))), ['together', 'together']);
-
-  // Chosen again here, or when the user says where the settings go, it goes too.
-  const chosen = changed(you, 'timeZone', 'America/Denver', NOW);
-  assert.deepEqual(chosen.waiting, ['timeZone']);
-  const moved = heard(follow(accountsAre(start, [WORK]), WORK), WORK, none);
-  const values = offered_(moved, none).filter((one) => one.chosen);
-  assert.deepEqual(values.map(({ key }) => key).sort(), ['clock24', 'timeZone']);
-});
-
-/** A device whose time zone stayed when the account it was kept in signed out. */
-const leftWithZone = (youPrivate: Record<string, unknown> = {}) => {
-  const ann = says({ theme: 'dark' }, { timeZone: 'America/Chicago', ...youPrivate });
-  return accountsAre(heard(begin({}, [ANN, WORK]), ANN, knows([ANN, ann])), [WORK]);
-};
-const CHICAGO = ['America/Chicago'];
-
-test('an answer to another question leaves the time zone of this device', () => {
-  // Nothing else is encrypted, and the open settings differ.
-  const light = knows([WORK, says({ theme: 'light' })]);
-  let you = heard(leftWithZone(), WORK, light);
-  you = settle(you, light, answer('differs', ['theme']));
-  assert.deepEqual(states(you), ['undecided', 'together']);
-  you = heard(join(you), WORK, light);
-  assert.deepEqual(show(you, 'theme'), ['light']);
-  assert.deepEqual(show(you, 'timeZone'), CHICAGO);
-  you = heard(join(you), WORK, light);
-  assert.deepEqual(show(you, 'timeZone'), CHICAGO);
-  assert.deepEqual(asks(you, light, NOW), [], 'and no account is told of it');
-
-  // The rest of the encrypted ones is in question, and the user goes by
-  // the account's: it has no time zone, and was not said to.
-  const deleted = knows([WORK, says({}, { showDeleted: true })]);
-  you = heard(leftWithZone({ showDeleted: true, clock24: true }), WORK, deleted);
-  you = settle(you, deleted, answer('differs', ['clock24']));
-  assert.deepEqual(differsFrom(you, 'youPrivate', says({}, { showDeleted: true })), ['clock24']);
-  you = heard(join(you), WORK, deleted);
-  assert.deepEqual(states(you)[1], 'together');
-  assert.deepEqual(show(you, 'clock24', 'showDeleted', 'timeZone'), [false, true, ...CHICAGO]);
-
-  // Later the account gets one: that is a change as any.
-  const tokyo = knows([WORK, says({}, { showDeleted: true, timeZone: 'Asia/Tokyo' })]);
-  assert.deepEqual(show(heard(you, WORK, tokyo), 'timeZone'), ['Asia/Tokyo']);
-});
-
-test('a time zone the next account has otherwise is asked about', () => {
-  const tokyo = knows([WORK, says({}, { timeZone: 'Asia/Tokyo' })]);
-  const you = heard(leftWithZone(), WORK, tokyo);
-  assert.deepEqual(you.halves.youPrivate, { state: 'undecided', differs: ['timeZone'] });
-  assert.deepEqual(show(you, 'timeZone'), CHICAGO);
-  assert.ok(
-    !offers(asks(you, tokyo, NOW)).some((one) => one.ask === 'offer' && one.part !== 'you')
-  );
-  assert.deepEqual(show(heard(keepApart(you), WORK, tokyo), 'timeZone'), CHICAGO);
-  assert.deepEqual(show(heard(join(you), WORK, tokyo), 'timeZone'), ['Asia/Tokyo']);
-  // The same one is no question.
-  const chicago = knows([WORK, says({}, { timeZone: 'America/Chicago' })]);
-  const same = settle(heard(leftWithZone(), WORK, chicago), chicago, answer('joined'));
-  assert.deepEqual(states(same)[1], 'together');
-  // A question that ends by itself gives the account nothing.
-  const none = knows([WORK, says({})]);
-  const ended = heard(you, WORK, none);
-  assert.deepEqual(states(ended)[1], 'together');
-  assert.deepEqual(show(ended, 'timeZone'), CHICAGO);
-  assert.deepEqual(offers(asks(ended, none, NOW)), []);
 });

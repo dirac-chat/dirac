@@ -34,14 +34,6 @@ export type SetActs = {
 };
 
 const nothing = () => undefined;
-const NO_ACTS: SetActs = {
-  join: nothing,
-  keepApart: nothing,
-  follow: nothing,
-  sawOther: nothing,
-  overwrite: nothing,
-  noted: nothing,
-};
 
 const infoHere = (chosen: boolean): SettingInfo => ({
   kept: 'device',
@@ -51,7 +43,7 @@ const infoHere = (chosen: boolean): SettingInfo => ({
 });
 const [CHOSEN_HERE, DEFAULT_HERE] = [infoHere(true), infoHere(false)];
 
-/** What says nothing of where a set is kept: this build keeps all on the device. */
+/** What says nothing of where a set is kept: who is signed in is not known yet. */
 const OFF: SetInfo = { state: 'off', differs: [], lessCareful: [], others: [] };
 
 const oldSettings = (device: DeviceStore): OldSettings => ({
@@ -73,8 +65,8 @@ const oldSettings = (device: DeviceStore): OldSettings => ({
 });
 
 /**
- * Every setting, wherever it is kept: on this device, or once accounts keep
- * them in one of those (`layer`). An account's own setting is that of the
+ * Every setting, wherever it is kept: on this device, or in one of its
+ * accounts (`layer`), once those are known. An account's own setting is that of the
  * account named; without one, of the account the user's settings follow.
  */
 export class Settings {
@@ -87,10 +79,9 @@ export class Settings {
   /** What was worked out of the layer's state, until that changes. */
   private readonly answers = new Map<string, { of: LayerState; value: unknown }>();
 
-  readonly layer: AccountsLayer | undefined;
+  readonly layer: AccountsLayer;
 
-  constructor(readonly device: DeviceStore, synced: boolean) {
-    if (!synced) return;
+  constructor(readonly device: DeviceStore) {
     this.layer = new AccountsLayer(oldSettings(device), pageStorage());
     // Before everything else that listens.
     this.layer.subscribe(() => {
@@ -138,7 +129,7 @@ export class Settings {
         : update;
     const checked = definitionOf(name).check(value);
     if (checked === undefined) return;
-    if (this.stateFor(name)) this.layer?.set(name, checked, account);
+    if (this.stateFor(name)) this.layer.set(name, checked, account);
     else if (name !== 'encryptedPreviews') this.device.set(name, checked);
     else if (account !== undefined) chooseEncUrlPreview(account, checked === true);
   }
@@ -168,7 +159,7 @@ export class Settings {
 
   /** The user's settings as a whole (`you`), or those of one account, by its ID. */
   setInfo(of: 'you' | (string & {})): SetInfo {
-    const state = this.layer?.state;
+    const { state } = this.layer;
     if (!state) return OFF;
     return this.worked(state, `set ${of}`, () =>
       of === 'you' ? yourSetIn(state) : accountSetIn(state, of)
@@ -177,7 +168,6 @@ export class Settings {
 
   actsOf(of: 'you' | (string & {})): SetActs {
     const { layer } = this;
-    if (!layer) return NO_ACTS;
     const { follow, sawOther } = layer;
     if (of === 'you') {
       const { join, keepApart, overwrite, noted } = layer;
@@ -196,7 +186,7 @@ export class Settings {
   subscribe(name: SettingName, listener: () => void): () => void {
     this.hearOtherTabs();
     const stops = [this.device.subscribe(name, listener)];
-    if (this.layer && !isDeviceSetting(name)) stops.push(this.layer.subscribe(listener));
+    if (!isDeviceSetting(name)) stops.push(this.layer.subscribe(listener));
     if (name === 'encryptedPreviews') stops.push(subscribeEncUrlPreview(listener));
     return () => stops.forEach((stop) => stop());
   }
@@ -213,17 +203,17 @@ export class Settings {
   /** Reads the page's storage again. */
   reload(): void {
     this.readDevice();
-    this.layer?.reload();
-    this.layer?.oldChanged();
+    this.layer.reload();
+    this.layer.oldChanged();
   }
 
   /**
    * The page's storage was emptied after the last sign-out: nothing of an
-   * account's settings comes back with the next change. Once accounts keep
-   * settings, the look of the device stays, and is nobody's.
+   * account's settings comes back with the next change. The look of the
+   * device stays, and is nobody's.
    */
   emptied(): void {
-    if (this.layer?.state) {
+    if (this.layer.state) {
       this.device.keepOwn();
       this.layer.begin();
     } else this.device.forget();
@@ -234,13 +224,13 @@ export class Settings {
    * and not this device's still, for the account to take over.
    */
   keptBy(account: string): boolean {
-    const kept = this.layer?.state?.kept.get(account);
+    const kept = this.layer.state?.kept.get(account);
     return kept !== undefined && kept.offer === undefined;
   }
 
   /** Whether this device takes its settings from an account, and does not know them yet. */
   awaits(account: string): boolean {
-    const you = this.layer?.state?.you;
+    const you = this.layer.state?.you;
     if (you?.follows !== account) return false;
     const { state, how } = you.halves.you;
     return state === 'starting' && (how === 'take' || how === 'join');
@@ -258,7 +248,7 @@ export class Settings {
 
   /** What is known of the accounts' settings, for one that an account keeps. */
   private stateFor(name: SettingName): LayerState | undefined {
-    return isDeviceSetting(name) ? undefined : this.layer?.state;
+    return isDeviceSetting(name) ? undefined : this.layer.state;
   }
 
   /** `work`, done once until something changes; what is equal stays the same object. */
@@ -287,24 +277,11 @@ export class Settings {
       if (key === null) this.reload();
       else if (key === OLD_STORE_KEY) {
         this.readDevice();
-        this.layer?.oldChanged();
-      } else if (isLayerKey(key)) this.layer?.reload();
+        this.layer.oldChanged();
+      } else if (isLayerKey(key)) this.layer.reload();
     });
   }
 }
 
-/**
- * Whether accounts keep settings. Off in every build people get until the
- * pages that show it are there; a suite turns it on for its page.
- */
-const settingsSync = (): boolean => {
-  if (import.meta.env?.DEV !== true) return false;
-  try {
-    return pageStorage()?.getItem('settingsSync') === 'on';
-  } catch {
-    return false;
-  }
-};
-
 /** The page's settings. */
-export const settings = new Settings(new DeviceStore(), settingsSync());
+export const settings = new Settings(new DeviceStore());
