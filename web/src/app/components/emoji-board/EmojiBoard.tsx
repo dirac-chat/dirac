@@ -36,6 +36,7 @@ import { useThrottle } from '../../hooks/useThrottle';
 import { EmojiContext, useRecentEmoji } from '../../hooks/useRecentEmoji';
 import { useReplica } from '../../../backend/hooks';
 import { schedulePackMediaSweep } from '../../utils/pack-media-sweep';
+import { compareNames } from '../../utils/unicode';
 import { ImagePack, ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import {
@@ -107,7 +108,7 @@ const useGroups = (
         name: packLabel(rooms, pack) ?? 'Unknown',
         items: pack
           .getImages(ImageUsage.Emoticon)
-          .sort((a, b) => a.shortcode.localeCompare(b.shortcode)),
+          .sort((a, b) => compareNames(a.shortcode, b.shortcode)),
       });
     });
 
@@ -132,7 +133,7 @@ const useGroups = (
         name: packLabel(rooms, pack) ?? 'Unknown',
         items: pack
           .getImages(ImageUsage.Sticker)
-          .sort((a, b) => a.shortcode.localeCompare(b.shortcode)),
+          .sort((a, b) => compareNames(a.shortcode, b.shortcode)),
       });
     });
 

@@ -65,13 +65,35 @@ test('a mark after very many accents stands where it should', () => {
   ]);
 });
 
-test('texts are brought into a normal form here alone', () => {
+/** The files of the app, without this one's subject, in which a line matches. */
+const linesWith = (pattern: RegExp): string[] => {
   const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  // What the user typed or picked just now.
-  const own = ['features/create/draft.ts', 'features/message-search/filters/ReactionPicker.tsx'];
-  const found = readdirSync(app, { recursive: true, encoding: 'utf8' })
+  return readdirSync(app, { recursive: true, encoding: 'utf8' })
     .map((file) => file.split(path.sep).join('/'))
     .filter((file) => /(?<!\.test)\.tsx?$/.test(file) && file !== 'utils/unicode.ts')
-    .filter((file) => /\.normalize\(/.test(readFileSync(path.join(app, file), 'utf8')));
-  assert.deepEqual(found.sort(), own);
+    .flatMap((file) =>
+      Array.from(readFileSync(path.join(app, file), 'utf8').matchAll(pattern), () => file)
+    )
+    .sort();
+};
+
+test('texts are brought into a normal form here alone', () => {
+  assert.deepEqual(linesWith(/\.normalize\(/g), [
+    // What the user typed or picked just now.
+    'features/create/draft.ts',
+    'features/message-search/filters/ReactionPicker.tsx',
+  ]);
+});
+
+test('names are sorted by the order here alone', () => {
+  // Everywhere else what is compared is an ID, a type, a version or a time zone.
+  const ids = /\.(?:userId|roomId|id|type)\.localeCompare\(|\.stateKey \?\? ''\)\.localeCompare\(/g;
+  const others = linesWith(/\.localeCompare\(/g);
+  linesWith(ids).forEach((file) => others.splice(others.indexOf(file), 1));
+  assert.deepEqual(others, [
+    'features/create/versions.ts',
+    'features/preferences/room/versions.ts',
+    'features/preferences/room/versions.ts',
+    'utils/timeZones.ts',
+  ]);
 });
