@@ -194,10 +194,10 @@ check('on a Dirac server alone it says what its browsers share', async (view) =>
   await Object.entries(notes).reduce(async (done, [app, note]) => {
     await done;
     const opened = await open(view, {
-      accounts: { [MIKA]: { theme: 'light' } },
-      here: { useSystemTheme: false, themeId: 'dark-theme', hideActivity: true },
+      accounts: { [MIKA]: { 'keyword:perseids': true } },
+      here: { hideActivity: true },
       at: 'settings=privacy',
-      query: `app=${app}`,
+      query: `accounts=1&app=${app}`,
     });
     const { page, settings } = opened;
     await notice(settings).waitFor();

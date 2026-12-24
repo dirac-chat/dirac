@@ -933,7 +933,6 @@ const ASKED = {
     'GET /_matrix/client/v3/account/3pid',
     'GET /_matrix/client/v3/capabilities',
     'profile.refresh',
-    'GET /_matrix/client/v3/profile/%40mika%3Aharbor.example',
   ],
   notifications: ['GET /_matrix/client/v3/account/3pid', 'GET /_matrix/client/v3/pushers'],
   privacy: [],

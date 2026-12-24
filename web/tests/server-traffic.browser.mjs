@@ -105,6 +105,7 @@ const broughtBy = (answer) => {
 const detail = (entry, path, sent, got) => {
   const body = JSON.parse(sent || '{}');
   if (path.includes('/read_markers')) {
+    if (Object.keys(body).length === 0) return;
     const room = decodeURIComponent(path.split('/rooms/')[1].split('/')[0]);
     entry.marker = JSON.stringify([room, Object.entries(body).sort()]);
   } else entry.brought = [...new Set(got ? broughtBy(JSON.parse(got)) : ['left'])].sort();
@@ -113,8 +114,11 @@ const DETAILED = /\/read_markers$|\/org\.matrix\.simplified_msc3575\/sync(\?|$)/
 const front = await (async () => {
   const server = http.createServer(async (incoming, outgoing) => {
     const path = incoming.url ?? '/';
-    const entry = { phase: recorder.phase, kind: kindOf(incoming.method, path) };
+    const entry = { phase: recorder.phase, kind: kindOf(incoming.method, path), at: Date.now() };
     if (incoming.method !== 'OPTIONS') asked.push(entry);
+    outgoing.on('close', () => {
+      entry.took = Date.now() - entry.at;
+    });
     const isDetailed = incoming.method === 'POST' && DETAILED.test(path);
     const [sent, got] = [[], []];
     const cors = { 'access-control-allow-origin': '*' };
@@ -659,6 +663,7 @@ const report = () => {
     requests[kind] ??= {};
     requests[kind][phase] = (requests[kind][phase] ?? 0) + 1;
   });
+  // One without a body says that the account is online (`send_marker` in `presence.rs`).
   const markers = asked.flatMap(({ marker }) => marker ?? []);
   const repeated = markers.filter((marker, index) => markers.indexOf(marker) !== index);
   /** @type {Record<string, number>} */
@@ -668,7 +673,18 @@ const report = () => {
     const what = brought.join(', ') || 'nothing';
     syncs[what] = (syncs[what] ?? 0) + 1;
   });
-  return { server: ownTarget, steps, hosts, webrtc, links, requests, markers, repeated, syncs };
+  return {
+    server: ownTarget,
+    steps,
+    hosts,
+    webrtc,
+    links,
+    requests,
+    markers,
+    repeated,
+    syncs,
+    asked,
+  };
 };
 
 let findings;
