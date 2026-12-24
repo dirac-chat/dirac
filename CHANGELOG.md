@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac keeps stricter privacy choices you made in older versions, such as turning off read receipts or disabling link previews in encrypted rooms.
 - Choose which account stores shared preferences. Each account keeps its own keywords, alert levels and privacy settings.
 - Dirac encrypts settings such as keywords and read receipt preferences so only your verified devices can read them.
+- If you have several accounts, the ring around the selected account's picture in Settings is now even on all sides.
 
 ### Room notifications
 
@@ -30,10 +31,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Use "Add to your pack" to save custom emoji and stickers from messages and reactions.
 - In the picker, right-click or press and hold a custom emoji or sticker to see it before adding it.
 - Dirac shows similar pictures already in your pack and suggests a new name if the original is taken.
+- The pack editor now labels the buttons "Compress all" and "Compress picture" and explains next to each picture why compression was skipped or failed.
 
 ### Profiles and verification
 
 - When names look alike, user IDs help you tell people apart in chats, calls, notifications, search results and lists of people.
+- After you restart Dirac, Home and notifications show people's updated names even before you open their rooms.
 - A room's pinned messages and mentions now show each sender's current profile picture.
 - You can scroll to the end of a long member list without jumps or sudden stops.
 - If someone's identity changes after you verify them, Dirac offers "Verify Again" on their profile and in encrypted rooms you share.
@@ -46,6 +49,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Messages and calls
 
 - If a message reaches the room but still looks unsent, Dirac now sends any edits or deletions to the room when you reconnect.
+- If your server rejects an edit, Dirac tells you the edit failed and shows the message as others see it.
 - If you close the thread list and reopen it right away, your threads stay in view.
 - Dirac now loads missing messages from just before you joined a room.
 - New devices can read more of the encrypted messages sent just after sign-in, even when the server is slow to sync its device list.
@@ -54,6 +58,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - You can see download progress and cancel downloads in rooms where you can't post.
 - If you resume an edit and the original message is gone, Dirac tells you where to find your text.
 - In Safari and the Mac app, the message box no longer disappears when you shorten a draft.
+- Before installing alpha.22 on Mac or Windows, copy any unsent text or unfinished edits in the open room. Starting with this version, the desktop app restores drafts and reopens unfinished edits after you quit or update Dirac.
 - When you close a dialog, keyboard focus returns to the item whose menu you used, even in a slow browser.
 - Resizing the window or rotating a tablet no longer interrupts an account switch. Browser notifications you received before the resize still open the right page.
 - If you start creating a room or space from a space's room list, the form stays open when you rotate your phone.
