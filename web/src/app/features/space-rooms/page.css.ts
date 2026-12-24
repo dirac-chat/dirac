@@ -40,9 +40,13 @@ export const Body = style([
     '@container': { [compact]: { selectors: { '&&': { paddingTop: config.space.S400 } } } },
   },
 ]);
-export const TopPhone = style({ padding: `0 ${config.space.S200} 0 ${config.space.S100}` });
+export const TopPhone = style({
+  padding: `0 ${config.space.S200} 0 ${config.space.S100}`,
+  '@container': { [squeezed]: { paddingRight: config.space.S100 } },
+});
 // The buttons give the name of the page some of their width, never a finger's.
 globalStyle(`${TopPhone} > *`, { '@container': { [squeezed]: { gap: config.space.S100 } } });
+globalStyle(`${TopPhone} h1`, { '@container': { [squeezed]: { fontSize: toRem(15) } } });
 globalStyle(`${TopPhone} button[aria-label]`, {
   '@container': { [squeezed]: { width: `max(44px, ${toRem(28)})`, flexShrink: 0 } },
 });
@@ -266,6 +270,7 @@ export const RowText = style({
   flexDirection: 'column',
   gap: 1,
 });
+globalStyle(Row, { '@container': { [squeezed]: { columnGap: toRem(6) } } });
 // Where the letters leave the name no room, "Join" and the arrows go below it.
 const closed = `${Row}[data-opens=false]`;
 globalStyle(closed, { '@container': { [squeezed]: { flexWrap: 'wrap' } } });

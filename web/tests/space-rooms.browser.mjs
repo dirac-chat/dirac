@@ -253,6 +253,10 @@ check(
     const buttons = at.main.locator('header button');
     const widths = await buttons.evaluateAll((all) => all.map((one) => one.offsetWidth));
     assert.ok(widths.length >= 3 && Math.min(...widths) >= 44, widths.join(' '));
+    // On a narrow phone too, beside a count of what is unread.
+    await at.page.setViewportSize({ width: 360, height: 800 });
+    assert.deepEqual(await lostNames(at.main, names), []);
+    assert.deepEqual(await pastEdge(at.main, 'input, button, h2'), []);
     await at.done();
 
     const arranging = await open(view, 'admin=1');
