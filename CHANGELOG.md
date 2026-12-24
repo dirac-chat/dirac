@@ -169,6 +169,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - After you leave a room with the keyboard, it goes on at the next one in the list, or at the page that takes the open room's place.
 - When a new order of your accounts made on the rail cannot be saved, a notice says so. The accounts only went back to where they were.
 - A room that could not be pinned, unpinned or moved among the pinned ones says so, and offers Retry. Nothing told you.
+- When a space inside another one is renamed, its heading in the list of rooms has the new name at once.
 
 ### Screen readers and the keyboard
 

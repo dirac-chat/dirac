@@ -1,17 +1,31 @@
 import { style } from '@vanilla-extract/css';
 import { config } from 'folds';
 
-/** What a row says at its right, where its options stand once they show. */
-export const Aside = style({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: config.space.S100,
-});
-
 /** The picture of a row that is held by it: it stands beside the link. */
 export const Handle = style({
   display: 'flex',
-  alignItems: 'center',
+  alignSelf: 'center',
   flexShrink: 0,
-  paddingLeft: config.space.S200,
+  margin: `0 ${config.space.S200}`,
+  cursor: 'grab',
 });
+
+/** The words of a row that begin beside its handle. */
+export const AfterHandle = style({ paddingLeft: 0 });
+
+/** The words of a row that end where its options begin. */
+export const BeforeOptions = style({ paddingRight: config.space.S100 });
+
+/** In a line: too long for the row, it is cut off at its start. */
+const line = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  minWidth: 0,
+  overflow: 'hidden',
+} as const;
+
+/** The call of a room: some of the faces in it, and how many there are. */
+export const Call = style({ ...line, gap: config.space.S100, whiteSpace: 'nowrap' });
+
+export const Faces = style(line);

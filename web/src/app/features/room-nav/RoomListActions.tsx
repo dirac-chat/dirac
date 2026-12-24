@@ -1,8 +1,9 @@
 import React, { ReactNode, useState } from 'react';
-import { Icon, IconButton, Icons } from 'folds';
-import { useNavigate } from 'react-router-dom';
+import { Icons } from 'folds';
+import { useMatch, useNavigate } from 'react-router-dom';
 import { JoinAddressPrompt } from '../../components/join-address-prompt';
-import { NavMenuButton, NavMenuGroup, NavMenuItem } from '../../components/nav';
+import { NavIconButton, NavMenuButton, NavMenuGroup, NavMenuItem } from '../../components/nav';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import {
   encodeSearchParamValueArray,
   getHomeNewChatPath,
@@ -11,7 +12,13 @@ import {
 } from '../../pages/pathUtils';
 import type { _RoomSearchParams } from '../../pages/paths';
 import { useOpenCreateBox } from '../../state/createBox';
-import { TouchReach } from '../../styles/TouchReach.css';
+
+/** A room's address in the app, naming the servers that know the room where they are given. */
+const pathVia = (path: string, viaServers: string[] | undefined): string => {
+  if (!viaServers) return path;
+  const params: _RoomSearchParams = { viaServers: encodeSearchParamValueArray(viaServers) };
+  return withSearchParam(path, params);
+};
 
 /** Asks for a room's address, and opens the room at the path `pathOf` gives it. */
 export const useJoinAddressPrompt = (
@@ -19,41 +26,27 @@ export const useJoinAddressPrompt = (
 ): [ask: () => void, prompt: ReactNode] => {
   const navigate = useNavigate();
   const [asked, setAsked] = useState(false);
-  const prompt = asked && (
-    <JoinAddressPrompt
-      onCancel={() => setAsked(false)}
-      onOpen={(roomIdOrAlias, via, eventId) => {
-        setAsked(false);
-        const path = pathOf(roomIdOrAlias, eventId);
-        navigate(
-          via
-            ? withSearchParam<_RoomSearchParams>(path, {
-                viaServers: encodeSearchParamValueArray(via),
-              })
-            : path
-        );
-      }}
-    />
-  );
-  return [() => setAsked(true), prompt];
+  const goTo = (room: string, viaServers?: string[], eventId?: string) => {
+    setAsked(false);
+    navigate(pathVia(pathOf(room, eventId), viaServers));
+  };
+  const ask = () => setAsked(true);
+  return [ask, asked && <JoinAddressPrompt onOpen={goTo} onCancel={() => setAsked(false)} />];
 };
 
 /** Starts a direct message, from the heading of People. */
 export function NewChatButton() {
   const navigate = useNavigate();
+  const path = getHomeNewChatPath();
+  const open = useMatch({ path, end: false }) !== null;
   return (
-    <IconButton
-      type="button"
-      className={TouchReach}
-      size="300"
-      radii="300"
-      variant="Background"
-      fill="None"
-      aria-label="Direct Message"
-      onClick={() => navigate(getHomeNewChatPath())}
-    >
-      <Icon src={Icons.Plus} size="100" />
-    </IconButton>
+    <NavIconButton
+      small
+      label="Direct Message"
+      icon={Icons.Plus}
+      pressed={open}
+      onClick={() => navigate(path)}
+    />
   );
 }
 
@@ -61,31 +54,29 @@ export function NewChatButton() {
 export function AddRoomButton() {
   const create = useOpenCreateBox();
   const [join, joinPrompt] = useJoinAddressPrompt(getHomeRoomPath);
+  // What opens next is not to lie on top of the menu's sheet: Back would lead to it again.
+  const insteadOf = (close: () => void, open: () => void) => () =>
+    navigateAfterModalHistory(() => {
+      close();
+      open();
+    });
 
   return (
     <>
       <NavMenuButton
+        small
         label="Add a room"
         icon={Icons.Plus}
-        small
         menu={(close) => (
           <NavMenuGroup>
             <NavMenuItem
-              icon={Icons.Hash}
-              onClick={() => {
-                close();
-                create({ kind: 'room' });
-              }}
+              iconFirst
+              icon={Icons.Plus}
+              onClick={insteadOf(close, () => create({ kind: 'room' }))}
             >
               Create Room
             </NavMenuItem>
-            <NavMenuItem
-              icon={Icons.Link}
-              onClick={() => {
-                close();
-                join();
-              }}
-            >
+            <NavMenuItem iconFirst icon={Icons.Link} onClick={insteadOf(close, join)}>
               Join with Address
             </NavMenuItem>
           </NavMenuGroup>

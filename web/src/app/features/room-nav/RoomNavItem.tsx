@@ -6,10 +6,13 @@ import React, {
   RefObject,
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
-import { Avatar, Badge, Box, Icon, IconButton, Icons, RectCords, Text } from 'folds';
+import classNames from 'classnames';
+import { useAtom } from 'jotai';
+import { Avatar, Badge, Icon, IconButton, Icons, Box, RectCords, Text, config } from 'folds';
 import { useAccount, useStreamItem } from '../../../backend/hooks';
 import type { RoomSummary } from '../../../backend/protocol.gen';
 import { StateEvent } from '../../../types/matrix/room';
@@ -17,15 +20,19 @@ import { NavItem, NavItemContent, NavItemOptions, NavLink, NavMenu } from '../..
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { StackedAvatar } from '../../components/stacked-avatar';
 import { TypingIndicator } from '../../components/typing-indicator';
-import { UnreadBadge, UnreadWords, unreadWords } from '../../components/unread-badge';
+import {
+  UnreadBadge,
+  UnreadBadgeCenter,
+  UnreadWords,
+  unreadWords,
+} from '../../components/unread-badge';
 import { UserAvatar } from '../../components/user-avatar';
+import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
-import { useMediaUrl } from '../../hooks/useMediaClient';
-import { useMembersOf } from '../../hooks/useMembers';
+import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useRoomNotificationOverride } from '../../hooks/useNotificationSettings';
-import { useMenuInDrawer } from '../../hooks/usePointerInput';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import {
   RoomNotificationMode,
@@ -34,65 +41,107 @@ import {
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useWarmRoom } from '../../hooks/useWarmRoom';
+import { callChatAtom } from '../../state/callEmbed';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { useSetting } from '../../state/preferences';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import { isCallRoom, roomAvatarMxc } from '../../state/rooms';
 import { nameInitials } from '../../utils/common';
-import { areCallsDisabled, callsLeftOut, webrtcMissing } from '../../utils/desktop';
+import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { getMouseEventCords } from '../../utils/dom';
-import { pointerInput } from '../../utils/pointerInput';
+import { giveFocusBack } from '../../utils/focusBack';
 import { ownWords } from '../preferences/levels';
 import { RoomNavMenu } from './RoomNavMenu';
 import * as css from './RoomNavItem.css';
 
-/** Up to three of those who are in the room's call. */
-function CallFaces({ roomId, participants }: { roomId: string; participants: string[] }) {
-  const mediaUrl = useMediaUrl();
-  const faces = participants.slice(0, 3);
-  const memberOf = useMembersOf(roomId, faces);
+type OngoingCallProps = {
+  roomId: string;
+  people: string[];
+  /** Only their number, beside the options of the row. */
+  short: boolean;
+};
+/** Up to three of those who are in the room's call, and how many they are. */
+function OngoingCall({ roomId, people, short }: OngoingCallProps) {
+  const shown = people.slice(0, 3);
+  const memberOf = useMembersOf(roomId, shown);
+  const nobody = <Icon size="50" src={Icons.User} filled />;
+  const face = (userId: string) => {
+    const member = memberOf(userId);
+    const name = memberName(member, userId);
+    return (
+      <StackedAvatar key={userId} title={name} size="200" radii="Pill" variant="Background">
+        <UserAvatar
+          userId={userId}
+          alt={name}
+          src={member?.avatarUrl}
+          renderFallback={() => nobody}
+        />
+      </StackedAvatar>
+    );
+  };
 
   return (
-    <Box as="span" shrink="No" aria-hidden>
-      {faces.map((userId) => (
-        <StackedAvatar key={userId} size="200" radii="Pill" variant="Background">
-          <UserAvatar
-            userId={userId}
-            src={mediaUrl(memberOf(userId)?.avatarUrl, 96)}
-            alt=""
-            renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-          />
-        </StackedAvatar>
-      ))}
-    </Box>
+    <span className={css.Call}>
+      <span className={css.Faces}>{shown.map(face)}</span>
+      <Badge variant="Critical" fill="Solid" size="400" style={{ flexShrink: 0 }}>
+        <Text as="span" size="L400" truncate>
+          {short ? people.length : `${people.length} Live`}
+        </Text>
+      </Badge>
+    </span>
   );
 }
 
-/**
- * Whether the pointer or the focus is on a row, and whether it shows its
- * options for that: not where a finger points, which opens them by a long
- * press.
- */
-const useNear = (menuOpen: boolean) => {
-  const [pointed, setPointed] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const inSheet = useMenuInDrawer(menuOpen);
+/** Shows and hides the chat beside a call, from the open row of the call's room. */
+function ChatOption({ room }: { room: RoomSummary }) {
+  const [shown, setShown] = useAtom(callChatAtom);
+  const inCallHere = useCallEmbed()?.roomId === room.roomId;
+  if (!inCallHere && !isCallRoom(room)) return null;
+  return (
+    <IconButton
+      type="button"
+      size="300"
+      radii="300"
+      variant="Background"
+      fill="None"
+      aria-label="Toggle Chat"
+      aria-pressed={shown}
+      onClick={() => setShown(!shown)}
+    >
+      <Icon size="50" src={Icons.Message} filled={shown} />
+    </IconButton>
+  );
+}
 
-  return {
-    near: pointed || focused,
-    showsOptions: pointed || focused || (menuOpen && !inSheet),
-    on: {
-      onPointerEnter: (evt: PointerEvent) => setPointed(evt.pointerType !== 'touch'),
-      onPointerLeave: () => setPointed(false),
-      onFocus: (evt: FocusEvent) =>
-        setFocused(pointerInput() !== 'touch' && evt.target.matches(':focus-visible')),
-      onBlur: (evt: FocusEvent) => {
-        // From the link to the options the row keeps it.
-        if (!evt.currentTarget.contains(evt.relatedTarget)) setFocused(false);
-      },
+/** Whether a row is about to be used: what the pointer or the focus did last decides. */
+const useNear = () => {
+  const [near, setNear] = useState(false);
+  const on = {
+    onPointerEnter: (evt: PointerEvent) => {
+      if (evt.pointerType !== 'touch') setNear(true);
+    },
+    onPointerLeave: (evt: PointerEvent) => {
+      if (evt.pointerType !== 'touch') setNear(false);
+    },
+    onFocus: () => setNear(true),
+    onBlur: (evt: FocusEvent) => {
+      // From the link to the options the row keeps it.
+      if (!evt.currentTarget.contains(evt.relatedTarget)) setNear(false);
     },
   };
+  return [near, on] as const;
+};
+
+/** The keyboard goes on in the list when the row it is on goes, or moves to another section. */
+const useHandOver = (rowRef: RefObject<HTMLElement | null>) => {
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    return () => {
+      const focused = row?.querySelector(':focus-visible');
+      if (focused) giveFocusBack(focused);
+    };
+  }, [rowRef]);
 };
 
 type Press = (() => void) | undefined;
@@ -120,19 +169,19 @@ function JoinPress({
   const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
   const startCall = useCallStart(direct);
   const { microphone, video, sound } = useCallPreferences();
+  const ongoing = !!call?.participants.length;
   const canJoin =
     canCall &&
     !inCallHere &&
     !call?.mine &&
     !callsDisabled &&
-    !callsLeftOut() &&
     !webrtcMissing() &&
-    (livekitSupported || call !== undefined);
+    (livekitSupported || ongoing);
 
   useEffect(() => {
     const press = pressRef;
     press.current = canJoin
-      ? () => startCall(roomId, call !== undefined, { microphone, video, sound })
+      ? () => startCall(roomId, ongoing, { microphone, video, sound })
       : undefined;
     return () => {
       press.current = undefined;
@@ -152,32 +201,32 @@ type RoomNavItemProps = {
   dragHandleRef?: RefObject<HTMLElement | null>;
 };
 function RoomRow({
-  roomId,
+  room,
   selected,
   linkPath,
   notificationMode = 'default',
   showAvatar = false,
   direct = false,
   dragHandleRef,
-}: RoomNavItemProps) {
-  const room = useRoomSummary(roomId);
+}: Omit<RoomNavItemProps, 'roomId'> & { room: RoomSummary }) {
+  const { roomId, name } = room;
   const unread = useRoomUnread(roomId, roomToUnreadAtom);
   const own = ownWords(useRoomNotificationOverride(roomId));
-  const mediaUrl = useMediaUrl();
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const roomIsOpen = useSelectedRoom() !== undefined;
   const [activity] = useSetting('activity');
   const typers = useStreamItem('typingRooms', {}, useAccount(), roomId)?.userIds.length ?? 0;
   const typing = typers > 0 && activity && !unread && !selected && notificationMode !== 'muted';
 
   const [cords, setCords] = useState<RectCords>();
-  const { near, showsOptions, on } = useNear(!!cords);
+  const byPointer = cords?.width === 0;
+  const [near, on] = useNear();
+  const showsOptions = near || !!cords;
+  const rowRef = useRef<HTMLDivElement>(null);
+  useHandOver(rowRef);
   useWarmRoom(roomId, near && !selected);
-  const linkRef = useRef<HTMLAnchorElement>(null);
   const pressRef = useRef<Press>(undefined);
-
-  if (!room) return null;
-  const { name } = room;
-  const people = room.call?.participants;
+  const people = room.call?.participants ?? [];
 
   const handleContextMenu: MouseEventHandler<HTMLElement> = (evt) => {
     evt.preventDefault();
@@ -194,7 +243,7 @@ function RoomRow({
       {showAvatar ? (
         <RoomAvatar
           roomId={roomId}
-          src={mediaUrl(roomAvatarMxc(room, direct), 96)}
+          src={roomAvatarMxc(room, direct)}
           alt=""
           renderFallback={() => (
             <Text as="span" size="H6">
@@ -203,7 +252,13 @@ function RoomRow({
           )}
         />
       ) : (
-        <RoomIcon size="100" filled={!!unread} joinRule={room.joinRule} roomType={room.roomType} />
+        <RoomIcon
+          size="100"
+          filled={!!unread}
+          joinRule={room.joinRule}
+          roomType={room.roomType}
+          style={{ opacity: unread || selected ? undefined : config.opacity.P300 }}
+        />
       )}
     </Avatar>
   );
@@ -215,12 +270,15 @@ function RoomRow({
       <NavMenu
         cords={cords}
         onClose={() => setCords(undefined)}
+        width={160}
         position="Bottom"
-        align="Start"
-        offset={4}
+        align={byPointer ? 'Start' : 'End'}
+        offset={byPointer ? 0 : undefined}
+        alignOffset={byPointer ? 0 : -5}
         menu={<RoomNavMenu roomId={roomId} requestClose={() => setCords(undefined)} />}
       />
       <NavItem
+        ref={rowRef}
         highlight={!!unread}
         aria-selected={selected}
         data-room-id={roomId}
@@ -229,55 +287,65 @@ function RoomRow({
         {...on}
       >
         {dragHandleRef && (
-          <span
-            ref={dragHandleRef}
-            className={css.Handle}
-            onClick={() => linkRef.current?.click()}
-            aria-hidden
-          >
+          <span ref={dragHandleRef} className={css.Handle} aria-hidden>
             {picture}
           </span>
         )}
         <NavLink
-          ref={linkRef}
           to={linkPath}
-          draggable={!dragHandleRef}
+          // On a phone the open room can be slid aside for the list: the next
+          // one takes its place, so that Back still leads to the list.
+          replace={phone && roomIsOpen}
           onClick={handlePress}
           aria-description={told.join('. ') || undefined}
         >
-          <NavItemContent>
+          <NavItemContent
+            className={classNames(
+              dragHandleRef && css.AfterHandle,
+              showsOptions && css.BeforeOptions
+            )}
+          >
             <Box as="span" grow="Yes" alignItems="Center" gap="200" style={{ minWidth: 0 }}>
               {!dragHandleRef && picture}
               <Box as="span" grow="Yes" style={{ minWidth: 0 }}>
                 <Text as="span" size="Inherit" priority={unread ? '500' : '300'} truncate>
                   {name}
                 </Text>
+                <UnreadWords>{unreadWords(unread)}</UnreadWords>
               </Box>
-              <UnreadWords>{unreadWords(unread)}</UnreadWords>
               {!showsOptions && (
-                <span className={css.Aside}>
-                  {typing && <TypingIndicator size="300" data-testid="room-typing" />}
+                <>
+                  {typing && (
+                    <Badge
+                      size="300"
+                      radii="Pill"
+                      variant="Secondary"
+                      fill="Soft"
+                      outlined
+                      data-testid="room-typing"
+                    >
+                      <TypingIndicator size="300" disableAnimation />
+                    </Badge>
+                  )}
                   {unread && unread.total > 0 && (
-                    <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+                    <UnreadBadgeCenter>
+                      <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
+                    </UnreadBadgeCenter>
                   )}
                   {notificationMode !== 'default' && (
                     <Icon size="50" src={getRoomNotificationModeIcon(notificationMode)} />
                   )}
-                  {people && <CallFaces roomId={roomId} participants={people} />}
-                </span>
+                </>
               )}
-              {people && (
-                <Badge variant="Critical" fill="Solid" size="400">
-                  <Text as="span" size="L400" truncate>
-                    {people.length} Live
-                  </Text>
-                </Badge>
+              {people.length > 0 && (
+                <OngoingCall roomId={roomId} people={people} short={showsOptions} />
               )}
             </Box>
           </NavItemContent>
         </NavLink>
         {showsOptions && (
-          <NavItemOptions data-nav-keep-open>
+          <NavItemOptions>
+            {selected && <ChatOption room={room} />}
             <IconButton
               type="button"
               size="300"
@@ -286,6 +354,7 @@ function RoomRow({
               fill="None"
               aria-label="Room options"
               aria-pressed={!!cords}
+              data-nav-keep-open
               onClick={(evt) => setCords(evt.currentTarget.getBoundingClientRect())}
             >
               <Icon size="50" src={Icons.VerticalDots} />
@@ -300,5 +369,10 @@ function RoomRow({
   );
 }
 
+function KnownRoom({ roomId, ...props }: RoomNavItemProps) {
+  const room = useRoomSummary(roomId);
+  return room ? <RoomRow room={room} {...props} /> : null;
+}
+
 /** A room in a list. */
-export const RoomNavItem = memo(RoomRow);
+export const RoomNavItem = memo(KnownRoom);

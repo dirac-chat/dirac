@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Icons, Line, Spinner } from 'folds';
+import { Icon, Icons, Line, Spinner } from 'folds';
 import { LeavePrompt } from '../../components/leave-prompt';
 import { NavMenuGroup, NavMenuItem } from '../../components/nav';
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
@@ -7,7 +7,7 @@ import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationS
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useCopyRoomLink } from '../../hooks/useCopyRoomLink';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
-import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
+import { usePinnedRoomIds, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import {
   getRoomNotificationMode,
@@ -18,11 +18,11 @@ import { useRoomSummary } from '../../hooks/useRooms';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import { InvitePeople } from '../invite-people';
-import { useSearchIndexEnabled } from '../message-search/searchIndex';
+import { useEncryptedSearchAvailability } from '../message-search/searchIndex';
 import { useOpenSettings } from '../preferences/useSettingsPlace';
 
 function PinItem({ roomId }: { roomId: string }) {
-  const pinned = usePinnedRooms().has(roomId);
+  const pinned = usePinnedRoomIds().includes(roomId);
   const { pinRoom, unpinRoom } = usePinnedRoomsActions();
   const [state, toggle] = useAsyncCallback<void, Error, []>(() =>
     pinned ? unpinRoom(roomId) : pinRoom(roomId)
@@ -31,9 +31,18 @@ function PinItem({ roomId }: { roomId: string }) {
 
   return (
     <NavMenuItem
-      icon={saving ? <Spinner size="100" variant="Secondary" /> : Icons.Pin}
-      disabled={saving}
-      onClick={() => toggle().catch(() => undefined)}
+      icon={
+        saving ? (
+          <Spinner size="100" variant="Secondary" />
+        ) : (
+          <Icon size="100" src={Icons.Pin} filled={pinned} />
+        )
+      }
+      // Not `disabled`: the keyboard would lose its place in the menu.
+      aria-disabled={saving}
+      onClick={() => {
+        if (!saving) toggle().catch(() => undefined);
+      }}
     >
       {pinned ? 'Unpin Room' : 'Pin Room'}
     </NavMenuItem>
@@ -52,7 +61,7 @@ export function RoomNavMenu({
   const unread = useRoomUnread(roomId, roomToUnreadAtom);
   const mode = getRoomNotificationMode(useRoomsNotificationPreferencesContext(), roomId);
   const canInvite = useOwnPermissions(useRoomDetails(roomId)).action('invite');
-  const searchIndexed = useSearchIndexEnabled();
+  const index = useEncryptedSearchAvailability();
   const markAsRead = useMarkAsRead();
   const copyLink = useCopyRoomLink('room');
   const openSettings = useOpenSettings();
@@ -84,18 +93,18 @@ export function RoomNavMenu({
           )}
         </RoomNotificationModeSwitcher>
         <RoomMediaAutoLoadItem roomId={roomId} onClose={requestClose} />
-        {encrypted && searchIndexed && (
+        {encrypted && index.encryptedSearchEnabled && (
           <NavMenuItem
-            icon={Icons.Search}
+            icon={index.unavailableReason ? Icons.Warning : Icons.Search}
             onClick={thenClose(() => openSettings({ room: roomId, page: 'mine-media' }))}
           >
-            Search Index
+            {index.unavailableReason ? 'Search Index Unavailable' : 'Search Index'}
           </NavMenuItem>
         )}
-        <PinItem roomId={roomId} />
       </NavMenuGroup>
       <Line variant="Surface" size="300" />
       <NavMenuGroup>
+        <PinItem roomId={roomId} />
         <NavMenuItem
           icon={Icons.UserPlus}
           variant="Primary"

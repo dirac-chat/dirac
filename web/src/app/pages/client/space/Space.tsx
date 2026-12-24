@@ -1,7 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Button, Icon, Icons, Line, Spinner, Text, color, config } from 'folds';
 import { useAtomValue } from 'jotai';
-import { useMatch } from 'react-router-dom';
 import { useCommand } from '../../../../backend/hooks';
 import type { RoomSummary } from '../../../../backend/protocol.gen';
 import { FindRoomBar } from '../../../components/find-room-bar/FindRoomBar';
@@ -24,19 +23,22 @@ import {
   getRoomNotificationMode,
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useJoinedSpaceHierarchy, useSpaceId } from '../../../hooks/useSpaceRooms';
 import { navCategoryId } from '../../../state/closedNavCategories';
+import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
 import { useRecursiveChildScope, useSpaceChildren } from '../../../state/hooks/roomSelectors';
 import { useRoomsUnread } from '../../../state/hooks/unread';
-import { mDirectAtom } from '../../../state/mDirectList';
 import { useSetting } from '../../../state/preferences';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
-import { aliasOrRoomId, byActivity, byName } from '../../../state/rooms';
+import { aliasOrRoomId, byActivity, isChatRoom } from '../../../state/rooms';
+import { ContainerColor } from '../../../styles/ContainerColor.css';
+import { BreakWord } from '../../../styles/Text.css';
 import { JoinRule } from '../../../../types/matrix/room';
-import { SPACE_LOBBY_PATH, SPACE_SEARCH_PATH } from '../../paths';
 import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
+import { Home } from '../home';
 
 function SpaceMenu({ spaceId, close }: { spaceId: string; close: () => void }) {
   const rooms = useRooms();
@@ -53,8 +55,8 @@ function SpaceMenu({ spaceId, close }: { spaceId: string; close: () => void }) {
   const openSettings = useOpenSettings();
   const [asked, setAsked] = useState<'invite' | 'leave'>();
   const thenClose = (act: () => void) => () => {
-    close();
     act();
+    close();
   };
 
   return (
@@ -134,23 +136,25 @@ function SpaceUpgraded({ spaceId, successor }: { spaceId: string; successor: str
 
   return (
     <div
+      className={ContainerColor({ variant: 'Surface' })}
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: config.space.S200,
-        padding: config.space.S300,
-        marginBottom: config.space.S200,
+        gap: config.space.S300,
+        padding: config.space.S200,
+        borderWidth: config.borderWidth.B300,
         borderRadius: config.radii.R400,
-        backgroundColor: color.SurfaceVariant.Container,
-        color: color.SurfaceVariant.OnContainer,
       }}
     >
-      <Text size="L400">Space Upgraded</Text>
-      {state.status === AsyncStatus.Error && (
-        <Text role="alert" size="T200" style={{ color: color.Critical.Main }}>
-          {(state.error as Error | undefined)?.message ?? 'Failed to join replacement space!'}
-        </Text>
-      )}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: config.space.S100 }}>
+        <Text size="L400">Space Upgraded</Text>
+        <Text size="T200">This space has been replaced and is no longer active.</Text>
+        {state.status === AsyncStatus.Error && (
+          <Text size="T200" className={BreakWord} style={{ color: color.Critical.Main }}>
+            {(state.error as Error | undefined)?.message ?? 'Failed to join replacement space!'}
+          </Text>
+        )}
+      </div>
       <Button
         type="button"
         size="300"
@@ -172,15 +176,16 @@ function SpaceUpgraded({ spaceId, successor }: { spaceId: string; successor: str
 
 /**
  * The rooms of the space and of all spaces in it, those pinned and those muted
- * taken out into sections of their own.
+ * taken out into sections of their own. They have the order the space gives
+ * them, or while their section is closed, that of who wrote last.
  */
 const useSpaceSections = (spaceId: string) => {
   const rooms = useRooms();
   // Names and the last messages change in place, and with them the order.
   const all = useRoomList();
   const pinned = usePinnedRoomIds();
-  const directs = useAtomValue(mDirectAtom);
   const preferences = useRoomsNotificationPreferencesContext();
+  const closed = useAtomValue(useClosedNavCategoriesAtom());
   const items = useJoinedSpaceHierarchy(
     spaceId,
     useCallback(() => false, []),
@@ -188,35 +193,35 @@ const useSpaceSections = (spaceId: string) => {
   );
 
   return useMemo(() => {
+    // A room can be in several of the spaces.
     const inSpace = new Set(items.flatMap(({ roomId, space }) => (space ? [] : [roomId])));
-    const pinnedRooms = pinned.filter((roomId) => inSpace.has(roomId));
+    const pinnedRooms = all.length > 0 ? pinned.filter((roomId) => inSpace.has(roomId)) : [];
     const onTop = new Set(pinnedRooms);
-    const isMuted = (roomId: string) =>
-      !onTop.has(roomId) && getRoomNotificationMode(preferences, roomId) === 'muted';
 
     const sections: RoomListSection[] = [];
-    let roomIds: string[] = [];
     items.forEach(({ roomId, space }) => {
       if (space) {
         const name = roomId === spaceId ? 'Rooms' : rooms.get(roomId)?.name ?? roomId;
-        roomIds = [];
-        sections.push({ id: navCategoryId(spaceId, roomId), name, roomIds });
-      } else if (!onTop.has(roomId) && !isMuted(roomId)) roomIds.push(roomId);
+        const id = navCategoryId(spaceId, roomId);
+        sections.push({ id, name, roomIds: [], apart: sections.length > 0 });
+      } else if (!onTop.has(roomId)) sections[sections.length - 1]?.roomIds.push(roomId);
     });
+    sections
+      .filter(({ id }) => closed.has(id))
+      .forEach(({ roomIds }) => roomIds.sort(byActivity(rooms)));
 
-    const muted = [...inSpace].filter(isMuted);
-    if (all.length > 0 && muted.length > 0) {
-      sections.push({
-        id: navCategoryId(spaceId, 'muted'),
-        name: 'Muted',
-        roomIds: [
-          ...muted.filter((roomId) => directs.has(roomId)).sort(byActivity(rooms)),
-          ...muted.filter((roomId) => !directs.has(roomId)).sort(byName(rooms)),
-        ],
-      });
+    const isMuted = (roomId: string) => getRoomNotificationMode(preferences, roomId) === 'muted';
+    const muted = new Set(sections.flatMap(({ roomIds }) => roomIds.filter(isMuted)));
+    const heard = sections.map((section) => ({
+      ...section,
+      roomIds: section.roomIds.filter((roomId) => !muted.has(roomId)),
+    }));
+    if (muted.size > 0) {
+      const id = navCategoryId(spaceId, 'muted');
+      heard.push({ id, name: 'Muted', roomIds: [...muted], quiet: true });
     }
-    return { pinned: pinnedRooms, sections };
-  }, [spaceId, rooms, all, pinned, directs, preferences, items]);
+    return { pinned: pinnedRooms, sections: heard };
+  }, [spaceId, rooms, all, pinned, preferences, closed, items]);
 };
 
 function SpaceList({ space }: { space: RoomSummary }) {
@@ -224,8 +229,6 @@ function SpaceList({ space }: { space: RoomSummary }) {
   const rooms = useRooms();
   const { pinned, sections } = useSpaceSections(spaceId);
   const spaceIdOrAlias = aliasOrRoomId(rooms, spaceId);
-  const browsing = useMatch(SPACE_LOBBY_PATH) !== null;
-  const searching = useMatch({ path: SPACE_SEARCH_PATH, end: false }) !== null;
   useRememberPlace(spaceId);
 
   return (
@@ -238,16 +241,18 @@ function SpaceList({ space }: { space: RoomSummary }) {
             gap: config.space.S100,
             flexGrow: 1,
             minWidth: 0,
+            marginRight: config.space.S300,
           }}
         >
           <Text size="H4" truncate>
-            {space.name}
+            {space.name || spaceId}
           </Text>
           {space.joinRule !== JoinRule.Public && <Icon src={Icons.Lock} size="50" />}
         </div>
         <NavMenuButton
           label="Space options"
           icon={Icons.VerticalDots}
+          width={160}
           menu={(close) => <SpaceMenu spaceId={spaceId} close={close} />}
         />
       </PageNavHeader>
@@ -258,20 +263,21 @@ function SpaceList({ space }: { space: RoomSummary }) {
         pinnedRoomIds={pinned}
         sections={sections}
         linkPathOf={(roomId) => getSpaceRoomPath(spaceIdOrAlias, aliasOrRoomId(rooms, roomId))}
+        hasThreadsOf={(roomId) => isChatRoom(rooms.get(roomId))}
       >
-        {space.successor && <SpaceUpgraded spaceId={spaceId} successor={space.successor} />}
+        {space.tombstoned && space.successor && (
+          <SpaceUpgraded spaceId={spaceId} successor={space.successor} />
+        )}
         <NavCategory>
           <ListEntry
             to={getSpaceLobbyPath(spaceIdOrAlias)}
             icon={BrowseRoomsIcon}
             name="Browse Rooms"
-            selected={browsing}
           />
           <ListEntry
             to={getSpaceSearchPath(spaceIdOrAlias)}
             icon={Icons.MessageSearch}
             name="Message Search"
-            selected={searching}
           />
         </NavCategory>
       </RoomList>
@@ -283,8 +289,10 @@ function SpaceList({ space }: { space: RoomSummary }) {
 export function Space() {
   const spaceId = useSpaceId();
   const space = useRoomSummary(spaceId);
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
 
-  // Left just now: the room that is open is on its way to another list.
-  if (!space) return null;
+  // Left just now: the room that is open is on its way to another list. On a
+  // phone, where a page always lies over one, that is Home's until then.
+  if (space?.membership !== 'joined') return phone ? <Home /> : null;
   return <SpaceList key={spaceId} space={space} />;
 }

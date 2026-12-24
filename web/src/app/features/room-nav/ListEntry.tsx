@@ -1,12 +1,13 @@
 import React, { ReactNode } from 'react';
 import { Avatar, Box, Icon, IconSrc, Text } from 'folds';
+import { useMatch } from 'react-router-dom';
 import { NavItem, NavItemContent, NavLink } from '../../components/nav';
 
 type ListEntryProps = {
+  /** The page, as one of the app's own path functions gives it. */
   to: string;
   icon: IconSrc;
   name: string;
-  selected: boolean;
   /** Whether something on the page is unread. */
   highlight?: boolean;
   /** What stands at its right. */
@@ -18,18 +19,19 @@ export function ListEntry({
   to,
   icon,
   name,
-  selected,
   highlight,
   children,
   'data-testid': testId,
 }: ListEntryProps) {
+  // The router compares the address as it reads, not as it is written.
+  const open = useMatch({ path: decodeURIComponent(to), end: false }) !== null;
   return (
-    <NavItem highlight={highlight} aria-selected={selected} data-testid={testId}>
+    <NavItem highlight={highlight} aria-selected={open} data-testid={testId}>
       <NavLink to={to}>
         <NavItemContent>
           <Box as="span" grow="Yes" alignItems="Center" gap="200">
             <Avatar size="200" radii="400">
-              <Icon src={icon} size="100" filled={selected} />
+              <Icon src={icon} size="100" filled={open} />
             </Avatar>
             <Box as="span" grow="Yes">
               <Text as="span" size="Inherit" truncate>
