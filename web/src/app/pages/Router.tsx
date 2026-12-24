@@ -99,6 +99,15 @@ const SpaceSearch = lazyPart<object>(() =>
   import('./client/space/Search').then((module) => module.SpaceSearch)
 );
 
+/** The router the app was given last. */
+let latestRouter: ReturnType<typeof createBrowserRouter> | undefined;
+
+/**
+ * The app's router. A window that grows or shrinks past a phone's or a
+ * tablet's width gets a new one, and what was begun before still asks the old
+ * one for its address (a notification clicked later, a room that is being
+ * created): the old one passes that on, as nobody shows its pages any more.
+ */
 export const createRouter = (
   clientConfig: ClientConfig,
   screenSize: ScreenSize,
@@ -420,6 +429,11 @@ export const createRouter = (
   router.navigate = changeAddressUnderSurfaces(
     router.navigate as Parameters<typeof changeAddressUnderSurfaces>[0]
   ) as typeof router.navigate;
+  if (latestRouter) {
+    latestRouter.navigate = ((...args: Parameters<typeof router.navigate>) =>
+      router.navigate(...args)) as typeof router.navigate;
+  }
+  latestRouter = router;
   started = router.state.initialized;
   routerRef = router;
   followAddress(router);

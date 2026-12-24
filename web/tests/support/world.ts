@@ -10,6 +10,7 @@
 
 import type { BackendError, CommandName } from '../../src/backend/client';
 import type {
+  AccountPhase,
   Commands,
   ErrorCode,
   EventItem,
@@ -1493,6 +1494,12 @@ export class World {
       if (method === 'POST' && path === '/_matrix/client/v3/user_directory/search') {
         return this.people(body);
       }
+      const levels = /\/rooms\/([^/]+)\/state\/m\.room\.power_levels\/?$/.exec(path);
+      if (method === 'PUT' && levels) {
+        this.setPowers(decodeURIComponent(levels[1]), body as JsonValue);
+        this.nextId += 1;
+        return { event_id: `$state-${this.nextId}` };
+      }
       if (method !== 'GET') throw this.backend.unsupported(`raw.request ${method} ${path}`);
       if (path === '/_matrix/client/v3/capabilities') {
         return { capabilities: this.start.capabilities ?? {} };
@@ -1513,8 +1520,7 @@ export class World {
         return { visibility: 'private' };
       }
       if (/\/rooms\/[^/]+\/aliases$/.test(path)) return { aliases: [] };
-      const levels = /\/rooms\/([^/]+)\/state\/m\.room\.power_levels\/?$/.exec(path);
-      if (method === 'GET' && levels) {
+      if (levels) {
         const roomId = decodeURIComponent(levels[1]);
         return this.levelsThere.get(roomId) ?? this.room(roomId).details.powerLevels;
       }
@@ -2116,6 +2122,13 @@ export class World {
     else waiting.resolve(answer);
   }
 
+  /** How far an account of the app is with its start. */
+  setAccountPhase(account: string, phase: AccountPhase) {
+    const accounts = this.backend.fixture('accounts', {}, null);
+    const one = accounts?.get(account);
+    if (one) accounts?.upsert({ ...one, phase });
+  }
+
   /** Keeps the answers to a command back until `release`. */
   hold(method: CommandName) {
     this.held.set(method, deferred<void>());
@@ -2351,6 +2364,7 @@ export type WorldControl = Pick<
   | 'hide'
   | 'lookUp'
   | 'preview'
+  | 'setAccountPhase'
   | 'hold'
   | 'release'
   | 'delayRows'
@@ -2435,6 +2449,7 @@ export const controlOf = (world: World): WorldControl => ({
   hide: world.hide.bind(world),
   lookUp: world.lookUp.bind(world),
   preview: world.preview.bind(world),
+  setAccountPhase: world.setAccountPhase.bind(world),
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   delayRows: world.delayRows.bind(world),
