@@ -557,8 +557,7 @@ await mainViewSuite((check) => {
     async (view) => {
       const { page } = view;
       await view.message(PIER).waitFor();
-      await view.button('More options').tap();
-      await page.getByTestId('room-menu-members').tap();
+      await view.button('Members').tap();
       await row(view, 'Dov Ashby').tap();
       const profile = page.getByTestId('user-profile');
       await profile.getByText(DOV, { exact: true }).waitFor();

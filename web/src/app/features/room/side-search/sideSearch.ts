@@ -28,7 +28,7 @@ export const TIMELINE_MIN = 380;
 export const SEARCH_COLUMN_WIDTH = `clamp(${toRem(SEARCH_COLUMN_MIN)}, calc(100% - ${toRem(
   TIMELINE_MIN
 )}), ${toRem(SEARCH_COLUMN_MAX)})`;
-/** A timeline narrower than this has a phone's header: members, pins and mentions in its menu. */
+/** A timeline narrower than this has a phone's header: pins and mentions in its menu. */
 export const COMPACT_HEADER_BELOW = 520;
 /** The room's width (timeline and column) from which the column is offered beside it. */
 export const SIDE_SEARCH_MIN = SEARCH_COLUMN_MIN + TIMELINE_MIN;

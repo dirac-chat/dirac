@@ -56,7 +56,7 @@ const fromAddRoom = (item) => async (app) => {
 };
 /** The list of members is open from the start where there is room for it. */
 const openMembers = async (app) => {
-  if (!app.desktop) await fromRoomMenu('Members')(app);
+  if (!app.desktop) await app.press('Members');
 };
 const openProfile = (userId) => async (app) => {
   await openMembers(app);
@@ -64,7 +64,7 @@ const openProfile = (userId) => async (app) => {
 };
 /** Lets an app that tries again give up. */
 const giveUp = (app) => app.pass(60000);
-/** Only a desktop has these in the room's header; the others in its menu. */
+/** Only a desktop has these in the room's header; the others in its menu. The members are in both. */
 const fromHeader = (name, item) => async (app) => {
   if (app.desktop) await app.press(name);
   else await fromRoomMenu(item)(app);
