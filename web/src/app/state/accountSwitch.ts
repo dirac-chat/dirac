@@ -1,4 +1,4 @@
-import { Path, matchPath } from 'react-router-dom';
+import { Location, Path, matchPath } from 'react-router-dom';
 import type { RoomSummary, SpaceNode } from '../../backend/protocol.gen';
 import {
   getHomePath,
@@ -306,6 +306,92 @@ const ownerOf = (state: unknown): EntryOwner | undefined => {
 /** The account a switch's history entry opens, from the router's state. */
 export const switchedAccount = (state: unknown): string | undefined => ownerOf(state)?.account;
 export const switchedOwner = (state: unknown): EntryOwner | undefined => ownerOf(state);
+
+/** The states given out for addresses put right, until each is open. */
+const corrections = new WeakSet<object>();
+
+/**
+ * The router state of an address the app puts in place of the one that is
+ * open, because it names the same page better: a room that is in a space by
+ * now, say. The user went nowhere, and a switch on its way goes on. It counts
+ * for that one navigation: the entry says nothing of it when it is opened again.
+ */
+export const putRightState = (): object => {
+  const state = {};
+  corrections.add(state);
+  return state;
+};
+
+export const isPutRight = (state: unknown): boolean =>
+  typeof state === 'object' && state !== null && corrections.has(state);
+
+/** The switch that waits for its account, and the history entry it stands on. */
+let waiting: { key: string; leave: () => void } | undefined;
+
+/** Ends the switch that waits for its account: the user goes somewhere else. */
+export const leaveSwitch = (): void => {
+  const left = waiting;
+  waiting = undefined;
+  left?.leave();
+};
+
+type RouterState = {
+  initialized: boolean;
+  historyAction: string;
+  location: Location;
+  navigation: { location?: Location };
+};
+type FollowedRouter = {
+  state: RouterState;
+  subscribe: (listener: (state: RouterState) => void) => () => void;
+};
+let followed: FollowedRouter | undefined;
+
+/**
+ * Says that a switch waits for its account from now on: `leave` is called
+ * once the user goes to another address, also one they come back from. The
+ * result says that it waits no more.
+ */
+export const waitForSwitch = (leave: () => void): (() => void) => {
+  // The address on its way, if there is one, was asked for before the switch.
+  const at = followed?.state;
+  const mine = { key: (at?.navigation.location ?? at?.location)?.key ?? '', leave };
+  waiting = mine;
+  return () => {
+    if (waiting === mine) waiting = undefined;
+  };
+};
+
+/**
+ * Follows the addresses of a router for the switch that waits. An address put
+ * right, with what a page of it leads on to, is where the switch stands then,
+ * and so is the one a router starts at. Any other one is the user's.
+ */
+export const followForSwitch = (router: FollowedRouter): void => {
+  followed = router;
+  let started = router.state.initialized;
+  let putRight = false;
+  router.subscribe((state) => {
+    const starts = !started;
+    if (state.initialized) started = true;
+    const next = state.navigation.location;
+    const given: unknown = (next ?? state.location).state;
+    // A page that leads on gives the next address a state of the router's own.
+    const ledOn = !!(given as { _isRedirect?: unknown } | null | undefined)?._isRedirect;
+    if (isPutRight(given)) putRight = true;
+    else if (!ledOn) putRight = false;
+    const { key } = next ?? state.location;
+    if (waiting && waiting.key !== key && !starts && !putRight) leaveSwitch();
+    if (next) return;
+    // Back to an entry that was led on to once is no address put right.
+    if (waiting && waiting.key !== key) {
+      if (starts || state.historyAction !== 'POP') waiting.key = key;
+      else leaveSwitch();
+    }
+    if (isPutRight(given)) corrections.delete(given as object);
+    putRight = false;
+  });
+};
 
 /**
  * Whether the browser's current history entry is the one the router shows

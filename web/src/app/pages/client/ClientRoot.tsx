@@ -754,10 +754,13 @@ function useShellNotifications(active: string | undefined) {
       // A ring shows over whatever its account has open.
       if (opens === 'call' && account === activeRef.current) return;
       const open = () => {
+        const notified = { notified: true };
         if (opens === 'verification') return openVerification(account);
-        if (opens === 'call') return switchTo(account, { kind: 'home' });
-        if (opens === 'room' && roomId) return switchTo(account, notifiedPlace(roomId, eventId));
-        return switchTo(account, { kind: 'invites' });
+        if (opens === 'call') return switchTo(account, { kind: 'home' }, notified);
+        if (opens === 'room' && roomId) {
+          return switchTo(account, notifiedPlace(roomId, eventId), notified);
+        }
+        return switchTo(account, { kind: 'invites' }, notified);
       };
       open().then((outcome) => {
         if (outcome?.status === 'failed') reportNotificationError(outcome.message);

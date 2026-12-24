@@ -5,8 +5,8 @@ import { openVerificationAtom } from '../state/verificationRequest';
 import type { SwitchOutcome } from '../state/accountSwitch';
 
 /**
- * Brings an account's verification into view: over what is open when the
- * account is the open one, `open`, else at its Home.
+ * Brings the verification a notification told of into view: over what is open
+ * when its account is the open one, `open`, else at its Home.
  */
 export const useOpenVerification = (open: string | undefined) => {
   const switchAccount = useSwitchAccount();
@@ -17,7 +17,7 @@ export const useOpenVerification = (open: string | undefined) => {
     async (account: string): Promise<SwitchOutcome | undefined> => {
       setOpen({ account });
       if (openRef.current === account) return undefined;
-      return switchAccount(account, { kind: 'home' });
+      return switchAccount(account, { kind: 'home' }, { notified: true });
     },
     [switchAccount, setOpen]
   );

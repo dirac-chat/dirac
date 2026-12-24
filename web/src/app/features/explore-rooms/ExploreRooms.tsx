@@ -1,7 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon, IconButton, Icons, Scroll, Text } from 'folds';
 import {
-  Navigate,
   useLocation,
   useNavigate,
   useNavigationType,
@@ -9,6 +8,7 @@ import {
   useSearchParams,
 } from 'react-router-dom';
 import { useAccount } from '../../../backend/hooks';
+import { PutRight } from '../../components/PutRight';
 import { Page, PageHeader } from '../../components/page';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { WhosePage } from '../../components/whose-page';
@@ -214,7 +214,7 @@ export function ExploreRooms() {
 
   const server = part?.toLowerCase();
   if (!isServerName(server)) {
-    return <Navigate to={placePath({ server: own }, asked)} replace />;
+    return <PutRight to={placePath({ server: own }, asked)} />;
   }
   const instance = (server === own && search.get('instance')) || undefined;
   return <ExplorePage place={{ server, instance }} own={own} asked={asked} />;
