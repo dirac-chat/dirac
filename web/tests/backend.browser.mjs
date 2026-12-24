@@ -1837,7 +1837,13 @@ try {
   await holder.evaluate(() => window.freeValues());
   const wipeDeadline = Date.now() + 10_000;
   while (!(await wipeAsked())) {
-    if (Date.now() > wipeDeadline) throw new Error('the recorded removal never asked for a wipe');
+    if (Date.now() > wipeDeadline) {
+      const removed = JSON.stringify(await third.evaluate(() => window.removed));
+      const heard = await holder.evaluate(() => window.heard.map(({ type, slot }) => [type, slot]));
+      throw new Error(
+        `the recorded removal never asked for a wipe: ${removed}, heard ${JSON.stringify(heard)}`
+      );
+    }
     await holder.waitForTimeout(100);
   }
   await holder.evaluate(() => window.bus.close());

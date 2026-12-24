@@ -1905,8 +1905,9 @@ fn check_removal(
             _ => refused("its sign-out is only finished by the user"),
         };
     }
-    let shown = summary.and_then(|s| s.sign_in.as_deref());
-    let same_sign_in = asked.sign_in.as_deref() == shown;
+    // As the list names it, which is what was asked by: before the account's
+    // own report as well.
+    let same_sign_in = asked.sign_in == entry.listed(0, summary, false).sign_in;
     match asked.reason {
         RemoveReason::User if same_sign_in => Ok(()),
         RemoveReason::User => refused("the sign-in it was asked for is not the account's"),
@@ -3070,6 +3071,27 @@ mod tests {
         early.sign_in = None;
         app.update_summary(early).await.unwrap();
         assert_eq!(listed(&first).unwrap().sign_in.as_deref(), Some("a"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The user removes an account that has not started yet, by the sign-in
+    /// the list shows for it.
+    #[tokio::test]
+    async fn an_account_yet_to_report_is_removed_by_its_listed_sign_in() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (slot, _) = signed_in_and_blank(&app).await;
+        drop(app);
+
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let mut press = asking("@me:example.org", RemoveReason::User);
+        press.sign_in = Some("another".to_owned());
+        assert!(app.begin_removal(&slot, &press).await.is_err());
+        let listed = app.accounts().into_iter().find(|s| s.slot == slot);
+        press.sign_in = listed.unwrap().sign_in;
+        assert!(press.sign_in.is_some());
+        app.begin_removal(&slot, &press).await.unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
