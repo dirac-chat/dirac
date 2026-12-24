@@ -51,12 +51,16 @@ const browser = engines[browserName]
 
 const leadingTo = (address) => `${elsewhere}/?to=${encodeURIComponent(address)}`;
 /** Waits until the client itself shows in `page`. */
-const shown = (page) =>
-  page.waitForFunction(
+const shown = async (page) => {
+  await page.waitForFunction(
     () => (document.getElementById('root')?.childElementCount ?? 0) > 0,
     null,
     PATIENCE
   );
+  // A click a test sends in a page's first moment is lost in WebKit now and
+  // then, whatever headers the page came with.
+  await page.waitForTimeout(1000);
+};
 /** Has `page` open `address` in a window it keeps as `held`: that window's page. */
 const openFrom = async (page, address) => {
   await page.evaluate((to) => {
