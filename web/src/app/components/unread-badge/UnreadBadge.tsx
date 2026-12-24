@@ -26,13 +26,15 @@ type UnreadBadgeProps = {
 };
 
 export function UnreadBadge({ highlight, count, label }: UnreadBadgeProps) {
+  // From a thousand on in short: "1.2K".
+  const number = count > 0 ? millify(count) : undefined;
   return (
     <Badge
       className={highlight ? css.Highlight : undefined}
       variant="Secondary"
       fill="Solid"
       radii="Pill"
-      size={count > 0 ? '400' : '200'}
+      size={number ? '400' : '200'}
       role={label && 'img'}
       aria-label={label}
       aria-hidden={!label || undefined}
@@ -40,9 +42,9 @@ export function UnreadBadge({ highlight, count, label }: UnreadBadgeProps) {
       data-count={count}
       data-highlight={!!highlight}
     >
-      {count > 0 && (
-        <Text as="span" size="L400">
-          {millify(count)}
+      {number && (
+        <Text size="L400" as="span">
+          {number}
         </Text>
       )}
     </Badge>

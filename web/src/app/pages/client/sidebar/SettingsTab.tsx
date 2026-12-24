@@ -7,10 +7,17 @@ import {
 } from '../../../features/preferences/useSettingsPlace';
 import * as tools from './RailTools.css';
 
+const NAME = 'Settings';
+
 /** Opens the settings over the page, and leaves them again. */
 export function SettingsTab() {
-  const { open, close } = useSettingsPlace();
+  const place = useSettingsPlace();
   const shown = useSettingsAddress() !== undefined;
+  const toggle = () => {
+    if (shown) place.close();
+    else place.open();
+  };
+  const gear = <Icon filled={shown} src={Icons.Setting} />;
   return (
     <SidebarItem
       as="button"
@@ -19,14 +26,14 @@ export function SettingsTab() {
       // They only lie over the page: what is open stays the current one.
       aria-current={undefined}
       aria-pressed={shown}
-      aria-label="Settings"
+      aria-label={NAME}
       data-testid="account-tab"
-      onClick={() => (shown ? close() : open())}
+      onClick={toggle}
     >
-      <SidebarItemTooltip tooltip="Settings">
-        {(triggerRef) => (
-          <SidebarAvatar ref={triggerRef} outlined className={tools.Quiet}>
-            <Icon src={Icons.Setting} filled={shown} />
+      <SidebarItemTooltip tooltip={NAME}>
+        {(face) => (
+          <SidebarAvatar className={tools.Quiet} outlined ref={face}>
+            {gear}
           </SidebarAvatar>
         )}
       </SidebarItemTooltip>

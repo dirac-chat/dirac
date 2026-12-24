@@ -84,6 +84,29 @@ function ChooseAccount({ choices, chosen, onChoose }: ChooseAccountProps) {
   );
 }
 
+/** Opens the Add Account dialog over the page that is open. */
+function AddAccount({ onOpen }: { onOpen: () => void }) {
+  const dialog = getAddAccountPath(useLocation());
+  const icon = <Icon src={Icons.UserPlus} size="200" />;
+  return (
+    <Button
+      data-testid="add-account-tab"
+      as={Link}
+      to={dialog}
+      radii="400"
+      size="500"
+      fill="Soft"
+      variant="Secondary"
+      before={icon}
+      onClick={onOpen}
+    >
+      <Text size="B500" as="span">
+        Add Account
+      </Text>
+    </Button>
+  );
+}
+
 type CreateTabProps = {
   /** Whose spaces it adds to; without one, the open account's. */
   account?: string;
@@ -212,21 +235,7 @@ export function CreateTab({ account, choices }: CreateTabProps) {
                     )}
                     {entries}
                   </div>
-                  <Button
-                    as={Link}
-                    to={getAddAccountPath(location)}
-                    onClick={close}
-                    variant="Secondary"
-                    fill="Soft"
-                    size="500"
-                    radii="400"
-                    before={<Icon size="200" src={Icons.UserPlus} />}
-                    data-testid="add-account-tab"
-                  >
-                    <Text as="span" size="B500">
-                      Add Account
-                    </Text>
-                  </Button>
+                  <AddAccount onOpen={close} />
                 </div>
               ) : (
                 <div className={css.Entries}>{entries}</div>
@@ -243,14 +252,10 @@ export function CreateTab({ account, choices }: CreateTabProps) {
             // Where there is room for it a space opens at its lobby: another
             // page would lead there, and lose the servers on the way.
             const path = phone ? getSpacePath(roomIdOrAlias) : getSpaceLobbyPath(roomIdOrAlias);
-            openAt(
-              joining,
-              viaServers
-                ? withSearchParam<_RoomSearchParams>(path, {
-                    viaServers: encodeSearchParamValueArray(viaServers),
-                  })
-                : path
-            );
+            const through: _RoomSearchParams | undefined = viaServers && {
+              viaServers: encodeSearchParamValueArray(viaServers),
+            };
+            openAt(joining, through ? withSearchParam(path, through) : path);
           }}
         />
       )}
