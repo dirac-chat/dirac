@@ -19,6 +19,7 @@ import { MessageEmojisItem } from '../src/app/features/room/message/MessageEmoji
 import { MessageViewerRenderer } from '../src/app/features/room/message/MessageViewerRenderer';
 import { getMessageEmojis } from '../src/app/features/room/message/messageEmojis';
 import { useLongPress } from '../src/app/hooks/useLongPress';
+import { AccountDataEvent } from '../src/types/matrix/accountData';
 import type { EventItem } from '../src/backend/protocol.gen';
 import {
   MockBackend,
@@ -40,6 +41,7 @@ backend.keyed(
   { roomId },
   [0, 1, 2].map((index) => member({ userId: person(index), displayName: `Person ${index}` }))
 );
+backend.value('accountData', { type: AccountDataEvent.PoniesUserEmotes }, null);
 exposeMockBackend(backend);
 // The message the reactions are on, as the reaction viewer gets it.
 const reacted = eventItem({

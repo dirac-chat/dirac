@@ -25,6 +25,7 @@ import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useOpenPersonCard } from '../../../state/personCard';
 import { getMouseEventCords } from '../../../utils/dom';
 import { shownReactions } from '../message/reactionOrder';
+import { AddToPack } from '../../own-pack';
 import { NO_TEXT, reactionKind } from '../../../components/message/reactionText';
 import { nameInWords } from '../../../utils/nameInWords';
 
@@ -127,6 +128,12 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
             <Scroll visibility="Hover" hideTrack size="300">
               <Box className={css.Content} direction="Column">
                 {selected && <EmojiPreview emoji={selectedKey} roomId={roomId} />}
+                {selectedKey.startsWith('mxc://') && (
+                  <AddToPack
+                    key={selectedKey}
+                    seen={{ mxc: selectedKey, shortcode: selectedShortcode, kind: 'emoji' }}
+                  />
+                )}
                 {selectedSenders.map(({ userId: senderId }) => {
                   const member = memberOf(senderId);
                   const name = memberName(member, senderId);

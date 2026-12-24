@@ -60,9 +60,12 @@ export const mergePackChanges = (
   };
 };
 
+// Reserve room for the state-event envelope, IDs, signatures and hashes.
+export const packFits = (content: PackContent): boolean =>
+  new TextEncoder().encode(JSON.stringify(content)).byteLength <= 60 * 1024;
+
 export const assertPackEventSize = (content: PackContent) => {
-  // Reserve room for the state-event envelope, IDs, signatures and hashes.
-  if (new TextEncoder().encode(JSON.stringify(content)).byteLength > 60 * 1024) {
+  if (!packFits(content)) {
     throw new Error(
       'This pack is too large to save. Remove some images and put them in a separate pack.'
     );
