@@ -916,8 +916,10 @@ check('Account: a banner is cut out of a picture, kept and removed', async (view
   await chooseFiles(page, change, [PHOTO]);
   const box = page.getByTestId('banner-box');
   const stage = box.getByTestId('banner-stage');
-  await stage.locator('img').first().waitFor();
-  const place = () => stage.locator('img').first().getAttribute('style');
+  // The photo itself: until it has loaded, the avatar is the only picture there.
+  const photo = stage.locator('> img');
+  await photo.waitFor();
+  const place = () => photo.getAttribute('style');
   // Three to one of 768 by 512: moved to its upper end, and no further.
   const middle = await place();
   await stage.press('ArrowDown');
