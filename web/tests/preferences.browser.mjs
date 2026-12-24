@@ -493,7 +493,7 @@ check(
         })
       );
     });
-    await at.page.reload();
+    // Loaded once: the mock backend forgets with the page what it was given.
     await at.page.goto(
       `${origin}/tests/preferences.html#${ROOM}?settings=media&settingsAt=compressKinds`
     );
