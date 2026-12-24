@@ -40,7 +40,7 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 /// at, whose pings come once a minute then.
 const SILENT_FOR: Duration = Duration::from_secs(90);
 /// How long a tab may take to take in that its socket closes.
-const CLOSE_WITHIN: Duration = Duration::from_secs(1);
+pub(crate) const CLOSE_WITHIN: Duration = Duration::from_secs(1);
 /// The largest frame a tab may send: a command's parameters, never a file.
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 

@@ -46,7 +46,7 @@ use matrix_sdk::reqwest;
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite;
 
-use crate::{Server, Session, config::public, web};
+use crate::{Server, Session, config::public, socket::CLOSE_WITHIN, web};
 
 /// The script the server puts first in Element Call's frame when calls go
 /// through it.
@@ -588,8 +588,11 @@ async fn carry<S>(
         () = carrying => {}
         () = over => {}
     }
-    let _ = to_page.close().await;
-    let _ = to_sfu.close().await;
+    // Neither waits for the other: a page the browser froze reads nothing.
+    let _ = tokio::join!(
+        tokio::time::timeout(CLOSE_WITHIN, to_page.close()),
+        tokio::time::timeout(CLOSE_WITHIN, to_sfu.close()),
+    );
 }
 
 #[cfg(test)]
@@ -603,6 +606,47 @@ mod tests {
         let url = url::Url::parse(url).unwrap();
         let origin = origin_of(&url).unwrap();
         relay.sfu(|sfu| sfu.answers_at(&origin, url.path()))
+    }
+
+    /// A page the browser froze reads nothing more of its call: when the
+    /// call is over, its server hears so all the same.
+    #[tokio::test]
+    async fn a_calls_server_hears_its_end_whether_or_not_the_page_reads() {
+        const SOON: Duration = Duration::from_secs(5);
+        let sfu = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sfu_at = sfu.local_addr().unwrap();
+        let (end, ended) = tokio::sync::watch::channel(false);
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(move |upgrade: WebSocketUpgrade| async move {
+                let stream = tokio::net::TcpStream::connect(sfu_at).await.unwrap();
+                let url = format!("ws://{sfu_at}/rtc");
+                let (upstream, _) = tokio_tungstenite::client_async(url, stream).await.unwrap();
+                upgrade.on_upgrade(move |socket| async move {
+                    let mut ended = ended.clone();
+                    let over = async move { drop(ended.wait_for(|ended| *ended).await) };
+                    carry(socket, upstream, over).await;
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let page = tokio::spawn(tokio_tungstenite::connect_async(format!("ws://{address}/")));
+        let (stream, _) = sfu.accept().await.unwrap();
+        let mut sfu = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let _page = page.await.unwrap().unwrap();
+        // Until nothing more goes through to the page.
+        let part = || tungstenite::Message::binary(vec![0; 256 * 1024]);
+        while let Ok(sent) =
+            tokio::time::timeout(Duration::from_millis(300), sfu.send(part())).await
+        {
+            sent.unwrap();
+        }
+        end.send_replace(true);
+        let heard = tokio::time::timeout(SOON, sfu.next()).await;
+        let heard = heard.expect("the call's server hears the end");
+        assert!(!matches!(heard, Some(Ok(message)) if !message.is_close()));
     }
 
     #[test]
