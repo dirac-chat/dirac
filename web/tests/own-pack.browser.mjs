@@ -123,9 +123,9 @@ try {
     assert.equal(await ui.nameField.inputValue(), 'smile');
     await ui.button('Add').click();
     // Before the device is told of the pack, and after.
-    await ui.says('In your pack');
+    await ui.says('Saved to your pack');
     await ui.run('syncing', true);
-    await ui.says('In your pack');
+    await ui.says('Saved to your pack');
     const writes = await ui.run('writes');
     assert.equal(writes.length, 1);
     const { smile: added, ...others } = writes[0].images;
@@ -150,14 +150,14 @@ try {
     'one copied before is known from the start, on any device',
     async (ui) => {
       await ui.run('show', 'reactions');
-      await ui.says('In your pack as :yay:');
+      await ui.says('Saved to your pack as :yay:');
       assert.equal(await ui.offer.count(), 0);
       await ui.page.getByRole('tab').nth(1).click();
       await ui.offer.waitFor();
       // Another device adds it while the view is open.
       const parrot = { url: mine('parrot'), [COPIED_FROM]: theirs('parrot') };
       await ui.run('setPack', withImages({ parrot }));
-      await ui.says('In your pack');
+      await ui.says('Saved to your pack');
       await ui.page.getByRole('tab').first().click();
       await ui.offer.waitFor();
     },
@@ -169,13 +169,13 @@ try {
     async (ui) => {
       await ui.begin('reactions');
       assert.equal(await ui.nameField.inputValue(), 'smile-2');
-      await ui.says('You have another :smile:.');
+      await ui.says('The name :smile: is already in use.');
       await ui.nameField.fill('cat');
-      await ui.says('Two pictures have this name.');
+      await ui.says('That name is taken. Choose another.');
       assert.equal(await ui.button('Add').isEnabled(), false);
       await ui.nameField.fill('big smile');
       await ui.button('Add').click();
-      await ui.says('In your pack as :big-smile:');
+      await ui.says('Saved to your pack as :big-smile:');
       assert.deepEqual(Object.keys(await ui.images()), ['cat', 'smile', 'big-smile']);
     },
     { pack: withImages({ smile: { url: mine('other-mouth') } }) }
@@ -190,7 +190,7 @@ try {
     // This device is not told of it.
     await ui.run('setPack', { ...PACK, images: { dog } }, false);
     await ui.run('release');
-    await ui.says('In your pack');
+    await ui.says('Saved to your pack');
     const { smile: added, ...others } = await ui.images();
     assert.deepEqual(others, { dog });
     assert.equal(added[COPIED_FROM], theirs('smile'));
@@ -203,11 +203,11 @@ try {
     await ui.uploading(1);
     await ui.run('setPack', withImages({ smile: { url: mine('other-mouth') } }), false);
     await ui.run('release');
-    await ui.says(':smile: is in your pack already. Choose another name.');
+    await ui.says('That name is taken. Choose another.');
     assert.deepEqual(await ui.run('writes'), []);
     await ui.nameField.fill('grin');
     await ui.button('Add').click();
-    await ui.says('In your pack as :grin:');
+    await ui.says('Saved to your pack as :grin:');
     assert.deepEqual(Object.keys(await ui.images()), ['cat', 'smile', 'grin']);
   });
 
@@ -219,7 +219,7 @@ try {
     const copy = { url: mine('copy'), [COPIED_FROM]: theirs('smile') };
     await ui.run('setPack', withImages({ hello: copy }), false);
     await ui.run('release');
-    await ui.says('In your pack as :hello:');
+    await ui.says('Saved to your pack as :hello:');
     assert.deepEqual(await ui.run('writes'), []);
   });
 
@@ -232,7 +232,7 @@ try {
     for (const one of [0, 1]) await ui.button('Add').nth(one).click();
     await ui.uploading(2);
     await ui.run('release');
-    await ui.page.getByText('In your pack', { exact: true }).nth(1).waitFor();
+    await ui.page.getByText('Saved to your pack', { exact: true }).nth(1).waitFor();
     assert.deepEqual(Object.keys(await ui.images()).sort(), ['cat', 'parrot', 'smile']);
   });
 
@@ -241,7 +241,9 @@ try {
     async (ui) => {
       await ui.begin('reactions');
       await ui.button('Add').click();
-      await ui.says('Your pack is full. Take pictures out of it in Settings to make room.');
+      await ui.says(
+        'Your pack is full. In Settings → Emojis & Stickers, remove some items and save.'
+      );
       assert.deepEqual(await ui.run('uploads'), []);
       assert.deepEqual(await ui.run('writes'), []);
     },
@@ -265,7 +267,7 @@ try {
     const { length } = await ui.run('uploads');
     await ui.run('fail');
     await ui.button('Add').click();
-    await ui.says('In your pack');
+    await ui.says('Saved to your pack');
     assert.equal((await ui.run('uploads')).length, length, 'nothing is uploaded a second time');
   });
 
@@ -280,7 +282,7 @@ try {
     await ui.run('release');
     await ui.page.waitForFunction(() => window.ownPack.notices().length > 0);
     assert.deepEqual(await ui.run('notices'), [
-      ':smile: was not added to your pack. The homeserver did not answer.',
+      'Couldn’t add :smile: to your pack. The homeserver did not answer.',
     ]);
   });
 
@@ -288,11 +290,11 @@ try {
     'one that looks the same is shown beside it',
     async (ui) => {
       await ui.begin('reactions');
-      await ui.says('You may already have this');
+      await ui.says('You have a similar image in your pack.');
       const hint = ui.page.getByRole('status');
-      assert.match(await hint.innerText(), /This one\s+:grin:$/, 'and only that one');
+      assert.match(await hint.innerText(), /Selected\s+:grin:$/, 'and only that one');
       await ui.button('Add').click();
-      await ui.says('In your pack');
+      await ui.says('Saved to your pack');
     },
     { pack: withImages({ grin: { url: mine('smile-small') }, line: { url: mine('other-mouth') } }) }
   );
@@ -300,7 +302,7 @@ try {
     'one that is the same file is called the same',
     async (ui) => {
       await ui.begin('reactions');
-      await ui.says('You already have this');
+      await ui.says('This image is already in your pack.');
     },
     { pack: withImages({ grin: { url: mine('smile-again') } }) }
   );
@@ -322,7 +324,7 @@ try {
     await ui.offer.nth(1).click();
     assert.equal(await ui.nameField.inputValue(), 'parrot');
     await ui.button('Add').click();
-    await ui.says('In your pack');
+    await ui.says('Saved to your pack');
     const { parrot } = await ui.images();
     assert.equal(parrot.info.is_animated, true, JSON.stringify(parrot.info));
   });
@@ -334,7 +336,7 @@ try {
     await ui.says('Sticker');
     assert.equal(await ui.nameField.inputValue(), 'A-small-bird');
     await ui.button('Add').click();
-    await ui.says('In your pack');
+    await ui.says('Saved to your pack');
     const { 'A-small-bird': bird } = await ui.images();
     assert.deepEqual(bird.usage, ['sticker']);
     assert.equal(bird.body, 'A small bird');
@@ -388,7 +390,7 @@ try {
     await item(ui, 'parrot').click({ button: 'right' });
     await ui.offer.click();
     await ui.button('Add').click();
-    await ui.says('In your pack');
+    await ui.says('Saved to your pack');
     assert.deepEqual(Object.keys(await ui.images()), ['cat', 'parrot']);
     assert.deepEqual(await ui.run('picked'), []);
   });
@@ -398,7 +400,7 @@ try {
     await item(ui, 'bird').click({ button: 'right' });
     await ui.offer.click();
     await ui.button('Add').click();
-    await ui.says('In your pack');
+    await ui.says('Saved to your pack');
     const { bird } = await ui.images();
     assert.deepEqual([bird.usage, bird.body], [['sticker'], 'A small bird']);
   });

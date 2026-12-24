@@ -140,7 +140,7 @@ const run = async () => {
     );
     await page.locator('form').getByRole('button', { name: 'Add', exact: true }).click(PATIENCE);
     await page
-      .getByText('In your pack', { exact: true })
+      .getByText('Saved to your pack', { exact: true })
       .nth(count - 1)
       .waitFor(PATIENCE);
   };
@@ -161,7 +161,7 @@ const run = async () => {
   await sticker.click({ button: 'right', ...PATIENCE });
   await button('Add to your pack').click(PATIENCE);
   await page.locator('form').getByRole('button', { name: 'Add', exact: true }).click(PATIENCE);
-  await page.getByText('In your pack', { exact: true }).waitFor(PATIENCE);
+  await page.getByText('Saved to your pack', { exact: true }).waitFor(PATIENCE);
 
   const kept = await pack();
   const { wave, parrot, 'A-small-bird': bird, ...others } = kept.images;
@@ -191,7 +191,7 @@ const run = async () => {
   await signIn();
   await openRoom();
   await openEmojis();
-  await page.getByText('In your pack', { exact: true }).nth(1).waitFor(PATIENCE);
+  await page.getByText('Saved to your pack', { exact: true }).nth(1).waitFor(PATIENCE);
   assert.equal(await button('Add to your pack').count(), 0);
   await page.keyboard.press('Escape');
   await button('Close emojis').waitFor({ state: 'detached', ...PATIENCE });

@@ -29,5 +29,7 @@ export const withImage = (pack: PackContent, name: string, image: PackImage): Pa
   const images = { ...objectOf(pack.images), [name]: image } as PackImages;
   const next = { ...pack, images };
   if (packFits(next)) return next;
-  throw new Error('Your pack is full. Take pictures out of it in Settings to make room.');
+  throw new Error(
+    'Your pack is full. In Settings → Emojis & Stickers, remove some items and save.'
+  );
 };

@@ -1298,7 +1298,7 @@ check("Emojis: one's own pack is changed as a whole", async (view) => {
   await rename('kit', 'my kitty');
   await settings.getByText(':my-kitty:').waitFor();
   await rename('tea', 'music');
-  await settings.getByText('Two pictures have this name.').first().waitFor();
+  await settings.getByText('That name is taken. Choose another.').first().waitFor();
   assert.deepEqual(await unevenButtons(page), []);
   assert.equal(await save.isDisabled(), true);
   await settings.getByRole('button', { name: 'Take music out' }).first().click();

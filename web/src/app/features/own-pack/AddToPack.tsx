@@ -62,7 +62,7 @@ function Adding({
       onDone(await copy(seen, name));
     } catch (error) {
       // It goes on once its view is closed, and there is nowhere else to say it.
-      if (!alive()) pushNotice(`:${name}: was not added to your pack. ${reasonOf(error)}`, 'error');
+      if (!alive()) pushNotice(`Couldn’t add :${name}: to your pack. ${reasonOf(error)}`, 'error');
       throw error;
     }
   };
@@ -76,17 +76,19 @@ function Adding({
         label="Name in your pack"
         value={name}
         problem={problem}
-        note={taken ? `You have another :${wanted}:.` : undefined}
+        note={taken ? `The name :${wanted}: is already in use.` : undefined}
         disabled={adding.busy}
         onChange={(typed) => setName(nameOfPicture(typed))}
       />
       {near.length > 0 && (
         <div className={css.Near} role="status">
           <Text size="T300">
-            {near.some(({ same }) => same) ? 'You already have this' : 'You may already have this'}
+            {near.some(({ same }) => same)
+              ? 'This image is already in your pack.'
+              : 'You have a similar image in your pack.'}
           </Text>
           <div className={css.Pair}>
-            <Face mxc={mxc} name="This one" />
+            <Face mxc={mxc} name="Selected" />
             {near.map(({ picture: { id, name: own, image } }) => (
               <Face key={id} mxc={image.url} name={`:${own}:`} />
             ))}
@@ -125,7 +127,7 @@ export function AddToPack({ seen, opened = false }: { seen: Seen; opened?: boole
     shown = (
       <span className={css.Kept}>
         <Icon size="100" src={Icons.Check} />
-        <Text as="span" size="T300">{`In your pack${named}`}</Text>
+        <Text as="span" size="T300">{`Saved to your pack${named}`}</Text>
       </span>
     );
   } else if (open) {

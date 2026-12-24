@@ -4,7 +4,7 @@ import { usePackUploadClient } from '../../hooks/usePackClient';
 import { downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import { preparePackMedia } from '../../utils/media/preparePackMedia';
 import { PackUploadSession } from '../../utils/media/uploadPackMedia';
-import { draftOf, usageOf } from '../preferences/packs/draft';
+import { NAME_TAKEN, draftOf, usageOf } from '../preferences/packs/draft';
 import type { useOwnPack } from '../preferences/packs/useOwnPack';
 import { COPIED_FROM, Seen, ownOf, withImage } from './ownPictures';
 
@@ -32,7 +32,7 @@ export const useCopyIntoPack = ({
   return useCallback(
     async ({ mxc, shortcode, body = shortcode, kind }: Seen, name: string): Promise<string> => {
       const url = mxcUrlToHttp(client.media, mxc, true);
-      if (!url) throw new Error('This picture is not on a homeserver.');
+      if (!url) throw new Error('Dirac can’t open the link to this image.');
       const usage = usageOf(kind);
       // What a sticker showed is more than its name can hold.
       const said = body && body !== name ? { body } : {};
@@ -57,7 +57,7 @@ export const useCopyIntoPack = ({
         const there = ownOf(now, mxc);
         if (there) return there.name;
         if (draftOf(now).pictures.some((one) => one.name === name)) {
-          throw new Error(`:${name}: is in your pack already. Choose another name.`);
+          throw new Error(NAME_TAKEN);
         }
         await place.write(withImage(now, name, { ...image, ...told }));
         return name;
