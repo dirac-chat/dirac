@@ -581,8 +581,7 @@ await mainViewSuite((check) => {
       await view.sees(view.message('See you at the pier'));
       await tree(view).evaluate((button) => button.click());
       await eventually(() => snowing(view), true);
-      await view.button('More options').click();
-      await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
+      await page.getByRole('button', { name: 'Invite Member' }).click();
       await page.locator('[data-mobile-fullscreen]').waitFor();
       await eventually(() => snowing(view), false);
       await page.keyboard.press('Escape');
