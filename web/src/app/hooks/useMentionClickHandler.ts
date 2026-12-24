@@ -41,12 +41,11 @@ export const useMentionClickHandler = (
       if (known && isSpaceRoom(known)) navigateSpace(id);
       else if (known) navigateRoom(id, eventId, undefined, thread);
       else {
-        const params: _RoomSearchParams = {
-          ...(viaServers && { viaServers }),
-          ...(thread && { thread }),
-        };
-        const path = getHomeRoomPath(id, eventId);
-        navigate(Object.keys(params).length > 0 ? withSearchParam(path, params) : path);
+        const params: _RoomSearchParams = {};
+        if (viaServers) params.viaServers = viaServers;
+        if (thread) params.thread = thread;
+        const preview = getHomeRoomPath(id, eventId);
+        navigate(viaServers || thread ? withSearchParam(preview, params) : preview);
       }
     },
     [roomId, rooms, navigate, navigateRoom, navigateSpace, openPersonCard]

@@ -11,7 +11,7 @@ import { diracColor } from '../../colors.css';
 export const IMG_MAX_WIDTH = 296;
 export const IMG_MAX_HEIGHT = 640;
 
-/** A cell of a table is as wide as its words, up to this. */
+/** Longer lines than this break in the cells of a table, in pixels. */
 const CELL_MAX_WIDTH = 320;
 
 const line = `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`;
@@ -74,7 +74,7 @@ globalStyle(`${Table} :is(td, th)`, {
   maxWidth: toRem(CELL_MAX_WIDTH),
   padding: `${config.space.S100} ${config.space.S200}`,
   border: line,
-  // Its words stay whole while there is room for them.
+  // Lines break between words.
   wordBreak: 'normal',
   overflowWrap: 'break-word',
   textAlign: 'start',
@@ -257,7 +257,7 @@ export const Spoiler = recipe({
     closed: {
       true: { cursor: 'pointer' },
     },
-    // Its box is as large as what it covers.
+    // What does not fit into a line asks for a box.
     holds: {
       picture: { display: 'inline-block', maxWidth: '100%' },
       blocks: { display: 'block' },
@@ -286,16 +286,16 @@ export const NotificationTextMatch = style({
  * Text in the color its sender gave it, or as near to that as each theme can
  * show. An element with this class has the variables of its text.
  */
-export const Ink = style({
+export const Colored = style({
   selectors: {
-    [`:root.${lightTheme} &`]: { color: 'var(--ink-light, inherit)' },
-    [`:root.${darkTheme} &`]: { color: 'var(--ink-dark, inherit)' },
+    [`:root.${lightTheme} &`]: { color: 'var(--text-light, inherit)' },
+    [`:root.${darkTheme} &`]: { color: 'var(--text-dark, inherit)' },
   },
 });
 /** The same for the links in it, where it also has a ground of its own. */
-export const InkLinks = style({
+export const ColoredLinks = style({
   selectors: {
-    [`:root.${lightTheme} &`]: { vars: { '--tc-link': 'var(--ink-link-light)' } },
-    [`:root.${darkTheme} &`]: { vars: { '--tc-link': 'var(--ink-link-dark)' } },
+    [`:root.${lightTheme} &`]: { vars: { '--tc-link': 'var(--link-light)' } },
+    [`:root.${darkTheme} &`]: { vars: { '--tc-link': 'var(--link-dark)' } },
   },
 });

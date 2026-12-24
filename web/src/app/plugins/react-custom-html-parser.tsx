@@ -72,6 +72,21 @@ export const LINKIFY_OPTS: LinkifyOpts = {
   },
 };
 
+/**
+ * Reads HTML with what these make of its texts and of its elements. What they
+ * give undefined for shows as it is.
+ */
+const readingWith = (
+  text: (node: DomText) => ReactElement | undefined,
+  element: (node: Element) => ReactElement | undefined
+): HTMLReactParserOptions => ({
+  replace: (dom) => {
+    const node = dom as ChildNode;
+    if (isTag(node)) return element(node);
+    return isText(node) ? text(node) : undefined;
+  },
+});
+
 /* Emoji */
 
 const emojiPiece = (emoji: string, key: number): ReactElement => (
@@ -108,18 +123,17 @@ export const scaleSystemEmoji = (text: string): (string | ReactElement)[] => {
 
 /** A message with a spoiler in one line: its words and emoji, the spoilers closed. */
 export const scaleSystemEmojiWithSpoilers = (formattedHtml: string): ReactNode => {
-  const options: HTMLReactParserOptions = {
-    replace: (node) => {
-      if (isText(node as ChildNode)) return <>{scaleSystemEmoji((node as DomText).data)}</>;
-      const reason = spoilerReason(node as ChildNode);
-      if (reason === undefined) return undefined;
-      return (
+  const options = readingWith(
+    ({ data }) => <>{scaleSystemEmoji(data)}</>,
+    (element) => {
+      const reason = spoilerReason(element);
+      return reason === undefined ? undefined : (
         <ClosedSpoiler reason={reason || undefined}>
-          {domToReact((node as Element).children as DOMNode[], options)}
+          {domToReact(element.children as DOMNode[], options)}
         </ClosedSpoiler>
       );
-    },
-  };
+    }
+  );
   return parse(onlySpoilers(formattedHtml), options);
 };
 
@@ -166,8 +180,7 @@ export const makeMentionCustomProps = (
 
 /** Someone's name. The reader's own stands out, unless its sender's mentions are blocked. */
 function PersonMention({ isReader, children, ...props }: LinkProps & { isReader: boolean }) {
-  const suppressed = useMentionHighlightSuppressed();
-  const highlight = isReader && !suppressed;
+  const highlight = !useMentionHighlightSuppressed() && isReader;
   return (
     <a
       {...props}
@@ -261,9 +274,46 @@ const isFileName = (title: string): boolean =>
   !/[\u115F\u1160\u2800\u3164\uFFA0]/.test(title) &&
   /^[^\p{C}\p{Z}]+\.[\p{L}\p{N}_+~-]+$/u.test(title);
 
-/** The first language that a class names. */
+/** The first language that the class of cleaned code names. */
 const languageIn = (className: string | undefined): string | undefined =>
-  className?.split(' ')[0].replace(/^language-/, '') || undefined;
+  /^language-(\S+)/.exec(className ?? '')?.[1];
+
+/** What a block is called, and whether that is its sender's word for it. */
+const titleOf = (
+  code: string,
+  language: string | undefined,
+  label: string | undefined
+): { title: string; bySender: boolean } => {
+  if (label && isFileName(label)) return { title: label, bySender: true };
+  const likely = language ?? surelyIn(code);
+  const title = likely && languageTitle(likely);
+  if (title) return { title, bySender: false };
+  // Nobody here knows that language, but it may still be the name of one.
+  if (language && language.length <= 24 && !/[^\w+#.-]/.test(language))
+    return { title: language, bySender: true };
+  return { title: 'Code', bySender: false };
+};
+
+/** Copies the code, and says so for a while. */
+function CopyCode({ code }: { code: string }) {
+  const [done, setDone] = useTimeoutToggle();
+  const look = done
+    ? ({ variant: 'Success', before: <Icon size="50" src={Icons.Check} /> } as const)
+    : ({ variant: 'Surface' } as const);
+  return (
+    <Chip
+      {...look}
+      fill="None"
+      radii="Pill"
+      onClick={() => {
+        copyToClipboard(code);
+        setDone();
+      }}
+    >
+      <Text size="B300">{done ? 'Copied' : 'Copy'}</Text>
+    </Chip>
+  );
+}
 
 type CodeBlockProps = {
   code: string;
@@ -276,69 +326,56 @@ type CodeBlockProps = {
 const CodeBlock = memo(({ code, className, label, highlightRegex }: CodeBlockProps) => {
   const id = useId();
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useTimeoutToggle();
   const language = languageIn(className);
+  const { title, bySender } = useMemo(
+    () => titleOf(code, language, label),
+    [code, language, label]
+  );
+  const [folds, count] = useMemo(
+    // It folds for an empty last line, too, though that is not told.
+    () => [countLines(code) > FOLDED_LINES, countLines(code.replace(/\n$/, ''))],
+    [code]
+  );
+  const folded = folds && !open;
 
-  const known = useMemo(() => {
-    const name = language ?? surelyIn(code);
-    return name && languageTitle(name);
-  }, [code, language]);
-  // A language nobody knows is called as its sender calls it, if that is a name.
-  const unknown = language && !known && /^[\w+#.-]{1,24}$/.test(language) ? language : undefined;
-  const given = label && isFileName(label) ? label : unknown;
-
-  const lines = useMemo(() => countLines(code), [code]);
-  const long = lines > FOLDED_LINES;
-  // The end of the last line begins no other.
-  const shownLines = code.endsWith('\n') ? lines - 1 : lines;
-
-  const copy = () => {
-    copyToClipboard(code);
-    setCopied();
-  };
-
+  const heading = (
+    <Box grow="Yes" alignItems="Center" gap="200">
+      <Text size="L400" truncate className={bySender ? css.CodeBlockFile : undefined}>
+        {title}
+      </Text>
+      {folds && (
+        <Text size="T200" priority="300" style={{ flexShrink: 0 }}>
+          {`${count} lines`}
+        </Text>
+      )}
+    </Box>
+  );
+  const unfold = folds && (
+    <IconButton
+      variant="SurfaceVariant"
+      size="300"
+      radii="300"
+      outlined
+      onClick={() => setOpen(folded)}
+      aria-label="Show all lines"
+      aria-expanded={open}
+      aria-controls={id}
+    >
+      <Icon size="50" src={folded ? Icons.ChevronBottom : Icons.ChevronTop} />
+    </IconButton>
+  );
   return (
     <Text as="pre" size="T300" className={css.CodeBlock}>
       <Header size="400" className={css.CodeBlockHeader} data-copy="skip">
-        <Box grow="Yes" alignItems="Center" gap="200">
-          <Text size="L400" truncate className={given && css.CodeBlockFile}>
-            {given ?? known ?? 'Code'}
-          </Text>
-          {long && (
-            <Text size="T200" priority="300" style={{ flexShrink: 0 }}>
-              {`${shownLines} lines`}
-            </Text>
-          )}
-        </Box>
+        {heading}
         <Box shrink="No" alignItems="Center" gap="200">
-          <Chip
-            variant={copied ? 'Success' : 'Surface'}
-            fill="None"
-            radii="Pill"
-            onClick={copy}
-            before={copied && <Icon size="50" src={Icons.Check} />}
-          >
-            <Text size="B300">{copied ? 'Copied' : 'Copy'}</Text>
-          </Chip>
-          {long && (
-            <IconButton
-              size="300"
-              variant="SurfaceVariant"
-              radii="300"
-              outlined
-              aria-label="Show all lines"
-              aria-expanded={open}
-              aria-controls={id}
-              onClick={() => setOpen(!open)}
-            >
-              <Icon size="50" src={open ? Icons.ChevronTop : Icons.ChevronBottom} />
-            </IconButton>
-          )}
+          <CopyCode code={code} />
+          {unfold}
         </Box>
       </Header>
       <Scroll
-        className={classNames(long && !open && css.CodeBlockFolded)}
-        style={long ? { paddingBottom: config.space.S400 } : undefined}
+        className={folded ? css.CodeBlockFolded : undefined}
+        style={folds ? { paddingBottom: config.space.S400 } : undefined}
         direction="Both"
         variant="SurfaceVariant"
         size="300"
@@ -348,16 +385,11 @@ const CodeBlock = memo(({ code, className, label, highlightRegex }: CodeBlockPro
       >
         <div id={id} className={css.CodeBlockInternal}>
           <ErrorBoundary fallback={<code>{code}</code>}>
-            <CodeText
-              className={className}
-              code={code}
-              language={language}
-              highlightRegex={highlightRegex}
-            />
+            <CodeText {...{ code, className, language, highlightRegex }} />
           </ErrorBoundary>
         </div>
       </Scroll>
-      {long && !open && <div className={css.CodeBlockShadow} />}
+      {folded && <div className={css.CodeBlockShadow} />}
     </Text>
   );
 });
@@ -375,21 +407,18 @@ const byTheme = (name: string, valueFor: (theme: Theme) => string | undefined): 
     )
   );
 
-/** The look of an element that stands in these colors. */
-const inkLook = (ink: Ink) => {
-  const { background } = ink;
+/** How the text of an element shows that its sender gave a color, or a ground. */
+const coloredText = (ink: Ink) => {
+  const ground = ink.background;
+  const style: CSSProperties = byTheme('text', (theme) => readableColor(ink, theme) ?? ink.color);
+  if (!ground) return { className: css.Colored, style };
+  const links = byTheme('link', (theme) => {
+    const color = THEMES[theme].link;
+    return readableColor({ color, background: ground }, theme) ?? color;
+  });
   return {
-    className: classNames(css.Ink, background && css.InkLinks),
-    style: {
-      ...byTheme('ink', (theme) => readableColor(ink, theme) ?? ink.color),
-      ...(background && {
-        ...byTheme('ink-link', (theme) => {
-          const { link } = THEMES[theme];
-          return readableColor({ color: link, background }, theme) ?? link;
-        }),
-        backgroundColor: background,
-      }),
-    },
+    className: classNames(css.Colored, css.ColoredLinks),
+    style: { ...style, ...links, backgroundColor: ground },
   };
 };
 
@@ -398,14 +427,8 @@ const inkLook = (ink: Ink) => {
 /** In what size custom emoji are asked for, in pixels. */
 const EMOJI_SIZE = 64;
 
-const HEADINGS = {
-  h1: { as: 'h3', size: 'H2' },
-  h2: { as: 'h4', size: 'H3' },
-  h3: { as: 'h5', size: 'H4' },
-  h4: { as: 'h6', size: 'H4' },
-  h5: { as: 'h6', size: 'H5' },
-  h6: { as: 'h6', size: 'H6' },
-} as const;
+/** The size of a heading by its level, from the first on. */
+const HEADING_SIZES = ['H2', 'H3', 'H4', 'H4', 'H5', 'H6'] as const;
 
 /** Whether some element in these nodes is as asked. */
 const holds = (nodes: ChildNode[], check: (element: Element) => boolean): boolean =>
@@ -419,8 +442,8 @@ type ParserOptions = {
   highlightRegex?: RegExp;
   handleMentionClick?: Parameters<typeof makeMentionCustomProps>[0];
 };
-/** What a part of a message stands in. */
-type Around = {
+/** What is known of a text from the elements it is in. */
+type Setting = {
   /** The colors its sender gave it, and whether a spoiler is behind it. */
   ink: Ink;
   inLink?: boolean;
@@ -434,22 +457,32 @@ export const getHtmlParser = (
 ): HTMLReactParserOptions => {
   const mentionProps = makeMentionCustomProps(handleMentionClick);
 
-  const readerIn = (around: Around): HTMLReactParserOptions => {
-    const { ink, inLink } = around;
+  const readerIn = (setting: Setting): HTMLReactParserOptions => {
+    const { ink, inLink } = setting;
 
-    const childrenOf = (node: Element, within?: Partial<Around>): ReactNode =>
-      domToReact(node.children as DOMNode[], within ? readerIn({ ...around, ...within }) : options);
+    const childrenOf = (node: Element, within?: Partial<Setting>): ReactNode =>
+      domToReact(
+        node.children as DOMNode[],
+        within ? readerIn({ ...setting, ...within }) : options
+      );
 
-    const readText = (node: DomText): ReactElement => (
-      <NotificationText
-        text={node.data}
-        node={node}
-        // An address in a link is a part of it.
-        render={inLink ? (part) => scaleSystemEmoji(inWrittenOrder(part)) : scaleSystemEmoji}
-        linkifyOpts={inLink ? undefined : linkifyOpts}
-        highlightRegex={highlightRegex}
-      />
-    );
+    const readText = (node: DomText): ReactElement | undefined => {
+      // Between the rows of a table no text may stand, not even a space.
+      const holder = node.parent && isTag(node.parent) ? node.parent.name : '';
+      if (/^t(?:able|head|body|r)$/.test(holder) && !node.data.trim()) return undefined;
+      // The words of a link lead where it does, whatever they are.
+      const reading = inLink
+        ? { render: (part: string) => scaleSystemEmoji(inWrittenOrder(part)) }
+        : { render: scaleSystemEmoji, linkifyOpts };
+      return (
+        <NotificationText
+          {...reading}
+          text={node.data}
+          node={node}
+          highlightRegex={highlightRegex}
+        />
+      );
+    };
 
     const readLink = (node: Element): ReactElement => {
       const { href, 'data-apart': apart } = node.attribs;
@@ -482,7 +515,7 @@ export const getHtmlParser = (
     };
 
     /** The look of an element with colors of its own, and the colors of what is in it. */
-    const colorsOf = (
+    const inColors = (
       { name, attribs }: Element,
       inSpoiler: boolean
     ): { inner: Ink; className?: string; style?: CSSProperties } => {
@@ -496,11 +529,11 @@ export const getHtmlParser = (
         inSpoiler: inSpoiler || ink.inSpoiler,
       };
       if (!background && !color && !(inSpoiler && inner.color)) return { inner };
-      return { inner, ...inkLook(inner) };
+      return { inner, ...coloredText(inner) };
     };
 
     const readSpoiler = (node: Element, reason: string): ReactElement => {
-      const { inner, className, style } = colorsOf(node, true);
+      const { inner, className, style } = inColors(node, true);
       const inside: string | undefined = node.attribs[SPOILER_INSIDE];
       let room: 'picture' | 'blocks' | undefined;
       let children: ReactNode;
@@ -511,7 +544,7 @@ export const getHtmlParser = (
         const nodes = /<(?:blockquote|details|div|h[1-6]|hr|[ou]l|p|pre|table)\b/.test(inside);
         if (nodes) room = 'blocks';
         else if (/<img(?![^>]* data-mx-emoticon)/.test(inside)) room = 'picture';
-        children = parseMessageHtml(inside, readerIn({ ...around, ink: inner }));
+        children = parseMessageHtml(inside, readerIn({ ...setting, ink: inner }));
       }
       return (
         <Spoiler reason={reason || undefined} holds={room} className={className} style={style}>
@@ -552,12 +585,16 @@ export const getHtmlParser = (
         case 'h3':
         case 'h4':
         case 'h5':
-        case 'h6':
+        case 'h6': {
+          const level = Number(name.slice(1));
+          // The page itself has the first two levels.
+          const as = `h${Math.min(level + 2, 6)}` as 'h3' | 'h4' | 'h5' | 'h6';
           return (
-            <Text {...HEADINGS[name]} className={css.Heading}>
+            <Text as={as} size={HEADING_SIZES[level - 1]} className={css.Heading}>
               {childrenOf(node)}
             </Text>
           );
+        }
         case 'p':
           return <p className={css.Paragraph}>{childrenOf(node)}</p>;
         // The side of a line or a dot is that of the first letter.
@@ -612,7 +649,7 @@ export const getHtmlParser = (
         case 'span': {
           const reason = spoilerReason(node);
           if (reason !== undefined) return readSpoiler(node, reason);
-          const { inner, className, style } = colorsOf(node, false);
+          const { inner, className, style } = inColors(node, false);
           return (
             <span className={className} style={style}>
               {childrenOf(node, { ink: inner })}
@@ -624,18 +661,7 @@ export const getHtmlParser = (
       }
     };
 
-    const options: HTMLReactParserOptions = {
-      replace: (dom) => {
-        const node = dom as ChildNode;
-        if (isTag(node)) return readElement(node);
-        if (!isText(node)) return undefined;
-        // Between the rows of a table no text may stand, not even a space.
-        const between = node.parent && isTag(node.parent) && /^t(?:able|head|body|r)$/;
-        if (between && between.test((node.parent as Element).name) && !node.data.trim())
-          return undefined;
-        return readText(node);
-      },
-    };
+    const options = readingWith(readText, readElement);
     return options;
   };
   return readerIn({ ink: {} });

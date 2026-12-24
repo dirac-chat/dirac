@@ -25,8 +25,8 @@ const firstAfter = (rows: Row[], at: number): number => {
 };
 
 /**
- * Where the address ends that is in brackets from this place on, behind its
- * closing bracket. It may have brackets of its own, in pairs, and pairs in them.
+ * Where the address of a link ends, behind the bracket that closes it. Those
+ * opened within it are closed first, and are no more than two in each other.
  */
 const addressEnd = (text: string, start: number): number | undefined => {
   let depth = 0;
@@ -257,7 +257,7 @@ export const parseInlineMD = (text: string): string => {
     if (first) {
       take(at, first.start);
       parts.push(first.tag);
-      // Signs right behind an address are part of it until it is taken.
+      // An address takes in what follows it, until it is itself behind.
       const isAddress = text.slice(first.start, first.end).includes('://');
       open.push({ ...stretch, at: first.end, next: isAddress ? finds.map(() => undefined) : next });
       if (first.name) {

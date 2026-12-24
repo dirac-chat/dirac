@@ -12,7 +12,7 @@ const ESCAPED: Record<string, string> = {
 export const sanitizeText = (text: string): string =>
   text.replace(/[&<>"']/g, (sign) => ESCAPED[sign]);
 
-/** Tags that a browser opens again in what follows a paragraph it ended. */
+/** Tags that go on in the next block where one ends before they do. */
 const FORMATS = 'a b code em font i s strike strong u';
 const OTHERS =
   'h1 h2 h3 h4 h5 h6 p div blockquote pre ul ol li table caption thead tbody tr th td hr details ' +
@@ -28,8 +28,8 @@ const typed = new Set(
 const MAX_DEPTH = 100;
 /** The cleaner stops within deeper markup, so it is not used in part. */
 const UNREADABLE_DEPTH = 1000;
-/** How many tags may stand in open formats, each tag counted for each format. */
-const MAX_FORMATTED_TAGS = 30_000;
+/** How far formats may reach, all together: each as many tags as it has between its two. */
+const MAX_REACH = 30_000;
 
 const LINK = /^(?:https?|ftp|mailto|magnet):/i;
 const HEX_COLOR = /^#(?:[0-9a-f]{3}){1,2}$/i;
@@ -121,21 +121,21 @@ const OPTIONS: IOptions = {
 };
 
 /**
- * Takes off all formats where a great many tags stand in them. Where a paragraph
- * ends within open formats a browser opens every one of them again in each block
- * after it, so a short text could make a page of millions of elements.
+ * Takes off all formats where they reach over very many tags. When a paragraph
+ * ends before its formats do, the page gets all of them anew in each block that
+ * follows, so that a short text could make millions of elements.
  */
 const withoutWideFormats = (clean: string): string => {
-  let open = 0;
-  let count = 0;
-  // In cleaned HTML every tag is closed, in order, and `<` begins nothing but a tag.
-  const bare = clean.replace(/<(\/?)([a-z0-9]+)[^>]*>/g, (tag, closes, name) => {
-    count += open;
+  let tags = 0;
+  let reach = 0;
+  // The cleaner has written an end for each start, and any other `<` as `&lt;`.
+  const bare = clean.replace(/<(\/?)([a-z0-9]+)[^>]*>/g, (tag, ends, name) => {
+    tags += 1;
     if (!formats.has(name)) return tag;
-    open += closes ? -1 : 1;
+    reach += ends ? tags : -tags;
     return '';
   });
-  return count > MAX_FORMATTED_TAGS ? bare : clean;
+  return reach > MAX_REACH ? bare : clean;
 };
 
 /**
@@ -144,16 +144,16 @@ const withoutWideFormats = (clean: string): string => {
  */
 export const sanitizeCustomHtml = (customHtml: string): string => {
   let depth = 0;
-  let deepest = 0;
+  let isRead = true;
   const clean = sanitizeHtml(customHtml, {
     ...OPTIONS,
     onOpenTag: () => {
       depth += 1;
-      deepest = Math.max(deepest, depth);
+      if (depth >= UNREADABLE_DEPTH) isRead = false;
     },
     onCloseTag: () => {
       depth -= 1;
     },
   });
-  return deepest < UNREADABLE_DEPTH ? withoutWideFormats(clean) : '';
+  return isRead ? withoutWideFormats(clean) : '';
 };
