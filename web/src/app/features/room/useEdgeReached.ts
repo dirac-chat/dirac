@@ -31,6 +31,8 @@ export const useEdgeReached = <P>(
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const current = answer?.params === params ? answer : undefined;
+  // What asks for more can do so before the answer is rendered.
+  const answeredRef = useRef<P>(undefined);
 
   useEffect(() => {
     if (!current || current.waited) return undefined;
@@ -41,12 +43,18 @@ export const useEdgeReached = <P>(
   /** Before a request: what to call when its answer says that there is no more. */
   const ask = useCallback(() => {
     const edge = outermostEvent(itemsRef.current, step);
-    return () => setAnswer({ params, edge, waited: false });
+    return () => {
+      answeredRef.current = params;
+      setAnswer({ params, edge, waited: false });
+    };
   }, [params, step]);
+  /** Whether there is nothing to ask for any more, known at once. */
+  const isAnswered = useCallback(() => answeredRef.current === params, [params]);
 
   return {
     answered: !!current,
     joined: !!current && (current.waited || current.edge !== outermostEvent(items, step)),
     ask,
+    isAnswered,
   };
 };

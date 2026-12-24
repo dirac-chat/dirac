@@ -1107,7 +1107,7 @@ export function RoomTimeline({
   // A timeline around an event says it reached the start only by what
   // loading older events answers: it has no item for the start.
   const olderSide = useEdgeReached(params, items, 1);
-  const askOldest = olderSide.ask;
+  const { ask: askOldest, isAnswered: isOldestKnown } = olderSide;
   const atRoomStart = reachedStart(items);
   const atStart = atRoomStart || olderSide.answered;
   // The same once the last older messages are here too. A room has the item
@@ -1740,7 +1740,7 @@ export function RoomTimeline({
   const loadOlder = useCallback(
     (force?: boolean) => {
       if (!force && rangeRef.current.start > PAGE_ROWS) return;
-      if (atStartRef.current || loadingBackRef.current) return;
+      if (atStartRef.current || isOldestKnown() || loadingBackRef.current) return;
       if (loadWaits(backFailureRef.current)) return;
       loadingBackRef.current = true;
       setLoadingBack(true);
@@ -1761,7 +1761,7 @@ export function RoomTimeline({
           setLoadingBack(false);
         });
     },
-    [command, params, loadWaits, failed, askOldest]
+    [command, params, loadWaits, failed, askOldest, isOldestKnown]
   );
   // The user asks for them again (`backFailedFor`): no wait.
   const retryOlder = useCallback(() => {
@@ -1845,14 +1845,13 @@ export function RoomTimeline({
 
   // Newer events, which only a timeline around an event lacks.
   const newerSide = useEdgeReached(params, items, -1);
-  const askNewest = newerSide.ask;
-  const endAnswered = live || newerSide.answered;
+  const { ask: askNewest, isAnswered: isNewestKnown } = newerSide;
   const atEnd = live || newerSide.joined;
   const loadingForwardRef = useRef<typeof params>(undefined);
 
   const loadNewer = useCallback(() => {
     if (rangeRef.current.end < allRowsRef.current.length - PAGE_ROWS) return;
-    if (endAnswered || loadingForwardRef.current === params) return;
+    if (live || isNewestKnown() || loadingForwardRef.current === params) return;
     if (loadWaits(forwardFailureRef.current)) return;
     loadingForwardRef.current = params;
     const noteEnd = askNewest();
@@ -1868,7 +1867,7 @@ export function RoomTimeline({
       .finally(() => {
         if (loadingForwardRef.current === params) loadingForwardRef.current = undefined;
       });
-  }, [endAnswered, command, params, loadWaits, failed, askNewest]);
+  }, [live, command, params, loadWaits, failed, askNewest, isNewestKnown]);
 
   const checkLoadOlder = useCallback(() => {
     const scroll = scrollRef.current;
