@@ -15,6 +15,23 @@ const TIDES = 'High tide is at noon';
 const REASON = 'The homeserver cannot be reached.';
 const NOT_FOUND = 'The message could not be found.';
 
+/** Rooms without a message box, and what stands in its place. */
+const BOXLESS = [
+  {
+    where: 'nobody may write',
+    details: {
+      ownPowerLevel: 0,
+      powerLevels: { users: {}, users_default: 0, events_default: 50 },
+    },
+    inItsPlace: 'You do not have permission to post in this room',
+  },
+  {
+    where: 'the room has moved',
+    summary: { tombstoned: true },
+    inItsPlace: 'This room has been replaced and is no longer active.',
+  },
+];
+
 await mainViewSuite((check) => {
   check('a reaction not given or not taken back says which, and why', { at }, async (view) => {
     const { timeline } = view;
@@ -97,21 +114,7 @@ await mainViewSuite((check) => {
     await view.sees(view.message('As I said then'));
   });
 
-  for (const { where, summary = {}, details = {}, inItsPlace } of [
-    {
-      where: 'nobody may write',
-      details: {
-        ownPowerLevel: 0,
-        powerLevels: { users: {}, users_default: 0, events_default: 50 },
-      },
-      inItsPlace: 'You do not have permission to post in this room',
-    },
-    {
-      where: 'the room has moved',
-      summary: { tombstoned: true },
-      inItsPlace: 'This room has been replaced and is no longer active.',
-    },
-  ]) {
+  for (const { where, summary = {}, details = {}, inItsPlace } of BOXLESS) {
     check(`it is told where ${where}, and in no other room`, { at }, async (view) => {
       const { page } = view;
       const notice = page.getByText(NOT_FOUND, { exact: true });
@@ -133,6 +136,48 @@ await mainViewSuite((check) => {
       await page.getByText(inItsPlace).waitFor();
       await page.waitForTimeout(300);
       assert.equal(await notice.count(), 0);
+    });
+  }
+
+  for (const { where, summary = {}, details = {}, inItsPlace } of BOXLESS) {
+    check(`a download is seen and stopped where ${where}`, { at }, async (view) => {
+      const { page } = view;
+      const stopped = [];
+      page.on('requestfailed', (request) => {
+        if (request.url().includes('/slow')) stopped.push(request.url());
+      });
+      // It takes as long as the check does.
+      await page.route('**/media/download/**/slow*', () => undefined);
+      await view.message(TIDES).waitFor();
+      const file = {
+        msgtype: 'm.file',
+        body: 'Tides.pdf',
+        url: 'mxc://example.org/slow',
+        info: {},
+      };
+      await view.world('push', HARBOR, {
+        id: '$file',
+        sender: ADA,
+        body: { t: 'message', eventType: 'm.room.message', content: file },
+      });
+      await view.world('change', HARBOR, summary, details);
+      await page.getByText(inItsPlace).waitFor();
+      const row = page.locator('[data-message-id="$file"]');
+      await row.getByRole('button', { name: 'Download', exact: true }).click();
+      const bar = page.getByText('Downloading Tides.pdf');
+      await view.sees(bar);
+      // It goes on in the next room, where it has one bar as well.
+      await view.openRoom('Trail Notes');
+      await view.composer.waitFor();
+      await view.sees(bar);
+      assert.equal(await bar.count(), 1);
+      await view.openRoom('Harbor Plans');
+      await page.getByText(inItsPlace).waitFor();
+      await view.sees(bar);
+      assert.deepEqual(stopped, []);
+      await view.button('Cancel download').click();
+      await bar.waitFor({ state: 'detached' });
+      await eventually(() => stopped.length, 1);
     });
   }
 

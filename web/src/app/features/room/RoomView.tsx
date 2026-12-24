@@ -6,6 +6,7 @@ import { ReactEditor } from 'slate-react';
 import { flushSync } from 'react-dom';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
+import { DownloadToasts } from './DownloadToasts';
 import { NoticeToasts } from './NoticeToasts';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { RoomTimeline, RoomTimelineHandle, TimelineLiveHandoff } from './RoomTimeline';
@@ -451,7 +452,12 @@ export function RoomView({
           </Box>
           <Box shrink="No" direction="Column" data-testid="room-composer">
             <div style={{ padding: `0 ${config.space.S400}` }}>
-              {!hasMessageBox && <NoticeToasts key={`notices ${roomId}`} alone />}
+              {!hasMessageBox && (
+                <>
+                  <DownloadToasts alone />
+                  <NoticeToasts key={roomId} alone />
+                </>
+              )}
               {room.tombstoned && (
                 <RoomTombstone key={roomId} roomId={roomId} replacementRoomId={room.successor} />
               )}

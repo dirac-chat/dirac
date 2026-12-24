@@ -142,7 +142,7 @@ export function NoticeToasts({ alone }: { alone?: boolean }) {
     // Only the notice that is new is announced, not those above it again.
     <Announced aria-atomic={false}>
       {notices.length > 0 && (
-        <div className={alone ? css.NoticesAlone : css.DownloadToasts}>
+        <div className={alone ? css.ToastsAlone : css.DownloadToasts}>
           {notices.map((notice) => (
             <NoticeToastBar key={notice.id} notice={notice} onDismiss={handleDismiss} />
           ))}
