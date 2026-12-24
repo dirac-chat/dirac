@@ -4,6 +4,11 @@
 //! question, comes to the front once, and goes with the answer; the app's
 //! window stays where it is.
 
+use std::{
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
 use tauri::{
     webview::NewWindowResponse, AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
@@ -18,22 +23,74 @@ const WIDTH: f64 = 440.0;
 const HEIGHT: f64 = 200.0;
 const HIGHEST: f64 = 640.0;
 
+/// Whether the window is there. One that closes is waited for before the next
+/// one opens, and a question asked meanwhile finds that one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Gone,
+    Opening,
+    There,
+    Closing,
+}
+
+static LIFE: Mutex<Life> = Mutex::new(Life::Gone);
+
+fn life() -> MutexGuard<'static, Life> {
+    LIFE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Opens it for a question asked just now, or brings it to the front.
 pub(crate) fn raise(app: &AppHandle) {
+    open_if_gone(app);
+    if *life() != Life::There {
+        return;
+    }
     if let Some(window) = app.get_webview_window(LABEL) {
         // One not measured yet shows once it is (`question_window_fits`).
         if window.is_visible().unwrap_or(false) {
             let _ = window.unminimize();
             let _ = window.set_focus();
         }
-        return;
+    }
+}
+
+fn open_if_gone(app: &AppHandle) {
+    {
+        let mut life = life();
+        if *life != Life::Gone {
+            return;
+        }
+        *life = Life::Opening;
     }
     let app = app.clone();
     // Made on another thread than the one that waits for its webview.
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Err(err) = open(&app) {
+    tauri::async_runtime::spawn_blocking(move || match open(&app) {
+        Ok(()) => {
+            *life() = Life::There;
+            // Named by its question, or closed if that was answered
+            // meanwhile.
+            questions::tell(&app);
+        }
+        Err(err) => {
+            *life() = Life::Gone;
             eprintln!("failed to open the small window: {err}");
         }
+    });
+}
+
+/// It was closed: the next one opens, if a question waits for it.
+fn closed(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // The app forgets it a moment after it says so.
+        for _ in 0..40 {
+            if app.get_webview_window(LABEL).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        *life() = Life::Gone;
+        questions::tell(&app);
     });
 }
 
@@ -80,14 +137,14 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
         }
     })?;
     let closing = app.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             questions::small_closed(&closing);
         }
+        WindowEvent::Destroyed => closed(&closing),
+        _ => {}
     });
-    // Named by its question, or closed if that was answered meanwhile.
-    questions::tell(app);
     Ok(())
 }
 
@@ -113,16 +170,29 @@ fn round_corners(window: &tauri::WebviewWindow) {
     }
 }
 
-/// Closes it once nothing is to show in it, and names it by what does, for
-/// the taskbar and screen readers. On the main thread.
+/// Closes it once nothing is to show in it; there while something is, and
+/// named by that for the taskbar and screen readers. On the main thread.
 pub(crate) fn keep(app: &AppHandle, title: Option<&str>) {
+    if title.is_some() {
+        open_if_gone(app);
+    }
+    if *life() != Life::There {
+        return;
+    }
     let Some(window) = app.get_webview_window(LABEL) else {
         return;
     };
-    let _ = match title {
-        Some(title) => window.set_title(title),
-        None => window.destroy(),
-    };
+    match title {
+        Some(title) => {
+            let _ = window.set_title(title);
+        }
+        None => {
+            *life() = Life::Closing;
+            if window.destroy().is_err() {
+                *life() = Life::There;
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

@@ -445,15 +445,13 @@ const inItsWindow = async () => {
   passed('offers it again at once, and a newer one in the same dialog');
 
   // The page stands still: the system's box asks, and an answer there is one.
-  await js(
-    `setTimeout(() => { const until = Date.now() + 25000; while (Date.now() < until); }, 300);`
-  );
-  await sleep(500);
+  const still = js('const until = Date.now() + 25000; while (Date.now() < until);');
+  await sleep(1_500);
   await choose(install('99.0.0'));
   await ui.box(available('99.0.0'), 15_000);
   shot('page-stands-still');
   await ui.answer(available('99.0.0'), false);
-  await eventually(() => js('return true'), { ...PATIENCE, what: 'the page to go on' });
+  await still;
   await sleep(1_000);
   await nothingShows(inWindow);
   await itemSays(install('99.0.0'), true);

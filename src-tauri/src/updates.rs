@@ -635,9 +635,12 @@ async fn install(app: &AppHandle, id: u64, update: Update) {
         Err(error) => {
             eprintln!("failed to install the update: {error}");
             change(app, Checks::install_failed);
-            // Where the update was asked for, or its progress still shows.
-            questions::close(app, id);
+            // Where the update was asked for: in place of its progress, if
+            // that still shows there.
             let views = questions::still_there(app, &asked_in);
+            if steps.restart_after_tell || questions::views(app, id) != views {
+                questions::close(app, id);
+            }
             let words = Words::tell(Kind::Warning, NOT_INSTALLED, reason(&error));
             if steps.restart_after_tell {
                 let told = questions::ask(app, words, &views, false);

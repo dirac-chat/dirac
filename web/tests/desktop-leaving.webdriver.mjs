@@ -140,15 +140,13 @@ try {
   passed('asks in its window the first time that is closed');
 
   // The page stands still.
-  await js(
-    `setTimeout(() => { const until = Date.now() + 20000; while (Date.now() < until); }, 300);`
-  );
-  await sleep(500);
+  const still = js('const until = Date.now() + 20000; while (Date.now() < until);');
+  await sleep(1_500);
   await close();
   await ui.box(CLOSING, 12_000);
   await ui.answer(CLOSING, false);
   assert.ok(windowUp());
-  await until(() => js('return true'), 'the page to go on');
+  await still;
   await nothingAsked();
   // It showed the question, and broke after that: closed again, it is asked anew.
   await close();
