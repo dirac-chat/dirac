@@ -884,7 +884,14 @@ async fn a_changed_count_takes_down_the_room_read_on_another_device_alone() {
     );
     let gone = taken_down(&ui, &n, from);
     assert_eq!(gone.len(), 1, "{gone:?}");
-    assert_eq!(gone[0]["unreadRooms"], json!([porch]), "{gone:?}");
+    // Other tests use the account too: their rooms may be unread.
+    let stay = gone[0]["unreadRooms"]
+        .as_array()
+        .expect("the rooms that stay");
+    assert!(stay.contains(&json!(porch)), "{gone:?}");
+    for read in [pantry, loft] {
+        assert!(!stay.contains(&json!(read)), "{read} was read: {gone:?}");
+    }
 
     ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
         .await;
