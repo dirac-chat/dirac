@@ -1,7 +1,8 @@
 //! Whether a message can be read when one of the requests before it fails:
 //! the room's members, their devices, the one-time keys of a device, the
 //! room key itself. The user writes in an encrypted room, which gets it ready
-//! ahead of the message as the app's composer does, while one of these is
+//! ahead of the message as the app's composer does, while one of these, or the
+//! sync that tells of the other person's new device, is
 //! refused, cut off, answered late or loses its answer on the way: once, until
 //! the message is sent, or for a while longer. The other person signed in on a
 //! device just before, so that each step is needed, and must read the message.
@@ -9,10 +10,13 @@
 //! `KEY_AHEAD_ROUNDS` (1) goes through every case so many times,
 //! `KEY_AHEAD_PAIRS` (3) says how many pairs of people do so at once, and
 //! `KEY_AHEAD_LONG=1` adds the failures that go on after the message was sent.
+//! `KEY_AHEAD_NEWS=1` goes only through those of the sync.
 //!
 //! Not covered: a homeserver that answers without the other person's own
 //! server. The message then goes after three tries, and a device not known by
-//! then cannot read it.
+//! then cannot read it. Nor a device that signs in while the sync goes on
+//! failing, less than a minute after its user was asked about: the next
+//! message after that minute can be read there.
 
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -37,6 +41,9 @@ const PATIENCE: Duration = Duration::from_secs(120);
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     None,
+    /// The sync's word that the person has a new device: lost while they sign
+    /// in, or until the message is sent.
+    News,
     Members,
     Devices,
     OneTimeKeys,
@@ -71,6 +78,14 @@ fn cases() -> VecDeque<Case> {
     use How::*;
     use Step::*;
     let mut cases = VecDeque::from([Case(None, Fails, Until::Once)]);
+    for until in [Until::Once, Until::Sent] {
+        for how in [Fails, CutOff, AnswerLost] {
+            cases.push_back(Case(News, how, until));
+        }
+    }
+    if number("KEY_AHEAD_NEWS", 0) > 0 {
+        return cases;
+    }
     let mut untils = vec![Until::Once, Until::Sent];
     if number("KEY_AHEAD_LONG", 0) > 0 {
         untils.push(Until::AfterSent);
@@ -96,6 +111,17 @@ struct Link {
     keyed: Arc<Mutex<BTreeSet<(String, String)>>>,
     /// The encrypted messages that went out.
     sent: usize,
+    news: Arc<Mutex<News>>,
+}
+
+/// The answers of the encryption sync that tell of the reader's devices.
+#[derive(Default)]
+struct News {
+    fails: Option<How>,
+    lost: usize,
+    told: usize,
+    /// How many of the sync's requests were answered.
+    answered: usize,
 }
 
 fn step_of(seen: &Seen<'_>, bob: &str) -> Option<Step> {
@@ -133,9 +159,48 @@ impl Link {
         Some(how)
     }
 
+    /// A request of the encryption sync, which fails before the homeserver
+    /// sees it, or loses its answer where that tells of `bob`.
+    fn sync(&mut self, bob: &str) -> Verdict {
+        let news = self.news.clone();
+        let fails = self.news.lock().unwrap().fails;
+        match fails {
+            Some(How::Fails) => {
+                news.lock().unwrap().lost += 1;
+                return Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "busy" }));
+            }
+            Some(How::CutOff) => {
+                news.lock().unwrap().lost += 1;
+                return Verdict::Drop;
+            }
+            _ => {}
+        }
+        let bob = bob.to_owned();
+        Verdict::Edit(Box::new(move |status, body| {
+            let mut news = news.lock().unwrap();
+            let changed = &body["extensions"]["e2ee"]["device_lists"]["changed"];
+            let tells = changed
+                .as_array()
+                .is_some_and(|all| all.contains(&json!(bob)));
+            if !tells || news.fails.is_none() {
+                news.told += usize::from(tells);
+                news.answered += usize::from(status == 200);
+                return (status, body);
+            }
+            news.lost += 1;
+            (
+                502,
+                json!({ "errcode": "M_UNKNOWN", "error": "Bad gateway" }),
+            )
+        }))
+    }
+
     fn verdict(&mut self, seen: &Seen<'_>, bob: &str) -> Verdict {
         if seen.method == "PUT" && seen.path.contains("/send/m.room.encrypted/") {
             self.sent += 1;
+        }
+        if seen.path.ends_with("/sync") && seen.body["conn_id"] == "encryption" {
+            return self.sync(bob);
         }
         let Some(step) = step_of(seen, bob) else {
             return Verdict::Forward;
@@ -221,6 +286,10 @@ async fn pair(
             link.fails = (step == Step::Devices).then_some((step, how, until));
             link.ends = None;
             link.failed = 0;
+            *link.news.lock().unwrap() = News {
+                fails: (step == Step::News).then_some(how),
+                ..News::default()
+            };
             link.sent
         };
         // Bob's device is new: Alice has to learn of it, and has no session
@@ -270,7 +339,12 @@ async fn pair(
             (r.keyed.get(&room_id)?["encrypted"] == true).then_some(())
         })
         .await;
-        if !matches!(step, Step::None | Step::Devices) {
+        // Bob is there and in the room: what tells of him gets through again,
+        // now or once the message is out.
+        if until == Until::Once {
+            link.lock().unwrap().news.lock().unwrap().fails = None;
+        }
+        if !matches!(step, Step::None | Step::News | Step::Devices) {
             link.lock().unwrap().fails = Some((step, how, until));
         }
 
@@ -335,6 +409,7 @@ async fn pair(
             }
             ui.pump_for(Duration::from_millis(20)).await;
         }
+        link.lock().unwrap().news.lock().unwrap().fails = None;
         let bob_timeline = bob_ui
             .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
             .await;
@@ -350,9 +425,13 @@ async fn pair(
             }
             bob_ui.pump_for(Duration::from_millis(50)).await;
         }
-        let failed = link.lock().unwrap().failed;
+        let (failed, told) = {
+            let link = link.lock().unwrap();
+            let news = link.news.lock().unwrap();
+            (link.failed + news.lost, news.told)
+        };
         let line = format!(
-            "KEY {n}-{round} {step:?} {how:?} {until:?}: failed {failed}, ready ahead {ready}, \
+            "KEY {n}-{round} {step:?} {how:?} {until:?}: failed {failed}, news {told}, ready ahead {ready}, \
              key ahead {ahead}, out {out:?} with the key {with_key}, read {read:?}; {answers:?}"
         );
         eprintln!("{line}");
@@ -373,6 +452,16 @@ async fn pair(
             .await;
         drop(bob_ui);
         bob_backend.shutdown().await;
+        // The next case is a failure of its own: the sync works again before
+        // Bob signs in on another device.
+        if step == Step::News {
+            let answered = || link.lock().unwrap().news.lock().unwrap().answered;
+            let (before, since) = (answered(), Instant::now());
+            while answered() == before {
+                assert!(since.elapsed() < PATIENCE, "the sync does not come back");
+                ui.pump_for(Duration::from_millis(50)).await;
+            }
+        }
         let _ = std::fs::remove_dir_all(&bob_dir);
     }
     drop(ui);

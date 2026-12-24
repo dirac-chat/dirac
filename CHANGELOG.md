@@ -214,6 +214,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When another person asks you to verify while you verify one of your own devices, you are asked about it afterwards. People you ignore are not asked about.
 - When signing in with a QR code fails on the device that scanned the code, the other device says so too. It could go on asking for a number that was no longer shown.
 - When the answer to setting up your message backup is lost, trying again finishes it. Dirac said that your account has a message backup already until you restarted it.
+- When someone signs in on a new device while your homeserver has trouble, your next messages can be read there too.
 
 ### Signing in
 
