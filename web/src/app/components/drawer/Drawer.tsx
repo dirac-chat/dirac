@@ -70,7 +70,7 @@ export function Drawer({
   toTheTop = false,
 }: DrawerProps) {
   const labelId = useId();
-  const focus = useSheetFocus(startAtFrame);
+  const focus = useSheetFocus(open, startAtFrame);
   const close = useCallback(() => {
     requestClose?.();
   }, [requestClose]);

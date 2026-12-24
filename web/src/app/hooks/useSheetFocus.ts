@@ -9,9 +9,14 @@ import { holdFocus, takesTyping, touchFocusUi } from '../utils/touchFocusGuard';
  * touch it leaves the focus in a text field, so that no keyboard opens or
  * closes, unless the view `covers` it.
  */
-export const useSheetFocus = (startAtFrame?: boolean, covers?: boolean) => {
+export const useSheetFocus = (open: boolean, startAtFrame?: boolean, covers?: boolean) => {
   const beforeRef = useRef<Element | null>(null);
   const frameRef = useRef<HTMLElement | null>(null);
+  // What opened it, before a field in it takes the focus: `onOpenAutoFocus`
+  // is not called then.
+  const wasOpen = useRef(false);
+  if (open && !wasOpen.current) beforeRef.current = document.activeElement;
+  wasOpen.current = open;
 
   const onOpenAutoFocus = useCallback(
     (event: Event) => {
@@ -32,7 +37,9 @@ export const useSheetFocus = (startAtFrame?: boolean, covers?: boolean) => {
 
   const onCloseAutoFocus = useCallback((event: Event) => {
     event.preventDefault();
-    const [frame, before] = [frameRef.current, beforeRef.current];
+    const { currentTarget } = event;
+    const frame = frameRef.current ?? (currentTarget instanceof HTMLElement ? currentTarget : null);
+    const before = beforeRef.current;
     frameRef.current = null;
     if (!frame) return;
     if (!touchFocusUi()) returnPlace(frame, before)?.focus();

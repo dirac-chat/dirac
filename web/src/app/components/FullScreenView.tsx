@@ -41,7 +41,7 @@ export function FullScreenView({
 }: FullScreenViewProps) {
   // On touch the view takes the focus from a text field behind it too, which
   // would keep a keyboard up or raise one on the next tap.
-  const focus = useSheetFocus(startAtFrame, true);
+  const focus = useSheetFocus(true, startAtFrame, true);
   useModalHistoryClose(scope, requestClose, manageHistory);
 
   return (

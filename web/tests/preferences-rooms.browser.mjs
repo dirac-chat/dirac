@@ -212,6 +212,30 @@ check(
   ['phone']
 );
 
+check(
+  'a sheet whose own field takes the focus gives it back too',
+  async (view) => {
+    const { page, settings, done } = await open(view, { at: 'settings=appearance' });
+    const zone = settings.getByRole('button', { name: /^Time zone: / });
+    const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+    const field = page.getByRole('textbox', { name: 'City or offset' });
+    for (const [choice, back] of [
+      ['', 'Time zone: Same as the system'],
+      ['Africa/Accra', 'Time zone: Africa/Accra'],
+    ]) {
+      await zone.tap();
+      await field.waitFor();
+      await eventually(focused, 'City or offset');
+      if (choice) await page.getByText(choice, { exact: true }).tap();
+      else await page.keyboard.press('Escape');
+      await field.waitFor({ state: 'detached' });
+      await eventually(focused, back);
+    }
+    await done();
+  },
+  ['phone']
+);
+
 check('a room opens on its first page, a phone on its menu', async (view) => {
   const { settings, heading, phone, done } = await open(view, { at: at(ASTRO, 'menu') });
   const menu = settings.getByRole('navigation', { name: 'Settings of Astrophotography' });
