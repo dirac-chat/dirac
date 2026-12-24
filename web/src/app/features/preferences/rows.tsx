@@ -109,6 +109,8 @@ type RowProps = {
   noteId?: string;
   /** Which of several alike it is, for the tests to tell. */
   name?: string;
+  /** It says nothing for as long as something else holds. */
+  off?: boolean;
 };
 
 export function Row({
@@ -122,6 +124,7 @@ export function Row({
   as: As = 'div',
   noteId,
   name,
+  off,
 }: RowProps) {
   const platform = usePlatform();
   const { ref, here } = useFound(s);
@@ -134,6 +137,7 @@ export function Row({
       data-setting={s}
       data-row={name}
       data-found={here || undefined}
+      data-off={off || undefined}
       ref={ref as React.RefObject<never>}
     >
       {before}
@@ -175,7 +179,7 @@ export function Toggle({
   onChange,
   disabled,
   ...row
-}: Omit<RowProps, 'children' | 'as' | 'noteId'> & {
+}: Omit<RowProps, 'children' | 'as' | 'noteId' | 'off'> & {
   value: boolean;
   onChange: (value: boolean) => void;
   disabled?: boolean;
@@ -193,7 +197,7 @@ export function Toggle({
     );
   }
   return (
-    <Row {...row} as="label" noteId={noteId}>
+    <Row {...row} as="label" noteId={noteId} off={disabled}>
       <Switch
         variant="Primary"
         aria-label={name}

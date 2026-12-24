@@ -27,22 +27,22 @@ Regular-message levels are set per room class. A room is a 1-to-1 chat when it i
 
 | Class | Key | Settings label | Default level |
 |---|---|---|---|
-| 1-to-1 chat | `dm` | 1-to-1 Chats | Notify Loud |
-| Encrypted 1-to-1 chat | `encrypted_dm` | 1-to-1 Chats (Encrypted) | Notify Loud |
-| Room | `room` | Rooms | Show Unread |
-| Encrypted room | `encrypted_room` | Rooms (Encrypted) | Show Unread |
+| 1-to-1 chat | `dm` | 1-to-1 Chats | Sound |
+| Encrypted 1-to-1 chat | `encrypted_dm` | 1-to-1 Chats (Encrypted) | Sound |
+| Room | `room` | Rooms | Unread |
+| Encrypted room | `encrypted_room` | Rooms (Encrypted) | Unread |
 
 ## Regular message levels
 
 | Level | Value | Room unread | Numbered badge | Ping | Bubbles up | System notification | Sound |
 |---|---|---|---|---|---|---|---|
-| Notify Loud | `notify_loud` | yes | yes | yes | yes | yes | yes |
-| Notify Silent | `notify_silent` | yes | yes | 1-to-1 chats only | yes | yes | no |
-| Show Unread | `show_unread` | yes | no | no | yes | no | no |
-| Ignore | `ignore` | yes | no | no | no | no | no |
+| Sound | `notify_loud` | yes | yes | yes | yes | yes | yes |
+| Silent | `notify_silent` | yes | yes | 1-to-1 chats only | yes | yes | no |
+| Unread | `show_unread` | yes | no | no | yes | no | no |
+| Nothing | `ignore` | yes | no | no | no | no | no |
 
 - "Bubbles up" means the room marks its parent spaces and the Home and Direct icons, and stays visible when its list section is collapsed.
-- Ignore keeps the unread marker on the room itself and nowhere else. It does not hide typing indicators, and mentions still break through.
+- Nothing keeps the unread marker on the room itself and nowhere else. It does not hide typing indicators, and mentions still break through.
 
 ## Special messages
 
@@ -50,12 +50,12 @@ A message is special when it matches at least one of these kinds.
 
 | Kind | Key | Trigger | Default level |
 |---|---|---|---|
-| Mention User ID | `user_mention` | `m.mentions.user_ids` contains the user's ID | Notify Loud |
-| Contains Displayname | `display_name` | The text contains the user's display name | Notify Loud |
-| Contains Username | `username` | The text contains the localpart of the user's ID | Notify Loud |
-| Mention @room | `room_mention` | `m.mentions.room` is `true` | Notify Silent |
-| Contains @room | `at_room` | The text contains `@room` | Notify Silent |
-| Keyword Matches | `keyword` | The text matches a configured keyword | Notify Silent |
+| Mention User ID | `user_mention` | `m.mentions.user_ids` contains the user's ID | Sound |
+| Contains Displayname | `display_name` | The text contains the user's display name | Sound |
+| Contains Username | `username` | The text contains the localpart of the user's ID | Sound |
+| Mention @room | `room_mention` | `m.mentions.room` is `true` | Silent |
+| Contains @room | `at_room` | The text contains `@room` | Silent |
+| Keyword Matches | `keyword` | The text matches a configured keyword | Silent |
 
 Both forms of `@room` count only when the sender may notify the whole room: the room's `notifications.room` power level, as the specification's `.m.rule.roomnotif` push rule asks. Until the room's power levels are known, nobody is.
 
@@ -63,19 +63,19 @@ Each kind has one of four levels.
 
 | Level | Value | Message highlight | Ping badge | Bubbles up | System notification | Sound |
 |---|---|---|---|---|---|---|
-| Notify Loud | `notify_loud` | yes | yes | yes | yes | yes |
-| Notify Silent | `notify_silent` | yes | yes | yes | yes | no |
-| Show Ping | `show_ping` | yes | yes | yes | no | no |
-| Disable | `disable` | no | no | no | no | no |
+| Sound | `notify_loud` | yes | yes | yes | yes | yes |
+| Silent | `notify_silent` | yes | yes | yes | yes | no |
+| Unread | `show_ping` | yes | yes | yes | no | no |
+| Nothing | `disable` | no | no | no | no | no |
 
 Rules:
 
-- A special match replaces the regular result, whatever the regular level is. A mention in an ignored room still pings.
-- When several kinds match, the strongest of their levels wins. The order is Disable, Show Ping, Notify Silent, Notify Loud.
-- When the result is Disable, the room itself is marked unread and nothing else happens. The message is not evaluated again as a regular message.
+- A special match replaces the regular result, whatever the regular level is. A mention in a room at Nothing still pings.
+- When several kinds match, the strongest of their levels wins. The order is Nothing, Unread, Silent, Sound.
+- When the result is Nothing, the room itself is marked unread and nothing else happens. The message is not evaluated again as a regular message.
 - `m.mentions` is authoritative for direct mentions when the event has it. An event without `m.mentions` counts as a direct mention only if its HTML body links to the user's ID with a `matrix.to` link outside reply quotations and code.
 - The display name is the user's name in that room. If the room has none, the global profile name is used.
-- A direct user-ID mention is always highlighted in the timeline, even at Disable. Timeline highlight does not depend on mute, focus or sound.
+- A direct user-ID mention is always highlighted in the timeline, even at Nothing. Timeline highlight does not depend on mute, focus or sound.
 
 ## Text matching
 
@@ -95,16 +95,16 @@ Each room has a notification menu with four controls.
 
 | Control | Options |
 |---|---|
-| Regular Messages | Default, Notify Loud, Notify Silent, Show Unread, Ignore |
-| @mentions & highlights | Default, Notify Loud, Notify Silent, Show Ping, Disable |
-| Suppress @room | toggle |
-| Mute Room | toggle |
+| Any message | Usual, Sound, Silent, Unread, Nothing |
+| Mentions and keywords | Usual, Sound, Silent, Unread, Nothing |
+| Let @room notify you | toggle, on by default |
+| Mute this room | toggle |
 
-- Regular Messages at Default inherits the global level of the room's class.
-- @mentions & highlights at Default inherits each kind's global level. Any other choice applies to every kind in that room.
-- Suppress @room ignores `room_mention` and `at_room` in that room. A message that matches nothing else is then handled as a regular message. Direct mentions, names and keywords are unaffected.
-- Mute Room overrides the other three controls.
-- A room whose controls are all Default has no stored override. An empty override is never stored.
+- Any message at Usual inherits the global level of the room's class.
+- Mentions and keywords at Usual inherits each kind's global level. Any other choice applies to every kind in that room.
+- Let @room notify you, turned off, ignores `room_mention` and `at_room` in that room. A message that matches nothing else is then handled as a regular message. Direct mentions, names and keywords are unaffected.
+- Mute this room overrides the other three controls.
+- A room whose controls are all at Usual, with @room on and the mute off, has no stored override. An empty override is never stored.
 - Overrides are stored per account on the device, under the local storage key `roomNotificationOverrides<userId>`.
 
 ## Muting
@@ -118,7 +118,7 @@ A muted room produces nothing:
 
 While a room is muted the other controls stay visible but disabled. Their selections are kept and apply again when the room is unmuted.
 
-Ignore and Mute differ. An ignored room keeps its own unread marker and mentions still break through. A muted room is fully silent.
+Nothing and Mute this room differ. A room at Nothing keeps its own unread marker and mentions still break through. A muted room is fully silent.
 
 ## Delivery
 
@@ -140,7 +140,7 @@ Details:
 - A new notification replaces the previous one. Clicking it opens the room at the message, in the account it was for.
 - In the Linux desktop app the app shows the system notification itself, under its own name, because WebKitGTK shows none of the page's (`src-tauri/src/linux_notifications.rs`). The page names only the event, or the account for invitations; the app shows nothing while the setting is off or for an event the backend did not announce, and writes the title and body itself, with the same words (`src-tauri/src/shell_notifications.rs`, which the Windows and macOS apps share). It keeps one notification per room and ten at most, over one connection to the notification server, each call with a five-second deadline. It closes a room's notification when the room is read or left, an account's when it signs out, all of them when the setting goes off, and at start what the last run left. The notification server's own sound is off: the page plays Dirac's. A click brings the window back, also from the tray, and opens the room at the message, in its account, or the account's invitations; under Wayland the window takes the focus only when the notification server hands over an activation token with the click.
 - The system notification itself is silent. Dirac plays its own sound.
-- In the Android app the app shows notifications itself, natively, for every signed-in account, also while the page does not run (`backend/host-tauri/src/notifier`, `src-tauri/plugins/tauri-plugin-notifier`). The page only tells it the device switches, which it keeps, and what is on screen; nothing is shown for the room in front, or for any room while the inbox's notifications are open, while the app is on screen. Each room has one conversation notification with its latest messages (sender and text, or "New message" when "Show Message Content" is off), each account's are grouped under a summary that names the account, and the room's count is the notification's number. On the lock screen it names only the room and how many messages are new. Invitations have one notification per account. Sounds come from Android's notification channels, which the user can tune: Direct messages, Mentions and keywords, Rooms, Silent messages (Notify Silent, and every message while "Notification Sound" is off), Invitations. An event is shown once, also across restarts and when both a push and the sync bring it (a ledger of event IDs in the app's private data, kept two weeks, forgotten with the account); one announced before it could be decrypted is replaced, silently, once its text is known, while its notification is still shown. A room read (here or elsewhere) or left closes its notification, and an announcement of an event the room held when it was read shows nothing. With more than one account signed in, each notification names its account (its display name, or its Matrix ID when two accounts share one). A tap opens the notification's account at the room and the message (`useSwitchAccount`), an account's group opens its Home and invitations its invitations, also when the tap started the app. Dirac asks for Android's permission once, the first time an account is open after sign-in; Settings shows the permission and the channels turned off in Android's settings, the "Show Message Content" switch, a test notification, and for each account whether its notifications arrive while Dirac is closed (its pusher).
+- In the Android app the app shows notifications itself, natively, for every signed-in account, also while the page does not run (`backend/host-tauri/src/notifier`, `src-tauri/plugins/tauri-plugin-notifier`). The page only tells it the device switches, which it keeps, and what is on screen; nothing is shown for the room in front, or for any room while the inbox's notifications are open, while the app is on screen. Each room has one conversation notification with its latest messages (sender and text, or "New message" when "Show Message Content" is off), each account's are grouped under a summary that names the account, and the room's count is the notification's number. On the lock screen it names only the room and how many messages are new. Invitations have one notification per account. Sounds come from Android's notification channels, which the user can tune: Direct messages, Mentions and keywords, Rooms, Silent messages (Silent, and every message while "Notification Sound" is off), Invitations. An event is shown once, also across restarts and when both a push and the sync bring it (a ledger of event IDs in the app's private data, kept two weeks, forgotten with the account); one announced before it could be decrypted is replaced, silently, once its text is known, while its notification is still shown. A room read (here or elsewhere) or left closes its notification, and an announcement of an event the room held when it was read shows nothing. With more than one account signed in, each notification names its account (its display name, or its Matrix ID when two accounts share one). A tap opens the notification's account at the room and the message (`useSwitchAccount`), an account's group opens its Home and invitations its invitations, also when the tap started the app. Dirac asks for Android's permission once, the first time an account is open after sign-in; Settings shows the permission and the channels turned off in Android's settings, the "Show Message Content" switch, a test notification, and for each account whether its notifications arrive while Dirac is closed (its pusher).
 - Invites are separate. A new invite shows an "Invitation" notification and plays the invite sound, subject only to the two device switches.
 - Email notifications are sent by the homeserver through an email pusher (`kind: email`, `app_id: m.email`). They follow the account's push rules, not the levels above.
 
@@ -178,14 +178,14 @@ A read shows at once and is written until the homeserver takes it. Where another
 A count is worked out against one view of the room: no sync is taken in while a count reads it, and what a count publishes is what it saw. Before the room list has loaded and every sync taken in so far is applied, only rooms a consumer asked for are counted.
 
 - A room the user marked as unread by hand counts as one message.
-- Muted rooms and rooms the user has not joined have no unread state. In a room set to Ignore, ordinary unread messages show in its own row only; anything that pings still counts and bubbles up.
+- Muted rooms and rooms the user has not joined have no unread state. In a room set to Nothing, ordinary unread messages show in its own row only; anything that pings still counts and bubbles up.
 
 Where the counts show:
 
 | Surface | Behavior |
 |---|---|
-| Room list item | Numbered badge when `highlight` is above zero or the regular level is Notify Loud or Notify Silent. Otherwise a dot. Highlight color when `highlight` is above zero. |
-| Spaces, Home, Direct | Sum over their rooms. A room contributes when `highlight` is above zero or its regular level is not Ignore. It adds its number only when it would show a numbered badge itself. |
+| Room list item | Numbered badge when `highlight` is above zero or the regular level is Sound or Silent. Otherwise a dot. Highlight color when `highlight` is above zero. |
+| Spaces, Home, Direct | Sum over their rooms. A room contributes when `highlight` is above zero or its regular level is not Nothing. It adds its number only when it would show a numbered badge itself. |
 | Collapsed sections | A room stays visible under the same condition as bubbling. |
 | Tab icon and desktop badge | Highlight dot when any room has a ping, neutral dot when any room is unread, plain icon otherwise. |
 | Inbox notifications page | Lists unread events whose outcome shows a badge. The homeserver's notification list supplies candidates only; every entry is classified locally. An entry is unread while the room's count has its message unread, or, for a message not held, while no receipt held reads it; one the homeserver's list says was read is read in the room's count too. |
@@ -221,14 +221,14 @@ The three Dirac-only controls are stored in the account data event `chat.dirac.r
 | `special` | `notify_loud`, `notify_silent`, `show_ping`, `disable` |
 | `suppress_at_room` | `true` only; omitted when off |
 
-- An absent room means every control is Default. A room with nothing set is left out, never stored empty.
+- An absent room means every control is Usual. A room with nothing set is left out, never stored empty.
 - There is no mute field and no version field.
 - On read, an unknown level string is treated as absent. A room whose value is not an object is dropped.
 - On write, the existing content is kept and only `rooms` is replaced. Unknown top-level fields survive.
 
 ### Mute push rule
 
-Mute Room is the standard Matrix mute rule, stored in `m.push_rules` under `global.override`.
+Mute this room is the standard Matrix mute rule, stored in `m.push_rules` under `global.override`.
 
 ```json
 {
@@ -272,7 +272,7 @@ A device has joined once the local storage key `roomNotificationsSyncJoined<user
 | has a picture | unset | empty, or equal to the account | adopt; with changes made before the gate opened, make them to it and push; set marker |
 | has a picture | unset | non-empty and different | pending join: ask the user |
 
-While a join is pending the device behaves exactly as if sync were off. The per-room menu shows "Applies to this device only" under Mute Room when sync is off or pending.
+While a join is pending the device behaves exactly as if sync were off. What the per-room menu says of Mute this room names this device when sync is off or pending.
 
 ### Prompts
 

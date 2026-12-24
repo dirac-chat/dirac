@@ -1,8 +1,9 @@
 import React, { CSSProperties, Fragment, useId } from 'react';
-import { Icon, Icons, Text } from 'folds';
+import { Icon, Text } from 'folds';
 import { RadioGroup, radioTab } from './controls';
-import { LEVELS, levelName } from './levels';
+import { LEVELS } from './levels';
 import type { Level } from './store';
+import { TABLE } from '../room-notifications/texts';
 import * as rows from './rows.css';
 import * as css from './levels.css';
 
@@ -14,43 +15,22 @@ export type GridLine<K extends string> = {
   note?: string;
   /** What is chosen; two while what the line joins is set apart. */
   value: Level[];
-  /** What holds while nothing is chosen in this line. */
-  usual?: Level;
 };
 
 /** What notifies, and how loudly: all of it readable at one look. */
 export function LevelGrid<K extends string>({
   lines,
-  withUsual,
-  disabled,
   onChange,
 }: {
   lines: GridLine<K>[];
-  /** Adds the column that leaves the choice to the account. */
-  withUsual?: boolean;
-  /** Shows what is chosen, without a say for as long as something else holds. */
-  disabled?: boolean;
-  onChange: (kind: K, level: Level | undefined) => void;
+  onChange: (kind: K, level: Level) => void;
 }) {
   const id = useId();
-  const columns = LEVELS.length + (withUsual ? 1 : 0);
   return (
-    <div
-      className={withUsual ? css.GridWithUsual : css.Grid}
-      style={{ '--levels': columns } as CSSProperties}
-      data-disabled={disabled || undefined}
-    >
+    <div className={css.Grid} style={{ '--levels': LEVELS.length } as CSSProperties}>
       <span className={css.GridCorner} />
-      {withUsual && (
-        <span className={css.GridHead} aria-hidden>
-          <Icon src={Icons.User} size="100" />
-          <Text as="span" size="T200">
-            Usual
-          </Text>
-        </span>
-      )}
-      {LEVELS.map(({ level, name, icon, note }) => (
-        <span key={level} className={css.GridHead} title={note} aria-hidden>
+      {LEVELS.map(({ level, name, icon }) => (
+        <span key={level} className={css.GridHead} aria-hidden>
           <Icon src={icon} size="100" />
           <Text as="span" size="T200">
             {name}
@@ -58,7 +38,6 @@ export function LevelGrid<K extends string>({
         </span>
       ))}
       {lines.map((line, at) => {
-        const usual = withUsual && line.value.length === 0;
         const noteId = line.note ? `${id}${line.kind}` : undefined;
         return (
           <Fragment key={line.kind}>
@@ -82,20 +61,6 @@ export function LevelGrid<K extends string>({
                   </Text>
                 )}
               </span>
-              {withUsual && (
-                <button
-                  type="button"
-                  role="radio"
-                  className={css.GridCell}
-                  aria-checked={usual}
-                  aria-label={line.usual ? `As usual, now ${levelName(line.usual)}` : 'As usual'}
-                  tabIndex={radioTab(!!usual)}
-                  disabled={disabled}
-                  onClick={() => !usual && onChange(line.kind, undefined)}
-                >
-                  <span className={css.Dot} />
-                </button>
-              )}
               {LEVELS.map(({ level, name }, index) => {
                 const chosen = line.value.includes(level);
                 const checked = chosen && line.value.length === 1;
@@ -107,10 +72,8 @@ export function LevelGrid<K extends string>({
                     className={css.GridCell}
                     aria-checked={checked}
                     data-half={(chosen && !checked) || undefined}
-                    data-usual={(usual && line.usual === level) || undefined}
                     aria-label={name}
-                    tabIndex={radioTab(checked, !usual && line.value.length !== 1, index)}
-                    disabled={disabled}
+                    tabIndex={radioTab(checked, line.value.length !== 1, index)}
                     onClick={() => !checked && onChange(line.kind, level)}
                   >
                     <span className={css.Dot} />
@@ -121,9 +84,19 @@ export function LevelGrid<K extends string>({
           </Fragment>
         );
       })}
-      <Text as="span" size="T200" priority="300" className={css.GridNote}>
-        With Mark, only the room list shows it.
-      </Text>
+      <div className={css.Legend}>
+        {LEVELS.map(({ level, name, icon }) => (
+          <Fragment key={level}>
+            <Icon src={icon} size="100" />
+            <Text as="span" size="T200">
+              {name}
+            </Text>
+            <Text as="span" size="T200" priority="300">
+              {TABLE[level]}
+            </Text>
+          </Fragment>
+        ))}
+      </div>
     </div>
   );
 }

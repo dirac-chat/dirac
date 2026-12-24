@@ -61,7 +61,7 @@ type RoomNotificationSyncProps = {
  *
  * Two transports, because only one of the four controls has a standard Matrix
  * shape: the three dirac-only levels ride in `chat.dirac.room_notifications`,
- * while `Mute Room` is the ordinary `override` push rule Element and Cinny
+ * while `Mute this room` is the ordinary `override` push rule Element and Cinny
  * write — so a mute made anywhere shows up everywhere, and the server's own
  * evaluation (email, `/sync` counts) agrees with it. All of the mechanism lives
  * in `AccountDataMirror`; this is the feature's config plus its wording. Mount

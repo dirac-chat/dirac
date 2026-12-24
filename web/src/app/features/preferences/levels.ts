@@ -6,12 +6,18 @@ import type {
 } from '../../notifications/types';
 import type { Level, LevelName, Levels } from './store';
 
-export const LEVELS: { level: Level; name: string; icon: IconSrc; note: string }[] = [
-  { level: 'sound', name: 'Sound', icon: Icons.BellRing, note: 'a notification with a sound' },
-  { level: 'silent', name: 'Silent', icon: Icons.Bell, note: 'a notification without a sound' },
-  { level: 'mark', name: 'Mark', icon: Icons.MessageUnread, note: 'only a mark in the list' },
-  { level: 'off', name: 'Nothing', icon: Icons.BellMute, note: 'nothing at all' },
+export const LEVELS: { level: Level; name: string; icon: IconSrc }[] = [
+  { level: 'sound', name: 'Sound', icon: Icons.BellRing },
+  { level: 'silent', name: 'Silent', icon: Icons.Bell },
+  { level: 'mark', name: 'Unread', icon: Icons.MessageUnread },
+  { level: 'off', name: 'Nothing', icon: Icons.BellMute },
 ];
+/** For what goes by the account's setting. */
+export const USUAL_ICON = Icons.User;
+export const MUTE_ICON = Icons.BellMute;
+export const AT_ROOM_ICON = Icons.BellPing;
+export const iconOf = (level: Level | undefined): IconSrc =>
+  LEVELS.find((one) => one.level === level)?.icon ?? USUAL_ICON;
 
 export const levelName = (level: Level): string =>
   LEVELS.find((one) => one.level === level)?.name ?? level;
@@ -93,4 +99,29 @@ export const ownWords = (own: RoomNotificationOverride): string | undefined => {
     own.suppressAtRoom && 'No @room',
   ].filter(Boolean);
   return words.length > 0 ? words.join(', ') : undefined;
+};
+
+/** What a room's own choice is about. */
+export type RoomKind = 'regular' | 'special';
+
+const SPECIAL_LINES: LineKind[] = ['mention', 'name', 'atRoom', 'keyword'];
+
+/**
+ * What the account has set for a kind of message in a room like this: one
+ * level, or several where what counts as a mention or keyword is set apart.
+ */
+export const usualLevels = (
+  kind: RoomKind,
+  levels: Levels,
+  { isDirect, encrypted }: { isDirect: boolean; encrypted: boolean },
+  atRoom: boolean
+): Level[] => {
+  if (kind === 'regular') {
+    if (isDirect) return [levels[encrypted ? 'levels.encryptedDm' : 'levels.dm']];
+    return [levels[encrypted ? 'levels.encryptedRoom' : 'levels.room']];
+  }
+  const all = SPECIAL_LINES.filter((line) => atRoom || line !== 'atRoom').flatMap((line) =>
+    lineLevels(levels, line)
+  );
+  return LEVELS.map(({ level }) => level).filter((level) => all.includes(level));
 };
