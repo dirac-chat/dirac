@@ -334,6 +334,9 @@ export class World {
   /** Whether what loading more brings waits for `bringLoaded`. */
   private loadedLate = false;
 
+  /** Changes of memberships that are not told yet (`lateMembers`). */
+  private untold?: (() => void)[];
+
   private readonly lateRows = new Map<string, number | null>();
 
   /** Commands refused until the suite says otherwise, with the error. */
@@ -1735,6 +1738,10 @@ export class World {
     changedBy: string,
     reason?: string
   ) {
+    if (this.untold) {
+      this.untold.push(() => this.setMembership(roomId, userId, membership, changedBy, reason));
+      return;
+    }
     const { members, reasons } = this.room(roomId);
     reasons[userId] = reason;
     const before = members.find((one) => one.userId === userId);
@@ -1745,6 +1752,17 @@ export class World {
       membershipTs: Date.now(),
     };
     this.setMembers(roomId, [...members.filter((one) => one !== before), changed]);
+  }
+
+  /** What becomes of a membership is told after the answer, once `bringMembers` is called. */
+  lateMembers() {
+    this.untold = [];
+  }
+
+  bringMembers() {
+    const told = this.untold;
+    this.untold = undefined;
+    told?.forEach((tell) => tell());
   }
 
   /** What the homeserver says when it is asked for someone's profile. */
@@ -2211,6 +2229,8 @@ export type WorldControl = Pick<
   | 'verify'
   | 'setMembers'
   | 'setMembership'
+  | 'lateMembers'
+  | 'bringMembers'
   | 'setProfile'
   | 'refuseProfile'
   | 'setVouch'
@@ -2288,6 +2308,8 @@ export const controlOf = (world: World): WorldControl => ({
   verify: world.verify.bind(world),
   setMembers: world.setMembers.bind(world),
   setMembership: world.setMembership.bind(world),
+  lateMembers: world.lateMembers.bind(world),
+  bringMembers: world.bringMembers.bind(world),
   setProfile: world.setProfile.bind(world),
   refuseProfile: world.refuseProfile.bind(world),
   setVouch: world.setVouch.bind(world),

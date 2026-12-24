@@ -340,20 +340,31 @@ await mainViewSuite((check) => {
         const { x, y, width, height } = await locator.boundingBox();
         await page.mouse.move(x + width - 8, y + height / 2);
       };
-      /** Presses twice, as fast as a hand does, whatever is there by then. */
-      const pressTwice = async () => {
-        for (const pause of [180, 0]) {
-          await page.mouse.down();
-          await page.mouse.up();
-          await page.waitForTimeout(pause);
-        }
-        await page.waitForTimeout(200);
-      };
+      /**
+       * Presses twice, as fast as a hand does. The page stands still as soon as
+       * the first press changed the buttons, longer than between two presses
+       * that are meant, so it is told of the second long after it was made.
+       */
       const twice = async (name) => {
         await act(name).waitFor();
         await page.waitForTimeout(700);
         await place(act(name));
-        await pressTwice();
+        await profile.evaluate((card, words) => {
+          const named = () =>
+            [...card.querySelectorAll('button')].some((one) => one.textContent === words);
+          const changes = new MutationObserver(() => {
+            if (named()) return;
+            changes.disconnect();
+            const until = performance.now() + 1200;
+            while (performance.now() < until);
+          });
+          changes.observe(card, { subtree: true, childList: true, characterData: true });
+        }, name);
+        const press = () => Promise.all([page.mouse.down(), page.mouse.up()]);
+        const first = press();
+        await page.waitForTimeout(180);
+        await Promise.all([first, press()]);
+        await page.waitForTimeout(200);
       };
       await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
       await view.button('Filter: Joined').click();
@@ -424,6 +435,51 @@ await mainViewSuite((check) => {
       );
       await page.keyboard.press('Escape');
       await profile.waitFor({ state: 'detached' });
+    }
+  );
+
+  check(
+    'what was done to somebody is not done again before the list tells of it',
+    { at },
+    async (view) => {
+      const { page } = view;
+      const profile = page.getByTestId('user-profile');
+      const act = (name) => profile.getByRole('button', { name, exact: true });
+      const times = async (method) => (await view.asked(method)).length;
+      await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
+      await view.button('Filter: Joined').click();
+      await view.choose('Left');
+      await row(view, 'Dov Ashby').click();
+      for (const [name, then, method] of [
+        ['Invite', 'Cancel invite', 'room.invite'],
+        ['Cancel invite', 'Invite', 'room.kick'],
+      ]) {
+        await act(name).waitFor();
+        await page.waitForTimeout(700);
+        await view.world('lateMembers');
+        await act(name).click();
+        await eventually(() => times(method), 1);
+        // Presses that are no double click, long after the answer. With `force`:
+        // a person does not wait until the button takes one.
+        await page.waitForTimeout(700);
+        await act(name).click({ force: true });
+        await page.waitForTimeout(700);
+        await act(name).click({ force: true });
+        assert.equal(await act(name).getAttribute('aria-busy'), 'true', `${name}: under way`);
+        assert.equal(await times(method), 1, `${name}: once`);
+        await view.world('bringMembers');
+        await act(then).waitFor();
+        assert.equal(await act(then).getAttribute('aria-busy'), null, `${then}: to be pressed`);
+      }
+      // One that failed can be tried again at once.
+      await page.waitForTimeout(700);
+      await view.world('refuseOnce', 'room.invite', 'The homeserver is busy', 'server');
+      await act('Invite').click();
+      await profile.getByRole('alert').getByText('The homeserver is busy').waitFor();
+      await page.waitForTimeout(600);
+      await act('Invite').click();
+      await act('Cancel invite').waitFor();
+      assert.equal(await times('room.invite'), 3);
     }
   );
 
