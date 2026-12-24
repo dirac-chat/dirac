@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
+import { apart } from './support/pressTwice.mjs';
 import { closeSettings, flipSetting, openSettings, settingRow } from './support/openSettings.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -1208,6 +1209,7 @@ const run = async (page) => {
     pins.locator(`[data-beside-row="${entryIds[index]}"]`).getByRole('button', { name: 'Unpin' });
   await unpinOf(HISTORY - 1).waitFor(PATIENCE);
   await unpinOf(HISTORY - 1).click();
+  await apart(page);
   await unpinOf(HISTORY - 2).click();
   /** @type {string[] | undefined} */
   let lastPins;
