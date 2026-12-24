@@ -51,18 +51,18 @@ const browser = engines[browserName]
 
 const leadingTo = (address) => `${elsewhere}/?to=${encodeURIComponent(address)}`;
 /** Waits until the client itself shows in `page`. */
-const shown = async (page) => {
-  await page.waitForFunction(
+const shown = (page) =>
+  page.waitForFunction(
     () => (document.getElementById('root')?.childElementCount ?? 0) > 0,
     null,
     PATIENCE
   );
-  // A click a test sends in a page's first moment is lost in WebKit now and
-  // then, whatever headers the page came with.
-  await page.waitForTimeout(1000);
-};
 /** Has `page` open `address` in a window it keeps as `held`: that window's page. */
 const openFrom = async (page, address) => {
+  // A click a test sends in a page's first moment, or as another window
+  // closes, is lost now and then, whatever headers the page came with.
+  await page.bringToFront();
+  await page.waitForTimeout(1000);
   await page.evaluate((to) => {
     document.addEventListener(
       'click',
@@ -95,7 +95,6 @@ const checks = {
     await shown(client);
     await site.waitForFunction(() => window.held.closed, null, PATIENCE);
     assert.equal(await client.evaluate(() => window.opener), null);
-    const before = client.url();
     await site.evaluate((to) => {
       try {
         window.held.location.href = to;
@@ -104,7 +103,7 @@ const checks = {
       }
     }, `${app}/#/register/`);
     await client.waitForTimeout(300);
-    assert.equal(client.url(), before);
+    assert.match(client.url(), /#\/login\//);
   },
 
   'a sign-in window comes back to the client and closes': async (context) => {
