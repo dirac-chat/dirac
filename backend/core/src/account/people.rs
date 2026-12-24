@@ -49,6 +49,8 @@ const AT_ONCE: usize = 8;
 const PROFILES: usize = 250;
 /// How many people are kept in memory over all rooms before all are let go.
 const MOST_KEPT: usize = 100_000;
+/// How many people someone mentioned are kept for one room.
+const MENTIONED_KEPT: usize = 2_000;
 
 /// Someone's name and picture in a room.
 #[derive(Debug, Default, PartialEq)]
@@ -117,6 +119,18 @@ fn raise(times: &mut HashMap<String, u64>, user_id: String, ts: u64) {
     *last = ts.max(*last);
 }
 
+/// Lets go of all but the `MENTIONED_KEPT` mentioned last, once there are
+/// twice as many: anyone can be mentioned, also who is in no room.
+fn trim_mentioned(times: &mut HashMap<String, u64>) {
+    if times.len() <= 2 * MENTIONED_KEPT {
+        return;
+    }
+    let mut latest: Vec<(u64, String)> = times.drain().map(|(id, ts)| (ts, id)).collect();
+    latest.sort_unstable_by(|a, b| b.cmp(a));
+    latest.truncate(MENTIONED_KEPT);
+    times.extend(latest.into_iter().map(|(ts, id)| (id, ts)));
+}
+
 impl Latest {
     /// Adds what an event says of who was active.
     fn note(&mut self, event: &str) {
@@ -168,6 +182,7 @@ impl Latest {
                     raise(&mut self.mentioned, user_id, ts);
                 }
             }
+            trim_mentioned(&mut self.mentioned);
         }
         raise(&mut self.wrote, said.sender, ts);
     }
@@ -575,6 +590,24 @@ mod tests {
     const ANN: &str = "@ann:example.org";
     const BO: &str = "@nightowl:example.org";
     const CY: &str = "@cy:example.org";
+
+    #[test]
+    fn the_people_mentioned_last_are_kept() {
+        let mut latest = Latest::default();
+        for ts in 0..10 {
+            let named: Vec<_> = (0..1_000)
+                .map(|n| format!("@u{ts}-{n}:example.org"))
+                .collect();
+            let content = json!({
+                "msgtype": "m.text", "body": "hi", "m.mentions": { "user_ids": named },
+            });
+            latest.note(event("m.room.message", ANN, ts, content).raw().json().get());
+        }
+        assert!(latest.mentioned.len() <= 2 * MENTIONED_KEPT);
+        assert_eq!(latest.mentioned["@u9-0:example.org"], 9);
+        assert_eq!(latest.mentioned["@u8-999:example.org"], 8);
+        assert_eq!(latest.wrote[ANN], 9);
+    }
 
     fn event(kind: &str, sender: &str, ts: u64, content: Value) -> TimelineEvent {
         let event = json!({
