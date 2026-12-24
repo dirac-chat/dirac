@@ -272,8 +272,11 @@ const answer = async (view, title, yes) => {
   await view.press(yes);
   await saysNothing(view, title);
 };
-/** Whether the app's window is on the screen. */
-const windowUp = () => ui.windows().includes('Dirac');
+/**
+ * Whether the app's window is on the screen. On Windows its update window has
+ * the same title, and is another program's.
+ */
+const windowUp = () => (onWindows ? windowsOf('Dirac') : ui.windows()).includes('Dirac');
 const hideWindow = async () => {
   await choose('Hide to Tray');
   await eventually(() => !windowUp() || undefined, { ...PATIENCE, what: 'the window to hide' });
