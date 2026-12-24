@@ -14246,11 +14246,26 @@ async fn an_edited_message_keeps_what_it_said_before() {
     .await;
     ui.request::<p::TimelineSend>(Some(&kim), send("who am I"))
         .await;
-    ui.wait(timeline, "the sender's name flagged", |r| {
+    ui.wait(timeline, "the message under the new name", |r| {
         messages(&r.list)
             .iter()
-            .find(|(item, body)| *body == "who am I" && item["senderNameAmbiguous"] == true)
-            .map(|_| ())
+            .any(|(_, body)| *body == "who am I")
+            .then_some(())
+    })
+    .await;
+    // The app takes a member's name and its flag from the member list.
+    let members = ui
+        .subscribe::<p::Members>(
+            Some(&kim),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(members, "the sender's name flagged", |r| {
+        let member = r.keyed.get(&kim)?;
+        (member["displayName"] == "@someone:example.org" && member["nameAmbiguous"] == true)
+            .then_some(())
     })
     .await;
 
