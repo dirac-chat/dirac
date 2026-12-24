@@ -937,7 +937,7 @@ impl Inner {
         &self,
         attempt: &Attempt,
         data: &[u8],
-        page: &str,
+        #[cfg_attr(target_family = "wasm", allow(unused_variables))] page: &str,
         conn: &Connection,
     ) -> std::result::Result<QrCodeSession, Failed> {
         let code = scanned(data, QrCodeIntent::Reciprocate)?;
