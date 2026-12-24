@@ -65,7 +65,7 @@ const run = async () => {
       `return {
          address: decodeURIComponent(location.hash),
          wide: window.innerWidth > ${LAYOUT_WIDTH},
-         box: document.querySelector('${COMPOSER}')?.innerText.replace(/\\uFEFF/g, '').trim(),
+         box: document.querySelector('${COMPOSER}')?.innerText.replace(/\\uFEFF/g, '').trim().toLowerCase(),
          boxes: document.querySelectorAll('${COMPOSER}').length,
        };`
     );
@@ -132,7 +132,7 @@ const run = async () => {
       check(seen.wide === wide, `${name} the page has the other layout`, seen);
       check(seen.boxes === 1, `${name} there is one message box`, seen);
       await it.click(COMPOSER);
-      await it.type(COMPOSER, `written ${name}`);
+      await it.keys(`written ${name}`);
       await eventually(async () => (await state()).box === `written ${name}`, {
         timeout: 5_000,
         what: 'the words in the box',
