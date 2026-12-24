@@ -5,11 +5,19 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import { ASSETS } from './release-assets.mjs';
-import { hostedDigest, releaseMarker, runPublication, verifyPublishedRelease } from './release-publication.mjs';
+import { hostedDigest, releaseMarker, runPublication, verifyPublishedRelease, withoutMentions } from './release-publication.mjs';
 
 const names = [...ASSETS.map(({ name }) => name), 'latest.json'];
 const commit = 'a'.repeat(40);
 const other = 'b'.repeat(40);
+
+test('nothing in the notes of a release mentions a GitHub account', () => {
+  assert.equal(withoutMentions('- Your name, @room and "@mentions + names", (@ada-l).'),
+    '- Your name, `@room` and "`@mentions` + names", (`@ada-l`).');
+  for (const kept of ['`@room` stays', 'a@example.org', 'https://example.org/@room', 'at 5 @ 6']) {
+    assert.equal(withoutMentions(kept), kept);
+  }
+});
 
 test('a public release must match its recorded commit, run, artifact and complete asset digests', () => {
   const assets = names.map((name) => ({ name, state: 'uploaded', size: 2, digest: `sha256:${'f'.repeat(64)}` }));
@@ -39,7 +47,7 @@ function publicationFixture(t) {
   const notesFile = join(cwd, 'notes.md');
   const output = join(cwd, 'output');
   mkdirSync(releaseDir);
-  writeFileSync(notesFile, 'Release notes\n');
+  writeFileSync(notesFile, 'Release notes for @room\n');
   for (const name of names) writeFileSync(join(releaseDir, name), name);
 
   let state = null;

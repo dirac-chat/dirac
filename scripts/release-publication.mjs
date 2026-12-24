@@ -120,6 +120,15 @@ export function releaseMarker({ commit, run, artifact, assets }) {
   return `<!-- dirac-release ${commit} ${run} ${artifact} ${assets} -->`;
 }
 
+/**
+ * Notes in which nothing is a mention. GitHub reads "@room" as the account of that name and
+ * lists its owner as a contributor to the release; in a code span it is text.
+ */
+export function withoutMentions(notes) {
+  return notes.split(/(`+[^`]*`+)/).map((part, index) => (index % 2 ? part
+    : part.replace(/(?<![\w`/])@[A-Za-z\d][\w:.-]*(?<![:.-])/g, '`$&`'))).join('');
+}
+
 export function verifyPublishedRelease(state, expected) {
   if (state?.draft !== false || state.prerelease !== false) throw new Error('Expected a published release');
   const marker = /^<!-- dirac-release ([a-f0-9]{40}) ([1-9]\d*) ([1-9]\d*) ([a-f0-9]{64}) -->$/
@@ -191,7 +200,7 @@ export async function runPublication([operation, dir, notes], env, exec = comman
   checkLatest(repository, tag, true, exec);
   const title = `Dirac ${tag}`;
   const bodyFile = join(env.RUNNER_TEMP, 'dirac-release-notes.md');
-  writeFileSync(bodyFile, `${readFileSync(notes, 'utf8').trimEnd()}\n\n${releaseMarker(expected)}\n`);
+  writeFileSync(bodyFile, `${withoutMentions(readFileSync(notes, 'utf8')).trimEnd()}\n\n${releaseMarker(expected)}\n`);
   if (!state) gh('create', tag, '--verify-tag', '--draft', '--title', title, '--notes-file', bodyFile);
   gh('upload', tag, '--clobber', ...expectedFiles.map((name) => join(dir, name)));
   state = readRelease(repository, tag, exec);
