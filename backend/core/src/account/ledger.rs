@@ -3135,9 +3135,26 @@ impl Book {
                     candidate.event = event;
                 }
             }
-            let Some(peeked) = peek(&candidate.event) else {
+            let Some(mut peeked) = peek(&candidate.event) else {
                 continue;
             };
+            // A deleted edit does not stay with what is kept: what names it may
+            // be unloaded or forgotten before the message is read.
+            let gone = |id: &EventId| scan.redacted.contains(id) || deleted(id);
+            let revision = candidate.revision.as_ref();
+            if revision
+                .and_then(|event| event.event_id())
+                .is_some_and(gone)
+            {
+                candidate.revision = None;
+            }
+            if Revision::bundled(&peeked).is_some_and(|edit| gone(&edit.id))
+                && let Ok(Some(event)) = cache.find_event(&id).await
+                && let Some(without) = peek(&event)
+            {
+                candidate.event = event;
+                peeked = without;
+            }
             if peeked.unsigned.redacted_because.is_some() {
                 continue;
             }
@@ -3167,8 +3184,8 @@ impl Book {
                 .map(|(_, revision)| revision);
             let in_memory = scan.revisions.get(&id).into_iter().flatten();
             // One deleted since stands no more, whichever copy still has it.
-            let standing = (in_memory.chain(&kept).chain(&bundled))
-                .filter(|revision| !scan.redacted.contains(&revision.id) && !deleted(&revision.id));
+            let standing =
+                (in_memory.chain(&kept).chain(&bundled)).filter(|revision| !gone(&revision.id));
             let revision = latest_revision(&peeked, standing);
             let Tallied::Counts(counts) = tally.event(&candidate.event, &peeked, revision) else {
                 continue;

@@ -1822,15 +1822,22 @@ async fn r5_redacting_an_unloaded_edit_takes_its_mention_back() {
 }
 
 /// An edit that added a mention to an unread message, deleted after a sync
-/// that left some out unloaded both, takes the mention back: whether the sync
-/// brings its redaction or a push or a fetch tells of it.
+/// that left some out unloaded both, takes the mention back for good: whether
+/// the sync brings its redaction or a push or a fetch tells of it, and whether
+/// the edit came by itself or bundled with the message.
 #[tokio::test]
 async fn r5_deleting_an_unloaded_edit_of_an_unread_message_takes_its_mention_back() {
-    for elsewhere in [false, true] {
+    for (elsewhere, bundled) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut lab = Lab::new().await;
-        let old = lab.message("$old");
+        let mut old = lab.message("$old");
         let edit = lab.edit("$edit", "$old");
-        lab.sync(vec![old, edit], (1, 0)).await;
+        let events = if bundled {
+            old["unsigned"] = json!({ "m.relations": { "m.replace": edit } });
+            vec![old]
+        } else {
+            vec![old, edit]
+        };
+        lab.sync(events, (1, 0)).await;
         assert_eq!(lab.count().await.counts.mentions, 1);
         let new = lab.message("$new");
         lab.sync_with(vec![new], (2, 0), Some("gap"), None).await;
@@ -1844,13 +1851,13 @@ async fn r5_deleting_an_unloaded_edit_of_an_unread_message_takes_its_mention_bac
             let redaction = lab.redaction("$unsaid", "$edit");
             lab.sync(vec![redaction], (2, 0)).await;
         }
-        let counting = lab.count().await;
-        assert_eq!(
-            counting.counts,
-            counts(2, 0),
-            "elsewhere: {elsewhere}, {:?}",
-            counting.entries
-        );
+        let case = format!("elsewhere: {elsewhere}, bundled: {bundled}");
+        assert_eq!(lab.count().await.counts, counts(2, 0), "{case}");
+        // Also once its redaction is not loaded any more.
+        let later = lab.message("$later");
+        lab.sync_with(vec![later], (3, 0), Some("gap-2"), None)
+            .await;
+        assert_eq!(lab.count().await.counts, counts(3, 0), "{case}, later");
     }
 }
 
