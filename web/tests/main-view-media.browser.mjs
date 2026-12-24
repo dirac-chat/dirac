@@ -357,8 +357,13 @@ await mainViewSuite((check) => {
     await view.page.keyboard.press('Escape');
     await over.getByText('Low tide at six.').waitFor({ state: 'detached' });
     await open('lost').click();
-    await open('lost').hover();
-    await over.getByText('Failed to load file!').waitFor();
+    // The hint comes to a pointer that enters the button, not to one that was there before it.
+    await eventually(async () => {
+      await view.page.mouse.move(5, 5);
+      await open('lost').hover();
+      await view.page.waitForTimeout(500);
+      return over.getByText('Failed to load file!').isVisible();
+    }, true);
     server.has('lost', Buffer.from('Found again.'), 'text/plain');
     await open('lost').click();
     await over.getByText('Found again.').waitFor();
