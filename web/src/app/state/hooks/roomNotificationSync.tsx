@@ -42,13 +42,6 @@ export const ROOM_NOTIFICATION_SYNC_COPY: SyncPromptCopy = {
     'replaces the settings on all your other devices, including which rooms are muted in ' +
     'other Matrix apps.',
   useRemoteLabel: 'Use account settings',
-  leaveTitle: 'Stop syncing on this device?',
-  leaveBody:
-    'Changes you make on this device will no longer reach your other devices, and changes made ' +
-    'elsewhere will not reach this one. Your other devices keep syncing with each other.',
-  startFreshLabel: 'Start fresh',
-  startFreshNote: 'clears this device’s custom room settings.',
-  keepCurrentLabel: 'Keep current settings',
 };
 
 type RoomNotificationSyncValue = {
@@ -94,8 +87,8 @@ type RoomNotificationSyncProps = {
 
 /**
  * Keeps the per-room notification overrides following the account, and exposes
- * the controller the settings tile, the per-room menu, and the startup join
- * prompt drive.
+ * the controller the settings, the per-room menu, and the startup join prompt
+ * drive.
  *
  * Two transports, because only one of the four controls has a standard Matrix
  * shape: the three dirac-only levels ride in `chat.dirac.room_notifications`,

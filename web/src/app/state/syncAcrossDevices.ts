@@ -3,8 +3,8 @@ import { MirrorCounts, SyncController } from './accountDataMirror';
 import { mediaAutoLoadPromptOpenAtom } from './firstRunPrompts';
 
 /**
- * Everything the shared "Sync Across Devices" tile and the startup join prompt
- * say, per feature. Held here rather than in the components so a feature's
+ * Everything the question which list to share says, at the start and in the
+ * settings, per feature. Held here rather than in the components so a feature's
  * sync module owns its own wording in one place.
  */
 export type SyncPromptCopy = {
@@ -12,7 +12,7 @@ export type SyncPromptCopy = {
   joinTitle: string;
   /**
    * Sentence placed ahead of the body when the prompt has to explain why it is
-   * asking at all — the startup prompt, and the settings tile while the device
+   * asking at all — the startup prompt, and the settings while the device
    * sits in `pending-join`.
    */
   joinLead: string;
@@ -24,15 +24,6 @@ export type SyncPromptCopy = {
   keepLocalNote: string;
   /** Label of the join prompt's primary (default) button. */
   useRemoteLabel: string;
-  /** Title of the leave ("turning sync off") prompt. */
-  leaveTitle: string;
-  leaveBody: string;
-  /** Label of the leave prompt's secondary button. */
-  startFreshLabel: string;
-  /** What that button will do, spelled out under the body. */
-  startFreshNote: string;
-  /** Label of the leave prompt's primary (default) button. */
-  keepCurrentLabel: string;
 };
 
 export type SyncJoinPromptEntry = {

@@ -283,12 +283,10 @@ The account wins by default, but never silently. The switch never changes on its
 |---|---|---|---|
 | "Sync room notification settings?" | Turning sync on, unless there is nothing to lose | "Use account settings" | "Keep this device's settings" |
 | Same, opening with "This device's room notification settings differ from your account's." | At startup while a join is pending | "Use account settings" | "Keep this device's settings" |
-| "Stop syncing on this device?" | Always when turning sync off | "Keep current settings" | "Start fresh" |
 
 - There is nothing to lose when the account was never seeded, the device has no overrides, or both sides are equal.
 - The join prompt states how many rooms have custom settings on the device and on the account.
 - "Keep this device's settings" replaces the settings on all other devices, including which rooms are muted in other Matrix apps. It needs the network. On failure the prompt shows "Couldn't reach your homeserver." and sync stays off.
-- "Start fresh" clears this device's custom room settings. Turning sync off never changes the account.
 - The choice applies to the account as it is when the button is pressed.
 - Dismissing the startup prompt lasts for the session. It returns on the next launch and the device stays unsynced meanwhile.
 - First-run prompts never stack. The order is media auto-load, then sync join, then encrypted link previews.
@@ -299,5 +297,5 @@ The account wins by default, but never silently. The switch never changes on its
 - Overrides for rooms the user has left or forgotten stay in the map.
 - An override for a room the device does not know yet applies when the room appears.
 - Two devices changing overrides at the same moment: the last writer wins. The account data event is always written as a whole map.
-- Turning sync off, or choosing a side in the join prompt, ends the record of an unsent change.
+- Choosing a side in the join prompt ends the record of an unsent change.
 - A muted room's stored selections for the other controls are kept on the account while it is muted.

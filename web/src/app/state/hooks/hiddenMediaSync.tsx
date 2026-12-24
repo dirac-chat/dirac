@@ -22,13 +22,6 @@ export const HIDDEN_MEDIA_SYNC_COPY: SyncPromptCopy = {
   keepLocalLabel: 'Keep this device’s lists',
   keepLocalNote: 'replaces the hidden media lists on all your other devices.',
   useRemoteLabel: 'Use account lists',
-  leaveTitle: 'Stop syncing on this device?',
-  leaveBody:
-    'Changes you make on this device will no longer reach your other devices, and changes made ' +
-    'elsewhere will not reach this one. Your other devices keep syncing with each other.',
-  startFreshLabel: 'Start fresh',
-  startFreshNote: 'clears this device’s hidden media lists.',
-  keepCurrentLabel: 'Keep current lists',
 };
 
 const HiddenMediaSyncContext = createContext<SyncController | null>(null);
@@ -53,8 +46,8 @@ type HiddenMediaSyncProps = {
  * Keeps the synced hidden-media lists — the per-user media filter and the
  * per-room media auto-load switch — following the account through the
  * `chat.dirac.hidden_media` account data event (the backend's `accountData`
- * stream and `account.setData`), and exposes the controller the settings tile
- * and the startup join prompt drive.
+ * stream and `account.setData`), and exposes the controller the settings and
+ * the startup join prompt drive.
  *
  * All of the mechanism (server-truth gate, dirty flag, echo suppression,
  * offline retry, the startup decision table) lives in `AccountDataMirror`;
