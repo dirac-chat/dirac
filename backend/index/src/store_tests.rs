@@ -501,6 +501,26 @@ fn history_that_comes_later_still_sorts_by_time() {
     }
 }
 
+/// Any number of messages can say the same time, also the last there is.
+#[test]
+fn messages_of_the_same_time_all_find_a_place() {
+    let mut index = Index::in_memory().unwrap();
+    let ends = (1 << 53) - 1;
+    for (room, ts) in [(ROOM, 7), (ROOM, ends)] {
+        let same = |i: u32| Change::Message(message(&format!("${ts}-{i}"), room, BOB, ts, "tea"));
+        apply(&mut index, (0..10_000).map(same).collect());
+    }
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$old", OTHER, ALICE, 5, "lighthouse")),
+            Change::Message(message("$new", OTHER, ALICE, 5_000, "lighthouse")),
+        ],
+    );
+    assert_eq!(index.count(&filter("tea")).unwrap(), 20_000);
+    assert_eq!(find(&index, filter("lighthouse")), ids(&["$new", "$old"]));
+}
+
 #[test]
 fn called_off_pages_and_left_rooms_write_nothing() {
     let mut index = Index::in_memory().unwrap();

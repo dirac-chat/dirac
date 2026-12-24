@@ -2065,19 +2065,40 @@ fn parse_cursor(cursor: &str) -> Option<(u64, i64)> {
 const ID_SLOTS: u32 = 12;
 
 /// A free id for a message sent at `ts`, in the order of the timestamps.
-/// Timestamps past 2^51 ms (some 71,000 years) share the last ids.
+/// Timestamps past 2^51 ms (some 71,000 years) share the last ids, and once
+/// those are taken the ones before them.
 fn message_id(tx: &Transaction<'_>, ts: u64) -> Result<i64> {
+    const SLOTS: i64 = 1 << ID_SLOTS;
     let base = (ts.min((1 << (63 - ID_SLOTS)) - 1) << ID_SLOTS) as i64;
-    let mut id: i64 = tx
-        .prepare_cached(
-            "SELECT COALESCE(MAX(id) + 1, ?1) FROM messages WHERE id >= ?1 AND id < ?1 + ?2",
-        )?
-        .query_row(params![base, 1i64 << ID_SLOTS], |r| r.get(0))?;
-    let mut taken = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)")?;
-    while taken.query_row([id], |r| r.get::<_, bool>(0))? {
-        id += 1;
+    let mut held =
+        tx.prepare_cached("SELECT MIN(id), MAX(id) FROM messages WHERE id >= ?1 AND id <= ?2")?;
+    let mut held = |start: i64| {
+        held.query_row(params![start, start + (SLOTS - 1)], |r| {
+            Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?))
+        })
+    };
+    // A millisecond at a time: from the last id taken in it on.
+    let mut start = base;
+    loop {
+        match held(start)?.1 {
+            None => return Ok(start),
+            Some(last) if last < start + (SLOTS - 1) => return Ok(last + 1),
+            Some(_) => {}
+        }
+        match start.checked_add(SLOTS) {
+            Some(next) => start = next,
+            None => break,
+        }
     }
-    Ok(id)
+    // Nothing is free up to the end.
+    let mut start = base;
+    loop {
+        match held(start)?.0 {
+            None => return Ok(start + (SLOTS - 1)),
+            Some(first) if first > start => return Ok(first - 1),
+            Some(_) => start -= SLOTS,
+        }
+    }
 }
 
 fn sealed_row(r: &rusqlite::Row<'_>) -> Result<Sealed> {
