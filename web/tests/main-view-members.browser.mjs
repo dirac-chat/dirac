@@ -743,10 +743,27 @@ await mainViewSuite((check) => {
       ]);
       await page.getByText('302 Members').waitFor();
       await view.sees(page.getByText('Guest 001', { exact: true }));
+      // What is scrolled away changes no row: one that does moves all below it,
+      // and a scroll in WebKit stops there.
+      const height = () =>
+        page
+          .locator('[data-index]')
+          .first()
+          .evaluate((one) => one.parentElement.offsetHeight);
+      const before = await height();
       const box = await view.button('Guest 001').boundingBox();
       await page.mouse.move(box.x + 20, box.y + 10);
+      // Slowly at first: every row above comes to be left out at some time.
+      for (let step = 0; step < 12; step += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await page.mouse.wheel(0, 80);
+        // eslint-disable-next-line no-await-in-loop
+        await page.waitForTimeout(50);
+      }
+      assert.equal(await height(), before, 'as high as before');
       await page.mouse.wheel(0, 20_000);
       await view.sees(page.getByText('Guest 300', { exact: true }));
+      assert.equal(await height(), before, 'as high as before');
       await view.button('Scroll to Top').click();
       await view.sees(page.getByText('Guest 001', { exact: true }));
     }
