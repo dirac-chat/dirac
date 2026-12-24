@@ -34,6 +34,15 @@ test('the number of flakes goes by the window, and has a limit', () => {
   assert.ok(fall.wanted(1) >= 200, 'plenty on a phone too');
 });
 
+test('in a window of another size the snow is all over it at once', () => {
+  const { fall } = snowfall();
+  while (fall.count < 400) fall.add(true);
+  fall.resize(2560, 1440);
+  assert.ok(all(fall).some((index) => fall.x[index] > 2400 && fall.y[index] > 700));
+  fall.resize(800, 400);
+  assert.ok(all(fall).every((index) => fall.x[index] < 900 && fall.y[index] <= 400));
+});
+
 test('there are never more flakes than were asked for', () => {
   const { fall } = snowfall(50);
   for (let count = 0; count < 80; count += 1) fall.add();
@@ -88,12 +97,12 @@ test('only what falls in the middle lies down, and behind words flakes are gone'
   });
   assert.ok(landed.length > 100);
   assert.ok(landed.every((size) => size > 1 && size < 7));
-  all(fall)
-    .filter((index) => fall.depth[index] !== NEAR)
-    .forEach((index) => {
-      if (fall.x[index] < 600 && fall.y[index] > 60) assert.ok(fall.shown[index] < 0.1);
-      if (fall.x[index] > 680 && fall.y[index] > 60) assert.ok(fall.shown[index] > 0.9);
-    });
+  all(fall).forEach((index) => {
+    // The large ones in front fade more slowly.
+    const from = fall.depth[index] === NEAR ? 200 : 60;
+    if (fall.x[index] < 590 && fall.y[index] > from) assert.ok(fall.shown[index] < 0.15);
+    if (fall.x[index] > 690 && fall.y[index] > from) assert.ok(fall.shown[index] > 0.85);
+  });
 });
 
 test('more of them come down where fewer words stand', () => {

@@ -18,7 +18,15 @@ const end = () => {
 };
 const begin = (since: boolean) => {
   const root = document.getElementById('root');
-  if (root) scene = new Scene(root, { since, still: still.matches, sparing });
+  if (!root) return;
+  try {
+    // The suites run where little can be spared, and look at what others see.
+    const steady = 'steadySnow' in window;
+    scene = new Scene(root, { since, still: still.matches, sparing, steady, onFault: end });
+  } catch (error) {
+    // The app does without it.
+    window.reportError(error);
+  }
 };
 
 const onMotion = () => {

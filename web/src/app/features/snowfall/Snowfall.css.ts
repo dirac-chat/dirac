@@ -18,7 +18,11 @@ const layer = {
   // Where the system sets the colors there is none.
   '@media': { '(forced-colors: active)': { display: 'none' } },
 } as const;
-export const Canvas = style({ ...layer, display: 'block' });
+export const Canvas = style({
+  ...layer,
+  display: 'block',
+  selectors: { '&[hidden]': { display: 'none' } },
+});
 export const Sheet = style({ ...layer, overflow: 'visible' });
 /** On a card, whose color would hide it. */
 export const Upon = style({ zIndex: 0 });
@@ -37,8 +41,8 @@ export const Heap = style({
   transition: 'opacity 500ms ease',
   '@media': { [moving]: { animation: `${come} 700ms ease-out` } },
   selectors: {
-    // Words are over it now.
-    '&[data-dim]': { opacity: 0.32 },
+    // Words are over it now, and stay as easy to read.
+    '&[data-dim]': { opacity: 0 },
   },
 });
 export const Back = style({});

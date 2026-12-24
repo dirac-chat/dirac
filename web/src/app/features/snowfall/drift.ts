@@ -92,6 +92,7 @@ export class Drift {
   /**
    * Gives the edge another size. `shift` is how far its left end moved to the
    * right; the snow stays where it lies, and what lost its ground comes loose.
+   * Where the edge is new it lies as high as on the rest.
    */
   fit(edge: Shape, shift = 0): Crumb[] {
     const same =
@@ -125,6 +126,7 @@ export class Drift {
       limit[index] = Math.max(0, room);
     }
     const before = this.high;
+    const { mass, room: held } = this;
     const high = new Float32Array(count);
     const crumbs: Crumb[] = [];
     const moved = Math.round(shift / STEP);
@@ -138,6 +140,12 @@ export class Drift {
           crumbs.push({ x: to * STEP, up: before[index] / 2, size: Math.min(PIECE, fallen) });
           fallen = 0;
         }
+      }
+    }
+    if (mass > 0 && held > 0) {
+      const full = Math.min(1, mass / held);
+      for (let index = 0; index < count; index += 1) {
+        if (index + moved < 0 || index + moved >= before.length) high[index] = limit[index] * full;
       }
     }
     this.high = high;

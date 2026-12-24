@@ -10,7 +10,7 @@ export const NEAR = 2;
 export type Ground = {
   /** Takes a flake that comes down at `x` from `above` to `y`, or lets it pass. */
   takes: (x: number, above: number, y: number, size: number) => boolean;
-  /** Whether words stand there: snow behind them is fainter. */
+  /** Whether words stand there: no snow is seen behind them. */
   quiet: (x: number, y: number) => boolean;
 };
 
@@ -27,6 +27,11 @@ export const STRIP = 32;
 /** How much of the wind each depth takes, and how soon. */
 const PULL = [0.45, 0.85, 1.25];
 const REACTS = [0.9, 1.5, 1.1];
+
+/** Of so many flakes one looks for words in each step. */
+const TURNS = 2;
+/** How quickly each depth fades as it comes behind words, in shares a second. */
+const FADES = [7, 7, 2.5];
 
 /** The falling snow: a set number of flakes that begin again above once they are gone. */
 export class Fall {
@@ -72,6 +77,9 @@ export class Fall {
 
   private height = 1;
 
+  /** Whose turn it is to look for words. */
+  private turn = 0;
+
   private readonly most: number;
 
   private readonly chance: Chance;
@@ -103,7 +111,12 @@ export class Fall {
     return Math.min(this.most, Math.round(Math.max(LEAST, ALL * area) * share));
   }
 
+  /** The window has another size: the snow is all over it at once. */
   resize(width: number, height: number) {
+    for (let index = 0; index < this.count; index += 1) {
+      this.x[index] *= width / this.width;
+      this.y[index] *= height / this.height;
+    }
     this.width = width;
     this.height = height;
   }
@@ -189,7 +202,8 @@ export class Fall {
 
   step(seconds: number, weather: Weather, pushes: Push[], wanted: number, ground: Ground) {
     const calm = Math.exp(-seconds * 1.7);
-    const fade = Math.min(1, seconds * 7);
+    const fades = FADES.map((rate) => Math.min(1, seconds * rate * TURNS));
+    this.turn = (this.turn + 1) % TURNS;
     for (let index = this.count - 1; index >= 0; index -= 1) {
       const depth = this.depth[index];
       const size = this.size[index];
@@ -218,8 +232,10 @@ export class Fall {
       else if (x > this.width + 90) x -= this.width + 180;
       this.x[index] = x;
       this.y[index] = Math.max(-140, y);
-      const seen = depth !== NEAR && ground.quiet(x, y) ? 0 : 1;
-      this.shown[index] += (seen - this.shown[index]) * fade;
+      if (index % TURNS === this.turn) {
+        const seen = ground.quiet(x, y) ? 0 : 1;
+        this.shown[index] += (seen - this.shown[index]) * fades[depth];
+      }
       const landed = depth === MIDDLE && y > from && ground.takes(x, from, y, size);
       if (landed || y > this.height + size + 4) {
         if (this.count > wanted) this.drop(index);

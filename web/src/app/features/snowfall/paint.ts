@@ -1,4 +1,4 @@
-import { FAR, Fall, MIDDLE } from './fall';
+import { FAR, Fall, MIDDLE, NEAR } from './fall';
 import { Box } from './panels';
 import { Powder } from './powder';
 
@@ -17,10 +17,11 @@ type Look = {
   strength: [far: number, middle: number, near: number];
 };
 /**
- * What is left of a crystal behind words. Of a round flake nothing is: it
- * could pass for a dot or an accent there.
+ * What is left behind words of the large soft flakes in front, for words to
+ * stay as easy to read. Of the others nothing is: a round one could pass for
+ * a dot or an accent.
  */
-const CRYSTAL_BEHIND_WORDS = 0.22;
+const SOFT_BEHIND_WORDS = 0.3;
 
 const DARK: Look = {
   middle: [
@@ -168,9 +169,9 @@ export class Flakes {
       const reach = size * 1.5 + 2;
       if (x > -reach && y > -reach && x < width + reach && y < height + reach) {
         const depth = fall.depth[index];
-        const least = fall.crystal[index] ? CRYSTAL_BEHIND_WORDS : 0;
-        const quiet = least + (1 - least) * fall.shown[index];
-        ctx.globalAlpha = strength * look.strength[depth] * quiet;
+        const least = depth === NEAR ? SOFT_BEHIND_WORDS : 0;
+        const seen = least + (1 - least) * fall.shown[index];
+        ctx.globalAlpha = strength * look.strength[depth] * seen;
         if (depth === FAR) round(0, x, y, size * 1.45);
         else if (depth === MIDDLE && !fall.crystal[index]) round(ROUND * 2 + 2, x, y, size * 1.35);
         else if (depth === MIDDLE) {

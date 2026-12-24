@@ -5,7 +5,7 @@ import { Fall, Ground, Push, STRIP } from './fall';
 import { Heap, make } from './heap';
 import { Flakes } from './paint';
 import { Panes } from './panes';
-import { Box, findClear, findPanels } from './panels';
+import { Box, Panel, findClear, findPanels } from './panels';
 import { Pace } from './pace';
 import { Powder } from './powder';
 import { Scroller } from './scroller';
@@ -26,10 +26,15 @@ const IDLE_MS = 5 * 60_000;
 const LOOK_MS = 260;
 /** And in proportion to what a look costs here. */
 const LOOK_SHARE = 30;
-/** How long scrolling has to rest before the edges are measured again. */
+/** How long nothing has to scroll before the edges are measured again. */
 const RESTS_MS = 180;
+/** If a frame takes longer than this while something scrolls, the snow is in the way for a while. */
+const STRAINED_MS = 11;
+const STRAINED_FOR_MS = 60_000;
 /** How long the last snow takes to go once it is turned off. */
 const MELT_S = 4.5;
+/** Falling snow as faint as this is not seen any more. */
+const LEAST_SEEN = 0.02;
 /** Sending a message stirs the snow on the box it came from if it shows this soon. */
 const SENT_MS = 1500;
 
@@ -44,13 +49,17 @@ const fills = (element: Element, share: number, view: Box): boolean => {
 };
 
 /** A call with a picture, or a picture that fills the window. */
-const isTaken = (view: Box): boolean =>
-  Array.from(document.querySelectorAll('iframe, video, [data-mobile-fullscreen]')).some(
-    (element) => !element.closest('[data-item-id]') && fills(element, 0.3, view)
-  ) ||
-  Array.from(document.querySelectorAll('#portalContainer > * :is(img, video, canvas)')).some(
-    (picture) => fills(picture, 0.2, view)
+const isTaken = (view: Box): boolean => {
+  const named = (name: string) => Array.from(document.getElementsByTagName(name));
+  const over = document.getElementById('portalContainer');
+  return (
+    [...named('iframe'), ...named('video')].some(
+      (element) => !element.closest('[data-item-id]') && fills(element, 0.3, view)
+    ) ||
+    (!!over?.childElementCount &&
+      Array.from(over.querySelectorAll('img, video, canvas')).some((one) => fills(one, 0.2, view)))
   );
+};
 
 const isTimeline = (content: Element): boolean => !!content.parentElement?.matches(TIMELINE);
 
@@ -61,6 +70,10 @@ export type SceneOptions = {
   still: boolean;
   /** A phone, or running on a battery: less of it. */
   sparing: boolean;
+  /** However little the machine has to spare. */
+  steady: boolean;
+  /** Something went wrong in it: it has to be ended. */
+  onFault: () => void;
 };
 
 type Pointer = { x: number; y: number; at: number; vx: number; vy: number };
@@ -117,13 +130,21 @@ export class Scene implements Ground {
 
   private frame?: number;
 
+  /** Between two frames it sleeps for so long that the browser does nothing for it. */
+  private sleep?: number;
+
   /** When the last frame was drawn; none was since it began to run. */
   private last?: number;
 
+  private frames = 0;
+
+  /** When the frame began that is timed as a whole. */
+  private timed?: number;
+
   private settled = 0;
 
-  // When it looks at the window next: a timer, or true once the timer is over.
-  private lookAt?: number | true;
+  // When it looks at the window next: a timer, then `words` and `edges`, one task each.
+  private lookAt?: number | 'words' | 'edges';
 
   private looked = -Infinity;
 
@@ -131,8 +152,13 @@ export class Scene implements Ground {
 
   private cost = 0;
 
-  /** What scrolled since the last frame. */
+  /** What scrolled since the last frame, and when anything did last. */
   private readonly moved = new Set<HTMLElement>();
+
+  private scrolledAt = -Infinity;
+
+  /** When a frame took too long the last time while something scrolled. */
+  private strainedAt = -Infinity;
 
   private rests?: number;
 
@@ -156,7 +182,9 @@ export class Scene implements Ground {
 
   private readonly after = new MessageChannel();
 
-  private readonly sizes = new ResizeObserver((entries) => this.onSizes(entries));
+  private readonly sizes = new ResizeObserver((entries) =>
+    this.safely(() => this.onSizes(entries))
+  );
 
   private readonly watched = new Set<Element>();
 
@@ -165,9 +193,10 @@ export class Scene implements Ground {
     this.options = options;
     this.pace = new Pace(options.sparing);
     this.first = options.since ? 1 : 7;
-    this.after.port1.onmessage = () => this.afterFrame();
+    this.after.port1.onmessage = () => this.safely(() => this.afterFrame());
     this.listen();
-    this.look();
+    this.lookAtWords();
+    this.lookAtEdges();
     if (options.since) {
       const count = this.fall.wanted(this.pace.share);
       while (this.fall.count < count) this.fall.add(true);
@@ -193,12 +222,11 @@ export class Scene implements Ground {
     };
     on(document, 'scroll', ({ target }) => {
       if (!(target instanceof HTMLElement) || !this.scrollers.has(target)) return;
-      if (this.options.still) this.restedSoon();
-      else {
-        // How far it is now is read after the next frame, when it costs nothing.
-        this.moved.add(target);
-        this.run();
-      }
+      // How far it is now is read after the next frame of the snow, when it costs nothing.
+      if (!this.options.still) this.moved.add(target);
+      this.scrolledAt = performance.now();
+      if (this.rests === undefined) this.restedSoon(RESTS_MS);
+      this.run();
     });
     on(window, 'pointermove', (event) => {
       if (event.pointerType === 'mouse') this.follow(event);
@@ -264,16 +292,24 @@ export class Scene implements Ground {
     const pause = Math.max(LOOK_MS, this.cost * LOOK_SHARE) - (performance.now() - this.looked);
     this.lookAt = window.setTimeout(() => {
       window.requestAnimationFrame(() => {
-        this.lookAt = true;
+        this.lookAt = 'words';
         this.after.port2.postMessage(0);
       });
     }, Math.max(ms, pause));
   }
 
   /** Looks at what scrolling brought into the window, once it rests. */
-  private restedSoon() {
-    window.clearTimeout(this.rests);
-    this.rests = window.setTimeout(() => this.soon(0), RESTS_MS);
+  private restedSoon(ms: number) {
+    this.rests = window.setTimeout(() => {
+      this.rests = undefined;
+      const left = this.scrolledAt + RESTS_MS - performance.now();
+      if (left > 0) this.restedSoon(left);
+      else this.soon(0);
+    }, ms);
+  }
+
+  private get scrolls(): boolean {
+    return performance.now() - this.scrolledAt < RESTS_MS;
   }
 
   /**
@@ -281,21 +317,30 @@ export class Scene implements Ground {
    * makes the browser lay out nothing.
    */
   private afterFrame() {
+    if (this.timed !== undefined) {
+      const took = performance.now() - this.timed;
+      if (!this.scrolls) this.pace.took(took);
+      else if (took > STRAINED_MS) this.strainedAt = performance.now();
+      this.timed = undefined;
+    }
     if (this.moved.size > 0) {
       const now = performance.now();
-      let far = 0;
       this.scrollers.forEach((scroller) => {
-        if (!this.moved.has(scroller.element)) return;
-        this.scrolled(scroller, now);
-        far = Math.max(far, Math.abs(scroller.by));
+        if (this.moved.has(scroller.element)) this.scrolled(scroller, now);
       });
       this.moved.clear();
-      if (far > AROUND * 0.7) this.soon(0);
-      else this.restedSoon();
     }
-    if (this.lookAt === true) {
+    if (this.lookAt === 'words') {
+      // Nothing is measured while something scrolls; it is once that rests.
+      if (this.scrolls) this.lookAt = undefined;
+      else {
+        this.lookAtWords();
+        this.lookAt = 'edges';
+        this.after.port2.postMessage(0);
+      }
+    } else if (this.lookAt === 'edges') {
       this.lookAt = undefined;
-      this.look();
+      this.lookAtEdges();
       this.run();
     }
   }
@@ -315,57 +360,70 @@ export class Scene implements Ground {
 
   // --- What stands where -----------------------------------------------------
 
-  /** Measures the panels, the edges and the words, all in one go. */
-  private look() {
+  // It is measured in two tasks, each in one go.
+
+  private panels: Panel[] = [];
+
+  /** Finds the panels and what scrolls in them, and measures where words stand. */
+  private lookAtWords() {
     const began = performance.now();
-    this.looks += 1;
     const view = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
     const around = { ...view, top: -AROUND, bottom: view.bottom + AROUND };
     this.view = view;
-    this.taken = isTaken(view);
     const { panels, scrolling } = findPanels(this.root, view);
+    this.panels = panels;
+    const timelines = this.root.querySelectorAll<HTMLElement>(TIMELINE);
+    const rail = this.root.querySelectorAll<HTMLElement>('[data-testid="rail-scroll"]');
+    this.scrollers = new Map();
+    [...scrolling, ...timelines, ...rail].forEach((element) => {
+      if (this.scrollers.has(element)) return;
+      const words = new Words(around);
+      readWords(element, around, words);
+      this.scrollers.set(element, new Scroller(element, words));
+    });
+    this.words = new Words(around);
+    readWords(this.root, view, this.words, new Set(this.scrollers.keys()));
+    this.fall.resize(view.right, view.bottom);
+    this.fall.crowded = this.crowds();
+    this.cost = performance.now() - began;
+  }
+
+  /** Finds and measures the edges, and puts everything where it belongs. */
+  private lookAtEdges() {
+    const began = performance.now();
+    this.looks += 1;
+    const { view } = this;
+    this.taken = isTaken(view);
     const clear = findClear(this.root, view);
-    const edges = findEdges(document, around);
-    const timelines = Array.from(this.root.querySelectorAll<HTMLElement>(TIMELINE));
+    const edges = findEdges(document, { ...view, top: -AROUND, bottom: view.bottom + AROUND });
+    const timelines = this.root.querySelectorAll(TIMELINE);
     if (timelines.length === 0) {
       const page = this.root.querySelector('[data-testid="client-layout"] > :nth-child(2)');
       if (page) edges.push(...findCards(page, view));
     }
     const spots = edges.map(({ element }) => this.scrollerOf(element));
-    const scrollers = new Map<HTMLElement, Scroller>();
-    [...spots, ...timelines, ...scrolling].forEach((element) => {
-      if (!element || scrollers.has(element)) return;
-      const words = new Words(around);
-      readWords(element, around, words);
-      scrollers.set(element, new Scroller(element, words));
-    });
-    const words = new Words(around);
-    readWords(this.root, view, words, new Set(scrollers.keys()));
+    this.scrollers.forEach((scroller) => scroller.read());
     // From here on what is measured is only where the snow itself came to lie.
-    this.words = words;
-    this.scrollers = scrollers;
-    this.fall.resize(view.right, view.bottom);
-    this.fall.crowded = this.crowds();
-    panels.forEach(({ host }) => host.setAttribute('data-snow-under', ''));
+    this.panels.forEach(({ host }) => host.setAttribute('data-snow-under', ''));
     clear.forEach((element) => element.setAttribute('data-snow-clear', ''));
-    if (!this.options.still) this.panes.put(panels, this.pace.scale);
+    if (!this.options.still) this.panes.put(this.panels, this.pace.scale);
     this.setHeaps(edges, spots);
     timelines.forEach((timeline) => {
       timeline.querySelectorAll('[data-item-id]').forEach((row) => this.rows.add(row));
     });
     this.watch();
     this.looked = performance.now();
-    this.cost = this.looked - began;
+    this.cost += this.looked - began;
   }
 
   /** How much of each strip of the window words fill. */
   private crowds(): Float32Array {
     const { right, bottom } = this.view;
     const strips = new Float32Array(Math.ceil(right / STRIP));
-    const lines = Math.max(1, Math.ceil(bottom / STRIP));
+    const lines = Math.max(1, Math.ceil(bottom / 45));
     for (let strip = 0; strip < strips.length; strip += 1) {
       for (let line = 0; line < lines; line += 1) {
-        if (this.quiet((strip + 0.5) * STRIP, (line + 0.5) * STRIP)) strips[strip] += 1 / lines;
+        if (this.quiet((strip + 0.5) * STRIP, (line + 0.5) * 45)) strips[strip] += 1 / lines;
       }
     }
     return strips;
@@ -402,10 +460,12 @@ export class Scene implements Ground {
 
   private setHeaps(edges: Edge[], spots: (HTMLElement | undefined)[]) {
     const placed: { heap: Heap; sheet: SVGSVGElement }[] = [];
-    edges.forEach((edge, index) => {
-      const { most, bare, sunk } = KINDS[edge.kind];
+    edges.forEach((found, index) => {
+      const { most, bare, sunk } = KINDS[found.kind];
       const spot = spots[index];
       const scroller = spot && this.scrollers.get(spot);
+      // Where it was when the words were measured.
+      const edge = { ...found, top: found.top + (scroller?.by ?? 0) };
       const host = edge.host ?? edge.element.closest<HTMLElement>('[data-snow-under]');
       if (!host) return;
       scroller?.element.setAttribute('data-snow-ground', '');
@@ -438,7 +498,7 @@ export class Scene implements Ground {
       heap.draw();
     });
     this.near = Array.from(this.heaps.values()).filter(
-      ({ top }) => top > -60 && top < this.view.bottom + 60
+      ({ up }) => up > -60 && up < this.view.bottom + 60
     );
     this.dim();
   }
@@ -499,7 +559,7 @@ export class Scene implements Ground {
   /** Turns what came loose into falling powder, from where the heap was. */
   private scatter(heap: Heap, crumbs: Crumb[], vx = 0, vy = 0, lift = 26) {
     const { up: edge, left } = heap;
-    if (this.options.still || edge < -20 || edge > this.view.bottom + 20) return;
+    if (this.lies || edge < -20 || edge > this.view.bottom + 20) return;
     crumbs.forEach(({ x, up, size }) => {
       this.powder.add(
         left + x,
@@ -527,7 +587,7 @@ export class Scene implements Ground {
   /** A message went out: it stirs the snow on the message box. */
   private sent() {
     const heap = Array.from(this.heaps.values()).find(({ kind }) => kind === 'composer');
-    if (!heap || this.options.still) return;
+    if (!heap || this.lies) return;
     const width = heap.right - heap.left;
     [0.1, 0.3, 0.55].forEach((place, index) => {
       const from = width * place;
@@ -547,7 +607,7 @@ export class Scene implements Ground {
 
   private scrolled(scroller: Scroller, now: number) {
     const by = scroller.read();
-    if (Math.abs(by) < 1) return;
+    if (Math.abs(by) < 1 || this.lies) return;
     const since = (now - (this.last ?? now)) / 1000;
     const speed = by / Math.max(0.008, Math.min(0.1, since + 0.008));
     // The messages take some of the air along.
@@ -621,7 +681,7 @@ export class Scene implements Ground {
     return found;
   }
 
-  /** The snow on the message box is fainter while words scroll by behind it. */
+  /** The snow on the message box gives way to words that scroll by behind it. */
   private dim() {
     this.near.forEach((heap) => {
       if (heap.kind !== 'composer') return;
@@ -646,34 +706,88 @@ export class Scene implements Ground {
     return now - this.usedAt < (document.hasFocus() ? IDLE_MS : AWAY_MS);
   }
 
+  /** Whether snow lies and none falls. */
+  private get lies(): boolean {
+    return this.options.still || this.pace.share === 0;
+  }
+
   private run() {
-    if (this.frame !== undefined || this.options.still) return;
+    if (this.runs || this.options.still) return;
     const now = performance.now();
     if (!this.melting && !this.wanted(now)) return;
     this.pace.again(now);
+    if (this.lies && !this.melting && this.strength <= LEAST_SEEN) return;
+    // Where they are is measured while they are there.
+    if (!this.lies && this.panes.show(true)) this.soon(0);
     this.last = undefined;
     this.frame = window.requestAnimationFrame(this.tick);
   }
 
-  private halt() {
-    if (this.frame !== undefined) window.cancelAnimationFrame(this.frame);
-    this.frame = undefined;
+  /** Whether it holds still while something scrolls: this machine has nothing to spare for both. */
+  private get yields(): boolean {
+    return this.pace.lowered || performance.now() - this.strainedAt < STRAINED_FOR_MS;
   }
 
-  private readonly tick = (now: number) => {
+  private get runs(): boolean {
+    return this.frame !== undefined || this.sleep !== undefined;
+  }
+
+  private halt() {
+    if (this.frame !== undefined) window.cancelAnimationFrame(this.frame);
+    window.clearTimeout(this.sleep);
     this.frame = undefined;
-    const since = this.last === undefined ? this.pace.every : now - this.last;
-    if (since < this.pace.every * 0.75) {
+    this.sleep = undefined;
+  }
+
+  /** Asks for the next frame, `every` after this one. */
+  private next(every: number) {
+    const ask = () => {
+      this.sleep = undefined;
+      this.frame = window.requestAnimationFrame(this.tick);
+    };
+    if (every < 20) ask();
+    // It wakes up after the frames of the screen that it leaves out, and before its own.
+    else this.sleep = window.setTimeout(ask, every - 12);
+  }
+
+  private readonly tick = (now: number) => this.safely(() => this.drawFrame(now));
+
+  private drawFrame(now: number) {
+    this.frame = undefined;
+    const every = this.pace.every(this.powder.count > 0);
+    const since = this.last === undefined ? every : now - this.last;
+    if (since < every * 0.75) {
       this.frame = window.requestAnimationFrame(this.tick);
       return;
     }
     const began = performance.now();
+    if (this.scrolls && this.yields) {
+      this.last = undefined;
+      this.next(RESTS_MS);
+      return;
+    }
+    const moved = this.moved.size > 0;
     this.last = now;
-    const go = this.step(Math.min(0.05, since / 1000), began);
-    if (this.pace.note(performance.now() - began, since, this.moved.size > 0)) this.soon(0);
-    if (this.moved.size > 0) this.after.port2.postMessage(0);
-    if (go) this.frame = window.requestAnimationFrame(this.tick);
-  };
+    const go = this.step(Math.min(0.08, since / 1000), began);
+    if (!this.options.steady) {
+      if (this.pace.note(performance.now() - began, since, every, moved)) this.soon(0);
+      this.frames += 1;
+      if (moved || this.frames % 6 === 0) this.timed = began;
+    }
+    if (moved || this.timed !== undefined) this.after.port2.postMessage(0);
+    if (go) this.next(every);
+    else if (this.lies) this.panes.show(false);
+  }
+
+  /** A fault ends the snow, once and for all, and nothing else. */
+  private safely(run: () => void) {
+    try {
+      run();
+    } catch (error) {
+      this.options.onFault();
+      throw error;
+    }
+  }
 
   private step(seconds: number, now: number): boolean {
     const { fall, powder, weather, melting } = this;
@@ -684,14 +798,15 @@ export class Scene implements Ground {
     const count = falls ? fall.wanted(this.pace.share) : 0;
     const missing = count - fall.count;
     // It begins like snow does, not all at once.
-    if (missing > 0 && this.chance() < Math.max(missing / 6, 12) * seconds) fall.add();
+    let more = missing > 0 ? Math.max(missing / 6, 12) * seconds + this.chance() : 0;
+    for (; more >= 1; more -= 1) fall.add();
     weather.step(seconds, this.view.right);
     this.stir(now);
     fall.step(seconds, weather, this.pushes, falls || melting ? count : fall.count, this);
     this.pushes = [];
     powder.step(seconds, weather, this.view.bottom, this);
     this.settled += seconds;
-    if (this.settled >= 0.1) {
+    if (this.settled >= (powder.count > 0 || melting ? 0.1 : 0.2)) {
       this.settle(this.settled);
       this.settled = 0;
     }
@@ -703,7 +818,7 @@ export class Scene implements Ground {
         return false;
       }
     }
-    return falls || !!melting || this.strength > 0.02 || powder.count > 0;
+    return falls || !!melting || this.strength > LEAST_SEEN || powder.count > 0;
   }
 
   private settle(seconds: number) {
@@ -775,7 +890,7 @@ export class Scene implements Ground {
       flakes: this.fall.count,
       crumbs: this.powder.count,
       heaps,
-      running: this.frame !== undefined,
+      running: this.runs,
       share: this.pace.share,
       looks: this.looks,
       cost: this.cost,

@@ -24,6 +24,12 @@ const moving = (view) =>
       .filter((name) => /christmas/i.test(name))
   );
 
+/** Snow falls from here on however slow the machine is, as it does on a quick one. */
+const letItSnow = async (view) => {
+  const steady = () => Reflect.set(window, 'steadySnow', true);
+  await view.context.addInitScript(steady);
+  await view.page.evaluate(steady);
+};
 /** The control of the snow alone, over the tree. */
 const crystal = (view) => view.button('Snowfall');
 /** What there is of the snow: `flakes`, `heaps` by what they lie on, and whether it is `running`. */
@@ -178,6 +184,7 @@ await mainViewSuite((check) => {
 
   check('it snows with the theme, and the crystal turns that alone', { now }, async (view) => {
     const { page } = view;
+    await letItSnow(view);
     const loaded = [];
     page.on('request', (request) => {
       if (/snowfall/i.test(request.url())) loaded.push(request.url());
@@ -234,6 +241,7 @@ await mainViewSuite((check) => {
 
   check('where the snow was turned off it stays off, in every tab', { now }, async (view) => {
     const { page, context } = view;
+    await letItSnow(view);
     await tree(view).click();
     await crystal(view).click();
     await page.reload();
@@ -259,6 +267,7 @@ await mainViewSuite((check) => {
 
   check('the snow is behind everything, and nothing is under it', { now }, async (view) => {
     const { page } = view;
+    await letItSnow(view);
     await view.openRoom('Harbor Plans');
     await view.sees(view.message('See you at the pier'));
     // What answers to a press at each of so many places, all over the window.
@@ -292,7 +301,7 @@ await mainViewSuite((check) => {
     const { x, y, width, height } = await words.boundingBox();
     await page.mouse.move(x + 1, y + height / 2);
     await page.mouse.down();
-    await page.mouse.move(x + width + 4, y + height / 2, { steps: 8 });
+    await page.mouse.move(x + width - 1, y + height / 2, { steps: 8 });
     await page.mouse.up();
     assert.equal(
       await page.evaluate(() => window.getSelection().toString().trim()),
@@ -311,6 +320,7 @@ await mainViewSuite((check) => {
 
   check('snow lies on what stands there, and goes with it', { now }, async (view) => {
     const { page } = view;
+    await letItSnow(view);
     const server = await mediaServer(page);
     server.has('berth', picture(480, 300));
     await view.openRoom('Harbor Plans');
@@ -359,6 +369,7 @@ await mainViewSuite((check) => {
 
   check('however long one scrolls, the snow stays bounded', { now }, async (view) => {
     const { page } = view;
+    await letItSnow(view);
     await tree(view).click();
     await view.row('Trail Notes').click();
     await view.sees(view.message('Trail note 260'));
@@ -382,6 +393,7 @@ await mainViewSuite((check) => {
 
   check('nothing falls while nobody sees it', { now }, async (view) => {
     const { page } = view;
+    await letItSnow(view);
     const server = await mediaServer(page);
     server.has('berth', picture(1200, 900));
     await view.openRoom('Harbor Plans');
@@ -468,6 +480,7 @@ await mainViewSuite((check) => {
     { now, phone: true, at: `/home/${HARBOR}/` },
     async (view) => {
       const { page } = view;
+      await letItSnow(view);
       const greeting = page.locator('[data-christmas-tab][data-hello=true]');
       await view.message('See you at the pier').waitFor();
       await page.waitForTimeout(1500);
@@ -493,6 +506,7 @@ await mainViewSuite((check) => {
     { now, screen: { reducedMotion: 'reduce' } },
     async (view) => {
       const { page } = view;
+      await letItSnow(view);
       await view.openRoom('Harbor Plans');
       await tree(view).click();
       await page.locator(on).waitFor({ state: 'attached' });
@@ -644,6 +658,7 @@ await mainViewSuite((check) => {
     // A slow machine needs a while to get as far as the midnight.
     { now: Date.UTC(2026, 11, 26, 23, 59, 35) },
     async (view) => {
+      await letItSnow(view);
       await tree(view).click();
       await view.openRoom('Harbor Plans');
       await view.sees(view.message('See you at the pier'));

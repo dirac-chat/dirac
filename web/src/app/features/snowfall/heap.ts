@@ -88,7 +88,7 @@ export class Heap {
   put(sheet: SVGSVGElement, origin: { left: number; top: number }) {
     if (this.group.parentNode !== sheet) sheet.append(this.group);
     const x = Math.round((this.left - origin.left) * 100) / 100;
-    const y = Math.round((this.top - origin.top) * 100) / 100;
+    const y = Math.round((this.up - origin.top) * 100) / 100;
     this.group.setAttribute('transform', `translate(${x} ${y})`);
   }
 

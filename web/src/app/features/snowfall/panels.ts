@@ -148,10 +148,11 @@ export const findPanels = (
  */
 export const findClear = (root: Element, view: Box): HTMLElement[] => {
   const colors = new Map<Element, string>();
-  /** The color an element stands on. */
+  /** The color an element stands on; none if it floats over what else is there. */
   const under = (element: Element): string => {
     const parent = element.parentElement;
-    if (!parent) return '';
+    const { position, zIndex } = getComputedStyle(element);
+    if (!parent || (position !== 'static' && zIndex !== 'auto')) return '';
     const known = colors.get(parent);
     if (known !== undefined) return known;
     const own = getComputedStyle(parent).backgroundColor;

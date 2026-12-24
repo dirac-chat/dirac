@@ -24,6 +24,8 @@ export class Panes {
   /** How many of their pixels make one of the page's. */
   scale = 1;
 
+  private hidden = false;
+
   /** Gives each of these panels its canvas, and takes away those of panels that are gone. */
   put(panels: { host: HTMLElement; box: Box }[], asked: number) {
     const area = panels.reduce((sum, { box }) => sum + wide(box) * high(box), 1);
@@ -46,11 +48,13 @@ export class Panes {
       }
       canvas.style.width = `${wide(box)}px`;
       canvas.style.height = `${high(box)}px`;
+      canvas.hidden = this.hidden;
       return { host, canvas, ctx: known?.ctx ?? canvas.getContext('2d'), box };
     });
     before.forEach(({ canvas }) => {
       if (!this.all.some((pane) => pane.canvas === canvas)) canvas.remove();
     });
+    if (this.hidden) return;
     // Where a panel's own origin is only shows in where its canvas came to lie.
     const places = this.all.map(({ canvas }) => canvas.getBoundingClientRect());
     this.all.forEach(({ canvas: { style }, box }, index) => {
@@ -60,6 +64,14 @@ export class Panes {
       style.setProperty('left', `${(parseFloat(style.left) || 0) + x}px`);
       style.setProperty('top', `${(parseFloat(style.top) || 0) + y}px`);
     });
+  }
+
+  /** While nothing falls the browser need not carry them along. Tells whether that changed. */
+  show(on: boolean): boolean {
+    if (this.hidden !== on) return false;
+    this.hidden = !on;
+    this.all.forEach(({ canvas }) => canvas.toggleAttribute('hidden', !on));
+    return true;
   }
 
   paint(flakes: Flakes, fall: Fall, powder: Powder, strength: number) {

@@ -3,18 +3,21 @@ import { test } from 'node:test';
 import { Pace } from './pace';
 
 /** Runs it for so long, on a machine that needs `cost` for all and shows a frame every `frame`. */
-const run = (pace: Pace, seconds: number, cost: number, frame = 0) => {
+const run = (pace: Pace, seconds: number, cost: number, frame = 0, whole = 0) => {
   let changes = 0;
   for (let time = 0; time < seconds * 1000; ) {
-    const since = Math.max(pace.every, frame);
+    const every = pace.every(false);
+    const since = Math.max(every, frame);
     time += since;
-    if (pace.note(cost * pace.share, since, false, time)) changes += 1;
+    if (whole) pace.took(whole);
+    if (pace.note(cost * pace.share, since, every, false, time)) changes += 1;
   }
   return changes;
 };
 
 test('a quick machine keeps all of the snow', () => {
   const pace = new Pace(false, 2);
+  assert.ok(pace.every(true) < pace.every(false), 'quick powder is drawn more often');
   assert.equal(run(pace, 120, 0.8), 0);
   assert.deepEqual([pace.share, pace.scale], [1, 2]);
   assert.equal(new Pace(false, 1).scale, 1, 'never finer than the screen');
@@ -29,6 +32,18 @@ test('it takes less where a frame costs too much, until it does not', () => {
   assert.equal(slowest.share, 0, 'and none in the end');
 });
 
+test('what the browser adds to a frame counts, but not one long frame of the page', () => {
+  const pace = new Pace(false, 2);
+  run(pace, 20, 0.5, 0, 12);
+  assert.ok(pace.share < 0.5 && pace.share > 0, `${pace.share}`);
+  const other = new Pace(false, 2);
+  for (let frame = 0; frame < 400; frame += 1) {
+    other.took(frame % 5 === 0 ? 90 : 3);
+    other.note(0.5, 33, 33, false, frame * 33);
+  }
+  assert.equal(other.share, 1);
+});
+
 test('it takes less where frames keep coming late, not for one busy moment', () => {
   const busy = new Pace(false, 2);
   run(busy, 1.6, 0.5, 60);
@@ -41,7 +56,7 @@ test('it takes less where frames keep coming late, not for one busy moment', () 
 
 test('something else that moves is not its fault', () => {
   const pace = new Pace(false, 2);
-  for (let frame = 0; frame < 400; frame += 1) pace.note(0.5, 60, true, frame * 60);
+  for (let frame = 0; frame < 400; frame += 1) pace.note(0.5, 60, 33, true, frame * 60);
   assert.equal(pace.share, 1);
 });
 
@@ -75,9 +90,10 @@ test('where none fell it tries a few again after a rest', () => {
 
 test('a phone or a battery begins with less and never takes more', () => {
   const pace = new Pace(true, 3);
-  assert.ok(pace.share < 1 && pace.every > 30 && pace.scale === 1);
+  const { share } = pace;
+  assert.ok(share < 1 && share > 0.4 && pace.scale < 2);
   run(pace, 300, 0.1);
-  assert.ok(pace.share < 1 && pace.every > 30);
+  assert.equal(pace.share, share);
   const laptop = new Pace(false, 2);
   laptop.spare(true);
   assert.equal(laptop.share, pace.share);

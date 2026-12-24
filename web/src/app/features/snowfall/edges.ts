@@ -183,13 +183,6 @@ export const findCards = (page: Element, view: Box): Edge[] => {
 const FIELD = 8;
 const clamp = (value: number, most: number) => Math.min(most, Math.max(0, value));
 
-/** Whether a message is so close to the window that its words matter. */
-const isNear = (element: Element, view: Box): boolean => {
-  if (!element.hasAttribute('data-item-id')) return true;
-  const { top, bottom } = element.getBoundingClientRect();
-  return bottom >= view.top && top <= view.bottom;
-};
-
 /** How far around words flakes begin to fade: they are gone before they come to a letter. */
 const AROUND = { x: 12, above: 18, below: 8 };
 
@@ -250,28 +243,53 @@ export class Words {
 /** What is no line of words, or is read by its own: what one writes in has a color of its own. */
 const NO_WORDS = `[inert], [data-snow], [data-editable-name], ${own(Attachment.classNames.base)}`;
 
+const moved = ({ left, top, right, bottom }: Box, x: number, y: number): Box => ({
+  left: left + x,
+  top: top + y,
+  right: right + x,
+  bottom: bottom + y,
+});
+
+const read = new WeakMap<Element, { width: number; height: number; boxes: Box[] }>();
+
+/** Where words stand in a message, from its corner: where they were, if it is as large as it was. */
+const inMessage = (message: Element, { width, height }: DOMRect, find: () => Box[]): Box[] => {
+  const known = read.get(message);
+  if (known?.width === width && known.height === height) return known.boxes;
+  const boxes = find();
+  read.set(message, { width, height, boxes });
+  return boxes;
+};
+
 /**
  * Adds the lines of words in `part`, and the signs beside them, to `words`,
  * as far as the window shows them; not those in `apart`, which scroll there.
  */
 export const readWords = (part: Element, view: Box, words: Words, apart?: Set<Element>) => {
   const range = document.createRange();
-  const add = ({ left, top, right, bottom }: Box) => {
-    if (right - left > 2 && bottom > view.top && top < view.bottom) {
-      words.add({ left, top, right, bottom });
-    }
-  };
-  const visit = (parent: Element) => {
-    for (let node = parent.firstChild; node; node = node.nextSibling) {
-      if (node instanceof Element) {
-        if (node.localName === 'svg' && !node.hasAttribute('data-snow')) {
-          add(node.getBoundingClientRect());
-        } else if (!apart?.has(node) && !node.matches(NO_WORDS) && isNear(node, view)) visit(node);
-      } else if (node.nodeValue?.trim()) {
+  const near = ({ top, bottom }: Box) => bottom > view.top && top < view.bottom;
+  const visit = (parent: Element, add: (box: Box) => void) => {
+    parent.childNodes.forEach((node) => {
+      if (!(node instanceof Element)) {
+        if (!node.nodeValue?.trim()) return;
         range.selectNodeContents(node);
         Array.from(range.getClientRects()).forEach(add);
-      }
-    }
+      } else if (node.localName === 'svg' && !node.hasAttribute('data-snow')) {
+        add(node.getBoundingClientRect());
+      } else if (apart?.has(node) || node.matches(NO_WORDS)) {
+        // It has none, or is read by itself.
+      } else if (node.hasAttribute('data-item-id')) {
+        const box = node.getBoundingClientRect();
+        if (!near(box)) return;
+        inMessage(node, box, () => {
+          const boxes: Box[] = [];
+          visit(node, (one) => boxes.push(moved(one, -box.left, -box.top)));
+          return boxes;
+        }).forEach((one) => add(moved(one, box.left, box.top)));
+      } else visit(node, add);
+    });
   };
-  visit(part);
+  visit(part, (box) => {
+    if (box.right - box.left > 2 && near(box)) words.add(box);
+  });
 };

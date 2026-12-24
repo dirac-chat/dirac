@@ -104,6 +104,16 @@ test('when its left end moves, the snow stays where it lies', () => {
   assert.equal(drift.at(300), 0);
 });
 
+test('a box that gets wider has snow on all of it', () => {
+  const drift = new Drift(BOX, 1);
+  assert.deepEqual(drift.fit({ ...BOX, width: 700 }), []);
+  assert.equal(drift.mass, 0, 'none where there was none');
+  drift.fill(0.8);
+  drift.fit({ ...BOX, width: 1200 });
+  assert.ok(Math.abs(drift.mass / drift.room - 0.8) < 0.05, `${drift.mass / drift.room}`);
+  assert.ok(drift.at(1000) > 2);
+});
+
 test('shaking takes a share of it, in few pieces of a bounded size', () => {
   const chance = chanceOf(5);
   const drift = new Drift(BOX, 1);
