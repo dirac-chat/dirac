@@ -131,7 +131,7 @@ mainViewSuite((check) => {
     await eventually(() => written(view), 'For the attic');
   });
 
-  for (const [way, choose, given] of [
+  for (const [way, choose, given, byAddress] of [
     ['a row that is pressed', pressRow, 'Trail Notes'],
     ['a link', 'window.location.hash = argument', `#/home/${TRAIL}/`],
     [
@@ -139,12 +139,15 @@ mainViewSuite((check) => {
       // The browser goes back a moment after it is asked to.
       "return new Promise((went) => { addEventListener('popstate', () => went(), { once: true }); history.back(); })",
     ],
+    ['an address after another', 'window.location.hash = argument', `#/home/${TRAIL}/`, true],
   ]) {
     check(`nothing reaches the room before: ${way}`, inAttic, async (view) => {
       await opened(view, 'Attic');
-      await view.openRoom('Trail Notes');
-      await opened(view, 'Trail Notes');
-      await view.openRoom('Attic');
+      if (!byAddress) {
+        await view.openRoom('Trail Notes');
+        await opened(view, 'Trail Notes');
+        await view.openRoom('Attic');
+      }
       await opened(view, 'Attic');
       await write(view, 'For the attic');
       // The browser's Back draws the next room at once.

@@ -51,6 +51,33 @@ const editing = async (view, words) => {
   await eventually(() => wordsIn(editor), words);
   assert.equal(await editor.count(), 1);
 };
+/** Goes from the empty message box into the edit that is open, by the up arrow. */
+const enter = async (view) => {
+  await view.composer.click();
+  await view.page.keyboard.press('ArrowUp');
+  await eventually(() => focused(view), 'textbox');
+};
+const waits = (view) => view.page.getByTestId('edit-waits');
+/** The edit is not open: a line at the message box offers to go on with it. */
+const waiting = async (view) => {
+  await waits(view).waitFor();
+  assert.equal(await editorOf(view).count(), 0);
+  assert.equal(await view.page.getByText('Editing Message').count(), 0);
+};
+/** Makes the page as slow as a machine `times` slower than this one. */
+const slowDown = async (page, times) => {
+  if (page.context().browser().browserType().name() === 'chromium') {
+    const session = await page.context().newCDPSession(page);
+    await session.send('Emulation.setCPUThrottlingRate', { rate: times });
+    return;
+  }
+  await page.evaluate((share) => {
+    setInterval(() => {
+      const until = performance.now() + 16 * share;
+      while (performance.now() < until);
+    }, 16);
+  }, times - 1);
+};
 const goByAddress = async (view, roomId, name) => {
   await view.page.evaluate((hash) => {
     window.location.hash = hash;
@@ -106,8 +133,9 @@ mainViewSuite((check) => {
     assert.equal(await wordsIn(view.composer), '');
     await go(view, 'Harbor Plans');
     await editing(view, `${PIER} at two`);
-    // The caret is behind the words, and what is typed goes on there.
-    await eventually(() => focused(view), 'textbox');
+    // It does not take the keys. Up in the box goes into it, behind its words.
+    assert.notEqual(await focused(view), 'textbox');
+    await enter(view);
     await page.keyboard.type(' or three');
     await editing(view, `${PIER} at two or three`);
     await page.keyboard.press('Enter');
@@ -133,7 +161,7 @@ mainViewSuite((check) => {
       await go(view, 'Trail Notes');
       await go(view, 'Harbor Plans');
       await editing(view, `${PIER} at two`);
-      await eventually(() => focused(view), 'textbox');
+      await enter(view);
       await leave();
       await editorOf(view).waitFor({ state: 'detached' });
       await go(view, 'Trail Notes');
@@ -160,6 +188,7 @@ mainViewSuite((check) => {
     await page.reload();
     await opened(view, 'Harbor Plans');
     await editing(view, `${PIER} at two`);
+    await enter(view);
     await page.keyboard.press('Escape');
     await editorOf(view).waitFor({ state: 'detached' });
     await page.reload();
@@ -204,12 +233,12 @@ mainViewSuite((check) => {
     await editing(view, `${PIER} at two`);
   });
 
-  check('a message further back is gone to', { at }, async (view) => {
+  check('a message further back is gone to when asked for', { at }, async (view) => {
     const { page } = view;
     await opened(view, 'Harbor Plans');
     await startEdit(view, PIER, ' at two');
     await go(view, 'Trail Notes');
-    const more = Array.from({ length: 80 }, (_, index) => ({
+    const more = Array.from({ length: 400 }, (_, index) => ({
       id: `$later-${index}`,
       sender: '@bram:example.org',
       text: `Later ${index}`,
@@ -223,10 +252,28 @@ mainViewSuite((check) => {
     );
     await view.world('history', HARBOR, [...before, ...more], 30);
     await go(view, 'Harbor Plans');
+    await waiting(view);
+    await view.sees(view.message('Later 399'));
+    // What is written stays in the box, also while the message is looked for.
+    await page.keyboard.type('Dear');
+    await view.world('holdTimelines');
+    await view.button('Continue Editing').click();
+    await page.keyboard.type(' all');
+    await view.world('releaseTimelines');
     await editing(view, `${PIER} at two`);
     await view.sees(editorOf(view));
+    await waits(view).waitFor({ state: 'detached' });
+    await eventually(() => wordsIn(view.composer), 'Dear all');
+    await go(view, 'Trail Notes');
+    await go(view, 'Harbor Plans');
+    await waiting(view);
+    await view.button('Continue Editing').click();
+    await editing(view, `${PIER} at two`);
+    await eventually(() => focused(view), 'textbox');
     await page.keyboard.press('Escape');
     await editorOf(view).waitFor({ state: 'detached' });
+    assert.equal(await waits(view).count(), 0);
+    assert.deepEqual(await stored(view), []);
   });
 
   check('a message changed meanwhile is told of', { at }, async (view) => {
@@ -322,6 +369,70 @@ mainViewSuite((check) => {
     await editing(view, `${PIER} at two`);
   });
 
+  check('and so do those typed once the edit is open', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    await go(view, 'Trail Notes');
+    await view.row('Harbor Plans').click();
+    await opened(view, 'Harbor Plans');
+    await editing(view, `${PIER} at two`);
+    await page.keyboard.type('Dear all');
+    await eventually(() => wordsIn(view.composer), 'Dear all');
+    await page.keyboard.press('Enter');
+    await eventually(
+      async () => (await view.asked('timeline.send')).map(({ content }) => content.body),
+      ['Dear all']
+    );
+    await editing(view, `${PIER} at two`);
+    assert.deepEqual(await edits(view), []);
+  });
+
+  for (const phone of [false, true]) {
+    for (const times of [1, 4, 6]) {
+      const where = `${phone ? 'a phone with a keyboard' : 'a computer'}, ${times} times slower`;
+      check(`no letter changes its place, on ${where}`, { at, phone }, async (view) => {
+        const { page } = view;
+        const isEdited = page.getByText('Editing Message');
+        await opened(view, 'Harbor Plans');
+        if (phone) await startPhoneEdit(view, ' at two');
+        else await startEdit(view, PIER, ' at two');
+        await slowDown(page, times);
+        for (const words of ['Dear all, see you there', 'So long and thanks', 'Bring the ropes']) {
+          await goByAddress(view, TRAIL, 'Trail Notes');
+          if (phone) {
+            await page.evaluate((hash) => {
+              window.location.hash = hash;
+            }, at);
+          } else await view.row('Harbor Plans').click();
+          await page.keyboard.type(words);
+          await opened(view, 'Harbor Plans');
+          await eventually(() => wordsIn(view.composer), words);
+          assert.equal(await isEdited.count(), 0);
+          // A phone's box does not take the focus with letters typed before it was there.
+          if (phone) await view.composer.tap();
+          await eventually(() => focused(view), 'RoomInput');
+          await page.keyboard.press('Enter');
+          await eventually(
+            async () => (await view.asked('timeline.send')).at(-1)?.content.body,
+            words
+          );
+          assert.deepEqual(await edits(view), []);
+          await eventually(
+            async () => (await editorOf(view).count()) + (await waits(view).count()),
+            1
+          );
+        }
+        // On a phone the line is always there then: the box was written in.
+        if (await waits(view).count()) await view.button('Continue Editing').click();
+        if (phone) {
+          await isEdited.waitFor();
+          await eventually(() => wordsIn(view.composer), `${PIER} at two`);
+        } else await editing(view, `${PIER} at two`);
+      });
+    }
+  }
+
   for (const [name, txnId] of [
     ['keeps', 'txn-1'],
     ['has lost', undefined],
@@ -358,6 +469,7 @@ mainViewSuite((check) => {
       );
       await go(view, 'Harbor Plans');
       await editing(view, 'On its way at last');
+      await enter(view);
       await page.keyboard.press('Escape');
       await editorOf(view).waitFor({ state: 'detached' });
       await page.waitForTimeout(300);
@@ -398,7 +510,7 @@ mainViewSuite((check) => {
       const isEdited = page.getByText('Editing Message');
       await opened(view, 'Harbor Plans');
       await failedMeanwhile(view);
-      assert.equal(await isEdited.count(), 0);
+      await waiting(view);
       // Nor when the keyboard is put away with the words still there.
       await page.evaluate(() => /** @type {HTMLElement} */ (document.activeElement).blur());
       await page.waitForTimeout(300);
@@ -410,10 +522,13 @@ mainViewSuite((check) => {
         async () => (await view.asked('timeline.send')).map(({ content }) => content.body),
         ['Dear all']
       );
-      assert.equal(await isEdited.count(), 0);
-      // The box is empty and left: now it opens.
+      // Nor in the empty box, in use or left: a press on the line opens it.
       await page.evaluate(() => /** @type {HTMLElement} */ (document.activeElement).blur());
+      await page.waitForTimeout(300);
+      await waiting(view);
+      await view.button('Continue Editing').tap();
       await isEdited.waitFor();
+      assert.equal(await waits(view).count(), 0);
       await eventually(() => wordsIn(view.composer), `${PIER} at two`);
       assert.equal((await edits(view)).length, 1);
     }

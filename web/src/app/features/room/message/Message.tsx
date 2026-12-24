@@ -947,7 +947,7 @@ export type MessageProps = {
   collapse: boolean;
   highlight: boolean;
   edit?: boolean;
-  /** Whether an edit that opens again by itself may take the focus. */
+  /** Whether an edit that opens with kept words may take the focus. */
   mayEditTakeFocus?: () => boolean;
   canDelete?: boolean;
   canSendReaction?: boolean;

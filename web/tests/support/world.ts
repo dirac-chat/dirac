@@ -321,6 +321,7 @@ export class World {
 
   /** Rooms whose details wait for the suite. */
   private readonly heldRooms = new Set<string>();
+  private heldTimelines?: OpenTimeline[];
 
   /** Whether what loading more brings waits for `bringLoaded`. */
   private loadedLate = false;
@@ -668,6 +669,10 @@ export class World {
       }
       open.fixture = new ListFixture<'timeline'>(backend, this.itemsOf(open));
       if (params.focus.t === 'thread') open.fixture.refusal = this.threadsRefused;
+      if (this.heldTimelines) {
+        open.fixture.wait();
+        this.heldTimelines.push(open);
+      }
       this.timelines.push(open);
       return open.fixture;
     });
@@ -1968,6 +1973,16 @@ export class World {
     index?.set({ ...index.get(), withheld: rooms });
   }
 
+  /** Timelines opened from now on have their messages only once `releaseTimelines` is called. */
+  holdTimelines() {
+    this.heldTimelines = [];
+  }
+
+  releaseTimelines() {
+    this.heldTimelines?.forEach(({ fixture }) => fixture.resume());
+    this.heldTimelines = undefined;
+  }
+
   /** Keeps back the details of a room not asked for yet, until `releaseRoom`. */
   holdRoom(roomId: string) {
     this.heldRooms.add(roomId);
@@ -2097,6 +2112,8 @@ export type WorldControl = Pick<
   | 'hold'
   | 'release'
   | 'holdRoom'
+  | 'holdTimelines'
+  | 'releaseTimelines'
   | 'lateLoaded'
   | 'bringLoaded'
   | 'releaseRoom'
@@ -2159,6 +2176,8 @@ export const controlOf = (world: World): WorldControl => ({
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   holdRoom: world.holdRoom.bind(world),
+  holdTimelines: world.holdTimelines.bind(world),
+  releaseTimelines: world.releaseTimelines.bind(world),
   lateLoaded: world.lateLoaded.bind(world),
   bringLoaded: world.bringLoaded.bind(world),
   releaseRoom: world.releaseRoom.bind(world),

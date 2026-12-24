@@ -21,7 +21,7 @@ import {
   color,
   config,
 } from 'folds';
-import { Descendant, Editor, Transforms } from 'slate';
+import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import {
@@ -46,12 +46,11 @@ import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './messageEdit';
-import { useKeptEdit } from './keptEdit';
+import { openEditIn, useKeptEdit } from './keptEdit';
 import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useRetainStream, useSignIn } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { isCancelledEdit, useEditSave } from './useEditSave';
-import { onUpdateReload, takeCarriedEditText } from '../../../state/updateCarry';
 import { draftKey } from '../../../state/room/roomInputDrafts';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
@@ -64,7 +63,7 @@ type MessageEditorProps = {
   focus: Focus;
   showHidden: boolean;
   item: EventItem;
-  /** Whether an edit that opens again by itself may take the focus. */
+  /** Whether an edit that opens with kept words may take the focus. */
   mayTakeFocus?: () => boolean;
   onCancel: () => void;
 };
@@ -274,20 +273,15 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     // text) lands in it, never in the field focused before.
     const [{ startWith, again }] = useState(() => {
       initializedKey.current = item.id;
-      const text = takeCarriedEditText(ownUserId, roomId, item.eventId) ?? keptText(item);
+      const text = keptText(item);
       startEditorWith(editor, text ?? getMessageEditInitialValue(item, isMarkdown));
       return { startWith: editor.children, again: !!text };
     });
-    // Asked once, as it opens.
-    const openedFocused = useRef(true);
     useLayoutEffect(() => {
-      if (again && mayTakeFocus) openedFocused.current = mayTakeFocus();
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
-    useLayoutEffect(() => {
-      if (mobileOrTablet() || !openedFocused.current) return;
+      if (mobileOrTablet() || (again && mayTakeFocus?.() === false)) return;
       ReactEditor.focus(editor);
-    }, [editor]);
+    }, [editor, again, mayTakeFocus]);
+    useEffect(() => openEditIn(editor), [editor]);
     useEffect(() => {
       // The item changes when its echo is confirmed; the draft is seeded
       // once. Another message in the same editor starts its own.
@@ -297,32 +291,9 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         anchor: Editor.start(editor, []),
         focus: Editor.end(editor, []),
       });
-      editor.insertFragment(
-        takeCarriedEditText(ownUserId, roomId, item.eventId) ??
-          keptText(item) ??
-          getMessageEditInitialValue(item, isMarkdown)
-      );
+      editor.insertFragment(keptText(item) ?? getMessageEditInitialValue(item, isMarkdown));
       if (!mobileOrTablet()) ReactEditor.focus(editor);
-    }, [editor, item, isMarkdown, ownUserId, roomId, keptText]);
-
-    // An update's reload takes the edit along and opens it again (see `updateCarry`).
-    const { eventId } = item;
-    useEffect(
-      () =>
-        onUpdateReload(() =>
-          eventId
-            ? {
-                edit: {
-                  account: ownUserId,
-                  roomId,
-                  eventId,
-                  text: JSON.parse(JSON.stringify(editor.children)) as Descendant[],
-                },
-              }
-            : undefined
-        ),
-      [editor, eventId, ownUserId, roomId]
-    );
+    }, [editor, item, isMarkdown, keptText]);
 
     // An edit the send queue took closes once the message shows it, so the
     // text it replaces never shows again in between; never later than

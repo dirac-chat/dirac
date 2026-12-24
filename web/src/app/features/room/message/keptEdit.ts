@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useStore } from 'jotai';
+import { ReactEditor } from 'slate-react';
 import { Element, Text, Transforms, type Node, type Descendant, type Editor } from 'slate';
 import type { EventItem, TimelineItem } from '../../../../backend/protocol.gen';
 import {
@@ -11,6 +12,7 @@ import {
 } from '../../../state/room/roomInputDrafts';
 import { BlockType, isEmptyEditor } from '../../../components/editor';
 import { isSignInRetired } from '../../../state/signIns';
+import { onUpdateReload } from '../../../state/updateCarry';
 import { pageMayEndUnheard } from '../../../host/ways';
 import { editedTextOf, getMessageEdit } from './messageEdit';
 
@@ -61,6 +63,22 @@ export const forgetEdit = (
   keepLiveEditDrafts(draftId, others);
 };
 
+let openEdit: Editor | undefined;
+/** A message is being edited in its row, in `editor`, until the result is called. */
+export const openEditIn = (editor: Editor): (() => void) => {
+  openEdit = editor;
+  return () => {
+    if (openEdit === editor) openEdit = undefined;
+  };
+};
+/** Goes into the edit that is open in a row, where the caret was. Says whether one is. */
+export const focusOpenEdit = (): boolean => {
+  if (!openEdit) return false;
+  ReactEditor.focus(openEdit);
+  ReactEditor.toDOMNode(openEdit, openEdit).scrollIntoView({ block: 'nearest' });
+  return true;
+};
+
 /** Gives a kept edit the name its message has now, by which everything after finds it. */
 export const renameEdit = (
   store: ReturnType<typeof useStore>,
@@ -74,7 +92,7 @@ export const renameEdit = (
   store.set(editsAtom, [...store.get(editsAtom), { ...kept, eventId, txnId }]);
 };
 
-// What each message box held when it was opened in its view.
+// What each message box held when it was opened in its view, or an edit was asked for.
 const openedWith = new WeakMap<Editor, Descendant[]>();
 export const messageBoxOpened = (editor: Editor): void => {
   openedWith.set(editor, editor.children);
@@ -183,9 +201,14 @@ export const useKeptEdit = ({ account, draftId, item, editor, isMarkdown }: Kept
     const onPageShow = ({ persisted }: PageTransitionEvent) => {
       if (persisted) keepLiveEditDrafts(draftId, without(latest.current.item));
     };
+    const stopCarry = onUpdateReload(() => {
+      const edit = ended.current ? undefined : held();
+      return edit && { edit: { key: draftId, edit } };
+    });
     window.addEventListener('pagehide', writeDown);
     window.addEventListener('pageshow', onPageShow);
     return () => {
+      stopCarry();
       window.removeEventListener('pagehide', writeDown);
       window.removeEventListener('pageshow', onPageShow);
       window.clearTimeout(timer.current);

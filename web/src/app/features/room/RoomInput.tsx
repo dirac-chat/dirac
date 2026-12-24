@@ -15,6 +15,7 @@ import { ReactEditor } from 'slate-react';
 import { Transforms, Editor, Descendant, Node, Range } from 'slate';
 import {
   Box,
+  Chip,
   Dialog,
   Icon,
   IconButton,
@@ -128,7 +129,7 @@ import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './mess
 import { isCancelledEdit, useEditSave } from './message/useEditSave';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { isInstallingUpdate } from '../../utils/desktop';
-import { onUpdateReload, takeCarriedEditText, takeCarriedFiles } from '../../state/updateCarry';
+import { onUpdateReload, takeCarriedFiles } from '../../state/updateCarry';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout, ThreadIndicator } from '../../components/message';
 import { useSenderLook } from '../../hooks/usePowerTags';
@@ -193,6 +194,9 @@ interface RoomInputProps {
   /** The timeline what is written goes to: the live one, or a thread. */
   sendFocus?: Focus;
   onEdit?: (item?: EventItem) => void;
+  /** The view whose edit was left open and waits to be gone on with, by its draft key. */
+  editWaitsIn?: string;
+  onContinueEdit?: () => void;
   /** Called once after submit with the destination of what was handed over. */
   onSent?: (threadId?: string) => void;
   onOutboxCardsChanged?: () => void;
@@ -219,6 +223,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       editScope,
       sendFocus = LIVE,
       onEdit,
+      editWaitsIn,
+      onContinueEdit,
       onSent,
       onOutboxCardsChanged,
       onInlineEmojiOpenChange,
@@ -917,37 +923,22 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     }, [draftId, editor, jotaiStore, signIn, textDraftAtom]);
 
     // An update's reload takes the text still in the editor along, as
-    // leaving the room would park it, and a phone edit under way with it
-    // (see `updateCarry`).
-    const editEventId = editing ? editItem?.eventId : undefined;
+    // leaving the room would park it (see `updateCarry`).
     useEffect(
       () =>
         onUpdateReload(() => {
           const state = editStateRef.current;
           const value = state.editKey === undefined ? editor.children : state.stashed;
-          const draft =
-            value && (state.editKey !== undefined || !isEmptyEditor(editor))
-              ? {
-                  draft: {
-                    key: draftId,
-                    text: JSON.parse(JSON.stringify(value)) as Descendant[],
-                  },
-                }
-              : undefined;
-          const edit =
-            state.editKey !== undefined && editEventId
-              ? {
-                  edit: {
-                    account: ownUserId,
-                    roomId,
-                    eventId: editEventId,
-                    text: JSON.parse(JSON.stringify(editor.children)) as Descendant[],
-                  },
-                }
-              : undefined;
-          return [draft, edit];
+          return value && (state.editKey !== undefined || !isEmptyEditor(editor))
+            ? {
+                draft: {
+                  key: draftId,
+                  text: JSON.parse(JSON.stringify(value)) as Descendant[],
+                },
+              }
+            : undefined;
         }),
-      [draftId, editor, editEventId, ownUserId, roomId]
+      [draftId, editor]
     );
 
     useLayoutEffect(() => {
@@ -971,9 +962,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         state.editKey = editKey;
         replaceEditorContent(
-          takeCarriedEditText(ownUserId, roomId, editItem.eventId) ??
-            keptText(editItem) ??
-            getMessageEditInitialValue(editItem, isMarkdown)
+          keptText(editItem) ?? getMessageEditInitialValue(editItem, isMarkdown)
         );
       } else if (!editKey && state.editKey !== undefined) {
         state.editKey = undefined;
@@ -984,7 +973,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         state.stashed = null;
       }
-    }, [composerEdit, editItem, editKey, editor, isMarkdown, ownUserId, roomId, keptText]);
+    }, [composerEdit, editItem, editKey, editor, isMarkdown, keptText]);
 
     // The draft atom is a hand-off, not a live mirror: consume it into the
     // editor and clear it, so text staged while we're mounted (e.g. an Android
@@ -1837,6 +1826,27 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             <>
               <DownloadToasts />
               <NoticeToasts />
+              {editWaitsIn === draftId && !editing && (
+                <Box
+                  alignItems="Center"
+                  gap="200"
+                  data-testid="edit-waits"
+                  style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
+                >
+                  <Icon src={Icons.Pencil} size="50" />
+                  <Text size="T300">Unfinished edit</Text>
+                  <Chip
+                    // What is written in the box keeps the keyboard until then.
+                    onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
+                    onClick={onContinueEdit}
+                    variant="SurfaceVariant"
+                    radii="Pill"
+                    outlined
+                  >
+                    <Text size="B300">Continue Editing</Text>
+                  </Chip>
+                </Box>
+              )}
               {editing ? (
                 <div>
                   <Box
