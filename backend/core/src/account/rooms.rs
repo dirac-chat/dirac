@@ -238,13 +238,16 @@ pub(crate) async fn summarize(
         .and_then(|invite| invite.invitee.event().reason())
         .filter(|reason| !reason.is_empty())
         .map(str::to_owned);
-    let inviter = invite
-        .and_then(|invite| invite.inviter)
-        .map(|member| UserRef {
-            user_id: member.user_id().to_string(),
-            display_name: member.display_name().map(str::to_owned),
-            avatar_url: member.avatar_url().map(|u| u.to_string()),
-        });
+    // Also one the invitation says nothing more of than who they are.
+    let inviter = invite.map(|invite| UserRef {
+        user_id: invite.inviter_id.to_string(),
+        display_name: (invite.inviter.as_ref())
+            .and_then(|member| member.display_name())
+            .map(str::to_owned),
+        avatar_url: (invite.inviter.as_ref())
+            .and_then(|member| member.avatar_url())
+            .map(|u| u.to_string()),
+    });
     let notification_mode = room
         .cached_user_defined_notification_mode()
         .map(|mode| match mode {
@@ -508,7 +511,7 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use super::{CallDevice, members};
+    use super::{Arc, Book, CallDevice, MembersTold, Rules, members};
 
     /// An invite carries no time: the one it was seen at is shown with it, and
     /// says how recent the room is until something is written there.
@@ -561,6 +564,14 @@ mod tests {
         .expect("the invite is told");
         assert!(shown.ts >= before);
         assert_eq!(super::recency_ts(&room), Some(shown.ts));
+
+        // It names who sent it, though it says nothing more of them.
+        let rules = Arc::new(Rules::new(Default::default()));
+        let (book, told) = (Book::default(), MembersTold::default());
+        let summary = super::summarize(&room, &rules, &book, &told).await;
+        let inviter = summary.inviter.expect("an inviter");
+        assert_eq!(inviter.user_id, "@friend:example.org");
+        assert_eq!(inviter.display_name, None);
     }
 
     #[tokio::test]
