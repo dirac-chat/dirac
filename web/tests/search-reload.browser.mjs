@@ -125,7 +125,12 @@ const run = async () => {
   await keepLinkPreviewsOff(page);
   // The sign-in asks to verify this device; this suite is not about it.
   await page.addLocatorHandler(signInPrompt(page), () => continueForNow(page, PATIENCE));
-  page.on('pageerror', (error) => errors.push(error.message));
+  // Firefox calls it an error of the page when a reload breaks off a module.
+  let reloading = false;
+  page.on('pageerror', ({ message }) => {
+    if (reloading && /error loading dynamically imported module/i.test(message)) return;
+    errors.push(message);
+  });
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   await page.goto(`${base}/#/login/${encodeURIComponent(gate.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -168,18 +173,22 @@ const run = async () => {
   };
   const reload = async () => {
     // A reload asked for while the last one is still under way can find
-    // no page to reload for a moment.
+    // no page to reload for a moment, or break that one off.
+    reloading = true;
     await eventually(
       () =>
         page.reload().then(
           () => true,
           (error) => {
-            if (!String(error).includes('Not attached to an active page')) throw error;
+            if (!/Not attached to an active page|Frame load interrupted/.test(String(error))) {
+              throw error;
+            }
             return false;
           }
         ),
       PATIENCE
     );
+    reloading = false;
     // A reload while a page was held: that page's answer goes nowhere.
     if (held) {
       held = false;
@@ -251,6 +260,7 @@ const run = async () => {
 
   // 4. Twice in quick succession.
   last = await count();
+  reloading = true;
   await page.reload({ waitUntil: 'commit' });
   await reload();
   last = await check('twice quickly', last);
@@ -270,7 +280,9 @@ const run = async () => {
   await reload();
   last = await check('history complete', last);
   assert.equal(last.messages, TOTAL, last.text);
-  assert.match(last.text, /Everything is in\.$/);
+  // What the sync skipped meanwhile is looked at first, a page every few seconds.
+  await eventually(async () => (await count()).text.endsWith('Everything is in.'), PATIENCE);
+  assert.equal((await count()).messages, TOTAL, 'nothing is counted twice');
 
   assert.deepEqual(errors, []);
   return moments;
