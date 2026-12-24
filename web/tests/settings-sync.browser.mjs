@@ -460,7 +460,10 @@ const startedOver = async ({ page }, account, merged) => {
     await shows(page, merged, 'it shows what the account has');
     await stateIs(page, 'together', 'and goes by it');
   };
-  const said = page.getByText('Some settings stored on this device were damaged.');
+  const said = page.getByText(
+    'Dirac couldn’t read this device’s settings, so it used the settings saved in your account.',
+    { exact: true }
+  );
   await start();
   const settings = await openSettings(page, undefined, PATIENCE);
   await said.waitFor(PATIENCE);
