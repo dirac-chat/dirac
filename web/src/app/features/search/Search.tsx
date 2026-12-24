@@ -384,7 +384,17 @@ export function SearchContent({
     });
   };
 
+  // Enter pressed while the search for these words runs is for its first result.
+  const enterWaits = useRef(false);
+  useEffect(() => {
+    if (!enterWaits.current || !current) return;
+    enterWaits.current = false;
+    const [first] = roomsToRender;
+    if (first) openRoomId(first, spaces.includes(first));
+  });
+
   const handleInputChange: ChangeEventHandler<HTMLInputElement> = (evt) => {
+    enterWaits.current = false;
     listFocus.reset();
 
     setInput(evt.currentTarget.value.trim());
@@ -397,16 +407,20 @@ export function SearchContent({
       evt.preventDefault();
       if (roomId && evt.currentTarget.value.trim() === input) {
         openRoomId(roomId, spaces.includes(roomId));
+      } else if (query !== '' && !current) {
+        enterWaits.current = true;
       }
       return;
     }
     if (isKeyHotkey('arrowdown', evt)) {
       evt.preventDefault();
+      enterWaits.current = false;
       listFocus.next();
       return;
     }
     if (isKeyHotkey('arrowup', evt)) {
       evt.preventDefault();
+      enterWaits.current = false;
       listFocus.previous();
     }
   };
