@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use matrix_sdk::{config::SyncSettings, send_queue::LocalEchoContent};
 
 use super::{
-    super::{auth::tests::signed_in, fake::Received},
+    super::{
+        auth::tests::{restarted, signed_in},
+        fake::Received,
+    },
     *,
 };
 use crate::AccountBackend;
@@ -19,6 +22,8 @@ const ROOM: &str = "!hall:example.org";
 struct Server {
     /// The events it has, by transaction ID, in the order they came.
     events: Mutex<Vec<(String, Value)>>,
+    /// What the next sync brings.
+    news: Mutex<Vec<Value>>,
     /// How often it was given an event.
     asked: AtomicUsize,
     /// How many files it is being given, which it takes once `takes_files`.
@@ -39,15 +44,7 @@ impl Server {
         }
         if path == "/_matrix/client/v3/sync" {
             static TOKEN: AtomicUsize = AtomicUsize::new(1);
-            let events: Vec<Value> = (self.events.lock().unwrap().iter().enumerate())
-                .map(|(at, (txn_id, content))| {
-                    json!({
-                        "type": "m.room.message", "event_id": format!("$e{at}"),
-                        "sender": "@me:example.org", "origin_server_ts": 1_000 + at,
-                        "content": content, "unsigned": { "transaction_id": txn_id },
-                    })
-                })
-                .collect();
+            let events = std::mem::take(&mut *self.news.lock().unwrap());
             return Some((
                 200,
                 json!({
@@ -72,6 +69,11 @@ impl Server {
             }
             return Some((200, json!({ "content_uri": "mxc://example.org/file" })));
         }
+        if path.contains("/redact/") {
+            let event_id = path.rsplit('/').nth(1).unwrap().replace("%24", "$");
+            self.deletes(&event_id);
+            return Some((200, json!({ "event_id": format!("$deletes-{event_id}") })));
+        }
         if received.method != "PUT" || !path.contains("/send/") {
             return None;
         }
@@ -81,11 +83,26 @@ impl Server {
         let at = match events.iter().position(|(id, _)| id == txn_id) {
             Some(at) => at,
             None => {
+                let at = events.len();
+                self.news.lock().unwrap().push(json!({
+                    "type": "m.room.message", "event_id": format!("$e{at}"),
+                    "sender": "@me:example.org", "origin_server_ts": 1_000 + at,
+                    "content": received.body, "unsigned": { "transaction_id": txn_id },
+                }));
                 events.push((txn_id.to_owned(), received.body.clone()));
-                events.len() - 1
+                at
             }
         };
         Some((200, json!({ "event_id": format!("$e{at}") })))
+    }
+
+    /// The user deletes a message, from here or from another device.
+    fn deletes(&self, event_id: &str) {
+        self.news.lock().unwrap().push(json!({
+            "type": "m.room.redaction", "event_id": format!("$deletes-{event_id}"),
+            "sender": "@me:example.org", "origin_server_ts": 2_000,
+            "redacts": event_id, "content": { "redacts": event_id },
+        }));
     }
 }
 
@@ -162,7 +179,9 @@ impl Lab {
         for _ in 0..400 {
             let timeline = self.active.timeline(ROOM, &Focus::Live, Some(false)).await;
             for item in timeline.unwrap().items().await.iter() {
-                let shown = item.as_event().and_then(|event| event.transaction_id());
+                let shown = item
+                    .as_event()
+                    .and_then(|event| event.sent_transaction_id());
                 if shown.is_some_and(|id| id.as_str() == txn_id) {
                     return item.unique_id().0.clone();
                 }
@@ -207,6 +226,39 @@ impl Lab {
         self.active.edit(params, None).await.expect("edited");
     }
 
+    /// Waits until the deletion of the message sent as `txn_id` is taken in:
+    /// nothing in the room says any more that it is the one.
+    async fn deleted(&self, txn_id: &str) {
+        let txn_id = txn_id.into();
+        for _ in 0..400 {
+            if !self.active.came_back(&self.room(), &txn_id).await {
+                return;
+            }
+            sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{txn_id} is still there");
+    }
+
+    /// The app closes and opens again.
+    async fn restart(self) -> Self {
+        let Self {
+            server,
+            account,
+            active,
+            dir,
+        } = self;
+        account.shutdown().await;
+        drop(active);
+        let (account, active) = restarted(account, &dir).await;
+        active.queue_gate.released().await.unwrap();
+        Self {
+            server,
+            account,
+            active,
+            dir,
+        }
+    }
+
     async fn ends(self) {
         self.account.shutdown().await;
         let _ = std::fs::remove_dir_all(self.dir);
@@ -223,6 +275,8 @@ async fn a_message_the_room_has_is_not_sent_again() {
     assert!(!lab.send("once", None, "first").await.already);
     lab.sent().await;
     lab.syncs().await;
+    lab.row("first").await;
+    let lab = lab.restart().await;
     let again = lab.send("once", None, "first").await;
     assert!(again.already, "queued a second time");
     assert_eq!(again.txn_id, "first");
@@ -231,6 +285,38 @@ async fn a_message_the_room_has_is_not_sent_again() {
     lab.sent().await;
     assert_eq!(lab.server.asked.load(Ordering::SeqCst), 2);
     assert_eq!(lab.server.events.lock().unwrap().len(), 2);
+    lab.ends().await;
+}
+
+/// Nor is one that was deleted since, on another device or here: a deleted
+/// message no longer says which transaction ID it was sent under.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_message_is_not_sent_again() {
+    let lab = Lab::new().await;
+    lab.send("a slip", None, "elsewhere").await;
+    lab.send("another", None, "here").await;
+    lab.sent().await;
+    lab.syncs().await;
+    lab.row("here").await;
+    lab.server.deletes("$e0");
+    lab.syncs().await;
+    lab.deleted("elsewhere").await;
+    assert!(lab.send("a slip", None, "elsewhere").await.already);
+
+    // Sent by the run before.
+    let lab = lab.restart().await;
+    lab.delete(lab.row("here").await).await;
+    for _ in 0..400 {
+        if !lab.server.news.lock().unwrap().is_empty() {
+            break;
+        }
+        sleep(std::time::Duration::from_millis(25)).await;
+    }
+    lab.syncs().await;
+    lab.deleted("here").await;
+    assert!(lab.send("another", None, "here").await.already);
+    assert!(lab.queued().await.is_empty());
+    assert_eq!(lab.server.asked.load(Ordering::SeqCst), 2);
     lab.ends().await;
 }
 

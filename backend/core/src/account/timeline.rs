@@ -114,6 +114,9 @@ const PRESSURE_IDLE_MS: u64 = 30_000;
 const RECONNECT_MS: u64 = 10 * 60_000;
 /// How many sent events' JSON is remembered for their local echoes.
 const REMEMBERED: usize = 64;
+/// How many transaction IDs of queued messages are known. The page hands a
+/// message over again after moments, or as late as it is opened again.
+const QUEUED_KNOWN: usize = 10_000;
 /// How long a read just written is not written again though no sync has
 /// brought it back.
 const READ_COMES_BACK: std::time::Duration = std::time::Duration::from_secs(30);
@@ -238,6 +241,9 @@ pub(crate) struct Timelines {
     admitting: Admitting,
     /// The messages taken back in each room: see [`Timelines::take_back`].
     taken_back: Mutex<HashMap<OwnedRoomId, TakenBack>>,
+    /// The transaction IDs of the messages queued: see
+    /// [`Timelines::was_queued`].
+    queued: Mutex<VecDeque<OwnedTransactionId>>,
     /// Whether each poll end by someone other than the poll's creator
     /// counts, by its event ID: see [`Timelines::end_counts`].
     poll_ends: Mutex<HashMap<OwnedEventId, bool>>,
@@ -795,7 +801,18 @@ impl Timelines {
         )
     }
 
+    /// The room's queue got a message under this transaction ID, in this run
+    /// or an earlier one: whatever became of it, it is not queued again.
+    pub(super) fn was_queued(&self, txn_id: &matrix_sdk::ruma::TransactionId) {
+        let mut queued = self.queued.lock().unwrap();
+        if queued.len() >= QUEUED_KNOWN {
+            queued.pop_front();
+        }
+        queued.push_back(txn_id.to_owned());
+    }
+
     fn keep_handle(&self, room_id: &RoomId, handle: &matrix_sdk::send_queue::SendHandle) {
+        self.was_queued(handle.transaction_id());
         let mut handles = self.handles.lock().unwrap();
         if handles.len() >= REMEMBERED {
             handles.pop_front();
@@ -2936,6 +2953,11 @@ impl Active {
                 });
         }
         match queued {
+            // It left the queue: sent, even if it was deleted since, which
+            // takes the transaction ID off the event.
+            None if self.timelines.queued.lock().unwrap().contains(&txn_id) => {
+                Ok(Admitted::Already(txn_id))
+            }
             None if self.came_back(room, &txn_id).await => Ok(Admitted::Already(txn_id)),
             None => Ok(Admitted::Queue(Some((txn_id, turn)))),
             // A text edited while it waits has other words: only its kind
@@ -3702,8 +3724,9 @@ impl Active {
         {
             self.emoji.redacting(event_id.as_str());
         }
-        // Not sent yet, it is only taken out of the queue.
-        if let Some(txn_id) = item.transaction_id() {
+        // Not sent yet, it is only taken out of the queue. Sent, also by an
+        // earlier run, the deletion takes the transaction ID off the event.
+        if let Some(txn_id) = item.sent_transaction_id() {
             let room_id = timeline.room().room_id();
             self.timelines.take_back(room_id, txn_id.to_owned()).await;
         }

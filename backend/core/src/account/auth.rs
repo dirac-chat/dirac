@@ -3978,6 +3978,7 @@ impl Inner {
 
         for (txn_id, content) in queued.events {
             active.emoji.queued(&txn_id, content.clone());
+            active.timelines.was_queued(txn_id.as_str().into());
             active.timelines.remember(&txn_id, content);
         }
         for (txn_id, redacts) in queued.redactions {
