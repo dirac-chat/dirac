@@ -1,9 +1,6 @@
 import React, { MouseEventHandler, useCallback, useEffect, useState, useId } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
-  Dialog,
-  Overlay,
-  OverlayBackdrop,
   Header,
   config,
   Box,
@@ -18,8 +15,6 @@ import {
   RectCords,
 } from 'folds';
 import { Announced } from '../../../components/Announced';
-import { OverlayCenter } from '../../../components/OverlayCenter';
-import { DialogTrap } from '../../../components/DialogTrap';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -33,9 +28,7 @@ import { getToday, getYesterday, timeDayMonYear, timeHourMinute } from '../../..
 import { DatePicker, TimePicker } from '../../../components/time-date';
 import { useSetting, useTimeZone } from '../../../state/preferences';
 import { PopOut } from '../../../components/popout';
-import { Drawer } from '../../../components/drawer/Drawer';
-import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
-import { mobileOrTablet } from '../../../utils/user-agent';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { DIALOG_START } from '../../../utils/dialogFocus';
 
 type JumpToTimeProps = {
@@ -71,9 +64,6 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   const [showHidden] = useSetting('showHiddenEvents');
   const hideMembership = !useSetting('showMembership')[0];
   const hideProfile = !useSetting('showProfileChanges')[0];
-
-  const screenSize = useScreenSizeContext();
-  const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
   const [timePickerCords, setTimePickerCords] = useState<RectCords>();
   const [datePickerCords, setDatePickerCords] = useState<RectCords>();
@@ -288,27 +278,19 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
     </>
   );
 
-  if (useDrawer) {
-    return (
-      <Drawer open requestClose={onCancel} scope="jump-to-time" label="Jump to Time">
-        {content}
-      </Drawer>
-    );
-  }
-
   return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
-      <OverlayCenter>
-        <DialogTrap
-          requestClose={onCancel}
-          focusTrapOptions={{
-            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-            allowOutsideClick: drawerAwareAllowOutsideClick,
-          }}
-        >
-          <Dialog variant="Surface">{content}</Dialog>
-        </DialogTrap>
-      </OverlayCenter>
-    </Overlay>
+    <DrawerOrModal
+      open
+      requestClose={onCancel}
+      scope="jump-to-time"
+      label="Jump to Time"
+      dialog
+      focusTrapOptions={{
+        clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+        allowOutsideClick: drawerAwareAllowOutsideClick,
+      }}
+    >
+      {content}
+    </DrawerOrModal>
   );
 }

@@ -2025,6 +2025,7 @@ var MenuItem = as(({ as: AsMenuItem = "button", className, variant, fill, size, 
 		size,
 		radii
 	}), className),
+	"data-ui-menu-item": true,
 	"data-ui-before": before ? true : void 0,
 	"data-ui-after": after ? true : void 0,
 	"aria-busy": busyWith(before, after),

@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createStore, Provider } from 'jotai';
-import { configClass, varsClass } from 'folds';
+import { Icon, Icons, MenuItem, configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
 import '@fontsource/inter/variable.css';
 import '../src/index.css';
@@ -14,6 +14,7 @@ import { DrawerOrModal } from '../src/app/components/drawer/DrawerOrModal';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { DarkTheme } from '../src/app/hooks/useTheme';
 import { Drawer } from '../src/app/components/drawer/Drawer';
+import { Act } from '../src/app/components/act';
 import { MessageEmojisItem } from '../src/app/features/room/message/MessageEmojisItem';
 import { MessageViewerRenderer } from '../src/app/features/room/message/MessageViewerRenderer';
 import { getMessageEmojis } from '../src/app/features/room/message/messageEmojis';
@@ -27,6 +28,10 @@ import {
 } from './support/mockBackend';
 import { eventItem, member, textBody } from './support/fixtures';
 
+/** With `?phone` the page has a phone's layout, whatever its width. */
+const size = new URLSearchParams(window.location.search).has('phone')
+  ? ScreenSize.Mobile
+  : ScreenSize.Desktop;
 const roomId = '!preview:example.org';
 const backend = new MockBackend({ account: '@me:example.org' });
 const person = (index: number) => `@person${index}:example.org`;
@@ -109,6 +114,7 @@ function Harness() {
   const [viewer, setViewer] = useState<'modal' | 'drawer'>();
   const ancestorTouches = useRef(0);
   const [messageMenu, setMessageMenu] = useState(false);
+  const [heights, setHeights] = useState(false);
   const messageHold = useLongPress(useCallback(() => setMessageMenu(true), []));
   const assert = (condition: boolean, description: string) => {
     if (!condition) throw new Error(description);
@@ -195,20 +201,21 @@ function Harness() {
       assert(ancestorTouches.current > 0, 'Body emoji touches must propagate');
       menuItem?.click();
       await delay(600);
+      const closers = () => document.querySelectorAll<HTMLElement>('[aria-label="Close emojis"]');
       assert(
-        document.querySelectorAll('[role="dialog"]').length === 1,
-        'Emoji viewer must replace the menu'
+        closers().length === 1 && !document.querySelector('[role="dialog"]'),
+        'Emoji viewer must replace the menu, in a window of its own'
       );
+      const shown = Array.from(document.querySelectorAll('b')).map((name) => name.textContent);
       assert(
-        document.querySelector('[role="dialog"]')?.textContent?.includes(':test_emoji:') === true &&
-          document.querySelector('[role="dialog"]')?.textContent?.includes(':second:') === true,
-        'The emoji drawer must show each shortcode'
+        shown.includes('test_emoji') && shown.includes('second'),
+        'The emoji viewer must show each shortcode'
       );
-      (document.querySelector('[aria-label="Close emojis"]') as HTMLElement).click();
+      closers()[0].click();
       await delay(400);
-      assert(!document.querySelector('[role="dialog"]'), 'Emoji drawer must close');
+      assert(closers().length === 0, 'Emoji viewer must close');
       setResult(
-        'PASS: reaction tap, hold, scroll, cancel, mouse recovery, cleanup; body emoji tap/scroll, message long-press menu, View emojis drawer, shortcode extraction, deduplication and dismissal.'
+        'PASS: reaction tap, hold, scroll, cancel, mouse recovery, cleanup; body emoji tap/scroll, message long-press menu, View emojis window, shortcode extraction, deduplication and dismissal.'
       );
     } catch (error) {
       setResult(`FAIL: ${String(error)}`);
@@ -246,6 +253,22 @@ function Harness() {
       <button type="button" onClick={() => setMessageMenu(true)}>
         Inspect message menu
       </button>
+      <button type="button" onClick={() => setHeights(true)}>
+        Inspect a sheet
+      </button>
+      {heights && (
+        <Drawer open requestClose={() => setHeights(false)} scope="heights" label="Heights">
+          <div>
+            <MenuItem size="300">Row</MenuItem>
+            <MenuItem size="300" before={<Icon size="100" src={Icons.Smile} />}>
+              Row with an icon
+            </MenuItem>
+            <Act>Button</Act>
+            <Act icon={Icons.Plus}>Button with an icon</Act>
+            <Act busy>Busy button</Act>
+          </div>
+        </Drawer>
+      )}
       <p role="status">{result}</p>
       <p>
         Taps: <span data-taps>{taps}</span>; previews: <span data-holds>{previews}</span>
@@ -278,7 +301,7 @@ function Harness() {
           <MessageEmojisItem roomId={roomId} item={message} onClose={() => setMessageMenu(false)} />
         </Drawer>
       )}
-      <ScreenSizeProvider value={ScreenSize.Desktop}>
+      <ScreenSizeProvider value={size}>
         <MessageViewerRenderer />
       </ScreenSizeProvider>
     </main>

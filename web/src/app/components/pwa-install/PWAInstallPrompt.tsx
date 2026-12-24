@@ -3,7 +3,7 @@ import { Box, Button, config, Header, Icon, IconButton, Icons, Text } from 'fold
 import { useSetAtom } from 'jotai';
 import { pwaInstallAtom } from '../../state/pwaInstall';
 import { saveDismissTimestamp, usePWAInstallState } from '../../hooks/usePWAInstall';
-import { Drawer } from '../drawer/Drawer';
+import { DrawerOrModal } from '../drawer/DrawerOrModal';
 
 export function PWAInstallPrompt() {
   const state = usePWAInstallState();
@@ -31,7 +31,7 @@ export function PWAInstallPrompt() {
   if (!state?.visible) return null;
 
   return (
-    <Drawer open requestClose={dismiss} scope="pwa-install" label="Install Dirac">
+    <DrawerOrModal open requestClose={dismiss} scope="pwa-install" label="Install Dirac" dialog>
       <Box direction="Column">
         <Header
           size="500"
@@ -74,6 +74,6 @@ export function PWAInstallPrompt() {
           </Box>
         </Box>
       </Box>
-    </Drawer>
+    </DrawerOrModal>
   );
 }

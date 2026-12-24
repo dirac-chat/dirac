@@ -94,7 +94,10 @@ globalStyle(`${DrawerBody} > *`, {
   backgroundColor: 'transparent !important',
 });
 
-globalStyle(`${DrawerBody} [data-ui-before], ${DrawerBody} [data-ui-after]`, {
+// Every row of a menu is as high as a finger, with an icon or without, also one
+// that is a Button and says that it is a row. Other buttons, chips and fields
+// keep the one height each has: a spinner changes none.
+globalStyle(`${DrawerBody} [data-ui-menu-item]`, {
   minHeight: toRem(48),
 });
 

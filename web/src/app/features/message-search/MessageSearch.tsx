@@ -12,7 +12,6 @@ import {
 } from '../room/side-search/MergedSearch';
 import { OrderButton, SearchHostProvider, useHostingSearch } from './filters';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import * as css from './MessageSearch.css';
 import { ColumnFilters } from '../room/side-search/ColumnFilters';
 import { useGlobalRooms } from '../room/side-search/sideSearch';
 import { useRooms } from '../../hooks/useRooms';
@@ -106,21 +105,19 @@ export function MessageSearch({
   const rankNote = someEncrypted && someOther ? RANK_NOTE : undefined;
   const oldestNote = someOther ? HOMESERVER_NO_OLDEST : undefined;
   const filterChoices = (inWindow: boolean) => (
-    <div className={css.FilterChoices}>
-      <SearchHostProvider value={host}>
-        <ColumnFilters
-          params={params}
-          onChange={changeSearch}
-          roomList={scope}
-          defaultRoomsFilterName={defaultRoomsFilterName}
-          allowOldest={someEncrypted}
-          rankNote={rankNote}
-          oldestNote={oldestNote}
-          // The folded row above the results has the order's own button.
-          showOrder={!inWindow}
-        />
-      </SearchHostProvider>
-    </div>
+    <SearchHostProvider value={host}>
+      <ColumnFilters
+        params={params}
+        onChange={changeSearch}
+        roomList={scope}
+        defaultRoomsFilterName={defaultRoomsFilterName}
+        allowOldest={someEncrypted}
+        rankNote={rankNote}
+        oldestNote={oldestNote}
+        // The folded row above the results has the order's own button.
+        showOrder={!inWindow}
+      />
+    </SearchHostProvider>
   );
 
   return (

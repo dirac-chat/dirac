@@ -573,6 +573,7 @@ export const MessageDeleteItem = as<'button', ItemProps & { focus: Focus; showHi
     // instead of opening behind it (mobile) / stacking under it.
     return (
       <Button
+        data-ui-menu-item
         variant="Critical"
         fill="None"
         size="300"
@@ -601,6 +602,7 @@ export const MessageReportItem = as<'button', ItemProps>(
 
     return (
       <Button
+        data-ui-menu-item
         variant="Critical"
         fill="None"
         size="300"
@@ -921,6 +923,7 @@ export const MessageDiscardItem = as<'button', EchoProps & { onClose?: () => voi
 
     return (
       <Button
+        data-ui-menu-item
         variant={failed ? 'Critical' : 'Secondary'}
         fill="None"
         size="300"

@@ -9,7 +9,7 @@ import React, {
 } from 'react';
 import { Avatar, Text } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
-import { Drawer } from '../../../components/drawer/Drawer';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import { ORDER_NOT_SAVED } from './accountOrder';
 import * as css from './ReorderAccounts.css';
@@ -189,7 +189,13 @@ export function ReorderAccounts({
   };
 
   return (
-    <Drawer open requestClose={requestClose} scope="reorder-accounts" label="Reorder Accounts">
+    <DrawerOrModal
+      open
+      requestClose={requestClose}
+      scope="reorder-accounts"
+      label="Reorder Accounts"
+      modalFlexHeight
+    >
       <div className={css.Sheet} data-testid="reorder-accounts">
         <Text className={css.Title} size="H4" as="h2">
           Reorder Accounts
@@ -264,6 +270,6 @@ export function ReorderAccounts({
           </Text>
         )}
       </div>
-    </Drawer>
+    </DrawerOrModal>
   );
 }
