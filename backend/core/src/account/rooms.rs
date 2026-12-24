@@ -195,17 +195,23 @@ fn local_latest(
 }
 
 /// The other person of a direct chat: of the members stored or told of by the
-/// timeline, the one other than the account who has been joined longest, else
-/// the one who has been a member longest; of several, the first by their ID.
+/// timeline, the one other than the account who is joined, one the account's
+/// direct list names before any other, and of several the one who has been
+/// longest, then the first by their ID; else such a one who was a member.
 /// The account's direct list can name someone who left, or several people.
 pub(super) async fn dm_partner(room: &Room, told: &MembersTold) -> Option<String> {
     let stored = room.members_no_sync(RoomMemberships::all()).await.ok()?;
+    let targets = room.direct_targets();
+    let direct = |user_id: &matrix_sdk::ruma::UserId| {
+        (targets.iter()).any(|target| target.as_str() == user_id.as_str())
+    };
     told.memberships(room.room_id(), &stored)
         .into_iter()
         .filter(|(user_id, _)| user_id != room.own_user_id())
         .min_by_key(|(user_id, (membership, since))| {
             (
                 *membership != MembershipState::Join,
+                !direct(user_id),
                 since.unwrap_or(u64::MAX),
                 user_id.clone(),
             )
@@ -572,6 +578,48 @@ mod tests {
         let inviter = summary.inviter.expect("an inviter");
         assert_eq!(inviter.user_id, "@friend:example.org");
         assert_eq!(inviter.display_name, None);
+    }
+
+    /// The other person of a direct chat is the one the account's own list
+    /// names, whenever someone else there says they joined.
+    #[tokio::test]
+    async fn the_partner_of_a_direct_chat_is_the_one_it_is_listed_under() {
+        use matrix_sdk::{
+            config::SyncSettings, ruma::room_id, test_utils::mocks::MatrixMockServer,
+        };
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!chat:example.org");
+        let member = |id: &str, ts: u64| {
+            json!({
+                "type": "m.room.member", "state_key": id, "sender": id,
+                "event_id": format!("${ts}"), "origin_server_ts": ts,
+                "content": { "membership": "join" },
+            })
+        };
+        let friend = "@friend:example.org";
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "chat",
+                "rooms": { "join": { room_id: { "state": { "events": [
+                    member(client.user_id().unwrap().as_str(), 5),
+                    member(friend, 6),
+                    member("@other:example.org", 1),
+                ] } } } },
+                "account_data": { "events": [
+                    { "type": "m.direct", "content": { friend: [room_id] } },
+                ] },
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let room = client.get_room(room_id).unwrap();
+        let partner = super::dm_partner(&room, &MembersTold::default()).await;
+        assert_eq!(partner.as_deref(), Some(friend));
     }
 
     #[tokio::test]

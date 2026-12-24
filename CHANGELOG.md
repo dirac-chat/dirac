@@ -7,6 +7,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - What someone wrote before you ignored them no longer counts as unread, a mention of you included.
 - An invitation always says who sent it, also where your homeserver tells nothing more of them than their ID.
 - A call goes on when you change your name or picture while you are in it. It ended.
+- A direct chat with several people in it has the name and picture of the person you have it with.
+
 ## [v2.0.0-alpha.20] - 2026-12-23
 
 ### Messages and pictures
