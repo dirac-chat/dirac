@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.21] - 2026-12-24
+
 ### Home and new chats
 
 - With no room open, Home shows unread and recent chats from all your spaces, each with its latest message.
