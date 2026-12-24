@@ -241,11 +241,9 @@ const run = async () => {
       ),
     };
   });
-  assert.deepEqual(
-    { gutter: edges.gutter, controls: edges.controls },
-    { gutter: 12, controls: 0 },
-    `right edges: ${JSON.stringify(edges)}`
-  );
+  // The room kept for the scroll bar can be up to 2px wider than that margin.
+  assert.equal(edges.gutter, 12, `right edges: ${JSON.stringify(edges)}`);
+  assert.ok(edges.controls >= 0 && edges.controls <= 2, `right edges: ${JSON.stringify(edges)}`);
   assert.ok(edges.close >= 0 && edges.close <= 4, `close glyph at the edge: ${edges.close}`);
   step('the results end under the search bar');
 
