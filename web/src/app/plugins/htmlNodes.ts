@@ -1,8 +1,8 @@
 import { ChildNode, isTag, isText } from 'domhandler';
 
-/** The attributes of the code element among what a `pre` element holds, if there is one. */
-export const codeBlockAttribs = (children: ChildNode[]): Record<string, string> | undefined =>
-  children.filter(isTag).find(({ name }) => name === 'code')?.attribs;
+/** The attributes of the code element that a `pre` element begins with, if it does. */
+export const codeBlockAttribs = ([first]: ChildNode[]): Record<string, string> | undefined =>
+  first && isTag(first) && first.name === 'code' ? first.attribs : undefined;
 
 /** The text in these nodes, with their line breaks. */
 export const extractTextFromChildren = (children: ChildNode[]): string =>
