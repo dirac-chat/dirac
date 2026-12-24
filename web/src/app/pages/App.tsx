@@ -3,6 +3,7 @@ import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { OverlayContainerProvider, PopOutContainerProvider, TooltipContainerProvider } from 'folds';
 import { RouterProvider } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
+import { loadSignedIn, loadSignedInAhead } from './signedIn';
 
 const ReactQueryDevtools = import.meta.env.DEV
   ? React.lazy(() =>
@@ -19,7 +20,6 @@ import { BackendLoader } from '../components/BackendLoader';
 import { AppBackend, BackendStartError, loggedInAccounts } from '../state/backend';
 import { FeatureCheck } from './FeatureCheck';
 import { createRouter } from './Router';
-import { loadSignedIn, loadSignedInAhead } from './signedIn';
 import { ScreenSize, ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { BrowserHttpsQuestion } from '../components/BrowserHttpsQuestion';
