@@ -84,6 +84,65 @@ const forever = () =>
     // Never resolved.
   });
 
+/** A worker this tab opened, before it is heard. */
+type Opened = {
+  port: Port;
+  listen: (onMessage: (event: MessageEvent) => void, onError: () => void) => void;
+  close: () => void;
+};
+
+/**
+ * Opens the worker of that name, shared by every tab where the browser has
+ * such workers, from this build's script or, for a tab that moved to a newer
+ * build's workers, from that build's.
+ */
+const openWorker = (name: string, script?: string): Opened => {
+  if (sharedWorkersAvailable()) {
+    // The name differs per worker, which Vite cannot analyze; the worker
+    // script itself is still bundled.
+    const shared = script
+      ? new SharedWorker(script, { type: 'module', name })
+      : new SharedWorker(
+          new URL('./worker.ts', import.meta.url),
+          /* @vite-ignore */ { type: 'module', name }
+        );
+    return {
+      port: shared.port,
+      listen: (onMessage, onError) => {
+        shared.port.onmessage = onMessage;
+        shared.onerror = onError;
+      },
+      close: () => shared.port.close(),
+    };
+  }
+  // Without shared workers this tab runs the backend alone; the caller
+  // makes sure no second tab does (see `claimBackend`).
+  const dedicated = new Worker(
+    new URL('./worker.ts', import.meta.url),
+    /* @vite-ignore */ { type: 'module', name }
+  );
+  return {
+    port: dedicated,
+    listen: (onMessage, onError) => {
+      dedicated.onmessage = onMessage;
+      dedicated.onerror = onError;
+    },
+    close: () => dedicated.terminate(),
+  };
+};
+
+/** The hub opened ahead of the transport (`startHubAhead`), and what it said until then. */
+let hubAhead: { opened: Opened; heard: MessageEvent[]; failed: boolean } | undefined;
+
+/** Takes the hub opened ahead, once; not one whose script did not load, which is asked for again. */
+const takeHubAhead = () => {
+  const ahead = hubAhead;
+  hubAhead = undefined;
+  if (!ahead?.failed) return ahead;
+  ahead.opened.close();
+  return undefined;
+};
+
 export class WebTransport implements Transport {
   onMessage: (down: Down) => void;
 
@@ -388,32 +447,13 @@ export class WebTransport implements Transport {
       if (current())
         this.receive(worker, { t: 'fatal', error: 'the worker failed', assetLoadFailed: true });
     };
-    if (sharedWorkersAvailable()) {
-      // The name differs per worker, which Vite cannot analyze; the worker
-      // script itself is still bundled. A tab that moved to a newer build's
-      // workers reaches them by that build's script.
-      const shared = this.movedTo
-        ? new SharedWorker(this.movedTo, { type: 'module', name: worker })
-        : new SharedWorker(
-            new URL('./worker.ts', import.meta.url),
-            /* @vite-ignore */ { type: 'module', name: worker }
-          );
-      shared.port.onmessage = onMessage;
-      shared.onerror = onError;
-      port = shared.port;
-      this.closers.set(worker, () => shared.port.close());
-    } else {
-      // Without shared workers this tab runs the backend alone; the caller
-      // makes sure no second tab does (see `claimBackend`).
-      const dedicated = new Worker(
-        new URL('./worker.ts', import.meta.url),
-        /* @vite-ignore */ { type: 'module', name: worker }
-      );
-      dedicated.onmessage = onMessage;
-      dedicated.onerror = onError;
-      port = dedicated;
-      this.closers.set(worker, () => dedicated.terminate());
-    }
+    // A tab that moved to a newer build's workers reaches them by that
+    // build's script.
+    const ahead = worker === HUB && !this.movedTo ? takeHubAhead() : undefined;
+    const made = ahead?.opened ?? openWorker(worker, this.movedTo);
+    made.listen(onMessage, onError);
+    port = made.port;
+    this.closers.set(worker, made.close);
     const opened = port;
     // Only once the tab holds its lock: a worker that asked for it earlier
     // would get it at once and take the tab for gone.
@@ -423,6 +463,8 @@ export class WebTransport implements Transport {
       if (this.holding) opened.postMessage({ t: 'hold' });
     });
     this.ports.set(worker, opened);
+    // Before anything it says from now on, and once the transport is set up.
+    if (ahead) queueMicrotask(() => ahead.heard.forEach(onMessage));
     // The search index runs in a worker of the account worker's own build:
     // a tab that moved to a newer build's workers leaves it to that build's
     // tabs.
@@ -1020,4 +1062,23 @@ export const claimBackend = (): Promise<BackendClaim> => {
     });
   }
   return claimed;
+};
+
+/**
+ * Opens the hub's worker before the app's modules run: its WebAssembly, by
+ * far the largest download of the start, then loads beside them instead of
+ * after them. The transport takes the worker over (`takeHubAhead`).
+ */
+export const startHubAhead = (): void => {
+  claimBackend().then((claim) => {
+    if (claim !== 'mine') return;
+    const ahead = { opened: openWorker(HUB), heard: [] as MessageEvent[], failed: false };
+    ahead.opened.listen(
+      (event) => ahead.heard.push(event),
+      () => {
+        ahead.failed = true;
+      }
+    );
+    hubAhead = ahead;
+  });
 };

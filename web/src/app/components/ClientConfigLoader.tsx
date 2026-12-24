@@ -1,13 +1,7 @@
 import { ReactNode, useCallback, useEffect, useState } from 'react';
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
 import { ClientConfig } from '../hooks/useClientConfig';
-import { trimTrailingSlash } from '../utils/common';
-
-const getClientConfig = async (): Promise<ClientConfig> => {
-  const url = `${trimTrailingSlash(import.meta.env.BASE_URL)}/config.json`;
-  const config = await fetch(url, { method: 'GET' });
-  return config.json();
-};
+import { readClientConfig } from '../state/clientConfigFile';
 
 type ClientConfigLoaderProps = {
   fallback?: () => ReactNode;
@@ -15,7 +9,7 @@ type ClientConfigLoaderProps = {
   children: (config: ClientConfig) => ReactNode;
 };
 export function ClientConfigLoader({ fallback, error, children }: ClientConfigLoaderProps) {
-  const [state, load] = useAsyncCallback(getClientConfig);
+  const [state, load] = useAsyncCallback(readClientConfig);
   const [ignoreError, setIgnoreError] = useState(false);
 
   const ignoreCallback = useCallback(() => setIgnoreError(true), []);

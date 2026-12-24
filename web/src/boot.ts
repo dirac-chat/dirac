@@ -12,6 +12,7 @@ import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
 import './index.css';
 import './colors.css';
+import './startAhead';
 import { installPageStorage } from './backend/pageStorage';
 import { showStartWaitNotice } from './startWaitNotice';
 

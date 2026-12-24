@@ -124,6 +124,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The first time you open Settings or a search, what is in it shows as soon as it has loaded. It stayed empty for about a third of a second, however fast your device or connection was.
 - Settings open and close faster over a room, most of all on slow devices: the messages under them are no longer drawn again for it.
 - The sign-in page shows sooner: it loads a third of the app's code, and the rest while you sign in.
+- In a browser, Dirac starts faster: what it loads from its site comes at the same time instead of one after the other.
 
 ### On a bad network
 

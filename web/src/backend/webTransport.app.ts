@@ -23,6 +23,8 @@ export type BackendClaim = 'mine' | 'taken' | 'unsupported';
 
 export const claimBackend = (): Promise<BackendClaim> => Promise.reject(new Error(UNAVAILABLE));
 
+export const startHubAhead = (): void => undefined;
+
 export class WebTransport implements Transport {
   onMessage: (down: Down) => void;
 
