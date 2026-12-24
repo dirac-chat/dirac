@@ -440,6 +440,43 @@ await signInSuite((check) => {
   );
 
   check(
+    'a sign-on shows that it starts, and nothing else is sent meanwhile',
+    { start: { servers } },
+    async (view) => {
+      const { page } = view;
+      const start = view.button('Continue with Lantern');
+      const usable = () => Promise.all([view.button('Login'), start].map((one) => one.isEnabled()));
+      await eventually(usable, [true, true]);
+      await view.play('hold', 'auth.ssoUrl');
+      await start.focus();
+      await page.keyboard.press('Enter');
+      await eventually(() => start.getAttribute('aria-busy'), 'true');
+      assert.deepEqual(await usable(), [false, false]);
+      // One that cannot start leaves the page as it was.
+      await view.play('refuse', 'auth.ssoUrl', { code: 'network', message: 'No answer.' });
+      await view.play('release', 'auth.ssoUrl');
+      await eventually(() => view.alerts(), ['The sign-in could not start. No answer.']);
+      await eventually(usable, [true, true]);
+      assert.equal(await start.getAttribute('aria-busy'), 'false');
+      await eventually(() => view.focused(), 'Continue with Lantern');
+      // Nor does it take one away from another page.
+      await view.play('allow', 'auth.ssoUrl');
+      await view.play('hold', 'auth.ssoUrl');
+      await start.click();
+      await eventually(() => start.getAttribute('aria-busy'), 'true');
+      await view.link('Register').click();
+      await view.confirm.waitFor();
+      await view.play('release', 'auth.ssoUrl');
+      await page.waitForTimeout(300);
+      assert.equal(await view.at(), '/register/example.org');
+      await view.link('Login').click();
+      await start.click();
+      await pick(page, 'Robin');
+      await view.inside();
+    }
+  );
+
+  check(
     'a sign-on that is left by Back can be begun again, or gone on with',
     { start: { servers } },
     async (view) => {

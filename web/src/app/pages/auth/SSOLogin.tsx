@@ -1,12 +1,14 @@
-import { Avatar, Box, Button, Text, color } from 'folds';
+import { Avatar, Box, Button, Spinner, Text, color } from 'folds';
 import React, { useEffect, useRef, useState } from 'react';
 import { useAppBackend } from '../../components/BackendLoader';
+import { useAlive } from '../../hooks/useAlive';
 import { leaveForSignOn } from './addAccountAttempt';
 import { announceSignIn, signInOver } from './pageSignIns';
 import { CanceledSignIn } from './canceledSignIn';
 import { LoginFailure } from './login/loginUtil';
 import { ProviderIcon } from './ProviderIcon';
 import { useSignInUnderWay } from './signInUnderWay';
+import { useSentFrom } from './useSentFrom';
 import { homeserverReachedThroughServer } from '../../../backend/serverHost';
 
 /** The window single sign-on runs in, where it has one of its own. */
@@ -14,6 +16,9 @@ const SIGN_ON_WINDOW = 'popup,width=520,height=720';
 
 /** How long the page stays for the answer of a sign-in given up. */
 const ANSWER_PATIENCE_MS = 5_000;
+
+/** How long the way that was pressed turns once the page goes, should it stay after all. */
+const LEAVING_MS = 10_000;
 
 export type SSOProvider = {
   id: string;
@@ -68,7 +73,21 @@ export function SSOLogin({
   const [blocked, setBlocked] = useState(false);
   /** Why the last sign-on could not start. */
   const [failure, setFailure] = useState<string>();
-  const held = useSignInUnderWay();
+  /** The way that was pressed (`''` for the homeserver's own), until the page goes or it could not start. */
+  const [starting, setStarting] = useState<string>();
+  const busy = starting !== undefined;
+  const otherUnderWay = useSignInUnderWay(busy);
+  const held = otherUnderWay || busy;
+  const letGoOfFocus = useSentFrom(busy);
+  const alive = useAlive();
+  useEffect(() => {
+    // Back from the provider's page, to this one as it was left.
+    const onShow = (evt: PageTransitionEvent) => {
+      if (evt.persisted) setStarting(undefined);
+    };
+    window.addEventListener('pageshow', onShow);
+    return () => window.removeEventListener('pageshow', onShow);
+  }, []);
   useEffect(
     () => () => {
       window_.current?.close();
@@ -97,6 +116,8 @@ export function SSOLogin({
       opened.opener = null;
       window_.current = opened;
     }
+    letGoOfFocus();
+    setStarting(providerId ?? '');
     // Sent, as any other of the page: those before it wait for what it comes to.
     const signIn = popup ? undefined : announceSignIn();
     let url: string | undefined;
@@ -110,17 +131,22 @@ export function SSOLogin({
         setFailure(`The sign-in could not start. ${why}`);
       }
     }
-    if (url && signIn) await leaveForSignOn(backend, signIn, ANSWER_PATIENCE_MS);
+    const going = url !== undefined && alive();
+    if (going && signIn) await leaveForSignOn(backend, signIn, ANSWER_PATIENCE_MS);
     if (signIn) signInOver(signIn);
-    if (!url) {
+    // Not once the user went to another page meanwhile.
+    if (!url || !going || !alive()) {
       opened?.close();
+      setStarting(undefined);
       return;
     }
     if (opened) {
+      setStarting(undefined);
       if (window_.current === opened) opened.location.href = url;
       return;
     }
     window.location.assign(url);
+    window.setTimeout(() => setStarting(undefined), LEAVING_MS);
   };
 
   const icons = new Map(
@@ -166,12 +192,17 @@ export function SSOLogin({
                   key={id}
                   as="button"
                   disabled={held}
+                  aria-busy={starting === id}
                   onClick={() => open(id)}
                   aria-label={buttonTitle}
                   size="300"
                   radii="300"
                 >
-                  <ProviderIcon src={icon} name={name} title={buttonTitle} />
+                  {starting === id ? (
+                    <Spinner size="200" variant="Secondary" />
+                  ) : (
+                    <ProviderIcon src={icon} name={name} title={buttonTitle} />
+                  )}
                 </Avatar>
               );
             }
@@ -181,16 +212,21 @@ export function SSOLogin({
                 style={{ width: '100%' }}
                 key={id}
                 disabled={held}
+                aria-busy={starting === id}
                 onClick={() => open(id)}
                 size="500"
                 variant="Secondary"
                 fill="Soft"
                 outlined
                 before={
-                  icon && (
-                    <Avatar size="200" radii="300">
-                      <ProviderIcon src={icon} name={name} />
-                    </Avatar>
+                  starting === id ? (
+                    <Spinner size="200" variant="Secondary" />
+                  ) : (
+                    icon && (
+                      <Avatar size="200" radii="300">
+                        <ProviderIcon src={icon} name={name} />
+                      </Avatar>
+                    )
                   )
                 }
               >
@@ -204,11 +240,13 @@ export function SSOLogin({
           <Button
             style={{ width: '100%' }}
             disabled={held}
+            aria-busy={busy}
             onClick={() => open()}
             size="500"
             variant="Secondary"
             fill="Soft"
             outlined
+            before={busy && <Spinner size="200" variant="Secondary" />}
           >
             <Text align="Center" size="B500" truncate>
               Continue with SSO
