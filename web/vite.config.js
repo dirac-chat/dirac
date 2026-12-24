@@ -165,6 +165,29 @@ function webBuildMetadata() {
   };
 }
 
+/**
+ * Has the page load the app's main script beside its first module, which
+ * imports it (`src/boot.ts`): found only there, it is asked for one round
+ * trip to the server later.
+ */
+const mainScriptAhead = () => ({
+  name: 'dirac-main-script-ahead',
+  apply: 'build',
+  transformIndexHtml: {
+    order: 'post',
+    handler(html, { bundle }) {
+      const main = Object.values(bundle ?? {}).find(
+        (chunk) =>
+          chunk.type === 'chunk' &&
+          Object.keys(chunk.modules).some((id) => id.endsWith('/src/index.tsx'))
+      );
+      if (!main) throw new Error("The page's main script was not found in the build.");
+      const href = buildConfig.base + main.fileName;
+      return [{ tag: 'link', attrs: { rel: 'modulepreload', crossorigin: true, href } }];
+    },
+  },
+});
+
 // Dev/preview only: accepts `__diracPerf.save(label)` uploads from the in-app perf
 // probe and writes them to perf/dumps/. The dump format carries no message content.
 function perfDumpEndpoint() {
@@ -287,6 +310,7 @@ export default defineConfig(({ mode }) => ({
     vanillaExtractPlugin(),
     wasm(),
     react(),
+    mainScriptAhead(),
     licenseList.page(),
     VitePWA({
       srcDir: 'src',
