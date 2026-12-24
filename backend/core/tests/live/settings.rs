@@ -302,7 +302,7 @@ async fn private_settings_follow_the_account_to_verified_devices() {
         ("activity", json!(false)),
         ("askBeforeLinks", json!(false)),
         ("keyword:kettle", json!(true)),
-        ("timeZone", json!("America/Chicago")),
+        ("dateFormat", json!("D MMMM YYYY")),
         ("exploreServer:one.example", json!(true)),
     ])
     .await;
@@ -316,7 +316,7 @@ async fn private_settings_follow_the_account_to_verified_devices() {
     );
     let account = a.account.clone();
     let event = raw_get(&mut a.ui, &account, path).await.to_string();
-    let secret = ["askBeforeLinks", "timeZone", "Chicago", "one.example"];
+    let secret = ["askBeforeLinks", "dateFormat", "MMMM", "one.example"];
     for word in secret.into_iter().chain(["activity", "keyword", "kettle"]) {
         assert!(!event.contains(word), "{event}");
     }
@@ -346,7 +346,7 @@ async fn private_settings_follow_the_account_to_verified_devices() {
         private_has(now, &all)
             && now["keywords"] == json!(["kettle"])
             && now["youPrivate"]["values"]["askBeforeLinks"] == false
-            && now["youPrivate"]["values"]["timeZone"] == "America/Chicago"
+            && now["youPrivate"]["values"]["dateFormat"] == "D MMMM YYYY"
             && now["exploreServers"] == json!(["one.example"])
     })
     .await;
