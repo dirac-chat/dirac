@@ -419,11 +419,22 @@ const run = async (context, page) => {
     await showsAccount(page, a.userId);
     await page.waitForTimeout(2000);
     await outsider.createRoom({ name: 'Invitation for Avery', invite: [a.userId] });
-    await page.waitForFunction(
-      () => Reflect.get(window, 'madeNotifications').some((n) => n.title === 'Invitation'),
-      null,
-      PATIENCE
-    );
+    await page
+      .waitForFunction(
+        () => Reflect.get(window, 'madeNotifications').some((n) => n.title === 'Invitation'),
+        null,
+        PATIENCE
+      )
+      .catch(async () => {
+        const known = await page.evaluate(() => ({
+          made: Reflect.get(window, 'madeNotifications').map((n) => n.title),
+          list: document.querySelector('nav, [data-testid="home"]')?.textContent?.slice(0, 300),
+          invites: [...document.querySelectorAll('a')]
+            .filter((link) => link.textContent?.startsWith('Invites'))
+            .map((link) => link.textContent),
+        }));
+        assert.fail(`no notification of the invitation: ${JSON.stringify(known)}`);
+      });
     await page.evaluate(
       (account) => window.diracSwitchAccount(account, { kind: 'home' }),
       b.userId
