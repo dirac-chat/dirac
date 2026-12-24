@@ -721,7 +721,7 @@ object DiracNotifications {
     // Whether messages show what they say: when not, neither does any
     // message shown before.
     val content = request.optBoolean("content", false)
-    val channel = request.optString("channel", CHANNEL_ROOMS)
+    val ownChannel = request.optString("channel", CHANNEL_ROOMS)
     // Which account, when more than one is signed in.
     val label = request.optString("accountLabel").takeIf { request.has("accountLabel") && it.isNotBlank() && it != "null" }
     val replaces = request.optBoolean("replaces")
@@ -786,6 +786,14 @@ object DiracNotifications {
     val latest = style.messages.last()
     val latestEvent = latest.extras.getString(EXTRA_EVENT_ID) ?: event
 
+    val older = latestEvent != event
+    // Above a newer one, a message that matters no more than what shows is
+    // no news of its own: the room was told of already. It stays as it was
+    // then, on its channel, and makes no sound.
+    val standingChannel = previous?.notification?.channelId
+      ?.takeIf { older && priority(it) >= priority(ownChannel) }
+    val channel = standingChannel ?: ownChannel
+
     val unread = Unread.of(request.optInt("unread", 1), style.messages.size)
     val public = NotificationCompat.Builder(context, channel)
       .setSmallIcon(R.drawable.dirac_notification)
@@ -795,11 +803,10 @@ object DiracNotifications {
       .setGroup(group(account))
       .setContentIntent(tap(context, tag, "room", account, room, latestEvent))
       .build()
-    // An older message leaves the newest one's pictures.
-    val older = latestEvent != event
     val notification = NotificationCompat.Builder(context, channel)
       .setSmallIcon(R.drawable.dirac_notification)
       .setStyle(style)
+      // An older message leaves the newest one's pictures.
       .setShortcutId(
         if (older) previous?.notification?.shortcutId
         else conversation(context, account, room, title, conversationIcon, sender.takeIf { direct }),
@@ -821,7 +828,7 @@ object DiracNotifications {
       .setContentIntent(tap(context, tag, "room", account, room, latestEvent))
       .setAutoCancel(true)
       // A replacement changes what is shown; it is not news.
-      .setSilent(replaces)
+      .setSilent(replaces || standingChannel != null)
       .addExtras(extras(account, room, latestEvent, title))
       .build()
     makeRoom(context, listed, tag, ID_ROOM, account)

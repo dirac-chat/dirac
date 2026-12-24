@@ -8,6 +8,8 @@ import android.content.Context
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -123,5 +125,26 @@ class DiracNotificationsTest {
     val day = 24 * hour
     for (i in 1..3) post(message("a", "$i days", now - (20 + i) * day))
     assertEquals(listOf("says 3 days", "says 2 days", "says 1 days"), says("a"))
+  }
+
+  /** Whether Android plays the sound of the notification's channel for it. */
+  private fun sounds(room: String) = room(room).groupAlertBehavior != Notification.GROUP_ALERT_SUMMARY
+
+  @Test
+  fun anOlderMessageMakesNoSoundOfItsOwnBesideTheNewest() {
+    post(message("a", "newest", now - 1))
+    assertTrue(sounds("a"))
+    post(message("a", "older", now - hour))
+    assertFalse(sounds("a"))
+    // One that matters more than what shows is told as such.
+    post(message("a", "mention", now - 2 * hour, DiracNotifications.CHANNEL_MENTIONS))
+    assertTrue(sounds("a"))
+    assertEquals(DiracNotifications.CHANNEL_MENTIONS, room("a").channelId)
+    // And one that matters less takes nothing from it.
+    post(message("a", "quiet", now - 3 * hour, DiracNotifications.CHANNEL_SILENT))
+    assertFalse(sounds("a"))
+    assertEquals(DiracNotifications.CHANNEL_MENTIONS, room("a").channelId)
+    post(message("a", "next", now))
+    assertTrue(sounds("a"))
   }
 }
