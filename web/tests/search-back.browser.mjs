@@ -232,14 +232,18 @@ const run = async () => {
      */
     const openSearch = async (query, text) => {
       await p.goto(`${base}/#/home/search/?${query}`);
+      // Enter sends what the field says: not the words of the search before.
+      const term = new URLSearchParams(query).get('term');
+      const field = p.locator('input[name="searchInput"]');
+      await eventually(
+        async () => (await field.inputValue({ timeout: 5_000 }).catch(() => undefined)) === term,
+        PATIENCE
+      );
       await eventually(
         async () => {
           const rows = p.getByTestId('search-result').filter({ hasText: text });
           if ((await rows.count()) > 0) return true;
-          await p
-            .locator('input[name="searchInput"]')
-            .press('Enter')
-            .catch(() => {});
+          await field.press('Enter').catch(() => {});
           await p.waitForTimeout(2_000);
           return false;
         },
