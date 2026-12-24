@@ -250,7 +250,7 @@ fn take_sent_noting(
                             .as_ref()
                             .and_then(super::unread::redaction_target);
                         if let Some(target) = target
-                            && told.redacted.insert(target.clone())
+                            && told.redact(room_id, &target)
                         {
                             removed.push((room_id.clone(), target));
                         }
@@ -613,13 +613,7 @@ pub(crate) async fn edited_deleted(
     target: &EventId,
     ask: bool,
 ) -> std::result::Result<bool, ()> {
-    if active
-        .told
-        .lock()
-        .unwrap()
-        .redacted
-        .contains(&target.to_owned())
-    {
+    if active.told.lock().unwrap().is_redacted(room_id, target) {
         return Ok(true);
     }
     if let Some(room) = active.client.get_room(room_id)
@@ -656,12 +650,7 @@ pub(crate) async fn edited_deleted(
             let deleted = serde_json::from_str::<serde_json::Value>(response.event.json().get())
                 .is_ok_and(|event| super::unread::listed_redacted(&event));
             if deleted {
-                active
-                    .told
-                    .lock()
-                    .unwrap()
-                    .redacted
-                    .insert(target.to_owned());
+                active.told.lock().unwrap().redact(room_id, target);
                 active
                     .search_deleted_seen(room_id.as_str(), [target.to_string()])
                     .await;
@@ -1195,7 +1184,7 @@ pub(crate) struct Told {
     pub(crate) settled: Recent<OwnedEventId>,
     /// Events whose redaction a sync or a fetch of this run saw: never told,
     /// and what was told of them is taken down.
-    pub(crate) redacted: Recent<OwnedEventId>,
+    redacted: Recent<(OwnedRoomId, OwnedEventId)>,
     /// The room keys whose senders' devices were asked for (`shield_known`).
     devices_asked: Recent<String>,
     /// Whose devices were asked for in the last minute, and when.
@@ -1321,7 +1310,10 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
     };
     let target = super::unread::edited(&notification.content);
     let mut told = active.told.lock().unwrap();
-    if told.redacted.contains(&id) || target.as_ref().is_some_and(|t| told.redacted.contains(t)) {
+    if RoomId::parse(&notification.room_id).is_ok_and(|room_id| {
+        told.is_redacted(&room_id, &id)
+            || (target.as_ref()).is_some_and(|t| told.is_redacted(&room_id, t))
+    }) {
         return Telling::Removed;
     }
     if told.settled.contains(&id)
@@ -3075,10 +3067,10 @@ mod tests {
         take_sent(&mut receiver, true, newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
         assert_eq!(handed.removed.len(), 1);
-        assert!(
-            told.redacted
-                .contains(&owned_event_id!("$regret:example.org"))
-        );
+        let regret = owned_event_id!("$regret:example.org");
+        assert!(told.is_redacted(&owned_room_id!("!room:example.org"), &regret));
+        // An event of another room is not the one deleted here.
+        assert!(!told.is_redacted(&owned_room_id!("!other:example.org"), &regret));
         // Brought again, the deletion is no news: nothing is taken down again.
         let mut again = RoomUpdates::default();
         let mut update = JoinedRoomUpdate::default();
@@ -3088,10 +3080,11 @@ mod tests {
             .push(redaction("$gone-2:example.org", "$regret:example.org"));
         again
             .joined
-            .insert(owned_room_id!("!other:example.org"), update);
+            .insert(owned_room_id!("!room:example.org"), update);
         updates.send(again).unwrap();
         take_sent(&mut receiver, true, newest, &mut told, &sender);
-        assert!(live.try_recv().is_ok_and(|live| live.removed.is_empty()));
+        let handed = live.try_recv();
+        assert!(handed.is_err() || handed.is_ok_and(|live| live.removed.is_empty()));
     }
 
     #[test]

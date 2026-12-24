@@ -528,7 +528,7 @@ impl Pushes {
             }
             let mut listed = false;
             let mut changed = false;
-            for p in posted.iter_mut() {
+            for p in posted.iter_mut().filter(|p| p.room_id == room_id) {
                 listed |= p.event_id == id;
                 if ((itself && p.event_id == id) || p.edits.as_deref() == Some(id)) && !p.deleted {
                     p.deleted = true;
@@ -743,7 +743,8 @@ impl Pushes {
             // too, and an event itself, listed or not.
             let early = std::mem::take(&mut *self.deleted_early.lock().unwrap());
             for one in early.iter().filter(|one| one.itself) {
-                if !posted.iter().any(|p| p.event_id == one.event_id) {
+                if !(posted.iter()).any(|p| p.room_id == one.room_id && p.event_id == one.event_id)
+                {
                     posted.push(Posted {
                         room_id: one.room_id.clone(),
                         event_id: one.event_id.clone(),
@@ -755,7 +756,8 @@ impl Pushes {
             }
             for p in posted.iter_mut() {
                 if early.iter().any(|one| {
-                    one.event_id == p.event_id || p.edits.as_ref() == Some(&one.event_id)
+                    one.room_id == p.room_id
+                        && (one.event_id == p.event_id || p.edits.as_ref() == Some(&one.event_id))
                 }) {
                     p.deleted = true;
                 }
@@ -1380,13 +1382,14 @@ impl Active {
         }
         let redacted = {
             let told = self.told.lock().unwrap();
-            if !told.redacted.contains(id) && told.settled.contains(id) {
+            let redacted = told.is_redacted(room_id, id);
+            if !redacted && told.settled.contains(id) {
                 return Some(PushOutcome::Nothing);
             }
             if !told.was_told(id) {
                 return None;
             }
-            told.redacted.contains(id)
+            redacted
         };
         if redacted {
             self.withdraw_edits_of_deleted(room_id, id).await;
@@ -1555,8 +1558,8 @@ impl Active {
                 return Ok(Replayed::Withdraw);
             }
             let mut told = self.told.lock().unwrap();
-            if told.redacted.contains(id)
-                || target.as_ref().is_some_and(|t| told.redacted.contains(t))
+            if told.is_redacted(room_id, id)
+                || (target.as_ref()).is_some_and(|t| told.is_redacted(room_id, t))
             {
                 return Ok(Replayed::Withdraw);
             }
@@ -2345,7 +2348,7 @@ impl Active {
                 current,
             } => (raw, info, room, fresh, current),
             Fresh::Redacted => {
-                self.told.lock().unwrap().redacted.insert(event_id.clone());
+                self.told.lock().unwrap().redact(room_id, event_id);
                 // What was told of its edits goes with it.
                 self.withdraw_edits_of_deleted(room_id, event_id).await;
                 if let Fetched::Failed(outcome) =
@@ -2452,7 +2455,7 @@ impl Active {
             told.was_told(&event_id)
                 || told.settled.contains(&event_id)
                 || told.judged.contains(&event_id)
-                || told.redacted.contains(&event_id)
+                || told.is_redacted(room.room_id(), &event_id)
         };
         if handled {
             return;
@@ -2738,7 +2741,8 @@ impl Active {
         if !self.pushes.acknowledged_by_anyone() {
             let owed = self.pushes.owed_withdrawals().into_iter();
             gone.extend(
-                owed.filter(|p| (listed && p.event_id == id) || p.edits.as_deref() == Some(id))
+                owed.filter(|p| p.room_id == room_id)
+                    .filter(|p| (listed && p.event_id == id) || p.edits.as_deref() == Some(id))
                     .map(|p| p.event_id),
             );
         }
@@ -4201,6 +4205,9 @@ mod tests {
             // Taken in: one not listed is known not to be.
             assert!(!pushes.mark_deleted(room, event_id!("$z"), true));
             assert!(!pushes.owed_withdrawals().iter().any(|p| p.event_id == "$z"));
+            // The deletion of another room names none of this one.
+            assert!(!pushes.mark_deleted(room_id!("!other:example.org"), event_id!("$b"), true));
+            assert!(!pushes.owed_withdrawals().iter().any(|p| p.event_id == "$b"));
             assert!(pushes.mark_deleted(room, event_id!("$b"), true));
         }
         account.shutdown().await;

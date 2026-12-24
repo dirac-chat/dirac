@@ -687,7 +687,7 @@ mod native {
             let mut stored = HashSet::new();
             for (room_id, event_id) in &named {
                 if skipped.contains(room_id)
-                    || self.told.lock().unwrap().redacted.contains(event_id)
+                    || self.told.lock().unwrap().is_redacted(room_id, event_id)
                     || self.has_stored(room_id, event_id).await
                 {
                     stored.insert(event_id.clone());
