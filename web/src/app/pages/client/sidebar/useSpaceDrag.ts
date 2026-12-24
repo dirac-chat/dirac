@@ -1,4 +1,4 @@
-import { RefObject, createContext, useContext, useEffect, useRef, useState } from 'react';
+import { RefObject, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   draggable,
   dropTargetForElements,
@@ -24,9 +24,20 @@ const PLACES = `[data-touch-reorder="${SCOPE}"], [data-touch-target="${SCOPE}"]`
 type Drop = { target: string; kind: TouchDropKind };
 type Point = { clientX: number; clientY: number };
 
-/** Where the mouse would drop what it holds. */
-const MouseDropContext = createContext<Drop | undefined>(undefined);
-export const MouseDropProvider = MouseDropContext.Provider;
+/** Where the mouse, of which there is one, would drop what it holds. */
+let aimed: Drop | undefined;
+const watching = new Set<() => void>();
+const aimAt = (next: Drop | undefined) => {
+  if (aimed?.target === next?.target && aimed?.kind === next?.kind) return;
+  aimed = next;
+  watching.forEach((look) => look());
+};
+const watchAim = (look: () => void) => {
+  watching.add(look);
+  return () => {
+    watching.delete(look);
+  };
+};
 
 const isSpace = ({ source }: { source: { data: Record<string, unknown> } }): boolean =>
   source.data.type === SCOPE;
@@ -37,16 +48,15 @@ type SpaceDragOptions = Pick<TouchReorderOptions, 'kinds' | 'onDrop' | 'onKeyboa
 
 /**
  * Moving the tiles in `stackRef`: by the mouse, and by touch, pen and keyboard
- * with the same rules. Answers where the mouse would drop now.
+ * with the same rules.
  */
 export const useSpaceDrag = (
   stackRef: RefObject<HTMLElement | null>,
   options: SpaceDragOptions
-) => {
+): void => {
   const { scrollRef } = options;
   const latest = useRef(options);
   latest.current = options;
-  const [drop, setDrop] = useState<Drop>();
   useTouchReorder({ scope: SCOPE, ...options });
 
   useEffect(() => {
@@ -62,20 +72,20 @@ export const useSpaceDrag = (
       const kind = dropKindAt(allowed, place.getBoundingClientRect(), clientY);
       return kind && { target, kind };
     };
-    const show = (next: Drop | undefined) =>
-      setDrop((now) => (now?.target === next?.target && now?.kind === next?.kind ? now : next));
+    const forget = () => aimAt(undefined);
     return combine(
+      forget,
       dropTargetForElements({
         element: stack,
         canDrop: isSpace,
         // Asked at every step within the stack, as it is one target for all its tiles.
         getData: ({ source, input }) => {
-          show(aim(String(source.data.id), input));
+          aimAt(aim(String(source.data.id), input));
           return {};
         },
-        onDragLeave: () => show(undefined),
+        onDragLeave: forget,
         onDrop: ({ source, location }) => {
-          show(undefined);
+          forget();
           const id = String(source.data.id);
           const at = aim(id, location.current.input);
           if (at) latest.current.onDrop(id, at.target, at.kind);
@@ -84,13 +94,15 @@ export const useSpaceDrag = (
       autoScrollForElements({ element: scroller, canScroll: isSpace })
     );
   }, [stackRef, scrollRef]);
-  return drop;
 };
 
 const useDropAt = (id: string): TouchDropKind | undefined => {
-  const mouse = useContext(MouseDropContext);
+  const byMouse = useSyncExternalStore(
+    watchAim,
+    useCallback(() => (aimed?.target === id ? aimed.kind : undefined), [id])
+  );
   const touch = useTouchDrag(SCOPE, id);
-  return mouse?.target === id ? mouse.kind : touch.drop;
+  return byMouse ?? touch.drop;
 };
 
 const marksOf = (kind: TouchDropKind | undefined) => ({

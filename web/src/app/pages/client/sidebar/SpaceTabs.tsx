@@ -1,4 +1,13 @@
-import React, { Fragment, ReactNode, Ref, RefObject, useMemo, useRef } from 'react';
+import React, {
+  Fragment,
+  ReactNode,
+  Ref,
+  RefObject,
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { selectAtom } from 'jotai/utils';
 import { Icon, IconButton, Icons, Text } from 'folds';
@@ -38,13 +47,7 @@ import { OtherSpaceMenu, SpaceMenuActions, UnreadMark, useTileMenu } from './Oth
 import { RailSlot, useRailGroup } from './RailSlot';
 import { useOpenDestination } from './useOpenDestination';
 import { useRailOrder } from './useRailOrder';
-import {
-  MouseDropProvider,
-  edgeProps,
-  useFrameMarks,
-  useMovableTile,
-  useSpaceDrag,
-} from './useSpaceDrag';
+import { edgeProps, useFrameMarks, useMovableTile, useSpaceDrag } from './useSpaceDrag';
 
 /** How large the letters are on a tile, on one in an open folder, and in a closed one. */
 type Letters = 'H4' | 'H6' | 'Inherit';
@@ -106,15 +109,17 @@ function SpaceMenu({ space, remove, ...props }: SpaceMenuProps) {
 type SpaceTileProps = {
   spaceId: string;
   open: boolean;
-  onOpen: () => void;
-  remove?: () => void;
+  onOpen: (spaceId: string) => void;
+  onRemove?: (spaceId: string) => void;
   /** For a space of a folder, while its account is collapsed. */
   standIn?: boolean;
   /** Among the spaces of an open folder, where the tiles are smaller. */
   inFolder?: boolean;
 };
 
-function SpaceTile({ spaceId, open, onOpen, remove, standIn, inFolder }: SpaceTileProps) {
+/** There can be hundreds: one is drawn again only for what it shows itself. */
+const SpaceTile = memo((props: SpaceTileProps) => {
+  const { spaceId, open, onOpen, onRemove, standIn, inFolder } = props;
   const space = useRoomSummary(spaceId);
   const unread = useRoomUnread(spaceId, roomToUnreadAtom);
   const { pinned } = useRailGroup();
@@ -122,7 +127,13 @@ function SpaceTile({ spaceId, open, onOpen, remove, standIn, inFolder }: SpaceTi
   const { onContextMenu, menu } = useTileMenu(
     (close, mobile) =>
       space && (
-        <SpaceMenu space={space} unread={!!unread} remove={remove} close={close} mobile={mobile} />
+        <SpaceMenu
+          space={space}
+          unread={!!unread}
+          remove={onRemove && (() => onRemove(spaceId))}
+          close={close}
+          mobile={mobile}
+        />
       )
   );
   if (!space) return null;
@@ -137,7 +148,7 @@ function SpaceTile({ spaceId, open, onOpen, remove, standIn, inFolder }: SpaceTi
         data-id={spaceId}
         data-pinned={pinned.has(spaceId) || undefined}
         aria-label={nameWithUnread(space.name, unread)}
-        onClick={onOpen}
+        onClick={() => onOpen(spaceId)}
         onContextMenu={onContextMenu}
       >
         <SidebarItemTooltip tooltip={!tile['data-drag-source'] && space.name}>
@@ -152,7 +163,7 @@ function SpaceTile({ spaceId, open, onOpen, remove, standIn, inFolder }: SpaceTi
       {menu}
     </>
   );
-}
+});
 
 /** What is unread in several spaces together, each room counted once. */
 const useUnreadOf = (spaceIds: string[]): Unread | undefined =>
@@ -250,7 +261,12 @@ function ArrangedTabs({ items, move, orphanSpaces, scrollRef, embedded }: Arrang
   const openSpace = useSelectedSpace();
   const openDestination = useOpenDestination();
   const stackRef = useRef<HTMLDivElement>(null);
-  const drop = useSpaceDrag(stackRef, {
+  const open = useCallback(
+    (spaceId: string) => openDestination({ kind: 'space', spaceId }),
+    [openDestination]
+  );
+  const remove = useCallback((spaceId: string) => move(spaceId, { t: 'out' }), [move]);
+  useSpaceDrag(stackRef, {
     scrollRef,
     kinds: (target, source) => dropKinds(items, target, source),
     onDrop: (source, target, kind) =>
@@ -266,61 +282,59 @@ function ArrangedTabs({ items, move, orphanSpaces, scrollRef, embedded }: Arrang
       key={standIn ? `kept ${spaceId}` : spaceId}
       spaceId={spaceId}
       open={spaceId === openSpace}
-      onOpen={() => openDestination({ kind: 'space', spaceId })}
-      remove={orphanSpaces.includes(spaceId) ? undefined : () => move(spaceId, { t: 'out' })}
+      onOpen={open}
+      onRemove={orphanSpaces.includes(spaceId) ? undefined : remove}
       standIn={standIn}
       inFolder={inFolder}
     />
   );
   return (
     <SidebarStack ref={stackRef} className={embedded ? css.SpacesStack : undefined}>
-      <MouseDropProvider value={drop}>
-        {items.map((item) => {
-          if (typeof item === 'string') {
-            return (
-              <RailSlot key={item} pin={item}>
-                {tileOf(item)}
-              </RailSlot>
-            );
-          }
-          const isOpened = opened.has(item.id);
-          const toggle = () => setOpened({ type: isOpened ? 'DELETE' : 'PUT', id: item.id });
+      {items.map((item) => {
+        if (typeof item === 'string') {
           return (
-            <Fragment key={item.id}>
-              <RailSlot>
-                {isOpened ? (
-                  <OpenedFolder folderId={item.id} onToggle={toggle}>
-                    {item.content.map((spaceId) => tileOf(spaceId, { inFolder: true }))}
-                  </OpenedFolder>
-                ) : (
-                  <ClosedFolder
-                    folder={item}
-                    open={!!openSpace && item.content.includes(openSpace)}
-                    onToggle={toggle}
-                  />
-                )}
-              </RailSlot>
-              {item.content
-                .filter((spaceId) => standIns.has(spaceId))
-                .map((spaceId) => (
-                  <RailSlot key={spaceId} pin={spaceId} standIn>
-                    {tileOf(spaceId, { standIn: true })}
-                  </RailSlot>
-                ))}
-            </Fragment>
+            <RailSlot key={item} pin={item}>
+              {tileOf(item)}
+            </RailSlot>
           );
-        })}
-      </MouseDropProvider>
+        }
+        const isOpened = opened.has(item.id);
+        const toggle = () => setOpened({ type: isOpened ? 'DELETE' : 'PUT', id: item.id });
+        return (
+          <Fragment key={item.id}>
+            <RailSlot>
+              {isOpened ? (
+                <OpenedFolder folderId={item.id} onToggle={toggle}>
+                  {item.content.map((spaceId) => tileOf(spaceId, { inFolder: true }))}
+                </OpenedFolder>
+              ) : (
+                <ClosedFolder
+                  folder={item}
+                  open={!!openSpace && item.content.includes(openSpace)}
+                  onToggle={toggle}
+                />
+              )}
+            </RailSlot>
+            {item.content
+              .filter((spaceId) => standIns.has(spaceId))
+              .map((spaceId) => (
+                <RailSlot key={spaceId} pin={spaceId} standIn>
+                  {tileOf(spaceId, { standIn: true })}
+                </RailSlot>
+              ))}
+          </Fragment>
+        );
+      })}
     </SidebarStack>
   );
 }
 
 /** The spaces and folders of the open account. */
-export function SpaceTabs(props: SpaceTabsProps) {
+export const SpaceTabs = memo((props: SpaceTabsProps) => {
   const orphanSpaces = useOrphanSpaces(useRooms(), allRoomsAtom, useAtomValue(roomToParentsAtom));
   const { items, move } = useRailOrder(orphanSpaces);
   // Before it is known where they stand, every space would show, in no order.
   const { known } = useSpacesArrangement(useAccount());
   if (!known || items.length === 0) return null;
   return <ArrangedTabs {...props} items={items} move={move} orphanSpaces={orphanSpaces} />;
-}
+});
