@@ -70,8 +70,11 @@ export const leftOf = (box: Box, others: Box[]): Box | undefined => {
   return left;
 };
 
-/** What is out of use, or only stands in for a moment for something else. */
-const AWAY = '[inert], [aria-hidden="true"]';
+/**
+ * What is out of use, or only stands in for a moment for something else. A
+ * sheet marks all that is behind it as well: that is still seen.
+ */
+const AWAY = '[inert], [aria-hidden="true"]:not([data-aria-hidden])';
 
 /** Whether an element has more in it than snow; it is `:empty` without the snow if not. */
 const holdsMore = (element: Element): boolean => {
@@ -82,12 +85,12 @@ const holdsMore = (element: Element): boolean => {
   return false;
 };
 
-/** Whether snow may be put into this part of the app: it is shown, in use, and not empty. */
+/** Whether snow may be put into this part of the app: it is shown, and in use. */
 export const takesSnow = (element: Element, root: Element): boolean => {
   const away = element.closest(AWAY);
   // All of the app is behind an open dialog, and still seen.
   const inUse = !away || away.contains(root);
-  return inUse && element.getClientRects().length > 0 && holdsMore(element);
+  return inUse && element.getClientRects().length > 0;
 };
 
 /**

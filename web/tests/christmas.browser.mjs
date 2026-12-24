@@ -35,6 +35,38 @@ const crystal = (view) => view.button('Snowfall');
 /** What there is of the snow: `flakes`, `heaps` by what they lie on, and whether it is `running`. */
 const snowfall = (view) => view.page.evaluate(() => Reflect.get(window, 'snowfall') ?? null);
 const snowing = async (view) => (await snowfall(view))?.running ?? false;
+/** Waits until the snow has looked at what stands in the window now. */
+const looked = async (view) => {
+  const { looks } = await snowfall(view);
+  // The first look may have begun before; whatever changes leads to the next.
+  const change = () => {
+    const root = document.getElementById('root');
+    root.append('');
+    root.lastChild.remove();
+  };
+  const again = async () => {
+    await view.page.evaluate(change);
+    return (await snowfall(view)).looks > looks + 1;
+  };
+  await eventually(again, true, 'the snow looked');
+};
+/** The places of the window where none can fall: no drawing of the snow is there. */
+const bare = (view) =>
+  view.page.evaluate(() => {
+    const boxes = Array.from(document.querySelectorAll('[data-snow=fall]')).map((one) =>
+      one.getBoundingClientRect()
+    );
+    const found = [];
+    for (let y = 6; y < window.innerHeight; y += 12) {
+      for (let x = 6; x < window.innerWidth; x += 12) {
+        const snows = boxes.some(
+          ({ left, top, right, bottom }) => left <= x && right >= x && top <= y && bottom >= y
+        );
+        if (!snows) found.push(`${x} ${y}`);
+      }
+    }
+    return found;
+  });
 /** Everything the snow has put into the page: its drawings, and its marks on other elements. */
 const ofSnow = (view) =>
   view.page
@@ -367,22 +399,44 @@ await mainViewSuite((check) => {
     assert.equal(await snowing(view), true);
   });
 
+  for (const { name, ...options } of [{ name: 'wide' }, { name: 'phone', phone: true }]) {
+    check(
+      `it snows all over the window, and goes on behind a sheet (${name})`,
+      { now, at: `/home/${HARBOR}/`, ...options },
+      async (view) => {
+        const { page } = view;
+        await letItSnow(view);
+        await view.sees(view.message('See you at the pier'));
+        await tree(view).evaluate((button) => button.click());
+        // Under the message box as well, where it says who has read this far: nobody yet.
+        await eventually(() => bare(view), [], 'no place without');
+        const drawings = page.locator('[data-snow=fall]');
+        const all = await drawings.count();
+        await drawings.evaluateAll((ones) =>
+          ones.forEach((one) => one.setAttribute('data-same', ''))
+        );
+
+        await page.getByRole('button', { name: 'Invite Member' }).click();
+        await page.getByText('User ID', { exact: true }).waitFor();
+        await looked(view);
+        assert.deepEqual(await bare(view), [], 'behind it');
+        assert.equal(await page.locator('[data-snow=fall][data-same]').count(), all, 'the same');
+      }
+    );
+  }
+
   check('the snow keeps no layer of the app in sight', { now }, async (view) => {
     const { page } = view;
     await letItSnow(view);
     await view.openRoom('Harbor Plans');
     await tree(view).click();
     await eventually(async () => (await snowfall(view))?.heaps.composer, 1);
-    const looked = async () => {
-      const { looks } = await snowfall(view);
-      await eventually(async () => (await snowfall(view)).looks > looks, true, 'the snow looked');
-    };
     const snowIn = (layer) => layer.locator('[data-snow]').count();
 
     // What shows the room before while one opens is hidden once nothing is in it.
     const before = page.getByTestId('timeline-handoff');
     await before.evaluate((layer) => layer.append('the room before'));
-    await looked();
+    await looked(view);
     assert.equal(await snowIn(before), 0, 'none in what stands in for a moment');
     await before.evaluate((layer) => layer.replaceChildren());
     assert.equal(await before.isVisible(), false);
@@ -408,7 +462,7 @@ await mainViewSuite((check) => {
     });
     const layer = page.locator('#layer');
     await eventually(() => layer.evaluate((one) => one.textContent), '', 'emptied');
-    await looked();
+    await looked(view);
     assert.equal(await layer.isVisible(), false, 'emptied between two tasks');
 
     // With snow in it, and all else taken out.
