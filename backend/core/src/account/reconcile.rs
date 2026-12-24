@@ -2936,9 +2936,18 @@ mod tests {
         let active = f.active.clone();
         let check = tokio::spawn(async move { active.check_room(&hall()).await });
         gate.reached().await;
-        f.account.shutdown().await;
+        let account = f.account.clone();
+        let stopping = tokio::spawn(async move { account.shutdown().await });
+        until("the account's tasks to be stopped", || {
+            f.active.tasks.is_stopped()
+        })
+        .await;
+        // The answer is still waited for a moment, and recorded by nobody. On
+        // a machine too busy for it to come in time the request is cut off.
         gate.open();
-        assert!(!check.await.unwrap().unwrap(), "nothing was recorded");
+        let recorded = check.await.unwrap();
+        assert!(!matches!(recorded, Ok(true)), "it was recorded");
+        stopping.await.unwrap();
         let f = f.restart().await;
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         f.end().await;

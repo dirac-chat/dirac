@@ -641,6 +641,23 @@ pub(crate) const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_
 /// How long a logout or a stop waits for a call to be left.
 pub(crate) const LEAVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a shutdown lets the commands under way finish before it stops
+/// them. Short, since a hanging one keeps a newer build's tabs, a restart or
+/// an update waiting: what a command does here, putting a message into the
+/// queue above all, takes moments, and only one that waits for the
+/// homeserver takes longer. A page asks again for a message it was not told
+/// is queued, under the same transaction ID. (Longer in tests, which share
+/// a busy machine; so are the two below.)
+const FINISH_PATIENCE: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 5 } else { 1 });
+
+/// How long a shutdown waits for the answers to the requests the homeserver
+/// has, and then for what goes by them to let go of the stores.
+const ANSWERS_PATIENCE: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 1 });
+const LET_GO_PATIENCE: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 3 } else { 2 });
+
 /// Stops a sync service, waiting for it for `STOP_PATIENCE` at most, and
 /// says whether it stopped.
 ///
@@ -1786,6 +1803,18 @@ impl AccountBackend {
         self.inner.refresh_gate.close().await;
     }
 
+    /// Stops the account, for the process to exit or another worker to take
+    /// its stores over: the sync, the send queue, the commands and the tasks.
+    /// Once it returns, nothing of this run writes to the stores any more,
+    /// unless something did not end in time, which is logged; it can make no
+    /// request then.
+    ///
+    /// Nothing that hangs keeps it: each wait has a bound. What did not end
+    /// in time is cut off where it stands, and stays as it was: a message in
+    /// the queue goes out in the next run under the same transaction ID,
+    /// which the homeserver takes once, and one that was not queued yet is
+    /// still the page's, which hands it over again under its own ID.
+    ///
     /// Boxed: see `apply_takeover`.
     #[inline(never)]
     pub fn shutdown(&self) -> BoxFuture<'_, ()> {
@@ -1806,8 +1835,25 @@ impl AccountBackend {
             // A call is left while the session still works.
             active.end_calls(LEAVE_PATIENCE).await;
             stop_sync(&active.sync).await;
+            // What is queued stays for the next run; nothing more of it goes
+            // out in this one.
+            let queue = active.client.send_queue();
+            queue.set_enabled(false).await;
+            // A command that comes from here on waits, and is refused below.
+            self.inner.phase.send_replace(Phase::Starting);
+            // Before the wait too: a host may end the process during it.
+            Box::pin(active.save_kept(true)).await;
+            self.inner.finish_commands(FINISH_PATIENCE).await;
+            // Before the tasks are waited for, some of which wait for an
+            // answer of the homeserver.
+            active.client.http_client().end_requests(ANSWERS_PATIENCE);
             active.stop_tasks_and_writes().await;
+            // One of the tasks may have started a room's queue again.
+            queue.set_enabled(false).await;
             active.search.close().await;
+            let client = active.client.clone();
+            drop((queue, active));
+            cache::let_go(&client, LET_GO_PATIENCE).await;
         }
         self.inner.phase.send_replace(Phase::NoSession);
     }
@@ -1877,9 +1923,9 @@ impl Inner {
 
     /// Waits for the commands in flight that work on the session to finish,
     /// for `patience` at most, then stops those still running: a clear of the
-    /// cache lets what they write reach the stores before it goes on. Those
-    /// that come meanwhile are not waited for: they wait for the account to
-    /// run again.
+    /// cache and a shutdown let what they write reach the stores before they
+    /// go on. Those that come meanwhile are not waited for: they wait for the
+    /// account to run again.
     pub(super) async fn finish_commands(&self, patience: Duration) {
         let running: std::collections::HashSet<u64> = self
             .commands

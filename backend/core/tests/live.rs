@@ -10301,6 +10301,152 @@ async fn a_clear_does_not_fail_over_a_send_that_gets_no_answer() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A backend that stops with a message on its way (a newer version takes
+/// over, the app restarts) stops soon whatever the homeserver does with it,
+/// and the message goes out once: the next run sends what is still queued
+/// under the same transaction ID, as does the page, which hands over again
+/// what it was not told is queued, and the homeserver takes it once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_on_its_way_as_the_backend_stops_is_sent_once() {
+    use std::{sync::Mutex, time::Duration};
+
+    /// What becomes of a message sent before the stop.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Sends {
+        Taken,
+        /// Taken, and answered a moment after the stop began.
+        AnsweredLate,
+        /// Turned away for longer than a stop waits.
+        TurnedAway,
+        /// Never answered, and never seen by the homeserver.
+        Unanswered,
+        /// Taken by the homeserver, whose answer does not arrive.
+        AnswerLost,
+    }
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let sends = Arc::new(Mutex::new(Sends::Taken));
+    let proxy = {
+        let sends = sends.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method != "PUT" || !seen.path.contains("/send/") {
+                return Verdict::Forward;
+            }
+            match *sends.lock().unwrap() {
+                Sends::Taken => Verdict::Forward,
+                Sends::AnsweredLate => Verdict::Hold(Duration::from_millis(700)),
+                Sends::TurnedAway => Verdict::Answer(
+                    429,
+                    json!({
+                        "errcode": "M_LIMIT_EXCEEDED",
+                        "error": "turned away for the test",
+                        "retry_after_ms": 5_000,
+                    }),
+                ),
+                Sends::Unanswered => Verdict::Hang,
+                Sends::AnswerLost => {
+                    Verdict::Later(Box::new(|_, _| Box::pin(std::future::pending())))
+                }
+            }
+        })
+        .await
+    };
+    let dir = data_dir("stop-sends");
+    let mut backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Ferry landing" }),
+            },
+        )
+        .await
+        .room_id;
+    joined_in_list(&mut ui, &alice, &room_id).await;
+
+    for (turn, body, txn_id) in [
+        (Sends::AnsweredLate, "answered late", "stop-late"),
+        (Sends::TurnedAway, "turned away", "stop-away"),
+        (Sends::Unanswered, "unanswered", "stop-unanswered"),
+        (Sends::AnswerLost, "answer lost", "stop-lost"),
+    ] {
+        // Of its own in every run: the accounts are used again.
+        let txn_id = format!("{txn_id}-{}", dir.file_name().unwrap().to_string_lossy());
+        let before = proxy.count("/send/");
+        *sends.lock().unwrap() = turn;
+        send_text_with_txn(&mut ui, &alice, &room_id, body, &txn_id).await;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while proxy.count("/send/") == before {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the message on its way");
+
+        let started = std::time::Instant::now();
+        backend.shutdown().await;
+        let took = started.elapsed();
+        eprintln!("{body}: stopped in {took:?}");
+        assert!(took < Duration::from_secs(8), "{body}: stopped in {took:?}");
+        drop(ui);
+        drop(backend);
+
+        *sends.lock().unwrap() = Sends::Taken;
+        let tried = proxy.count("/send/");
+        backend = start(&dir).await;
+        ui = Ui::connect(&backend);
+        joined_in_list(&mut ui, &alice, &room_id).await;
+        if turn == Sends::AnsweredLate {
+            ui.pump_for(Duration::from_secs(2)).await;
+            assert_eq!(
+                proxy.count("/send/"),
+                tried,
+                "the stop did not take in the answer"
+            );
+        }
+        // As a page does that was not told before the stop.
+        send_text_with_txn(&mut ui, &alice, &room_id, body, &txn_id).await;
+        let timeline = ui
+            .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+            .await;
+        let copies = |r: &support::Replica| -> Vec<bool> {
+            messages(&r.list)
+                .into_iter()
+                .filter(|(_, text)| *text == body)
+                .map(|(item, _)| item["eventId"].is_string())
+                .collect()
+        };
+        ui.wait(timeline, "the message sent by the next run", |r| {
+            (copies(r) == [true]).then_some(())
+        })
+        .await;
+        // The homeserver has it once too.
+        ui.request::<p::TimelinePaginate>(
+            Some(&alice),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+        ui.pump_for(Duration::from_millis(500)).await;
+        assert_eq!(copies(ui.replica(timeline)), [true], "{body}");
+        ui.unsubscribe(timeline);
+    }
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Clear Cache & Reload stops at the right places: refused while the
 /// homeserver cannot be reached, with nothing cleared and the account
 /// running; a message on its way when the clear starts goes out once, and
