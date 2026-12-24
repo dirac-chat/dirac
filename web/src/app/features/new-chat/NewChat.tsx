@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { Icon, IconButton, Icons, Scroll, Text } from 'folds';
 import { useSearchParams } from 'react-router-dom';
@@ -20,12 +20,22 @@ import { Toggle } from '../preferences/rows';
 import { Problem } from '../preferences/useAct';
 import * as page from '../space-rooms/page.css';
 import { chatWith, newChatProblem } from './chatRequest';
+import { pickedHere } from './pickedHere';
 import { useCopyUserLink } from './useCopyUserLink';
 import { useStartChat } from './useStartChat';
 import * as css from './newChat.css';
 
 /** The person picked, and what the chat will be. */
-function Chosen({ person, onOther }: { person: Person; onOther: () => void }) {
+function Chosen({
+  person,
+  title,
+  onOther,
+}: {
+  person: Person;
+  /** The page's title, which has the focus first where an address named the person. */
+  title: RefObject<HTMLHeadingElement | null> | undefined;
+  onOther: () => void;
+}) {
   const own = useAccount();
   const start = useStartChat();
   const card = useRef<HTMLFormElement>(null);
@@ -36,7 +46,8 @@ function Chosen({ person, onOther }: { person: Person; onOther: () => void }) {
   const [problem, setProblem] = useState<string>();
 
   // Its buttons are the next stops of the Tab key.
-  useEffect(() => card.current?.focus({ preventScroll: true }), []);
+  const first = useRef(title ?? card);
+  useEffect(() => first.current.current?.focus({ preventScroll: true }), []);
 
   const begin = async () => {
     if (running.current) return;
@@ -135,6 +146,10 @@ function NewChatPage({ asked }: { asked: string | undefined }) {
       (asked && knownPeople(rooms, own).find((one) => one.userId === asked)) ||
       (asked && asked !== own ? personOf({ userId: asked }) : undefined)
   );
+  // The card has the focus once the user picked the person, never because of
+  // an address alone: Enter starts the chat there.
+  const title = useRef<HTMLHeadingElement>(null);
+  const [byAddress, setByAddress] = useState(() => asked !== undefined && !pickedHere(asked));
 
   // Asked for by address: a chat there is takes this page's place.
   const there = asked && person?.userId === asked ? chatWith(rooms, asked) : undefined;
@@ -170,7 +185,14 @@ function NewChatPage({ asked }: { asked: string | undefined }) {
             <Icon className={page.PageIcon} src={Icons.Mention} size="200" />
           )}
           <div className={page.PageName}>
-            <Text as="h1" size={phone ? 'H4' : 'H3'} truncate>
+            <Text
+              ref={title}
+              as="h1"
+              size={phone ? 'H4' : 'H3'}
+              truncate
+              tabIndex={-1}
+              style={{ outline: 'none' }}
+            >
               New chat
             </Text>
           </div>
@@ -180,7 +202,16 @@ function NewChatPage({ asked }: { asked: string | undefined }) {
       <div className={css.Under}>
         <Scroll hideTrack visibility="Hover">
           <div className={css.Body}>
-            {person && <Chosen person={person} onOther={() => setPerson(undefined)} />}
+            {person && (
+              <Chosen
+                person={person}
+                title={byAddress ? title : undefined}
+                onOther={() => {
+                  setByAddress(false);
+                  setPerson(undefined);
+                }}
+              />
+            )}
             {!person && (
               <PeopleFinder
                 finder={finder}

@@ -7,6 +7,7 @@ import { announceSignIn, signInOver } from './pageSignIns';
 import { CanceledSignIn } from './canceledSignIn';
 import { LoginFailure } from './login/loginUtil';
 import { ProviderIcon } from './ProviderIcon';
+import { MAX_PROVIDER_ICONS } from './providerIconFile';
 import { useSignInUnderWay } from './signInUnderWay';
 import { useSentFrom } from './useSentFrom';
 import { homeserverReachedThroughServer } from '../../../backend/serverHost';
@@ -150,9 +151,9 @@ export function SSOLogin({
   };
 
   const icons = new Map(
-    (providers ?? []).map((provider) => [
+    (providers ?? []).map((provider, index) => [
       provider.id,
-      provider.icon ? iconUrl?.(provider.icon) : undefined,
+      provider.icon && index < MAX_PROVIDER_ICONS ? iconUrl?.(provider.icon) : undefined,
     ])
   );
   const withoutIcon = providers ? providers.some((provider) => !icons.get(provider.id)) : true;

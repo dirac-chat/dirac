@@ -152,6 +152,23 @@ test("the deployed client may not be shown in another site's frame", () => {
   }
 });
 
+test('no window that opened the client keeps a hold of it, but the client of its own', () => {
+  const shipped = readFileSync(new URL('../web/public/_headers', import.meta.url), 'utf8');
+  const opener = (path) => effectiveHeaders(shipped, path).get('cross-origin-opener-policy');
+  assert.equal(opener('/'), 'same-origin-allow-popups');
+  assert.equal(opener('/index.html'), 'same-origin-allow-popups');
+  assert.equal(opener('/sso-return.html'), undefined);
+  assert.equal(opener('/sso-return'), undefined);
+  assert.match(
+    headersProblem(shipped.replace(/^ {2}Cross-Origin-Opener-Policy: .*\n/m, '')),
+    /^\/ \(the client\) is sent Cross-Origin-Opener-Policy: \(nothing\), not same-origin-allow-popups\.$/m
+  );
+  assert.match(
+    headersProblem(shipped.replace(/^\/sso-return\n {2}! .*\n/m, '')),
+    /^\/sso-return \(the return from single sign-on\) is sent Cross-Origin-Opener-Policy: same-origin-allow-popups, not \(nothing\)\.$/m
+  );
+});
+
 test('Element Call may be framed by the client alone, and nothing else may be framed', () => {
   const shipped = readFileSync(new URL('../web/public/_headers', import.meta.url), 'utf8');
   // The widget's rule replaces the frame headers every page gets; one that

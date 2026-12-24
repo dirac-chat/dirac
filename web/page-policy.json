@@ -104,13 +104,16 @@
       "kind": "ownerCallMode"
     }
   ],
+  "openers": "Cross-Origin-Opener-Policy: the app's page keeps the windows it opens (a provider's sign-in, a homeserver's own page), and a window of another site that opened it keeps no hold of it. Single sign-on in a window of its own ends at sso-return.html, which is sent without it: with it, that window would no longer be the client's to close, where the browser lets it.",
   "headers": {
     "app": {
+      "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "same-origin"
     },
     "call": {
+      "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
       "X-Frame-Options": "SAMEORIGIN",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "same-origin"

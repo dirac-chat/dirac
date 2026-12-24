@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import { backendRuns, otherSitesFetchedBy } from '../host/ways';
+import { backendRuns, otherSitesAskedBy, otherSitesFetchedBy } from '../host/ways';
 import { useMediaClient } from './useMediaClient';
 import {
   DownloadTask,
@@ -284,13 +284,24 @@ export const useMediaDownload = (): ((params: DownloadRequest) => void) => {
         await runServedDownload(params, servedLinkedSrc(params.src), signal);
         return;
       }
+      // The app asks for its browser tab; what it cannot have, the page may.
+      if (linked && otherSitesAskedBy() === 'server') {
+        try {
+          await runServedDownload(params, servedLinkedSrc(params.src), signal);
+        } catch (err) {
+          if (signal.aborted) throw err;
+          await runWebDownload(params, signal).catch((again) => {
+            throw again instanceof TypeError ? err : again;
+          });
+        }
+        return;
+      }
       try {
         await runWebDownload(params, signal);
       } catch (err) {
         // A fetch-level failure (CORS) of a picture on another site.
         if (signal.aborted || !linked || !(err instanceof TypeError)) throw err;
-        if (!served) throw new Error(LINKED_REFUSED);
-        await runServedDownload(params, servedLinkedSrc(params.src), signal);
+        throw new Error(LINKED_REFUSED);
       }
     },
     [mx, runServedDownload, runWebDownload]
