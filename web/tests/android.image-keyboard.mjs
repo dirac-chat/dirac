@@ -440,25 +440,31 @@ const run = async () => {
   await isEdited.waitFor({ state: 'detached', ...PATIENCE });
   console.log('EDIT left open: there again with its words, and saved');
 
-  // The first edit is left for a second one. When that is saved the box keeps
-  // the keyboard, and what is written then is a message of its own.
+  // A message is begun, then one edit is left for another, and that one is
+  // canceled: the message is back in the box, and the edit left open waits
+  // while it is written to its end.
+  await tap(composer);
+  await eventually(keyboardShown, { timeout: 10_000 });
+  await shell('input text "Dear%s"');
+  await eventually(async () => (await boxText()) === 'Dear', PATIENCE);
   await startEdit(`${OIL} tonight`);
   await shell('input text "%splease"');
   await holds(`${OIL} tonight please`);
   await startEdit(WICK);
   await shell('input text "%stoo"');
   await holds(`${WICK} too`);
-  await tap(send);
+  await tap(page.getByRole('button', { name: 'Cancel editing', exact: true }));
   await isEdited.waitFor({ state: 'detached', ...PATIENCE });
-  assert.equal(await composerFocused(), true, 'the box lost the keyboard');
-  assert.equal(await keyboardShown(), true, 'the box lost the keyboard');
+  await holds('Dear');
+  await sleep(2_000);
+  assert.equal(await isEdited.count(), 0, 'the edit took the place of a message begun');
+  if (!(await keyboardShown())) await keyboardUp();
+  await shell('input keyevent KEYCODE_MOVE_END');
   await glide('the');
-  await sleep(300);
-  await shell('input text "%spier"');
   await sleep(2_000);
   assert.equal(await isEdited.count(), 0, 'the edit opened under what was written');
   const written = await boxText();
-  assert.match(written, /^the pier$/i);
+  assert.match(written, /^Dear\s+the$/i);
   await capture('edit-waits');
   await tap(send);
   await eventually(
@@ -466,6 +472,7 @@ const run = async () => {
     PATIENCE
   );
   await sleep(1_000);
+  assert.equal(await composerFocused(), true, 'the box lost the keyboard');
   assert.equal(await isEdited.count(), 0, 'the edit opened in the box still in use');
   // Left: a tap beside it, with the keyboard away.
   if (await keyboardShown()) {
@@ -478,7 +485,7 @@ const run = async () => {
   await capture('edit-opens-later');
   await tap(send);
   await eventually(async () => (await editOf(oil)) === `${OIL} tonight please`, PATIENCE);
-  assert.equal(await editOf(wick), `${WICK} too`);
+  assert.equal(await editOf(wick), undefined);
   console.log('EDIT kept back while a message was written, and open once the box was left');
 };
 
