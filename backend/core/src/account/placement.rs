@@ -126,10 +126,14 @@ impl Links {
     }
 }
 
+/// How many relations are followed from one event, at most: a redaction of a
+/// reaction to an edit of a thread reply takes three.
+pub(crate) const MOST_LINKS: usize = 16;
+
 /// Places events among those known here: `known` maps each event held to
 /// what links it. Relations are followed to the event they relate to, a
-/// chain of them included; a loop, which a homeserver should never serve,
-/// places nothing.
+/// chain of them included, up to [`MOST_LINKS`]; a longer one places
+/// nothing, nor does a loop, which a homeserver should never serve.
 pub(crate) struct Placer<'a> {
     known: &'a HashMap<OwnedEventId, Links>,
     roots: HashSet<OwnedEventId>,
@@ -157,7 +161,7 @@ impl<'a> Placer<'a> {
             };
             match self.known.get(parent) {
                 Some(next) => {
-                    if !seen.insert(parent) {
+                    if seen.len() >= MOST_LINKS || !seen.insert(parent) {
                         return Lives::Nowhere;
                     }
                     links = next;
@@ -267,6 +271,26 @@ mod tests {
         assert_eq!(at("$on_root"), Lives::Main);
         assert_eq!(at("$redaction"), Lives::Main);
         assert_eq!(at("$a"), Lives::Nowhere);
+    }
+
+    #[test]
+    fn relations_are_followed_so_far_and_no_further() {
+        let chain: Vec<(String, serde_json::Value)> = (0..100)
+            .map(|n| match n {
+                0 => ("$0".to_owned(), message()),
+                n => (format!("${n}"), reaction_to(&format!("${}", n - 1))),
+            })
+            .collect();
+        let chain: Vec<_> = (chain.iter())
+            .map(|(id, json)| (id.as_str(), json.clone()))
+            .collect();
+        let known = known(&chain);
+        let placer = Placer::new(&known);
+        let at = |id: &str| placer.place(&known[&OwnedEventId::try_from(id).unwrap()]);
+        assert_eq!(at("$3"), Lives::Main);
+        assert_eq!(at("$16"), Lives::Main);
+        assert_eq!(at("$17"), Lives::Nowhere);
+        assert_eq!(at("$99"), Lives::Nowhere);
     }
 
     #[test]

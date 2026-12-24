@@ -950,7 +950,7 @@ async fn notification_placement(links: &Links, cache: Option<&RoomEventCache>) -
     let mut known = HashMap::new();
     let mut parent = links.parent.clone();
     while let (Some(cache), Some(id)) = (cache, parent) {
-        if known.contains_key(&id) {
+        if known.contains_key(&id) || known.len() >= super::placement::MOST_LINKS {
             break;
         }
         let Ok(Some(event)) = cache.find_event(&id).await else {
