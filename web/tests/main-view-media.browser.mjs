@@ -221,6 +221,35 @@ await mainViewSuite((check) => {
     assert.match(await rowOf(view, 'long').innerText(), /1:00/, 'it says how long it is');
   });
 
+  check('only a picture on its way turns a spinner', { at }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    const names = Array.from({ length: 30 }, (_, index) => `tide-${index}`);
+    names.forEach((name) => server.has(name, picture(400, 300)));
+    const releases = names.map((name) => server.holds(name));
+    const apart = (name) => message(`of-${name}`, { msgtype: 'm.text', body: `Of ${name}` });
+    // All at once, so that the first of them never come on the screen.
+    await view.world(
+      'push',
+      '!harbor:example.org',
+      ...names.flatMap((name) => [
+        message(name, pictureContent(name, { w: 400, h: 300 })),
+        apart(name),
+      ])
+    );
+    /** Whether something turns in the row. */
+    const turns = (name) =>
+      rowOf(view, name).evaluate((row) =>
+        [...row.querySelectorAll('svg')].some((one) => one.getAnimations().length > 0)
+      );
+    await eventually(() => turns('tide-29'), true);
+    await rowOf(view, 'tide-0').waitFor({ state: 'attached' });
+    assert.doesNotMatch(server.asked.join(), /tide-0\b/, 'far above, it is not asked for');
+    assert.equal(await turns('tide-0'), false);
+    releases.forEach((release) => release());
+    await eventually(() => turns('tide-29'), false);
+  });
+
   check('while a picture loads, and when it does not come', { at, screen: tall }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);
@@ -482,10 +511,12 @@ await mainViewSuite((check) => {
       view.world('patch', '!harbor:example.org', '$first', message('first', fields));
     /** The names under which the tile shows a picture, at every frame from now on. */
     await rowOf(view, 'first').evaluate((row) => {
-      window.titles = [];
+      /** @type {string[]} */
+      const titles = [];
+      Object.assign(window, { titles });
       const look = () => {
-        const title = row.querySelector('img[title]')?.title ?? 'none';
-        if (window.titles.at(-1) !== title) window.titles.push(title);
+        const title = row.querySelector('img[title]')?.getAttribute('title') ?? 'none';
+        if (titles.at(-1) !== title) titles.push(title);
         window.requestAnimationFrame(look);
       };
       look();
