@@ -141,21 +141,22 @@ pub(crate) fn dismiss(app: &AppHandle, id: u64) {
     let _ = (app, id);
 }
 
-/// Brings what is open to the front: the user chose the menu item.
+/// Brings what is open to the front: the user chose the menu item. Its
+/// callers hold locks the main thread takes, too: what waits for that thread,
+/// as every look at a window does, is left to it.
 pub(crate) fn raise(app: &AppHandle, id: u64) {
-    #[cfg(windows)]
-    {
-        if win::owned(id) {
-            surface(app);
+    let raised_by = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        #[cfg(windows)]
+        {
+            if win::owned(id) {
+                surface(&raised_by);
+            }
+            win::raise(id);
         }
-        win::raise(id);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let raised_by = app.clone();
-        let away = !desktop::main_window_on_screen(app);
-        let _ = app.run_on_main_thread(move || {
-            if away && gtk_box::owned(id) {
+        #[cfg(target_os = "linux")]
+        {
+            if !desktop::main_window_on_screen(&raised_by) && gtk_box::owned(id) {
                 surface(&raised_by);
                 // The window comes up through the event loop, after this:
                 // the box goes above it once it has.
@@ -166,13 +167,13 @@ pub(crate) fn raise(app: &AppHandle, id: u64) {
             } else {
                 gtk_box::raise(id);
             }
-        });
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = id;
-        surface(app);
-    }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = id;
+            surface(&raised_by);
+        }
+    });
 }
 
 fn surface(app: &AppHandle) {
