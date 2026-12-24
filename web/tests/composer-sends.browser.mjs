@@ -522,6 +522,38 @@ composerSuite((check) => {
     await eventually(() => composer.waiting(), []);
   });
 
+  check('what is canceled is called back at once, answered or not', {}, async (composer, view) => {
+    const calledBack = async () =>
+      (await view.asked('timeline.cancel')).map(({ itemId }) => itemId);
+    const given = async () => (await view.asked('timeline.send')).map(({ txnId }) => txnId);
+    await composer.open('Attic');
+    // While the backend is still being given it.
+    await view.world('hold', 'timeline.send');
+    await composer.write('Wrong room');
+    await composer.send();
+    await view.button('Cancel message').click();
+    await eventually(async () => (await calledBack()).length, 1);
+    assert.deepEqual(await calledBack(), await given());
+    await view.world('refuseOnce', 'timeline.send', 'Gone', 'network');
+    await view.world('release', 'timeline.send');
+    await composer.page.waitForTimeout(1_500);
+    assert.equal((await given()).length, 1, 'it is not handed over again');
+
+    // After every try of it went without an answer, and the first of calling
+    // it back too.
+    await view.world('refuse', 'timeline.send', 'No answer', 'timeout');
+    await composer.write('Wrong room again');
+    await composer.send();
+    await eventually(async () => (await given()).length, 5);
+    await view.button('Remove').waitFor();
+    await view.world('refuseOnce', 'timeline.cancel', 'Gone', 'network');
+    await view.button('Remove').click();
+    await eventually(async () => (await calledBack()).length, 3);
+    const [, ...again] = await calledBack();
+    assert.deepEqual(again, (await given()).slice(-2));
+    await eventually(() => composer.waiting(), []);
+  });
+
   check('a file goes up at once when the device is full', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('refuseOnce', 'timeline.sendAttachment', 'Disk full', 'storage');

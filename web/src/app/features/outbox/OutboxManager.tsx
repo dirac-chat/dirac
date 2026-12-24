@@ -54,7 +54,7 @@ import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
 import { useAppBackend } from '../../components/BackendLoader';
 import { directRetryDelay } from './directRetry';
-import { handOver } from './handOver';
+import { handOver, isUnanswered } from './handOver';
 import { StagedAttachment, StagedFiles, stageAttachment } from './stagedFiles';
 import {
   parkEntries,
@@ -227,6 +227,9 @@ export function OutboxManager() {
     const finished = new Set<string>();
     // The progress name of each entry's direct upload under way.
     const directs = new Map<string, string>();
+    // Calls back the event of each entry that the backend is being given, or
+    // may have though it gave no answer.
+    const callBacks = new Map<string, () => void>();
 
     const chain = (id: string, write: () => Promise<void>): Promise<void> => {
       const next = (writes.get(id) ?? Promise.resolve()).then(write).catch(journalError);
@@ -291,8 +294,9 @@ export function OutboxManager() {
 
     /**
      * The entry is gone from the card: the user withdrew it, or the backend
-     * has all of it. Its record goes; an event it was handing over at that
-     * moment, or a file it was uploading, is called back.
+     * has all of it. Its record goes; an event the backend may have or get
+     * without the page knowing, or a file it was uploading, is called back
+     * at once.
      */
     const leave = (entryId: string) => {
       release(entryId);
@@ -302,20 +306,30 @@ export function OutboxManager() {
       );
       const progress = directs.get(entryId);
       if (progress) cancelUpload(progress);
+      callBacks.get(entryId)?.();
+      callBacks.delete(entryId);
     };
 
-    /** Calls back an event handed over to the backend after its entry was withdrawn. */
+    /**
+     * Calls back an event of an entry that was withdrawn, until the backend
+     * has heard it. One it does not have yet is then not queued any more.
+     */
     const callBack = (entry: MediaOutboxEntry, focus: Focus, txnId: string) => {
-      command('timeline.cancel', {
+      const params = {
         roomId: entry.roomId,
         focus,
         showHidden: entry.showHidden ?? false,
         itemId: txnId,
-      })
-        .then(({ cancelled }) => {
-          if (!cancelled) pushNotice('Too late to cancel: the message was already being sent');
-        })
-        .catch((error) => console.error('[Outbox] Could not call a message back:', error));
+      };
+      const cancel = async () => {
+        const { cancelled } = await command('timeline.cancel', params);
+        if (!cancelled) pushNotice('Too late to cancel: the message was already being sent');
+      };
+      handOver(cancel, () => true).catch((error) => {
+        // Nothing to call back: the backend never had it.
+        if (error instanceof BackendError && error.code === 'not_found') return;
+        console.error('[Outbox] Could not call a message back:', error);
+      });
     };
 
     /**
@@ -368,11 +382,12 @@ export function OutboxManager() {
     ): Promise<boolean> => {
       const focus: Focus = entry.threadId ? { t: 'thread', rootId: entry.threadId } : { t: 'live' };
       const wanted = () => !disposed && !!current(entry.id);
-      // The user withdrew it. A manager that went (another account shown, a
-      // logout) leaves what the backend has: the record stays for the next
-      // start, which hands it over again under the same ID.
-      const withdrawn = () => !disposed && !current(entry.id);
       const txnId = entry.txnIds[index];
+      // For when the user withdraws it (`leave`). A manager that went
+      // (another account shown, a logout) leaves what the backend has: the
+      // record stays for the next start, which hands it over again under the
+      // same ID.
+      callBacks.set(entry.id, () => callBack(entry, focus, txnId));
       const { content: body, replyTo } = splitReply(content);
       const item = entry.items[index];
       if (!prepared || !item) {
@@ -386,7 +401,6 @@ export function OutboxManager() {
           txnId,
         };
         await handOver(() => command('timeline.send', params), wanted);
-        if (withdrawn()) callBack(entry, focus, txnId);
         return wanted();
       }
       const { file } = item;
@@ -486,7 +500,6 @@ export function OutboxManager() {
       } finally {
         files.release();
       }
-      if (withdrawn()) callBack(entry, focus, txnId);
       return wanted();
     };
 
@@ -522,6 +535,7 @@ export function OutboxManager() {
           const content = { ...prepared?.content, ...sends[index] };
           // eslint-disable-next-line no-await-in-loop
           const handed = await issue(entry, content, prepared, index);
+          callBacks.delete(entry.id);
           if (!handed) return;
           patchEntry(entry.id, { issued: index + 1 });
           const issued = index + 1;
@@ -534,6 +548,9 @@ export function OutboxManager() {
           entry.onAccepted?.();
         }
       } catch (error) {
+        // Refused, the backend does not have it. Without an answer it may,
+        // and the card can still be removed.
+        if (!isUnanswered(error)) callBacks.delete(entry.id);
         if (sessionRefused(error) && !disposed && current(entry.id)) {
           // The homeserver refused the session as it went, and may take it
           // again: the entry waits as it is, and goes on from where it was

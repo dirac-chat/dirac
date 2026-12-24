@@ -11,17 +11,22 @@ const MAX_DELAY_MS = 30_000;
 const SILENT_RETRIES = 3;
 
 /**
+ * Whether the error leaves open if the backend has what it was given: the
+ * connection to it was lost, or no answer came.
+ */
+export const isUnanswered = (error: unknown): error is BackendError =>
+  error instanceof BackendError && (error.code === 'network' || error.code === 'timeout');
+
+/**
  * How long to wait before handing an event over again, after that failed with
  * `error` and was already done again `retries` times; undefined when the error
- * says that the backend does not take it. One that says nothing of the kind
- * (the connection to the backend was lost, or no answer came) leaves open
- * whether the backend has the event: under the same transaction ID it is
- * queued once, however often it is handed over.
+ * says that the backend does not take it. One that leaves that open does no
+ * harm: under the same transaction ID the event is queued once, however often
+ * it is handed over.
  */
 export const handOverDelay = (error: unknown, retries: number): number | undefined => {
-  if (!(error instanceof BackendError)) return undefined;
-  const open = error.code === 'network' || (error.code === 'timeout' && retries < SILENT_RETRIES);
-  if (!open) return undefined;
+  if (!isUnanswered(error)) return undefined;
+  if (error.code === 'timeout' && retries >= SILENT_RETRIES) return undefined;
   return Math.min(FIRST_DELAY_MS * 2 ** Math.min(retries, 5), MAX_DELAY_MS);
 };
 
