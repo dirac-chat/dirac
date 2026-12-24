@@ -21,6 +21,7 @@ import {
 } from '../hooks/useCallEmbed';
 import { backendRuns } from '../host/ways';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
+import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
 import { useTheme } from '../hooks/useTheme';
 import { CallEmbed, deleteCallLogs } from '../plugins/call/CallEmbed';
@@ -30,6 +31,7 @@ import { callAttemptAtom, callEmbedAtom, callPlaceAtom, callRefusedAtom } from '
 import { useCallPreferencesAtom } from '../state/hooks/callPreferences';
 import { reloadStage } from '../state/updateCarry';
 import { areCallsDisabled } from '../utils/desktop';
+import { usePageCovered } from '../utils/pageCover';
 
 const HolderContext = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined);
 
@@ -47,6 +49,16 @@ function useAskToStay(calling: boolean) {
     window.addEventListener('beforeunload', ask);
     return () => window.removeEventListener('beforeunload', ask);
   }, [calling]);
+}
+
+/** A newer build of the app, opened in another tab, takes over from this one once the call is over. */
+function useHoldNewerBuilds(calling: boolean) {
+  const client = useBackend();
+  useEffect(() => {
+    if (!calling) return undefined;
+    client.hold(true);
+    return () => client.hold(false);
+  }, [client, calling]);
 }
 
 /** Runs the one call this window can be in, for the account that is open. */
@@ -68,12 +80,20 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
   const [retry] = useState(
     () =>
       new CallRetry<CallStartParams>(
-        (params) => launch.current(params),
+        (params) => {
+          // From before the backend is asked, so that no newer build comes in between.
+          client.hold(true);
+          try {
+            launch.current(params);
+          } finally {
+            if (!store.get(callEmbedAtom)) client.hold(false);
+          }
+        },
         (attempt) => store.set(callAttemptAtom, attempt)
       )
   );
   launch.current = (params) => {
-    const { deviceId, homeserver } = summary ?? {};
+    const { userId = account, deviceId, homeserver } = summary ?? {};
     if (areCallsDisabled()) throw new Error('Calls are disabled in Desktop settings.');
     if (!holder.current || !deviceId || !homeserver) throw new Error('the app is not ready');
     const { roomId } = params.room;
@@ -85,9 +105,12 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
       retry.cancel();
       store.set(callEmbedAtom, undefined);
     };
+    // The try before lets go of the devices and of the backend before the next one asks for them.
+    store.get(callEmbedAtom)?.dispose();
     const embed: CallEmbed = new CallEmbed({
       client,
       account,
+      userId,
       deviceId,
       homeserver,
       params,
@@ -100,7 +123,9 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
           const { error, connected, errorTitle } = embed;
           // A device that was refused is refused again: the user has to act first.
           if (error === 'permission') retry.cancel();
-          else if (error) retry.failed(roomId, connected, errorTitle, mediaParams(embed));
+          if (!error || error === 'permission') return;
+          const title = errorTitle ?? (error === 'timeout' ? 'Timed out' : undefined);
+          retry.failed(roomId, connected, title, mediaParams(embed));
         },
         onNotStarted: (error) => {
           end(embed);
@@ -116,7 +141,10 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
         },
         onReconnect: () => retry.retry(reconnectParams(embed)),
         onRelayUnreachable: (port) => {
-          end(embed);
+          retry.cancel();
+          // One that others see in the call says goodbye to them.
+          if (embed.connected) embed.hangup();
+          else end(embed);
           store.set(callRefusedAtom, { roomId, reason: 'relay', port });
           // The room itself says it with all there is to say.
           if (openRoomRef.current === roomId) return;
@@ -139,6 +167,7 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
 
   const running = useCallEmbed();
   useAskToStay(running !== undefined);
+  useHoldNewerBuilds(running !== undefined);
   useEffect(() => running?.setTheme(theme), [running, theme]);
 
   const disabled = useDesktopSettings()?.callsDisabled === true;
@@ -167,7 +196,11 @@ export function CallFrame() {
   const phase = useCallAttempt(embed?.roomId)?.phase;
   // Element Call shows while it is in the call, and its error page once
   // nothing is tried any more. Of a call it left by itself nothing shows.
-  const shows = useCallState(embed, ({ error, joined }) => (error ? phase !== 'retrying' : joined));
+  const there = useCallState(embed, ({ error, joined }) => joined || error !== undefined);
+  // The settings lie over the page, which is only hidden under them.
+  const covered = usePageCovered();
+  const shows = there && phase !== 'retrying' && !covered && place !== null;
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
 
   useLayoutEffect(() => {
     const element = holder?.current;
@@ -177,10 +210,11 @@ export function CallFrame() {
       // Another one at a phone's width than at a wider one.
       const origin = (element.offsetParent ?? document.body).getBoundingClientRect();
       Object.assign(element.style, {
-        left: `${left - origin.left}px`,
-        top: `${top - origin.top}px`,
-        width: `${width}px`,
-        height: `${height}px`,
+        // In whole pixels: between two the pictures in it would be drawn blurred.
+        left: `${Math.round(left - origin.left)}px`,
+        top: `${Math.round(top - origin.top)}px`,
+        width: `${Math.round(width)}px`,
+        height: `${Math.round(height)}px`,
       });
     };
     lay();
@@ -188,19 +222,21 @@ export function CallFrame() {
     // What moves the place without changing its size changes something around it.
     for (let one: HTMLElement | null = place; one; one = one.parentElement) observer.observe(one);
     return () => observer.disconnect();
-  }, [holder, place]);
+  }, [holder, place, phone]);
 
   return (
     <div
       ref={holder}
       data-call-embed-container
       style={{
-        position: 'absolute',
+        // A phone's page is a layer that slides aside with what is on it.
+        position: phone ? 'absolute' : 'fixed',
         left: 0,
         top: 0,
         width: '100%',
         height: '100%',
-        visibility: place && shows ? 'visible' : 'hidden',
+        // Not `visible`, which would show it in a page that is hidden itself.
+        visibility: shows ? undefined : 'hidden',
       }}
     />
   );

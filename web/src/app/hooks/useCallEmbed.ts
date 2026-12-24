@@ -71,7 +71,10 @@ export const useCallTrouble = () => {
   return useCallback(
     (roomId?: string, what?: string) => {
       const name = roomId && roomOf(roomId)?.name;
-      report(TROUBLE, what ? { message: `The call in ${name || 'a room'} ${what}` } : undefined);
+      report(
+        TROUBLE,
+        what ? { message: `The call${name ? ` in ${name}` : ''} ${what}` } : undefined
+      );
     },
     [report, roomOf]
   );
