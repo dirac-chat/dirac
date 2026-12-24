@@ -801,6 +801,7 @@ fn keywords_a_device_had_are_joined_with_the_accounts() {
         offered("activity", json!(false), true),
     ];
     for (phone, values) in [(&mut a, &mine[..]), (&mut b, &[word("comet")])] {
+        phone.keeper.key(Ok(()));
         phone.sync(&Server::default(), T0);
         phone.keeper.offer(part, values, false, T0).unwrap();
     }

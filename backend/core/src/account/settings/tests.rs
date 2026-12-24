@@ -487,7 +487,9 @@ async fn a_record_the_storage_cannot_give_stays_and_is_read_later() {
     assert_eq!(of(&active), Some(json!("ignore")));
     until("written", || {
         let home = home.lock().unwrap();
-        home.has("theme") == "dark" && home.has("levels.dm") == "ignore"
+        let levels = home.events.get("chat.dirac.account_settings");
+        home.has("theme") == "dark"
+            && levels.is_some_and(|(_, content)| content["s"]["levels.dm"]["v"] == "ignore")
     })
     .await;
     drop(active);
