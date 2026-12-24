@@ -66,11 +66,17 @@ export function MessageViewerRenderer() {
         open
         requestClose={close}
         scope="message-emojis"
-        label="Emojis"
+        label={viewer.sticker ? 'Sticker' : 'Emojis'}
         drawerMaxWidth={480}
         modalFlexHeight
       >
-        <MessageEmojisViewer emojis={viewer.emojis} roomId={viewer.roomId} requestClose={close} />
+        <MessageEmojisViewer
+          emojis={viewer.emojis}
+          sticker={viewer.sticker}
+          adds={viewer.sticker}
+          roomId={viewer.roomId}
+          requestClose={close}
+        />
       </DrawerOrModal>
     );
   }

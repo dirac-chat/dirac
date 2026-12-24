@@ -269,11 +269,17 @@ await mainViewSuite((check) => {
 
   check('a muted room goes to the end, and comes back', {}, async (view) => {
     const { page, over } = view;
+    const mute = over.getByRole('menuitemcheckbox', { name: 'Mute this room' });
+    const closed = async () => {
+      await page.keyboard.press('Escape');
+      await mute.waitFor({ state: 'detached' });
+      await page.keyboard.press('Escape');
+      await view.over.getByRole('button', { name: 'Leave Room' }).waitFor({ state: 'detached' });
+    };
     await view.actOn('Attic', 'Notifications');
-    await over.getByRole('switch', { name: 'Mute Room' }).click();
+    await mute.click();
     await view.askedFor('notifications.muteRoom', { roomId: ATTIC, muted: true });
-    await page.keyboard.press('Escape');
-    await over.getByText('Mute Room').waitFor({ state: 'detached' });
+    await closed();
     await away(view);
     const rest = HOME.filter((row) => row !== 'Attic');
     await lists(view, [...rest, 'MUTED', 'Attic']);
@@ -283,15 +289,14 @@ await mainViewSuite((check) => {
     await view.button('Muted').click();
     await lists(view, [...rest, 'MUTED']);
     await view.button('Muted').click();
-    await view.actOn('Attic', 'Notifications');
-    await over.getByRole('switch', { name: 'Mute Room' }).click();
+    await view.actOn('Attic', 'Notifications Muted');
+    await mute.click();
     await view.askedFor(
       'notifications.muteRoom',
       { roomId: ATTIC, muted: true },
       { roomId: ATTIC, muted: false }
     );
-    await page.keyboard.press('Escape');
-    await over.getByText('Mute Room').waitFor({ state: 'detached' });
+    await closed();
     await away(view);
     await lists(view, HOME);
   });

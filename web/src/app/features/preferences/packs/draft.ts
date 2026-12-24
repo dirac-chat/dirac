@@ -81,12 +81,14 @@ export const nameOfPicture = (typed: string): string =>
 const isTaken = (draft: PackDraft, name: string, but?: string): boolean =>
   draft.pictures.some((one) => !one.removed && one.id !== but && one.name === name);
 
+export const NAME_TAKEN = 'That name is taken. Choose another.';
+
 /** Why a picture cannot be called that. */
 export const nameProblem = (draft: PackDraft, { id, name }: Picture): string | undefined => {
-  if (!name) return 'A picture needs a name.';
+  if (!name) return 'Enter a name.';
   // What objects have of themselves is lost on the way through JSON.
-  if (name === '__proto__') return 'This name does not work.';
-  return isTaken(draft, name, id) ? 'Two pictures have this name.' : undefined;
+  if (name === '__proto__') return 'This name is reserved. Choose another.';
+  return isTaken(draft, name, id) ? NAME_TAKEN : undefined;
 };
 
 /** `wanted`, with a number when a picture has that name already. */

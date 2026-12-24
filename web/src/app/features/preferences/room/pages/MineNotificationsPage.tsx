@@ -1,76 +1,52 @@
 import React from 'react';
-import { useSetRoomNotificationOverrides } from '../../../../state/hooks/roomNotificationOverrides';
 import {
   ROOM_NOTIFICATION_SYNC_COPY,
   useRoomNotificationSyncController,
 } from '../../../../state/hooks/roomNotificationSync';
-import { useRoomNotificationOverride } from '../../../../hooks/useNotificationSettings';
-import type { RoomNotificationOverride } from '../../../../notifications/types';
+import { LevelList, OptionIcon, useRoomNotifications } from '../../../room-notifications';
 import { JoinList } from '../../JoinList';
-import { GridLine, LevelGrid } from '../../LevelGrid';
-import { levelName, levelOf, regularOf, specialOf } from '../../levels';
+import { AT_ROOM_ICON, MUTE_ICON } from '../../levels';
 import { useFollow } from '../../links';
 import { LinkRow, Section, Toggle } from '../../rows';
-import { useLevels, type Level } from '../../store';
 import { useRoomHere } from '../room';
 
 /** What of the room notifies the account, where it does not go as usual. */
 export function MineNotificationsPage() {
   const { room, who } = useRoomHere();
-  const { roomId } = room;
-  const own = useRoomNotificationOverride(roomId);
-  const set = useSetRoomNotificationOverrides();
+  const of = useRoomNotifications(room, who.account);
   const controller = useRoomNotificationSyncController();
-  const [levels] = useLevels(who.account);
   const follow = useFollow();
-  const change = (patch: Partial<RoomNotificationOverride>) =>
-    set({ type: 'UPDATE', roomId, updater: (now) => ({ ...now, ...patch }) });
-
-  const usual = room.isDirect
-    ? levels[room.encrypted ? 'levels.encryptedDm' : 'levels.dm']
-    : levels[room.encrypted ? 'levels.encryptedRoom' : 'levels.room'];
-  const regular = levelOf(own.regularMessages);
-  const special = levelOf(own.specialMessages);
-  const lines: GridLine<'regular' | 'special'>[] = [
-    { kind: 'regular', name: 'Any message', value: regular ? [regular] : [], usual },
-    {
-      kind: 'special',
-      name: 'Mentions and keywords',
-      value: special ? [special] : [],
-      usual: levels['levels.userMention'],
-    },
-  ];
-  const choose = (line: 'regular' | 'special', level: Level | undefined) =>
-    change(
-      line === 'regular'
-        ? { regularMessages: level && regularOf(level) }
-        : { specialMessages: level && specialOf(level) }
-    );
   return (
     <>
       <Section title="What notifies you here">
         <JoinList controller={controller} copy={ROOM_NOTIFICATION_SYNC_COPY} />
         <Toggle
+          before={<OptionIcon src={MUTE_ICON} filled={of.muted} />}
           title="Mute this room"
-          value={own.muted === true}
-          onChange={(muted) => change({ muted: muted || undefined })}
+          note={of.does.mute}
+          value={of.muted}
+          onChange={of.setMuted}
         />
-        <LevelGrid lines={lines} withUsual disabled={own.muted === true} onChange={choose} />
+        {of.groups.map((group) => (
+          <LevelList
+            key={group.kind}
+            group={group}
+            disabled={of.muted}
+            onChoose={(level) => of.choose(group.kind, level)}
+          />
+        ))}
         <Toggle
+          before={<OptionIcon src={AT_ROOM_ICON} filled={of.atRoom} />}
           title="Let @room notify you"
-          value={!own.suppressAtRoom}
-          disabled={own.muted === true}
-          onChange={(notifies) => change({ suppressAtRoom: notifies ? undefined : true })}
+          note={of.does.atRoom}
+          value={of.atRoom}
+          disabled={of.muted}
+          onChange={of.setAtRoom}
         />
       </Section>
       <Section title="As usual">
         <LinkRow
-          title={
-            room.isDirect
-              ? 'Your usual setting for direct messages'
-              : 'Your usual setting for rooms'
-          }
-          shown={usual && levelName(usual)}
+          title="What notifies you in every chat"
           onClick={() => follow({ page: 'notifications', account: who.account })}
         />
       </Section>

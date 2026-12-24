@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { EventItem } from '../../../../backend/protocol.gen';
-import { getMessageEmojis, quotedEvent } from './messageEmojis';
+import { MATRIX_SPOILER_PROPERTY_NAME } from '../../../../types/matrix/common';
+import { getMessageEmojis, quotedEvent, stickerOf } from './messageEmojis';
 import { getEventDisplayBody } from '../../../utils/room';
 import { previewOfItem } from '../../../components/message/eventPreviewText';
 
@@ -46,6 +47,27 @@ test('a message yields each custom emoji of its own text once', () => {
     { mxc: 'mxc://example.org/cat', shortcode: 'cat' },
     { mxc: 'mxc://example.org/dog', shortcode: 'dog' },
   ]);
+});
+
+test('a sticker tells where it is, who sent it and whether as a spoiler', () => {
+  const sticker = (content: Record<string, string | boolean | object>): EventItem => ({
+    ...message(''),
+    body: { t: 'sticker', eventType: 'm.sticker', content },
+  });
+  const bird = { url: 'mxc://example.org/bird', body: 'A small bird' };
+  const seen = {
+    mxc: 'mxc://example.org/bird',
+    shortcode: 'A small bird',
+    senderId: '@other:example.org',
+    markedAsSpoiler: false,
+  };
+  assert.deepEqual(stickerOf(sticker(bird)), seen);
+  const spoiler = { ...bird, [MATRIX_SPOILER_PROPERTY_NAME]: true };
+  assert.deepEqual(stickerOf(sticker(spoiler)), { ...seen, markedAsSpoiler: true });
+  // Its file is encrypted, and a pack is not.
+  assert.equal(stickerOf(sticker({ body: 'A small bird', file: { url: bird.url } })), undefined);
+  assert.equal(stickerOf(sticker({ url: 'https://example.org/bird' })), undefined);
+  assert.equal(stickerOf(message('')), undefined);
 });
 
 test('a message without formatted text yields none', () => {

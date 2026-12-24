@@ -205,6 +205,7 @@ const api = {
             contentScrollRef={drawerRef}
             previewAtom={drawerPreview}
             onGroupItemClick={() => undefined}
+            onGroupItemLook={() => false}
           >
             <EmojiGroup id="fixture" label="Fixture emoji">
               {pack.getImages(ImageUsage.Emoticon).map((item) => (

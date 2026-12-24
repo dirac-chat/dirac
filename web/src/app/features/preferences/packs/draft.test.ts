@@ -73,11 +73,14 @@ test('spaces around what is typed go, those that were there stay', () => {
 
 test('names that do not do are said, and only among those that stay', () => {
   const draft = withPicture(draftOf(pack), 'cat', (one) => ({ ...one, name: 'dog' }));
-  assert.match(nameProblem(draft, draft.pictures[0]) ?? '', /Two pictures/);
+  assert.match(nameProblem(draft, draft.pictures[0]) ?? '', /name is taken/);
   const without = withRemoved(draft, 'dog', true);
   assert.equal(nameProblem(without, without.pictures[0]), undefined);
-  assert.match(nameProblem(draft, { ...draft.pictures[0], name: '' }) ?? '', /needs a name/);
-  assert.match(nameProblem(draft, { ...draft.pictures[0], name: '__proto__' }) ?? '', /not work/);
+  assert.match(nameProblem(draft, { ...draft.pictures[0], name: '' }) ?? '', /Enter a name/);
+  assert.match(
+    nameProblem(draft, { ...draft.pictures[0], name: '__proto__' }) ?? '',
+    /is reserved/
+  );
   assert.equal(nameOfPicture(' a b:c:'), 'a-bc');
 });
 

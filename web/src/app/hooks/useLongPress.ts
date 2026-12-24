@@ -12,6 +12,8 @@ export const isInteractivePressTarget = (target: EventTarget): boolean =>
 type LongPressPoint = { x: number; y: number };
 type LongPressOptions = {
   ignoreInteractive?: boolean;
+  /** What can be held, where that is not everything in it. */
+  holds?: (target: Element) => boolean;
   /** Cancel a pending press when a recycled row changes message or enters edit mode. */
   identity?: unknown;
   disabled?: boolean;
@@ -19,7 +21,7 @@ type LongPressOptions = {
 
 export const useLongPress = (
   onLongPress: (point: LongPressPoint) => void,
-  { ignoreInteractive = true, identity, disabled = false }: LongPressOptions = {}
+  { ignoreInteractive = true, holds, identity, disabled = false }: LongPressOptions = {}
 ) => {
   const callbackRef = useRef(onLongPress);
   const sessionRef = useRef<TouchGesture>(undefined);
@@ -53,7 +55,8 @@ export const useLongPress = (
         disabled ||
         !touch ||
         event.touches.length !== 1 ||
-        (ignoreInteractive && isInteractivePressTarget(target))
+        (ignoreInteractive && isInteractivePressTarget(target)) ||
+        (holds && !holds(target))
       ) {
         return;
       }
@@ -137,7 +140,7 @@ export const useLongPress = (
         doc.defaultView?.removeEventListener('blur', cancel);
       };
     },
-    [clear, disabled, ignoreInteractive]
+    [clear, disabled, holds, ignoreInteractive]
   );
 
   const onContextMenuCapture: React.MouseEventHandler = useCallback(

@@ -44,12 +44,7 @@ import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
 import { usePushNotice } from '../../hooks/useNotice';
 import { LeavePrompt } from '../../components/leave-prompt';
 import { InvitePeople } from '../invite-people';
-import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
-import {
-  getRoomNotificationMode,
-  getRoomNotificationModeIcon,
-  useRoomsNotificationPreferencesContext,
-} from '../../hooks/useRoomsNotificationPreferences';
+import { NotificationsItem } from '../room-notifications';
 import { JumpToTime } from './jump-to-time';
 import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
@@ -125,8 +120,6 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
       openSettings({ room: room.roomId });
       requestClose();
     };
-    const notificationPreferences = useRoomsNotificationPreferencesContext();
-    const notificationMode = getRoomNotificationMode(notificationPreferences, room.roomId);
     const markAsRead = useMarkAsRead();
     // As the room list shows it (v1.9.3 offered this for a room with an
     // unread entry): nothing in a muted room.
@@ -162,7 +155,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
       });
 
     return (
-      <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
+      <Menu ref={ref} style={{ maxWidth: toRem(200), width: '100vw' }}>
         {phoneItems && (
           <>
             <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
@@ -229,21 +222,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
               Mark as Read
             </Text>
           </MenuItem>
-          <RoomNotificationModeSwitcher roomId={room.roomId}>
-            {(handleOpen, opened) => (
-              <MenuItem
-                size="300"
-                after={<Icon size="100" src={getRoomNotificationModeIcon(notificationMode)} />}
-                radii="300"
-                aria-pressed={opened}
-                onClick={handleOpen}
-              >
-                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-                  Notifications
-                </Text>
-              </MenuItem>
-            )}
-          </RoomNotificationModeSwitcher>
+          <NotificationsItem room={room} requestClose={requestClose} />
           <RoomMediaAutoLoadItem roomId={room.roomId} onClose={requestClose} />
         </Box>
         <Line variant="Surface" size="300" />

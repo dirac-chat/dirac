@@ -470,9 +470,9 @@ const app = [
     url: HARBOR_PAGE,
     press: ['More options', 'Notifications'],
     states: [
-      ['button', 'Default', 'aria-current', 'true'],
-      ['button', 'Notify Loud', 'aria-current', 'false'],
-      ['switch', 'Mute Room', 'aria-checked', 'false'],
+      ['menuitemradio', /^Usual/, 'aria-checked', 'true'],
+      ['menuitemradio', 'Sound', 'aria-checked', 'false'],
+      ['menuitemcheckbox', 'Mute this room', 'aria-checked', 'false'],
     ],
   },
   {

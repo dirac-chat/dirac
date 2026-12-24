@@ -97,6 +97,7 @@ import { mobileOrTablet } from '../../../utils/user-agent';
 import { mediaStableId } from '../../../utils/downloadName';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
 import { MessageEmojisItem } from './MessageEmojisItem';
+import { MessageStickerItem } from './MessageStickerItem';
 import { messageContent } from './messageEmojis';
 import { replyDraftOf } from './replyDraft';
 import { canEditMessage } from './messageEdit';
@@ -1673,6 +1674,7 @@ export const Message = as<'div', MessageProps>(
                           )}
                           <MessageCopyTextItem item={item} onClose={closeMenu} />
                           <MessageEmojisItem roomId={roomId} item={item} onClose={closeMenu} />
+                          <MessageStickerItem roomId={roomId} item={item} onClose={closeMenu} />
                           {(screenSize === ScreenSize.Mobile || mobileOrTablet()) && (
                             <MessageSelectTextItem item={item} onClose={closeMenu} />
                           )}

@@ -5,28 +5,17 @@ import { narrow, pageWidth } from './width.css';
 
 // Where the names would be squeezed beside the columns, they stand over them.
 const cramped = `${pageWidth} (max-width: ${344 / 16}rem)`;
-const crampedWithUsual = `${pageWidth} (max-width: ${396 / 16}rem)`;
 
 // The grid of what notifies: a line per kind, a column per level.
 export const Grid = style({
   display: 'grid',
   gridTemplateColumns: `minmax(0, 1fr) repeat(var(--levels), ${toRem(76)})`,
   alignItems: 'stretch',
-  selectors: { '&[data-disabled]': { opacity: config.opacity.Disabled } },
   '@container': {
     [narrow]: { gridTemplateColumns: `minmax(0, 1fr) repeat(var(--levels), ${toRem(50)})` },
     [cramped]: { gridTemplateColumns: 'repeat(var(--levels), minmax(0, 1fr))' },
   },
 });
-
-export const GridWithUsual = style([
-  Grid,
-  {
-    '@container': {
-      [crampedWithUsual]: { gridTemplateColumns: 'repeat(var(--levels), minmax(0, 1fr))' },
-    },
-  },
-]);
 
 /** What a line's name and cells, and the place over the names, are once they stand so. */
 const over = (part: 'corner' | 'name' | 'cell') => {
@@ -35,10 +24,7 @@ const over = (part: 'corner' | 'name' | 'cell') => {
     name: { gridColumn: '1 / -1', minHeight: 0, padding: `${toRem(8)} 0 0` },
     cell: { borderTop: 'none', minHeight: toRem(40) },
   }[part];
-  return {
-    [cramped]: styles,
-    [crampedWithUsual]: { selectors: { [`${GridWithUsual} &`]: styles } },
-  };
+  return { [cramped]: styles };
 };
 
 export const GridCorner = style({ '@container': over('corner') });
@@ -87,30 +73,30 @@ export const GridCell = style({
   '@container': over('cell'),
 });
 
-export const GridNote = style({
+/** What each column stands for, under the grid. */
+export const Legend = style({
   gridColumn: '1 / -1',
-  padding: `${toRem(10)} 0`,
+  display: 'grid',
+  gridTemplateColumns: 'max-content max-content minmax(0, 1fr)',
+  columnGap: toRem(10),
+  rowGap: toRem(4),
+  padding: `${toRem(12)} 0`,
   borderTop: `1px solid ${hairline}`,
 });
 
 export const Dot = style({
+  flexShrink: 0,
   width: toRem(18),
   height: toRem(18),
   borderRadius: '50%',
   boxShadow: `inset 0 0 0 ${toRem(1.5)} color-mix(in srgb, currentColor 42%, transparent)`,
   selectors: {
-    '[aria-checked=true] > &': {
+    '[aria-checked=true] > &, &[data-on=true]': {
       boxShadow: `inset 0 0 0 ${toRem(5.5)} ${color.Primary.Main}`,
     },
     // Half of what the line joins has this level.
     '[data-half=true] > &': {
       boxShadow: `inset 0 0 0 ${toRem(3)} ${color.Primary.Main}`,
-    },
-    // What holds when nothing is chosen here: a small gray dot in the ring.
-    '[data-usual=true] > &': {
-      background: `radial-gradient(circle, color-mix(in srgb, currentColor 48%, transparent) 0 ${toRem(
-        4
-      )}, transparent ${toRem(4.6)})`,
     },
   },
 });

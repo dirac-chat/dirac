@@ -175,7 +175,7 @@ function LevelsSection({ who, accounts }: PageProps) {
             value: lineLevels(levels, line.kind),
             note: halvesOf(levels, line.kind) ?? line.note,
           }))}
-          onChange={(line, level) => level && change(withLine(levels, line, level))}
+          onChange={(line, level) => change(withLine(levels, line, level))}
         />
       </Spot>
       <LinkRow

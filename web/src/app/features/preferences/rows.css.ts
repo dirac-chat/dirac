@@ -110,7 +110,10 @@ export const RowText = style({
   flexDirection: 'column',
   gap: toRem(1),
   // A switch is small enough to stay at the end of the line of any row.
-  selectors: { 'label > &': { minWidth: `min(${toRem(150)}, 44%)` } },
+  selectors: {
+    'label > &': { minWidth: `min(${toRem(150)}, 44%)` },
+    '[data-off] > &': { opacity: config.opacity.Disabled },
+  },
 });
 
 export const RowControl = style({

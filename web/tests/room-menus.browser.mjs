@@ -32,9 +32,11 @@ await withRoomOptions(async (harness) => {
   // Where the controls are.
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
   const shows = (text) => page.getByText(text, { exact: true }).first().waitFor();
+  // With what the room has of its own, in a word, after its name.
+  const notifications = page.getByRole('button', { name: /^Notifications/ });
   const openRoomMenu = async () => {
     await page.getByText('Workshop', { exact: true }).first().click({ button: 'right' });
-    await button('Notifications').waitFor();
+    await notifications.waitFor();
   };
   const openSpaceMenu = async (name) => {
     await button(name).click({ button: 'right' });
@@ -43,19 +45,19 @@ await withRoomOptions(async (harness) => {
   const closeMenus = async () => {
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
-    await button('Notifications').waitFor({ state: 'detached' });
+    await notifications.waitFor({ state: 'detached' });
   };
-  /**
-   * The choices of the notification menu. Both lists begin with Default,
-   * Notify Loud and Notify Silent: `messages` is the first, `mentions` the
-   * second.
-   */
+  /** The choices of the notification menu, the same for any message and for mentions. */
+  const choiceOf = (group) => (choice) =>
+    page
+      .getByRole('group', { name: group, exact: true })
+      .getByRole('menuitemradio', { name: new RegExp(`^${choice}`) });
   const notify = {
-    open: () => button('Notifications').click(),
-    messages: (choice) => button(choice).first(),
-    mentions: (choice) => button(choice).last(),
-    suppress: () => page.getByRole('switch', { name: 'Suppress @room', exact: true }),
-    mute: () => page.getByRole('switch', { name: 'Mute Room', exact: true }),
+    open: () => notifications.click(),
+    messages: choiceOf('Any message'),
+    mentions: choiceOf('Mentions and keywords'),
+    atRoom: () => page.getByRole('menuitemcheckbox', { name: 'Let @room notify you' }),
+    mute: () => page.getByRole('menuitemcheckbox', { name: 'Mute this room' }),
   };
 
   const overrides = () => stored(`roomNotificationOverrides${ME}`);
@@ -78,36 +80,36 @@ await withRoomOptions(async (harness) => {
     await notify.open();
     const rooms = (override) => accountData(NOTIFICATIONS, { rooms: { [ROOM]: override } });
 
-    await notify.messages('Notify Silent').click();
+    await notify.messages('Silent').click();
     await expectSent([rooms({ regular: 'notify_silent' })]);
-    await notify.messages('Notify Loud').click();
+    await notify.messages('Sound').click();
     await expectSent([rooms({ regular: 'notify_loud' })]);
-    await notify.messages('Show Unread').click();
+    await notify.messages('Unread').click();
     await expectSent([rooms({ regular: 'show_unread' })]);
-    await notify.messages('Ignore').click();
+    await notify.messages('Nothing').click();
     await expectSent([rooms({ regular: 'ignore' })]);
     assert.deepEqual(await overrides(), { [ROOM]: { regularMessages: 'ignore' } });
 
-    await notify.mentions('Notify Loud').click();
+    await notify.mentions('Sound').click();
     await expectSent([rooms({ regular: 'ignore', special: 'notify_loud' })]);
-    await notify.mentions('Notify Silent').click();
+    await notify.mentions('Silent').click();
     await expectSent([rooms({ regular: 'ignore', special: 'notify_silent' })]);
-    await notify.mentions('Show Ping').click();
+    await notify.mentions('Unread').click();
     await expectSent([rooms({ regular: 'ignore', special: 'show_ping' })]);
-    await notify.mentions('Disable').click();
+    await notify.mentions('Nothing').click();
     await expectSent([rooms({ regular: 'ignore', special: 'disable' })]);
 
-    await notify.suppress().click();
+    await notify.atRoom().click();
     await expectSent([rooms({ regular: 'ignore', special: 'disable', suppress_at_room: true })]);
     assert.deepEqual(await overrides(), {
       [ROOM]: { regularMessages: 'ignore', specialMessages: 'disable', suppressAtRoom: true },
     });
 
-    await notify.suppress().click();
+    await notify.atRoom().click();
     await expectSent([rooms({ regular: 'ignore', special: 'disable' })]);
-    await notify.messages('Default').click();
+    await notify.messages('Usual').click();
     await expectSent([rooms({ special: 'disable' })]);
-    await notify.mentions('Default').click();
+    await notify.mentions('Usual').click();
     await expectSent([accountData(NOTIFICATIONS, { rooms: {} })]);
     assert.deepEqual(await overrides(), {});
   });
@@ -119,8 +121,8 @@ await withRoomOptions(async (harness) => {
     await notify.mute().click();
     await expectSent([['notifications.muteRoom', { roomId: ROOM, muted: true }]]);
     assert.deepEqual(await overrides(), { [ROOM]: { muted: true } });
-    assert.ok(await notify.messages('Ignore').isDisabled());
-    assert.ok(await notify.suppress().isDisabled());
+    assert.ok(await notify.messages('Nothing').isDisabled());
+    assert.ok(await notify.atRoom().isDisabled());
     await notify.mute().click();
     await expectSent([['notifications.muteRoom', { roomId: ROOM, muted: false }]]);
     assert.deepEqual(await overrides(), {});
@@ -134,7 +136,7 @@ await withRoomOptions(async (harness) => {
     });
     await openRoomMenu();
     await notify.open();
-    await notify.messages('Show Unread').click();
+    await notify.messages('Unread').click();
     await expectSent([
       accountData(NOTIFICATIONS, {
         'org.example.note': 1,
@@ -148,12 +150,12 @@ await withRoomOptions(async (harness) => {
     await openRoomMenu();
     await notify.open();
     await fail(`account.setData ${NOTIFICATIONS}`);
-    await notify.messages('Ignore').click();
+    await notify.messages('Nothing').click();
     await settled();
     assert.deepEqual(await overrides(), { [ROOM]: { regularMessages: 'ignore' } });
     await heal();
     await forget();
-    await notify.suppress().click();
+    await notify.atRoom().click();
     await expectSent([
       accountData(NOTIFICATIONS, {
         rooms: { [ROOM]: { regular: 'ignore', suppress_at_room: true } },
@@ -173,8 +175,8 @@ await withRoomOptions(async (harness) => {
     await opened({ settings: { syncRoomNotificationOverrides: false } });
     await openRoomMenu();
     await notify.open();
-    await shows('Applies to this device only');
-    await notify.messages('Ignore').click();
+    assert.match(await notify.mute().getAttribute('aria-description'), /on this device/);
+    await notify.messages('Nothing').click();
     await notify.mute().click();
     await until(async () => (await overrides())?.[ROOM]?.muted === true);
     await settled();
@@ -194,7 +196,7 @@ await withRoomOptions(async (harness) => {
     });
     await openRoomMenu();
     await notify.open();
-    await notify.suppress().click();
+    await notify.atRoom().click();
     await until(async () => (await overrides())?.[ROOM]?.suppressAtRoom === true);
     assert.deepEqual(await overrides(), {
       [ROOM]: { specialMessages: 'disable', suppressAtRoom: true },

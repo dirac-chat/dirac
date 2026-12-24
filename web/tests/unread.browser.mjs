@@ -341,7 +341,7 @@ const run = async () => {
   await page.getByTestId('room-title').getByText('Cellar', { exact: true }).waitFor(PATIENCE);
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
-  await page.getByRole('switch', { name: 'Mute Room' }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Mute this room' }).click();
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await page.goto(`${base}/#/home/`);
@@ -391,13 +391,16 @@ const run = async () => {
   assert.equal(await anyBadge(), 0);
   assert.equal(await icon(), 'none');
 
-  // A room set to ignore its messages shows them in its own row only: not
+  // A room set to Nothing shows its messages in its own row only: not
   // in the Home tab, not in the tab's icon. A ping in it shows everywhere.
   await page.locator(`[data-room-id="${attic}"]`).getByText('Attic', { exact: true }).click();
   await page.getByTestId('room-title').getByText('Attic', { exact: true }).waitFor(PATIENCE);
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
-  await page.getByRole('button', { name: 'Ignore', exact: true }).click();
+  await page
+    .getByRole('group', { name: 'Any message' })
+    .getByRole('menuitemradio', { name: 'Nothing', exact: true })
+    .click();
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await page.goto(`${base}/#/home/`);
@@ -448,8 +451,12 @@ const run = async () => {
   await second.locator(`[data-room-id="${attic}"]`).getByText('Attic', { exact: true }).click();
   await second.getByTestId('room-title').getByText('Attic', { exact: true }).waitFor(PATIENCE);
   await second.getByRole('button', { name: 'More options' }).click();
-  await second.getByRole('button', { name: 'Notifications', exact: true }).click();
-  await second.getByRole('button', { name: 'Show Unread', exact: true }).click();
+  // Its name goes on with what the first device chose.
+  await second.getByRole('button', { name: 'Notifications Nothing', exact: true }).click();
+  await second
+    .getByRole('group', { name: 'Any message' })
+    .getByRole('menuitemradio', { name: 'Unread', exact: true })
+    .click();
   await second.keyboard.press('Escape');
   await second.keyboard.press('Escape');
   // Harbor is a room at the default level, read to the end.

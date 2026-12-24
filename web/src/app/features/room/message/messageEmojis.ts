@@ -3,8 +3,10 @@ import { isTag } from 'domhandler';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { trimReplyFromFormattedBody } from '../../../utils/room';
 import { sanitizeCustomHtml } from '../../../utils/sanitize';
+import { MATRIX_SPOILER_PROPERTY_NAME } from '../../../../types/matrix/common';
+import type { Seen } from '../../own-pack/ownPictures';
 
-export type MessageEmoji = { mxc: string; shortcode: string };
+export type MessageEmoji = Omit<Seen, 'kind'>;
 
 /** The content a message shows, when it is one. */
 export const messageContent = (item: EventItem): Record<string, unknown> | undefined => {
@@ -14,6 +16,20 @@ export const messageContent = (item: EventItem): Record<string, unknown> | undef
   return content && typeof content === 'object' && !Array.isArray(content)
     ? (content as Record<string, unknown>)
     : undefined;
+};
+
+/** The sticker an event is, unless it was sent encrypted: a pack is not. */
+export const stickerOf = (item: EventItem): MessageEmoji | undefined => {
+  if (item.body.t !== 'sticker') return undefined;
+  const content = messageContent(item) ?? {};
+  const { url, body, file } = content;
+  if (file || typeof url !== 'string' || !url.startsWith('mxc://')) return undefined;
+  return {
+    mxc: url,
+    shortcode: typeof body === 'string' ? body : '',
+    senderId: item.sender,
+    markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
+  };
 };
 
 /**

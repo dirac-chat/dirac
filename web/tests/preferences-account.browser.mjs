@@ -67,10 +67,10 @@ check('what notifies is one grid, and a line sets both halves of it', async (vie
         'A message with One of your keywords',
       ].map(chosen)
     ),
-    ['Sound', 'Mark', 'Sound', 'Sound', 'Silent', 'Silent']
+    ['Sound', 'Unread', 'Sound', 'Sound', 'Silent', 'Silent']
   );
   await level(at, 'Any message in Rooms', 'Silent').click();
-  await level(at, 'A message with Your name', 'Mark').click();
+  await level(at, 'A message with Your name', 'Unread').click();
   await level(at, 'A message with @room', 'Nothing').click();
   await level(at, 'A message with One of your keywords', 'Sound').click();
   await eventually(() => levelsOf(at), {
@@ -105,7 +105,7 @@ check('halves set apart show both until one is chosen', async (view) => {
   await line.getByText('Not encrypted: Nothing, encrypted: Sound').waitFor();
   assert.equal(await line.getByRole('radio', { checked: true }).count(), 0);
   assert.equal(await line.locator('[data-half]').count(), 2);
-  await level(at, 'Any message in Rooms', 'Mark').click();
+  await level(at, 'Any message in Rooms', 'Unread').click();
   await line.getByText('Not encrypted').waitFor({ state: 'detached' });
   await eventually(async () => {
     const { room, encrypted_room: encrypted } = await levelsOf(at);
@@ -1298,7 +1298,7 @@ check("Emojis: one's own pack is changed as a whole", async (view) => {
   await rename('kit', 'my kitty');
   await settings.getByText(':my-kitty:').waitFor();
   await rename('tea', 'music');
-  await settings.getByText('Two pictures have this name.').first().waitFor();
+  await settings.getByText('That name is taken. Choose another.').first().waitFor();
   assert.deepEqual(await unevenButtons(page), []);
   assert.equal(await save.isDisabled(), true);
   await settings.getByRole('button', { name: 'Take music out' }).first().click();

@@ -90,8 +90,8 @@ To check the file first, compare its SHA-256 with the one GitHub shows beside it
 ### Notifications
 
 - Separate notification levels for regular messages and for mentions and highlights, set globally and per room.
-- The per-room menu (Regular Messages, @mentions & highlights, Suppress @room, Mute Room) is stored with your account, so it is the same on all your devices.
-- Mute Room uses the standard Matrix mute rule, so other clients show the same rooms as muted.
+- The per-room menu (Any message, Mentions and keywords, Let @room notify you, Mute this room) is stored with your account, so it is the same on all your devices.
+- Mute this room uses the standard Matrix mute rule, so other clients show the same rooms as muted.
 - Keywords match whole words or substrings.
 - Local notifications, unread badges and mention highlights are decided by the same rules, against the text as displayed.
 - Unread and mention indicators appear on the taskbar, the dock, the tray icon and the browser tab.

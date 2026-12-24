@@ -51,7 +51,9 @@ export function PackMedia({
   }, [element]);
   // The shortcode in colons, once, whether `alt` has them or not.
   const shortcode = alt?.replace(/^:+|:+$/g, '');
-  const label = shortcode ? `:${shortcode}:` : 'View';
+  // Told in words beside it, it needs none while it loads, unless they are to be pressed.
+  const unnamed = interactive || alt !== '' ? 'View' : '';
+  const label = shortcode ? `:${shortcode}:` : unnamed;
   let content = <span className={css.Placeholder}>{label}</span>;
   if (src)
     content = (

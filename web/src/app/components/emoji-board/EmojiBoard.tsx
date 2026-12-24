@@ -32,6 +32,7 @@ import { Rooms } from '../../state/rooms';
 import { editableActiveElement, targetFromEvent } from '../../utils/dom';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
+import { useLongPress } from '../../hooks/useLongPress';
 import { useThrottle } from '../../hooks/useThrottle';
 import { EmojiContext, useRecentEmoji } from '../../hooks/useRecentEmoji';
 import { useReplica } from '../../../backend/hooks';
@@ -58,9 +59,11 @@ import {
   EmojiBoardLayout,
 } from './components';
 import * as css from './components/styles.css';
-import { EmojiBoardTab, EmojiType } from './types';
+import { EmojiBoardTab, EmojiItemInfo, EmojiType } from './types';
 import { VirtualTile } from '../virtualizer';
 import { useInDrawer } from '../drawer/Drawer';
+import { DrawerOrModal } from '../drawer/DrawerOrModal';
+import { MessageEmojisViewer } from '../../features/room/message/MessageEmojisViewer';
 
 const RECENT_GROUP_ID = 'recent_group';
 
@@ -276,16 +279,25 @@ function StickerSidebar({ activeGroupAtom, packs, onScrollToGroup }: StickerSide
   );
 }
 
+/** The picture of a pack that was pressed; the emojis of every device are none. */
+const itemOf = (target: EventTarget | null): Element | undefined =>
+  (target instanceof Element && target.closest('button[data-emoji-data^="mxc://"]')) || undefined;
+
+const isPackItem = (target: Element): boolean => !!itemOf(target);
+
 type EmojiGroupHolderProps = {
   contentScrollRef: RefObject<HTMLDivElement | null>;
   previewAtom: PrimitiveAtom<PreviewData | undefined>;
   children?: ReactNode;
   onGroupItemClick: MouseEventHandler;
+  /** A right click, the menu key or a finger held on one; whether it was taken. */
+  onGroupItemLook: (item: Element, touch: boolean) => boolean;
 };
 export function EmojiGroupHolder({
   contentScrollRef,
   previewAtom,
   onGroupItemClick,
+  onGroupItemLook,
   children,
 }: EmojiGroupHolderProps) {
   const setPreviewData = useSetAtom(previewAtom);
@@ -314,6 +326,18 @@ export function EmojiGroupHolder({
     throttleEmojiHover(targetEl);
   };
 
+  // Not every browser tells of a finger held as of a right click.
+  const hold = useLongPress(
+    useCallback(
+      ({ x, y }) => {
+        const item = itemOf(document.elementFromPoint(x, y));
+        if (item) onGroupItemLook(item, true);
+      },
+      [onGroupItemLook]
+    ),
+    { ignoreInteractive: false, holds: isPackItem }
+  );
+
   const handleEmojiFocus: FocusEventHandler = (evt) => {
     const targetEl = evt.target as HTMLButtonElement;
     handleEmojiPreview(targetEl);
@@ -323,6 +347,11 @@ export function EmojiGroupHolder({
     <Scroll ref={contentScrollRef} size="400" onKeyDown={preventScrollWithArrowKey} hideTrack>
       <Box
         onClick={onGroupItemClick}
+        {...hold}
+        onContextMenu={(evt) => {
+          const item = itemOf(evt.target);
+          if (item && onGroupItemLook(item, false)) evt.preventDefault();
+        }}
         onMouseMove={handleEmojiHover}
         onFocus={handleEmojiFocus}
         direction="Column"
@@ -547,6 +576,15 @@ export function EmojiBoard({
     if (!evt.altKey && !evt.shiftKey && !keepOpen) requestClose();
   };
 
+  // The picture of a pack that is looked at by itself, over the board.
+  const [looked, setLooked] = useState<EmojiItemInfo & { touch: boolean }>();
+  const handleGroupItemLook = useCallback((item: Element, touch: boolean): boolean => {
+    const info = getEmojiItemInfo(item);
+    if (info) setLooked({ ...info, touch });
+    return !!info;
+  }, []);
+  const closeLooked = () => setLooked(undefined);
+
   const handleTextCustomEmojiSelect = (textEmoji: string) => {
     onCustomEmojiSelect?.(textEmoji, textEmoji);
     requestClose();
@@ -639,6 +677,7 @@ export function EmojiBoard({
             contentScrollRef={contentScrollRef}
             previewAtom={previewAtom}
             onGroupItemClick={handleGroupItemClick}
+            onGroupItemLook={handleGroupItemLook}
           >
             {searchedItems && (
               <EmojiGroup
@@ -676,6 +715,23 @@ export function EmojiBoard({
           </EmojiGroupHolder>
         </Box>
         <Preview previewAtom={previewAtom} />
+        {looked && (
+          <DrawerOrModal
+            open
+            requestClose={closeLooked}
+            scope="board-emoji"
+            label={looked.type === EmojiType.Sticker ? 'Sticker' : 'Emoji'}
+            forceDrawer={looked.touch}
+            drawerMaxWidth={480}
+            modalFlexHeight
+          >
+            <MessageEmojisViewer
+              emojis={[{ mxc: looked.data, shortcode: looked.shortcode, body: looked.label }]}
+              sticker={looked.type === EmojiType.Sticker}
+              requestClose={closeLooked}
+            />
+          </DrawerOrModal>
+        )}
       </EmojiBoardLayout>
     </FocusTrap>
   );
