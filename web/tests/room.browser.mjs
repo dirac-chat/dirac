@@ -1209,6 +1209,8 @@ const run = async (page) => {
     pins.locator(`[data-beside-row="${entryIds[index]}"]`).getByRole('button', { name: 'Unpin' });
   await unpinOf(HISTORY - 1).waitFor(PATIENCE);
   await unpinOf(HISTORY - 1).click();
+  await unpinOf(HISTORY - 1).waitFor({ state: 'detached', ...PATIENCE });
+  // The list has just moved: nobody answers to that at once.
   await apart(page);
   await unpinOf(HISTORY - 2).click();
   /** @type {string[] | undefined} */
@@ -1245,7 +1247,6 @@ const run = async (page) => {
     pinned: [...(lastPins ?? []), entryIds[HISTORY - 1]],
   });
   await unpinOf(HISTORY - 1).waitFor(PATIENCE);
-  // The list has just moved: nobody answers to that at once.
   await apart(page);
   await unpinOf(HISTORY - 3).click();
   await eventually(async () => {
