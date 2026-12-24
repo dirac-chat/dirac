@@ -917,17 +917,90 @@ pub(super) async fn follow_sync(active: Arc<Active>) {
 
 /// Makes every room that replaces a room that must be encrypted required
 /// itself, durably, at the start and after each sync response, as soon as
-/// the link is known (`Client::propagate_encryption_requirements`): the
-/// requirement then no longer depends on the chain of rooms staying known.
-/// Runs for as long as the account is logged in.
+/// the link is known: the requirement then no longer depends on the chain of
+/// rooms staying known. Runs for as long as the account is logged in.
 pub(super) async fn propagate_requirements(active: Arc<Active>) {
+    let mut settled = Vec::new();
     loop {
         let response = active.client.next_sync_response();
-        if let Err(error) = active.client.propagate_encryption_requirements().await {
+        if let Err(error) = carry_requirements(&active.client, &mut settled).await {
             tracing::warn!(%error, "could not carry encryption requirements over to replacement rooms");
         }
         response.await;
     }
+}
+
+/// A room and one it replaces, as one of the two names the other, with
+/// whether this client knows each of them and whether it must be encrypted:
+/// all that decides whether the requirement of the one is carried over to
+/// the other.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Link {
+    room: OwnedRoomId,
+    replaces: OwnedRoomId,
+    /// The room replaced names the other, in its tombstone.
+    by_tombstone: bool,
+    /// A room can be named long before the account is in it.
+    known: (bool, bool),
+    encrypted: (bool, bool),
+}
+
+/// Every link between rooms of which this client knows at least one.
+fn links(client: &Client) -> Vec<Link> {
+    let known = |room_id: &RoomId| client.get_room(room_id).is_some();
+    let encrypted = |room_id: &RoomId| {
+        client.requires_room_encryption(room_id)
+            || (client.get_room(room_id)).is_some_and(|room| room.encryption_ever_seen())
+    };
+    let link = |room: OwnedRoomId, replaces: OwnedRoomId, by_tombstone| Link {
+        known: (known(&room), known(&replaces)),
+        encrypted: (encrypted(&room), encrypted(&replaces)),
+        room,
+        replaces,
+        by_tombstone,
+    };
+    let mut links = Vec::new();
+    for room in client.rooms() {
+        let room_id = || room.room_id().to_owned();
+        if let Some(replaced) = room.predecessor_room() {
+            links.push(link(room_id(), replaced.room_id, false));
+        }
+        if let Some(successor) = room.successor_room() {
+            links.push(link(successor.room_id, room_id(), true));
+        }
+    }
+    links.sort_unstable();
+    links
+}
+
+/// `Client::propagate_encryption_requirements`, asking the SDK only of the
+/// rooms that replace another, and only when a link or what it goes by is
+/// not as in `settled`, the links it was last done for: the SDK's own looks
+/// through every room for each room, which takes a large account a second
+/// for each sync. Returns the rooms asked about.
+async fn carry_requirements(
+    client: &Client,
+    settled: &mut Vec<Link>,
+) -> matrix_sdk::Result<Vec<OwnedRoomId>> {
+    let links = links(client);
+    if links == *settled {
+        return Ok(Vec::new());
+    }
+    let mut asked = Vec::new();
+    for link in &links {
+        if asked.last() == Some(&link.room) || client.requires_room_encryption(&link.room) {
+            continue;
+        }
+        let Some(room) = client.get_room(&link.room) else {
+            continue;
+        };
+        asked.push(link.room.clone());
+        if room.must_never_get_plaintext().await? {
+            client.require_room_encryption(&link.room).await?;
+        }
+    }
+    *settled = links;
+    Ok(asked)
 }
 
 /// Why the encryption of a message's room held it back, if it did: as it
@@ -1782,6 +1855,115 @@ mod tests {
         // The release holds this until the queue is on.
         drop(gate.queueing.write().await);
         active.client.send_queue().set_enabled(false).await;
+    }
+
+    /// A room that replaces an encrypted one is required encrypted as soon as
+    /// the link is known, whichever of the two names the other, and also when
+    /// the old room's encryption shows later. A sync that changes none of it
+    /// asks about no room.
+    #[tokio::test]
+    async fn requirements_are_carried_over_when_a_link_changes() {
+        use matrix_sdk::{config::SyncSettings, test_utils::mocks::MatrixMockServer};
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let state = |event_type: &str, content: Value| {
+            json!({
+                "type": event_type, "state_key": "", "sender": "@ann:example.org",
+                "event_id": format!("${event_type}"), "origin_server_ts": 1, "content": content,
+            })
+        };
+        let create = || state("m.room.create", json!({ "room_version": "10" }));
+        let encryption = || {
+            let algorithm = json!({ "algorithm": "m.megolm.v1.aes-sha2" });
+            state("m.room.encryption", algorithm)
+        };
+        let room = |events: Vec<Value>| json!({ "state": { "events": events } });
+        let batch = std::cell::Cell::new(0);
+        let sync = async |rooms: Value| {
+            // A response with a token already known is not taken in.
+            batch.set(batch.get() + 1);
+            let next = batch.get().to_string();
+            server
+                .mock_sync()
+                .ok_json(json!({ "next_batch": next, "rooms": { "join": rooms } }))
+                .mock_once()
+                .mount()
+                .await;
+            client.sync_once(SyncSettings::default()).await.unwrap();
+        };
+        let required = |room_id: &str| {
+            let room_id = RoomId::parse(room_id).unwrap();
+            client.requires_room_encryption(&room_id)
+        };
+        let ids = |rooms: Vec<OwnedRoomId>| -> Vec<String> {
+            rooms.iter().map(|room| room.to_string()).collect()
+        };
+        let mut settled = Vec::new();
+
+        sync(json!({
+            "!plain:example.org": room(vec![create()]),
+            "!old:example.org": room(vec![create(), encryption()]),
+        }))
+        .await;
+        let asked = carry_requirements(&client, &mut settled).await.unwrap();
+        assert!(asked.is_empty(), "no room replaces another");
+
+        // The new room names the old one.
+        sync(json!({
+            "!new:example.org": room(vec![state("m.room.create", json!({
+                "room_version": "10",
+                "predecessor": { "room_id": "!old:example.org", "event_id": "$last" },
+            }))]),
+        }))
+        .await;
+        let asked = carry_requirements(&client, &mut settled).await.unwrap();
+        assert_eq!(ids(asked), ["!new:example.org"]);
+        assert!(required("!new:example.org"));
+        assert!(!required("!plain:example.org"));
+
+        // The old room names the new one, and is not encrypted.
+        sync(json!({
+            "!later:example.org": room(vec![create()]),
+            "!hall:example.org": room(vec![create(), state("m.room.tombstone", json!({
+                "body": "moved", "replacement_room": "!later:example.org",
+            }))]),
+        }))
+        .await;
+        let asked = carry_requirements(&client, &mut settled).await.unwrap();
+        assert_eq!(ids(asked), ["!later:example.org"]);
+        assert!(!required("!later:example.org"));
+
+        // Nothing of this in a sync: nothing is asked.
+        sync(
+            json!({ "!plain:example.org": room(vec![state("m.room.name", json!({
+            "name": "Plain",
+        }))]) }),
+        )
+        .await;
+        let asked = carry_requirements(&client, &mut settled).await.unwrap();
+        assert!(asked.is_empty(), "asked about {asked:?} for a new name");
+
+        // The old room turns out to be encrypted.
+        sync(json!({ "!hall:example.org": room(vec![encryption()]) })).await;
+        let asked = carry_requirements(&client, &mut settled).await.unwrap();
+        assert_eq!(ids(asked), ["!later:example.org"]);
+        assert!(required("!later:example.org"));
+
+        // An encrypted room names one that this account joins only later.
+        sync(json!({
+            "!yard:example.org": room(vec![create(), encryption(), state("m.room.tombstone", json!({
+                "body": "moved", "replacement_room": "!joined:example.org",
+            }))]),
+        }))
+        .await;
+        let asked = carry_requirements(&client, &mut settled).await.unwrap();
+        assert!(asked.is_empty(), "asked about {asked:?}");
+        sync(json!({ "!joined:example.org": room(vec![create()]) })).await;
+        let asked = carry_requirements(&client, &mut settled).await.unwrap();
+        assert_eq!(ids(asked), ["!joined:example.org"]);
+        assert!(required("!joined:example.org"));
     }
 
     /// A send queue whose redactions cannot be read at the start is read
