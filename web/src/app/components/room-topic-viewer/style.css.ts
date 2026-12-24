@@ -18,6 +18,8 @@ export const ModalContent = style({
   paddingBottom: config.space.S700,
 });
 export const ModalTopic = style({
+  // Each paragraph runs its own way.
+  unicodeBidi: 'plaintext',
   whiteSpace: 'pre-wrap',
   wordBreak: 'break-word',
 });

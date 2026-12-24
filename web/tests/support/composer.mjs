@@ -280,6 +280,12 @@ class Composer {
     return this.view.world('attachments');
   }
 
+  /** One of them, once the backend took it: a little after it was asked to. */
+  async file(index) {
+    await eventually(async () => (await this.files()).length > index, true, `file ${index} taken`);
+    return (await this.files())[index];
+  }
+
   /** The contents of the messages without a file. */
   async texts() {
     return this.view.asked('timeline.send');

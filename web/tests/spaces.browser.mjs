@@ -40,6 +40,10 @@ const run = async (page) => {
   const menuItem = (name) => page.getByRole('button', { name, exact: true }).last();
   // A menu stays open behind the invite prompt it opened: both are closed.
   const closeInvite = async () => {
+    // A press beside the box closes it only once the one picked is invited there too.
+    await inviteField(page)
+      .and(page.getByPlaceholder('Name, or address like @user:server', { exact: true }))
+      .waitFor(PATIENCE);
     await page.mouse.click(2, 2);
     await inviteField(page).waitFor({ state: 'detached', ...PATIENCE });
     const invite = page.getByRole('button', { name: 'Invite', exact: true });

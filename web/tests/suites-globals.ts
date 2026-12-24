@@ -192,6 +192,8 @@ declare global {
     /** The call-layers suite's stand-in for Element Call: when it loaded, and the presses it took. */
     loadedAt: number;
     presses: number;
+    /** Whether the page was handed the press on Register (sign-up). */
+    pressed: boolean;
     mentionHarness: any;
     messageEditTests: any;
     mobileSurfaceTests: any;

@@ -32,6 +32,7 @@ export function RoleLine({
   level,
   choices,
   busy,
+  problem,
   onChoose,
 }: {
   roomName: string;
@@ -40,80 +41,89 @@ export function RoleLine({
   /** The roles that can be given; empty for who may not. */
   choices: RoleChoice[];
   busy: boolean;
+  /** Why the last one could not be given. */
+  problem: string | undefined;
   onChoose: (choice: RoleChoice) => void;
 }) {
   return (
-    <div className={css.Line}>
-      <Text size="T300" className={css.LineLabel}>
-        Role in {roomName}
-      </Text>
-      {choices.length === 0 ? (
-        <span className={css.Role}>
-          <RoleMark tag={tag} />
-          <Text as="span" size="T300" truncate>
-            {tag.name}
-          </Text>
-        </span>
-      ) : (
-        <span className={css.Role}>
-          <CardMenu
-            label="Role"
-            minWidth={180}
-            button={(open, toggle) => (
-              <Button
-                type="button"
-                size="300"
-                radii="400"
-                variant="Secondary"
-                fill="Soft"
-                className={css.RoleButton}
-                aria-label={`Role: ${tag.name}`}
-                aria-haspopup="menu"
-                aria-expanded={open}
-                aria-busy={busy || undefined}
-                before={
-                  busy ? (
-                    <Spinner size="50" variant="Secondary" fill="Soft" />
-                  ) : (
-                    <RoleMark tag={tag} />
-                  )
-                }
-                after={<Icon size="50" src={Icons.ChevronBottom} />}
-                onClick={busy ? undefined : toggle}
-              >
-                <Text size="T300" truncate>
-                  {tag.name}
-                </Text>
-              </Button>
-            )}
-          >
-            {(choose) => (
-              <div className={css.MenuGroup}>
-                {choices.map((choice) => (
-                  <MenuItem
-                    key={choice.level}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={choice.level === level}
-                    size="300"
-                    radii="300"
-                    variant="Surface"
-                    before={<RoleMark tag={choice.tag} />}
-                    after={
-                      choice.level === level ? <Icon size="100" src={Icons.Check} /> : undefined
-                    }
-                    onClick={() => choose(() => choice.level !== level && onChoose(choice))}
-                  >
-                    <Text as="span" size="T300" truncate style={{ flexGrow: 1 }}>
-                      {choice.tag.name}
-                    </Text>
-                  </MenuItem>
-                ))}
-              </div>
-            )}
-          </CardMenu>
-        </span>
+    <>
+      <div className={css.Line}>
+        <Text size="T300" className={css.LineLabel}>
+          Role in <bdi>{roomName}</bdi>
+        </Text>
+        {choices.length === 0 ? (
+          <span className={css.Role}>
+            <RoleMark tag={tag} />
+            <Text as="span" size="T300" truncate>
+              {tag.name}
+            </Text>
+          </span>
+        ) : (
+          <span className={css.Role}>
+            <CardMenu
+              label="Role"
+              minWidth={180}
+              button={(open, toggle) => (
+                <Button
+                  type="button"
+                  size="300"
+                  radii="400"
+                  variant="Secondary"
+                  fill="Soft"
+                  className={css.RoleButton}
+                  aria-label={`Role: ${tag.name}`}
+                  aria-haspopup="menu"
+                  aria-expanded={open}
+                  aria-busy={busy || undefined}
+                  before={
+                    busy ? (
+                      <Spinner size="50" variant="Secondary" fill="Soft" />
+                    ) : (
+                      <RoleMark tag={tag} />
+                    )
+                  }
+                  after={<Icon size="50" src={Icons.ChevronBottom} />}
+                  onClick={busy ? undefined : toggle}
+                >
+                  <Text size="T300" truncate>
+                    {tag.name}
+                  </Text>
+                </Button>
+              )}
+            >
+              {(choose) => (
+                <div className={css.MenuGroup}>
+                  {choices.map((choice) => (
+                    <MenuItem
+                      key={choice.level}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={choice.level === level}
+                      size="300"
+                      radii="300"
+                      variant="Surface"
+                      before={<RoleMark tag={choice.tag} />}
+                      after={
+                        choice.level === level ? <Icon size="100" src={Icons.Check} /> : undefined
+                      }
+                      onClick={() => choose(() => choice.level !== level && onChoose(choice))}
+                    >
+                      <Text as="span" size="T300" truncate style={{ flexGrow: 1 }}>
+                        {choice.tag.name}
+                      </Text>
+                    </MenuItem>
+                  ))}
+                </div>
+              )}
+            </CardMenu>
+          </span>
+        )}
+      </div>
+      {problem && (
+        <Text size="T200" className={css.RoleProblem} role="alert">
+          {problem}
+        </Text>
       )}
-    </div>
+    </>
   );
 }

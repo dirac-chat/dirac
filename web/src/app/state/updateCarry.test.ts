@@ -6,16 +6,15 @@ import type { CallEmbed } from '../plugins/call';
 import { callEmbedAtom } from './callEmbed';
 import {
   callOver,
-  carriedEditIn,
   carriedPositionIn,
   collectCarry,
   onUpdateReload,
   restoreCarry,
-  takeCarriedEditText,
   takeCarriedPosition,
 } from './updateCarry';
 import {
   draftKey,
+  roomIdToEditDraftsAtomFamily,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
 } from './room/roomInputDrafts';
@@ -79,12 +78,12 @@ test('an update another tab asked for waits for the end of a call here', async (
   await callOver(store);
 });
 
-test('an update reload reopens an edit and the reading position once, and only in their room', () => {
+test('an update reload keeps an edit for its view and the reading position for its room, once', () => {
   const account = '@avery:example.org';
   const room = '!design:example.org';
-  const stopEdit = onUpdateReload(() => ({
-    edit: { account, roomId: room, eventId: '$typo', text: paragraph('Fixed it') },
-  }));
+  const key = draftKey(account, room, undefined, 'sign-in-1');
+  const edit = { eventId: '$typo', before: 'Fxied it', text: paragraph('Fixed it') };
+  const stopEdit = onUpdateReload(() => ({ edit: { key, edit } }));
   const stopPosition = onUpdateReload(() => ({
     position: { account, roomId: room, eventId: '$older', top: 120 },
   }));
@@ -92,12 +91,12 @@ test('an update reload reopens an edit and the reading position once, and only i
   stopEdit();
   stopPosition();
 
-  restoreCarry(createStore(), carry);
-  assert.equal(carriedEditIn(account, '!other:example.org'), undefined);
-  assert.equal(carriedEditIn(account, room), '$typo');
-  assert.equal(takeCarriedEditText(account, room, '$another'), undefined);
-  assert.deepEqual(takeCarriedEditText(account, room, '$typo'), paragraph('Fixed it'));
-  assert.equal(carriedEditIn(account, room), undefined);
+  const after = createStore();
+  const another = { eventId: '$other', before: 'Hello', text: paragraph('Hello there') };
+  // The page may have written the edit down as well as it went.
+  after.set(roomIdToEditDraftsAtomFamily(key), [{ ...edit, text: paragraph('Fixed') }, another]);
+  restoreCarry(after, carry);
+  assert.deepEqual(after.get(roomIdToEditDraftsAtomFamily(key)), [another, edit]);
 
   assert.equal(carriedPositionIn('@blake:example.org', room), undefined);
   assert.equal(carriedPositionIn(account, room), '$older');

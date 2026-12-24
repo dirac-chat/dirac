@@ -6,6 +6,13 @@ description: >-
   runs. The index's SQLite is compiled from C with the runner's clang, which
   has the WebAssembly target.
 
+inputs:
+  read-cache-of:
+    description: >-
+      A job whose saved build is used, for a job that must not save one of its
+      own. Empty: the job has its own, and saves it.
+    default: ''
+
 runs:
   using: composite
   steps:
@@ -21,6 +28,9 @@ runs:
         # Not shared with jobs that only check or test the backend: this one
         # holds the optimized WebAssembly build.
         key: web
+        # The whole name of that job's cache, `key` included.
+        shared-key: ${{ inputs.read-cache-of && format('web-{0}', inputs.read-cache-of) || '' }}
+        save-if: ${{ inputs.read-cache-of == '' }}
     - name: Install wasm-bindgen
       shell: bash
       run: |

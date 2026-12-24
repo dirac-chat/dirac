@@ -1,5 +1,6 @@
 import React from 'react';
 import { Icon, IconButton, Icons, Text, Box, Line, config } from 'folds';
+import { OwnDirection } from '../../styles/Text.css';
 
 type ThreadRootHeaderProps = {
   /** The room the thread is in. */
@@ -36,7 +37,14 @@ export function ThreadRootHeader({ roomName, onBack }: ThreadRootHeaderProps) {
               Thread
             </Text>
           </Box>
-          <Text size="T200" priority="300" truncate style={{ lineHeight: config.lineHeight.T200 }}>
+          <Text
+            size="T200"
+            priority="300"
+            dir="auto"
+            className={OwnDirection}
+            truncate
+            style={{ lineHeight: config.lineHeight.T200 }}
+          >
             {roomName}
           </Text>
         </Box>

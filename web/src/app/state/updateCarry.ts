@@ -2,8 +2,8 @@
  * What an update's reload takes along. The open room, thread and search are
  * in the address and come back with it. What is only in memory is written
  * down right before the reload and put back after it: the text in the
- * composers and the messages they answer (in the tab's session storage,
- * before the app mounts), a message being edited and where the room was
+ * composers, the messages they answer and a message being edited (in the
+ * tab's session storage, before the app mounts), and where the room was
  * scrolled to (when its timeline comes back), and files attached to a
  * message not yet sent (in IndexedDB, as session storage takes no files).
  * Messages already sent are the send queue's: it keeps them across a reload
@@ -13,9 +13,11 @@ import { getDefaultStore } from 'jotai';
 import { invoke } from '@tauri-apps/api/core';
 import type { Descendant } from 'slate';
 import {
+  roomIdToEditDraftsAtomFamily,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
+  type IEditDraft,
   type IReplyDraft,
 } from './room/roomInputDrafts';
 import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
@@ -30,8 +32,8 @@ const CARRY_LIFETIME_MS = 60_000;
 /** After this long waiting for messages being sent, the tile says what it waits for. */
 const SENDS_NOTICE_MS = 1_000;
 
-/** A message being edited, found again by its event. */
-export type CarriedEdit = { account: string; roomId: string; eventId: string; text: Descendant[] };
+/** A message being edited, with the draft key of its view. */
+export type CarriedEdit = { key: string; edit: IEditDraft };
 /** The message at the top of a room's timeline scrolled away from the newest, and how far down it was. */
 export type CarriedPosition = { account: string; roomId: string; eventId: string; top: number };
 /** Part of what a mounted view adds to the carry. */
@@ -108,13 +110,12 @@ export function collectCarry(store: Store, now = Date.now()): Carry {
   };
 }
 
-let carriedEdits: CarriedEdit[] = [];
 let carriedPositions: CarriedPosition[] = [];
 let carriedAt = 0;
 let carriedNavOpen = false;
 const fresh = () => Date.now() - carriedAt < CARRY_LIFETIME_MS;
 
-/** Puts a carry's drafts back, for composers that mount after it, and keeps its edits and positions for their views. */
+/** Puts a carry's drafts and edits back, for views that mount after it, and keeps its positions for theirs. */
 export function restoreCarry(store: Store, carry: Carry, now = Date.now()): number {
   if (!carry || !Array.isArray(carry.drafts) || !(now - carry.at < CARRY_LIFETIME_MS)) return 0;
   let restored = 0;
@@ -129,7 +130,14 @@ export function restoreCarry(store: Store, carry: Carry, now = Date.now()): numb
     }
   });
   carriedAt = carry.at;
-  carriedEdits = Array.isArray(carry.edits) ? carry.edits : [];
+  (Array.isArray(carry.edits) ? carry.edits : []).forEach(({ key, edit }) => {
+    if (typeof key !== 'string' || !Array.isArray(edit?.text)) return;
+    // The page may have written it down as well when it went.
+    store.set(roomIdToEditDraftsAtomFamily(key), (kept) => [
+      ...kept.filter(({ eventId, txnId }) => eventId !== edit.eventId || txnId !== edit.txnId),
+      edit,
+    ]);
+  });
   carriedPositions = Array.isArray(carry.positions) ? carry.positions : [];
   carriedNavOpen = carry.navOpen === true;
   return restored;
@@ -140,26 +148,6 @@ export function takeCarriedNavOpen(): boolean {
   const open = carriedNavOpen && fresh();
   carriedNavOpen = false;
   return open;
-}
-
-/** The event of a message whose edit the reload interrupted in this room, if any. */
-export const carriedEditIn = (account: string, roomId: string): string | undefined =>
-  fresh()
-    ? carriedEdits.find((edit) => edit.account === account && edit.roomId === roomId)?.eventId
-    : undefined;
-
-/** The text of that edit, once, for the editor that opens on it. */
-export function takeCarriedEditText(
-  account: string,
-  roomId: string,
-  eventId: string | undefined
-): Descendant[] | undefined {
-  const index = carriedEdits.findIndex(
-    (edit) => edit.account === account && edit.roomId === roomId && edit.eventId === eventId
-  );
-  if (index < 0) return undefined;
-  const [edit] = carriedEdits.splice(index, 1);
-  return fresh() && Array.isArray(edit.text) && edit.text.length ? edit.text : undefined;
 }
 
 /** The message a room's timeline was scrolled to before the reload, if any. */

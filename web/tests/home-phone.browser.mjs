@@ -360,7 +360,7 @@ try {
   const memberCount = page.getByText(/^\d+ Members$/);
   await eventuallyOnScreen(memberCount);
   const members = page.getByTestId('members-drawer');
-  await members.getByRole('button', { name: 'Joined', exact: true }).tap();
+  await members.getByRole('button', { name: 'Filter: Joined', exact: true }).tap();
   await drawers.last().getByRole('button', { name: 'Invited', exact: true }).waitFor(PATIENCE);
   assert.equal(await drawers.count(), 1);
   await page.goBack({ waitUntil: 'commit' });

@@ -71,8 +71,9 @@ try {
         const sends = () => page.evaluate(() => Reflect.get(window, 'switchSendRequests'));
         const typeAndEnter = async (text) => {
           await editor.waitFor(wait);
-          assert.equal(await send.isDisabled(), true);
-          assert.equal(await attach.isDisabled(), true);
+          // The box looks as in most rooms at first, and says only then that it waits.
+          await eventually(() => send.isDisabled());
+          await eventually(() => attach.isDisabled());
           await page.keyboard.type(text);
           await page.keyboard.press('Enter');
           assert.equal(await editor.innerText(), text);
@@ -93,6 +94,7 @@ try {
         await open(b, bName);
         await pending(b);
         assert.equal(await editor.innerText(), 'four');
+        await eventually(() => attach.isDisabled());
         const pendingEditor = await editor.elementHandle();
         await release(b);
         await page.waitForFunction(

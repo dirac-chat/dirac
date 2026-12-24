@@ -1,8 +1,11 @@
 import React, {
   ChangeEventHandler,
+  KeyboardEventHandler,
   MouseEventHandler,
+  PointerEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -45,17 +48,23 @@ import { MembershipFilterMenu } from '../../components/MembershipFilterMenu';
 import { MemberSortMenu } from '../../components/MemberSortMenu';
 import { useOpenPersonCard, useOpenedPersonCard } from '../../state/personCard';
 import { ContainerColor } from '../../styles/ContainerColor.css';
+import { OwnDirection } from '../../styles/Text.css';
 import { TouchReach } from '../../styles/TouchReach.css';
 import { PopOut } from '../../components/popout';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
 import { useAccount } from '../../../backend/hooks';
 import { Member, RoomDetails } from '../../../backend/protocol.gen';
-import { memberName, useMembers } from '../../hooks/useMembers';
+import { memberName, useMembers, useMembersKnown } from '../../hooks/useMembers';
 import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
 import { WithPresence } from '../../components/presence-dot';
-import { Presence, useOwnPresence, useRoomPresence } from '../../hooks/useUserPresence';
+import {
+  Presence,
+  useOwnPresence,
+  usePresenceLabel,
+  useRoomPresence,
+} from '../../hooks/useUserPresence';
 import { presenceForGrouping } from '../../hooks/presenceState';
 import {
   MEMBER_FILTERS,
@@ -66,6 +75,7 @@ import {
   memberSearchStrings,
   presenceSplitsMembers,
 } from './memberList';
+import { RowStart, rowsMoved } from './steadyRows';
 
 const FILTER_NAMES = MEMBER_FILTERS.map((filter) => filter.name);
 const ORDER_NAMES = MEMBER_ORDERS.map((order) => order.name);
@@ -86,7 +96,7 @@ function MemberDrawerHeader({ joinedCount, onClose }: MemberDrawerHeaderProps) {
     <Header className={css.MembersDrawerHeader} variant="Background" size="600">
       <Box grow="Yes" alignItems="Center" gap="200">
         <Box grow="Yes" alignItems="Center" gap="200">
-          <Text title={joinedCount ? `${joinedCount} Members` : label} size="H5" truncate>
+          <Text as="h2" title={joinedCount ? `${joinedCount} Members` : label} size="H5" truncate>
             {label}
           </Text>
         </Box>
@@ -129,26 +139,33 @@ type MemberItemProps = {
 function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemProps) {
   const name = memberName(member, member.userId);
   const offline = presence === Presence.Offline;
+  const presenceLabel = usePresenceLabel();
+  // What the badges show, beside the name and not in it.
+  const description = [presence && presenceLabel[presence], typing && 'Typing'].filter(Boolean);
 
   return (
     <MenuItem
       style={{ padding: `0 ${config.space.S200}`, opacity: offline ? 0.62 : undefined }}
       aria-pressed={pressed}
+      aria-description={description.join(', ') || undefined}
       data-user-id={member.userId}
       variant="Background"
       radii="400"
       onClick={onClick}
       before={
-        <WithPresence presence={offline ? undefined : presence} size="Small" behind="Background">
-          <Avatar size="200" aria-hidden>
-            <UserAvatar
-              userId={member.userId}
-              src={member.avatarUrl}
-              alt={name}
-              renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-            />
-          </Avatar>
-        </WithPresence>
+        // The dot is told in the row's description, beside the name and not in it.
+        <span aria-hidden style={{ display: 'contents' }}>
+          <WithPresence presence={offline ? undefined : presence} size="Small" behind="Background">
+            <Avatar size="200">
+              <UserAvatar
+                userId={member.userId}
+                src={member.avatarUrl}
+                alt={name}
+                renderFallback={() => <Icon size="50" src={Icons.User} filled />}
+              />
+            </Avatar>
+          </WithPresence>
+        </span>
       }
       after={
         typing && (
@@ -159,7 +176,7 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
       }
     >
       <Box grow="Yes">
-        <Text size="T400" truncate>
+        <Text size="T400" dir="auto" className={OwnDirection} truncate>
           {name}
         </Text>
       </Box>
@@ -168,7 +185,6 @@ function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemPr
 }
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
-  limit: 1000,
   matchOptions: {
     contain: true,
   },
@@ -205,6 +221,7 @@ function MemberList({
   const members = useMembers(roomId);
   const typing = useTypingUsers(roomId);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [findingMember, setFindingMember] = useState(false);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
@@ -213,7 +230,8 @@ function MemberList({
   const creators = usePrivilegedCreators(details);
   const getPowerTag = useGetPowerTag(roomId, creators, powerLevels);
 
-  const fetchingMembers = !details?.membersLoaded;
+  const membersKnown = useMembersKnown(roomId);
+  const fetchingMembers = !details?.membersLoaded || (!membersKnown && members.length === 0);
   const openPersonCard = useOpenPersonCard();
   const openedUserId = useOpenedPersonCard()?.userId;
 
@@ -247,6 +265,7 @@ function MemberList({
   // moves the row once the list is let go.
   const [held, setHeld] = useState(false);
   const pointerInside = useRef(false);
+  const pointerY = useRef<number>(undefined);
   const scrolledAt = useRef(0);
   const releaseTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const releaseSoon = useCallback(() => {
@@ -264,7 +283,12 @@ function MemberList({
         pointerInside.current = true;
         setHeld(true);
       },
+      onPointerMove: (evt: PointerEvent) => {
+        // A finger is only there while it presses or scrolls.
+        pointerY.current = evt.pointerType === 'touch' ? undefined : evt.clientY;
+      },
       onPointerLeave: () => {
+        pointerY.current = undefined;
         pointerInside.current = false;
         releaseSoon();
       },
@@ -313,13 +337,70 @@ function MemberList({
     [shownMembers, creators, getPowerTag, groupOf, order]
   );
 
+  const indexOfUser = useCallback(
+    (userId: string) =>
+      listItems.findIndex((item) => !isMemberListHeader(item) && item.userId === userId),
+    [listItems]
+  );
+  const [zoom] = useSetting('zoom');
   const virtualizer = useVirtualizer({
     count: listItems.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 40,
+    // As they are measured: a guess that is off moves those below it.
+    estimateSize: (index) => {
+      let height = 40;
+      if (isMemberListHeader(listItems[index])) height = index === 0 ? 32 : 44;
+      return (height * zoom) / 100;
+    },
     overscan: 10,
+    getItemKey: useCallback(
+      (index: number) => {
+        const item = listItems[index];
+        return !item || isMemberListHeader(item) ? index : item.userId;
+      },
+      [listItems]
+    ),
   });
   const virtualItems = virtualizer.getVirtualItems();
+
+  // Somebody who joins, leaves or gets a new name or role above what one
+  // looks at moves nobody there: a press would reach the next person. What
+  // the user picks themselves (a filter, an order, a name) shows as it is.
+  const picked = JSON.stringify([filterIndex, orderIndex, result?.query]);
+  const shownRows = useRef<{
+    picked: string;
+    items: typeof listItems;
+    rows: (RowStart & { end: number })[];
+  }>(undefined);
+  useLayoutEffect(() => {
+    const before = shownRows.current;
+    const scroller = scrollRef.current;
+    const list = rowsRef.current;
+    if (
+      before &&
+      before.items !== listItems &&
+      before.picked === picked &&
+      scroller &&
+      list &&
+      (pointerY.current !== undefined || scroller.scrollTop > 0)
+    ) {
+      const looksAt = pointerY.current ?? scroller.getBoundingClientRect().top;
+      const down = looksAt - list.getBoundingClientRect().top;
+      // Above the rows are the list's own buttons, which stay as well.
+      const at = down < 0 ? -1 : before.rows.findIndex(({ end }) => end > down);
+      const moved = rowsMoved(
+        before.rows,
+        at,
+        (key) => virtualizer.measurementsCache[indexOfUser(key)]?.start
+      );
+      if (at >= 0 && moved !== 0) scroller.scrollTop += moved;
+    }
+    const rows = virtualItems.flatMap(({ index, start, end }) => {
+      const item = listItems[index];
+      return item && !isMemberListHeader(item) ? [{ key: item.userId, start, end }] : [];
+    });
+    shownRows.current = { picked, items: listItems, rows };
+  });
   // The rows on screen, not the ones rendered beyond it: the backend asks
   // about each row in view every second or so, as far as its pace allows.
   const { range } = virtualizer;
@@ -343,10 +424,51 @@ function MemberList({
     { wait: 200 }
   );
 
+  // A profile closed gives the focus back to its row. With the row gone, as of
+  // somebody just banned, the one that took its place gets it.
+  const openedRow = useRef<{ userId: string; index: number }>(undefined);
+  useLayoutEffect(() => {
+    if (openedUserId) return;
+    const opened = openedRow.current;
+    openedRow.current = undefined;
+    if (!opened || document.activeElement !== document.body) return;
+    if (indexOfUser(opened.userId) >= 0) return;
+    const rows = Array.from(
+      rowsRef.current?.querySelectorAll<HTMLElement>('[data-index] > button') ?? []
+    ).map((button) => ({ button, index: Number(button.parentElement?.dataset.index) }));
+    rows.sort((a, b) => a.index - b.index);
+    const next = rows.find(({ index }) => index >= opened.index) ?? rows[rows.length - 1];
+    next?.button.focus({ preventScroll: true });
+  }, [openedUserId, indexOfUser]);
+
+  // The name field gives its place back to the member count, whose button
+  // takes the focus.
+  const findRef = useRef<HTMLButtonElement>(null);
+  const closing = useRef(false);
+  const stopFinding = () => {
+    // What was typed last may still be on its way to the search.
+    if (searchInputRef.current) searchInputRef.current.value = '';
+    resetSearch();
+    closing.current = true;
+    setFindingMember(false);
+  };
+  useLayoutEffect(() => {
+    if (findingMember || !closing.current) return;
+    closing.current = false;
+    findRef.current?.focus({ preventScroll: true });
+  }, [findingMember]);
+  const handleFindKeyDown: KeyboardEventHandler = (evt) => {
+    if (countLabel === undefined || evt.key !== 'Escape' || evt.nativeEvent.isComposing) return;
+    // The room is not read for it, and its composer does not take the focus.
+    evt.stopPropagation();
+    stopFinding();
+  };
+
   const handleMemberClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const btn = evt.currentTarget as HTMLButtonElement;
     const userId = btn.getAttribute('data-user-id');
     if (!userId) return;
+    openedRow.current = { userId, index: indexOfUser(userId) };
     openPersonCard(roomId, userId, btn.getBoundingClientRect(), 'Left');
   };
 
@@ -370,11 +492,12 @@ function MemberList({
                 style={{ minHeight: toRem(36), paddingLeft: config.space.S200 }}
               >
                 <Box shrink="Yes" style={{ minWidth: 0 }}>
-                  <Text size="H5" truncate>
+                  <Text as="h2" size="H5" truncate>
                     {countLabel}
                   </Text>
                 </Box>
                 <IconButton
+                  ref={findRef}
                   className={TouchReach}
                   size="300"
                   radii="300"
@@ -394,6 +517,7 @@ function MemberList({
                   id="members-drawer-search"
                   name="members-drawer-search"
                   onChange={handleSearchChange}
+                  onKeyDown={handleFindKeyDown}
                   style={{ paddingRight: config.space.S200 }}
                   placeholder="Type name..."
                   variant="Surface"
@@ -409,10 +533,7 @@ function MemberList({
                             radii="300"
                             variant="Surface"
                             aria-label="Show the member count"
-                            onClick={() => {
-                              resetSearch();
-                              setFindingMember(false);
-                            }}
+                            onClick={stopFinding}
                           >
                             <Icon size="50" src={Icons.Cross} />
                           </IconButton>
@@ -481,6 +602,7 @@ function MemberList({
                       variant="Background"
                       size="400"
                       radii="300"
+                      aria-label={`Filter: ${filter.name}`}
                       aria-expanded={!!anchor}
                       before={<Icon src={Icons.Filter} size="50" />}
                     >
@@ -516,6 +638,7 @@ function MemberList({
                       variant="Background"
                       size="400"
                       radii="300"
+                      aria-label={`Sort: ${order.name}`}
                       aria-expanded={!!anchor}
                       after={<Icon src={Icons.Sort} size="50" />}
                     >
@@ -548,6 +671,7 @@ function MemberList({
 
           <Box className={css.MembersGroup} direction="Column" gap="100">
             <div
+              ref={rowsRef}
               style={{
                 position: 'relative',
                 height: virtualizer.getTotalSize(),
@@ -558,6 +682,7 @@ function MemberList({
                 if (isMemberListHeader(item)) {
                   return (
                     <Text
+                      as="h3"
                       style={{
                         transform: `translateY(${vItem.start}px)`,
                       }}

@@ -100,7 +100,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
 - A text file or PDF that cannot be opened says so below its button. The button only turned red, and a hint said why if you moved the pointer away and back. The button also keeps the focus of the keyboard, so Enter tries again.
 - What the menu of a message offers holds still while it is open. When the message was sent, or got its first reaction, at that moment, another item moved under your pointer: a reaction stood where "Cancel Sending" had been. The menu closes when the message is deleted.
-- In Firefox, a message that arrives as you scroll down to the newest one is shown whole, and the chat goes on following. It could stop one line short.
+- A message that arrives as you scroll down to the newest one is shown whole, and the chat goes on following. It could stop one line short.
 - When you wait at the top of a room for older messages, they appear once they are here. At times they came only after you scrolled again, and on an iPhone or iPad the view jumped down.
 - When you scroll down from an old message to the newest ones, the last messages on the way are no longer skipped if they arrive a moment late.
 - The list of who reacted to a message follows its reactions while it is open. It kept showing those from when you opened it.
@@ -112,6 +112,26 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Copy Text" and "Select Text" give the text of a message as it shows: lists with their numbers and marks, quotes, code, tables column by column, and no empty line at the end.
 - A name that runs from the right keeps to its own place in a sentence, and the words after it run their own way: in the lines about the room, who is typing or reacted, questions, notices and notifications.
 - A line stands between a reaction made of words and how many gave it. A reaction without any text says "No text"; it showed only a number.
+- An edit you leave open is kept like a draft: go to another room, a thread or a search result, or reload, and the message is open again with what you wrote. It was lost without a word. What you type goes into the message box until you go into the edit yourself, with the up arrow or a press on it. Where the edit does not open by itself, the message box says "Unfinished edit" and "Continue Editing" opens it. If the message was deleted or can no longer be edited meanwhile, Dirac says so and puts your words into the message box, and it says so when the message was changed.
+
+### The room's header, its members and its threads
+
+- The list of a room's members stays still while you point at it or have scrolled down in it: whoever joins, leaves or gets a new name or role moves nobody there from their place.
+- While a room's members are still being read, the member list waits for them instead of saying that nobody is there, and a profile offers to invite or ban somebody once Dirac knows whether they are in the room.
+- A double click on Invite, Unban or another button of a profile does that one thing. The button that takes its place counts from half a second later.
+- When you change somebody's role, or the permissions of a room or space, it goes onto what your homeserver has at that moment. If Dirac cannot read that, it changes nothing and says so.
+- If a role could not be given, the profile says why right under the role.
+- The member list's filter also lists those who asked to join.
+- Escape closes the field that finds a member and lists everyone again. The room is not marked as read for it, and the keyboard stays at the button that opens the field.
+- Finding a member lists everyone found, also in a room of more than 1,000 people.
+- After you kick or ban somebody with the keyboard and close their profile, the member after them has the focus.
+- A screen reader tells who in the member list is online, away, offline or typing, and what the filter and order buttons are for. The room's name, the member count and the roles are headings, and a profile and a room's topic open as dialogs with the name of the person or the room.
+- Names and topics written from right to left run that way in a room's header, its topic, the member list and a profile: their punctuation stands at their end, and one too long for its place shows how it begins.
+- Threads last written in at the same moment keep their places in the list.
+- Back leaves a thread at once, also when you pressed it in the list more than once.
+- "Back to the room" in a thread puts the keyboard in the room's message box.
+- A thread names its room by the address where the room has no name, as the room's own header does.
+- A screen reader says "1 more filter", not "1 more filters", in the search bar.
 
 ### Everything else
 
@@ -192,6 +212,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### When your homeserver is slow or refuses requests
 
 - A room that got a new message after you read it shows as unread as soon as Dirac starts, also when your homeserver had not taken note of what you read before Dirac was closed. It looked read until Dirac was connected again, which takes a while on a poor connection.
+- Verifying a device or a person goes on when your homeserver refuses one of its steps or the connection drops for a moment. Dirac sends the step again by itself, and Try Again does so too. Before, one side could wait until the verification ran out. When your homeserver keeps refusing a step, the verification ends after a few seconds, and Dirac says so.
+- When another person asks you to verify while you verify one of your own devices, you are asked about it afterwards. People you ignore are not asked about.
+- When signing in with a QR code fails on the device that scanned the code, the other device says so too. It could go on asking for a number that was no longer shown.
+- When the answer to setting up your message backup is lost, trying again finishes it. Dirac said that your account has a message backup already until you restarted it.
 
 ### Signing in
 

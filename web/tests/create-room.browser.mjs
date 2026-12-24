@@ -284,7 +284,7 @@ check('a space: neither chat nor voice nor encryption, and only its admins write
     0,
     'nobody calls in a space'
   );
-  assert.equal(await hashOf(at), `#/${MADE}`);
+  await eventually(() => hashOf(at), `#/${MADE}`);
   await at.done();
 });
 
@@ -556,7 +556,8 @@ check('without calls for its members the room is there, and is not made twice', 
   await at.fail('m.room.power_levels');
   await notice.getByRole('button', { name: 'Try again' }).click();
   await gone(at);
-  assert.equal(await hashOf(at), `#/home/${MADE}`);
+  // On a phone the box first takes back its own step in the history.
+  await eventually(() => hashOf(at), `#/home/${MADE}`);
   assert.equal(await page.getByTestId('left-over').count(), 0);
   assert.equal((await at.asked()).length, 1);
   await at.done();

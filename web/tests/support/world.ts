@@ -282,6 +282,12 @@ export class World {
   /** The open lists of a room's threads. */
   private readonly threads = new Map<string, KeyedFixture<'threads'>>();
 
+  /** What a suite says of single threads, such as what is unread in them. */
+  private readonly threadFields = new Map<string, Map<string, Partial<RoomThread>>>();
+
+  /** The rooms whose threads the homeserver lists page by page, and how many are. */
+  private readonly threadPages = new Map<string, { listed: number; page: number }>();
+
   private presence: UserPresence[] = [];
 
   /** Brings each open list of who is there up to date. */
@@ -291,6 +297,8 @@ export class World {
   private readonly muted = new Set<string>();
 
   /** The profiles the homeserver has, for those that are more than a name. */
+  private readonly levelsThere = new Map<string, JsonValue>();
+
   private readonly profiles = new Map<string, JsonValue>();
 
   /** With which code the homeserver refuses to keep a change of a profile. */
@@ -321,6 +329,7 @@ export class World {
 
   /** Rooms whose details wait for the suite. */
   private readonly heldRooms = new Set<string>();
+  private heldTimelines?: OpenTimeline[];
 
   /** Whether what loading more brings waits for `bringLoaded`. */
   private loadedLate = false;
@@ -670,6 +679,10 @@ export class World {
       }
       open.fixture = new ListFixture<'timeline'>(backend, this.itemsOf(open));
       if (params.focus.t === 'thread') open.fixture.refusal = this.threadsRefused;
+      if (this.heldTimelines) {
+        open.fixture.wait();
+        this.heldTimelines.push(open);
+      }
       this.timelines.push(open);
       return open.fixture;
     });
@@ -788,8 +801,15 @@ export class World {
     return { summary, ...details };
   }
 
-  /** A room's threads, the one written in last first. */
+  /** A room's threads that are listed so far, the one written in last first. */
   private threadsOf(roomId: string): RoomThread[] {
+    const known = this.threadFields.get(roomId);
+    return this.allThreads(roomId)
+      .slice(0, this.threadPages.get(roomId)?.listed)
+      .map((thread) => ({ ...thread, ...known?.get(thread.rootId) }));
+  }
+
+  private allThreads(roomId: string): RoomThread[] {
     const events = this.rooms.get(roomId)?.events ?? [];
     const latest = new Map<string, EventItem>();
     events.forEach((event) => {
@@ -1259,17 +1279,9 @@ export class World {
       return null;
     });
     this.on('room.setState', ({ roomId, type, content }) => {
-      if (type === 'm.room.power_levels') {
-        const { users = {} } = content as { users?: Record<string, number> };
-        const { members } = this.room(roomId);
-        this.setMembers(
-          roomId,
-          members.map((one) => ({ ...one, powerLevel: users[one.userId] ?? 0 }))
-        );
-        this.change(roomId, {}, { powerLevels: content, ownPowerLevel: users[ME] ?? 0 });
-      }
       const eventId = `$state-${this.nextId}`;
       this.nextId += 1;
+      if (type === 'm.room.power_levels') this.setPowers(roomId, content);
       return { eventId };
     });
     this.on('room.getState', ({ roomId, type, stateKey }) => {
@@ -1415,9 +1427,16 @@ export class World {
       };
     });
     this.on('user.rooms', ({ userId }) => this.roomsWith(userId));
-    this.on('threads.more', () => ({ reachedEnd: true }));
+    this.on('threads.more', ({ roomId }) => {
+      const pages = this.threadPages.get(roomId);
+      if (!pages) return { reachedEnd: true };
+      pages.listed += pages.page;
+      this.threads.get(roomId)?.reset(this.threadsOf(roomId));
+      return { reachedEnd: pages.listed >= this.allThreads(roomId).length };
+    });
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
+    this.on('search.suggest', () => ({ items: [], stamp: { revision: 1, session: 'mock' } }));
     this.on('raw.request', async ({ method, path, body, query }) => {
       if (path === '/_matrix/client/v1/media/preview_url') {
         const url = query?.find(([name]) => name === 'url')?.[1] ?? '';
@@ -1463,6 +1482,11 @@ export class World {
         return { visibility: 'private' };
       }
       if (/\/rooms\/[^/]+\/aliases$/.test(path)) return { aliases: [] };
+      const levels = /\/rooms\/([^/]+)\/state\/m\.room\.power_levels\/?$/.exec(path);
+      if (method === 'GET' && levels) {
+        const roomId = decodeURIComponent(levels[1]);
+        return this.levelsThere.get(roomId) ?? this.room(roomId).details.powerLevels;
+      }
       if (path === '/_matrix/client/v3/thirdparty/protocols') return {};
       if (path.includes('/media/preview_url')) {
         return {
@@ -1739,6 +1763,105 @@ export class World {
     this.backend.fixture('userVerification', { userId })?.set(vouch);
   }
 
+  /** One person of a room joins, leaves or changes, as the sync brings it. */
+  changeMember(roomId: string, userId: string, fields: Partial<Member>) {
+    const room = this.room(roomId);
+    const before = room.members.find((one) => one.userId === userId);
+    const next = { ...(before ?? person(userId)), ...fields };
+    room.members = before
+      ? room.members.map((one) => (one === before ? next : one))
+      : [...room.members, next];
+    this.backend.fixture('members', { roomId })?.upsert(next);
+    this.change(roomId, {
+      joinedCount: room.members.filter(({ membership }) => membership === 'joined').length,
+    });
+    if (fields.powerLevel !== undefined) {
+      const levels = room.details.powerLevels as { users?: Record<string, number> };
+      const users = { ...levels.users, [userId]: fields.powerLevel };
+      this.setPowers(roomId, { ...levels, users });
+    }
+  }
+
+  /** The homeserver has these power levels of a room, and the app has not heard of it. */
+  setLevelsThere(roomId: string, powerLevels: JsonValue) {
+    this.levelsThere.set(roomId, powerLevels);
+  }
+
+  /** The room's power levels change, and with them those of its members. */
+  setPowers(roomId: string, powerLevels: JsonValue) {
+    const { users = {}, users_default: usual = 0 } = powerLevels as {
+      users?: Record<string, number>;
+      users_default?: number;
+    };
+    this.levelsThere.delete(roomId);
+    const room = this.room(roomId);
+    const changed: Member[] = [];
+    room.members = room.members.map((one) => {
+      const powerLevel = users[one.userId] ?? usual;
+      if (one.powerLevel === powerLevel) return one;
+      changed.push({ ...one, powerLevel });
+      return changed[changed.length - 1];
+    });
+    this.backend.fixture('members', { roomId })?.upsert(...changed);
+    this.change(roomId, {}, { powerLevels, ownPowerLevel: users[ME] ?? usual });
+  }
+
+  /** Fills a room with so many more people, `Guest 0001` on. */
+  crowd(roomId: string, count: number) {
+    const guests = Array.from({ length: count }, (_, index) => {
+      const number = String(index + 1).padStart(4, '0');
+      return person(`@guest-${number}:example.org`, { displayName: `Guest ${number}` });
+    });
+    this.setMembers(roomId, [...this.room(roomId).members, ...guests]);
+  }
+
+  /**
+   * Loses an update of who is in a room, so that the app asks for them
+   * again, and leaves it without the answer until `resumeMembers`. Called
+   * before the room is opened, its members are not known until then.
+   */
+  interruptMembers(roomId: string) {
+    this.backend.fixture('members', { roomId })?.gap();
+  }
+
+  resumeMembers(roomId: string) {
+    this.backend.fixture('members', { roomId })?.resume();
+  }
+
+  /** Sends everybody of a room again as they are, in another order. */
+  resendMembers(roomId: string) {
+    const fixture = this.backend.fixture('members', { roomId });
+    fixture?.reset(clone(fixture.all()).reverse());
+  }
+
+  /** What the backend says of one thread, beyond what the room's messages tell. */
+  setThread(roomId: string, rootId: string, fields: Partial<RoomThread>) {
+    const known = this.threadFields.get(roomId) ?? new Map<string, Partial<RoomThread>>();
+    known.set(rootId, { ...known.get(rootId), ...fields });
+    this.threadFields.set(roomId, known);
+    this.threads.get(roomId)?.reset(this.threadsOf(roomId));
+  }
+
+  /** The homeserver lists a room's threads so many at a time. */
+  pageThreads(roomId: string, page: number) {
+    this.threadPages.set(roomId, { listed: page, page });
+    this.threads.get(roomId)?.reset(this.threadsOf(roomId));
+  }
+
+  /** Loses an update of a room's threads, and leaves the app without them until `resumeThreads`. */
+  interruptThreads(roomId: string) {
+    this.threads.get(roomId)?.gap();
+  }
+
+  resumeThreads(roomId: string) {
+    this.threads.get(roomId)?.resume();
+  }
+
+  /** Sends a room's threads again as they are, in another order. */
+  resendThreads(roomId: string) {
+    this.threads.get(roomId)?.reset(this.threadsOf(roomId).reverse());
+  }
+
   /** Changes an event of a room's state, by its type and state key. */
   setState(roomId: string, type: string, stateKey: string, content: JsonValue) {
     const { state } = this.room(roomId);
@@ -1981,6 +2104,16 @@ export class World {
     this.lateRows.set(roomId, ms);
   }
 
+  /** Timelines opened from now on have their messages only once `releaseTimelines` is called. */
+  holdTimelines() {
+    this.heldTimelines = [];
+  }
+
+  releaseTimelines() {
+    this.heldTimelines?.forEach(({ fixture }) => fixture.resume());
+    this.heldTimelines = undefined;
+  }
+
   /** Keeps back the details of a room not asked for yet, until `releaseRoom`. */
   holdRoom(roomId: string) {
     this.heldRooms.add(roomId);
@@ -2081,6 +2214,18 @@ export type WorldControl = Pick<
   | 'setProfile'
   | 'refuseProfile'
   | 'setVouch'
+  | 'changeMember'
+  | 'setPowers'
+  | 'setLevelsThere'
+  | 'crowd'
+  | 'interruptMembers'
+  | 'resumeMembers'
+  | 'resendMembers'
+  | 'setThread'
+  | 'pageThreads'
+  | 'interruptThreads'
+  | 'resumeThreads'
+  | 'resendThreads'
   | 'setState'
   | 'addRoom'
   | 'addRooms'
@@ -2111,6 +2256,8 @@ export type WorldControl = Pick<
   | 'release'
   | 'delayRows'
   | 'holdRoom'
+  | 'holdTimelines'
+  | 'releaseTimelines'
   | 'lateLoaded'
   | 'bringLoaded'
   | 'releaseRoom'
@@ -2144,6 +2291,18 @@ export const controlOf = (world: World): WorldControl => ({
   setProfile: world.setProfile.bind(world),
   refuseProfile: world.refuseProfile.bind(world),
   setVouch: world.setVouch.bind(world),
+  changeMember: world.changeMember.bind(world),
+  setPowers: world.setPowers.bind(world),
+  setLevelsThere: world.setLevelsThere.bind(world),
+  crowd: world.crowd.bind(world),
+  interruptMembers: world.interruptMembers.bind(world),
+  resumeMembers: world.resumeMembers.bind(world),
+  resendMembers: world.resendMembers.bind(world),
+  setThread: world.setThread.bind(world),
+  pageThreads: world.pageThreads.bind(world),
+  interruptThreads: world.interruptThreads.bind(world),
+  resumeThreads: world.resumeThreads.bind(world),
+  resendThreads: world.resendThreads.bind(world),
   setState: world.setState.bind(world),
   addRoom: world.addRoom.bind(world),
   addRooms: world.addRooms.bind(world),
@@ -2174,6 +2333,8 @@ export const controlOf = (world: World): WorldControl => ({
   release: world.release.bind(world),
   delayRows: world.delayRows.bind(world),
   holdRoom: world.holdRoom.bind(world),
+  holdTimelines: world.holdTimelines.bind(world),
+  releaseTimelines: world.releaseTimelines.bind(world),
   lateLoaded: world.lateLoaded.bind(world),
   bringLoaded: world.bringLoaded.bind(world),
   releaseRoom: world.releaseRoom.bind(world),

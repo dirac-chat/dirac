@@ -455,7 +455,11 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           radii="Pill"
           variant="Secondary"
           fill="Soft"
-          aria-label={`${chips.length - chipsShown} more filters`}
+          aria-label={
+            chips.length - chipsShown === 1
+              ? '1 more filter'
+              : `${chips.length - chipsShown} more filters`
+          }
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             inputRef.current?.focus();

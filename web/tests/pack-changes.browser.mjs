@@ -159,7 +159,7 @@ const open = async (mode, seed, shows) => {
   return { page, ui, run, asked, nothing, done };
 };
 
-const readRoom = (key) => ['GET', `/rooms/${ROOM}/state/${ROOM_PACK}/${key}`];
+const readRoom = (key) => ['GET', `/rooms/${ROOM}/state/${ROOM_PACK}${key && `/${key}`}`];
 const readAccount = (type) => ['GET', `/user/@me:example.org/account_data/${type}`];
 
 const cat = { url: 'mxc://example.org/cat', body: 'A cat', info: { w: 48, h: 48 }, 'x.own': 1 };

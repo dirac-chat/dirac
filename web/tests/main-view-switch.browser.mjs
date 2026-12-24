@@ -81,6 +81,15 @@ const overrun = (view, choose, given) =>
 const pressRow =
   "Array.from(document.querySelectorAll('a')).find((row) => row.innerText.includes(argument)).click()";
 
+/** The app looks for two seconds, which a slow machine needs for what follows. */
+const lookLonger = (view) =>
+  view.page.evaluate(() => {
+    const later = window.setTimeout;
+    window.setTimeout = /** @type {any} */ (
+      (run, ms, ...given) => later(run, ms === 2000 ? 60_000 : ms, ...given)
+    );
+  });
+
 /** Opens a room that is in two spaces, one of which the app waits to hear of. */
 const lookUpLooms = async (view) => {
   const { page, over } = view;
@@ -131,7 +140,7 @@ mainViewSuite((check) => {
     await eventually(() => written(view), 'For the attic');
   });
 
-  for (const [way, choose, given] of [
+  for (const [way, choose, given, byAddress] of [
     ['a row that is pressed', pressRow, 'Trail Notes'],
     ['a link', 'window.location.hash = argument', `#/home/${TRAIL}/`],
     [
@@ -139,12 +148,15 @@ mainViewSuite((check) => {
       // The browser goes back a moment after it is asked to.
       "return new Promise((went) => { addEventListener('popstate', () => went(), { once: true }); history.back(); })",
     ],
+    ['an address after another', 'window.location.hash = argument', `#/home/${TRAIL}/`, true],
   ]) {
     check(`nothing reaches the room before: ${way}`, inAttic, async (view) => {
       await opened(view, 'Attic');
-      await view.openRoom('Trail Notes');
-      await opened(view, 'Trail Notes');
-      await view.openRoom('Attic');
+      if (!byAddress) {
+        await view.openRoom('Trail Notes');
+        await opened(view, 'Trail Notes');
+        await view.openRoom('Attic');
+      }
       await opened(view, 'Attic');
       await write(view, 'For the attic');
       // The browser's Back draws the next room at once.
@@ -167,13 +179,7 @@ mainViewSuite((check) => {
     const { page } = view;
     await opened(view, 'Attic');
     await write(view, 'For the attic');
-    // The app looks for two seconds, which a slow machine needs for what follows.
-    await page.evaluate(() => {
-      const later = window.setTimeout;
-      window.setTimeout = /** @type {any} */ (
-        (run, ms, ...given) => later(run, ms === 2000 ? 60_000 : ms, ...given)
-      );
-    });
+    await lookLonger(view);
     await lookUpLooms(view);
     assert.equal(await view.title.innerText(), 'Attic', 'still looked up');
 
@@ -221,6 +227,7 @@ mainViewSuite((check) => {
       const search = page.getByRole('textbox', { name: 'Search messages' });
       await search.click();
       await write(view, 'For the attic');
+      await lookLonger(view);
       await lookUpLooms(view);
       // At a person's pace: the dialog has given the focus back.
       await page.waitForTimeout(200);

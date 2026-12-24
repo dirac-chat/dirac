@@ -69,7 +69,8 @@ const draftKeys = (account: string, storage: KeyStorage): string[] => {
   return keys.filter(
     (one) =>
       one.startsWith(`dirac.draft.text:${draftOwner}`) ||
-      one.startsWith(`dirac.draft.reply:${draftOwner}`)
+      one.startsWith(`dirac.draft.reply:${draftOwner}`) ||
+      one.startsWith(`dirac.draft.edit:${draftOwner}`)
   );
 };
 

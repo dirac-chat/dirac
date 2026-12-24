@@ -21,7 +21,7 @@ import {
   color,
   config,
 } from 'folds';
-import { Descendant, Editor, Transforms } from 'slate';
+import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import {
@@ -46,11 +46,13 @@ import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './messageEdit';
+import { openEditIn, useKeptEdit } from './keptEdit';
 import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
-import { useAccount, useCommand, useRetainStream } from '../../../../backend/hooks';
+import { useAccount, useCommand, useRetainStream, useSignIn } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { isCancelledEdit, useEditSave } from './useEditSave';
-import { onUpdateReload, takeCarriedEditText } from '../../../state/updateCarry';
+import { draftKey } from '../../../state/room/roomInputDrafts';
+import { usePushNotice } from '../../../hooks/useNotice';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
 import { useEscapeWhile } from '../../../hooks/useEscapeWhile';
@@ -61,13 +63,16 @@ type MessageEditorProps = {
   focus: Focus;
   showHidden: boolean;
   item: EventItem;
+  /** Whether an edit that opens with kept words may take the focus. */
+  mayTakeFocus?: () => boolean;
   onCancel: () => void;
 };
+
 /** How long a saved edit the send queue took waits for its message to show it. */
 const QUEUED_EDIT_WAIT = 3000;
 
 export const MessageEditor = as<'div', MessageEditorProps>(
-  ({ roomId, focus, showHidden, item, onCancel, ...props }, ref) => {
+  ({ roomId, focus, showHidden, item, mayTakeFocus, onCancel, ...props }, ref) => {
     const ownUserId = useAccount();
     // Ready before "@" is typed, so that the suggestions open in their order.
     useRetainStream('mentionRecency', { roomId }, ownUserId);
@@ -87,12 +92,34 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const shownBeforeSave = useRef<string>(undefined);
     const handedOverRef = useRef(false);
     const initializedKey = useRef<string>(undefined);
+    const pushNotice = usePushNotice();
+    const signIn = useSignIn();
+    const {
+      keptText,
+      changed,
+      end: endKeptEdit,
+      handOver,
+    } = useKeptEdit({
+      account: ownUserId,
+      draftId: draftKey(ownUserId, roomId, focus.t === 'thread' ? focus.rootId : undefined, signIn),
+      item,
+      editor,
+      isMarkdown,
+    });
     const handleCancel = useCallback(() => {
       if (handedOverRef.current) return;
       saveController.current?.abort();
       cancelPendingEdit();
+      endKeptEdit();
       onCancel();
-    }, [cancelPendingEdit, onCancel]);
+    }, [cancelPendingEdit, endKeptEdit, onCancel]);
+    const mounted = useRef(false);
+    useEffect(() => {
+      mounted.current = true;
+      return () => {
+        mounted.current = false;
+      };
+    }, []);
     useEffect(
       () => () => {
         if (!handedOverRef.current) saveController.current?.abort();
@@ -108,6 +135,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         const controller = new AbortController();
         saveController.current = controller;
         const { children } = editor;
+        let settled: ReturnType<typeof handOver> | undefined;
         try {
           await saveMessageEdit({
             ownUserId,
@@ -121,6 +149,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
               if (item.eventId) {
                 handedOverRef.current = true;
                 setHandedOver(true);
+                settled = handOver();
               }
             },
             sendEdit: async (edit) => {
@@ -143,13 +172,34 @@ export const MessageEditor = as<'div', MessageEditorProps>(
           });
           // Emoji, formatting, or autocomplete can change Slate even while
           // Editable is read-only. Keep any changes made after submission.
-          return editor.children === children;
+          settled?.(false);
+          const saved = editor.children === children;
+          if (saved) endKeptEdit();
+          return saved;
+        } catch (error) {
+          settled?.(true);
+          // Nobody sees the editor say so any more.
+          if (settled && !mounted.current) pushNotice('Failed to save edit', 'error');
+          throw error;
         } finally {
           if (saveController.current === controller) saveController.current = undefined;
           handedOverRef.current = false;
           setHandedOver(false);
         }
-      }, [command, saveEdit, ownUserId, editor, roomId, focus, showHidden, item, isMarkdown])
+      }, [
+        command,
+        saveEdit,
+        ownUserId,
+        editor,
+        roomId,
+        focus,
+        showHidden,
+        item,
+        isMarkdown,
+        handOver,
+        endKeptEdit,
+        pushNotice,
+      ])
     );
 
     useEscapeWhile(saveState.status === AsyncStatus.Loading && !handedOver, handleCancel);
@@ -221,18 +271,17 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     // The editor opens with the draft already in it, so it takes focus at
     // once: what is typed right after it opens (the up arrow, then the
     // text) lands in it, never in the field focused before.
-    const [startWith] = useState(() => {
+    const [{ startWith, again }] = useState(() => {
       initializedKey.current = item.id;
-      startEditorWith(
-        editor,
-        takeCarriedEditText(ownUserId, roomId, item.eventId) ??
-          getMessageEditInitialValue(item, isMarkdown)
-      );
-      return editor.children;
+      const text = keptText(item);
+      startEditorWith(editor, text ?? getMessageEditInitialValue(item, isMarkdown));
+      return { startWith: editor.children, again: !!text };
     });
     useLayoutEffect(() => {
-      if (!mobileOrTablet()) ReactEditor.focus(editor);
-    }, [editor]);
+      if (mobileOrTablet() || (again && mayTakeFocus?.() === false)) return;
+      ReactEditor.focus(editor);
+    }, [editor, again, mayTakeFocus]);
+    useEffect(() => openEditIn(editor), [editor]);
     useEffect(() => {
       // The item changes when its echo is confirmed; the draft is seeded
       // once. Another message in the same editor starts its own.
@@ -242,31 +291,9 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         anchor: Editor.start(editor, []),
         focus: Editor.end(editor, []),
       });
-      editor.insertFragment(
-        takeCarriedEditText(ownUserId, roomId, item.eventId) ??
-          getMessageEditInitialValue(item, isMarkdown)
-      );
+      editor.insertFragment(keptText(item) ?? getMessageEditInitialValue(item, isMarkdown));
       if (!mobileOrTablet()) ReactEditor.focus(editor);
-    }, [editor, item, isMarkdown, ownUserId, roomId]);
-
-    // An update's reload takes the edit along and opens it again (see `updateCarry`).
-    const { eventId } = item;
-    useEffect(
-      () =>
-        onUpdateReload(() =>
-          eventId
-            ? {
-                edit: {
-                  account: ownUserId,
-                  roomId,
-                  eventId,
-                  text: JSON.parse(JSON.stringify(editor.children)) as Descendant[],
-                },
-              }
-            : undefined
-        ),
-      [editor, eventId, ownUserId, roomId]
-    );
+    }, [editor, item, isMarkdown, keptText]);
 
     // An edit the send queue took closes once the message shows it, so the
     // text it replaces never shows again in between; never later than
@@ -315,6 +342,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         <CustomEditor
           editor={editor}
           initialValue={startWith}
+          onChange={changed}
           readOnly={saveState.status === AsyncStatus.Loading}
           placeholder="Edit message..."
           onKeyDown={handleKeyDown}

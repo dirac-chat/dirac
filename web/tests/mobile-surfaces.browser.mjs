@@ -55,7 +55,8 @@ try {
     await page.getByRole('button', { name: button, exact: true }).click();
     await fullScreen(title);
     await page.evaluate(() => history.back());
-    await page.getByText(title, { exact: true }).waitFor({ state: 'detached' });
+    // The page and its box both have the title.
+    await page.getByText(title, { exact: true }).last().waitFor({ state: 'detached' });
   }
 
   await page.getByRole('button', { name: 'topic', exact: true }).click();

@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Icons } from 'folds';
 import { StateEvent } from '../../../../../types/matrix/room';
 import { useMembers } from '../../../../hooks/useMembers';
-import { IPowerLevels, readPowerLevel } from '../../../../hooks/usePowerLevels';
+import { IPowerLevels, firstLevels, readPowerLevel } from '../../../../hooks/usePowerLevels';
+import { namedCreators } from '../../../../hooks/useRoomDetails';
 import { Act, Option, Pick, PlainValue, RoleDot } from '../../controls';
 import { EditableProvider } from '../../editable';
 import { useFollow } from '../../links';
@@ -119,7 +120,7 @@ function PermissionRow({
 
 /** From which role on people may do what; chosen ones wait to be applied together. */
 export function PermissionsPage() {
-  const { room, who, what, founders, levels: told } = useRoomHere();
+  const { room, who, what, founders, details, levels: told } = useRoomHere();
   const [levels, setWritten] = useWritten(told);
   const [chosen, setChosen] = useDraft<Chosen>(
     JSON.stringify(['permissions', who.account, room.roomId])
@@ -140,10 +141,14 @@ export function PermissionsPage() {
     saving.run(async () => {
       if (!chosen) return;
       let written: IPowerLevels = {};
-      await change(TYPE, (now) => {
-        written = withChosen(now as IPowerLevels, all, chosen);
-        return written as Content;
-      });
+      await change(
+        TYPE,
+        (now) => {
+          written = withChosen(now as IPowerLevels, all, chosen);
+          return written as Content;
+        },
+        { none: firstLevels(namedCreators(details)) as Content }
+      );
       setWritten(written);
       setChosen(undefined);
       setAsking(false);

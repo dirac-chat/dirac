@@ -419,6 +419,8 @@ await mainViewSuite((check) => {
     assert.equal(await over.getByRole('button', { name: 'Copied', exact: true }).count(), 0);
     await view.page.keyboard.press('Escape');
     await over.getByText('Low tide at six.').waitFor({ state: 'detached' });
+    // The focus goes back a moment after the file is closed, and would take the next key along.
+    await eventually(() => open('notes').evaluate((one) => one === document.activeElement), true);
     // Why nothing opened stands there whatever the pointer does, and a screen reader says it.
     await open('lost').press('Enter');
     const why = rowOf(view, 'lost').getByRole('status').getByText('Failed to load file!');

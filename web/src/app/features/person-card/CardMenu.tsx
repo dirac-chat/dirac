@@ -131,7 +131,7 @@ export function MoreMenu({
             <div className={css.MenuGroup}>
               {index === groups.length - 1 && (
                 <Text size="L400" className={css.MenuHeading}>
-                  In {roomName}
+                  In <bdi>{roomName}</bdi>
                 </Text>
               )}
               {group.map((entry) => {
