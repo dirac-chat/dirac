@@ -217,6 +217,35 @@ mainViewSuite((check) => {
     assert.deepEqual(await stored(view), []);
   });
 
+  check(
+    'an app that ends without a word to its page keeps it, also twice without a key',
+    {
+      at,
+      // The Mac app: it quits, and the page hears of nothing.
+      before: ({ context }) =>
+        context.addInitScript(() => {
+          Object.assign(window, { __TAURI__: {} });
+          Object.defineProperty(navigator, 'userAgent', {
+            value:
+              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+          });
+          window.addEventListener('pagehide', (event) => event.stopImmediatePropagation(), true);
+        }),
+    },
+    async (view) => {
+      const { page } = view;
+      await opened(view, 'Harbor Plans');
+      await startEdit(view, PIER, ' at two');
+      await page.waitForTimeout(300);
+      await page.reload();
+      await opened(view, 'Harbor Plans');
+      await editing(view, `${PIER} at two`);
+      await page.reload();
+      await opened(view, 'Harbor Plans');
+      await editing(view, `${PIER} at two`);
+    }
+  );
+
   check('a thread opened from the room gives it back, and has its own', { at }, async (view) => {
     const { page } = view;
     await opened(view, 'Harbor Plans');
