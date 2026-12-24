@@ -12,6 +12,7 @@ on:
     branches: [master]
     paths:
       - src-tauri/**
+      - backend/host-server/src/neighbor.rs
       - backend/host-tauri/**
       - backend/thumbnails/**
       - scripts/test-mac-notifications.sh
@@ -29,7 +30,7 @@ jobs:
   compile:
     name: Compile (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -86,6 +87,15 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target/thumbnails
         # As it is shipped: unoptimized, a large picture takes all the time it has.
         run: cargo test --release -p dirac-thumbnails
+      - name: What the backend asks of macOS
+        # The marks of saved files, the browser tabs' port, and whose program
+        # connects to them.
+        if: runner.os == 'macOS'
+        working-directory: backend
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target/backend
+        run: |
+          cargo test -p dirac-host-tauri -p dirac-host-server --no-default-features --lib -- neighbor:: marked both_loopback
       - name: Notifications against macOS
         if: runner.os == 'macOS'
         timeout-minutes: 5
