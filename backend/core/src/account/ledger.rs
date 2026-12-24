@@ -2824,7 +2824,12 @@ impl Book {
                 }
             }
         }
-        let scan = scan(&cache, user).await;
+        let mut scan = scan(&cache, user).await;
+        // Deleted, as a push or a fetch told: nothing held names these.
+        if let Some(events) = room.client().event_cache() {
+            scan.redacted.extend(events.deleted_elsewhere(room_id));
+        }
+        let scan = scan;
         let mut roots: HashSet<OwnedEventId> = scan.roots.clone();
         if let Some(threads) = self.threads_read.lock().unwrap().get(room_id) {
             roots.extend(threads.iter().cloned());
@@ -3141,7 +3146,10 @@ impl Book {
                 .and_then(|event| Revision::of(event, &peek(event)?))
                 .map(|(_, revision)| revision);
             let in_memory = scan.revisions.get(&id).into_iter().flatten();
-            let revision = latest_revision(&peeked, in_memory.chain(&kept).chain(&bundled));
+            // One deleted since stands no more, whichever copy still has it.
+            let standing = (in_memory.chain(&kept).chain(&bundled))
+                .filter(|revision| !scan.redacted.contains(&revision.id));
+            let revision = latest_revision(&peeked, standing);
             let Tallied::Counts(counts) = tally.event(&candidate.event, &peeked, revision) else {
                 continue;
             };

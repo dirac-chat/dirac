@@ -1821,6 +1821,39 @@ async fn r5_redacting_an_unloaded_edit_takes_its_mention_back() {
     assert_eq!(counting.counts, Counts::default(), "{:?}", counting.entries);
 }
 
+/// An edit that added a mention to an unread message, deleted after a sync
+/// that left some out unloaded both, takes the mention back: whether the sync
+/// brings its redaction or a push or a fetch tells of it.
+#[tokio::test]
+async fn r5_deleting_an_unloaded_edit_of_an_unread_message_takes_its_mention_back() {
+    for elsewhere in [false, true] {
+        let mut lab = Lab::new().await;
+        let old = lab.message("$old");
+        let edit = lab.edit("$edit", "$old");
+        lab.sync(vec![old, edit], (1, 0)).await;
+        assert_eq!(lab.count().await.counts.mentions, 1);
+        let new = lab.message("$new");
+        lab.sync_with(vec![new], (2, 0), Some("gap"), None).await;
+        assert_eq!(lab.count().await.counts, counts(2, 1));
+        if elsewhere {
+            (lab.client.event_cache().unwrap())
+                .apply_known_redactions(&lab.room_id, &[id("$edit")])
+                .await
+                .unwrap();
+        } else {
+            let redaction = lab.redaction("$unsaid", "$edit");
+            lab.sync(vec![redaction], (2, 0)).await;
+        }
+        let counting = lab.count().await;
+        assert_eq!(
+            counting.counts,
+            counts(2, 0),
+            "elsewhere: {elsewhere}, {:?}",
+            counting.entries
+        );
+    }
+}
+
 // R6: the inbox goes by the room's result.
 
 /// A message the homeserver's list of notifications says was read is read
@@ -1974,6 +2007,46 @@ async fn a_redaction_takes_back_only_its_own_message() {
     // Tuwunel and Continuwuity keep counting the redacted message.
     lab.sync(vec![redaction], (2, 1)).await;
     assert_eq!(lab.count_all().await.counts, counts(1, 1));
+}
+
+/// An unread message that is not loaded any more, deleted as a push or a
+/// fetch tells: the room is counted again without it, and no sync has to
+/// bring the deletion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deletion_told_elsewhere_takes_back_a_message_not_loaded() {
+    async fn shows(lab: &Lab, expected: Counts) -> bool {
+        for _ in 0..200 {
+            if (lab.book.published(&lab.room_id)).is_some_and(|room| room.counts == expected) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    }
+    let mut lab = Lab::new().await;
+    let old = lab.message("$old");
+    lab.sync(vec![old], (1, 0)).await;
+    assert_eq!(lab.count_all().await.counts, counts(1, 0));
+    // This sync left some out: only what it brought stays loaded.
+    let new = lab.message("$new");
+    lab.sync_with(vec![new], (2, 0), Some("gap"), None).await;
+    assert_eq!(lab.count_all().await.counts, counts(2, 0));
+    // The driver is past its start, and counts when it is told to.
+    let driver = lab.drive();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let more = lab.message("$more");
+    lab.sync(vec![more], (3, 0)).await;
+    assert!(shows(&lab, counts(3, 0)).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    (lab.client.event_cache().unwrap())
+        .apply_known_redactions(&lab.room_id, &[id("$old")])
+        .await
+        .unwrap();
+    assert!(
+        shows(&lab, counts(2, 0)).await,
+        "the deleted message still counts"
+    );
+    driver.abort();
 }
 
 /// A read on another device of the account comes with counts the homeserver
