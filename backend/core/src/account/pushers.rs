@@ -4,9 +4,10 @@
 //! its `pushkey` and a random tag of the account's own in its `data`. It is
 //! set when the account starts (a login, a restore) and whenever the token
 //! changes, and deleted when the token goes and when the account signs
-//! out. `append` is set: two accounts of one homeserver share the token,
-//! and without it the homeserver drops the first account's pusher when the
-//! second sets its own.
+//! out. A start in the background, by a push, only looks whether it is
+//! there, and sets it if it is not. `append` is set: two accounts of one
+//! homeserver share the token, and without it the homeserver drops the
+//! first account's pusher when the second sets its own.
 //!
 //! The tag is kept with the sign-in it belongs to (`push/<slot>`), so that a
 //! push names the account however the process started, and a later sign-in
