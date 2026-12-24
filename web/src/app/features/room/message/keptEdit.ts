@@ -1,0 +1,246 @@
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useStore } from 'jotai';
+import { Element, Text, Transforms, type Node, type Descendant, type Editor } from 'slate';
+import type { EventItem, TimelineItem } from '../../../../backend/protocol.gen';
+import {
+  IEditDraft,
+  TMsgDraftAtom,
+  keepLiveEditDrafts,
+  roomIdToEditDraftsAtomFamily,
+  signInOfDraft,
+} from '../../../state/room/roomInputDrafts';
+import { BlockType, isEmptyEditor } from '../../../components/editor';
+import { isSignInRetired } from '../../../state/signIns';
+import { pageMayEndUnheard } from '../../../host/ways';
+import { editedTextOf, getMessageEdit } from './messageEdit';
+
+/** How long after the last key an edit is written down where the page may end unheard. */
+const LIVE_EDIT_MS = 100;
+
+const isEditOf = (kept: IEditDraft, item: EventItem): boolean =>
+  kept.eventId !== undefined
+    ? kept.eventId === item.eventId
+    : kept.txnId !== undefined && kept.txnId === item.txnId;
+
+const editOf = (edits: IEditDraft[], item: EventItem): IEditDraft | undefined =>
+  edits.find((kept) => isEditOf(kept, item));
+
+/**
+ * The message a kept edit is of, among `items`. One that was still on its way
+ * may have lost the name it had then: it is the user's newest that says the same.
+ */
+export const messageOfEdit = (
+  kept: IEditDraft,
+  items: readonly TimelineItem[]
+): EventItem | undefined => {
+  const events = items.filter((item): item is TimelineItem & EventItem => item.kind === 'event');
+  const named = events.find((item) => isEditOf(kept, item));
+  if (named || kept.eventId !== undefined) return named;
+  return events.reverse().find((item) => item.isOwn && editedTextOf(item) === kept.before);
+};
+
+/** Whether saving `text` would change the message. */
+export const changesMessage = (
+  account: string,
+  item: EventItem,
+  text: Descendant[],
+  isMarkdown: boolean
+): boolean => getMessageEdit(account, item, { children: text }, isMarkdown) !== undefined;
+
+/** Takes an edit out of the drafts; the storage may have given it back as another object. */
+export const forgetEdit = (
+  store: ReturnType<typeof useStore>,
+  draftId: string,
+  { eventId, txnId }: IEditDraft
+): void => {
+  const editsAtom = roomIdToEditDraftsAtomFamily(draftId);
+  const others = store
+    .get(editsAtom)
+    .filter((kept) => kept.eventId !== eventId || kept.txnId !== txnId);
+  store.set(editsAtom, others);
+  keepLiveEditDrafts(draftId, others);
+};
+
+/** Gives a kept edit the name its message has now, by which everything after finds it. */
+export const renameEdit = (
+  store: ReturnType<typeof useStore>,
+  draftId: string,
+  kept: IEditDraft,
+  { eventId, txnId }: EventItem
+): void => {
+  if (kept.eventId === eventId && kept.txnId === txnId) return;
+  forgetEdit(store, draftId, kept);
+  const editsAtom = roomIdToEditDraftsAtomFamily(draftId);
+  store.set(editsAtom, [...store.get(editsAtom), { ...kept, eventId, txnId }]);
+};
+
+// What each message box held when it was opened in its view.
+const openedWith = new WeakMap<Editor, Descendant[]>();
+export const messageBoxOpened = (editor: Editor): void => {
+  openedWith.set(editor, editor.children);
+};
+/** Whether the message box holds words that were written since it was opened. */
+export const writtenSinceOpened = (editor: Editor): boolean =>
+  !isEmptyEditor(editor) && openedWith.get(editor) !== editor.children;
+
+const PIECES: ReadonlySet<string> = new Set([
+  BlockType.Mention,
+  BlockType.Emoticon,
+  BlockType.Command,
+]);
+/** Whether there is anything in it but empty lines. */
+const saysSomething = (node: Node): boolean =>
+  Text.isText(node)
+    ? node.text.trim() !== ''
+    : (Element.isElement(node) && PIECES.has(node.type)) || node.children.some(saysSomething);
+
+/**
+ * Puts the words of an edit that cannot go on into the message box, `editor`,
+ * below what is written there already. `textAtom` is its draft, for a box
+ * that is empty or not there.
+ */
+export const wordsToMessageBox = (
+  store: ReturnType<typeof useStore>,
+  textAtom: TMsgDraftAtom,
+  editor: Editor,
+  text: Descendant[]
+): void => {
+  if (!text.some(saysSomething)) return;
+  if (isEmptyEditor(editor)) store.set(textAtom, [...store.get(textAtom), ...text]);
+  else Transforms.insertNodes(editor, text, { at: [editor.children.length], select: false });
+};
+
+type KeptEditOptions = {
+  account: string;
+  /** Where the edit is kept: the draft key of the view it was picked in. */
+  draftId: string;
+  /** The message being edited, while one is. */
+  item: EventItem | undefined;
+  /** What the edit is written in. */
+  editor: Editor;
+  isMarkdown: boolean;
+};
+
+/**
+ * Keeps an edit under way like a draft: whoever leaves the view, or the app,
+ * finds the message open again with the words written so far. `end` says that
+ * the edit is over (canceled or saved), and nothing of it is kept.
+ */
+export const useKeptEdit = ({ account, draftId, item, editor, isMarkdown }: KeptEditOptions) => {
+  const store = useStore();
+  const editsAtom = roomIdToEditDraftsAtomFamily(draftId);
+  const itemId = item?.id;
+  const latest = useRef({ item, isMarkdown, before: '' });
+  const ended = useRef(false);
+  /** The save handed to the backend, which goes on without the editor. */
+  const saving = useRef<object>(undefined);
+  const timer = useRef<number>(undefined);
+
+  /** The kept words of the message, for the editor that opens on it. */
+  const keptText = useCallback(
+    (of: EventItem): Descendant[] | undefined => editOf(store.get(editsAtom), of)?.text,
+    [store, editsAtom]
+  );
+
+  const held = useCallback((): IEditDraft | undefined => {
+    const { item: edited, isMarkdown: markdown, before } = latest.current;
+    if (!edited || !changesMessage(account, edited, editor.children, markdown)) return undefined;
+    return {
+      eventId: edited.eventId,
+      txnId: edited.txnId,
+      before,
+      text: JSON.parse(JSON.stringify(editor.children)) as Descendant[],
+    };
+  }, [account, editor]);
+
+  const without = useCallback(
+    (of: EventItem | undefined): IEditDraft[] =>
+      store.get(editsAtom).filter((kept) => !of || !isEditOf(kept, of)),
+    [store, editsAtom]
+  );
+
+  /** Puts the edit where the timeline finds it when the view is back. */
+  const keep = useCallback(
+    (edit: IEditDraft | undefined, of: EventItem | undefined) => {
+      if (!edit) return;
+      // Its sign-in ended: nothing of it is kept.
+      if (isSignInRetired(signInOfDraft(draftId))) return;
+      if (editsAtom !== roomIdToEditDraftsAtomFamily(draftId)) return;
+      store.set(editsAtom, [...without(of), edit]);
+    },
+    [draftId, editsAtom, store, without]
+  );
+
+  useLayoutEffect(() => {
+    if (itemId === undefined) return undefined;
+    ended.current = false;
+    const writeDown = () => {
+      const edit = ended.current ? undefined : held();
+      const others = without(latest.current.item);
+      keepLiveEditDrafts(draftId, edit ? [...others, edit] : others);
+    };
+    // The browser brought the page back as it was, the edit with it.
+    const onPageShow = ({ persisted }: PageTransitionEvent) => {
+      if (persisted) keepLiveEditDrafts(draftId, without(latest.current.item));
+    };
+    window.addEventListener('pagehide', writeDown);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('pagehide', writeDown);
+      window.removeEventListener('pageshow', onPageShow);
+      window.clearTimeout(timer.current);
+      if (ended.current) keepLiveEditDrafts(draftId, without(latest.current.item));
+      else if (!saving.current) keep(held(), latest.current.item);
+      saving.current = undefined;
+    };
+  }, [itemId, draftId, held, keep, without]);
+
+  // After the cleanup above, which is of the message edited until now.
+  useLayoutEffect(() => {
+    const { item: previous, before } = latest.current;
+    latest.current = {
+      item,
+      isMarkdown,
+      before: item && (previous?.id !== item.id || !before) ? editedTextOf(item) : before,
+    };
+  }, [item, isMarkdown]);
+
+  // The editor has the words now, whichever effect gave them to it.
+  useEffect(() => {
+    const edited = latest.current.item;
+    if (itemId === undefined || !edited) return;
+    if (editOf(store.get(editsAtom), edited)) store.set(editsAtom, without(edited));
+  }, [itemId, store, editsAtom, without]);
+
+  /** The words changed. */
+  const changed = useCallback(() => {
+    if (!pageMayEndUnheard() || latest.current.item === undefined) return;
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      const edit = held();
+      const others = without(latest.current.item);
+      keepLiveEditDrafts(draftId, edit ? [...others, edit] : others);
+    }, LIVE_EDIT_MS);
+  }, [draftId, held, without]);
+
+  const end = useCallback(() => {
+    ended.current = true;
+  }, []);
+
+  /**
+   * The edit was handed to the backend. The result says how that went: the
+   * words of one that failed after the view was left are kept after all.
+   */
+  const handOver = useCallback((): ((failed: boolean) => void) => {
+    const save = {};
+    const edit = held();
+    const { item: edited } = latest.current;
+    saving.current = save;
+    return (failed) => {
+      if (saving.current === save) saving.current = undefined;
+      else if (failed) keep(edit, edited);
+    };
+  }, [held, keep]);
+
+  return { keptText, changed, end, handOver };
+};
