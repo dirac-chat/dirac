@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 
 const HARBOR = '!harbor:example.org';
+const ME = '@robin:example.org';
+const TRAIL = '!trail:example.org';
 const PIER = 'See you at the pier';
 const TIDE = 'High tide is at noon';
 const at = `/home/${HARBOR}/`;
@@ -49,10 +51,50 @@ const editing = async (view, words) => {
   await eventually(() => wordsIn(editor), words);
   assert.equal(await editor.count(), 1);
 };
+const goByAddress = async (view, roomId, name) => {
+  await view.page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, `/home/${roomId}/`);
+  await opened(view, name);
+};
+/** On a phone, a message is edited in the message box. */
+const pickOnPhone = async (view) => {
+  const sheet = view.page.getByRole('dialog');
+  await view.message(PIER).last().dispatchEvent('contextmenu');
+  await sheet.getByRole('button', { name: 'Edit Message', exact: true }).click();
+  await sheet.waitFor({ state: 'detached' });
+  await view.page.getByText('Editing Message').waitFor();
+};
+const startPhoneEdit = async (view, more) => {
+  await pickOnPhone(view);
+  await eventually(() => wordsIn(view.composer), PIER);
+  await view.composer.tap();
+  await view.page.keyboard.press('End');
+  await view.page.keyboard.insertText(more);
+  await eventually(() => wordsIn(view.composer), `${PIER}${more}`);
+};
 const edits = async (view) =>
   (await view.asked('timeline.edit')).map(({ itemId, content }) => [itemId, content.body]);
 const stored = (view) =>
   view.page.evaluate(() => Object.keys(localStorage).filter((key) => key.includes('draft.edit')));
+
+/** On a phone, a save fails after the user has come back and writes something else. */
+const failedMeanwhile = async (view) => {
+  const { page } = view;
+  await view.world('hold', 'timeline.edit');
+  await startPhoneEdit(view, ' at two');
+  await view.button('Send').tap();
+  await eventually(async () => (await edits(view)).length, 1);
+  await goByAddress(view, TRAIL, 'Trail Notes');
+  await goByAddress(view, HARBOR, 'Harbor Plans');
+  await view.composer.tap();
+  await page.keyboard.insertText('Dear');
+  await view.world('refuse', 'timeline.edit');
+  await view.world('release', 'timeline.edit');
+  await page.getByText('Failed to save edit').waitFor();
+  await page.keyboard.insertText(' all');
+  await eventually(() => wordsIn(view.composer), 'Dear all');
+};
 
 mainViewSuite((check) => {
   check('an edit is open again when its room is', { at }, async (view) => {
@@ -280,32 +322,62 @@ mainViewSuite((check) => {
     await editing(view, `${PIER} at two`);
   });
 
+  for (const [name, txnId] of [
+    ['keeps', 'txn-1'],
+    ['has lost', undefined],
+  ]) {
+    check(`one of a message that was on its way and ${name} its name`, { at }, async (view) => {
+      const { page } = view;
+      await opened(view, 'Harbor Plans');
+      await page.evaluate(
+        ([roomId, sender]) =>
+          /** @type {any} */ (window).world.push(roomId, {
+            id: 'mine',
+            txnId: 'txn-1',
+            eventId: undefined,
+            sender,
+            text: 'On its way',
+            sendState: { t: 'pending', since: Date.now() },
+          }),
+        [HARBOR, ME]
+      );
+      await page.evaluate(
+        (roomId) => /** @type {any} */ (window).world.patch(roomId, 'mine', { eventId: undefined }),
+        HARBOR
+      );
+      await startEdit(view, 'On its way', ' at last');
+      await go(view, 'Trail Notes');
+      await page.evaluate(
+        ([roomId, kept]) =>
+          /** @type {any} */ (window).world.patch(roomId, 'mine', {
+            eventId: '$mine',
+            txnId: kept ?? undefined,
+            sendState: undefined,
+          }),
+        [HARBOR, txnId]
+      );
+      await go(view, 'Harbor Plans');
+      await editing(view, 'On its way at last');
+      await page.keyboard.press('Escape');
+      await editorOf(view).waitFor({ state: 'detached' });
+      await page.waitForTimeout(300);
+      assert.equal(await editorOf(view).count(), 0);
+      assert.deepEqual(await stored(view), []);
+    });
+  }
+
   check('on a phone it is open again in the message box', { at, phone: true }, async (view) => {
     const { page } = view;
     await opened(view, 'Harbor Plans');
     await view.composer.tap();
     await page.keyboard.insertText('Dear all');
-    const sheet = page.getByRole('dialog');
-    await view.message(PIER).last().dispatchEvent('contextmenu');
-    await sheet.getByRole('button', { name: 'Edit Message', exact: true }).click();
-    await sheet.waitFor({ state: 'detached' });
-    await page.getByText('Editing Message').waitFor();
-    await eventually(() => wordsIn(view.composer), PIER);
-    await view.composer.tap();
-    await page.keyboard.press('End');
-    await page.keyboard.insertText(' at two');
-    await eventually(() => wordsIn(view.composer), `${PIER} at two`);
+    await startPhoneEdit(view, ' at two');
     for (const leave of [
       () => page.reload(),
       async () => {
-        await page.evaluate((hash) => {
-          window.location.hash = hash;
-        }, '/home/!trail:example.org/');
-        await opened(view, 'Trail Notes');
+        await goByAddress(view, TRAIL, 'Trail Notes');
         assert.equal(await wordsIn(view.composer), '');
-        await page.evaluate((hash) => {
-          window.location.hash = hash;
-        }, at);
+        await goByAddress(view, HARBOR, 'Harbor Plans');
       },
     ]) {
       await leave();
@@ -313,6 +385,45 @@ mainViewSuite((check) => {
       await page.getByText('Editing Message').waitFor();
       await eventually(() => wordsIn(view.composer), `${PIER} at two`);
     }
+    await view.button('Cancel editing').tap();
+    await eventually(() => wordsIn(view.composer), 'Dear all');
+    assert.deepEqual(await stored(view), []);
+  });
+
+  check(
+    'on a phone it never opens under a message being written',
+    { at, phone: true },
+    async (view) => {
+      const { page } = view;
+      const isEdited = page.getByText('Editing Message');
+      await opened(view, 'Harbor Plans');
+      await failedMeanwhile(view);
+      assert.equal(await isEdited.count(), 0);
+      // Nor when the keyboard is put away with the words still there.
+      await page.evaluate(() => /** @type {HTMLElement} */ (document.activeElement).blur());
+      await page.waitForTimeout(300);
+      assert.equal(await isEdited.count(), 0);
+      assert.equal(await wordsIn(view.composer), 'Dear all');
+      await view.composer.tap();
+      await view.button('Send').tap();
+      await eventually(
+        async () => (await view.asked('timeline.send')).map(({ content }) => content.body),
+        ['Dear all']
+      );
+      assert.equal(await isEdited.count(), 0);
+      // The box is empty and left: now it opens.
+      await page.evaluate(() => /** @type {HTMLElement} */ (document.activeElement).blur());
+      await isEdited.waitFor();
+      await eventually(() => wordsIn(view.composer), `${PIER} at two`);
+      assert.equal((await edits(view)).length, 1);
+    }
+  );
+
+  check('a press on its message opens it on a phone at once', { at, phone: true }, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await failedMeanwhile(view);
+    await pickOnPhone(view);
+    await eventually(() => wordsIn(view.composer), `${PIER} at two`);
     await view.button('Cancel editing').tap();
     await eventually(() => wordsIn(view.composer), 'Dear all');
     assert.deepEqual(await stored(view), []);

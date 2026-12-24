@@ -141,7 +141,7 @@ import { usePushNotice } from '../../hooks/useNotice';
 import { EventItem, Focus, JsonValue } from '../../../backend/protocol.gen';
 import { useAccount, useCommand, useRetainStream, useSignIn } from '../../../backend/hooks';
 import { isSignInRetired } from '../../state/signIns';
-import { useKeptEdit } from './message/keptEdit';
+import { messageBoxOpened, useKeptEdit } from './message/keptEdit';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 
@@ -1022,6 +1022,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
       setMsgDraft([]);
     }, [editor, msgDraft, setMsgDraft, editing]);
+    // After the draft was put into the editor.
+    useLayoutEffect(() => messageBoxOpened(editor), [editor, draftId]);
 
     const submit = useCallback(() => {
       // The desktop app is installing an update, which closes it: the

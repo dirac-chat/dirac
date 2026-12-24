@@ -81,7 +81,14 @@ import {
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
 } from '../../state/room/roomInputDrafts';
-import { changesMessage, forgetEdit, messageOfEdit, wordsToMessageBox } from './message/keptEdit';
+import {
+  changesMessage,
+  forgetEdit,
+  messageOfEdit,
+  renameEdit,
+  wordsToMessageBox,
+  writtenSinceOpened,
+} from './message/keptEdit';
 import { canEditMessage, editedTextOf } from './message/messageEdit';
 import { IImageContent } from '../../../types/matrix/common';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
@@ -162,6 +169,9 @@ import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
 import { CompactedImageGroup } from './message/CompactedImageGroup';
 import { MediaShownForProvider } from '../../hooks/useMediaShownFor';
+
+const messageBoxHasFocus = (): boolean =>
+  document.activeElement?.getAttribute('data-editable-name') === 'RoomInput';
 
 /** Whether the error says that a message is not there, or not for the user. */
 const isGone = (error: BackendError): boolean =>
@@ -1005,6 +1015,8 @@ type RoomTimelineProps = {
   /** The `id` of the item being edited. */
   editId?: string;
   onEdit: (item?: EventItem) => void;
+  /** A phone's emoji board is open in the message box. */
+  emojiBoardOpen: boolean;
   onHold: (scroll: HTMLElement) => void;
   onReady: () => void;
   onPainted: () => void;
@@ -1028,6 +1040,7 @@ export function RoomTimeline({
   editor,
   editId,
   onEdit,
+  emojiBoardOpen,
   onHold,
   onReady,
   onPainted,
@@ -3195,15 +3208,24 @@ export function RoomTimeline({
     showRowsAround(index);
   }, [editId, rows, allRows, showRowsAround]);
 
+  // On a phone a message is edited in the message box: an edit does not open
+  // there by itself while someone writes, or has written, a message of their own.
+  const boxInUse = useCallback(
+    () =>
+      mobileOrTablet() &&
+      (messageBoxHasFocus() || emojiBoardOpen || overlayOpen() || writtenSinceOpened(editor)),
+    [emojiBoardOpen, editor]
+  );
+
   // An edit an update's reload interrupted opens again once its message is
   // here (its text is the editor's to take).
   useEffect(() => {
-    if (editId) return;
+    if (editId || boxInUse()) return;
     const carried = carriedEditIn(account, roomId);
     if (!carried) return;
     const item = items.find((entry) => entry.kind === 'event' && entry.eventId === carried);
     if (item?.kind === 'event') onEdit(item);
-  }, [account, roomId, editId, items, onEdit]);
+  }, [account, roomId, editId, items, onEdit, boxInUse]);
 
   // An edit left open opens again with its words, once its message is here:
   // in the room itself also when that is further back than what is loaded.
@@ -3212,8 +3234,9 @@ export function RoomTimeline({
   const editDrafts = useAtomValue(editDraftsAtom);
   const keptEdit = editDrafts[editDrafts.length - 1];
   const toldDeletedRef = useRef<string>(undefined);
+  const [boxLeft, setBoxLeft] = useState(0);
   useEffect(() => {
-    if (editId || !keptEdit || status !== 'ready') return;
+    if (editId || !keptEdit || status !== 'ready') return undefined;
     /** The edit cannot go on: its words are the user's to use otherwise. */
     const giveUp = (why: string | undefined) => {
       forgetEdit(store, viewDraftKey, keptEdit);
@@ -3222,7 +3245,7 @@ export function RoomTimeline({
     };
     const item = messageOfEdit(keptEdit, items);
     if (!item) {
-      if (inThread || eventId) return;
+      if (inThread || eventId) return undefined;
       if (!keptEdit.eventId || focusedEventId === keptEdit.eventId) {
         giveUp('The message you were editing can no longer be edited.');
       } else if (live && visit.soughtEdit !== keptEdit.eventId) {
@@ -3230,31 +3253,50 @@ export function RoomTimeline({
         visit.soughtEdit = keptEdit.eventId;
         onJump(keptEdit.eventId);
       }
-      return;
+      return undefined;
     }
     if (item.body.t === 'redacted') {
       const told = !!item.eventId && toldDeletedRef.current === item.eventId;
       giveUp(told ? undefined : 'The message was deleted while you were editing it.');
-      return;
+      return undefined;
     }
     // On a phone the message box is where a message is edited.
     const writable = !mobileOrTablet() || (canMessage && !room.tombstoned);
     if (!canEditMessage(item) || !writable) {
       giveUp('The message you were editing can no longer be edited.');
-      return;
+      return undefined;
     }
     // The message says it already: saved in another way meanwhile.
     if (!changesMessage(account, item, keptEdit.text, isMarkdown)) {
       forgetEdit(store, viewDraftKey, keptEdit);
-      return;
+      return undefined;
     }
+    if (boxInUse()) {
+      let timer: number | undefined;
+      const look = () => {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          if (!boxInUse()) setBoxLeft((times) => times + 1);
+        });
+      };
+      const signs = ['focusin', 'focusout', 'click', 'keyup'] as const;
+      signs.forEach((sign) => document.addEventListener(sign, look));
+      return () => {
+        signs.forEach((sign) => document.removeEventListener(sign, look));
+        window.clearTimeout(timer);
+      };
+    }
+    renameEdit(store, viewDraftKey, keptEdit, item);
     if (keptEdit.before !== editedTextOf(item)) {
       pushNotice('The message was changed while you were editing it.');
     }
     quietEditRef.current = eventId ? item.id : undefined;
     onEdit(item);
+    return undefined;
   }, [
     account,
+    boxInUse,
+    boxLeft,
     canMessage,
     editId,
     editor,
@@ -3363,10 +3405,7 @@ export function RoomTimeline({
   const mayEditTakeFocus = useCallback(() => {
     if (eventId || overlayOpen()) return false;
     if (!editableActiveElement()) return isEmptyEditor(editor);
-    return (
-      document.activeElement?.getAttribute('data-editable-name') === 'RoomInput' &&
-      isEmptyEditor(editor)
-    );
+    return messageBoxHasFocus() && isEmptyEditor(editor);
   }, [eventId, editor]);
 
   // ---- rendering

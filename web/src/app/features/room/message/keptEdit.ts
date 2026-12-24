@@ -61,6 +61,28 @@ export const forgetEdit = (
   keepLiveEditDrafts(draftId, others);
 };
 
+/** Gives a kept edit the name its message has now, by which everything after finds it. */
+export const renameEdit = (
+  store: ReturnType<typeof useStore>,
+  draftId: string,
+  kept: IEditDraft,
+  { eventId, txnId }: EventItem
+): void => {
+  if (kept.eventId === eventId && kept.txnId === txnId) return;
+  forgetEdit(store, draftId, kept);
+  const editsAtom = roomIdToEditDraftsAtomFamily(draftId);
+  store.set(editsAtom, [...store.get(editsAtom), { ...kept, eventId, txnId }]);
+};
+
+// What each message box held when it was opened in its view.
+const openedWith = new WeakMap<Editor, Descendant[]>();
+export const messageBoxOpened = (editor: Editor): void => {
+  openedWith.set(editor, editor.children);
+};
+/** Whether the message box holds words that were written since it was opened. */
+export const writtenSinceOpened = (editor: Editor): boolean =>
+  !isEmptyEditor(editor) && openedWith.get(editor) !== editor.children;
+
 const PIECES: ReadonlySet<string> = new Set([
   BlockType.Mention,
   BlockType.Emoticon,

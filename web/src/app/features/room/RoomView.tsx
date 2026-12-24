@@ -384,6 +384,7 @@ export function RoomView({
                           editor={editor}
                           editId={edit.showHidden === showHidden ? editItem?.id : undefined}
                           onEdit={setEditItem}
+                          emojiBoardOpen={inlineEmojiOpen}
                           onHold={hold}
                           onReady={ready}
                           onPainted={handleFirstPaint}

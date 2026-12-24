@@ -8,6 +8,10 @@
 // the keyboard is up over the viewer and whether the composer holds the
 // focus; a table of all cases is printed before the verdict.
 //
+// Then messages are edited in the message box, on the same keyboard: an edit
+// left open is there again when the room is, and it never opens under a
+// message that is being written.
+//
 // It needs the test app (`chat.dirac.dev`, WebView debugging on) installed
 // and started with fresh data on the device adb sees (ANDROID_SERIAL picks
 // one), the homeserver reachable from it (`adb reverse`) and two accounts.
@@ -53,6 +57,7 @@ await friend.sendEvent(room, 'm.room.message', {
   info: { w: 320, h: 320, mimetype: 'image/png' },
 });
 await friend.send(room, LAST);
+const elsewhere = await me.createRoom({ name: 'Boathouse', preset: 'public_chat' });
 
 const phones = await androidDevices(android);
 const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
@@ -80,9 +85,12 @@ const run = async () => {
     }
   );
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
-  await page.evaluate((hash) => {
-    window.location.hash = hash;
-  }, `#/login/${encodeURIComponent(homeserver)}/`);
+  await page.evaluate(
+    (hash) => {
+      window.location.hash = hash;
+    },
+    `#/login/${encodeURIComponent(homeserver)}/`
+  );
   await page.waitForFunction(
     (hs) =>
       Array.from(document.querySelectorAll('input')).some((input) => input.value === hs) &&
@@ -369,6 +377,109 @@ const run = async () => {
     [],
     'the keyboard came up, the composer took the focus or a reply was set'
   );
+
+  // ---- editing in the message box
+
+  const OIL = 'Bring the lamp oil';
+  const WICK = 'And the spare wick';
+  const oil = await me.send(room, OIL);
+  const wick = await me.send(room, WICK);
+  const rowOf = (text) => timeline.locator('[data-item-id]', { hasText: text }).last();
+  const isEdited = page.getByText('Editing Message', { exact: true });
+  const boxText = async () => (await composer.innerText()).replaceAll('\uFEFF', '').trim();
+  const holds = (text) => eventually(async () => (await boxText()) === text, PATIENCE);
+  const editOf = async (eventId) =>
+    (await friend.latest(room, 30)).find(
+      (event) =>
+        event.content?.['m.relates_to']?.rel_type === 'm.replace' &&
+        event.content['m.relates_to'].event_id === eventId
+    )?.content['m.new_content'].body;
+  const goTo = async (roomId, name) => {
+    await page.evaluate(
+      (hash) => {
+        window.location.hash = hash;
+      },
+      `#/home/${encodeURIComponent(roomId)}/`
+    );
+    await page.getByTestId('room-title').getByText(name, { exact: true }).waitFor(PATIENCE);
+    await composer.waitFor(PATIENCE);
+  };
+  const startEdit = async (text) => {
+    if (await keyboardShown()) {
+      await shell('input keyevent KEYCODE_BACK');
+      await sleep(700);
+    }
+    const [x, y] = await pointOn(rowOf(text).getByText(text).last());
+    await shell(`input swipe ${x} ${y} ${x} ${y} 900`);
+    const choice = page.getByRole('button', { name: 'Edit Message', exact: true });
+    await choice.waitFor(PATIENCE);
+    await sleep(500);
+    await tap(choice);
+    await isEdited.waitFor(PATIENCE);
+    await holds(text);
+    await sleep(500);
+    if (!(await keyboardShown())) await keyboardUp();
+    await shell('input keyevent KEYCODE_MOVE_END');
+  };
+  const send = page.getByRole('button', { name: 'Send', exact: true }).last();
+
+  await clearComposer();
+  await settle();
+  await rowOf(WICK).waitFor(PATIENCE);
+  await startEdit(OIL);
+  await shell('input text "%stonight"');
+  await holds(`${OIL} tonight`);
+  await goTo(elsewhere, 'Boathouse');
+  assert.equal(await isEdited.count(), 0);
+  await goTo(room, 'Lighthouse');
+  await isEdited.waitFor(PATIENCE);
+  await holds(`${OIL} tonight`);
+  await capture('edit-there-again');
+  await tap(send);
+  await eventually(async () => (await editOf(oil)) === `${OIL} tonight`, PATIENCE);
+  await isEdited.waitFor({ state: 'detached', ...PATIENCE });
+  console.log('EDIT left open: there again with its words, and saved');
+
+  // The first edit is left for a second one. When that is saved the box keeps
+  // the keyboard, and what is written then is a message of its own.
+  await startEdit(`${OIL} tonight`);
+  await shell('input text "%splease"');
+  await holds(`${OIL} tonight please`);
+  await startEdit(WICK);
+  await shell('input text "%stoo"');
+  await holds(`${WICK} too`);
+  await tap(send);
+  await isEdited.waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await composerFocused(), true, 'the box lost the keyboard');
+  assert.equal(await keyboardShown(), true, 'the box lost the keyboard');
+  await glide('the');
+  await sleep(300);
+  await shell('input text "%spier"');
+  await sleep(2_000);
+  assert.equal(await isEdited.count(), 0, 'the edit opened under what was written');
+  const written = await boxText();
+  assert.match(written, /^the pier$/i);
+  await capture('edit-waits');
+  await tap(send);
+  await eventually(
+    async () => (await friend.latest(room, 10)).some((event) => event.content?.body === written),
+    PATIENCE
+  );
+  await sleep(1_000);
+  assert.equal(await isEdited.count(), 0, 'the edit opened in the box still in use');
+  // Left: a tap beside it, with the keyboard away.
+  if (await keyboardShown()) {
+    await shell('input keyevent KEYCODE_BACK');
+    await sleep(700);
+  }
+  await tap(rowOf(written));
+  await isEdited.waitFor(PATIENCE);
+  await holds(`${OIL} tonight please`);
+  await capture('edit-opens-later');
+  await tap(send);
+  await eventually(async () => (await editOf(oil)) === `${OIL} tonight please`, PATIENCE);
+  assert.equal(await editOf(wick), `${WICK} too`);
+  console.log('EDIT kept back while a message was written, and open once the box was left');
 };
 
 let failed = false;
