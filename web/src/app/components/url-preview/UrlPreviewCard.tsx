@@ -2688,7 +2688,7 @@ export const UrlPreviewCard = as<
         </button>
         {!loading && previewContent?.node}
         {loading && !spoilerGated && (
-          <Box grow="Yes" alignItems="Center" justifyContent="Center">
+          <Box data-preview-coming grow="Yes" alignItems="Center" justifyContent="Center">
             <Spinner variant="Secondary" size="400" />
           </Box>
         )}

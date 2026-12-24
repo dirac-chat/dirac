@@ -31,9 +31,10 @@ const watch = (view, id) =>
     const look = () => {
       const frame = document.querySelector('[data-testid="timeline"]')?.getBoundingClientRect();
       const row = document.querySelector(`[data-message-id="${CSS.escape(wanted)}"]`);
-      // Put in its place while it is still hidden.
-      const seen = row && frame && row.checkVisibility({ visibilityProperty: true });
-      const top = seen ? Math.round(row.getBoundingClientRect().top - frame.top) : null;
+      // Not while the room before still covers it.
+      const place = row?.getBoundingClientRect();
+      const over = place && document.elementFromPoint(place.left + 100, place.bottom - 5);
+      const top = over && row.contains(over) ? Math.round(place.top - frame.top) : null;
       if (top !== null && places.at(-1) !== top) places.push(top);
     };
     // After each frame: what this one drew.
@@ -90,6 +91,56 @@ await mainViewSuite((check) => {
       const at = shown.findIndex(({ id }) => id === '$note-60');
       assert.ok(at > 1 && at < shown.length - 2, `${at} of ${shown.length}`);
     });
+  });
+
+  LAYOUTS.forEach(([on, screen]) => {
+    check(`a room with a link stands still once it is seen${on}`, { screen }, async (view) => {
+      const page = { 'og:title': 'The pier', 'og:description': 'Tides and planks. '.repeat(8) };
+      await view.world('preview', 'https://site.example/pier', page);
+      await view.world(
+        'push',
+        TRAIL,
+        { id: '$link', sender: ADA, text: 'https://site.example/pier' },
+        { id: '$after', sender: ADA, text: 'Read this' }
+      );
+      await view.openRoom('Harbor Plans');
+      await view.sees(view.message('See you at the pier'));
+      await restingRows(view);
+      await watch(view, '$note-260');
+      await view.openRoom('Trail Notes');
+      await view.sees(view.message('Read this'));
+      await view.sees(view.message('The pier'));
+      await restingRows(view);
+      const places = await placesSeen(view);
+      assert.equal(places.length, 1, `${places}`);
+    });
+  });
+
+  check('a link whose page is slow does not keep its room back', {}, async (view) => {
+    await view.world('preview', 'https://site.example/slow');
+    await view.world('push', TRAIL, {
+      id: '$link',
+      sender: ADA,
+      text: 'https://site.example/slow',
+    });
+    await view.openRoom('Harbor Plans');
+    await view.sees(view.message('See you at the pier'));
+    await view.page.evaluate(() => {
+      window.stoodAt = [];
+      const from = performance.now();
+      const look = () => {
+        const row = document.querySelector('[data-message-id="$note-260"]');
+        const { left, top } = row?.getBoundingClientRect() ?? {};
+        const over = row && document.elementFromPoint(left + 100, top + 20);
+        if (over && row.contains(over)) window.stoodAt.push(performance.now() - from);
+        else requestAnimationFrame(look);
+      };
+      look();
+      document.querySelector('a[href*="trail"]').click();
+    });
+    await eventually(() => view.page.evaluate(() => window.stoodAt.length), 1);
+    const [after] = await placesSeen(view);
+    assert.ok(after < 1000, `seen after ${after} ms`);
   });
 
   check('a link to a message that is not there leads to the newest', {}, async (view) => {

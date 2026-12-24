@@ -235,6 +235,15 @@ const COUNT_WAIT_MS = 3000;
 /** How long a room is on screen before it is read. */
 const OPENING_READ_MS = 600;
 const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
+
+/** Whether a link in view has a card that waits for what the homeserver says of its page. */
+const isPreviewComing = (scroll: HTMLElement): boolean => {
+  const view = scroll.getBoundingClientRect();
+  return Array.from(scroll.querySelectorAll('[data-preview-coming]')).some((card) => {
+    const { top, bottom } = card.getBoundingClientRect();
+    return bottom > view.top && top < view.bottom;
+  });
+};
 /** How long a thread's seek, at the thread's start, waits for the thread's
  * root before it shows the event in the room anyway. */
 const SEEK_SETTLE_MS = 3000;
@@ -2190,11 +2199,30 @@ export function RoomTimeline({
   useLayoutEffect(() => {
     onPaintedRef.current = onPainted;
   }, [onPainted]);
+  // A link's preview the backend has already is there a frame or two after
+  // the room, and moves what stands above it as its card is filled. Until
+  // then the room before stays (`onHold`), which it does for a moment only.
+  const filledFrameRef = useRef<number>(undefined);
+  const readyOnceFilled = useCallback(() => {
+    if (filledFrameRef.current !== undefined) cancelAnimationFrame(filledFrameRef.current);
+    filledFrameRef.current = undefined;
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    if (!paintedRef.current && isPreviewComing(scroll)) {
+      filledFrameRef.current = requestAnimationFrame(readyOnceFilled);
+    } else onReady();
+  }, [onReady]);
+  useLayoutEffect(
+    () => () => {
+      if (filledFrameRef.current !== undefined) cancelAnimationFrame(filledFrameRef.current);
+    },
+    []
+  );
   const exposePositionedTimeline = useCallback(() => {
     const scroll = scrollRef.current;
     // A ready snapshot can still contain only loading placeholders.
     if (!scroll?.querySelector(TIMELINE_CONTENT)) return;
-    onReady();
+    readyOnceFilled();
     if (paintedRef.current || paintFrameRef.current !== undefined) return;
     const isExposed = () => {
       if (scroll.hasAttribute('data-timeline-loading')) return false;
@@ -2223,7 +2251,7 @@ export function RoomTimeline({
       onPaintedRef.current();
     };
     paintFrameRef.current = requestAnimationFrame(afterPaint);
-  }, [onReady]);
+  }, [readyOnceFilled]);
 
   // What stands above and below the rows comes and goes without them, as an
   // answer that there is nothing older can come before the last messages.
