@@ -181,6 +181,12 @@ pub struct Suggestions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub people: Option<Vec<UserRef>>,
+    /// Only what was read in the time asked for (`patience_ms`): more is
+    /// being read, and there once this is asked again. The UI adds this to
+    /// what it shows and takes nothing away for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub partial: bool,
     pub stamp: SearchStamp,
 }
 
@@ -286,6 +292,16 @@ pub struct SuggestParams {
     pub query: String,
     /// 200 at most.
     pub limit: u32,
+    /// For the kinds that list people: how long the answer may wait for what
+    /// is not in memory yet, in milliseconds. What is known by then is the
+    /// answer (`Suggestions::partial`). Without it the answer is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub patience_ms: Option<u32>,
+    /// Asked before anyone sees the answer: nothing more is read behind it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub ahead: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

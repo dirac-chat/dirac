@@ -27,7 +27,8 @@ import {
 export type KeptReadOptions<T> = {
   view: readonly unknown[];
   revision?: unknown;
-  read: () => Promise<T>;
+  /** `tell` shows a part of the answer that is there before all of it. */
+  read: (tell: (part: T) => void) => Promise<T>;
   /** False while the read cannot be made yet: the last answer stays. */
   enabled?: boolean;
   /** Retries of a failed read before its error shows (none by default). */
@@ -58,7 +59,15 @@ export type KeptRead<T> = {
 
 const ROOT = 'kept-read';
 
-const viewHash = (view: readonly unknown[]) => hashKey([view]);
+// Kept for each view: one can name a thousand rooms.
+const viewHashes = new WeakMap<readonly unknown[], string>();
+const viewHash = (view: readonly unknown[]): string => {
+  const known = viewHashes.get(view);
+  if (known !== undefined) return known;
+  const hash = hashKey([view]);
+  viewHashes.set(view, hash);
+  return hash;
+};
 
 /** The newest answer of a view in the cache, whatever its revision, and when it came. */
 const newestOfView = <T>(
@@ -135,9 +144,10 @@ export const keptReadOptions = <T>(
   { view, revision, read, enabled = true, retry = false, fresh, held }: KeptReadOptions<T>
 ): QueryObserverOptions<T, Error, T, T, QueryKey> => {
   ensureEvictionListener(client);
+  const queryKey = keptReadKey(view, revision);
   return {
-    queryKey: keptReadKey(view, revision),
-    queryFn: read,
+    queryKey,
+    queryFn: () => read((part) => client.setQueryData<T>(queryKey, part)),
     enabled,
     retry,
     ...(fresh !== undefined ? { staleTime: fresh } : {}),

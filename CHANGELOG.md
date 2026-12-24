@@ -111,6 +111,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Everything else
 
+- The filters of the search show people at once, also right after the start and with many rooms: those of the room beside first, and the others as they are found, without moving anyone you see.
 - Turning a tablet, or making the window narrower or wider, no longer starts the room list and the open page over when Dirac changes between its phone layout and the one with everything side by side: where you had scrolled to and what you were typing stay.
 - When someone changes their avatar, or a room its picture, the old one stays until the new one has loaded. Before, initials showed in between.
 - A large moving profile picture shows on every homeserver, standing still. On some only initials stood there, with reduced motion for every moving picture.

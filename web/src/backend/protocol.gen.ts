@@ -3493,7 +3493,17 @@ query: string,
 /**
  * 200 at most.
  */
-limit: number, };
+limit: number,
+/**
+ * For the kinds that list people: how long the answer may wait for what
+ * is not in memory yet, in milliseconds. What is known by then is the
+ * answer (`Suggestions::partial`). Without it the answer is complete.
+ */
+patienceMs?: number,
+/**
+ * Asked before anyone sees the answer: nothing more is read behind it.
+ */
+ahead?: boolean, };
 
 /**
  * Values a search filter can take.
@@ -3504,7 +3514,13 @@ export type Suggestions = { items: Array<string>,
  * order, by the name and picture stored on this device for the room
  * they were last active in. Whoever is not known has only an ID.
  */
-people?: Array<UserRef>, stamp: SearchStamp, };
+people?: Array<UserRef>,
+/**
+ * Only what was read in the time asked for (`patience_ms`): more is
+ * being read, and there once this is asked again. The UI adds this to
+ * what it shows and takes nothing away for it.
+ */
+partial?: boolean, stamp: SearchStamp, };
 
 /**
  * A time nothing came from the homeserver although the sync ran, or the

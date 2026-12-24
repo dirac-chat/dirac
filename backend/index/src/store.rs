@@ -11,7 +11,10 @@
 //! where the walk back through each got to, which stretches a sync skipped,
 //! and the events that wait for their keys.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use dirac_protocol::{
     Json,
@@ -1912,6 +1915,68 @@ impl Index {
             .collect()
     }
 
+    /// The latest `limit` people, when the newest `NEWEST` messages tell
+    /// them: of many messages, a small part is read. `None` when they do not,
+    /// and for reactions, which are not kept in the order of time.
+    fn people_among_newest(
+        &self,
+        kind: SuggestKind,
+        rooms: &[String],
+        limit: usize,
+    ) -> Result<Option<Vec<LastActive>>> {
+        // A message's id is in the order of the timestamps (`message_id`).
+        let sql = match (kind, rooms) {
+            (SuggestKind::Senders, [_]) => {
+                "SELECT sender, room_id, ts FROM messages WHERE room_id = ?2 \
+                 ORDER BY ts DESC LIMIT ?1"
+            }
+            (SuggestKind::Senders, _) => {
+                "SELECT sender, room_id, ts FROM messages WHERE ?2 != '' ORDER BY id DESC LIMIT ?1"
+            }
+            // The order of a cross join is kept: from the mentions.
+            (SuggestKind::Mentioned, _) => {
+                "SELECT x.user_id, m.room_id, m.ts FROM mentions x \
+                 CROSS JOIN messages m ON m.id = x.message WHERE ?2 != '' \
+                 ORDER BY x.message DESC LIMIT ?1"
+            }
+            _ => return Ok(None),
+        };
+        let Some(first) = rooms.first() else {
+            return Ok(None);
+        };
+        let wanted: HashSet<&str> = rooms.iter().map(String::as_str).collect();
+        let mut met = HashSet::new();
+        let mut people: Vec<LastActive> = Vec::new();
+        let mut read = 0;
+        let mut stmt = self.conn.prepare(sql)?;
+        let mut rows = stmt.query(params![NEWEST as i64, first])?;
+        let mut enough = false;
+        while let Some(row) = rows.next()? {
+            read += 1;
+            let ts = row.get::<_, i64>(2)? as u64;
+            // Those of the same time are put in order by name below.
+            if people.len() >= limit && people.last().is_none_or(|last| ts < last.ts) {
+                enough = true;
+                break;
+            }
+            let room_id: String = row.get(1)?;
+            let user_id: String = row.get(0)?;
+            if wanted.contains(room_id.as_str()) && met.insert(user_id.clone()) {
+                people.push(LastActive {
+                    user_id,
+                    room_id,
+                    ts,
+                });
+            }
+        }
+        if !enough && read == NEWEST {
+            return Ok(None);
+        }
+        people.sort_by(|a, b| (b.ts, &a.user_id).cmp(&(a.ts, &b.user_id)));
+        people.truncate(limit);
+        Ok(Some(people))
+    }
+
     /// See [`Op::People`]. The room is that of the latest: SQLite takes a
     /// bare column from the row `MAX` picked.
     fn people(
@@ -1920,6 +1985,11 @@ impl Index {
         rooms: &[String],
         limit: Option<u32>,
     ) -> Result<Vec<LastActive>> {
+        if let Some(limit) = limit
+            && let Some(people) = self.people_among_newest(kind, rooms, limit as usize)?
+        {
+            return Ok(people);
+        }
         let sql = match kind {
             _ if rooms.is_empty() => return Ok(Vec::new()),
             SuggestKind::Domains => return Ok(Vec::new()),
@@ -2059,6 +2129,10 @@ fn parse_cursor(cursor: &str) -> Option<(u64, i64)> {
     let (ts, id) = rest.split_once(':')?;
     Some((ts.parse().ok()?, id.parse().ok()?))
 }
+
+/// How many of the newest messages are looked through for who was active
+/// last, before all of them are.
+const NEWEST: usize = 2_000;
 
 /// The bits of a message id below its timestamp: room for 4096 messages
 /// in the same millisecond before one takes the next millisecond's.

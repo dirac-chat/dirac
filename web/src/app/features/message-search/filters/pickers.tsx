@@ -1,7 +1,6 @@
 import React, { ReactNode, useMemo, useState } from 'react';
 import { Icon, IconSrc, Icons } from 'folds';
 import { useAccount, useStreamItems, useStreamValue } from '../../../../backend/hooks';
-import type { Member } from '../../../../backend/protocol.gen';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
 import { useMembers } from '../../../hooks/useMembers';
 import { useRoomList } from '../../../hooks/useRooms';
@@ -15,10 +14,18 @@ import {
   Picker,
   PickerTrigger,
   useChoice,
+  useInSight,
 } from './PickBox';
 import { PersonPicture, RoomPicture } from './pictures';
 import { Choice, matching, peopleGroups, siteGroups } from './pickOrder';
-import { PeopleKind, usePickPeople, useSteadyOrder, useSuggestions } from './usePickPeople';
+import {
+  Beside,
+  PeopleKind,
+  usePickPeople,
+  useSteadyOrder,
+  useSuggestions,
+  useSuggestionsReady,
+} from './usePickPeople';
 import * as css from './pick.css';
 
 type Choosing = ReturnType<typeof useChoice>;
@@ -31,8 +38,6 @@ type ManyProps = {
 };
 type Many = Omit<ManyProps, 'title' | 'children'>;
 
-/** Whose members a box offers beside what the backend suggests, while it is open. */
-export type Beside = { roomId?: string; members: readonly Member[]; complete: boolean };
 const NOBODY: Beside = { members: [], complete: false };
 
 function MembersOf({
@@ -65,17 +70,15 @@ export const peopleRows = (
   asked: string,
   { chosen, top }: Choice,
   onPick: (userId: string) => void
-): PickRows[] => {
-  // Until it is known who was active, the list would show in another order.
-  if (people.waiting && !asked.trim()) return [];
-  return peopleGroups({
+): PickRows[] =>
+  peopleGroups({
     asked,
     top: top.map(people.personOf),
     // "Mentions you" is a filter of its own.
     you: kind === 'mentioned' ? undefined : people.you,
-    lately: people.lately,
-    room: people.room,
+    runs: people.runs,
     roomName: people.roomName,
+    named: people.named,
     more: people.more,
   }).map(({ heading, items }) => ({
     heading,
@@ -89,7 +92,6 @@ export const peopleRows = (
       onPick: () => onPick(person.userId),
     })),
   }));
-};
 
 function WithChoice({
   children,
@@ -129,7 +131,8 @@ function PeopleBox({
   onClose,
 }: BoxProps & { title: string; kind: PeopleKind; scope: string[]; beside: Beside }) {
   const [asked, setAsked] = useState('');
-  const people = usePickPeople(kind, scope, asked, beside.roomId, beside.members, beside.complete);
+  const [list, inSight] = useInSight();
+  const people = usePickPeople(kind, scope, asked, beside, inSight, choice.top);
   return (
     <PickFrame
       title={title}
@@ -145,12 +148,14 @@ function PeopleBox({
       }
     >
       <PickList
+        list={list}
         groups={peopleRows(people, kind, asked, choice, (userId) => {
           choice.pick(userId, !!asked.trim());
           setAsked('');
         })}
         nothing="Nobody found"
         loading={people.waiting || people.looking}
+        coming={people.coming}
         failed={people.failed ? 'Some people may be missing.' : undefined}
       />
     </PickFrame>
@@ -159,6 +164,7 @@ function PeopleBox({
 
 const peoplePicker = (title: string, kind: PeopleKind) =>
   function PeoplePicker({ scope, ...many }: Many & { scope: string[] }) {
+    useSuggestionsReady(kind, scope);
     return (
       <ManyPicker title={title} {...many}>
         {(choice, close) => (
@@ -188,7 +194,7 @@ function SiteBox({ scope, choice, onClose }: BoxProps & { scope: string[] }) {
     useMemo(() => [...new Set([...(known ?? []), ...(more ?? [])])], [known, more]),
     (site) => site
   );
-  const looking = !!asked.trim() && (typed.words !== asked.trim() || !typed.ready);
+  const looking = !!asked.trim() && (typed.words !== asked.trim() || typed.reading);
   return (
     <PickFrame
       title={FILTER_NAMES.domains}
@@ -229,6 +235,7 @@ function SiteBox({ scope, choice, onClose }: BoxProps & { scope: string[] }) {
 }
 
 export function SitePicker({ scope, ...many }: Many & { scope: string[] }) {
+  useSuggestionsReady('domains', scope);
   return (
     <ManyPicker title={FILTER_NAMES.domains} {...many}>
       {(choice, close) => <SiteBox {...{ scope, choice }} onClose={close} />}
