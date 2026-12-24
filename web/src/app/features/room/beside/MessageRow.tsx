@@ -86,11 +86,8 @@ export function MessageRow({
   const member = useMember(roomId, sender);
   const portrait = useLastKnownPortrait(roomId, item?.sender, member, item?.ts);
   const look = item ? renderer.senderLook(sender) : undefined;
-  const nameColor = useNameColor(
-    look,
-    namePictureUrl(member, item?.senderProfile, portrait),
-    !!item
-  );
+  const picture = namePictureUrl(member, item?.senderProfile, portrait);
+  const nameColor = useNameColor(look, picture, !!item);
 
   // A message in a thread opens in it; so does the one a thread starts at.
   const open = () => onOpen(item?.threadRoot ?? (item?.threadSummary ? eventId : undefined));
@@ -135,7 +132,7 @@ export function MessageRow({
             <Avatar size="300">
               <UserAvatar
                 userId={sender}
-                src={mediaUrl(item.senderProfile?.avatarUrl ?? member?.avatarUrl, 48)}
+                src={mediaUrl(picture, 48)}
                 alt={name}
                 renderFallback={() => <Icon size="200" src={Icons.User} filled />}
               />
