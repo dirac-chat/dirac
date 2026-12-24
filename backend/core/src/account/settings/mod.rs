@@ -8,6 +8,8 @@
 //! key every verified device of the account derives for itself (`seal`).
 
 mod doc;
+#[cfg(not(target_family = "wasm"))]
+mod encrypted_previews;
 mod keeper;
 mod seal;
 #[cfg(test)]
@@ -15,7 +17,10 @@ mod tests;
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
     time::Duration,
 };
 
@@ -46,6 +51,8 @@ use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc};
 
+#[cfg(not(target_family = "wasm"))]
+pub(super) use self::encrypted_previews::EncryptedPreviews;
 use self::{
     doc::{Doc, Kind},
     keeper::{Failure, Keeper, Read, Record},
@@ -177,6 +184,8 @@ pub(crate) struct Settings {
     sealed: Mutex<(u64, Option<String>)>,
     /// The print of each event as it was said last.
     said: Mutex<BTreeMap<Kind, u64>>,
+    /// How many events a sync brought that are not taken in yet.
+    arriving: Arc<AtomicUsize>,
     /// Held from the reading of the key to what follows from it, so that
     /// the last word on it is the latest one.
     opening: tokio::sync::Mutex<()>,
@@ -216,6 +225,7 @@ impl Settings {
             keeper: Mutex::new(keeper),
             sealed: Mutex::default(),
             said: Mutex::default(),
+            arriving: Arc::default(),
             opening: tokio::sync::Mutex::default(),
             changed: Notify::new(),
             host,
@@ -342,14 +352,16 @@ pub(super) struct Listening {
     _handlers: [EventHandlerDropGuard; 2],
 }
 
-pub(super) fn listen(client: &Client) -> Listening {
+pub(super) fn listen(client: &Client, settings: &Settings) -> Listening {
     let (arrived, arrivals) = mpsc::unbounded_channel();
+    let arriving = settings.arriving.clone();
     // Raw: only the settings' own events are parsed for this.
     let handle = client.add_event_handler(move |raw: Raw<AnyGlobalAccountDataEvent>| {
         let event_type = raw.get_field::<String>("type").ok().flatten();
         if let Some(kind) = event_type.as_deref().and_then(Kind::from_type)
             && let Ok(Some(content)) = raw.get_field::<Box<RawValue>>("content")
         {
+            arriving.fetch_add(1, SeqCst);
             let _ = arrived.send((kind, content.get().to_owned()));
         }
         async {}
@@ -457,6 +469,7 @@ pub(super) async fn run(active: Arc<Active>, listening: Listening) {
             biased;
             Some((kind, content)) = arrivals.recv() => {
                 active.take_setting(kind, content, true).await;
+                settings.arriving.fetch_sub(1, SeqCst);
             }
             Some(()) = trust.next() => active.open_private_settings().await,
             Some((kind, doc, result)) = writes.next() => {

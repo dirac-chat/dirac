@@ -23,7 +23,7 @@ use matrix_sdk::{
     media::{MediaFormat, MediaThumbnailSettings},
     notification_settings::RoomNotificationMode,
     ruma::{
-        OwnedEventId, OwnedRoomId, OwnedUserId, UInt,
+        OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             room::{
@@ -48,6 +48,7 @@ use super::{
     prefetch_links::{
         preview_day, preview_flight_key, preview_image_plan, preview_store_key, urls_of_message,
     },
+    settings::EncryptedPreviews,
 };
 use crate::util::in_own_task;
 use crate::{
@@ -213,6 +214,30 @@ enum Fetched {
     Strained(Outcome),
 }
 
+/// Which links may be looked up before anyone reads the message. It holds no
+/// client, as `Ears`.
+#[derive(Clone)]
+struct LinkRules {
+    service: Arc<Service>,
+    account: String,
+    encrypted_previews: EncryptedPreviews,
+}
+
+impl LinkRules {
+    /// What a page said last holds while none is open, and a page may keep
+    /// settings of its own: in an encrypted room the account's have to allow
+    /// it too.
+    fn allow(&self, room_id: &RoomId, sender: &UserId, encrypted_room: bool) -> bool {
+        (!encrypted_room || self.encrypted_previews.are_on())
+            && self.service.link_preview_allowed(
+                &self.account,
+                room_id.as_str(),
+                sender.as_str(),
+                encrypted_room,
+            )
+    }
+}
+
 /// Runs the pre-fetch of `active` for as long as the account runs.
 pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
     let client = active.client.clone();
@@ -222,9 +247,15 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
     let account = me.to_string();
     let homeserver = service.homeserver(client.homeserver().as_str());
     let (heard, mut hearing) = mpsc::unbounded_channel();
+    let links = LinkRules {
+        service: service.clone(),
+        account: account.clone(),
+        encrypted_previews: active.settings.encrypted_previews(),
+    };
     let ears = Ears {
         service: service.clone(),
         account: account.clone(),
+        links: links.clone(),
         me: Some(me),
         heard,
         waiting: Arc::default(),
@@ -288,6 +319,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
             start(
                 &active,
                 &service,
+                &links,
                 &homeserver,
                 &mut thumbs,
                 &mut full,
@@ -397,7 +429,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                 finish(
                     &service,
                     &homeserver,
-                    &account,
+                    &links,
                     job,
                     fetched,
                     &mut thumbs,
@@ -452,12 +484,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                     else {
                         return true;
                     };
-                    let allowed = service.link_preview_allowed(
-                        &account,
-                        job.room_id.as_str(),
-                        job.sender.as_str(),
-                        *encrypted_room,
-                    );
+                    let allowed = links.allow(&job.room_id, &job.sender, *encrypted_room);
                     if !allowed {
                         queued_previews.remove(store_key);
                     }
@@ -587,6 +614,7 @@ async fn blocking<T: Send + 'static>(
 fn start(
     active: &Arc<Active>,
     service: &Arc<Service>,
+    links: &LinkRules,
     homeserver: &Arc<Homeserver>,
     thumbs: &mut Vec<Job>,
     full: &mut Vec<Job>,
@@ -612,12 +640,7 @@ fn start(
             encrypted_room,
             ..
         } = &job.kind
-            && !service.link_preview_allowed(
-                active.user_id.as_str(),
-                job.room_id.as_str(),
-                job.sender.as_str(),
-                *encrypted_room,
-            )
+            && !links.allow(&job.room_id, &job.sender, *encrypted_room)
         {
             queued_previews.remove(store_key);
             continue;
@@ -804,7 +827,7 @@ fn judge_preview(error: &dirac_protocol::BackendError) -> Fetched {
 async fn finish(
     service: &Arc<Service>,
     homeserver: &Arc<Homeserver>,
-    account: &str,
+    links: &LinkRules,
     mut job: Job,
     fetched: Fetched,
     thumbs: &mut Vec<Job>,
@@ -812,6 +835,7 @@ async fn finish(
     queued_previews: &mut HashSet<String>,
     refused_previews: &mut Recent<String>,
 ) {
+    let account = links.account.as_str();
     match fetched {
         Fetched::Body(body) => {
             service.record(homeserver, Outcome::Answered);
@@ -856,12 +880,7 @@ async fn finish(
                     } => {
                         let settings = service.settings();
                         if settings.enabled
-                            && service.link_preview_allowed(
-                                account,
-                                job.room_id.as_str(),
-                                job.sender.as_str(),
-                                *encrypted_room,
-                            )
+                            && links.allow(&job.room_id, &job.sender, *encrypted_room)
                             && let Some(bytes) = body_for_plan
                             && let Ok(answer) =
                                 crate::util::from_json_slice::<serde_json::Value>(&bytes)
@@ -967,10 +986,10 @@ impl Drop for Held {
 async fn message_heard(
     event: &OriginalSyncRoomMessageEvent,
     room: &Room,
-    service: &Service,
-    account: &str,
+    links: &LinkRules,
     me: Option<&OwnedUserId>,
 ) -> Vec<Job> {
+    let (service, account) = (&links.service, links.account.as_str());
     let settings = service.settings();
     if !settings.enabled || Some(&event.sender) == me {
         return Vec::new();
@@ -1022,12 +1041,7 @@ async fn message_heard(
         EncryptionState::Unknown => None,
     };
     if let Some(encrypted_room) = encrypted_room
-        && service.link_preview_allowed(
-            account,
-            room.room_id().as_str(),
-            event.sender.as_str(),
-            encrypted_room,
-        )
+        && links.allow(room.room_id(), &event.sender, encrypted_room)
     {
         let day = preview_day(base.event_ts);
         for url in urls_of_message(&event.content) {
@@ -1078,6 +1092,7 @@ async fn sticker_heard(
 struct Ears {
     service: Arc<Service>,
     account: String,
+    links: LinkRules,
     me: Option<OwnedUserId>,
     heard: mpsc::UnboundedSender<Heard>,
     /// Events waiting for their key (`Held`).
@@ -1102,7 +1117,7 @@ impl Ears {
     }
 
     async fn message(&self, event: &OriginalSyncRoomMessageEvent, room: &Room) -> Vec<Job> {
-        message_heard(event, room, &self.service, &self.account, self.me.as_ref()).await
+        message_heard(event, room, &self.links, self.me.as_ref()).await
     }
 
     async fn sticker(&self, event: &OriginalSyncStickerEvent, room: &Room) -> Vec<Job> {

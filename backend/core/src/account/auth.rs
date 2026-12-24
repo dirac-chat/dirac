@@ -4021,7 +4021,7 @@ impl Inner {
         active.queue_gate.waits.hold_only(queued.held_by);
         // Before sync starts, so that no journal it brings is missed.
         let emoji = super::emoji::listen(&active, snapshot).await;
-        let settings = super::settings::listen(&client);
+        let settings = super::settings::listen(&client, &active.settings);
 
         self.update_summary(|s| {
             s.user_id = Some(user_id.to_string());

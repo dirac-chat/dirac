@@ -7,6 +7,7 @@
 //! without SQLCipher); its files are sealed, but in the test of a host
 //! without a store key.
 
+use super::settings::{Device, private_has, reset_identity};
 use super::tokio;
 use super::*;
 
@@ -1765,7 +1766,10 @@ async fn the_pages_slow_requests_do_not_hold_the_prefetch() {
 /// the preview and its pictures, and 429 backoff is honored.
 #[tokio::test(flavor = "multi_thread")]
 async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
-    use dirac_protocol::prefetch::PrefetchLinkPreviews;
+    use dirac_protocol::{
+        prefetch::PrefetchLinkPreviews,
+        settings::{SetSettingsParams, SettingChange},
+    };
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1843,6 +1847,10 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
     let forbidden_spoiler_url = "https://example.org/never/spoilered";
     let forbidden_quoted_url = "https://example.org/never/quoted";
     let retry_url = "https://example.org/rate-limited/one";
+    let unchosen_url = "https://example.org/never/nobody-chose";
+    let turned_off_url = "https://example.org/never/turned-off-elsewhere";
+    let alone_url = "https://example.org/secret/no-page";
+    let last_url = "https://example.org/articles/last";
 
     let previews: HashMap<String, Value> = HashMap::from([
         (
@@ -1887,6 +1895,8 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
                 "og:image:height": 300,
             }),
         ),
+        (alone_url.to_owned(), json!({ "og:title": "No page" })),
+        (last_url.to_owned(), json!({ "og:title": "Last" })),
         (
             retry_url.to_owned(),
             json!({
@@ -1961,7 +1971,8 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
     let dir = data_dir("prefetch-links");
     let (backend, _host, service) = start_prefetching(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &proxy.url, &accounts[PREFETCH_ACCOUNTS.start + 4]).await;
+    let me_account = &accounts[PREFETCH_ACCOUNTS.start + 4];
+    let me = login(&mut ui, &proxy.url, me_account).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
 
     let plain_room = joined_from_invitation(
@@ -2295,7 +2306,8 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
     );
 
     // 6. Encrypted previews enabled: link in encrypted room IS pre-fetched and
-    //    served from cache with zero extra hits.
+    //    served from cache with zero extra hits. What the page says is not
+    //    enough: the account's settings have to say so too.
     ui.request::<p::PrefetchSetLinkPreviews>(
         Some(&me),
         PrefetchLinkPreviews {
@@ -2305,6 +2317,40 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
             excluded_senders: vec![],
         },
     )
+    .await;
+    let recovery_key = reset_identity(&mut ui, &me, &me_account.password).await;
+    let settings = ui.subscribe::<p::SettingsStream>(Some(&me), Empty {}).await;
+    let choose = |on: Value| SetSettingsParams {
+        changes: vec![SettingChange {
+            key: "encryptedPreviews".to_owned(),
+            value: on,
+            age: 0,
+        }],
+        later: false,
+    };
+    ui.request::<p::SettingsSet>(Some(&me), choose(Value::Null))
+        .await;
+    ui.wait(settings, "nobody chose previews", |now| {
+        let private = &now.value["accountPrivate"];
+        (private["values"]["encryptedPreviews"].is_null() && private["locked"].is_null())
+            .then_some(())
+    })
+    .await;
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &secret_room,
+                json!({ "msgtype": "m.text", "body": format!("early {unchosen_url}") }),
+            ),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    ui.request::<p::SettingsSet>(Some(&me), choose(json!(true)))
+        .await;
+    ui.wait(settings, "previews are on in the account", |now| {
+        private_has(&now.value, &[("encryptedPreviews", true)]).then_some(())
+    })
     .await;
     sender_ui
         .request::<p::TimelineSend>(
@@ -2413,13 +2459,47 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
     })
     .await;
 
+    // 9. No page is open. What it said last goes on, and another device turns
+    //    the previews in encrypted rooms off.
+    drop(ui);
+    let mut elsewhere = Device::new("prefetch-links-elsewhere", &homeserver, me_account).await;
+    elsewhere.recover(&recovery_key).await;
+    elsewhere
+        .until("the other device reads the choice", |now| {
+            private_has(now, &[("encryptedPreviews", true)])
+        })
+        .await;
+    let was_asked = |url: &str| preview_hits.lock().unwrap().iter().any(|hit| hit == url);
+    let mut write = async |room: &String, url: &str| {
+        let content = json!({ "msgtype": "m.text", "body": format!("alone {url}") });
+        sender_ui
+            .request::<p::TimelineSend>(Some(&sender), send(room, content))
+            .await;
+    };
+    write(&secret_room, alone_url).await;
+    until_stored("a link while no page is open", || was_asked(alone_url)).await;
+    elsewhere.set(&[("encryptedPreviews", json!(false))]).await;
+    elsewhere
+        .until("the previews are off in the account", |now| {
+            private_has(now, &[("encryptedPreviews", false)])
+        })
+        .await;
+    write(&secret_room, turned_off_url).await;
+    write(&plain_room, last_url).await;
+    until_stored("a link in an open room after it", || was_asked(last_url)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!was_asked(turned_off_url), "turned off on another device");
+    assert!(!was_asked(unchosen_url), "nobody chose it");
+
     let total_previews = preview_hits.lock().unwrap().len();
     let total_media = media_hits.load(Ordering::Relaxed);
     eprintln!(
         "MEASURE link previews: {total_previews} /preview_url calls (incl 1 retry), {total_media} media calls"
     );
 
-    drop(ui);
+    let elsewhere_dir = elsewhere.dir.clone();
+    drop(elsewhere);
+    let _ = std::fs::remove_dir_all(elsewhere_dir);
     backend.shutdown().await;
     drop(proxy);
 }

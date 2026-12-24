@@ -332,8 +332,10 @@ impl Service {
             .unwrap_or_default()
     }
 
-    /// Whether `account` may ask the homeserver about a link sent by `sender`
-    /// in a room whose encryption is known to be `encrypted_room`.
+    /// Whether, by what the UI reported last, `account` may ask the homeserver
+    /// about a link sent by `sender` in a room whose encryption is known to be
+    /// `encrypted_room`. The account's own settings have a say as well
+    /// (`account::prefetch`).
     pub fn link_preview_allowed(
         &self,
         account: &str,

@@ -17,7 +17,7 @@ const PRIVATE_ACCOUNT: usize = 96;
 const PREFERENCES: &str = "chat.dirac.preferences";
 
 /// One device of the account, behind a proxy that counts its requests.
-struct Device {
+pub(super) struct Device {
     ui: Ui,
     account: String,
     settings: u32,
@@ -25,11 +25,11 @@ struct Device {
     /// Its connections drop.
     away: Arc<AtomicBool>,
     _backend: Backend,
-    dir: std::path::PathBuf,
+    pub(super) dir: std::path::PathBuf,
 }
 
 impl Device {
-    async fn new(name: &str, homeserver: &str, account: &TestAccount) -> Self {
+    pub(super) async fn new(name: &str, homeserver: &str, account: &TestAccount) -> Self {
         let away = Arc::new(AtomicBool::new(false));
         let gone = away.clone();
         let proxy = Proxy::start(homeserver, move |_| match gone.load(SeqCst) {
@@ -59,7 +59,7 @@ impl Device {
         }
     }
 
-    async fn set(&mut self, changes: &[(&str, Value)]) {
+    pub(super) async fn set(&mut self, changes: &[(&str, Value)]) {
         let changes = changes
             .iter()
             .map(|(key, value)| SettingChange {
@@ -122,7 +122,7 @@ impl Device {
     }
 
     /// Waits until the settings are as `wanted` says.
-    async fn until(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) {
+    pub(super) async fn until(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) {
         let what = format!("{what} on {}", self.dir.display());
         self.ui
             .wait(self.settings, &what, |settings| {
@@ -131,22 +131,11 @@ impl Device {
             .await;
     }
 
-    /// Resets the account's encryption identity here, as the user does.
     async fn reset_identity(&mut self, password: &str) -> String {
-        let account = self.account.clone();
-        let (key, _) = answer_passwords::<p::CryptoResetIdentity>(
-            &mut self.ui,
-            &account,
-            ResetIdentityParams::default(),
-            &[password],
-        )
-        .await
-        .expect("the reset with the password");
-        keep_key(&mut self.ui, &account, &key).await;
-        key.recovery_key
+        reset_identity(&mut self.ui, &self.account, password).await
     }
 
-    async fn recover(&mut self, key: &str) {
+    pub(super) async fn recover(&mut self, key: &str) {
         let account = self.account.clone();
         let key = key.to_owned();
         self.ui
@@ -158,6 +147,21 @@ impl Device {
         self.proxy
             .count_all(&["PUT ", &format!("/account_data/{PREFERENCES}")])
     }
+}
+
+/// Resets the account's encryption identity on this device, as the user does,
+/// and gives the new recovery key.
+pub(super) async fn reset_identity(ui: &mut Ui, account: &str, password: &str) -> String {
+    let (key, _) = answer_passwords::<p::CryptoResetIdentity>(
+        ui,
+        account,
+        ResetIdentityParams::default(),
+        &[password],
+    )
+    .await
+    .expect("the reset with the password");
+    keep_key(ui, account, &key).await;
+    key.recovery_key
 }
 
 fn now() -> u64 {
@@ -281,7 +285,7 @@ async fn settings_follow_the_account_to_every_device() {
 
 /// Whether nothing of the encrypted settings waits or is locked, and they
 /// say `wanted`.
-fn private_has(settings: &Value, wanted: &[(&str, bool)]) -> bool {
+pub(super) fn private_has(settings: &Value, wanted: &[(&str, bool)]) -> bool {
     let part = &settings["accountPrivate"];
     part["waiting"] == false
         && part["locked"].is_null()
