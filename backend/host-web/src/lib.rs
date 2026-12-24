@@ -1018,11 +1018,14 @@ impl Worker {
     }
 
     /// Stops the backend, for a newer version of the app to take over: an
-    /// account stops syncing and lets go of its stores, the hub stops
-    /// answering. Every tab's streams end. Once this returns, which the
-    /// worker waits for before it lets go of its lock, nothing this worker
-    /// still has under way (a logout on a slow homeserver, a registry
-    /// change) writes or deletes anything.
+    /// account stops syncing, sending and answering and lets go of its
+    /// stores, the hub stops answering. Every tab's streams end. Once this
+    /// returns, which the worker waits for before it lets go of its lock,
+    /// nothing this worker still has under way (a logout on a slow
+    /// homeserver, a registry change) writes or deletes any of the host's
+    /// records (`WebHost::fence`), nor the account's stores, where all of it
+    /// ended in the time it is given (`AccountBackend::shutdown`). What did
+    /// not is cut off, so that a request nothing answers keeps no tab waiting.
     pub async fn shutdown(&self) {
         for (_, connection) in self.connections.borrow_mut().drain() {
             connection.close();
