@@ -54,6 +54,7 @@ import { PopOut } from '../../components/popout';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
 import { useAccount } from '../../../backend/hooks';
 import { Member, RoomDetails } from '../../../backend/protocol.gen';
+import { useDepartedMembers } from '../../hooks/useDepartedMembers';
 import { memberName, useMembers, useMembersKnown } from '../../hooks/useMembers';
 import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useRoomSummary } from '../../hooks/useRooms';
@@ -235,6 +236,7 @@ function MemberList({
   const [filterIndex, setFilterIndex] = useState(0);
   const filter = MEMBER_FILTERS[filterIndex] ?? MEMBER_FILTERS[0];
   const order = MEMBER_ORDERS[orderIndex] ?? MEMBER_ORDERS[0];
+  const fetchingDeparted = useDepartedMembers(roomId, !!filter.departed);
 
   const sortedMembers = useMemo(
     () => members.filter(filter.matches).sort(order.compare),
@@ -659,7 +661,7 @@ function MemberList({
             </IconButton>
           </ScrollTopContainer>
 
-          {!fetchingMembers && !result && listItems.length === 0 && (
+          {!fetchingMembers && !fetchingDeparted && !result && listItems.length === 0 && (
             <Text style={{ padding: config.space.S300 }} align="Center">
               {`No "${filter.name}" Members`}
             </Text>
@@ -716,7 +718,7 @@ function MemberList({
             </div>
           </Box>
 
-          {fetchingMembers && (
+          {(fetchingMembers || (fetchingDeparted && listItems.length === 0)) && (
             <Box justifyContent="Center">
               <Spinner />
             </Box>

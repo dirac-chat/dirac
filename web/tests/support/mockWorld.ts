@@ -1135,6 +1135,7 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   backend.handle('timeline.paginate', () => ({ reachedEnd: true }));
   backend.handle('threads.more', () => ({ reachedEnd: true }));
   backend.handle('room.prepareToEncrypt', () => true);
+  backend.handle('room.loadDeparted', () => null);
   backend.handle('room.via', () => ['example.org', 'example.net']);
   backend.handle('room.mentionNames', () => []);
   backend.handle('user.namesShared', (params) => namesShared(params));

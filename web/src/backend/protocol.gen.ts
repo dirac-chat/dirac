@@ -4157,6 +4157,7 @@ export interface Commands {
   'room.setTyping': { params: TypingParams; result: null };
   'room.dropTyping': { params: RoomParams; result: null };
   'room.prepareToEncrypt': { params: RoomParams; result: boolean };
+  'room.loadDeparted': { params: RoomParams; result: null };
   'room.via': { params: RoomParams; result: Array<string> };
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
   'room.markRead': { params: MarkRoomReadParams; result: null };
@@ -4361,6 +4362,7 @@ export const COMMANDS = {
   'room.setTyping': { scope: 'account' },
   'room.dropTyping': { scope: 'account' },
   'room.prepareToEncrypt': { scope: 'account' },
+  'room.loadDeparted': { scope: 'account' },
   'room.via': { scope: 'account' },
   'room.eventAt': { scope: 'account' },
   'room.markRead': { scope: 'account' },

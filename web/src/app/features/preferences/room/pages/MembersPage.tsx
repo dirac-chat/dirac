@@ -1,6 +1,7 @@
 import React, { MouseEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, Icons, Input, Spinner } from 'folds';
 import type { Member } from '../../../../../backend/protocol.gen';
+import { useDepartedMembers } from '../../../../hooks/useDepartedMembers';
 import { memberName, useMembers } from '../../../../hooks/useMembers';
 import { useSetting } from '../../../../state/preferences';
 import { useOpenPersonCard } from '../../../../state/personCard';
@@ -106,7 +107,8 @@ export function MembersPage() {
       foreign ? who : undefined
     );
 
-  const loading = !details?.membersLoaded;
+  const fetchingDeparted = useDepartedMembers(room.roomId, !!filter.departed);
+  const loading = !details?.membersLoaded || fetchingDeparted;
   const shown = firstOf(groups, count);
   const noteOf = (name: string, index: number): string | undefined => {
     if (!joined || query.trim()) {
