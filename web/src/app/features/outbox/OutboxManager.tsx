@@ -55,6 +55,7 @@ import { reloadStage } from '../../state/updateCarry';
 import type { TUploadContent } from '../../utils/matrix';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
+import { noticePlace } from '../../state/notices';
 import { useAppBackend } from '../../components/BackendLoader';
 import { directRetryDelay } from './directRetry';
 import { StagedAttachment, StagedFiles, stageAttachment } from './stagedFiles';
@@ -342,7 +343,10 @@ export function OutboxManager() {
         itemId: txnId,
       })
         .then(({ cancelled }) => {
-          if (!cancelled) pushNotice('Too late to cancel: the message was already being sent');
+          if (cancelled) return;
+          pushNotice('Too late to cancel: the message was already being sent', 'info', {
+            place: noticePlace(account, signIn, entry.roomId),
+          });
         })
         .catch((error) => console.error('[Outbox] Could not call a message back:', error));
     };

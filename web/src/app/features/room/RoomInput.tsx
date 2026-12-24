@@ -1221,7 +1221,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           const back =
             boxFreeRef.current(draftId) && jotaiStore.set(restoreDraftWordsAtom, draftId, typed);
           if (back) pushNotice(failure, 'error');
-          else pushNotice(`${failure}. You typed: ${words}`, 'error', true);
+          else pushNotice(`${failure}. You typed: ${words}`, 'error', { stays: true });
         });
         composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);

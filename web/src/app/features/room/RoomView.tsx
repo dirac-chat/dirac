@@ -6,6 +6,8 @@ import { ReactEditor } from 'slate-react';
 import { flushSync } from 'react-dom';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
+import { DownloadToasts } from './DownloadToasts';
+import { NoticeToasts } from './NoticeToasts';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { RoomTimeline, RoomTimelineHandle, TimelineLiveHandoff } from './RoomTimeline';
 import { MessageViewerProvider } from './message/MessageViewerRenderer';
@@ -140,6 +142,7 @@ export function RoomView({
 
   const permissions = useOwnPermissions(details);
   const canMessage = permissions.event('m.room.message');
+  const hasMessageBox = !room.tombstoned && (!details || canMessage);
 
   // The timeline shows the newest messages, or the surroundings of an event
   // that the newest messages do not reach back to.
@@ -449,12 +452,18 @@ export function RoomView({
           </Box>
           <Box shrink="No" direction="Column" data-testid="room-composer">
             <div style={{ padding: `0 ${config.space.S400}` }}>
+              {!hasMessageBox && (
+                <>
+                  <DownloadToasts alone />
+                  <NoticeToasts key={roomId} alone />
+                </>
+              )}
               {room.tombstoned && (
                 <RoomTombstone key={roomId} roomId={roomId} replacementRoomId={room.successor} />
               )}
               {/* Start the room's draft before permissions arrive. If posting is denied,
                   unmounting its editor saves the draft. */}
-              {!room.tombstoned && (!details || canMessage) && (
+              {hasMessageBox && (
                 <PanelErrorBoundary label="Message composer" variant="inline" resetKeys={[roomId]}>
                   <RoomInput
                     key={roomId}
@@ -480,7 +489,7 @@ export function RoomView({
                   />
                 </PanelErrorBoundary>
               )}
-              {!room.tombstoned && details && !canMessage && (
+              {!room.tombstoned && !hasMessageBox && (
                 <RoomInputPlaceholder
                   style={{ padding: config.space.S200 }}
                   alignItems="Center"

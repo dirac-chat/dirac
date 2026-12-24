@@ -71,7 +71,8 @@ function DownloadToastBar({
   );
 }
 
-export function DownloadToasts() {
+/** The downloads, above the message box or, `alone`, above what is in its place. */
+export function DownloadToasts({ alone }: { alone?: boolean }) {
   const [tasks, setTasks] = useAtom(downloadTasksAtom);
 
   const handleDismiss = useCallback(
@@ -87,7 +88,7 @@ export function DownloadToasts() {
     // Only the download that ended is announced, not the others again.
     <Announced aria-atomic={false}>
       {tasks.length > 0 && (
-        <div className={css.DownloadToasts}>
+        <div className={alone ? css.ToastsAlone : css.DownloadToasts}>
           {tasks.map((task) => (
             <DownloadToastBar key={task.id} task={task} onDismiss={handleDismiss} />
           ))}

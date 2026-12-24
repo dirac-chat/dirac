@@ -167,6 +167,7 @@ import { OwnReads, onlyOwnSince } from './ownReads';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
+import { NoticeStatus } from '../../state/notices';
 import { failureText } from '../../utils/failureText';
 import { wasCancelled } from '../../utils/quietRetry';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
@@ -3329,6 +3330,21 @@ export function RoomTimeline({
     },
     [store, viewDraftKey, eventId, onEdit, pushNotice]
   );
+  /** The edit cannot go on: its words are the user's to use otherwise. */
+  const giveUpEdit = useCallback(
+    (kept: IEditDraft, why: string, noticeStatus?: NoticeStatus) => {
+      forgetEdit(store, viewDraftKey, kept);
+      const textAtom = roomIdToMsgDraftAtomFamily(viewDraftKey);
+      let told = why;
+      if (wordsToMessageBox(store, textAtom, editor, kept.text)) {
+        told += hasMessageBox
+          ? ' Your text is now in the message box.'
+          : ' Your text is in your draft.';
+      }
+      pushNotice(told, noticeStatus);
+    },
+    [store, viewDraftKey, editor, hasMessageBox, pushNotice]
+  );
   useLayoutEffect(() => {
     if (status !== 'ready') return;
     // Another address closes the edit, also where the messages stay the same.
@@ -3339,14 +3355,7 @@ export function RoomTimeline({
     // The editor of the view before this one has kept its words just now.
     const [keptEdit] = store.get(editDraftsAtom).slice(-1);
     if (editId || !keptEdit) return;
-    /** The edit cannot go on: its words are the user's to use otherwise. */
-    const giveUp = (why: string) => {
-      forgetEdit(store, viewDraftKey, keptEdit);
-      const textAtom = roomIdToMsgDraftAtomFamily(viewDraftKey);
-      if (!wordsToMessageBox(store, textAtom, editor, keptEdit.text)) pushNotice(why);
-      else if (hasMessageBox) pushNotice(`${why} Your text is now in the message box.`);
-      else pushNotice(`${why} Your text is in your draft.`);
-    };
+    const giveUp = (why: string) => giveUpEdit(keptEdit, why);
     // The line is there unless the edit opens.
     setEditWaits(true);
     const asked =
@@ -3399,9 +3408,9 @@ export function RoomTimeline({
     items,
     editDrafts,
     editDraftsAtom,
+    giveUpEdit,
     openKeptEdit,
     params,
-    pushNotice,
     status,
     store,
     viewDraftKey,
@@ -3485,12 +3494,10 @@ export function RoomTimeline({
   useEffect(() => {
     if (live || status !== 'ended') return;
     if (streamError && !wasCancelled(streamError)) {
-      pushNotice(unreachableText(streamError), 'error');
       const lost = store.get(editDraftsAtom).find((kept) => kept.eventId === focusedEventId);
       if (lost && isGone(streamError)) {
-        forgetEdit(store, viewDraftKey, lost);
-        wordsToMessageBox(store, roomIdToMsgDraftAtomFamily(viewDraftKey), editor, lost.text);
-      }
+        giveUpEdit(lost, 'The original message is no longer available.', 'error');
+      } else pushNotice(unreachableText(streamError), 'error');
     }
     onJump(undefined);
   }, [
@@ -3501,9 +3508,8 @@ export function RoomTimeline({
     pushNotice,
     editDraftsAtom,
     focusedEventId,
+    giveUpEdit,
     store,
-    viewDraftKey,
-    editor,
   ]);
 
   // A thread that cannot be opened is tried again by itself: told of once.
