@@ -149,7 +149,7 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
             <InfoCard
               variant="Critical"
               title="No Message Backup"
-              description="The keys of your encrypted messages are only on this device. Export them in Settings > Devices before logging out to avoid losing access to these messages."
+              description="The keys of your encrypted messages may be only on this device. Export them in Settings > Devices before logging out to avoid losing access to these messages."
             />
           )}
           {notice === 'keysNotSaved' && (

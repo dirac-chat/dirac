@@ -840,6 +840,9 @@ try {
     assert.equal(await notSaved.count(), 0);
     await change({ backupAvailable: false });
     await page.getByText('No Message Backup').waitFor();
+    // Another device may have them as well: nobody asked it.
+    const only = page.getByText('The keys of your encrypted messages may be only on this device.');
+    assert.equal(await only.count(), 1, 'what is not known is not claimed');
     await done();
   }
 
