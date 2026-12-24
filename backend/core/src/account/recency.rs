@@ -177,6 +177,8 @@ impl Record {
 /// The records read so far, and who is told of a change.
 pub(crate) struct Recency {
     records: Mutex<HashMap<OwnedRoomId, Record>>,
+    /// Taken after `records` where both are.
+    rooms: Mutex<Rooms>,
     changed: broadcast::Sender<OwnedRoomId>,
 }
 
@@ -184,30 +186,69 @@ impl Default for Recency {
     fn default() -> Self {
         Self {
             records: Mutex::new(HashMap::new()),
+            rooms: Default::default(),
             changed: broadcast::channel(64).0,
         }
     }
 }
 
-async fn stored_rooms(client: &Client) -> BTreeSet<OwnedRoomId> {
-    match client.state_store().get_custom_value(ROOMS_KEY).await {
-        Ok(Some(bytes)) => crate::util::from_json_slice(&bytes).unwrap_or_default(),
-        Ok(None) => BTreeSet::new(),
-        Err(error) => {
-            tracing::warn!(%error, "could not read the rooms of mention recency");
-            BTreeSet::new()
-        }
-    }
+/// The rooms that have a record: read from the store once, and written
+/// there once for all that a sync changed. An account in thousands of rooms
+/// has a long list, and a sync can bring hundreds of them.
+#[derive(Default)]
+struct Rooms {
+    /// `None` until the store gave it.
+    listed: Option<BTreeSet<OwnedRoomId>>,
+    /// Changed since it was written.
+    changed: bool,
+    #[cfg(test)]
+    reads: usize,
+    #[cfg(test)]
+    writes: usize,
 }
 
-async fn store_rooms(client: &Client, rooms: &BTreeSet<OwnedRoomId>) {
-    let bytes = serde_json::to_vec(rooms).unwrap_or_default();
-    if let Err(error) = client
-        .state_store()
-        .set_custom_value(ROOMS_KEY, bytes)
-        .await
-    {
-        tracing::warn!(%error, "could not write the rooms of mention recency");
+impl Rooms {
+    async fn read(&mut self, client: &Client) -> Option<&mut BTreeSet<OwnedRoomId>> {
+        if self.listed.is_none() {
+            #[cfg(test)]
+            {
+                self.reads += 1;
+            }
+            match client.state_store().get_custom_value(ROOMS_KEY).await {
+                Ok(stored) => {
+                    let rooms = stored.and_then(|bytes| crate::util::from_json_slice(&bytes).ok());
+                    self.listed = Some(rooms.unwrap_or_default());
+                }
+                // Not known, and so not written over either.
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the rooms of mention recency");
+                }
+            }
+        }
+        self.listed.as_mut()
+    }
+
+    /// Writes the list if it changed. One that could not be written is
+    /// written with the next change.
+    async fn write(&mut self, client: &Client) {
+        let Some(listed) = self.listed.as_ref().filter(|_| self.changed) else {
+            return;
+        };
+        #[cfg(test)]
+        {
+            self.writes += 1;
+        }
+        let bytes = serde_json::to_vec(listed).unwrap_or_default();
+        match client
+            .state_store()
+            .set_custom_value(ROOMS_KEY, bytes)
+            .await
+        {
+            Ok(_) => self.changed = false,
+            Err(error) => {
+                tracing::warn!(%error, "could not write the rooms of mention recency");
+            }
+        }
     }
 }
 
@@ -236,7 +277,8 @@ fn gone(client: &Client, room_id: &RoomId) -> bool {
 impl Active {
     /// Changes a room's record with `change`, reading it from the store
     /// first if this run has not; writes and announces it if `change` says
-    /// it changed.
+    /// it changed. The list of rooms is written by whoever calls this, once
+    /// (`Rooms::write`).
     async fn change_recency(
         &self,
         room_id: &RoomId,
@@ -262,13 +304,20 @@ impl Active {
         {
             tracing::warn!(room = %room_id, %error, "could not write the mention recency");
         }
-        let mut rooms = stored_rooms(&self.client).await;
-        if rooms.insert(room_id.to_owned()) {
-            store_rooms(&self.client, &rooms).await;
-        }
+        let mut rooms = self.recency.rooms.lock().await;
+        let added = rooms
+            .read(&self.client)
+            .await
+            .is_some_and(|listed| !listed.contains(room_id) && listed.insert(room_id.to_owned()));
+        rooms.changed |= added;
+        drop(rooms);
         drop(records);
         let _ = self.recency.changed.send(room_id.to_owned());
         record
+    }
+
+    async fn write_recency_rooms(&self) {
+        self.recency.rooms.lock().await.write(&self.client).await;
     }
 
     /// Adds what events of a room say to its record.
@@ -282,12 +331,11 @@ impl Active {
         .await;
     }
 
-    /// Removes a room's record.
-    pub(crate) async fn forget_recency(&self, room_id: &RoomId) {
+    /// Removes a room's record; the list of rooms is written by whoever
+    /// calls this, as in `change_recency`.
+    async fn forget_recency(&self, room_id: &RoomId) {
         let mut records = self.recency.records.lock().await;
         records.remove(room_id);
-        let mut rooms = stored_rooms(&self.client).await;
-        let listed = rooms.remove(room_id);
         if let Err(error) = self
             .client
             .state_store()
@@ -296,9 +344,13 @@ impl Active {
         {
             tracing::warn!(room = %room_id, %error, "could not remove the mention recency");
         }
-        if listed {
-            store_rooms(&self.client, &rooms).await;
-        }
+        let mut rooms = self.recency.rooms.lock().await;
+        let removed = rooms
+            .read(&self.client)
+            .await
+            .is_some_and(|listed| listed.remove(room_id));
+        rooms.changed |= removed;
+        drop(rooms);
         drop(records);
         let _ = self.recency.changed.send(room_id.to_owned());
     }
@@ -321,14 +373,17 @@ impl Active {
             events.extend(cached.iter().filter_map(|e| raw_value(e.raw())));
         }
         let me = self.user_id.as_str();
-        self.change_recency(room_id, |record| {
-            for event in &events {
-                record.note(event, me);
-            }
-            record.seeded = true;
-            true
-        })
-        .await
+        let record = self
+            .change_recency(room_id, |record| {
+                for event in &events {
+                    record.note(event, me);
+                }
+                record.seeded = true;
+                true
+            })
+            .await;
+        self.write_recency_rooms().await;
+        record
     }
 
     /// Adds what a sync brought, and removes the records of rooms left.
@@ -342,17 +397,27 @@ impl Active {
         for room_id in updates.left.keys() {
             self.forget_recency(room_id).await;
         }
+        self.prune_recency().await;
     }
 
     /// Removes the records of rooms the account is no longer in, as the
     /// SDK knows it now (also from a leave no sync told of, see
-    /// `reconcile`).
+    /// `reconcile`), and writes the list of rooms if it changed.
     async fn prune_recency(&self) {
-        for room_id in stored_rooms(&self.client).await {
-            if gone(&self.client, &room_id) {
-                self.forget_recency(&room_id).await;
-            }
+        let left: Vec<OwnedRoomId> = {
+            let mut rooms = self.recency.rooms.lock().await;
+            let listed = rooms.read(&self.client).await;
+            listed
+                .iter()
+                .flat_map(|listed| listed.iter())
+                .filter(|room_id| gone(&self.client, room_id))
+                .map(|room_id| room_id.to_owned())
+                .collect()
+        };
+        for room_id in left {
+            self.forget_recency(&room_id).await;
         }
+        self.write_recency_rooms().await;
     }
 
     pub(super) async fn mention_recency_stream(
@@ -396,10 +461,12 @@ pub(super) async fn recency_task(
                 active.people.take_in(&updates);
                 active.note_recency_updates(&updates).await;
             }
-            Err(RecvError::Lagged(_)) => active.people.forget(),
+            Err(RecvError::Lagged(_)) => {
+                active.people.forget();
+                active.prune_recency().await;
+            }
             Err(RecvError::Closed) => return,
         }
-        active.prune_recency().await;
     }
 }
 
@@ -571,6 +638,36 @@ mod tests {
         let mut updates = RoomUpdates::default();
         updates.joined.insert(room.try_into().unwrap(), update);
         updates
+    }
+
+    async fn stored_rooms(client: &Client) -> BTreeSet<OwnedRoomId> {
+        let bytes = client.state_store().get_custom_value(ROOMS_KEY).await;
+        bytes.unwrap().map_or_else(BTreeSet::new, |bytes| {
+            serde_json::from_slice(&bytes).unwrap()
+        })
+    }
+
+    /// The list of rooms with a record is as long as the account's list of
+    /// rooms: a sync that brings many rooms writes it once, one that brings
+    /// none new not at all, and it is read once in a run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_list_of_rooms_is_read_once_and_written_once_a_sync() {
+        let (_account, active, _dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let sync = |ts: u64| {
+            let mut updates = RoomUpdates::default();
+            for room in 0..50 {
+                let room = format!("!room{room}:example.org");
+                let events = vec![message("@ann:example.org", ts)];
+                updates.joined.extend(joined(&room, events).joined);
+            }
+            updates
+        };
+        active.note_recency_updates(&sync(100)).await;
+        assert_eq!(stored_rooms(&active.client).await.len(), 50);
+        active.note_recency_updates(&sync(200)).await;
+
+        let rooms = active.recency.rooms.lock().await;
+        assert_eq!((rooms.reads, rooms.writes), (1, 1));
     }
 
     /// A sync's messages and the account's own sent mentions go into the
