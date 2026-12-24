@@ -3,7 +3,7 @@
 // (`support/world.ts`). The address after the `#` is the app's own, so a
 // suite opens a room or a message as a link to it does.
 
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { RouterProvider } from 'react-router-dom';
@@ -62,6 +62,8 @@ function MainView() {
   const screenSize = useScreenSize();
   useCompositionEndTracking();
   const router = useMemo(() => createRouter(config, screenSize, world.backend.app), [screenSize]);
+  // As in the app: one whose layout is gone hears no Back any more.
+  useEffect(() => () => router.dispose(), [router]);
   const portal = document.getElementById('portalContainer') ?? undefined;
   return (
     <TooltipContainerProvider value={portal}>

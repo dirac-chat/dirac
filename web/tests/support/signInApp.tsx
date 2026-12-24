@@ -4,7 +4,7 @@
 // suites open it at the app's own address (`signIn.mjs`), so that single
 // sign-on comes back to it as it does to the app.
 
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { RouterProvider } from 'react-router-dom';
@@ -52,6 +52,8 @@ function SignIn() {
   const screenSize = useScreenSize();
   useCompositionEndTracking();
   const router = useMemo(() => createRouter(config, screenSize, backend.app), [screenSize]);
+  // As in the app: one whose layout is gone hears no Back any more.
+  useEffect(() => () => router.dispose(), [router]);
   const portal = document.getElementById('portalContainer') ?? undefined;
   return (
     <TooltipContainerProvider value={portal}>

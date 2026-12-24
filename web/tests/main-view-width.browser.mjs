@@ -112,6 +112,137 @@ await mainViewSuite((check) => {
     });
   });
 
+  // The pages of a space, as its address says, on a phone and in a wide window.
+  const LIST = '/!guild:example.org';
+  const LOBBY = `${LIST}/lobby`;
+  const LOOMS = `${LIST}/!looms:example.org`;
+  const HOME = '/home';
+  const isAt = async (view, expected) => {
+    const now = () => decodeURIComponent(path(view)).replace(/\/$/, '');
+    await eventually(now, expected, 'the address');
+    // Where it would be led on from there, it was.
+    await view.page.waitForTimeout(400);
+    assert.equal(now(), expected);
+  };
+  const steps = {
+    back: async ({ page }) => page.goBack(),
+    forward: async ({ page }) => page.goForward(),
+    phone: (view) => resize(view, [PHONE]),
+    turned: (view) => resize(view, [{ width: 844, height: 390 }]),
+    tablet: (view) => resize(view, [TABLET]),
+    wide: (view) => resize(view, [WIDE]),
+    space: ({ page }) =>
+      page
+        .getByRole('button', { name: /^Makers Guild/ })
+        .first()
+        .click(),
+    room: async (view) => {
+      await view.row('Looms').first().click();
+      await view.title.filter({ hasText: 'Looms' }).waitFor();
+    },
+  };
+  const SMALL = { screen: { viewport: PHONE } };
+  /** Each way is steps and the address after each. */
+  const ways = [
+    {
+      name: 'a phone turned over a room of a space goes Back to the lobby, and on',
+      options: SMALL,
+      way: [
+        ['space', LIST],
+        ['room', LOOMS],
+        ['turned', LOOMS],
+        ['back', LOBBY],
+        ['forward', LOOMS],
+        ['back', LOBBY],
+        ['back', HOME],
+        ['forward', LOBBY],
+        ['forward', LOOMS],
+      ],
+    },
+    {
+      name: 'a phone turned there and up again goes Back to the list, and on',
+      options: SMALL,
+      way: [
+        ['space', LIST],
+        ['room', LOOMS],
+        ['turned', LOOMS],
+        ['phone', LOOMS],
+        ['back', LIST],
+        ['forward', LOOMS],
+        ['back', LIST],
+        ['back', HOME],
+      ],
+    },
+    {
+      name: 'a phone turned up again on the lobby goes Back, and on',
+      options: SMALL,
+      way: [
+        ['space', LIST],
+        ['room', LOOMS],
+        ['turned', LOOMS],
+        ['back', LOBBY],
+        ['phone', LOBBY],
+        ['back', HOME],
+        ['forward', LOBBY],
+        ['forward', LOOMS],
+      ],
+    },
+    {
+      name: 'a phone turned at the list of a space goes Back from it once',
+      options: SMALL,
+      way: [
+        ['space', LIST],
+        ['turned', LOBBY],
+        ['back', HOME],
+        ['forward', LOBBY],
+        ['phone', LOBBY],
+        ['back', HOME],
+      ],
+    },
+    {
+      name: 'a wide window made narrow and wide again goes Back and Forward',
+      options: {},
+      way: [
+        ['space', LOBBY],
+        ['room', LOOMS],
+        ['phone', LOOMS],
+        ['wide', LOOMS],
+        ['back', LOBBY],
+        ['back', HOME],
+        ['forward', LOBBY],
+        ['forward', LOOMS],
+      ],
+    },
+    {
+      name: 'a space opened while the window was narrow is no trap for Back in a wide one',
+      options: {},
+      way: [
+        ['phone', HOME],
+        ['space', LIST],
+        ['room', LOOMS],
+        ['tablet', LOOMS],
+        ['wide', LOOMS],
+        ['back', LOBBY],
+        ['back', HOME],
+        ['forward', LOBBY],
+      ],
+    },
+  ];
+  ways.forEach(({ name, options, way }) => {
+    check(name, options, async (view) => {
+      await view.page.getByTestId('home-invites').waitFor({ state: 'attached' });
+      for (const [step, address] of way) {
+        await steps[step](view);
+        try {
+          await isAt(view, address);
+        } catch (error) {
+          error.message = `after ${step}: ${error.message}`;
+          throw error;
+        }
+      }
+    });
+  });
+
   check(
     'the box opened over a phone’s list of a space stays as the window grows',
     { at: '/!guild:example.org/', screen: { viewport: PHONE } },
