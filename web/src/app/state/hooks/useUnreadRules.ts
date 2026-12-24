@@ -2,11 +2,13 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useAccount, useBackend, useCommand, useStreamItems } from '../../../backend/hooks';
 import {
   globalNotificationSettingsOf,
+  keptByBackendOf,
   subscribeToNotificationSettings,
   useGlobalNotificationSettings,
+  useKeptByBackend,
+  type KeptByBackend,
 } from '../../hooks/useNotificationSettings';
 import { unreadRulesOf } from '../../notifications/unreadRules';
-import { settings as allSettings } from '../preferences';
 import { storedRoomNotificationOverrides } from '../roomNotificationOverrides';
 import { useOwnRoomNotificationOverrides } from './roomNotificationSync';
 
@@ -30,12 +32,10 @@ export const useUnreadRules = () => {
   const account = useAccount();
   const settings = useGlobalNotificationSettings();
   const roomOverrides = useOwnRoomNotificationOverrides();
-  const keptByAccount = useSyncExternalStore(subscribeToNotificationSettings, () =>
-    allSettings.keptBy(account ?? '')
-  );
+  const kept = useKeptByBackend();
   const rules = useMemo(
-    () => JSON.stringify(unreadRulesOf({ ...settings, roomOverrides }, keptByAccount)),
-    [settings, roomOverrides, keptByAccount]
+    () => JSON.stringify(unreadRulesOf({ ...settings, roomOverrides }, kept)),
+    [settings, roomOverrides, kept]
   );
 
   useEffect(() => {
@@ -57,22 +57,22 @@ export const useUnreadRules = () => {
       others
         .split('\n')
         .filter(Boolean)
-        .map((other) => [globalNotificationSettingsOf(other), allSettings.keptBy(other)])
+        .map((other) => [globalNotificationSettingsOf(other), keptByBackendOf(other)])
     )
   );
   useEffect(() => {
     const globals = JSON.parse(levels) as [
       ReturnType<typeof globalNotificationSettingsOf>,
-      boolean
+      KeptByBackend
     ][];
     others
       .split('\n')
       .filter(Boolean)
       .forEach((other, index) => {
-        const [global, kept] = globals[index];
+        const [global, theirsKept] = globals[index];
         const theirs = unreadRulesOf(
           { ...global, roomOverrides: storedRoomNotificationOverrides(other) },
-          kept
+          theirsKept
         );
         backend.request('notifications.setRules', theirs, other).catch(warn);
       });

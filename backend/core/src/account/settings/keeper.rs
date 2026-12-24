@@ -600,13 +600,21 @@ impl Keeper {
             self.record.giving.insert(part);
             let brought = device.entries.into_iter().filter(|(_, own)| own.chosen);
             *self.known_mut(part) = brought.map(|(name, own)| (name, own.entry)).collect();
-            let wait = match device.later {
-                true => (self.random)() % LATER_WITHIN,
-                false => WRITE_AFTER,
-            };
-            self.changed(kind, now + wait);
+            let at = self.write_at(kind, device.later, now);
+            self.changed(kind, at);
         }
         Ok(OfferOutcome::Given)
+    }
+
+    /// When a change of `kind` is written: soon, or `later`, at a random
+    /// moment, but with what is to be written before that.
+    fn write_at(&mut self, kind: Kind, later: bool, now: u64) -> u64 {
+        if !later {
+            return now + WRITE_AFTER;
+        }
+        let at = now + (self.random)() % LATER_WITHIN;
+        let before = self.record.waiting.get(&kind).copied();
+        before.map_or(at, |before| at.min(before))
     }
 
     /// The user changed something of `kind`: written from `at` on, and what
@@ -624,7 +632,13 @@ impl Keeper {
         };
     }
 
-    pub fn set(&mut self, changes: &[SettingChange], now: u64) -> Result<(), BackendError> {
+    /// `later` as in an offer.
+    pub fn set(
+        &mut self,
+        changes: &[SettingChange],
+        later: bool,
+        now: u64,
+    ) -> Result<(), BackendError> {
         check(
             changes
                 .iter()
@@ -649,7 +663,9 @@ impl Keeper {
                 }
             } else if doc::change(self.known_mut(part), &change.key, change.value.clone(), at) {
                 self.record.ours.insert(part);
-                self.changed(Kind::of(part), now + WRITE_AFTER);
+                let kind = Kind::of(part);
+                let at = self.write_at(kind, later, now);
+                self.changed(kind, at);
             }
         }
         Ok(())

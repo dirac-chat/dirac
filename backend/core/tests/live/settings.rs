@@ -70,7 +70,13 @@ impl Device {
             .collect();
         let account = self.account.clone();
         self.ui
-            .request::<p::SettingsSet>(Some(&account), SetSettingsParams { changes })
+            .request::<p::SettingsSet>(
+                Some(&account),
+                SetSettingsParams {
+                    changes,
+                    later: false,
+                },
+            )
             .await;
     }
 

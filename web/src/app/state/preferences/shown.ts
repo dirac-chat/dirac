@@ -181,9 +181,11 @@ export const yourSetIn = (state: LayerState): SetInfo => {
   const asked =
     HALVES.some((half) => you.halves[half].state === 'undecided') ||
     accounts.some((one) => one.state === 'undecided');
+  // One of them alone, too: what it keeps to itself is offered to be given up.
+  const isApart = accounts.some((one) => one.state === 'apart');
   const differs = said ? HALVES.flatMap((half) => differsFrom(you, half, said)) : [];
   return {
-    state: asked ? 'undecided' : you.halves.you.state,
+    state: (asked && 'undecided') || (isApart && 'apart') || you.halves.you.state,
     keptIn: you.follows,
     differs: unique([...differs, ...accounts.flatMap((one) => one.differs)]),
     lessCareful: unique([

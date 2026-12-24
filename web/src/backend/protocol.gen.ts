@@ -3312,7 +3312,11 @@ gateway?: string, };
 
 export type SetRoomPrefetchParams = { roomId: string, choice: RoomPrefetch, };
 
-export type SetSettingsParams = { changes: Array<SettingChange>, };
+export type SetSettingsParams = { changes: Array<SettingChange>,
+/**
+ * As `OfferSettingsParams::later`: they hold here at once.
+ */
+later?: boolean, };
 
 export type SetStateParams = { roomId: string, type: string, stateKey: string, content: JsonValue, };
 
@@ -3778,11 +3782,16 @@ keywords: Array<string>, keywordMatch: KeywordMatch,
  */
 rooms: Array<RoomUnreadRule>,
 /**
- * The levels and keywords are the account's (`settings` stream): the
- * backend goes by what it knows of those, also while no UI runs, and
- * by the ones given here only where it knows nothing yet.
+ * The levels are the account's (`settings` stream): the backend goes by
+ * what it knows of those, also while no UI runs, and by the ones given
+ * here only where it knows nothing yet.
  */
-fromSettings: boolean, };
+fromSettings: boolean,
+/**
+ * The same for the keywords and how they match, which the account keeps
+ * encrypted.
+ */
+keywordsFromSettings: boolean, };
 
 export type UnreadTotals = { notifications: number, mentions: number, };
 

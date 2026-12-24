@@ -51,7 +51,7 @@ export type AccountKept = {
 
 export type AccountAsk =
   | { ask: 'offer'; account: string; part: AccountPart; values: OfferedSetting[]; later: boolean }
-  | { ask: 'set'; account: string; changes: SettingChange[] };
+  | { ask: 'set'; account: string; changes: SettingChange[]; later: boolean };
 
 const NAMES = SETTING_NAMES.filter(
   (name) => name !== 'keywords' && PARTS.some((part) => part === partOf(name))
@@ -149,8 +149,9 @@ export const accountShown = (
   const value = said === null ? undefined : definition.check(said);
   if (value !== undefined) return { value, chosen: true, careful: false };
   const side = carefulOf(name);
-  // Changed here, to the default too: that is known.
-  const careful = kept.careful && side !== undefined && !entry;
+  // What a newer version chose cannot be read here. Changed here, to the
+  // default too, it is known.
+  const careful = side !== undefined && (said !== null || (kept.careful && !entry));
   return { value: careful ? side : definition.fallback(), chosen: false, careful };
 };
 
@@ -164,8 +165,12 @@ export const accountDiffers = (
     if (partOf(name) !== part) return false;
     const definition = definitionOf(name);
     const theirs = settings[part].values[name] ?? null;
-    const shown = theirs === null ? definition.fallback() : definition.check(theirs as never);
-    // What a newer version chose shows here as it did, and is no difference.
+    // What a newer version chose is on its careful side here. Without one it
+    // shows as it did, and is no difference.
+    const shown =
+      theirs === null
+        ? definition.fallback()
+        : definition.check(theirs as never) ?? carefulOf(name);
     return shown !== undefined && !sameValue(shown, accountShown(kept, name).value);
   });
   const words = wordsOf(kept);
@@ -281,25 +286,28 @@ export const accountAsks = (
   // What was changed before the answer is a change of what the answer is.
   const waiting = Object.entries(kept.waiting).filter(([key]) => !isOwn(kept, partOfKey(key)));
   if (waiting.length === 0) return offers;
-  const changes = waiting.map(([key, { v, at }]) => ({
+  // One request at a time: what may be written later is asked last.
+  const soon = waiting.filter(([, entry]) => !entry.later);
+  const changes = (soon.length > 0 ? soon : waiting).map(([key, { v, at }]) => ({
     key,
     value: v as SettingChange['value'],
     // One that is ahead by a millisecond for its order is not of the future.
     age: Math.max(0, now - (at ?? now)),
   }));
-  return [...offers, { ask: 'set', account, changes }];
+  return [...offers, { ask: 'set', account, changes, later: soon.length === 0 }];
 };
 
 /**
- * The backend answered what this page offered: what it has it says from now
- * on. `left` names the parts it could not compare yet, or that differ.
+ * The backend answered what this page offered of `parts`: what it has it says
+ * from now on. `left` names those it could not compare yet, or that differ.
  */
 export const accountOffered = (
   kept: AccountKept,
-  left: Partial<Record<AccountPart, 'starting' | 'undecided'>> = {}
+  left: Partial<Record<AccountPart, 'starting' | 'undecided'>> = {},
+  parts: readonly AccountPart[] = PARTS
 ): AccountKept => {
   // The user may have chosen since.
-  const asked = PARTS.filter((part) => ownState(kept, part) === 'starting');
+  const asked = parts.filter((part) => ownState(kept, part) === 'starting');
   if (asked.length === 0) return kept;
   const became = (key: string) => {
     const part = asked.find((one) => one === partOfKey(key));
@@ -333,26 +341,29 @@ export const accountOffered = (
 /**
  * The user goes by the account's settings from now on. The keywords that were
  * added here go there. A part that was not compared yet is, once it can be:
- * the user was not asked about it. Where the account has nothing it gets this
- * page's.
+ * the user was not asked about it; nor is one of an account whose backend has
+ * not spoken (`settings`). Where the account has nothing it gets this page's.
+ * `later` as in an offer, for the keywords.
  */
 export const accountJoined = (
   kept: AccountKept,
-  settings: AccountSettings,
-  now: number
+  settings: AccountSettings | undefined,
+  now: number,
+  later = false
 ): AccountKept => {
   if (!kept.own) return kept;
   const own: OwnParts = {};
   PARTS.forEach((part) => {
-    const isOpen = ownState(kept, part) === 'starting' || settings[part].kept !== 'something';
+    const isOpen = ownState(kept, part) === 'starting' || settings?.[part].kept !== 'something';
     if (isOwn(kept, part) && isOpen) own[part] = 'starting';
   });
+  if (!settings) return withOwn(kept, own);
   const waiting = { ...kept.waiting };
   if (isOwn(kept, 'accountPrivate') && !own.accountPrivate) {
     wordsOf(kept)
       .filter((word) => !settings.keywords.includes(word))
       .forEach((word, index) => {
-        waiting[wordKey(word)] = { v: true, at: now + index };
+        waiting[wordKey(word)] = { v: true, at: now + index, ...(later && { later }) };
       });
   }
   return accountSays(withOwn({ ...kept, waiting }, own), settings);

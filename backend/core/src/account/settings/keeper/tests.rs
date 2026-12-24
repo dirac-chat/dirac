@@ -116,7 +116,7 @@ impl Phone {
 
     fn set(&mut self, key: &str, value: Value, now: u64) {
         let now = self.clock(now);
-        self.keeper.set(&[change(key, value)], now).unwrap();
+        self.keeper.set(&[change(key, value)], false, now).unwrap();
     }
 
     fn value(&self, key: &str) -> Option<Value> {
@@ -466,7 +466,7 @@ fn more_than_fits_stays_here_and_is_told() {
     let words: Vec<_> = (0..=doc::MAX_KEYWORDS)
         .map(|at| change(&format!("{KEYWORD}{at}"), json!(true)))
         .collect();
-    device.keeper.set(&words, T0).unwrap();
+    device.keeper.set(&words, false, T0).unwrap();
     let shown = device.keeper.shown();
     assert_eq!(
         shown.account_private.problem,
@@ -541,9 +541,12 @@ fn more_servers_than_an_account_keeps_are_told() {
     device.sync(&server, T0);
     let add = |at: usize| change(&format!("{EXPLORE_SERVER}s{at}.example"), json!(true));
     let most: Vec<_> = (0..doc::MAX_SERVERS).map(add).collect();
-    device.keeper.set(&most, T0).unwrap();
+    device.keeper.set(&most, false, T0).unwrap();
     assert_eq!(device.keeper.shown().you_private.problem, None);
-    device.keeper.set(&[add(doc::MAX_SERVERS)], T0).unwrap();
+    device
+        .keeper
+        .set(&[add(doc::MAX_SERVERS)], false, T0)
+        .unwrap();
     let shown = device.keeper.shown();
     assert_eq!(shown.you_private.problem, Some(SettingsProblem::TooLarge));
     assert_eq!(shown.explore_servers.len(), doc::MAX_SERVERS + 1);
@@ -564,7 +567,7 @@ fn what_is_no_setting_is_refused_whole() {
     ];
     for bad in bad {
         let good = change("theme", json!("dark"));
-        assert!(device.keeper.set(&[good, bad], T0).is_err());
+        assert!(device.keeper.set(&[good, bad], false, T0).is_err());
         assert_eq!(device.value("theme"), None);
     }
     let wrong = [offered("activity", json!(true), true)];
@@ -903,6 +906,41 @@ fn an_account_that_writes_later_does_so_within_hours_and_across_a_restart() {
     .restart(T0 + HOUR);
     device.sync(&server, T0 + HOUR);
     assert_eq!(device.due(T0 + HOUR), Some(4 * HOUR + 7));
+}
+
+#[test]
+fn a_change_that_is_written_later_holds_at_once_and_goes_with_the_next_one() {
+    let server = Server::default();
+    let mut keeper = Keeper::new(Record::default(), T0, || 5 * HOUR + 7);
+    keeper.answered(T0);
+    let word = |word: &str| [change(&format!("keyword:{word}"), json!(true))];
+    keeper.set(&word("tea"), true, T0).unwrap();
+    assert_eq!(keeper.shown().keywords, ["tea"]);
+    let mut device = Phone {
+        keeper,
+        ..Phone::new()
+    }
+    .restart(T0 + HOUR);
+    device.keeper.key(Ok(()));
+    device.sync(&server, T0 + HOUR);
+    assert_eq!(device.keeper.shown().keywords, ["tea"]);
+    assert_eq!(device.due(T0 + HOUR), Some(4 * HOUR + 7));
+    // A change of the user's own does not wait, nor for one that does.
+    device.keeper.set(&word("milk"), false, T0 + HOUR).unwrap();
+    assert_eq!(device.due(T0 + HOUR), Some(WRITE_AFTER));
+    device.keeper = Keeper::new(device.keeper.record().clone(), T0 + HOUR, || 5 * HOUR + 7);
+    device.keeper.key(Ok(()));
+    device.sync(&server, T0 + HOUR);
+    device.keeper.set(&word("cup"), true, T0 + HOUR).unwrap();
+    assert_eq!(device.due(T0 + HOUR), Some(WRITE_AFTER));
+    let mut server = server;
+    device.run(&mut server, T0 + HOUR + WRITE_AFTER);
+    assert_eq!(server.writes, 1);
+    let mut other = Phone::new();
+    other.sync(&server, T0 + 2 * HOUR);
+    let mut words = other.keeper.shown().keywords;
+    words.sort();
+    assert_eq!(words, ["cup", "milk", "tea"]);
 }
 
 #[test]

@@ -121,13 +121,10 @@ fn in_force(
         suppress_at_room: false,
         muted: true,
     }));
-    if !given.from_settings {
-        return rules;
-    }
     let defaults = UnreadRules::default();
     let known = |of: &SettingsOf| of.kept != SettingsKept::Unknown || !of.values.is_empty();
     let account = &settings.account;
-    if known(account) {
+    if given.from_settings && known(account) {
         let level = |key, default| chosen(account, key, default);
         rules.defaults = LevelDefaults {
             dm: level(SettingKey::LevelDm, defaults.defaults.dm),
@@ -149,7 +146,7 @@ fn in_force(
         };
     }
     let private = &settings.account_private;
-    if known(private) || !settings.keywords.is_empty() {
+    if given.keywords_from_settings && (known(private) || !settings.keywords.is_empty()) {
         rules.keywords = settings.keywords.clone();
         rules.keyword_match = chosen(private, SettingKey::KeywordMatch, defaults.keyword_match);
     }
@@ -2694,9 +2691,25 @@ mod tests {
         settings.keywords = vec!["Engine".to_owned()];
         assert_eq!(rules(&given, &settings).rules, given, "not said");
 
+        // One part alone is the account's.
+        let levels_alone = UnreadRules {
+            from_settings: true,
+            ..given.clone()
+        };
+        let followed = rules(&levels_alone, &settings).rules;
+        assert_eq!(followed.defaults.room, MessageLevel::NotifyLoud);
+        assert_eq!(followed.keywords, ["given"]);
+        let keywords_alone = UnreadRules {
+            keywords_from_settings: true,
+            ..given.clone()
+        };
+        let followed = rules(&keywords_alone, &settings).rules;
+        assert_eq!(followed.defaults, given.defaults);
+        assert_eq!(followed.keywords, ["Engine"]);
+
         let given = UnreadRules {
             from_settings: true,
-            ..given
+            ..keywords_alone
         };
         let nothing_known = AccountSettings::default();
         assert_eq!(rules(&given, &nothing_known).rules, given);

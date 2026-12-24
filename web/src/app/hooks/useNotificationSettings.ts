@@ -1,7 +1,7 @@
 import { useAtomValue } from 'jotai';
 import { useMemo, useSyncExternalStore } from 'react';
 import { selectAtom } from 'jotai/utils';
-import { useShownAccount } from '../../backend/hooks';
+import { useAccount, useShownAccount } from '../../backend/hooks';
 import { settings, type SettingName } from '../state/preferences';
 import { sameValue } from '../state/preferences/same';
 import { SETTING_NAMES, definitionOf, type OldStore } from '../state/preferences/table';
@@ -36,6 +36,22 @@ export const globalNotificationSettingsOf = (account: string): GlobalNotificatio
 export const subscribeToNotificationSettings = (listener: () => void): (() => void) => {
   const stops = NAMES.map((name) => settings.subscribe(name, listener));
   return () => stops.forEach((stop) => stop());
+};
+
+/** Which of them the account's backend knows by itself, for `unreadRulesOf`. */
+export type KeptByBackend = { levels: boolean; keywords: boolean };
+
+export const keptByBackendOf = (account: string): KeptByBackend => ({
+  levels: settings.keptBy(account, 'account'),
+  keywords: settings.keptBy(account, 'accountPrivate'),
+});
+
+export const useKeptByBackend = (): KeptByBackend => {
+  const account = useAccount() ?? '';
+  const kept = () => keptByBackendOf(account);
+  const levels = useSyncExternalStore(subscribeToNotificationSettings, () => kept().levels);
+  const keywords = useSyncExternalStore(subscribeToNotificationSettings, () => kept().keywords);
+  return useMemo(() => ({ levels, keywords }), [levels, keywords]);
 };
 
 export const useGlobalNotificationSettings = (): GlobalNotificationSettings => {

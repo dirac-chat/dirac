@@ -374,6 +374,10 @@ pub struct SettingChange {
 #[serde(rename_all = "camelCase")]
 pub struct SetSettingsParams {
     pub changes: Vec<SettingChange>,
+    /// As `OfferSettingsParams::later`: they hold here at once.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub later: bool,
 }
 
 /// A value this device has and offers to the account.

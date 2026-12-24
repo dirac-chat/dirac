@@ -4,6 +4,7 @@ import type {
   SpecialLevel,
   UnreadRules,
 } from '../../backend/protocol.gen';
+import type { KeptByBackend } from '../hooks/useNotificationSettings';
 import { NotificationSettings, RegularNotificationLevel, SpecialNotificationLevel } from './types';
 
 const LEVELS: Record<RegularNotificationLevel, MessageLevel> = {
@@ -24,12 +25,12 @@ const SPECIAL_LEVELS: Record<SpecialNotificationLevel, SpecialLevel> = {
  * This device's notification settings as the backend takes them: it matches
  * events against them for the counts every tab and the account's totals
  * show, for the notifications and for what the timeline marks, so the rules
- * live in one place. `fromSettings` where the levels and keywords are what
- * the account's backend says they are.
+ * live in one place. `kept` where the levels, and the keywords, are what the
+ * account's backend says they are.
  */
 export const unreadRulesOf = (
   settings: NotificationSettings,
-  fromSettings = false
+  kept: KeptByBackend = { levels: false, keywords: false }
 ): UnreadRules => {
   const rooms: RoomUnreadRule[] = Object.keys(settings.roomOverrides)
     .sort()
@@ -63,6 +64,7 @@ export const unreadRulesOf = (
     keywords: settings.keywords,
     keywordMatch: settings.keywordMatchMode === 'substring' ? 'substring' : 'wholeWord',
     rooms,
-    fromSettings,
+    fromSettings: kept.levels,
+    keywordsFromSettings: kept.keywords,
   };
 };

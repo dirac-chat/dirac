@@ -280,11 +280,15 @@ pub struct UnreadRules {
     pub keyword_match: KeywordMatch,
     /// The rooms that set something of their own.
     pub rooms: Vec<RoomUnreadRule>,
-    /// The levels and keywords are the account's (`settings` stream): the
-    /// backend goes by what it knows of those, also while no UI runs, and
-    /// by the ones given here only where it knows nothing yet.
+    /// The levels are the account's (`settings` stream): the backend goes by
+    /// what it knows of those, also while no UI runs, and by the ones given
+    /// here only where it knows nothing yet.
     #[serde(default)]
     pub from_settings: bool,
+    /// The same for the keywords and how they match, which the account keeps
+    /// encrypted.
+    #[serde(default)]
+    pub keywords_from_settings: bool,
 }
 
 impl Default for UnreadRules {
@@ -301,6 +305,7 @@ impl Default for UnreadRules {
             keyword_match: KeywordMatch::default(),
             rooms: Vec::new(),
             from_settings: false,
+            keywords_from_settings: false,
         }
     }
 }

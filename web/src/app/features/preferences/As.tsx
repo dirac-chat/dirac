@@ -1,7 +1,10 @@
 import React, { ReactNode, useEffect, useMemo, useRef } from 'react';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../backend/hooks';
-import { useGlobalNotificationSettings } from '../../hooks/useNotificationSettings';
+import {
+  useGlobalNotificationSettings,
+  useKeptByBackend,
+} from '../../hooks/useNotificationSettings';
 import { unreadRulesOf } from '../../notifications/unreadRules';
 import { OtherAccount } from '../../pages/client/sidebar/AccountRail';
 import { makeHiddenMediaAtom } from '../../state/hiddenMedia';
@@ -26,18 +29,19 @@ export function As({ who, children }: { who: AccountSummary; children: ReactNode
 function RoomRules() {
   const command = useCommand();
   const settings = useGlobalNotificationSettings();
+  const kept = useKeptByBackend();
   const roomOverrides = useOwnRoomNotificationOverrides();
   const handed = useRef(roomOverrides);
   useEffect(() => {
     if (handed.current === roomOverrides) return;
     handed.current = roomOverrides;
-    command('notifications.setRules', unreadRulesOf({ ...settings, roomOverrides })).catch(
+    command('notifications.setRules', unreadRulesOf({ ...settings, roomOverrides }, kept)).catch(
       (error) => {
         // eslint-disable-next-line no-console
         console.warn('could not hand the unread rules to the backend', error);
       }
     );
-  }, [command, settings, roomOverrides]);
+  }, [command, settings, roomOverrides, kept]);
   return null;
 }
 

@@ -675,7 +675,7 @@ impl Active {
 
     pub(super) async fn set_settings(&self, params: SetSettingsParams) -> Result<()> {
         self.settings
-            .act(|keeper, now| keeper.set(&params.changes, now))
+            .act(|keeper, now| keeper.set(&params.changes, params.later, now))
             .await?
     }
 

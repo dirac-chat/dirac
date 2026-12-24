@@ -6,6 +6,7 @@ import {
 } from '../encUrlPreview';
 import { DeviceStore } from './deviceStore';
 import { AccountsLayer, type OldSettings, isLayerKey } from './layer';
+import type { AccountPart } from './ofAccount';
 import { OLD_STORE_KEY, pageStorage } from './oldStore';
 import { sameValue } from './same';
 import {
@@ -225,12 +226,12 @@ export class Settings {
   }
 
   /**
-   * Whether an account's own settings are what its backend says they are,
-   * and not this device's still, for the account to take over.
+   * Whether a part of an account's own settings is what its backend says it
+   * is, and not this page's own.
    */
-  keptBy(account: string): boolean {
+  keptBy(account: string, part: AccountPart): boolean {
     const kept = this.layer.state?.kept.get(account);
-    return kept !== undefined && kept.offer === undefined;
+    return kept !== undefined && kept.own?.[part] === undefined;
   }
 
   /** Whether this device takes its settings from an account, and does not know them yet. */

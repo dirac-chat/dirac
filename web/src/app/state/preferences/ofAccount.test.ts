@@ -6,6 +6,7 @@ import {
   accountApart,
   accountAsks,
   accountChanged,
+  accountDiffers,
   accountHeard,
   accountJoined,
   accountOffered,
@@ -184,6 +185,26 @@ test('what this device had is offered whole, and shows until the backend has it'
   assert.deepEqual(accountAsks(ANN, kept, true, NOW), []);
   kept = accountHeard(kept, says({ 'levels.dm': 'showUnread' }));
   assert.deepEqual([show(kept, 'levels.dm'), show(kept, 'keywords')], ['showUnread', []]);
+});
+
+test('what a newer version chose is on its careful side, and differs from the other', () => {
+  const settings = says({ 'levels.dm': 'whisper' }, { activity: 'contacts' });
+  const kept = accountHeard(unknownAccount(), settings);
+  assert.deepEqual(accountShown(kept, 'activity'), { value: false, chosen: false, careful: true });
+  assert.deepEqual(accountShown(kept, 'levels.dm'), {
+    value: 'notifyLoud',
+    chosen: false,
+    careful: false,
+  });
+  const differs = (activity: boolean) =>
+    accountDiffers(
+      accountOffered(unknownAccount({ activity: { v: activity } }), {
+        accountPrivate: 'undecided',
+      }),
+      settings,
+      'accountPrivate'
+    );
+  assert.deepEqual([differs(true), differs(false)], [['activity'], []]);
 });
 
 test('parts that a backend leaves with the page are its own, each for itself', () => {

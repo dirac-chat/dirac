@@ -32,6 +32,8 @@ export type Kept = {
    * account gets it only when the user says that it is to have these.
    */
   mine?: true;
+  /** Its account gets it at some later moment (`accountJoined`). */
+  later?: true;
 };
 /**
  * By name. A list is an entry for each of its items, which keep the order
@@ -149,8 +151,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** A value as it was stored, or undefined for what cannot be one. */
 export const readKept = (raw: unknown): Kept | undefined => {
   if (!isRecord(raw) || raw.v === undefined) return undefined;
-  const { v, at, mine } = raw;
-  return { v, ...(typeof at === 'number' && { at }), ...(mine === true && { mine }) };
+  const { v, at, mine, later } = raw;
+  return {
+    v,
+    ...(typeof at === 'number' && { at }),
+    ...(mine === true && { mine }),
+    ...(later === true && { later }),
+  };
 };
 
 /** Values by name as they were stored, without those that cannot be read. */

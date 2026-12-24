@@ -77,12 +77,23 @@ const shownActivity = (state: LayerState, account: string): boolean => {
   return !kept || ofAccount.accountShown(kept, 'activity').value === true;
 };
 
-/** Whether the activity is hidden only until the account's backend knows what was chosen. */
+/** Whether nobody has chosen to hide it: hidden for want of an answer is no choice. */
+const mayShowActivity = (state: LayerState, account: string): boolean => {
+  const kept = state.kept.get(account);
+  return !kept || shownActivity(state, account) || ofAccount.accountShown(kept, 'activity').careful;
+};
+
+/**
+ * Whether a private setting is on its careful side only because the account
+ * has said nothing of it, so far or that can be read.
+ */
+const isUnsaid = (kept: ofAccount.AccountKept, name: SettingName): boolean =>
+  ofAccount.accountShown(kept, name).careful && (kept.values[name] ?? null) === null;
+
+/** Whether the activity is hidden only until it is known what was chosen. */
 const hiddenForNow = (state: LayerState, account: string): boolean => {
   const kept = state.kept.get(account);
-  const said = state.known.get(account)?.accountPrivate;
-  const known = said !== undefined && (said.kept !== 'unknown' || said.locked !== undefined);
-  return !known && kept !== undefined && ofAccount.accountShown(kept, 'activity').careful;
+  return kept !== undefined && isUnsaid(kept, 'activity');
 };
 
 /** Whether a backend says what was changed. */
@@ -100,6 +111,13 @@ const saysSo = (said: AccountSettings, { key, value }: SettingChange): boolean =
 
 const previewsIn = (kept: ofAccount.AccountKept) =>
   ofAccount.accountShown(kept, 'encryptedPreviews');
+
+/**
+ * Whether a no in the old store is an older version's: this one writes there
+ * what the account says (`keep`), once it says something.
+ */
+const isNoOfOlder = (kept: ofAccount.AccountKept): boolean =>
+  previewsIn(kept).value === true || isUnsaid(kept, 'encryptedPreviews');
 
 /**
  * The settings that accounts keep, as every tab of this device shows them:
@@ -238,8 +256,10 @@ export class AccountsLayer {
 
   readonly join = (): void => {
     if (!this.state) return;
-    this.eachAccount('together', (kept, said) =>
-      said ? ofAccount.accountJoined(kept, said, this.now()) : kept
+    // Written to several homeservers in the same second, a keyword would show
+    // that the accounts are one person's.
+    this.eachAccount('together', (kept, said, later) =>
+      ofAccount.accountJoined(kept, said, this.now(), later)
     );
     this.you(follow.join);
   };
@@ -293,13 +313,20 @@ export class AccountsLayer {
   /** The user chose for the accounts' own settings. */
   private eachAccount(
     choice: SettingsChoice,
-    change: (kept: ofAccount.AccountKept, said?: AccountSettings) => ofAccount.AccountKept
+    change: (
+      kept: ofAccount.AccountKept,
+      said: AccountSettings | undefined,
+      later: boolean
+    ) => ofAccount.AccountKept
   ): void {
     const state = this.latest();
     if (!state) return;
-    const { known } = state;
+    const { known, you } = state;
     const kept = Array.from(state.kept);
-    const next = kept.map(([account, one]) => [account, change(one, known.get(account))] as const);
+    const next = kept.map(
+      ([account, one]) =>
+        [account, change(one, known.get(account), account !== you.follows)] as const
+    );
     this.keep({ ...state, kept: new Map(next) });
     // Two devices gave the account settings in the same moment: that question
     // is the backend's, and ends once this page has what it keeps.
@@ -333,7 +360,8 @@ export class AccountsLayer {
   /**
    * A change an older version made. An old tab writes everything it holds,
    * also what it never heard was changed: a private setting is taken only
-   * toward its careful side, and of lists only what was added.
+   * toward its careful side, and of lists only what was added. It is one
+   * also where nobody can say yet what the account has: it waits for that.
    */
   private readonly takeOld = (
     state: LayerState,
@@ -347,7 +375,9 @@ export class AccountsLayer {
         return value === false
           ? Array.from(state.kept.keys()).reduce(
               (soFar, account) =>
-                shownActivity(soFar, account) ? this.changedIn(soFar, name, value, account) : soFar,
+                mayShowActivity(soFar, account)
+                  ? this.changedIn(soFar, name, value, account)
+                  : soFar,
               state
             )
           : state;
@@ -373,12 +403,13 @@ export class AccountsLayer {
   /**
    * Previews in encrypted rooms that an older version turned off. Each
    * account has an answer of its own there, and this version writes its own
-   * with every change (`keep`): a no against a yes here is an older one's.
+   * with every change (`keep`): a no against a yes here, or while nobody can
+   * say what the account has, is an older one's.
    */
   private takeRefused(state: LayerState): LayerState {
     return Array.from(state.kept).reduce(
       (soFar, [account, kept]) =>
-        previewsIn(kept).value === true && this.old.previews(account) === false
+        isNoOfOlder(kept) && this.old.previews(account) === false
           ? this.changedIn(soFar, 'encryptedPreviews', false, account)
           : soFar,
       state
@@ -440,9 +471,10 @@ export class AccountsLayer {
     next.kept.forEach((kept, account) => {
       const { value, chosen } = previewsIn(kept);
       const was = before?.kept.get(account);
-      // A no there against a yes from before is taken with the next look at it.
-      const refused = value === true && was !== undefined && previewsIn(was).value === true;
-      if (chosen && !refused && this.old.previews(account) !== value) {
+      const there = this.old.previews(account);
+      // A no of an older version is taken with the next look at it.
+      const refused = there === false && was !== undefined && isNoOfOlder(was);
+      if (chosen && !(value === true && refused) && there !== value) {
         this.old.putPreviews(account, value === true);
       }
     });
@@ -461,7 +493,7 @@ export class AccountsLayer {
       else if (name === 'activity') {
         // One switch there for all: it hides as soon as one of them does.
         const hiding = Array.from(state.kept.keys()).filter((one) => !shownActivity(state, one));
-        // Nobody chose that: an old tab would hand it back as a choice.
+        // Nobody chose that: it would come back as a choice of an older version.
         if (hiding.length > 0 && hiding.every((one) => hiddenForNow(state, one))) return;
         value = hiding.length > 0 ? false : null;
       } else {
@@ -607,7 +639,8 @@ export class AccountsLayer {
           const isNews = this.state?.known.get(account) !== word;
           if (is('waits').length > 0 && !isNews) this.holdUntilWord(key, account);
           this.account(account, (kept, said) => {
-            const taken = ofAccount.accountOffered(kept, left);
+            const parts = offers.map(({ part }) => part);
+            const taken = ofAccount.accountOffered(kept, left, parts);
             // What the backend took it says itself.
             return is('given').length > 0 ? taken : ofAccount.accountSays(taken, said);
           });
@@ -616,11 +649,11 @@ export class AccountsLayer {
     }
     list.forEach((one) => {
       if (one.ask !== 'set') return;
-      const { changes } = one;
+      const { changes, later } = one;
       const key = `${account} account set`;
       this.once(
         key,
-        () => requests.set(account, { changes }),
+        () => requests.set(account, { changes, later }),
         () =>
           this.withNextWord(key, account, changes, () =>
             this.account(account, (kept) => ofAccount.accountStored(kept, changes))

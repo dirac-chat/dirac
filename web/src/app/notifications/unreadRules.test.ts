@@ -23,6 +23,7 @@ test('the default settings count direct chats and only pings elsewhere', () => {
     keywordMatch: 'wholeWord',
     rooms: [],
     fromSettings: false,
+    keywordsFromSettings: false,
   });
 });
 

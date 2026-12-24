@@ -156,8 +156,8 @@ const open = (
     return act();
   };
   layer.connect({
-    set: (account, { changes }) =>
-      noted(account, `set ${changes.map(({ key }) => key).join()}`, () =>
+    set: (account, { changes, later }) =>
+      noted(account, `set ${changes.map(({ key }) => key).join()}${later ? ' later' : ''}`, () =>
         changes.forEach(({ key, value }) => of(account).put(key, value))
       ),
     offer: (account, { part, values, later }) =>
@@ -381,14 +381,18 @@ test('an older version is told that the activity is hidden only once that is kno
   assert.deepEqual(device.old.values, {});
   await settle();
   assert.deepEqual(device.old.values, {});
-  // There is something, which this device cannot read: it stays hidden.
+  // There is something, which this device cannot read: it stays hidden, and
+  // that is nobody's choice either.
   ann.locked = 'unverified';
   await settle();
-  assert.equal(device.old.values.activity, false);
+  assert.deepEqual([show('activity', ANN), device.old.values], [false, {}]);
   ann.locked = undefined;
   ann.known = true;
   await settle();
-  assert.deepEqual([show('activity', ANN), device.old.values.activity], [true, null]);
+  assert.deepEqual([show('activity', ANN), device.old.values], [true, {}]);
+  ann.put('activity', false);
+  await settle();
+  assert.deepEqual([show('activity', ANN), device.old.values.activity], [false, false]);
 });
 
 test('an answer that waits is not asked for again until the backend speaks', async () => {
@@ -482,6 +486,142 @@ test('what is hidden while an older version ran is hidden in every account', asy
   assert.deepEqual([next.show('activity', ANN), next.show('activity', WORK)], [true, true]);
 });
 
+/** Two pages of one backend: the first one's settings are the account's. */
+const secondPage = async (values: Record<string, unknown>) => {
+  const device = newDevice();
+  Object.assign(device.old.values, values);
+  const ann = new Backend({ 'levels.dm': 'ignore', 'keyword:tea': true });
+  const page = open(device, new Map([[ANN, ann]]));
+  page.layer.accountsAre([ANN]);
+  await page.settle();
+  const set = () => page.layer.state && yourSetIn(page.layer.state);
+  const seen = (tab = page) =>
+    (['levels.dm', 'activity', 'keywords'] as const).map((name) => tab.show(name, ANN));
+  return { device, ann, page, set, seen, reopen: () => open(device, new Map([[ANN, ann]])) };
+};
+const OTHERS = { 'levels.dm': 'showUnread', activity: false, keywords: ['comet'] };
+
+test('what an older version hides while nobody can say what the account has stays hidden', async () => {
+  const device = newDevice();
+  const ann = new Backend({ theme: 'dark', activity: true, encryptedPreviews: true });
+  ann.locked = 'unverified';
+  // One that signed in while the older version ran, and says nothing yet.
+  const work = new Backend({ 'levels.dm': 'showUnread', activity: true, encryptedPreviews: true });
+  const first = open(device, new Map([[ANN, ann]]));
+  const locked = () => {
+    const said = ann.says();
+    const accountPrivate = { ...said.accountPrivate, kept: 'unknown' as const, values: {} };
+    return { ...said, accountPrivate };
+  };
+  first.layer.accountsAre([ANN]);
+  first.layer.heard(ANN, locked());
+  await tick();
+  const seen = (tab: typeof first, account: string) =>
+    (['activity', 'encryptedPreviews'] as const).map((name) => tab.show(name, account));
+  assert.deepEqual(seen(first, ANN), [false, false]);
+  assert.notEqual(device.old.values.activity, false, 'nobody chose that');
+  device.old.values.activity = false;
+  device.old.answered.set(ANN, false).set(WORK, false);
+  const next = open(
+    device,
+    new Map([
+      [ANN, ann],
+      [WORK, work],
+    ])
+  );
+  next.layer.oldChanged();
+  next.layer.accountsAre([ANN, WORK]);
+  next.layer.heard(ANN, locked());
+  await tick();
+  ann.locked = undefined;
+  await next.settle();
+  [ANN, WORK].forEach((account) => assert.deepEqual(seen(next, account), [false, false], account));
+  [ann, work].forEach(({ values }) =>
+    assert.deepEqual([values.activity, values.encryptedPreviews], [false, false])
+  );
+  // Taken once: what is chosen after it stands.
+  next.layer.set('activity', true, WORK);
+  next.layer.set('encryptedPreviews', true, WORK);
+  await next.settle();
+  next.layer.oldChanged();
+  await next.settle();
+  assert.deepEqual(seen(next, WORK), [true, true]);
+  assert.equal(device.old.answered.get(WORK), true);
+});
+
+test('asking before links again in an older version holds while the account is locked', async () => {
+  const device = newDevice();
+  const ann = new Backend({ theme: 'dark', askBeforeLinks: false });
+  const first = open(device, new Map([[ANN, ann]]));
+  first.layer.accountsAre([ANN]);
+  await first.settle();
+  assert.deepEqual(
+    [first.show('askBeforeLinks'), device.old.values.askBeforeLinks],
+    [false, false]
+  );
+  ann.locked = 'unverified';
+  device.old.values.askBeforeLinks = true;
+  const next = open(device, new Map([[ANN, ann]]));
+  next.layer.oldChanged();
+  next.layer.accountsAre([ANN]);
+  await next.settle();
+  assert.equal(next.show('askBeforeLinks'), true);
+  ann.locked = undefined;
+  await next.settle();
+  assert.deepEqual([next.show('askBeforeLinks'), ann.values.askBeforeLinks], [true, undefined]);
+});
+
+test('a no this version wrote itself is not taken for an older one', async () => {
+  const device = newDevice();
+  const ann = new Backend({ encryptedPreviews: false });
+  const { layer, show, settle } = open(device, new Map([[ANN, ann]]));
+  layer.accountsAre([ANN]);
+  await settle();
+  assert.equal(device.old.answered.get(ANN), false);
+  // What a newer version chose is not written over for it.
+  ann.put('encryptedPreviews', 'known');
+  await settle();
+  layer.oldChanged();
+  await settle();
+  assert.deepEqual(
+    [show('encryptedPreviews', ANN), ann.values.encryptedPreviews],
+    [false, 'known']
+  );
+  ann.put('encryptedPreviews', true);
+  await settle();
+  layer.oldChanged();
+  await settle();
+  assert.deepEqual([show('encryptedPreviews', ANN), device.old.answered.get(ANN)], [true, true]);
+});
+
+test('a private value of a newer version is on its careful side, and joins nobody silently', async () => {
+  const hidden = await secondPage({ activity: false });
+  hidden.ann.put('activity', 'contacts');
+  await hidden.page.settle();
+  assert.equal(hidden.page.show('activity', ANN), false);
+  hidden.page.layer.join();
+  await hidden.page.settle();
+  assert.equal(hidden.page.show('activity', ANN), false);
+  assert.equal(hidden.ann.values.activity, 'contacts');
+  assert.equal(
+    hidden.page.layer.state && shownIn(hidden.page.layer.state, 'activity', ANN).careful,
+    true
+  );
+
+  // Shown here: that differs, and nothing is hidden or shown without a word.
+  const device = newDevice();
+  device.old.answered.set(ANN, true);
+  const ann = new Backend({ encryptedPreviews: 'known' });
+  const { layer, show, settle } = open(device, new Map([[ANN, ann]]));
+  layer.accountsAre([ANN]);
+  await settle();
+  const set = layer.state && yourSetIn(layer.state);
+  assert.deepEqual(
+    [show('encryptedPreviews', ANN), set?.state, set?.differs, set?.lessCareful],
+    [true, 'undecided', ['encryptedPreviews'], []]
+  );
+});
+
 test('previews in encrypted rooms refused in an older version stay off, and a yes there is none here', async () => {
   const device = newDevice();
   device.old.answered.set(ANN, true).set(WORK, true);
@@ -517,21 +657,6 @@ test('previews in encrypted rooms refused in an older version stay off, and a ye
   await next.settle();
   assert.deepEqual(shown(next), [false, false]);
 });
-
-/** Two pages of one backend: the first one's settings are the account's. */
-const secondPage = async (values: Record<string, unknown>) => {
-  const device = newDevice();
-  Object.assign(device.old.values, values);
-  const ann = new Backend({ 'levels.dm': 'ignore', 'keyword:tea': true });
-  const page = open(device, new Map([[ANN, ann]]));
-  page.layer.accountsAre([ANN]);
-  await page.settle();
-  const set = () => page.layer.state && yourSetIn(page.layer.state);
-  const seen = (tab = page) =>
-    (['levels.dm', 'activity', 'keywords'] as const).map((name) => tab.show(name, ANN));
-  return { device, ann, page, set, seen, reopen: () => open(device, new Map([[ANN, ann]])) };
-};
-const OTHERS = { 'levels.dm': 'showUnread', activity: false, keywords: ['comet'] };
 
 test('a second page with other settings is asked, and goes by its own until then', async () => {
   const { device, ann, page, set, seen } = await secondPage(OTHERS);
@@ -603,6 +728,123 @@ test('a second page kept apart leaves the others as they are, also after a start
   await same.page.settle();
   assert.deepEqual([same.seen(), same.set()?.state], [['ignore', true, ['tea']], 'apart']);
   assert.ok(!same.ann.asked.some((one) => one.startsWith('choose account')));
+});
+
+test('an answer about one part leaves the other to be compared', async () => {
+  const device = newDevice();
+  device.old.values = { activity: false, 'levels.dm': 'ignore' };
+  const ann = new Backend({ 'levels.dm': 'showUnread', activity: true });
+  const answer = ann.offer.bind(ann);
+  let opens = false;
+  let slow: (() => void) | undefined;
+  ann.offer = ((...[part, values]: Parameters<typeof answer>) => {
+    if (part !== 'account') return answer(part, values);
+    if (!opens) return { outcome: 'waits', differs: [] };
+    return new Promise((resolve) => {
+      slow = () => resolve(answer(part, values));
+    });
+  }) as typeof answer;
+  const { layer, show, settle } = open(device, new Map([[ANN, ann]]));
+  layer.accountsAre([ANN]);
+  layer.heard(ANN, ann.says());
+  await tick();
+  await tick();
+  const own = () => layer.state?.kept.get(ANN)?.own;
+  assert.deepEqual(own(), { account: 'starting', accountPrivate: 'undecided' });
+  // Asked again about the one, and meanwhile the other cannot be read any more.
+  opens = true;
+  const said = ann.says();
+  const shut = { ...said.accountPrivate, kept: 'unknown' as const, settled: false, values: {} };
+  layer.heard(ANN, { ...said, accountPrivate: shut });
+  await tick();
+  layer.join();
+  await tick();
+  assert.deepEqual(own(), { account: 'starting', accountPrivate: 'starting' });
+  slow?.();
+  await tick();
+  // The other was not part of that answer: it was compared after it.
+  assert.deepEqual(own(), { account: 'undecided', accountPrivate: 'undecided' });
+  assert.equal(show('activity', ANN), false);
+  await settle();
+  const set = layer.state && yourSetIn(layer.state);
+  assert.deepEqual([set?.state, set?.lessCareful], ['undecided', ['activity']]);
+  assert.equal(show('activity', ANN), false);
+});
+
+test('one account that could not be joined with the others is not left apart unsaid', async () => {
+  const device = newDevice();
+  device.old.values = { 'levels.dm': 'ignore', theme: 'light', activity: false };
+  const ann = new Backend({ theme: 'dark', 'levels.dm': 'showUnread' });
+  const work = new Backend({ 'levels.dm': 'showUnread', activity: true });
+  const both = new Map([
+    [ANN, ann],
+    [WORK, work],
+  ]);
+  const one = open(device, both);
+  one.layer.accountsAre([ANN, WORK]);
+  await one.settle();
+  one.layer.keepApart();
+  await one.settle();
+  const next = open(device, new Map([[ANN, ann]]));
+  next.layer.accountsAre([ANN, WORK]);
+  await next.settle();
+  next.layer.join();
+  await next.settle();
+  assert.equal(next.show('levels.dm', ANN), 'showUnread');
+  const later = open(device, both);
+  later.layer.accountsAre([ANN, WORK]);
+  await later.settle();
+  const set = () => later.layer.state && yourSetIn(later.layer.state);
+  assert.deepEqual([set()?.state, set()?.lessCareful], ['undecided', ['activity']]);
+  assert.deepEqual(
+    [later.show('levels.dm', WORK), later.show('activity', WORK)],
+    ['ignore', false]
+  );
+  // Kept apart for that one alone, it is said, too.
+  later.layer.keepApart();
+  const { state } = later.layer;
+  assert.ok(state);
+  const together = { ...state.you, halves: one.layer.state?.you.halves ?? state.you.halves };
+  together.halves = {
+    you: { state: 'together' },
+    youPrivate: { state: 'together' },
+  } as typeof together.halves;
+  assert.equal(yourSetIn({ ...state, you: together }).state, 'apart');
+});
+
+test('keywords a page brings to several accounts are not written to all at once', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const device = newDevice();
+  device.old.values = { keywords: ['tea'] };
+  const [ann, work] = [
+    new Backend({ 'keyword:milk': true }),
+    new Backend({ 'keyword:milk': true }),
+  ];
+  const both = new Map([
+    [ANN, ann],
+    [WORK, work],
+  ]);
+  const { layer, settle } = open(device, both);
+  layer.accountsAre([ANN, WORK]);
+  await settle();
+  [ann, work].forEach((backend) => backend.asked.splice(0));
+  work.fails = true;
+  layer.join();
+  await tick();
+  assert.deepEqual([ann.asked, work.asked], [['set keyword:tea'], ['set keyword:tea later']]);
+  assert.equal(work.values['keyword:tea'], undefined);
+  // The app is closed before the other one had it.
+  work.fails = false;
+  const next = open(device, both);
+  next.layer.accountsAre([ANN, WORK]);
+  next.layer.heard(WORK, work.says());
+  // A change of the user's own goes first, and does not wait.
+  next.layer.set('levels.dm', 'ignore', WORK);
+  await next.settle();
+  assert.deepEqual(work.asked.slice(1), ['set keyword:tea later', 'set levels.dm']);
+  assert.deepEqual(Object.keys(work.values).sort(), ['keyword:milk', 'keyword:tea', 'levels.dm']);
+  assert.deepEqual(next.show('keywords', WORK), ['milk', 'tea']);
+  mock.timers.reset();
 });
 
 test('a second page is not asked where the same was chosen, before or since', async () => {
