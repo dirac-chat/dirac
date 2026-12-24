@@ -52,6 +52,14 @@ const SLOW_START_MS = 800;
 const LINKED_REFUSED =
   'its website does not let other sites download it. Open the link to save it from there.';
 
+/** A picture on another site that could not be saved, which `openUrl` shows in the browser. */
+class LinkedNotSaved extends Error {
+  constructor(reason: string, readonly openUrl: string) {
+    super(reason);
+    this.name = 'LinkedNotSaved';
+  }
+}
+
 // Native download fetch. Tries the webview fetch first (works for same-origin
 // homeserver media, which sends permissive CORS, and for blob: URLs). On the
 // desktop it then retries the homeserver's own http(s) addresses through the
@@ -176,7 +184,7 @@ export const useMediaDownload = (): ((params: DownloadRequest) => void) => {
       const id = nextDownloadId();
       const controller = new AbortController();
       registerDownloadController(id, controller);
-      const show = (task: Pick<DownloadTask, 'status' | 'error'>) =>
+      const show = (task: Pick<DownloadTask, 'status' | 'error' | 'openUrl'>) =>
         setTasks((tasks) => [
           { id, filename, received: 0, ...task },
           ...tasks.filter((t) => t.id !== id),
@@ -190,6 +198,7 @@ export const useMediaDownload = (): ((params: DownloadRequest) => void) => {
           show({
             status: 'error',
             error: err instanceof Error ? err.message : String(err ?? 'Download failed'),
+            openUrl: err instanceof LinkedNotSaved ? err.openUrl : undefined,
           });
         }
       } finally {
@@ -284,16 +293,12 @@ export const useMediaDownload = (): ((params: DownloadRequest) => void) => {
         await runServedDownload(params, servedLinkedSrc(params.src), signal);
         return;
       }
-      // The app asks for its browser tab; what it cannot have, the page may.
+      // The app asks for its browser tab. What it cannot have, the user may
+      // open: the page's own request would tell the site the tab's address.
       if (linked && otherSitesAskedBy() === 'server') {
-        try {
-          await runServedDownload(params, servedLinkedSrc(params.src), signal);
-        } catch (err) {
-          if (signal.aborted) throw err;
-          await runWebDownload(params, signal).catch((again) => {
-            throw again instanceof TypeError ? err : again;
-          });
-        }
+        await runServedDownload(params, servedLinkedSrc(params.src), signal).catch((err) => {
+          throw new LinkedNotSaved(err instanceof Error ? err.message : String(err), params.src);
+        });
         return;
       }
       try {
