@@ -100,7 +100,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Text that can hardly be told from the background, such as white or yellow text in the light theme, is moved just far enough from it to be read, and yellow stays yellow. All other colors stay as they are.
 - A text file or PDF that cannot be opened says so below its button. The button only turned red, and a hint said why if you moved the pointer away and back. The button also keeps the focus of the keyboard, so Enter tries again.
 - What the menu of a message offers holds still while it is open. When the message was sent, or got its first reaction, at that moment, another item moved under your pointer: a reaction stood where "Cancel Sending" had been. The menu closes when the message is deleted.
-- In Firefox, a message that arrives as you scroll down to the newest one is shown whole, and the chat goes on following. It could stop one line short.
+- A message that arrives as you scroll down to the newest one is shown whole, and the chat goes on following. It could stop one line short.
 - When you wait at the top of a room for older messages, they appear once they are here. At times they came only after you scrolled again, and on an iPhone or iPad the view jumped down.
 - When you scroll down from an old message to the newest ones, the last messages on the way are no longer skipped if they arrive a moment late.
 - The list of who reacted to a message follows its reactions while it is open. It kept showing those from when you opened it.

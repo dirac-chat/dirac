@@ -1913,6 +1913,41 @@ export function RoomTimeline({
     });
   }, [place]);
 
+  // The newest row, and the one that was it before what came last. Of several
+  // that come one after the other, the one before them all.
+  const newestRowRef = useRef<{ id?: string; before?: string; at: number }>({ at: -Infinity });
+  useLayoutEffect(() => {
+    const id = allRows[allRows.length - 1]?.item.id;
+    const newest = newestRowRef.current;
+    if (id === newest.id) return;
+    const at = performance.now();
+    const before = at - newest.at <= SCROLL_INPUT_MS ? newest.before ?? newest.id : newest.id;
+    newestRowRef.current = { id, before, at };
+  }, [allRows]);
+
+  /**
+   * Whether a wheel turned down brought the view to the end as it was then: a
+   * browser that scrolls smoothly goes there, and stops, though a message came
+   * below it on the way.
+   */
+  const atFormerEnd = useCallback(
+    (scroll: HTMLElement) => {
+      const { id, before, at } = newestRowRef.current;
+      if (!id || !before || place.fromBottom || !wheeledDownRef.current) return false;
+      if (scrollInputAtRef.current > at) return false;
+      if (performance.now() - scrollInputAtRef.current > SCROLL_INPUT_MS) return false;
+      if (rangeRef.current.end !== allRowsRef.current.length) return false;
+      const bottomOf = (rowId: string) =>
+        scroll.querySelector(`[data-item-id="${CSS.escape(rowId)}"]`)?.getBoundingClientRect()
+          .bottom;
+      const now = bottomOf(id);
+      const then = bottomOf(before);
+      if (now === undefined || then === undefined) return false;
+      return Math.abs(place.aboveEnd() - (now - then)) <= 2;
+    },
+    [place]
+  );
+
   const atMountedEnd = useCallback(
     (scroll: HTMLElement, slack: number) =>
       atEnd &&
@@ -2015,6 +2050,9 @@ export function RoomTimeline({
         (scrolled ? keptPlace && resized : resized || (keptPlace && grew));
       if (pushedOff || takenUp) {
         pinToBottom(scroll);
+      } else if (!atBottom && !followingRef.current && atFormerEnd(scroll)) {
+        setFollowingState(true);
+        pinToBottom(scroll);
       } else if (atBottom !== followingRef.current) {
         setFollowingState(atBottom);
         // The height noted before is from when the view last followed.
@@ -2028,6 +2066,7 @@ export function RoomTimeline({
   }, [
     live,
     joinLiveAtEnd,
+    atFormerEnd,
     atMountedEnd,
     recordAnchor,
     checkLoadOlder,
