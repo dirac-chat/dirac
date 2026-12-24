@@ -88,7 +88,7 @@ composerSuite((check) => {
     await composer.has('attic.txt');
     await composer.send();
     await eventually(async () => (await composer.went()).slice(3), [[ATTIC, 'attic.txt']]);
-    assert.equal((await composer.files())[2].content.body, 'For the attic');
+    assert.equal((await composer.file(2)).content.body, 'For the attic');
   });
 
   check('a thread and its room have their own', inHarbor, async (composer, view) => {
@@ -127,12 +127,12 @@ composerSuite((check) => {
     await composer.has('thread.txt');
     await composer.send();
     await composer.sent([HARBOR, 'thread.txt']);
-    assert.equal((await composer.files())[0].threadRoot, thread);
+    assert.equal((await composer.file(0)).threadRoot, thread);
     await address(`#/home/${HARBOR}/`);
     await composer.holds('In the room');
     await composer.send();
     await eventually(async () => (await composer.files()).length, 2);
-    assert.equal((await composer.files())[1].threadRoot, undefined);
+    assert.equal((await composer.file(1)).threadRoot, undefined);
   });
 
   check(

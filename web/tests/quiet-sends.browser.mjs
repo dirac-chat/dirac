@@ -203,8 +203,9 @@ try {
       .getByText(/^Failed to send: your homeserver does not let you send this here\./)
       .waitFor(PATIENCE);
     assert.deepEqual(await status(text).getByRole('button').allInnerTexts(), ['Retry', 'Delete']);
+    // The words can be there a moment before they are recorded.
+    await eventually(async () => (await recorded()).at(-1)?.sending === 'failed');
     const failed = (await recorded()).at(-1);
-    assert.equal(failed.sending, 'failed');
     assert.notEqual(failed.color, neutral, 'a message given up on is not in the error tone');
     await record(behind);
     await say(page, behind);

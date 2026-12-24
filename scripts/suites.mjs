@@ -2,19 +2,22 @@
 // The Suites workflow (.github/workflows/suites.yml): what its jobs run, and
 // what became of it.
 //
-//   node scripts/suites.mjs plan <commit>            # SUITES_BROWSERS, SUITES_NAMES, SUITES_REPEAT
+//   node scripts/suites.mjs plan <commit>            # SUITES_KIND, SUITES_BROWSERS, SUITES_NAMES, SUITES_REPEAT
 //   node scripts/suites.mjs summary <results folder> # SUITES_MATRIX
 //
-// `plan` prints the workflow's outputs, `summary` a report in Markdown; it
-// ends with 1 when a suite failed or a job has no result.
+// `plan` prints the workflow's outputs, `summary` a report in Markdown, which it
+// also adds to the run's page, and then how long each suite took; it ends with 1
+// when a suite failed or a job has no result.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { namesIn, secondsOf } from '../web/tests/support/suiteParts.mjs';
 
-const BROWSERS = ['chromium', 'firefox', 'webkit'];
+/** `slow` is Chromium with its pages slowed down; only harness suites run in it. */
+const BROWSERS = ['chromium', 'firefox', 'webkit', 'slow'];
+const KINDS = ['harness', 'live'];
 /** Jobs of one browser, and jobs at once in all runs together. */
 export const JOBS = 12;
 /** The seconds of suites worth a job of its own, which takes a minute to set up. */
@@ -23,8 +26,12 @@ const JOB_SECONDS = 180;
 const MOST_SECONDS = 3000;
 
 /** The jobs that run the asked suites, and the Playwright they need. */
-export function plan({ browsers, names, repeat, runNumber }, read) {
-  const asked = browsers === 'all' ? BROWSERS : [browsers];
+export function plan({ kind, browsers, names, repeat, runNumber }, read) {
+  if (!KINDS.includes(kind)) throw new Error(`Not a kind of suites: ${kind}`);
+  // Commits from before it cannot slow a page down.
+  const canSlow = kind === 'harness' && read('web/tests/support/slowPage.mjs') !== undefined;
+  if (browsers === 'slow' && !canSlow) throw new Error('This kind of suites, or this commit, has no slow browser');
+  const asked = browsers === 'all' ? BROWSERS.filter((browser) => browser !== 'slow' || canSlow) : [browsers];
   if (!asked.every((browser) => BROWSERS.includes(browser))) {
     throw new Error(`Not a browser here: ${browsers}`);
   }
@@ -35,7 +42,7 @@ export function plan({ browsers, names, repeat, runNumber }, read) {
     }
   }
   if (!/^[1-9]\d{0,2}$/.test(repeat)) throw new Error(`Not a number of times: ${repeat}`);
-  const times = read('web/tests/harness-times.json');
+  const times = read(`web/tests/${kind}-times.json`);
   if (times === undefined) {
     throw new Error('This commit cannot share its suites out yet: merge master into it first');
   }
@@ -100,7 +107,7 @@ export function summary(jobs, results) {
     `${count} runs planned in ${jobs.length} jobs.`,
     '',
     ...lines('Failed', failed.map(told)),
-    ...lines('Passed the second time', second.map(told)),
+    ...lines('Passed at the second try', second.map(told)),
     ...lines('Not run to the end', missing),
   ].join('\n');
   const median = (all) => [...all].sort((one, other) => one - other)[Math.floor((all.length - 1) / 2)];
@@ -132,10 +139,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         return undefined;
       }
     };
-    const { SUITES_BROWSERS, SUITES_NAMES, SUITES_REPEAT, GITHUB_RUN_NUMBER } = process.env;
+    const { SUITES_KIND, SUITES_BROWSERS, SUITES_NAMES, SUITES_REPEAT, GITHUB_RUN_NUMBER } = process.env;
     try {
       const outputs = plan(
-        { browsers: SUITES_BROWSERS, names: SUITES_NAMES, repeat: SUITES_REPEAT, runNumber: GITHUB_RUN_NUMBER ?? 0 },
+        {
+          kind: SUITES_KIND,
+          browsers: SUITES_BROWSERS,
+          names: SUITES_NAMES,
+          repeat: SUITES_REPEAT,
+          runNumber: GITHUB_RUN_NUMBER ?? 0,
+        },
         read
       );
       for (const [name, value] of Object.entries(outputs)) console.log(`${name}=${value}`);
@@ -151,8 +164,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       .map((file) => JSON.parse(readFileSync(file, 'utf8')));
     const { text, times, passed } = summary(JSON.parse(process.env.SUITES_MATRIX).include, results);
     console.log(text);
-    // For web/tests/harness-times.json; not part of the report.
-    console.error(`::group::Seconds of each suite\n${JSON.stringify(times, null, 2)}\n::endgroup::`);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+    // For web/tests/harness-times.json or live-times.json; not part of the report.
+    console.log(`::group::Seconds of each suite\n${JSON.stringify(times, null, 2)}\n::endgroup::`);
     if (!passed) process.exitCode = 1;
   } else {
     console.error('Usage: suites.mjs plan <commit> | summary <results folder>');

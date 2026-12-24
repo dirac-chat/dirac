@@ -14,13 +14,15 @@ const workflow = readFileSync(new URL('../.github/workflows/suites.yml', import.
 const FILES = {
   'web/package-lock.json': JSON.stringify({ packages: { 'node_modules/playwright-core': { version: '1.2.3' } } }),
   'web/tests/harness-times.json': JSON.stringify({ chromium: { long: 1000, middle: 100, short: 5 }, webkit: { long: 3000 } }),
+  'web/tests/live-times.json': JSON.stringify({ chromium: { long: 2000 } }),
+  'web/tests/support/slowPage.mjs': '',
   'web/tests/long.browser.mjs': '',
   'web/tests/middle.browser.mjs': '',
   'web/tests/short.browser.mjs': '',
 };
 const read = (path) => FILES[path];
 const planned = (asked, files = read) => {
-  const { matrix, ...rest } = plan({ browsers: 'chromium', names: '', repeat: '1', runNumber: 0, ...asked }, files);
+  const { matrix, ...rest } = plan({ kind: 'harness', browsers: 'chromium', names: '', repeat: '1', runNumber: 0, ...asked }, files);
   return { ...rest, jobs: JSON.parse(matrix).include };
 };
 
@@ -40,11 +42,12 @@ test('a run has as many jobs as its suites are worth, in the container of its Pl
   assert.equal(planned({ names: 'short', repeat: '100' }).jobs.length, 3);
   assert.equal(planned({ names: 'middle,  short' }).suites, 'middle short');
   assert.equal(planned({ repeat: '20' }).jobs.length, JOBS);
+  assert.equal(planned({ kind: 'live', names: 'long' }).jobs.length, 1, 'no more jobs than runs');
 });
 
 test('every browser has its own parts, and no more than twelve jobs run at once', () => {
   const { jobs } = planned({ browsers: 'all', repeat: '10' });
-  for (const browser of ['chromium', 'firefox', 'webkit']) {
+  for (const browser of ['chromium', 'firefox', 'webkit', 'slow']) {
     assert.deepEqual(jobs.filter((job) => job.browser === browser).map(({ part }) => part), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   }
   const machines = jobs.map(({ machine }) => machine);
@@ -53,7 +56,18 @@ test('every browser has its own parts, and no more than twelve jobs run at once'
   assert.notEqual(planned({ names: 'short', runNumber: 7 }).jobs[0].machine, planned({ names: 'short', runNumber: 8 }).jobs[0].machine);
 });
 
+test('pages are slowed down only for harness suites of a commit that can', () => {
+  const browsers = (asked, files) => [...new Set(planned({ browsers: 'all', ...asked }, files).jobs.map(({ browser }) => browser))];
+  const before = (path) => (path.endsWith('slowPage.mjs') ? undefined : read(path));
+  assert.deepEqual(browsers({}), ['chromium', 'firefox', 'webkit', 'slow']);
+  assert.deepEqual(browsers({}, before), ['chromium', 'firefox', 'webkit']);
+  assert.deepEqual(browsers({ kind: 'live' }), ['chromium', 'firefox', 'webkit']);
+  assert.throws(() => planned({ browsers: 'slow' }, before), /no slow browser/);
+  assert.throws(() => planned({ browsers: 'slow', kind: 'live' }), /no slow browser/);
+});
+
 test('what cannot run is refused before any job starts', () => {
+  assert.throws(() => planned({ kind: 'other' }), /Not a kind/);
   assert.throws(() => planned({ browsers: 'msedge' }), /Not a browser/);
   assert.throws(() => planned({ names: 'gone' }), /No such suite/);
   assert.throws(() => planned({ names: '$(id)' }), /No such suite/);
@@ -66,7 +80,7 @@ test('what cannot run is refused before any job starts', () => {
 const JOB = { browser: 'webkit', part: 1, parts: 2 };
 const OTHER = { ...JOB, part: 2 };
 
-test('the report names what failed, what passed the second time and what did not run', () => {
+test('the report names what failed, what passed at the second try and what did not run', () => {
   const { text, passed, times } = summary(
     [JOB, OTHER, { ...JOB, browser: 'firefox' }],
     [
@@ -96,7 +110,7 @@ test('the report names what failed, what passed the second time and what did not
       '',
       '- **broken** (webkit, part 1 of 2): stopped after 900 s',
       '',
-      '### Passed the second time',
+      '### Passed at the second try',
       '',
       '- **flaky** (webkit, part 1 of 2): with exit code 1',
       '',
@@ -110,7 +124,7 @@ test('the report names what failed, what passed the second time and what did not
   assert.deepEqual(times, { webkit: { flaky: 7, good: 4 } });
 });
 
-test('a suite that passed the second time does not fail the run, one of many repeated runs does', () => {
+test('a suite that passed at the second try does not fail the run, one of many repeated runs does', () => {
   const flaky = { suite: 'flaky', seconds: 9, failed: 'with exit code 1' };
   const good = { suite: 'flaky', seconds: 7 };
   assert.equal(summary([JOB], [{ ...JOB, planned: ['flaky'], runs: [flaky, { ...good, again: true }] }]).passed, true);
@@ -125,12 +139,14 @@ test('the report is read from the folders of the jobs and ends with whether all 
   const run = (matrix) =>
     spawnSync(process.execPath, [script, 'summary', dir], {
       encoding: 'utf8',
-      env: { ...process.env, SUITES_MATRIX: JSON.stringify({ include: matrix }) },
+      env: { ...process.env, SUITES_MATRIX: JSON.stringify({ include: matrix }), GITHUB_STEP_SUMMARY: join(dir, 'page.md') },
     });
   writeFileSync(join(dir, 'suites-webkit-1/results.json'), JSON.stringify({ ...JOB, planned: ['good'], runs: [{ suite: 'good', seconds: 4 }] }));
   const passed = run([JOB]);
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /^## All suites passed$/m);
+  assert.match(passed.stdout, /"good": 4/);
+  assert.match(readFileSync(join(dir, 'page.md'), 'utf8'), /^## All suites passed$/m);
   const missing = run([JOB, OTHER]);
   assert.equal(missing.status, 1);
   assert.match(missing.stdout, /webkit, part 2 of 2: no result/);
@@ -141,10 +157,10 @@ test('the workflow starts by hand only, reads only, and has no secret', () => {
   assert.deepEqual([...on.matchAll(/^  (\w+):/gm)].map(([, event]) => event), ['workflow_dispatch']);
   assert.match(workflow, /^permissions:\n  contents: read\n\n/m);
   assert.doesNotMatch(workflow, /secrets\.|: write|environment:|cache: npm|actions\/cache/);
-  // Two groups: one run of a ref and browser, and twelve machines for all runs.
-  assert.equal([...workflow.matchAll(/^ +queue: max$/gm)].length, 2);
-  assert.match(workflow, /^      group: suites-machine-\$\{\{ matrix\.machine \}\}$/m);
-  assert.ok(workflow.includes(`      max-parallel: ${JOBS}\n`));
+  // One run of a ref and browser at a time, and twelve machines for the jobs of all runs.
+  assert.equal([...workflow.matchAll(/^ *concurrency:\n(?: *#.*\n)* +group: .+\n +queue: max$/gm)].length, 4);
+  assert.equal([...workflow.matchAll(/^      group: suites-machine-\$\{\{ matrix\.machine \}\}$/gm)].length, 2);
+  assert.doesNotMatch(workflow, /^ +max-parallel:/m);
   assert.match(workflow, /^          retention-days: 3$/m);
 });
 
@@ -187,4 +203,12 @@ test('only commits on a branch or tag of the repository are tested', { skip: pro
   assert.equal(find('v1.0.0'), `commit=${tagged}\n`);
   assert.equal(find(first), `commit=${first}\n`);
   for (const ref of [stray, 'gone', '0'.repeat(40), '', '--all', '$(id)', 'topic/one; id']) assert.equal(find(ref), 1, ref);
+});
+
+test('live suites get a backend that no build of master can pick up', () => {
+  const action = readFileSync(new URL('../.github/actions/backend-web/action.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /^      - uses: \.\/\.github\/actions\/backend-web\n        with:\n(?: *#.*\n)*          read-cache-of: staging$/m);
+  assert.match(action, /^        save-if: \$\{\{ inputs\.read-cache-of == '' \}\}$/m);
+  // The job it reads from, which has the cache under its name.
+  assert.match(readFileSync(new URL('../.github/workflows/web.yml', import.meta.url), 'utf8'), /^  staging:$/m);
 });

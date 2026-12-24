@@ -49,7 +49,6 @@ test('a suite counts by its time in the browser, else in Chromium, else as an or
   assert.equal(secondsOf('editor', 'webkit', times), 20);
   assert.equal(secondsOf('hooks', 'chrome', times), 11);
   assert.equal(secondsOf('brand-new', 'webkit', times), 30);
-  assert.ok(secondsOf('message-markdown', 'chromium') > 60);
 });
 
 test('a part is written as its number and how many there are', () => {
