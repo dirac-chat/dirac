@@ -43,6 +43,19 @@ const goToNote = (view, number) =>
     await view.wheel(Math.sign(away) * Math.min(3_000, Math.max(200, Math.abs(away) * 50)));
     return false;
   }, true);
+/**
+ * Scrolls up past the notes the long room has at first, until what stands for
+ * the older ones reaches into the view: they join only then.
+ */
+const goToOlder = (view) =>
+  eventually(async () => {
+    await view.wheel(-600);
+    if ((await view.message('Trail note 201').count()) === 0) return false;
+    return view.olderPlace.evaluate((older) => {
+      const { top } = older.closest('[data-testid="timeline"]').getBoundingClientRect();
+      return older.getBoundingClientRect().bottom > top + 20;
+    });
+  }, true);
 const live = (roomId) => ({ roomId, focus: { t: 'live' }, showHidden: false });
 
 await mainViewSuite((check) => {
@@ -208,11 +221,7 @@ await mainViewSuite((check) => {
         await view.world('hold', 'timeline.paginate');
         await view.openRoom('Trail Notes');
         await view.sees(view.message('Trail note 260'));
-        // Older messages join once their place is in view, not right before.
-        await eventually(async () => {
-          await view.wheel(-600);
-          return view.inSight(view.olderPlace);
-        }, true);
+        await goToOlder(view);
         assert.deepEqual(await view.asked('timeline.paginate'), [
           { ...live(TRAIL), dir: 'back', count: 80 },
         ]);
@@ -243,10 +252,7 @@ await mainViewSuite((check) => {
         await view.world('delayRows', TRAIL, 300);
         await view.openRoom('Trail Notes');
         await view.sees(view.message('Trail note 260'));
-        await eventually(async () => {
-          await view.wheel(-600);
-          return view.inSight(view.message('Trail note 203'));
-        }, true);
+        await goToOlder(view);
         const before = await view.settled('Trail note');
         await view.world('release', 'timeline.paginate');
         // The answer to the third says that there are no more.
