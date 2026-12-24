@@ -1245,6 +1245,8 @@ const run = async (page) => {
     pinned: [...(lastPins ?? []), entryIds[HISTORY - 1]],
   });
   await unpinOf(HISTORY - 1).waitFor(PATIENCE);
+  // The list has just moved: nobody answers to that at once.
+  await apart(page);
   await unpinOf(HISTORY - 3).click();
   await eventually(async () => {
     const { pinned } = await me.get(
