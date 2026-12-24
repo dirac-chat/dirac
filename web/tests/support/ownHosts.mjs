@@ -10,8 +10,12 @@
 import http from 'node:http';
 import { chromium, firefox, webkit } from 'playwright-core';
 
-/** This machine; a suite adds an address it means to ask itself. */
-export const ownHosts = ['127.0.0.1', 'localhost', '[::1]'];
+/**
+ * This machine, and the names of test servers: no public host has one under
+ * `.test`, and a homeserver names its own pages by it. A suite adds an address
+ * it means to ask itself.
+ */
+export const ownHosts = ['127.0.0.1', 'localhost', '[::1]', '.test'];
 const CONFIG = '**/config.json';
 // RFC 2606 and RFC 6761.
 const RESERVED = /(?:^|\.)(?:test|example|invalid|localhost|example\.(?:com|net|org))$/i;
