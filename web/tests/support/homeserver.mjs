@@ -306,19 +306,50 @@ export const keepLinkPreviewsOff = async (page) => {
   linkPreviewAnswers.set(page, answer);
 };
 
-/** Waits for the first encrypted room's question to be answered on this page. */
+/** Whether the account of this page has previews off by an answer, whoever gave it where. */
+const hasPreviewsOff = (page) =>
+  page.evaluate(() => {
+    const answers = Object.entries({ ...localStorage })
+      .filter(([key]) => key.startsWith('encUrlPreview@'))
+      .map(([, stored]) => JSON.parse(stored));
+    return answers.length > 0 && answers.every(({ decided, show }) => decided && !show);
+  });
+
+/**
+ * Waits until the question of the first encrypted room is answered with no:
+ * on this page, or on another device of the account. That answer comes with
+ * the account's settings once this one is verified, and nobody is asked again.
+ */
 export const waitForLinkPreviewsOff = async (page, options) => {
   const answer = linkPreviewAnswers.get(page);
   if (!answer) throw new Error('call keepLinkPreviewsOff before opening the encrypted room');
   await eventually(async () => {
-    if (!answer.keptOff && (await answer.question.isVisible())) {
-      // Run Playwright's locator handlers without clicking behind the question.
-      await page.locator('body').click({ trial: true, timeout: 10_000 });
-    }
+    if (answer.keptOff) return true;
+    if (!(await answer.question.isVisible())) return hasPreviewsOff(page);
+    // Run Playwright's locator handlers without clicking behind the question.
+    await page.locator('body').click({ trial: true, timeout: 10_000 });
     return answer.keptOff;
   }, options).catch((cause) => {
     throw new Error('the encrypted room’s link-preview question was not answered', { cause });
   });
+};
+
+/**
+ * Starts the page again as after an update from a version that kept every
+ * setting on the device: with those of `old`, and nothing answered since.
+ */
+export const updatedFrom = async (page, old) => {
+  await Promise.all([
+    page.waitForEvent('load'),
+    page.evaluate((stored) => {
+      Object.keys(localStorage)
+        .filter((key) => key.startsWith('settingsOf'))
+        .forEach((key) => localStorage.removeItem(key));
+      localStorage.setItem('settings', stored);
+      // At once: nothing of this version is written in between.
+      window.location.reload();
+    }, JSON.stringify(old)),
+  ]);
 };
 
 /**
