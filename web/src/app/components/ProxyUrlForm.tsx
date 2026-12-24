@@ -82,6 +82,12 @@ export function ProxyUrlForm({ settings, restartMessage }: ProxyUrlFormProps) {
           {error}
         </Text>
       )}
+      {settings.proxyUnread && !settings.proxyRestartRequired && (
+        <Text size="T200" style={{ color: color.Warning.Main }}>
+          Dirac could not read whether you use a proxy, so it is offline. Enter your proxy here. To
+          connect without one, restart Dirac: it asks you again.
+        </Text>
+      )}
       {settings.proxyRestartRequired && (
         <Box alignItems="Center" gap="200">
           <Box grow="Yes" direction="Column">

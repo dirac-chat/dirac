@@ -135,6 +135,10 @@ pub struct DesktopSettingsPayload {
     // (plugin-http) must use this one — not the freshly saved proxy_url — so
     // that all traffic rides the same proxy until the restart.
     active_proxy_url: Option<String>,
+    // The settings did not say at launch whether there is a proxy: the app is
+    // offline ([`UNREAD_PROXY`]), and nothing may connect on its own, though
+    // there is no active proxy to name.
+    proxy_unread: bool,
     proxy_supported: bool,
     proxy_restart_required: bool,
     calls_disabled: bool,
@@ -145,8 +149,9 @@ impl DesktopSettingsPayload {
         Self {
             close_to_tray_enabled: value.close_to_tray_enabled,
             tray_supported: state.tray_supported(),
-            proxy_url: value.proxy_url.clone(),
-            active_proxy_url: state.launch_proxy_url.clone(),
+            proxy_url: proxy_to_show(value.proxy_url.as_deref()),
+            active_proxy_url: proxy_to_show(state.launch_proxy_url.as_deref()),
+            proxy_unread: state.launch_proxy_url.as_deref() == Some(UNREAD_PROXY),
             proxy_supported: state.proxy_supported,
             // Compare like with like: only a *valid* saved URL on a *supported*
             // OS is something a restart can actually apply. Anything else must
@@ -1674,6 +1679,11 @@ fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// stays offline.
 const UNREAD_PROXY: &str = "http://127.0.0.1:9";
 
+/// A proxy as the settings show it: nobody entered the stand-in.
+fn proxy_to_show(url: Option<&str>) -> Option<String> {
+    url.filter(|url| *url != UNREAD_PROXY).map(str::to_owned)
+}
+
 fn load_settings_from_path(path: &Path) -> DesktopSettings {
     match fs::read(path) {
         Ok(contents) => {
@@ -1751,6 +1761,27 @@ fn resolve_launch_proxy(config: &tauri::Config) -> Option<String> {
     effective_proxy_url(&load_settings_from_path(&path))
 }
 
+/// The place of the button that connects among those of the question below.
+const CONNECT_WITHOUT_PROXY: usize = 1;
+
+/// Its first button, which Enter presses, leaves everything as it is, and so
+/// does closing it.
+fn unread_proxy_question() -> Question {
+    let mut buttons = vec!["Not Now".to_owned(), "Connect Without a Proxy".to_owned()];
+    // There, a box that is closed or could not be shown answers with its
+    // last button.
+    if cfg!(target_os = "macos") {
+        buttons.push(PROMPT_CANCEL_LABEL.to_owned());
+    }
+    Question {
+        title: "Connect without a proxy?".to_owned(),
+        message: "Dirac could not read from its settings whether you use a proxy, so it is offline. To use a proxy, choose Not Now, then enter it in Settings or where you sign in.".to_owned(),
+        warning: true,
+        buttons,
+        update: false,
+    }
+}
+
 /// When the settings do not say which proxy the app is to use, or whether it
 /// is to use one: asks, and connects only once the user says so.
 fn ask_about_unread_proxy(app: &AppHandle) {
@@ -1759,14 +1790,8 @@ fn ask_about_unread_proxy(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let question = Question {
-            title: "Connect without a proxy?".to_owned(),
-            message: "Dirac could not read from its settings whether you use a proxy, so it is offline. To use a proxy, choose Not Now and set it in Settings, Desktop.".to_owned(),
-            warning: true,
-            buttons: vec!["Connect Without a Proxy".to_owned(), "Not Now".to_owned()],
-            update: false,
-        };
-        if message_box::ask_user(&app, question).await == Some(0) {
+        let answer = message_box::ask_user(&app, unread_proxy_question()).await;
+        if answer == Some(CONNECT_WITHOUT_PROXY) {
             let state = app.state::<DesktopState>();
             if let Err(err) = disable_proxy_and_restart(&app, &state) {
                 eprintln!("failed to connect without a proxy: {err}");
@@ -2100,8 +2125,30 @@ fn macos_major_version() -> Option<u32> {
 fn save_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
     let path = settings_path(app)?;
     let contents = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
-    write_private(&path, &contents)?;
+    write_settings(&path, &contents)?;
     Ok(())
+}
+
+/// Writes the settings. A file from which no proxy could be read is kept
+/// beside them first, as it may still say to a person what it was.
+fn write_settings(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if validated_proxy_url(&load_settings_from_path(path)).as_deref() == Some(UNREAD_PROXY) {
+        let mut aside = path.file_name().unwrap_or_default().to_owned();
+        aside.push(".unreadable");
+        let aside = path.with_file_name(aside);
+        match fs::read(path) {
+            // Written since, with the stand-in: it is kept already.
+            Ok(old) if String::from_utf8_lossy(&old).contains(UNREAD_PROXY) => {}
+            Ok(old) => write_private(&aside, &old)?,
+            // One that cannot be read can still be given a second name.
+            Err(_) => {
+                let partial = partial_name(&aside);
+                fs::hard_link(path, &partial)?;
+                fs::rename(&partial, &aside)?;
+            }
+        }
+    }
+    write_private(path, contents)
 }
 
 fn settings_path(app: &AppHandle) -> tauri::Result<PathBuf> {
@@ -2536,6 +2583,73 @@ mod tests {
         assert_eq!(validated_proxy_url(&settings), unread());
         let settings = load_settings_from_path(&dir.join("none.json"));
         assert_eq!(validated_proxy_url(&settings), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Enter, and closing the box, leave the app offline and the settings as
+    /// they are.
+    #[test]
+    fn connecting_without_a_proxy_takes_a_choice() {
+        let buttons = unread_proxy_question().buttons;
+        assert_eq!(buttons[0], "Not Now");
+        assert_eq!(buttons[CONNECT_WITHOUT_PROXY], "Connect Without a Proxy");
+        if cfg!(target_os = "macos") {
+            assert_ne!(buttons.last(), buttons.get(CONNECT_WITHOUT_PROXY));
+        }
+        // The pages show no address that nobody entered.
+        assert_eq!(proxy_to_show(Some(UNREAD_PROXY)), None);
+        assert_eq!(proxy_to_show(None), None);
+        let own = "socks5h://127.0.0.1:9050";
+        assert_eq!(proxy_to_show(Some(own)).as_deref(), Some(own));
+    }
+
+    /// What the settings said of the proxy is there still after they were
+    /// saved anew, until one can be read from them again.
+    #[test]
+    fn settings_without_a_readable_proxy_are_kept_beside_the_new_ones() {
+        let dir = std::env::temp_dir().join(format!("dirac-settings-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DESKTOP_SETTINGS_FILE);
+        let aside = dir.join(format!("{DESKTOP_SETTINGS_FILE}.unreadable"));
+        let save = |settings: &DesktopSettings| {
+            write_settings(&path, &serde_json::to_vec(settings).unwrap()).unwrap();
+        };
+        // At the first start, and with settings that can be read, there is
+        // nothing to keep.
+        save(&DesktopSettings::default());
+        save(&DesktopSettings::default());
+        assert!(!aside.exists());
+
+        let cut = br#"{"proxyUrl":"socks5h://127.0.0.1:90"#;
+        fs::write(&path, cut).unwrap();
+        // Another setting is changed, twice: whether there is a proxy is as
+        // unknown as before.
+        for calls_disabled in [true, false] {
+            let mut settings = load_settings_from_path(&path);
+            settings.calls_disabled = calls_disabled;
+            save(&settings);
+            assert_eq!(fs::read(&aside).unwrap(), cut);
+            let settings = load_settings_from_path(&path);
+            assert_eq!(settings.calls_disabled, calls_disabled);
+            assert_eq!(validated_proxy_url(&settings).as_deref(), Some(UNREAD_PROXY));
+        }
+        // No proxy, as the user chose.
+        save(&DesktopSettings::default());
+        assert_eq!(validated_proxy_url(&load_settings_from_path(&path)), None);
+        assert_eq!(fs::read(&aside).unwrap(), cut);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&aside).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // An address that is none, saved by hand.
+        let other = br#"{"proxyUrl":"socks9://127.0.0.1:9050"}"#;
+        fs::write(&path, other).unwrap();
+        save(&DesktopSettings::default());
+        assert_eq!(fs::read(&aside).unwrap(), other);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         fs::remove_dir_all(&dir).unwrap();
     }
 

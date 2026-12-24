@@ -35,6 +35,8 @@ export const useLaunchProxy = (): LaunchProxy => {
   }, [desktop, settings, attempt]);
 
   if (!desktop) return { state: 'known', proxied: false };
+  // The app itself could not read whether there is one.
+  if (settings?.proxyUnread) return { state: 'failed', retry };
   if (settings) return { state: 'known', proxied: !!settings.activeProxyUrl };
   if (failed) return { state: 'failed', retry };
   return { state: 'loading' };

@@ -60,6 +60,7 @@ const openTab = async (options = {}, given = {}) => {
       traySupported: true,
       proxyUrl: null,
       activeProxyUrl: null,
+      proxyUnread: false,
       proxySupported: true,
       proxyRestartRequired: false,
       callsDisabled: false,
@@ -232,6 +233,24 @@ try {
     await asks(methods, asked);
     await button(page, 'Restart Now').click();
     await asks(methods, [...asked, ['restart_app', {}]]);
+    await done();
+  }
+  // The app could not read whether there is one: the page says so, makes
+  // nothing up, and Enter in the empty field asks for nothing.
+  {
+    const { page, asks, done } = await openTab({}, { settings: { proxyUnread: true } });
+    const { field, save, remove } = proxy(page);
+    const unread = page.getByText(/^Dirac could not read whether you use a proxy/);
+    await unread.waitFor();
+    assert.equal(await field.inputValue(), '');
+    assert.ok(await remove.isDisabled());
+    await field.press('Enter');
+    await asks(['set_proxy_url'], []);
+    await field.fill('socks5h://127.0.0.1:9050');
+    await save.click();
+    await page.getByText('Restart Dirac to apply the proxy change.').waitFor();
+    await unread.waitFor({ state: 'detached' });
+    await asks(['set_proxy_url'], [['set_proxy_url', { url: 'socks5h://127.0.0.1:9050' }]]);
     await done();
   }
   {

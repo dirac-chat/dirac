@@ -23,6 +23,7 @@ export function AuthProxySetting() {
   let status = 'Off';
   if (!settings.proxySupported) status = 'Unavailable';
   else if (settings.proxyRestartRequired) status = 'Restart Required';
+  else if (settings.proxyUnread) status = 'Unknown';
   else if (settings.activeProxyUrl) status = 'On';
 
   return (

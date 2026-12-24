@@ -28,6 +28,10 @@ export type DesktopSettings = {
   // The proxy the webview was actually created with (launch-fixed). Native
   // plugin-http requests must use this one so all traffic rides the same proxy.
   activeProxyUrl: string | null;
+  // The app could not read at launch whether there is a proxy. It is offline
+  // until the user says, and nothing may be sent around it: no active proxy
+  // does not mean a direct connection then.
+  proxyUnread: boolean;
   proxySupported: boolean;
   proxyRestartRequired: boolean;
   // Element Call kill switch: WebRTC connects directly and can reveal the real
@@ -622,12 +626,19 @@ export const areCallsDisabled = (): boolean => {
 
 // The proxy the app was launched with, or null when none is configured.
 // Launch-fixed (proxy edits only apply after a restart). REJECTS when the
-// settings cannot be loaded — callers doing native HTTP must fail closed and
-// surface the error, never assume "no proxy".
-export const getActiveProxyUrl = (): Promise<string | null> => {
-  if (!inDesktopShell) return Promise.resolve(null);
-  if (desktopSettings) return Promise.resolve(desktopSettings.activeProxyUrl ?? null);
-  return whenDesktopSettings().then((settings) => settings.activeProxyUrl ?? null);
+// settings cannot be loaded, or when the app could not read whether there is a
+// proxy — callers doing native HTTP must fail closed and surface the error,
+// never assume "no proxy".
+export const activeProxyOf = (settings: DesktopSettings): string | null => {
+  if (settings.proxyUnread) {
+    throw new Error('Dirac is offline: it could not read whether you use a proxy.');
+  }
+  return settings.activeProxyUrl ?? null;
+};
+
+export const getActiveProxyUrl = async (): Promise<string | null> => {
+  if (!inDesktopShell) return null;
+  return activeProxyOf(desktopSettings ?? (await whenDesktopSettings()));
 };
 
 let tauriFetchPromise: Promise<typeof fetch> | undefined;
