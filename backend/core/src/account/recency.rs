@@ -108,8 +108,11 @@ impl Record {
         ) else {
             return false;
         };
+        // Nobody spoke later than now, whatever the clock of their homeserver.
+        let now = crate::util::now_ms();
+        let ts = ts.min(now);
         let raise = |slot: &mut Option<u64>| {
-            if slot.is_none_or(|was| was < ts) {
+            if slot.is_none_or(|was| was < ts || was > now) {
                 *slot = Some(ts);
                 true
             } else {
@@ -156,6 +159,15 @@ impl Record {
                 false
             }
         });
+    }
+
+    /// The record without the times it holds that are after `now`.
+    fn until(mut self, now: u64) -> Self {
+        for times in self.users.values_mut() {
+            times.spoke = times.spoke.filter(|ts| *ts <= now);
+            times.mentioned = times.mentioned.filter(|ts| *ts <= now);
+        }
+        self
     }
 
     /// The record as the stream sends it: newest first.
@@ -217,7 +229,9 @@ async fn stored_record(client: &Client, room_id: &RoomId) -> Record {
         .get_custom_value(&room_key(room_id))
         .await
     {
-        Ok(Some(bytes)) => crate::util::from_json_slice(&bytes).unwrap_or_default(),
+        Ok(Some(bytes)) => crate::util::from_json_slice::<Record>(&bytes)
+            .unwrap_or_default()
+            .until(crate::util::now_ms()),
         Ok(None) => Record::default(),
         Err(error) => {
             tracing::warn!(room = %room_id, %error, "could not read the mention recency");
@@ -519,6 +533,32 @@ mod tests {
         record.note(&message("@ann:example.org", 20), ME);
         assert!(!record.note(&message("@ann:example.org", 10), ME));
         assert_eq!(record.users["@ann:example.org"].spoke, Some(20));
+    }
+
+    #[test]
+    fn nobody_spoke_later_than_now() {
+        let mut record = Record::default();
+        record.note(&message("@ann:example.org", (1 << 53) - 1), ME);
+        let spoke = record.users["@ann:example.org"].spoke.unwrap();
+        assert!(spoke <= crate::util::now_ms());
+        // Also where a record kept from before says so.
+        let users = [("@bo:example.org", 1 << 53), ("@cy:example.org", 7)];
+        let kept = Record {
+            seeded: true,
+            users: users
+                .map(|(id, spoke)| {
+                    let times = Times {
+                        spoke: Some(spoke),
+                        mentioned: Some(5),
+                    };
+                    (id.to_owned(), times)
+                })
+                .into(),
+        };
+        let kept = kept.until(crate::util::now_ms());
+        assert_eq!(kept.users["@bo:example.org"].spoke, None);
+        assert_eq!(kept.users["@bo:example.org"].mentioned, Some(5));
+        assert_eq!(kept.users["@cy:example.org"].spoke, Some(7));
     }
 
     #[test]

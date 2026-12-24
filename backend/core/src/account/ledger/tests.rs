@@ -1864,7 +1864,13 @@ async fn r6_a_row_is_unread_by_its_own_message() {
 /// whole list of rooms, on the room's own latest event.
 #[tokio::test]
 async fn r7_mark_as_read_takes_the_latest_by_time_across_timelines() {
-    for (reply_ts, expected) in [(90, "$main"), (110, "$tail"), (100, "$main")] {
+    for (reply_ts, last, expected) in [
+        (90, true, "$main"),
+        (110, true, "$tail"),
+        (100, true, "$main"),
+        // One that came before the other is not the later one.
+        (110, false, "$main"),
+    ] {
         let mut lab = Lab::new().await;
         lab.server
             .mock_send_read_markers()
@@ -1876,7 +1882,11 @@ async fn r7_mark_as_read_takes_the_latest_by_time_across_timelines() {
         let root = lab.event_at(FRIEND, "$root", 50, text("a"));
         let main = lab.event_at(FRIEND, "$main", 100, text("b"));
         let tail = lab.event_at(FRIEND, "$tail", reply_ts, Lab::reply_content("$root"));
-        lab.sync(vec![root, main, tail], (3, 0)).await;
+        let events = match last {
+            true => vec![root, main, tail],
+            false => vec![root, tail, main],
+        };
+        lab.sync(events, (3, 0)).await;
         let counting = lab.count().await;
         assert_eq!(counting.notifying.as_slice(), [id("$root")]);
         crate::account::spaces::mark_read(&lab.room(), false, Some(&counting.notifying))
@@ -1885,7 +1895,7 @@ async fn r7_mark_as_read_takes_the_latest_by_time_across_timelines() {
         assert_eq!(
             lab.read_markers().await,
             vec![(json!(expected), json!(expected))],
-            "thread tail at {reply_ts}"
+            "thread tail at {reply_ts}, last: {last}"
         );
         crate::account::spaces::mark_read(&lab.room(), false, None)
             .await

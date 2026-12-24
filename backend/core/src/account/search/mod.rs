@@ -2492,7 +2492,7 @@ fn head_of(room_id: &str, event: &Value) -> Option<Head> {
     Some(Head {
         room_id: room_id.to_owned(),
         event_id: event.get("event_id")?.as_str()?.to_owned(),
-        ts: event.get("origin_server_ts")?.as_u64()?,
+        ts: (event.get("origin_server_ts")?.as_u64()?).min(crate::util::now_ms()),
     })
 }
 
@@ -5046,6 +5046,14 @@ mod tests {
         .unwrap();
         assert_eq!(ids(&walked), ["$c", "$b"]);
         assert_eq!((walked.done, walked.token.as_deref()), (false, Some("t3")));
+    }
+
+    #[test]
+    fn the_newest_event_seen_is_no_later_than_now() {
+        let sent = |ts: u64| serde_json::json!({ "event_id": "$a", "origin_server_ts": ts });
+        assert_eq!(head_of("!r:x", &sent(5)).unwrap().ts, 5);
+        let head = head_of("!r:x", &sent(1 << 52)).unwrap();
+        assert!(head.ts <= crate::util::now_ms());
     }
 
     #[tokio::test]

@@ -125,6 +125,13 @@ impl Joins {
     }
 }
 
+/// How much longer a ring sent at `sent` could ring, if at all: never longer
+/// than a ring sent now.
+fn rings_for(sent: u64, now: u64) -> Option<Duration> {
+    let left = sent.saturating_add(RING_MS).saturating_sub(now);
+    (left > 0).then(|| Duration::from_millis(left.min(RING_MS)))
+}
+
 fn now() -> u64 {
     MilliSecondsSinceUnixEpoch::now().get().into()
 }
@@ -346,10 +353,9 @@ impl Active {
             let Ok(Some(sent)) = event.raw().get_field::<u64>("origin_server_ts") else {
                 return;
             };
-            let until = sent.saturating_add(RING_MS);
-            if until <= now() {
+            let Some(wait) = rings_for(sent, now()) else {
                 return;
-            }
+            };
             let active = self.clone();
             let room = room.clone();
             let raw = event.raw().clone();
@@ -360,7 +366,6 @@ impl Active {
                     return;
                 };
                 let mut keys = pin!(keys);
-                let wait = Duration::from_millis(until.saturating_sub(now()));
                 let _ = matrix_sdk::timeout::timeout(
                     async {
                         loop {
@@ -527,6 +532,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_ring_is_waited_for_as_long_as_one_can_ring() {
+        let longest = Duration::from_millis(RING_MS);
+        assert_eq!(rings_for(1_000_000, 1_000_000), Some(longest));
+        assert_eq!(rings_for(1_000_000, 1_100_000), Some(longest / 6));
+        assert_eq!(rings_for(1_000_000, 1_000_000 + RING_MS), None);
+        assert_eq!(rings_for(u64::MAX, 1_000_000), Some(longest));
+    }
 
     fn member(state_key: &str, membership: &str, before: Option<&str>, ts: u64) -> TimelineEvent {
         let mut event = json!({

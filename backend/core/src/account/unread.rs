@@ -1184,8 +1184,12 @@ pub(crate) async fn read_target_in(
         let lives = placer.place(&known[&event_id]);
         consider(event_id, ts, lives);
     }
+    // Where each held event is, newest first; an event sent from here and
+    // not held yet is the newest.
+    let at = |event_id: &EventId| order.iter().position(|id| id == event_id);
     // Across timelines by time, as v1.9.3 did: the latest event of each
-    // timeline is found in its own order above.
+    // timeline is found in its own order above. One that came before another
+    // is not the later of the two, whatever time it says it was sent.
     let found_main = main.is_some();
     // Where nothing of the room's own timeline is held, its newest event
     // that cannot be placed stands for it, as before relations were placed:
@@ -1193,14 +1197,14 @@ pub(crate) async fn read_target_in(
     // caller looks further back for the room's own first.
     let mut latest = main.or(unplaced);
     for (_, event_id, ts) in tails {
-        if latest.as_ref().is_none_or(|(_, newest_ts)| ts > *newest_ts) {
+        let later = latest
+            .as_ref()
+            .is_none_or(|(newest, newest_ts)| ts > *newest_ts && at(&event_id) < at(newest));
+        if later {
             latest = Some((event_id, ts));
         }
     }
     let target = latest.map(|(event_id, _)| event_id);
-    // Where each held event is, newest first; an event sent from here and
-    // not held yet is the newest.
-    let at = |event_id: &EventId| order.iter().position(|id| id == event_id);
     let receipt = room.read_receipts().latest_active.map(|read| read.event_id);
     let target = match (target, receipt) {
         (Some(target), Some(receipt)) => match (at(&target), at(&receipt)) {

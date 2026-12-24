@@ -60,6 +60,8 @@ pub fn evict<R: Eq + std::hash::Hash + Clone>(
     }
     let mut keep = vec![false; items.len()];
     let mut used = 0u64;
+    // Nothing was sent later than now, whatever it says.
+    let sent = |n: usize| items[n].event_ts.min(now);
 
     // 1. Protected: read in the last minutes.
     for (n, item) in items.iter().enumerate() {
@@ -80,12 +82,7 @@ pub fn evict<R: Eq + std::hash::Hash + Clone>(
     }
     let mut cumulative = vec![0f64; items.len()];
     for list in rooms.values_mut() {
-        list.sort_by(|a, b| {
-            items[*b]
-                .event_ts
-                .cmp(&items[*a].event_ts)
-                .then(items[*b].id.cmp(&items[*a].id))
-        });
+        list.sort_by(|a, b| (sent(*b).cmp(&sent(*a))).then(items[*b].id.cmp(&items[*a].id)));
         let mut sum = 0u64;
         for &n in list.iter() {
             sum += items[n].bytes;
@@ -124,12 +121,7 @@ pub fn evict<R: Eq + std::hash::Hash + Clone>(
     // 4. Recency for the rest, newest first anywhere, until the first that
     // does not fit.
     let mut rest: Vec<usize> = (0..items.len()).filter(|n| !keep[*n]).collect();
-    rest.sort_by(|a, b| {
-        items[*b]
-            .event_ts
-            .cmp(&items[*a].event_ts)
-            .then(items[*b].id.cmp(&items[*a].id))
-    });
+    rest.sort_by(|a, b| (sent(*b).cmp(&sent(*a))).then(items[*b].id.cmp(&items[*a].id)));
     for n in rest {
         if used + items[n].bytes > budget {
             break;
@@ -234,6 +226,23 @@ mod tests {
             assert!(q0.oldest_days_back > 55.0, "{}", q0.oldest_days_back);
             assert!(a.oldest_days_back < 4.0, "{}", a.oldest_days_back);
         }
+    }
+
+    /// What says it is from the future counts as just sent: once something
+    /// newer is there, it goes like anything else.
+    #[test]
+    fn nothing_is_newer_than_now() {
+        let item = |id: i64, event_ts: u64| Item {
+            id,
+            room: "A",
+            event_ts,
+            bytes: MB,
+            last_access: None,
+            weight: 1,
+        };
+        let now = 1_000_000;
+        let items = [item(1, u64::MAX), item(2, now), item(3, now)];
+        assert_eq!(evict(&items, 2 * MB, now), [1]);
     }
 
     #[test]
@@ -343,7 +352,7 @@ mod tests {
         ];
         // Budget 100: floor 50 holds room b (20) but not a's 70; recency then
         // keeps a's newest (70 + 20 = 90) and not its older one.
-        assert_eq!(evict(&items, 100, 0), vec![4]);
+        assert_eq!(evict(&items, 100, DAY), vec![4]);
     }
 
     #[test]
@@ -364,7 +373,7 @@ mod tests {
         // Budget 60 and nothing newer elsewhere: floor 30 is water-filled at
         // level 10: fav keeps 2 entries (20/2), plain 1. The recency half then
         // takes the newest anywhere.
-        let evicted = evict(&items, 60, 0);
+        let evicted = evict(&items, 60, DAY);
         let fav_kept = 10 - evicted.iter().filter(|id| **id < 100).count();
         let plain_kept = 10 - evicted.iter().filter(|id| **id >= 100).count();
         assert_eq!(fav_kept + plain_kept, 6);
