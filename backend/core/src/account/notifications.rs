@@ -1353,9 +1353,11 @@ pub(crate) fn settle(active: &Active, id: &OwnedEventId) -> bool {
 
 /// What to tell the user about an event this device cannot read yet: that
 /// its sender sent something, where a message the event says nothing more
-/// of would notify by the rules, at that level. Whether it mentions the
-/// user is not known, so it never pings. With the push rules as
-/// `rules_from` holds them (`notice_by`).
+/// of would notify by the rules, at that level. What it relates to is in the
+/// clear and judged as that of one read: an edit and a reply kept to its
+/// thread tell nothing before it is known whether they name the user. That
+/// is not known here, so nothing pings. With the push rules as `rules_from`
+/// holds them (`notice_by`).
 pub(super) async fn notice_unreadable_by(
     active: &Active,
     room: &Room,
@@ -1377,7 +1379,10 @@ pub(super) async fn notice_unreadable_by(
         user_id: &active.user_id,
         display_name: None,
     };
-    let content = serde_json::json!({ "msgtype": "m.text", "body": "" });
+    let mut content = serde_json::json!({ "msgtype": "m.text", "body": "" });
+    if let Some(relation) = parsed.content.get("m.relates_to") {
+        content["m.relates_to"] = relation.clone();
+    }
     let traits = matching::traits("m.room.message", &content, None, &me, &rules)?;
     let kind = RoomKind {
         direct: room.is_direct().await.unwrap_or(false),
@@ -1390,7 +1395,7 @@ pub(super) async fn notice_unreadable_by(
         parsed.sender.as_str(),
         &traits,
     );
-    if !effect.notify {
+    if !effect.notify || matching::kept_to_thread(&content, &effect) {
         return None;
     }
     let sender_name = active

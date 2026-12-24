@@ -1171,7 +1171,7 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
         text("the key is under the mat"),
     )
     .await;
-    // A reply in its thread, which tells nothing of its own once read.
+    // A reply in its thread, which tells nothing, read or not.
     let aside = send_in(
         &mut first_ui,
         &erin,
@@ -1241,13 +1241,8 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
             pushed(&dave_tag, &cellar, &aside)
         )
         .await,
-        PushOutcome::Notified
+        PushOutcome::Nothing
     );
-    ui.wait(told_here, "the reply told unread", |r| {
-        (r.value["eventId"] == aside.as_str() && r.value["type"] == "m.room.encrypted")
-            .then_some(())
-    })
-    .await;
     assert_eq!(
         push_through(
             &second,
@@ -1260,7 +1255,7 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
     );
     assert_eq!(
         told(ui.replica(told_here), &[cellar.as_str()]),
-        [secret.clone(), aside.clone(), doomed.clone()]
+        [secret.clone(), doomed.clone()]
     );
     assert_eq!(
         push_through(
@@ -1318,8 +1313,7 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
     let (told_here, taken_down) = (dave_n.told, dave_n.clears);
 
     // The key arrives (here by an export from the first device): the
-    // message is told again, readable, under the same ID, and the reply,
-    // read, is taken down.
+    // message is told again, readable, under the same ID.
     let exported = first_ui
         .request::<p::CryptoExportKeys>(
             Some(&dave),
@@ -1350,10 +1344,9 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
         .then_some(())
     })
     .await;
-    // The reply, read, tells nothing of its own; the message taken back is
-    // not told at all; the one read elsewhere meanwhile neither: all are
-    // taken down.
-    for (room, gone) in [(&cellar, &aside), (&cellar, &doomed), (&attic, &read_first)] {
+    // The message taken back is not told at all, and the one read elsewhere
+    // meanwhile neither: both are taken down.
+    for (room, gone) in [(&cellar, &doomed), (&attic, &read_first)] {
         ui.wait(taken_down, "the notification taken down", |r| {
             r.values
                 .iter()

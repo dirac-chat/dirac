@@ -20,11 +20,12 @@
 //! taken from what the notification client fetched.
 //!
 //! An event that cannot be read in time is told as unread, at the level a
-//! message of the room has (`notice_unreadable_by`), and kept, by its ID, also
-//! for the next run: once a key of its room arrives (with a later push, or
-//! the sync), it is fetched again and told with what it says now, which
-//! replaces the first notification; where it does not notify (any more:
-//! redacted, its sender ignored, the room left), the first is taken down
+//! message of the room has (`notice_unreadable_by`; an edit and a reply kept
+//! to its thread are not told), and kept, by its ID, also for the next run:
+//! once a key of its room arrives (with a later push, or the sync), it is
+//! fetched again and told with what it says now, which replaces the first
+//! notification; where it does not notify (any more: redacted, its sender
+//! ignored, the room left), the first is taken down
 //! (`readElsewhere` with its event). Once a push is handled, Android may stop
 //! or end the process at once, so a push is handled only after the kept
 //! events whose keys are here were told (`read_kept`), and one is kept until
@@ -2448,22 +2449,7 @@ impl Active {
             return;
         }
         let room_id = room.room_id().to_owned();
-        // An edit and a message of a thread say so unencrypted: they tell
-        // only where they name the user (`notice_by`), once they are read.
-        let relation = event
-            .raw()
-            .get_field::<serde_json::Value>("content")
-            .ok()
-            .flatten()
-            .and_then(|content| content.get("m.relates_to").cloned())
-            .unwrap_or_default();
-        let relates = relation["rel_type"].as_str() == Some("m.replace")
-            || super::matching::in_thread(&serde_json::json!({ "m.relates_to": relation }));
-        let notification = if relates {
-            None
-        } else {
-            notice_unreadable_by(self, room, event, &self.client).await
-        };
+        let notification = notice_unreadable_by(self, room, event, &self.client).await;
         let telling = match notification {
             Some(notification) => tell_recorded(self, &room_id, event, notification, false).await,
             None => None,
@@ -5255,6 +5241,120 @@ mod tests {
         assert_eq!(told.lock().unwrap().len(), 1);
         let asks = |line: &String| line.contains("/account_data/chat.dirac.account");
         assert!(!log.lock().unwrap().iter().any(asks));
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What a push brings without its key is told as unread only where it
+    /// would notify as an ordinary message once it is read, as the sync has
+    /// it: not an edit, a reply in a thread or what only refers to a
+    /// message. Each is kept until its key comes: it may name the user.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_push_without_its_key_goes_by_what_the_event_relates_to() {
+        use dirac_protocol::notifications::{MessageLevel, UnreadRules};
+        const EVENTS: [(&str, Option<&str>, bool); 6] = [
+            ("$message", None, true),
+            (
+                "$answer",
+                Some(r#"{ "m.in_reply_to": { "event_id": "$before" } }"#),
+                true,
+            ),
+            (
+                "$threadAnswer",
+                Some(
+                    r#"{ "rel_type": "m.thread", "event_id": "$root", "is_falling_back": false,
+                        "m.in_reply_to": { "event_id": "$before" } }"#,
+                ),
+                true,
+            ),
+            (
+                "$thread",
+                Some(
+                    r#"{ "rel_type": "m.thread", "event_id": "$root", "is_falling_back": true,
+                        "m.in_reply_to": { "event_id": "$before" } }"#,
+                ),
+                false,
+            ),
+            (
+                "$edit",
+                Some(r#"{ "rel_type": "m.replace", "event_id": "$before" }"#),
+                false,
+            ),
+            (
+                "$vote",
+                Some(r#"{ "rel_type": "m.reference", "event_id": "$before" }"#),
+                false,
+            ),
+        ];
+        let sealed = |id: &str| {
+            let relation = EVENTS.iter().find(|(known, ..)| *known == id)?.1;
+            let mut event = pushed_message(id, false);
+            event["type"] = json!(ENCRYPTED);
+            event["content"] = json!({
+                "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "AwgAEhA",
+                "session_id": "none-here", "sender_key": "none", "device_id": "WRITER",
+            });
+            if let Some(relation) = relation {
+                event["content"]["m.relates_to"] = serde_json::from_str(relation).unwrap();
+            }
+            Some(event)
+        };
+        let (account, active, dir, _log) =
+            crate::account::auth::tests::signed_in(move |received| {
+                let path = received.path.as_str();
+                if received.method == "POST" && path.contains("/join") {
+                    Some((200, json!({ "room_id": BLOCK_ROOM })))
+                } else if path.ends_with("/sync") {
+                    Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+                } else if received.method == "GET"
+                    && (path.contains("/event/") || path.contains("/context/"))
+                {
+                    let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                    let event = sealed(id.split('?').next().unwrap())?;
+                    Some((
+                        200,
+                        match path.contains("/event/") {
+                            true => event,
+                            false => json!({
+                                "event": event,
+                                "events_before": [], "events_after": [], "state": [],
+                            }),
+                        },
+                    ))
+                } else {
+                    None
+                }
+            })
+            .await;
+        let room_id = room_id!("!hall:example.org");
+        active.client.join_room_by_id(room_id).await.unwrap();
+        active.sync.stop().await;
+        let mut rules = UnreadRules::default();
+        rules.defaults.room = MessageLevel::NotifyLoud;
+        rules.defaults.encrypted_room = MessageLevel::NotifyLoud;
+        account.inner.set_unread_rules(rules).await.unwrap();
+        let (_notifier, told) = notifier(&active);
+        for (id, _, tells) in EVENTS {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let outcome = active.handle_push(&pushed(BLOCK_ROOM, id), deadline).await;
+            let expected = match tells {
+                true => PushOutcome::Notified,
+                false => PushOutcome::Nothing,
+            };
+            assert_eq!(outcome, expected, "{id}");
+            let event_id = OwnedEventId::try_from(id).unwrap();
+            let kept = active.pushes.kept(&event_id).expect("kept for its key");
+            assert_eq!(kept.shown, tells, "{id}");
+        }
+        let told: Vec<_> = told
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|n| n.event_id.clone())
+            .collect();
+        assert_eq!(told, ["$message", "$answer", "$threadAnswer"]);
 
         account.shutdown().await;
         drop((account, active));
