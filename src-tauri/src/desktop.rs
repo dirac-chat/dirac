@@ -716,6 +716,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     crate::mac_notifications::start(&app_handle);
     #[cfg(windows)]
     crate::windows_notifications::start(&app_handle);
+    ask_about_unread_proxy(&app_handle);
 
     Ok(())
 }
@@ -1549,7 +1550,7 @@ fn load_settings(app: &AppHandle) -> tauri::Result<DesktopSettings> {
         ),
         Kept::Failed(err) => eprintln!("could not make the desktop settings private: {err}"),
     }
-    load_settings_from_path(&path).map_err(Into::into)
+    Ok(load_settings_from_path(&path))
 }
 
 /// What became of a settings file [`keep_private`] was given. Elsewhere than
@@ -1668,41 +1669,52 @@ fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     written
 }
 
-fn load_settings_from_path(path: &Path) -> io::Result<DesktopSettings> {
+/// Stands for a proxy that cannot be read from the settings, until the user
+/// says ([`ask_about_unread_proxy`]): nothing answers there, so the app
+/// stays offline.
+const UNREAD_PROXY: &str = "http://127.0.0.1:9";
+
+fn load_settings_from_path(path: &Path) -> DesktopSettings {
     match fs::read(path) {
         Ok(contents) => {
             let contents = String::from_utf8_lossy(&contents);
-            Ok(serde_json::from_str(&contents).unwrap_or_else(|err| {
+            serde_json::from_str(&contents).unwrap_or_else(|err| {
                 eprintln!("the desktop settings are damaged, reading each by itself: {err}");
                 each_setting(&contents)
-            }))
+            })
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(DesktopSettings::default()),
-        Err(err) => Err(err),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DesktopSettings::default(),
+        Err(err) => {
+            eprintln!("could not read the desktop settings: {err}");
+            each_setting("")
+        }
     }
 }
 
 /// What can still be read of settings that do not read as a whole: each that
 /// is there in `contents`, and the default for the others. So a file that is
-/// cut off or was edited by hand does not take the proxy off.
+/// cut off or was edited by hand does not take the proxy off, and one that
+/// does not say whether there is a proxy has the user asked.
 fn each_setting(contents: &str) -> DesktopSettings {
     fn said<T: serde::de::DeserializeOwned>(contents: &str, name: &str) -> Option<T> {
         let (_, after) = contents.split_once(&format!("\"{name}\""))?;
         let value = after.trim_start().strip_prefix(':')?;
-        let read = |value: &str| {
-            let mut values = serde_json::Deserializer::from_str(value).into_iter::<T>();
-            values.next()?.ok()
-        };
-        // Text that the end of the file cut off goes on to that end.
-        read(value).or_else(|| read(&format!("{}\"", value.trim_end_matches('\0'))))
+        let mut values = serde_json::Deserializer::from_str(value).into_iter::<T>();
+        values.next()?.ok()
     }
     let default = DesktopSettings::default();
     let or = |name, default| said(contents, name).unwrap_or(default);
+    // Settings that are all there, one of them not as it should be.
+    let without_proxy = || {
+        serde_json::from_str::<serde_json::Map<_, serde_json::Value>>(contents)
+            .is_ok_and(|all| !all.contains_key("proxyUrl"))
+    };
     DesktopSettings {
         close_to_tray_enabled: or("closeToTrayEnabled", default.close_to_tray_enabled),
         close_warning_seen: or("closeWarningSeen", default.close_warning_seen),
         close_to_tray_toast_seen: or("closeToTrayToastSeen", default.close_to_tray_toast_seen),
-        proxy_url: said(contents, "proxyUrl"),
+        proxy_url: said::<Option<String>>(contents, "proxyUrl")
+            .unwrap_or_else(|| (!without_proxy()).then(|| UNREAD_PROXY.to_owned())),
         calls_disabled: or("callsDisabled", default.calls_disabled),
     }
 }
@@ -1736,10 +1748,31 @@ fn resolve_launch_proxy(config: &tauri::Config) -> Option<String> {
     let path = dirs::config_dir()?
         .join(&config.identifier)
         .join(DESKTOP_SETTINGS_FILE);
-    let settings = load_settings_from_path(&path)
-        .map_err(|err| eprintln!("failed to load desktop settings for proxy: {err}"))
-        .ok()?;
-    effective_proxy_url(&settings)
+    effective_proxy_url(&load_settings_from_path(&path))
+}
+
+/// When the settings do not say which proxy the app is to use, or whether it
+/// is to use one: asks, and connects only once the user says so.
+fn ask_about_unread_proxy(app: &AppHandle) {
+    if LAUNCH_PROXY_URL.get().cloned().flatten().as_deref() != Some(UNREAD_PROXY) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let question = Question {
+            title: "Connect without a proxy?".to_owned(),
+            message: "Dirac could not read from its settings whether you use a proxy, so it is offline. To use a proxy, choose Not Now and set it in Settings, Desktop.".to_owned(),
+            warning: true,
+            buttons: vec!["Connect Without a Proxy".to_owned(), "Not Now".to_owned()],
+            update: false,
+        };
+        if message_box::ask_user(&app, question).await == Some(0) {
+            let state = app.state::<DesktopState>();
+            if let Err(err) = disable_proxy_and_restart(&app, &state) {
+                eprintln!("failed to connect without a proxy: {err}");
+            }
+        }
+    });
 }
 
 /// The launch proxy as the webview takes it, for a window opened later.
@@ -2007,17 +2040,18 @@ fn effective_proxy_url(settings: &DesktopSettings) -> Option<String> {
     validated_proxy_url(settings)
 }
 
-// The saved proxy setting, only if it would actually be applied at launch.
+// The saved proxy setting as it is applied at launch: one that is no proxy's
+// address counts as one that cannot be read.
 // Keeping this the *raw* string (not the Url round-trip, which normalizes,
 // e.g. appends "/" to http URLs) lets the restart-required check compare
 // like with like.
 fn validated_proxy_url(settings: &DesktopSettings) -> Option<String> {
-    let url = settings.proxy_url.as_deref()?;
+    let url = settings.proxy_url.as_deref().filter(|url| !url.is_empty())?;
     match parse_proxy_url(url) {
         Ok(_) => Some(url.to_string()),
         Err(err) => {
-            eprintln!("ignoring invalid proxy url: {err}");
-            None
+            eprintln!("the saved proxy is none the app can use: {err}");
+            Some(UNREAD_PROXY.to_owned())
         }
     }
 }
@@ -2435,7 +2469,7 @@ mod tests {
         let path = dir.join(DESKTOP_SETTINGS_FILE);
         let read = |contents: &[u8]| {
             fs::write(&path, contents).unwrap();
-            let settings = load_settings_from_path(&path).unwrap();
+            let settings = load_settings_from_path(&path);
             (
                 settings.close_to_tray_enabled,
                 settings.calls_disabled,
@@ -2452,11 +2486,19 @@ mod tests {
         .unwrap();
         assert_eq!(read(&whole), (false, true, proxy()));
 
-        // Cut off after the proxy, and within it.
+        // Cut off after the proxy. Within it or before it, what the proxy is
+        // cannot be read.
+        let unread = || Some(UNREAD_PROXY.to_owned());
         let text = std::str::from_utf8(&whole).unwrap();
-        let end = text.find(":9050").unwrap() + ":9050".len();
-        for cut in [end, end + 1, end + 2] {
-            assert_eq!(read(&whole[..cut]), (false, false, proxy()), "{cut}");
+        let end = text.find(":9050\"").unwrap() + ":9050\"".len();
+        for (cut, proxy) in [
+            (end + 1, proxy()),
+            (end, proxy()),
+            (end - 1, unread()),
+            (end - 3, unread()),
+            (text.find("proxyUrl").unwrap(), unread()),
+        ] {
+            assert_eq!(read(&whole[..cut]), (false, false, proxy), "{cut}");
         }
         // A setting that is not what it should be, one that is missing, a
         // mark before the text, a comma too many, bytes that are no text.
@@ -2475,10 +2517,36 @@ mod tests {
         contents.extend([0xff, 0xfe]);
         assert_eq!(read(&contents), (false, true, proxy()));
 
-        // No proxy, and nothing at all.
-        assert_eq!(read(br#"{"proxyUrl":null,"callsDisabled":true"#), (true, true, None));
-        assert_eq!(read(b""), (true, false, None));
+        // Settings that say there is no proxy, or that have none.
+        for contents in [
+            r#"{"proxyUrl":null,"callsDisabled":true"#,
+            r#"{"callsDisabled":true}"#,
+            r#"{"closeToTrayEnabled":1,"proxyUrl":"","callsDisabled":true}"#,
+        ] {
+            assert_eq!(read(contents.as_bytes()), (true, true, None), "{contents}");
+        }
+        // Whole ones whose proxy is none, and files that say nothing.
+        let other = text.replace("socks5h://", "socks9://");
+        assert_eq!(read(other.as_bytes()), (false, true, unread()));
+        for contents in [&b""[..], &[0; 200], b"{", br#"{"proxyUrl":7}"#] {
+            assert_eq!(read(contents), (true, false, unread()), "{contents:?}");
+        }
+        // A file that cannot be read as one, and none, as at the first start.
+        let settings = load_settings_from_path(&dir);
+        assert_eq!(validated_proxy_url(&settings), unread());
+        let settings = load_settings_from_path(&dir.join("none.json"));
+        assert_eq!(validated_proxy_url(&settings), None);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Where the app looks for a proxy it cannot read, nothing answers, and
+    /// it is an address both the webview and the backend take.
+    #[test]
+    fn an_unread_proxy_leads_nowhere() {
+        let url = parse_proxy_url(UNREAD_PROXY).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        // One only an administrator's program may listen on.
+        assert!(url.port().unwrap() < 1024);
     }
 
     #[test]

@@ -8,7 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - With a proxy set, a call in a browser tab contacts the call service through the proxy, as a call in the app's window does. The call's sound and video still go directly.
 - On a Mac, a file you save from a message is marked as downloaded, as in a browser: macOS checks a program before you open it for the first time.
-- If the file with the app's settings is damaged, the app keeps your proxy and every other setting it can still read.
+- If the file with the app's settings is damaged, the app keeps your proxy and every other setting it can still read. If it cannot read whether you use a proxy, it stays offline and asks you first.
 
 ## [v2.0.0-alpha.19] - 2026-12-23
 
