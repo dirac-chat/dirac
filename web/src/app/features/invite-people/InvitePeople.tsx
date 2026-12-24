@@ -146,6 +146,7 @@ export function InvitePeople({
     const tellMissed = (failed: Outcome[]) =>
       failed.length > 0 &&
       reportFailure(key, {
+        lasts: true,
         message: notInvited(failed, nameOf, room?.name),
         retry: async () => {
           reportFailure(key);

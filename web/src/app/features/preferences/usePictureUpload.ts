@@ -136,6 +136,7 @@ export const usePictureUpload = (save: (mxc: string) => Promise<unknown>, of?: P
       reportFailure(key, {
         message: `The picture of ${latest.current.name} was not changed. ${reason}`,
         retry: () => go(),
+        lasts: true,
       });
     }
   }, [key, say, media, uploader, askLimit, reportFailure]);

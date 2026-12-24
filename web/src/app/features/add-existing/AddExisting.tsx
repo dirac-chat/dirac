@@ -152,6 +152,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
           const key = JSON.stringify(['add', parentId, ...selectedRooms.map((one) => one.roomId)]);
           const tell = (failed: typeof failures) =>
             reportFailure(key, {
+              lasts: true,
               message: `Not added to ${spaceName ?? 'the space'}: ${namesOf(failed)}.`,
               retry: async () => {
                 reportFailure(key);

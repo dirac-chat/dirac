@@ -513,6 +513,53 @@ await mainViewSuite((check) => {
     assert.equal(await page.getByText('not invited').count(), 0);
   });
 
+  const two = { start: { secondAccount: true } };
+  check('who is not invited is told with another account open too', two, async (view) => {
+    const { page } = view;
+    const toAccount = async (name) => {
+      const home = page.getByLabel(`${name}: Home`);
+      await page.getByTestId('account-home').and(home).click();
+      await page.getByTestId('home-tab').and(home).waitFor();
+    };
+    await open(view);
+    await field(view).fill(FERN);
+    await field(view).press('Enter');
+    await view.world('hold', 'room.invite');
+    const refusal = { message: 'They cannot be invited' };
+    await view.world('fail', 'room.invite', refusal, refusal);
+    await invite(view).click();
+    await box(view).getByRole('button', { name: 'Cancel' }).click();
+    await box(view).waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+    await toAccount('Wren Vale');
+    await view.world('release', 'room.invite');
+    const told = page.getByText('fern was not invited to Harbor Plans.').last();
+    await told.waitFor();
+    // It says whose it is, but not to the account that asked.
+    const whose = page.getByText('@robin:example.org', { exact: true });
+    await whose.waitFor();
+    await toAccount('Robin Vale');
+    await told.waitFor();
+    await whose.waitFor({ state: 'detached' });
+
+    // Tried again from the other account, the first one still asks.
+    await toAccount('Wren Vale');
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await eventually(async () => (await view.asked('room.invite')).length, 2);
+    await told.waitFor();
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.getByRole('button', { name: 'Retry' }).waitFor({ state: 'detached' });
+    const askedBy = () =>
+      page.evaluate(() =>
+        window.mockBackend
+          .calls()
+          .filter(({ method }) => method === 'room.invite')
+          .map(({ account }) => account)
+      );
+    await eventually(askedBy, Array(3).fill('@robin:example.org'));
+    assert.equal(await page.getByText('not invited').count(), 0);
+  });
+
   check('Escape empties the field, then closes the box', {}, async (view) => {
     const { page } = view;
     await open(view);
