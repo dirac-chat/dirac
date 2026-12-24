@@ -80,11 +80,15 @@ const openRoom = async (it, roomId, name) => {
   await it.waitFor('[data-testid="room-title"]');
 };
 const say = async (it, text) => {
+  // It opens a moment after the first encrypted room, and takes the keys.
+  await sleep(1_500);
   await eventually(
     () => it.js(`return !document.body.innerText.includes('Show link previews here?')`),
     { ...PATIENCE, what: 'the question about link previews to be gone' }
   );
   await it.click(COMPOSER);
+  // The simulator drops a key pressed while its keyboard still comes up.
+  await sleep(1_500);
   await it.keys(text);
   // Enter makes a new line where the screen is touched: the button sends.
   const sent = await it.js(
