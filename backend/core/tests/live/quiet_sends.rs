@@ -12,9 +12,9 @@ use std::{
 };
 
 use super::{
-    CancelEditParams, CreateRoomParams, EditParams, Focus, ItemParams, RawRequestParams, Ui, Value,
-    Verdict, data_dir, joined_in_list, json, live, live_timeline, login, messages, p,
-    send_text_with_txn, start, tokio,
+    CancelEditParams, CreateRoomParams, EditParams, Focus, ItemParams, RawRequestParams,
+    ReactParams, Ui, Value, Verdict, data_dir, joined_in_list, json, live, live_timeline, login,
+    messages, p, send_text_with_txn, start, tokio,
 };
 use crate::support::{Proxy, Seen};
 
@@ -40,6 +40,10 @@ const ASKS_FOR_LONG: u8 = 7;
 
 /// Every message arrives, and its answer is lost; no sync gets through.
 const LOSES: u8 = 8;
+/// No sync gets through, and every message is answered after [`HELD`].
+const KEEPS_SYNCS: u8 = 9;
+
+const HELD: Duration = Duration::from_secs(5);
 
 const ASKED: Duration = Duration::from_secs(25);
 
@@ -85,7 +89,7 @@ async fn opened(name: &str) -> Option<Opened> {
                 // One asked for before is lost as well.
                 let how = how.clone();
                 return Verdict::Edit(Box::new(move |status, body| {
-                    if how.load(SeqCst) == LOSES {
+                    if matches!(how.load(SeqCst), LOSES | KEEPS_SYNCS) {
                         lost()
                     } else {
                         (status, body)
@@ -119,6 +123,7 @@ async fn opened(name: &str) -> Option<Opened> {
                 }
                 ASKS_FOR_LONG if check => asks(Duration::from_secs(200)),
                 SLOW if send => Verdict::Hold(SLOW_BY),
+                KEEPS_SYNCS if send => Verdict::Hold(HELD),
                 BREAKS if send => Verdict::Answer(
                     500,
                     json!({ "errcode": "M_UNKNOWN", "error": "Internal server error" }),
@@ -223,6 +228,27 @@ impl Opened {
         let events = page["chunk"].as_array().unwrap();
         let said = |event: &&Value| event["content"]["body"] == body;
         events.iter().find(said).cloned()
+    }
+
+    /// Whether the homeserver has a reaction to the event.
+    async fn reaction_to(&mut self, event_id: &str) -> bool {
+        let params = RawRequestParams {
+            method: "GET".to_owned(),
+            path: format!("/_matrix/client/v3/rooms/{}/messages", self.room_id),
+            query: Some(vec![
+                ("dir".to_owned(), "b".to_owned()),
+                ("limit".to_owned(), "30".to_owned()),
+            ]),
+            body: None,
+        };
+        let page = self
+            .ui
+            .request::<p::RawRequest>(Some(&self.account), params)
+            .await;
+        let events = page["chunk"].as_array().unwrap();
+        events
+            .iter()
+            .any(|event| event["content"]["m.relates_to"]["event_id"] == event_id)
     }
 
     async fn close(self) {
@@ -634,6 +660,79 @@ async fn a_refused_edit_says_so_on_its_message() {
     open.how.store(PASSES, SeqCst);
     open.send("behind it").await;
     open.follow("behind it", |_| {}, |_| false).await;
+    open.close().await;
+}
+
+/// A reaction arrives, its answer is lost, and it is sent again before a sync
+/// brings it, which some homeservers call a duplicate. It stays, for everybody;
+/// one that is taken back while it is sent again is gone for everybody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reaction_whose_answer_was_lost_stays_unless_it_is_taken_back() {
+    let Some(mut open) = opened("reaction").await else {
+        return;
+    };
+    let account = open.account.clone();
+    let timeline = open.timeline;
+    for (body, next, taken_back) in [
+        ("a good one", "after it", false),
+        ("a bad one", "after that", true),
+    ] {
+        open.send(body).await;
+        open.follow(body, |_| {}, |_| false).await;
+        let item = row(&open.ui.replica(timeline).list, body).unwrap();
+        let react = ReactParams {
+            room_id: open.room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            item_id: item["id"].as_str().unwrap().to_owned(),
+            key: "👍".to_owned(),
+            shortcode: None,
+            join: None,
+        };
+        let message = item["eventId"].as_str().unwrap().to_owned();
+        let tries = open.tries.clone();
+        let tried = async |more_than: usize| {
+            let more = async {
+                while tries.lock().unwrap().len() <= more_than {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            let more = tokio::time::timeout(Duration::from_secs(60), more).await;
+            more.expect("the reaction is sent");
+        };
+
+        let before = tries.lock().unwrap().len();
+        open.how.store(LOSES, SeqCst);
+        open.ui
+            .request::<p::TimelineReact>(Some(&account), react.clone())
+            .await;
+        tried(before).await;
+        // Its answer is lost on its way.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(open.reaction_to(&message).await);
+        let lost = tries.lock().unwrap().len();
+        open.how.store(KEEPS_SYNCS, SeqCst);
+        tried(lost).await;
+        if taken_back {
+            open.ui
+                .request::<p::TimelineReact>(Some(&account), react)
+                .await;
+        }
+        tokio::time::sleep(HELD + Duration::from_secs(1)).await;
+        open.how.store(PASSES, SeqCst);
+
+        // It comes after the reaction in the sync.
+        open.send(next).await;
+        open.follow(next, |_| {}, |_| false).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(open.reaction_to(&message).await, !taken_back);
+        let list = &open.ui.replica(timeline).list;
+        let reactions = &row(list, body).unwrap()["reactions"];
+        let shown = reactions.as_array().map_or(0, Vec::len);
+        assert_eq!(shown, usize::from(!taken_back), "{reactions:#?}");
+        let redacted = open.redactions.lock().unwrap().len();
+        assert_eq!(redacted, usize::from(taken_back));
+    }
     open.close().await;
 }
 
