@@ -65,12 +65,18 @@ const SHOWN_FOR: Duration = Duration::from_secs(15 * 60);
 /// How long one code is shown at most.
 const LONGEST_SHOWN: Duration = Duration::from_secs(100);
 
+/// How long one code is shown at least, whatever its homeserver says of it.
+const SHORTEST_SHOWN: Duration = Duration::from_secs(5);
+
 /// How long a code still works after another took its place, for whoever had
 /// the camera on it.
 const REPLACED_FOR: Duration = Duration::from_secs(20);
 
 /// How long a homeserver that has had too many requests is asked again.
 const LIMITED_FOR: Duration = Duration::from_secs(20);
+
+/// The shortest wait before it is.
+const LIMITED_AT_LEAST: Duration = Duration::from_secs(1);
 
 /// How often a sign-in looks whether the window it runs for is still there.
 const WINDOW_CHECK: Duration = Duration::from_secs(5);
@@ -312,7 +318,7 @@ impl Failed {
             refusal
                 .retry_after_ms
                 .map_or(Duration::from_secs(3), |wait| {
-                    Duration::from_millis(wait.into())
+                    Duration::from_millis(wait.into()).max(LIMITED_AT_LEAST)
                 })
         })
     }
@@ -795,7 +801,8 @@ where
         }
         let mut waited = Duration::ZERO;
         'shown: loop {
-            let due = codes.lock().unwrap().shown_for.unwrap_or(shown_for);
+            let shown_for = codes.lock().unwrap().shown_for.unwrap_or(shown_for);
+            let due = shown_for.max(SHORTEST_SHOWN);
             let until = if waited < REPLACED_FOR {
                 due.min(REPLACED_FOR)
             } else {
@@ -1274,19 +1281,64 @@ mod tests {
         );
     }
 
+    /// A code stays for a moment also where its homeserver gives it no time
+    /// at all, and the sign-in can be ended meanwhile.
+    #[test]
+    fn a_code_without_a_lifetime_is_shown_for_a_moment() {
+        let (done, ended) = std::sync::mpsc::channel();
+        // In a thread of its own: a sign-in that never waits holds its own.
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let logins = Arc::default();
+                let attempt = attempt(&logins, "a");
+                let codes = Mutex::default();
+                let begun = tokio::time::Instant::now();
+                let result = codes_in_turn(
+                    &attempt,
+                    &codes,
+                    Duration::from_secs(40),
+                    async |code: Code<'_>| {
+                        code.codes.lock().unwrap().shown_for = Some(Duration::ZERO);
+                        if code.number == 2 {
+                            attempt.cancel.cancel();
+                        }
+                        let lasts = Duration::from_secs(60);
+                        (code.number, unscanned(&code, lasts).await)
+                    },
+                )
+                .await;
+                let _ = done.send((result.is_err(), begun.elapsed()));
+            });
+        });
+        assert_eq!(
+            ended.recv_timeout(Duration::from_secs(20)),
+            Ok((true, REPLACED_FOR + SHORTEST_SHOWN))
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_homeserver_that_limits_requests_is_asked_again() {
         let logins = Arc::default();
         let attempt = attempt(&logins, "a");
-        let limited = || {
+        let limited_for = |retry_after_ms: Option<u32>| {
             let mut failed = Failed::new(QrLoginFailure::Other, "limited");
             failed.error.matrix = Some(MatrixErrorInfo {
                 errcode: "M_LIMIT_EXCEEDED".to_owned(),
                 status: 429,
-                retry_after_ms: None,
+                retry_after_ms,
             });
             failed
         };
+        let limited = || limited_for(None);
+        // One that names no wait worth the name is asked a second later.
+        let second = Duration::from_secs(1);
+        assert_eq!(limited_for(Some(0)).limited(), Some(second));
+        assert_eq!(limited_for(Some(2000)).limited(), Some(second * 2));
         let asked = std::sync::atomic::AtomicUsize::new(0);
         let ask = |refusals: usize| {
             let asked = &asked;
