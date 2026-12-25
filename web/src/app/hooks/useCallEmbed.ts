@@ -15,6 +15,7 @@ import { CallControlState } from '../plugins/call/CallControlState';
 import type { CallErrorReason } from '../plugins/call/CallTeardown';
 import { CallAttempt, CallRetry, getCallAttemptMessage } from '../plugins/call/CallRetry';
 import { CallPreferences } from '../state/callPreferences';
+import type { CapturedDevice } from '../plugins/call/frameDevices';
 import { reconnectParams, startParams } from '../plugins/call/startParams';
 import { areCallsDisabled } from '../utils/desktop';
 import type { BackendClient } from '../../backend/client';
@@ -46,6 +47,8 @@ export type CallStartParams = {
   /** Whether the room has a call going on already: the call joins it then. */
   ongoing: boolean;
   pref?: CallPreferences;
+  /** The devices whose refusal the user dismissed in an earlier frame of this call. */
+  dismissed?: CapturedDevice[];
   /**
    * The ring the call answers, if it answers one: every attempt names it, so
    * the backend refuses one once that call is over instead of joining
@@ -79,7 +82,7 @@ export const useCallAttempt = (roomId?: string): CallAttempt | undefined => {
 export const createCallEmbed = (
   client: BackendClient,
   identity: CallIdentity,
-  { room, dm, ongoing, pref, answering, launch }: CallStartParams,
+  { room, dm, ongoing, pref, dismissed, answering, launch }: CallStartParams,
   themeKind: ElementCallThemeKind,
   container: HTMLElement
 ): CallEmbed => {
@@ -104,6 +107,7 @@ export const createCallEmbed = (
     theme: themeKind,
     container,
     initialControlState: controlState,
+    dismissed,
     answering,
     launch,
   });

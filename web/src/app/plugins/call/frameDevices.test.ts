@@ -99,6 +99,25 @@ test('a device that is not there is no refusal', async () => {
   assert.deepEqual(answers, [{ audio: 'given' }, {}]);
 });
 
+test('a chosen device that is gone is no answer: the call asks for another itself', async () => {
+  const GONE = 'OverconstrainedError';
+  const one = frame({ audio: GONE });
+  one.follow(true);
+  await assert.rejects(one.mediaDevices.getUserMedia({ audio: true }), { name: GONE });
+  assert.deepEqual([one.asked, one.answers], [['audio'], []]);
+
+  const both = frame({ video: GONE });
+  both.follow(true);
+  await assert.rejects(both.mediaDevices.getUserMedia(BOTH), { name: GONE });
+  assert.deepEqual([both.asked, both.answers], [['audio+video'], []]);
+
+  // Asked for alone after a refusal of both.
+  const other = frame({ audio: 'NotAllowedError', video: GONE });
+  other.follow(true);
+  await assert.rejects(other.mediaDevices.getUserMedia(BOTH), { name: 'NotAllowedError' });
+  assert.deepEqual(other.answers, [{ audio: 'blocked' }]);
+});
+
 test('a frame without devices is left alone', () => {
   assert.doesNotThrow(() => followFrameDevices(undefined, () => undefined, true));
   assert.doesNotThrow(() => followFrameDevices({} as MediaDevices, () => undefined, true));
