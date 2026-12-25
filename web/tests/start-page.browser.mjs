@@ -291,8 +291,10 @@ await mainViewSuite((check) => {
     const leads = async (name, path) => {
       await way(name).click();
       await eventually(() => new URL(page.url()).hash, `#${path}`, name);
-      // Where nothing else offers them, the list does.
-      await view.button('Create Room').waitFor();
+      // With an invitation the list itself offers nothing in their place.
+      await page
+        .getByText('No rooms or direct chats here yet', { exact: true })
+        .waitFor({ state: 'detached' });
       await back();
     };
     await leads('1 invitation', '/home/invites/');

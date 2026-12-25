@@ -245,7 +245,7 @@ await callSuite((check) => {
     await call.plan({ failures: 3 });
     await view.button('Start Call').click();
     await adaRings(call);
-    await view.sees(call.bar.getByText(/^Couldn't connect/));
+    await view.sees(call.bar.getByText('Couldn’t connect. Retrying…'));
     await view.page.waitForTimeout(200);
     assert.equal(await call.ring.count(), 0, 'not while it is still tried');
     await view.sees(call.bar.getByText(/^Call failed after 3 attempts/));

@@ -184,7 +184,7 @@ await mainViewSuite((define) => {
     await press('ArrowUp', 1);
     await press('ArrowUp', 0);
     await press('ArrowUp', LATEST.length - 1);
-    const foot = await view.over.getByText('Type # for rooms').boundingBox();
+    const foot = await view.over.getByText('Start with # for rooms').boundingBox();
     await eventually(
       async () => {
         const { y, height } = await find.rows.last().boundingBox();

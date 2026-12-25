@@ -128,7 +128,7 @@ await check('a message without a text to show says so', async () => {
     said({ body: null, formatted_body: '<b>bold</b>' })
   );
   const shown = await Promise.all(messages.map(words));
-  shown.forEach((lines) => assert.match(lines.join(' '), /broken/i));
+  shown.forEach((lines) => assert.equal(lines.join(' '), 'Dirac can’t read this message.'));
 });
 
 await check('formatted text of the wrong kind gives way to the plain one', async () => {
