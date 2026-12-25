@@ -118,6 +118,7 @@ const SUITES = {
   'opening-rows': {},
   'private-storage': { serve: 'dist' },
   'multi-account-send': {},
+  'network-changed': {},
   'typing-dialogs': {},
   'share-picker': {},
   'block-mentions': {},
