@@ -604,7 +604,7 @@ check('Devices: the first setup keeps its question and its key', async (view) =>
 check('Devices: how far the message keys are is said while they come', async (view) => {
   const { page, row, done } = await open(view, { at: 'settings=devices' });
   const backup = row('backup');
-  await backup.getByText('Message keys are backed up').waitFor();
+  await backup.getByText('Message key backup is on').waitFor();
   assert.equal(await page.getByTestId('backup-restore-progress').count(), 0);
   await inWorld(page, `world.keyBackup({ restore: { total: 0, done: 0 } })`);
   await backup.getByText('Fetching the keys from the backup…').waitFor();
@@ -624,7 +624,7 @@ check('Devices: the message backup is shown, restored and set up', async (view) 
   const at = await open(view, { at: 'settings=devices' });
   const { page, row, done } = at;
   const backup = row('backup');
-  await backup.getByText('4,812 message keys in it.').waitFor();
+  await backup.getByText('4,812 message keys backed up.').waitFor();
   await backup.getByRole('button', { name: 'Details of the message backup' }).click();
   const details = page.getByTestId('message-backup');
   await details.getByText('This device holds its key. It is signed by your account.').waitFor();
@@ -656,11 +656,11 @@ check('Devices: keys are exported and imported with a password', async (view) =>
   const exporting = page.getByTestId('export-keys');
   const act = exporting.getByRole('button', { name: 'Export', exact: true });
   await exporting.getByLabel('New password').fill('one');
-  await exporting.getByLabel('The password again').fill('two');
+  await exporting.getByLabel('Confirm password').fill('two');
   await act.click();
-  await exporting.getByText('The two passwords differ.').waitFor();
+  await exporting.getByText('The passwords don’t match.').waitFor();
   assert.deepEqual(await asked(page, 'crypto.exportKeys'), []);
-  await exporting.getByLabel('The password again').fill('one');
+  await exporting.getByLabel('Confirm password').fill('one');
   const file = page.waitForEvent('download');
   await act.click();
   assert.equal((await file).suggestedFilename(), 'dirac-keys.txt');
@@ -681,10 +681,10 @@ check('Devices: keys are exported and imported with a password', async (view) =>
   });
   await importing.getByText('keys.txt').waitFor();
   const read = importing.getByRole('button', { name: 'Import', exact: true });
-  await importing.getByLabel('Password of the file').fill('wrong');
+  await importing.getByLabel('File password').fill('wrong');
   await read.click();
-  await importing.getByText('That is not the password of this file').waitFor();
-  await importing.getByLabel('Password of the file').fill('open sesame');
+  await importing.getByText('The file password is incorrect').waitFor();
+  await importing.getByLabel('File password').fill('open sesame');
   await read.click();
   await importing.getByText('Imported 1 new key of 312 in the file.').waitFor();
   await done();
@@ -794,7 +794,7 @@ check('Devices: an identity provider logs devices out on its own page', async (v
     },
   });
   const { page, done } = at;
-  await page.getByText("Your homeserver's page of your devices").waitFor();
+  await page.getByText('Manage devices on your homeserver').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Choose devices to log out' }).count(), 0);
   await page.getByRole('button', { name: 'Log out Old tablet' }).click();
   await eventually(

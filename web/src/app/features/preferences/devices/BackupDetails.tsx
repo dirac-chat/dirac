@@ -43,7 +43,7 @@ export function BackupDetails({
   if (info?.version) {
     if (info.keyMatches === null) trust.push('This device does not hold its key yet.');
     else if (info.keyMatches) trust.push('This device holds its key.');
-    else trust.push('This device holds another key, which does not open it.');
+    else trust.push('The key on this device can’t open this backup.');
     if (info.trusted !== null) {
       trust.push(
         info.trusted
@@ -61,7 +61,7 @@ export function BackupDetails({
         <Row title="Version">
           <PlainValue>{info?.version ?? 'None'}</PlainValue>
         </Row>
-        <Row title="Message keys in it">
+        <Row title="Backed-up message keys">
           <PlainValue>{info?.count?.toLocaleString() ?? 'Not known'}</PlainValue>
         </Row>
         {trust.length > 0 && (

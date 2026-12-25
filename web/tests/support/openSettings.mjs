@@ -67,7 +67,7 @@ export const exportKeys = async (page, password, patience) => {
     .click(patience);
   const dialog = page.getByTestId('export-keys');
   await dialog.getByLabel('New password', { exact: true }).fill(password, patience);
-  await dialog.getByLabel('The password again', { exact: true }).fill(password, patience);
+  await dialog.getByLabel('Confirm password', { exact: true }).fill(password, patience);
   return dialog;
 };
 

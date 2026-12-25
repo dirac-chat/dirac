@@ -237,7 +237,7 @@ export function DeviceList() {
         throw new Error('This device is not logged in any more.');
       }
       const url = now.remove[deviceId] ?? now.devices;
-      if (!url) throw new Error('Your homeserver did not say where this device is logged out.');
+      if (!url) throw new Error('Your homeserver didn’t provide a link to sign out this device.');
       await page.open(url);
     } catch (error) {
       page.cancel();
@@ -290,7 +290,7 @@ export function DeviceList() {
       </Spot>
       {!!pages.error && (
         <Row
-          title="Your homeserver did not say how devices are logged out"
+          title="Couldn’t find out how to sign devices out on this homeserver."
           note={reasonOf(pages.error)}
         >
           <Act icon={Icons.Reload} busy={pages.refreshing} onClick={() => pages.refetch()}>
@@ -299,7 +299,7 @@ export function DeviceList() {
         </Row>
       )}
       {provider?.devices && (
-        <Row title="Your homeserver's page of your devices">
+        <Row title="Manage devices on your homeserver">
           <Act
             icon={Icons.External}
             onClick={() => openExternalUrl(provider.devices ?? '').catch(() => undefined)}

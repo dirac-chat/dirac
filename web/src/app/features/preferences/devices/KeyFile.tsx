@@ -22,7 +22,7 @@ const failureOf = (error: unknown): Error => {
     // The file opens with its password or not at all.
     return new Error(
       error.message.startsWith('wrong passphrase')
-        ? 'That is not the password of this file, or the file is damaged.'
+        ? 'The file password is incorrect or the file is damaged.'
         : 'This file is not an export of message keys.'
     );
   }
@@ -107,9 +107,9 @@ export function ExportKeys({ onClose }: { onClose: () => void }) {
         </Text>
         <Password label="New password" value={password} onChange={setPassword} />
         <Password
-          label="The password again"
+          label="Confirm password"
           value={again}
-          problem={asked && differs ? 'The two passwords differ.' : undefined}
+          problem={asked && differs ? 'The passwords don’t match.' : undefined}
           onChange={setAgain}
         />
         <Problem>{exporting.problem}</Problem>
@@ -178,7 +178,7 @@ export function ImportKeys({ onClose }: { onClose: () => void }) {
             {file?.name ?? 'No file chosen'}
           </Text>
         </Box>
-        <Password label="Password of the file" value={password} onChange={setPassword} />
+        <Password label="File password" value={password} onChange={setPassword} />
         <Problem>{importing.problem}</Problem>
         {done && (
           <Text size="T300" role="status">

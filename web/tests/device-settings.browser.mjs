@@ -102,7 +102,7 @@ const controls = (page) => {
     openExport: () => press(page, 'Export message keys'),
     typeExportPasswords: async (password, again) => {
       await exporting.getByLabel('New password').fill(password);
-      await exporting.getByLabel('The password again').fill(again);
+      await exporting.getByLabel('Confirm password').fill(again);
     },
     exportPassword: () => exporting.getByLabel('New password').inputValue(),
     sendExport: () => press(exporting, 'Export'),
@@ -115,7 +115,7 @@ const controls = (page) => {
       await (await chooser).setFiles({ name, mimeType: 'text/plain', buffer });
     },
     sendImport: async (password) => {
-      await importing.getByLabel('Password of the file').fill(password, PATIENCE);
+      await importing.getByLabel('File password').fill(password, PATIENCE);
       await press(importing, 'Import');
     },
     inVerification: (name) => press(dialog, name),
@@ -481,7 +481,7 @@ const CHECKS = {
     await nothing('picking a file imports nothing');
     await run('fail', 'crypto.importKeys', 'bad_request', 'wrong passphrase');
     await ui.sendImport('first');
-    await ui.says('That is not the password of this file');
+    await ui.says('The file password is incorrect');
     await run('fail', 'crypto.importKeys', 'bad_request', 'no export');
     await ui.sendImport('second');
     await ui.says('This file is not an export of message keys.');

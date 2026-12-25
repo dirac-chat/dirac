@@ -252,10 +252,10 @@ const run = async () => {
     imports.getByRole('button', { name: 'Choose a file' }).click(),
   ]);
   await chooser.setFiles(keyFile);
-  const filePassword = imports.getByLabel('Password of the file', { exact: true });
+  const filePassword = imports.getByLabel('File password', { exact: true });
   await filePassword.fill('not the password');
   await imports.getByRole('button', { name: 'Import', exact: true }).click();
-  await imports.getByText('That is not the password of this file').waitFor(PATIENCE);
+  await imports.getByText('The file password is incorrect').waitFor(PATIENCE);
   await filePassword.fill(FILE_PASSWORD);
   await imports.getByRole('button', { name: 'Import', exact: true }).click();
   const imported = imports.getByRole('status');

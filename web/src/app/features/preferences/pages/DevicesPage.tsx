@@ -174,7 +174,8 @@ function RecoveryRow({ encryption, show }: RowProps) {
     note = undefined;
   } else if (recovery === 'disabled') {
     title = 'No recovery key yet';
-    note = 'Without one, losing your devices loses your encrypted messages.';
+    note =
+      'Without a recovery key, you may lose access to encrypted messages if you lose all your devices.';
   }
   return (
     <Row
@@ -215,7 +216,7 @@ function RecoveryRow({ encryption, show }: RowProps) {
                 option={{
                   value: 'reset',
                   label: 'Reset your identity…',
-                  note: 'Only if you lost the key and every verified device.',
+                  note: 'Try your Recovery Key, passphrase or a verified device first.',
                 }}
                 chosen={false}
                 onChoose={() => {
@@ -246,20 +247,20 @@ function BackupRow({ encryption, backup, show }: RowProps & { backup: Backup }) 
   let good: boolean | undefined;
   if (there && unfinished) {
     title = 'The message backup is not finished';
-    note = 'A new device could not open it yet.';
+    note = 'New devices can’t use this backup yet.';
     good = false;
   } else if (there) {
-    title = 'Message keys are backed up';
+    title = 'Message key backup is on';
     good = !stream?.uploadFailed;
     if (stream?.uploadFailed) note = 'Some keys could not be backed up yet.';
     else if (stream?.waiting) note = `Backing up ${counted(stream.waiting)}.`;
-    else note = info?.count === null || !info ? undefined : `${counted(info.count)} in it.`;
+    else note = info?.count === null || !info ? undefined : `${counted(info.count)} backed up.`;
   } else if (there === false) {
     title = 'Message keys are not backed up';
     note =
       recovery === 'disabled'
-        ? 'Starts with the recovery key.'
-        : 'A new device cannot read your older messages.';
+        ? 'Set up a recovery key first.'
+        : 'New devices may need keys from another device or an exported file to read older encrypted messages.';
     good = false;
   }
   return (

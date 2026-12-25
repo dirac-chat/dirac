@@ -288,7 +288,7 @@ const run = async () => {
   // The encryption backup: this device backs keys up, says what the
   // homeserver holds, and fetches every key from it again.
   const backup = settingRow(second, 'backup');
-  await backup.getByText('Message keys are backed up').waitFor(PATIENCE);
+  await backup.getByText('Message key backup is on').waitFor(PATIENCE);
   await backup.getByText(/^[1-9]\d* message keys? in it\.$/).waitFor(PATIENCE);
   const details = await backupDetails(second, PATIENCE);
   // Offered once the restore this device started by itself is over.
@@ -366,7 +366,7 @@ const run = async () => {
   await setUp.locator('input[name="keyInput"]').fill(changedKey);
   await setUp.getByRole('button', { name: 'Set Up', exact: true }).click();
   await setUp.waitFor({ state: 'detached', ...PATIENCE });
-  await backup.getByText('Message keys are backed up').waitFor(PATIENCE);
+  await backup.getByText('Message key backup is on').waitFor(PATIENCE);
   const ours = (await outside.get('/room_keys/version')).version;
   assert.notEqual(ours, firstBackup, 'a new backup');
 
@@ -417,7 +417,7 @@ const run = async () => {
     };
     const pageRow = settingsOf(second)
       .locator('div')
-      .filter({ has: second.getByText("Your homeserver's page of your devices", { exact: true }) })
+      .filter({ has: second.getByText('Manage devices on your homeserver', { exact: true }) })
       .filter({ has: second.getByRole('button', { name: 'Open', exact: true }) })
       .last();
     const dashboard = await opened(() =>

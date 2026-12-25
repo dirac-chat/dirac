@@ -1477,7 +1477,7 @@ const run = async () => {
   const password = '[data-testid="export-keys"] input[aria-label="New password"]';
   await typeInto(password, 'a passphrase for the file');
   await typeInto(
-    '[data-testid="export-keys"] input[aria-label="The password again"]',
+    '[data-testid="export-keys"] input[aria-label="Confirm password"]',
     'a passphrase for the file'
   );
   // The export always asks where to save it, and the backend writes it
