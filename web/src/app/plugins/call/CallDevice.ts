@@ -99,7 +99,10 @@ export class CallDevice {
     const makes = key === 'switch' ? !chosen : key === 'down' && chosen;
     this.press = { at: Date.now(), key, makes };
     // Switched off, it is not on its way any more, also once the press is long ago.
-    if (!makes) this.due = false;
+    if (!makes) {
+      this.due = false;
+      this.wanted = this.wanted && this.on;
+    }
     this.dismissed = false;
   }
 

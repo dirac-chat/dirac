@@ -272,12 +272,15 @@ test('what Element Call reports after its keys is the choice, whatever they add 
 
 test('a camera switched off by a key before it came on stays off for good', async (t) => {
   t.mock.timers.enable({ apis: ['Date'] });
-  const { control, key, asked, chosen } = running();
+  const { control, key, says, asked, chosen } = running();
   await control.toggleVideo();
   key('v');
   assert.equal(chosen(), 'M S');
   t.mock.timers.tick(11_000);
   assert.equal(chosen(), 'M S');
+  asked();
+  says(true, true);
+  assert.deepEqual(asked(), [C_OFF], 'also when Element Call turns it on by itself');
   control.hold();
   asked();
   control.resume();
