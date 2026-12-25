@@ -294,6 +294,8 @@ await check(
     await field.fill('anchor ');
     await field.press('Enter');
     await searches({ term: 'anchor' }, 'the second search');
+    // The address names the search before the page shows it, and nobody is that quick.
+    await settled();
     await back();
     await searches({ term: 'harbor' }, 'back at the first');
     await says('harbor');
