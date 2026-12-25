@@ -180,7 +180,12 @@ pub(crate) fn refused_with(
 /// it again, on a new connection, can be answered. A refused certificate or
 /// redirect is not, nor anything the homeserver answered.
 pub(crate) fn dropped(error: &HttpError) -> bool {
-    matches!(error, HttpError::Reqwest(reqwest) if dropped_reqwest(reqwest))
+    match error {
+        HttpError::Reqwest(reqwest) => dropped_reqwest(reqwest),
+        // In Firefox (the SDK's `http_client/wasm.rs`).
+        HttpError::Transport(what) => what == matrix_sdk::REQUEST_LOST,
+        _ => false,
+    }
 }
 
 /// [`dropped`], for a request of the backend's own.
@@ -627,6 +632,14 @@ mod tests {
         assert_eq!(from_reqwest(&refused).message, CANNOT_REACH);
         assert!(dropped_reqwest(&refused));
         assert!(!dropped(&HttpError::RefreshedNotReplayed));
+    }
+
+    #[test]
+    fn a_connection_lost_in_firefox_may_be_asked_again() {
+        let dropped = |what: &str| dropped(&HttpError::Transport(what.to_owned()));
+        assert!(dropped(matrix_sdk::REQUEST_LOST));
+        assert!(!dropped("the request timed out"));
+        assert!(!dropped("the client is being put away"));
     }
 
     /// A refused access token whose renewal got no answer, a request that
