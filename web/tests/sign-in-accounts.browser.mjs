@@ -167,24 +167,33 @@ await signInSuite((check) => {
   );
 
   check(
-    'a registration whose sign-in ended meanwhile says so, and makes no account',
+    'a password and a registration say when their sign-in ended meanwhile, and are not sent',
     { at: adding, start: withRobin },
     async (view) => {
+      const ended = ['This form is no longer active. Close it and choose Add Account again.'];
       await view.username.waitFor();
+      const slots = (await view.play('listed')).filter((one) => one.startsWith('pending:'));
+      assert.ok(slots.length > 0);
+      for (const slot of slots) await view.play('clean', slot);
+      await view.logIn('wren');
+      await eventually(() => view.alerts(), ended);
+      assert.deepEqual(await view.asked('auth.loginPassword'), []);
       await view.link('Register').click();
       await view.confirm.waitFor();
       await view.username.fill('fern');
       await view.password.fill('long enough');
       await view.confirm.fill('long enough');
-      const slots = (await view.play('listed')).filter((one) => one.startsWith('pending:'));
-      for (const slot of slots) await view.play('clean', slot);
       await view.button('Register').click();
-      await eventually(
-        () => view.alerts(),
-        ['This form is no longer active. Close it and choose Add Account again.']
-      );
+      await eventually(() => view.alerts(), ended);
       assert.deepEqual(await view.asked('auth.register'), []);
       assert.deepEqual(await signedIn(view), [ROBIN]);
+      // As it says: the next one goes through.
+      await view.button('Cancel').click();
+      await closed(view);
+      await view.open(adding);
+      await view.logIn('wren');
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
     }
   );
 
