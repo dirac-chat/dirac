@@ -69,6 +69,13 @@ export const nextAttemptParams =
     };
   };
 
+/**
+ * Whether it is a video call the user starts: also with the camera refused in the attempt before,
+ * or the one that gets through would ring the other person as a voice call.
+ */
+export const startsVideo = ({ pref, refused }: CallStartParams): boolean =>
+  pref?.video === true || refused?.video !== undefined;
+
 /** The same start again because the user pressed for it: what was refused is asked for again. */
 export const askAgain = ({ refused, ...params }: CallStartParams): CallStartParams => ({
   ...params,
