@@ -1,7 +1,8 @@
 import { BackendError } from '../../../../backend/client';
 import { ErrorCode } from '../../../cs-errorcode';
 import { tryAgainIn } from '../tryAgainIn';
-import { alreadySignedInMessage } from '../login/loginUtil';
+import { CanceledSignIn } from '../canceledSignIn';
+import { LoginError, LoginFailure, alreadySignedInMessage } from '../login/loginUtil';
 
 export enum RegisterError {
   UserTaken = 'UserTaken',
@@ -13,6 +14,10 @@ export enum RegisterError {
   Forbidden = 'Forbidden',
   RateLimited = 'RateLimited',
   AlreadySignedIn = 'AlreadySignedIn',
+  /** The sign-in it was sent on ended meanwhile. */
+  Expired = 'Expired',
+  /** Given up, or another was sent after it: nothing to say. */
+  Cancelled = 'Cancelled',
   Unknown = 'Unknown',
 }
 
@@ -33,6 +38,10 @@ export class RegisterFailure extends Error {
 
 export const toRegisterFailure = (error: unknown): RegisterFailure => {
   if (error instanceof RegisterFailure) return error;
+  if (error instanceof CanceledSignIn) return new RegisterFailure(RegisterError.Cancelled);
+  if (error instanceof LoginFailure && error.errcode === LoginError.Expired) {
+    return new RegisterFailure(RegisterError.Expired, error.detail);
+  }
   if (!(error instanceof BackendError)) return new RegisterFailure(RegisterError.Unknown);
   if (error.code === 'conflict') {
     return new RegisterFailure(RegisterError.AlreadySignedIn, error.message);
@@ -73,8 +82,9 @@ export const registerFailureMessage = (failure: RegisterFailure): string | undef
       return alreadySignedInMessage(
         failure.message !== RegisterError.AlreadySignedIn ? failure.message : undefined
       );
+    case RegisterError.Expired:
     case RegisterError.Unknown:
-      return failure.message && failure.message !== RegisterError.Unknown
+      return failure.message && failure.message !== failure.errcode
         ? failure.message
         : 'Couldn’t create your account.';
     default:

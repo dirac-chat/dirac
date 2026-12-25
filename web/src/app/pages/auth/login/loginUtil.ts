@@ -168,7 +168,7 @@ const toLoginFailure = (error: unknown): LoginFailure => {
 };
 
 /** What a login on an Add Account attempt that ended tells the user. */
-const ENDED = 'This sign-in ended. Start it again.';
+const ENDED = 'This form is no longer active. Close it and choose Add Account again.';
 
 /** The session a login's result made anew, if it did: its user and device. */
 export const signedInBy = (result: LoggedIn): MadeSession | undefined =>
@@ -462,7 +462,11 @@ export const loginWithSsoInApp = async (
       () => undefined
     );
   } catch (error) {
-    if (error instanceof BackendError || error instanceof CanceledSignIn) {
+    if (
+      error instanceof BackendError ||
+      error instanceof CanceledSignIn ||
+      error instanceof LoginFailure
+    ) {
       throw toLoginFailure(error);
     }
     const unavailable = inAppUnavailable(error);

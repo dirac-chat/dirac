@@ -229,6 +229,13 @@ export class SignInWorld {
     if (summary) this.accounts.upsert({ ...summary, attention, phase: 'failed', sync: 'idle' });
   }
 
+  /** The slot of an account is being cleaned up, as after a sign-in given up in another tab. */
+  clean(account: string) {
+    const summary = this.accounts.get(account);
+    const cleaning = { removing: true, running: true, deleted: false };
+    if (summary) this.accounts.upsert({ ...summary, cleaning });
+  }
+
   /** Who signs in where the page is not told: by a QR code, or in the system's browser. */
   signOnAs(userId: string) {
     this.other = this.people.find((one) => one.userId === userId);

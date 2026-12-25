@@ -167,6 +167,28 @@ await signInSuite((check) => {
   );
 
   check(
+    'a registration whose sign-in ended meanwhile says so, and makes no account',
+    { at: adding, start: withRobin },
+    async (view) => {
+      await view.username.waitFor();
+      await view.link('Register').click();
+      await view.confirm.waitFor();
+      await view.username.fill('fern');
+      await view.password.fill('long enough');
+      await view.confirm.fill('long enough');
+      const slots = (await view.play('listed')).filter((one) => one.startsWith('pending:'));
+      for (const slot of slots) await view.play('clean', slot);
+      await view.button('Register').click();
+      await eventually(
+        () => view.alerts(),
+        ['This form is no longer active. Close it and choose Add Account again.']
+      );
+      assert.deepEqual(await view.asked('auth.register'), []);
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+    }
+  );
+
+  check(
     'one way in at a time, and a sign-on counts again once a password was refused',
     {
       at: adding,

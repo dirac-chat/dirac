@@ -116,6 +116,8 @@ export function BrowserSSOLogin({
       failure = alreadySignedInMessage(error.detail);
     } else if (error.errcode === LoginError.InAppUnavailable) {
       failure = `The sign-in window cannot open: ${error.detail ?? 'unknown reason'}.`;
+    } else if (error.errcode === LoginError.Expired) {
+      failure = error.detail ?? EXPIRED_SSO;
     } else if (error.errcode === LoginError.Unknown) {
       failure = unknownFailureMessage(error.detail);
     } else failure = FAILURES[error.errcode];
