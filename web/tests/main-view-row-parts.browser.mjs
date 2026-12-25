@@ -1,0 +1,570 @@
+// What a message's row and the lines around the messages say and offer, in the
+// whole app on the mock backend: the menu for every kind of row, right and
+// setting, the times, what a file on its way shows, who is typing, who has read,
+// the start of a room and the place of one that was replaced, and the box a
+// message is edited in.
+
+/* eslint-disable no-await-in-loop, no-restricted-syntax -- one step after the other */
+import assert from 'node:assert/strict';
+import { eventually, mainViewSuite } from './support/mainView.mjs';
+
+const HARBOR = '!harbor:example.org';
+const ATTIC = '!attic:example.org';
+const GARDEN = '!garden:example.org';
+const ADA = '@ada:example.org';
+const BRAM = '@bram:example.org';
+const CLEO = '@cleo:example.org';
+const DOV = '@dov:example.org';
+const ME = '@robin:example.org';
+const at = `/home/${HARBOR}`;
+
+const TIDES = 'High tide is at noon';
+const PIER = 'See you at the pier';
+const PLANKS = 'Two berths need planks';
+
+const rowOf = (view, id) => view.timeline.locator(`[data-item-id="${id}"]`);
+
+/** What the open menu offers, without the reactions at its top. */
+const offers = async (view) =>
+  (await view.offered()).filter((name) => !name.startsWith('React with'));
+
+/** Opens the menu of a row by a right click on some words in it, and reads it. */
+const menuOf = async (view, words) => {
+  await words.click({ button: 'right' });
+  await view.over.getByRole('button').first().waitFor();
+  const all = await offers(view);
+  await view.page.keyboard.press('Escape');
+  await view.over.getByRole('button').first().waitFor({ state: 'detached' });
+  return all;
+};
+
+/** The bar of a row that is under the pointer, by its last button. */
+const barOf = (row) => row.getByRole('button', { name: 'Message options', exact: true });
+
+const edit = async (view, text = PIER) => {
+  await view.act(text, 'Edit Message');
+  const box = view.timeline.locator('[contenteditable="true"]');
+  await box.waitFor();
+  return box;
+};
+
+await mainViewSuite((check) => {
+  // --- What is offered ------------------------------------------------------
+
+  check(
+    'who may delete and pin is told by the rights',
+    { at, settings: { developerTools: true, hideActivity: true } },
+    async (view) => {
+      // A moderator: all of it. Without activity nobody is told who has read.
+      assert.deepEqual(await menuOf(view, view.message(PLANKS)), [
+        'Add Reaction',
+        'Reply',
+        'Reply in Thread',
+        'View Source',
+        'Copy Text',
+        'Hide media',
+        'Copy Link',
+        'Pin Message',
+        'Delete',
+        'Report',
+      ]);
+      const plain = {
+        users: { [ADA]: 100 },
+        events: { 'm.room.pinned_events': 50 },
+        state_default: 50,
+        redact: 50,
+      };
+      await view.world('setPowers', HARBOR, plain);
+      await eventually(
+        () => menuOf(view, view.message(PLANKS)),
+        [
+          'Add Reaction',
+          'Reply',
+          'Reply in Thread',
+          'View Source',
+          'Copy Text',
+          'Hide media',
+          'Copy Link',
+          'Report',
+        ]
+      );
+      // One's own may still be deleted.
+      assert.deepEqual(await menuOf(view, view.message(PIER)), [
+        'Add Reaction',
+        'Reply',
+        'Reply in Thread',
+        'Edit Message',
+        'View Source',
+        'Copy Text',
+        'Copy Link',
+        'Delete',
+      ]);
+      // Unless nobody but moderators may delete at all; nor react.
+      await view.world('setPowers', HARBOR, {
+        ...plain,
+        events: { ...plain.events, 'm.room.redaction': 50, 'm.reaction': 50 },
+      });
+      await eventually(
+        () => menuOf(view, view.message(PIER)),
+        ['Reply', 'Reply in Thread', 'Edit Message', 'View Source', 'Copy Text', 'Copy Link']
+      );
+      await rowOf(view, '$tides').hover();
+      await barOf(rowOf(view, '$tides')).waitFor();
+      const bar = rowOf(view, '$tides').getByRole('button', { name: /Add reaction|React with/ });
+      assert.equal(await bar.count(), 0);
+    }
+  );
+
+  check('a message in a thread starts no other', { at }, async (view) => {
+    await view.world('push', HARBOR, {
+      id: '$there',
+      sender: ADA,
+      text: 'Said in a thread',
+      threadRoot: '$tides',
+    });
+    // The room only says that there is one; it is read in the thread.
+    await view.page.locator('[data-thread-id="$tides"]').getByRole('button').click();
+    const said = view.message('Said in a thread');
+    await said.waitFor();
+    const all = await menuOf(view, said);
+    assert.ok(all.includes('Reply') && !all.includes('Reply in Thread'), all.join());
+  });
+
+  check(
+    'a line about the room and an unknown event have a menu of their own',
+    { at, settings: { showHiddenEvents: true, developerTools: true } },
+    async (view) => {
+      await view.world(
+        'push',
+        HARBOR,
+        {
+          id: '$name',
+          sender: ADA,
+          body: {
+            t: 'state',
+            eventType: 'm.room.name',
+            stateKey: '',
+            content: { name: 'Harbor' },
+            prevContent: {},
+          },
+        },
+        {
+          id: '$odd',
+          sender: ADA,
+          body: { t: 'other', eventType: 'org.example.odd_thing', content: {} },
+        }
+      );
+      const receipts = ['Read Receipts', 'View Source', 'Copy Link'];
+      assert.deepEqual(
+        await menuOf(view, rowOf(view, '$name').getByText(' set the room name')),
+        receipts
+      );
+      assert.deepEqual(await menuOf(view, rowOf(view, '$odd').getByText(' event')), [
+        ...receipts,
+        'Delete',
+        'Report',
+      ]);
+      // Its one button shows under the pointer.
+      await rowOf(view, '$odd').hover();
+      await rowOf(view, '$odd').getByRole('button', { name: 'Event options' }).click();
+      await view.button('Report').waitFor();
+    }
+  );
+
+  check(
+    'a deleted message can be taken off the pinned ones, not put there',
+    { at },
+    async (view) => {
+      const gone = {
+        reactions: [],
+        body: { t: 'redacted' },
+        canReply: false,
+        editable: false,
+      };
+      // The words this device has shown keep the row there.
+      await view.message(PLANKS).waitFor();
+      await view.world('change', HARBOR, {}, { pinnedEventIds: ['$tides'] });
+      await view.world('patch', HARBOR, '$tides', gone);
+      await view.world('patch', HARBOR, '$planks', gone);
+      const words = (id) => rowOf(view, id).getByText('This message has been deleted');
+      await words('$planks').waitFor();
+      assert.ok((await menuOf(view, words('$tides'))).includes('Unpin Message'));
+      assert.ok(!(await menuOf(view, words('$planks'))).includes('Pin Message'));
+    }
+  );
+
+  check('with Alt, a picture among others has the menu of the browser', { at }, async (view) => {
+    const picture = (id) => ({
+      id,
+      sender: ADA,
+      body: {
+        t: 'message',
+        eventType: 'm.room.message',
+        content: { msgtype: 'm.image', body: `${id}.png`, info: { w: 80, h: 60 } },
+      },
+    });
+    await view.world('push', HARBOR, picture('$dock'), picture('$quay'));
+    const tiles = view.timeline.locator('[data-image-tile]');
+    await eventually(() => tiles.count(), 2);
+    await tiles.last().click({ button: 'right', modifiers: ['Alt'] });
+    await view.page.waitForTimeout(150);
+    assert.equal(await view.button('Report').count(), 0);
+    await tiles.last().click({ button: 'right' });
+    await view.button('Report').waitFor();
+  });
+
+  check(
+    'the bar comes back under the mouse after a finger opened the menu',
+    {
+      at,
+      chromium: 'touches through its developer protocol',
+    },
+    async (view) => {
+      const { page } = view;
+      const row = rowOf(view, '$tides');
+      await row.hover();
+      await barOf(row).waitFor();
+      const touch = await page.context().newCDPSession(page);
+      const box = await view.message(TIDES).boundingBox();
+      const point = { x: box.x + 20, y: box.y + box.height / 2 };
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      await view.button('Copy Text').waitFor();
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      // The finger's menu stands alone.
+      assert.equal(await barOf(row).isVisible(), false);
+      await page.keyboard.press('Escape');
+      await view.button('Copy Text').waitFor({ state: 'detached' });
+      await page.mouse.move(700, 5);
+      await row.hover();
+      await barOf(row).waitFor();
+    }
+  );
+
+  check(
+    'on a phone, each sheet says what it is',
+    { at, phone: true, chromium: 'touches through its developer protocol' },
+    async (view) => {
+      const { page } = view;
+      await view.sees(view.message(PIER));
+      const touch = await page.context().newCDPSession(page);
+      for (const [item, name] of [
+        ['Read Receipts', 'Seen by'],
+        ['Select Text', 'Select Text'],
+        ['Delete', 'Delete Message'],
+      ]) {
+        const box = await view.message(PIER).boundingBox();
+        const point = { x: box.x + 20, y: box.y + box.height / 2 };
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+        const menu = page.getByRole('dialog', { name: 'Menu' });
+        await menu.getByRole('button', { name: 'Copy Text' }).waitFor();
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await menu.getByRole('button', { name: item, exact: true }).click();
+        const sheet = page.getByRole('dialog', { name, exact: true });
+        await sheet.waitFor();
+        await sheet.getByRole('button', { name: 'Close' }).first().click();
+        await sheet.waitFor({ state: 'detached' });
+        await page.waitForTimeout(400);
+      }
+    }
+  );
+
+  // --- What a row says ------------------------------------------------------
+
+  for (const [layout, settings, today, yesterday, older] of [
+    ['modern', { hour24Clock: false }, '10:00 AM', 'Yesterday 09:00 AM', '11 May 2031 10:00 AM'],
+    [
+      'modern, 24 hours and a format of its own',
+      { hour24Clock: true, dateFormatString: 'YYYY-MM-DD' },
+      '10:00',
+      'Yesterday 09:00',
+      '2031-05-11 10:00',
+    ],
+    ['compact', { messageLayout: 1, hour24Clock: true }, '10:00', '09:00', '10:00'],
+  ]) {
+    check(`each message says when it was sent: ${layout}`, { at, settings }, async (view) => {
+      const time = (id) => rowOf(view, id).locator('time').innerText();
+      await view.message(TIDES).waitFor();
+      assert.deepEqual(
+        [await time('$tides'), await time('$planks'), await time('$survey')],
+        [today, yesterday, older]
+      );
+    });
+  }
+
+  check('under the pointer a row says whose it is', { at }, async (view) => {
+    const id = rowOf(view, '$tides').getByText(ADA, { exact: true });
+    await view.message(TIDES).waitFor();
+    assert.equal(await id.isVisible(), false);
+    await rowOf(view, '$tides').hover();
+    await id.waitFor();
+    await rowOf(view, '$planks').hover();
+    await id.waitFor({ state: 'hidden' });
+    // And with the focus of the keyboard, not with that of a click.
+    await view.message(TIDES).click();
+    await view.page.mouse.move(1, 1);
+    await id.waitFor({ state: 'hidden' });
+    await rowOf(view, '$thanks').focus();
+    for (let step = 0; step < 30 && !(await id.isVisible()); step += 1) {
+      await view.page.keyboard.press('Tab');
+    }
+    assert.ok(await id.isVisible());
+  });
+
+  check('keys that came with an invitation name who shared them', { at }, async (view) => {
+    await view.world('patch', HARBOR, '$tides', {
+      keyForwarder: { userId: BRAM, displayName: 'Bram Tenfold' },
+    });
+    const note = rowOf(view, '$tides').getByRole('note', {
+      name: /^Keys shared by Bram Tenfold\./,
+    });
+    await note.waitFor();
+    assert.equal(await note.innerText(), 'Keys shared by Bram Tenfold');
+    assert.match(await note.getAttribute('title'), /authenticity can't be verified/);
+  });
+
+  check('a file on its way says how far it is, and can be stopped', { at }, async (view) => {
+    const progress = (current, total) => ({
+      sendState: { t: 'pending', since: 0, progress: { current, total } },
+    });
+    await view.world('push', HARBOR, {
+      id: 'going',
+      eventId: null,
+      sender: ME,
+      body: {
+        t: 'message',
+        eventType: 'm.room.message',
+        content: {
+          msgtype: 'm.file',
+          body: 'plan.txt',
+          filename: 'plan.txt',
+          url: 'mxc://send-queue.localhost/one',
+          info: { size: 2000, mimetype: 'text/plain' },
+        },
+      },
+      ...progress(0, 0),
+    });
+    const row = rowOf(view, 'going');
+    await row.getByText('Waiting to upload', { exact: true }).waitFor();
+    await view.world('patch', HARBOR, 'going', progress(819, 2000));
+    await row.getByText('Uploading 40%', { exact: true }).waitFor();
+    // It has a bar of its own, and one way to stop it.
+    assert.equal(await row.getByText('Sending…').count(), 0);
+    await view.world('patch', HARBOR, 'going', progress(2000, 2000));
+    await row.getByText('Sending', { exact: true }).waitFor();
+    await row.getByRole('button', { name: 'Cancel upload' }).click();
+    await eventually(async () => (await view.asked('timeline.cancel')).at(-1)?.itemId, 'going');
+  });
+
+  check('four who reacted are three names and one other', { at }, async (view) => {
+    const reacted = (...who) => ({
+      reactions: [{ key: '🎉', senders: who.map((userId) => ({ userId, ts: 0, pending: false })) }],
+    });
+    const tip = (count) => view.page.getByText(new RegExp(`${count} reacted with`)).first();
+    const point = async () => {
+      await view.pointAt(rowOf(view, '$tides').locator('[data-reaction-key="🎉"]'));
+    };
+    await view.world('patch', HARBOR, '$tides', reacted(ADA, BRAM, CLEO, DOV));
+    await point();
+    await tip('Ada Quill, Bram Tenfold, Cleo Marsh and 1 other').waitFor();
+    await view.world('patch', HARBOR, '$tides', reacted(ADA, BRAM, CLEO, DOV, ME));
+    await point();
+    await tip('Ada Quill, Bram Tenfold, Cleo Marsh and 2 others').waitFor();
+  });
+
+  // --- Below the messages ---------------------------------------------------
+
+  check('several who type are named in the order they began', { at }, async (view) => {
+    const line = view.page.getByTestId('room-view-typing');
+    const says = (text) => eventually(() => line.innerText(), text);
+    await view.message(PIER).waitFor();
+    await view.world('type', HARBOR, [CLEO, ADA, BRAM]);
+    await says('Cleo Marsh, Ada Quill and Bram Tenfold are typing...');
+    await view.world('type', HARBOR, [CLEO, ADA, BRAM, DOV]);
+    await says('Cleo Marsh, Ada Quill, Bram Tenfold and 1 other are typing...');
+    // The messages stay where they are when it comes and goes.
+    const place = await view.message(PIER).boundingBox();
+    await view.world('type', HARBOR, [ADA, BRAM]);
+    await says('Ada Quill and Bram Tenfold are typing...');
+    await view.world('type', HARBOR, [ME]);
+    await line.waitFor({ state: 'detached' });
+    assert.deepEqual(await view.message(PIER).boundingBox(), place);
+  });
+
+  check(
+    'without activity nobody types and nobody has read',
+    { at, settings: { hideActivity: true } },
+    async (view) => {
+      await view.message(PIER).waitFor();
+      const composer = await view.composer.boundingBox();
+      await view.world('type', HARBOR, [CLEO]);
+      await view.world('patch', HARBOR, '$pier', { receipts: [{ userId: BRAM, ts: 0 }] });
+      await view.page.waitForTimeout(200);
+      assert.equal(await view.page.getByTestId('room-view-typing').count(), 0);
+      assert.equal(await view.button('Show users following the conversation').count(), 0);
+      assert.deepEqual(await view.composer.boundingBox(), composer);
+    }
+  );
+
+  check('who reads stays in place as others come and go', { at }, async (view) => {
+    const line = view.button('Show users following the conversation');
+    const read = (...who) =>
+      view.world('patch', HARBOR, '$pier', {
+        receipts: who.map((userId) => ({ userId, ts: 0 })),
+      });
+    const faces = () =>
+      line
+        .locator('[data-user-id]')
+        .evaluateAll((all) => all.map((one) => one.getAttribute('data-user-id')));
+    await view.message(PIER).waitFor();
+    const composer = await view.composer.boundingBox();
+    // The last to have read comes first.
+    await read(BRAM, CLEO);
+    await eventually(faces, [CLEO, BRAM]);
+    await line.evaluate((element) => {
+      /** @type {any} */ (window).kept = [...element.querySelectorAll('[data-user-id]')];
+    });
+    // Told in another order, nobody moves; who is new stands in front.
+    await read(CLEO, ADA, BRAM);
+    await eventually(faces, [ADA, CLEO, BRAM]);
+    assert.ok(
+      await view.page.evaluate(() =>
+        /** @type {any} */ (window).kept.every((/** @type {Element} */ one) => one.isConnected)
+      )
+    );
+    await read(ADA, BRAM);
+    await eventually(faces, [ADA, BRAM]);
+    assert.deepEqual(await view.composer.boundingBox(), composer);
+
+    // Sixteen fit; the list has them all, and stays while the room goes on.
+    await view.world('crowd', HARBOR, 20);
+    const guests = Array.from(
+      { length: 20 },
+      (_, index) => `@guest-${String(index + 1).padStart(4, '0')}:example.org`
+    );
+    await read(...guests);
+    await eventually(async () => (await faces()).length, 16);
+    await line.click();
+    await view.over.getByText('Seen by', { exact: true }).waitFor();
+    await view.over.getByText('Guest 0001').waitFor();
+    await view.over.getByText('Guest 0020').waitFor({ state: 'attached' });
+    await view.world('interrupt', HARBOR);
+    await view.world('resume', HARBOR);
+    await view.page.waitForTimeout(200);
+    await view.over.getByText('Seen by', { exact: true }).waitFor();
+    await view.page.keyboard.press('Escape');
+    await view.over.getByText('Seen by', { exact: true }).waitFor({ state: 'detached' });
+    await read();
+    await line.waitFor({ state: 'detached' });
+    assert.deepEqual(await view.composer.boundingBox(), composer);
+  });
+
+  // --- The start of a room, and one that was replaced -----------------------
+
+  check('a room says who made it, and leads to the one before', { at }, async (view) => {
+    const { page } = view;
+    await page.getByRole('heading', { name: 'Harbor Plans' }).first().waitFor();
+    await page.getByText('Repairs before the summer season').first().waitFor();
+    await view.world('change', HARBOR, { topic: null }, { creators: [ADA], predecessor: ATTIC });
+    await page.getByText('This is the start of the conversation.').waitFor();
+    await page.getByText('Created by @Ada Quill').waitFor();
+    // Joined already, it is a press away.
+    await view.button('Open Old Room').click();
+    await view.message('Boxes are upstairs').waitFor();
+    await view.openRoom('Harbor Plans');
+
+    // Else it is joined first, by the servers of who is here; and if that fails, it says so.
+    await view.world('change', ATTIC, { membership: 'left' });
+    await view.world('refuse', 'room.join', 'Nobody there answers');
+    await view.button('Join Old Room').click();
+    await page.getByText('Nobody there answers').waitFor();
+    await view.world('allow', 'room.join');
+    await view.button('Join Old Room').click();
+    await view.button('Open Old Room').waitFor();
+    const joined = { idOrAlias: ATTIC, via: ['example.org'] };
+    await view.askedFor('room.join', joined, joined);
+    assert.equal(await page.getByText('Nobody there answers').count(), 0);
+  });
+
+  check('a replaced room shows its last words, and joins the new one', { at }, async (view) => {
+    const { page } = view;
+    await view.message(PIER).waitFor();
+    await view.world('change', GARDEN, { membership: 'left' });
+    await view.world('setState', HARBOR, 'm.room.tombstone', '', {
+      body: 'We have moved to the garden',
+      replacement_room: GARDEN,
+    });
+    await view.world('change', HARBOR, { tombstoned: true, successor: GARDEN });
+    const place = page.getByTestId('room-tombstone');
+    await place.getByText('We have moved to the garden').waitFor();
+    // Nothing can be answered here any more.
+    assert.ok(!(await menuOf(view, view.message(PIER))).includes('Reply'));
+    await view.world('refuse', 'room.join', 'The garden is closed');
+    await place.getByRole('button', { name: 'Join New Room' }).click();
+    await place.getByText('The garden is closed').waitFor();
+    assert.equal(
+      await place.getByRole('status').filter({ hasText: 'The garden is closed' }).count(),
+      1
+    );
+    await view.world('allow', 'room.join');
+    await place.getByRole('button', { name: 'Join New Room' }).click();
+    await place.getByRole('button', { name: 'Open New Room' }).click();
+    await eventually(() => view.title.innerText(), 'Garden Club');
+    const joined = { idOrAlias: GARDEN, via: ['example.org'] };
+    await view.askedFor('room.join', joined, joined);
+  });
+
+  // --- The box a message is edited in ---------------------------------------
+
+  check('an edit has its buttons, emoji and formats', { at }, async (view) => {
+    const { page } = view;
+    const box = await edit(view);
+    const row = rowOf(view, '$pier');
+    // The message's own bar is away while it is edited.
+    await row.hover();
+    assert.equal(await barOf(row).count(), 0);
+    await page.keyboard.type(' ');
+    await row.getByRole('button', { name: 'Emoji', exact: true }).click();
+    await view.over.getByRole('textbox', { name: 'Search' }).pressSequentially('rocket');
+    await view.over.getByText('Search Results').waitFor();
+    await view.over.getByRole('button', { name: 'rocket emoji', exact: true }).first().click();
+    await eventually(async () => (await box.innerText()).includes('🚀'), true, 'the emoji');
+    // One chosen emoji closes the board; Escape would now end the edit.
+    await view.over.getByRole('textbox', { name: 'Search' }).waitFor({ state: 'detached' });
+    const formats = row.getByRole('button', { name: 'Formatting' });
+    assert.equal(await formats.getAttribute('aria-expanded'), 'false');
+    await formats.click();
+    await row.getByRole('button', { name: 'Bold' }).waitFor();
+    assert.equal(await formats.getAttribute('aria-expanded'), 'true');
+    await view.world('hold', 'timeline.edit');
+    await row.getByRole('button', { name: 'Save' }).click();
+    // While it is saved nothing can be pressed or written.
+    await eventually(() => row.getByRole('button', { name: 'Save' }).isDisabled(), true);
+    assert.ok(await row.getByRole('button', { name: 'Cancel' }).isDisabled());
+    assert.equal(await view.timeline.locator('[contenteditable="true"]').count(), 0);
+    await view.world('release', 'timeline.edit');
+    await row.getByRole('button', { name: 'Save' }).waitFor({ state: 'detached' });
+    const [sent] = await view.asked('timeline.edit');
+    assert.match(sent.content.body, /^See you at the pier\s+🚀/);
+  });
+
+  check(
+    'with Enter for a new line, an edit is saved with Ctrl',
+    { at, settings: { enterForNewline: true, editorToolbar: true } },
+    async (view) => {
+      const { page } = view;
+      const box = await edit(view);
+      // The formats are there from the start, as set.
+      await rowOf(view, '$pier').getByRole('button', { name: 'Bold' }).waitFor();
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('at six');
+      assert.deepEqual(await view.asked('timeline.edit'), []);
+      const save = await page.evaluate(() =>
+        /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+Enter' : 'Control+Enter'
+      );
+      await page.keyboard.press(save);
+      await box.waitFor({ state: 'detached' });
+      const [sent] = await view.asked('timeline.edit');
+      assert.equal(sent.content.body, `${PIER}\nat six`);
+    }
+  );
+});
