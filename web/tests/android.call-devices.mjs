@@ -23,6 +23,7 @@ import {
   answerAndroid,
   asksNow,
   callFrame,
+  offerHomeserver,
   openRoom,
   secondPerson,
   signIn,
@@ -79,6 +80,8 @@ const capture = async (name) => {
   if (shots) writeFileSync(`${shots}/${name}.png`, await phone.screenshot());
 };
 
+/** @type {Awaited<ReturnType<typeof secondPerson>>} */
+let other;
 /** @type {import('playwright-core').Page} */
 let page;
 /** The app's page, after a start of the app; its own questions are answered. */
@@ -92,22 +95,6 @@ const attach = async () => {
     }
   );
 };
-
-const other = await (async () => {
-  await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`).catch(() => undefined);
-  await attach();
-  await signIn(page, through, accounts[0], room);
-  await page.getByTestId('room-call').waitFor(PATIENCE);
-  await startsWith(page, me.userId, true, true);
-  await page.reload();
-  return secondPerson({
-    webUrl,
-    homeserver: through,
-    account: accounts[1],
-    userId: friend.userId,
-    room,
-  });
-})();
 
 /** Android forgets what was answered, though not what is allowed: it asks again. */
 const askAgain = async () => {
@@ -163,8 +150,9 @@ const now = async () => {
       video: (await shows('Stop Camera')) > 0,
     },
     element: { audio: await own('incall_mute'), video: await own('incall_videomute') },
-    // A live microphone sends many packets a second, a silenced track a few.
-    sent: { audio: got.packets > 60, video: got.frames > 0 },
+    // Measured: a live microphone in a silent room, as an emulator's is, sends five packets a
+    // second, and one that is off none.
+    sent: { audio: got.packets > 5, video: got.frames > 0 },
   };
 };
 const is = async (audio, video, what) => {
@@ -182,6 +170,20 @@ const is = async (audio, video, what) => {
 };
 
 const run = async () => {
+  await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`).catch(() => undefined);
+  await attach();
+  await offerHomeserver(page, through);
+  await signIn(page, through, accounts[0], room);
+  await page.getByTestId('room-call').waitFor(PATIENCE);
+  await startsWith(page, me.userId, true, true);
+  await page.reload();
+  other = await secondPerson({
+    webUrl,
+    homeserver: through,
+    account: accounts[1],
+    userId: friend.userId,
+    room,
+  });
   await other.join();
 
   await start({ audio: 'refuse', video: 'refuse' });
@@ -265,7 +267,7 @@ try {
     }
   });
   await Promise.race([
-    Promise.all([phone.close(), other.close()]).catch(() => undefined),
+    Promise.all([phone.close(), other?.close()]).catch(() => undefined),
     new Promise((resolve) => {
       setTimeout(resolve, 10_000).unref();
     }),
