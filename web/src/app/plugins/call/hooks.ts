@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { CallControl, CallControlEvent } from './CallControl';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { CallControl, CallControlEvent, RefusedDevices } from './CallControl';
 import { CallControlState } from './CallControlState';
 import type { CallBridge } from './CallBridge';
 
@@ -33,3 +33,18 @@ export const useCallControlState = (control: CallControl): CallControlState => {
 
   return state;
 };
+
+/** The devices the call does not get, for as long as the user is told of it. */
+export const useRefusedDevices = (control: CallControl): RefusedDevices =>
+  useSyncExternalStore(
+    useCallback(
+      (onChange) => {
+        control.on(CallControlEvent.StateUpdate, onChange);
+        return () => {
+          control.off(CallControlEvent.StateUpdate, onChange);
+        };
+      },
+      [control]
+    ),
+    () => control.refusedDevices
+  );
