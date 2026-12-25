@@ -176,3 +176,93 @@ test('turning the camera on or off is a message to EC alone, never a change of c
   assert.deepEqual(said, ['ec video true', 'ec video false']);
   assert.equal(CallControl.length, 3, 'nothing to give or take the camera with');
 });
+
+test('a device the frame was refused is shown as off, and switched off in EC', () => {
+  const { control, sent, report, shown } = setup(true, true);
+  report(true, true);
+
+  control.onCaptureAnswer({ audio: 'given', video: 'blocked' });
+  assert.deepEqual(shown(), [true, false]);
+  assert.deepEqual(sent, [{ video_enabled: false }]);
+
+  // EC said before it heard of it that the camera is on.
+  report(true, true);
+  assert.deepEqual(shown(), [true, false]);
+  report(true, false);
+  assert.deepEqual(shown(), [true, false]);
+});
+
+test('a refused device that is switched on again is asked for, and off if refused again', () => {
+  const { control, sent, report, shown } = setup(true, false);
+  control.onCaptureAnswer({ audio: 'blocked' });
+  report(false, false);
+  assert.deepEqual(shown(), [false, false]);
+
+  control.toggleMicrophone();
+  assert.deepEqual(sent[sent.length - 1], { audio_enabled: true });
+  control.onCaptureAnswer({ audio: 'blocked' });
+  report(true, false);
+  assert.deepEqual(shown(), [false, false]);
+  assert.deepEqual(sent[sent.length - 1], { audio_enabled: false });
+
+  control.toggleMicrophone();
+  control.onCaptureAnswer({ audio: 'given' });
+  report(true, false);
+  assert.deepEqual(shown(), [true, false]);
+});
+
+test("a refusal after EC's own shortcut is shown too", () => {
+  const { control, report, press, shown } = setup(false, false);
+  press('m');
+  report(true, false);
+  assert.deepEqual(shown(), [true, false]);
+  control.onCaptureAnswer({ audio: 'blocked' });
+  assert.deepEqual(shown(), [false, false]);
+});
+
+test('the next frame asks again for what this one was refused', () => {
+  const { control } = setup(true, true);
+  control.onCaptureAnswer({ audio: 'blocked', video: 'blocked' });
+  assert.deepEqual(control.mediaChoices(), { microphone: true, video: true, sound: true });
+
+  // Unless the user switched it on and off since.
+  control.toggleVideo();
+  control.onCaptureAnswer({ video: 'given' });
+  control.toggleVideo();
+  assert.equal(control.mediaChoices().video, false);
+});
+
+test('a refusal of what the user has off changes nothing', () => {
+  const { control, sent, shown } = setup(false, true);
+  control.onCaptureAnswer({ audio: 'blocked' });
+  assert.deepEqual(shown(), [false, true]);
+  assert.deepEqual(sent, []);
+  assert.equal(control.mediaChoices().microphone, false);
+});
+
+test('the user is told which devices are refused until they work or it is dismissed', () => {
+  const { control } = setup(true, true);
+  control.onCaptureAnswer({ audio: 'blocked', video: 'unavailable' });
+  assert.deepEqual(control.refusedDevices, { audio: 'blocked', video: 'unavailable' });
+
+  // Asked again: it stays while there is no answer, and as the same one if refused again.
+  control.toggleMicrophone();
+  const told = control.refusedDevices;
+  control.onCaptureAnswer({ audio: 'blocked' });
+  assert.equal(control.refusedDevices, told);
+  control.toggleMicrophone();
+  control.onCaptureAnswer({ audio: 'given' });
+  assert.deepEqual(control.refusedDevices, { video: 'unavailable' });
+});
+
+test('what was dismissed is told again only after the user asked for that device', () => {
+  const { control } = setup(true, true);
+  control.onCaptureAnswer({ audio: 'blocked', video: 'blocked' });
+  control.dismissRefusedDevices();
+  assert.deepEqual(control.refusedDevices, {});
+
+  control.toggleVideo();
+  assert.deepEqual(control.refusedDevices, {});
+  control.onCaptureAnswer({ video: 'blocked' });
+  assert.deepEqual(control.refusedDevices, { video: 'blocked' });
+});

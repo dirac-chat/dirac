@@ -1,3 +1,4 @@
+import { shellGivesDevices } from '../../host/ways';
 import { trimTrailingSlash } from '../../utils/common';
 import {
   CallCapture,
@@ -5,6 +6,7 @@ import {
   keepLateScreensOut,
   offersScreenSharing,
   requestAndroidCapture,
+  shellDecidesScreen,
 } from '../../utils/captureGrant';
 import type { BackendClient, BackendError } from '../../../backend/client';
 import type { RingRef } from '../../../backend/protocol.gen';
@@ -18,8 +20,8 @@ import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { CallBridge, WidgetActionEvent, WidgetMessage } from './CallBridge';
+import { followFrameDevices } from './frameDevices';
 import { FrameJoins } from './FrameJoins';
-import { shellDecidesScreen } from '../../utils/captureGrant';
 
 /** The widget's ID; the bridge and the driver only take messages that carry it. */
 const WIDGET_ID = 'call-embed';
@@ -290,7 +292,13 @@ export class CallEmbed {
       if (!loading || !path?.endsWith('/element-call/index.html')) return;
       iframe.removeEventListener('load', onLoad);
       try {
-        keepLateScreensOut(iframe.contentWindow?.navigator.mediaDevices, () => this.capture.ended);
+        const devices = iframe.contentWindow?.navigator.mediaDevices;
+        keepLateScreensOut(devices, () => this.capture.ended);
+        followFrameDevices(
+          devices,
+          (answer) => this.control.onCaptureAnswer(answer),
+          shellGivesDevices()
+        );
       } catch {
         // A frame the page cannot reach captures nothing for it.
       }

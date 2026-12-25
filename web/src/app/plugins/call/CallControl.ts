@@ -1,13 +1,17 @@
 import EventEmitter from 'events';
 import { CallControlState } from './CallControlState';
 import type { CallBridge } from './CallBridge';
+import type { CapturedDevice, CaptureAnswer } from './frameDevices';
 import { ElementMediaStateDetail, ElementMediaStatePayload, ElementWidgetActions } from './types';
 
 export enum CallControlEvent {
   StateUpdate = 'state_update',
 }
 
-type MediaDevice = 'audio' | 'video';
+type MediaDevice = CapturedDevice;
+
+/** The devices the call does not get, and why, for as long as the user is told. */
+export type RefusedDevices = Partial<Record<CapturedDevice, Exclude<CaptureAnswer, 'given'>>>;
 
 // How long after an EC mute shortcut key a device change still counts as the user's doing.
 // EC reports the change only once the device is actually on, which can take a moment.
@@ -33,6 +37,15 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   // When the user last pressed an EC shortcut that changes each device (m / space, v).
   private userInputAt: Record<MediaDevice, number> = { audio: 0, video: 0 };
+
+  // Devices the user wants on that the frame was refused: shown as off, since nobody gets
+  // anything of them, and asked for again only when the user switches them on.
+  private refused: Record<MediaDevice, boolean> = { audio: false, video: false };
+
+  // What the user is told of it, and for which devices they dismissed that.
+  private told: RefusedDevices = {};
+
+  private dismissed: Record<MediaDevice, boolean> = { audio: false, video: false };
 
   private call: Pick<CallBridge, 'send'>;
 
@@ -61,8 +74,14 @@ export class CallControl extends EventEmitter implements CallControlState {
   private readonly onDocumentKey = (evt: Event) => {
     const { key, altKey, ctrlKey, metaKey, shiftKey } = evt as KeyboardEvent;
     if (altKey || ctrlKey || metaKey || shiftKey) return;
-    if (key === 'm' || key === ' ') this.userInputAt.audio = Date.now();
-    if (key === 'v') this.userInputAt.video = Date.now();
+    if (key === 'm' || key === ' ') {
+      this.userInputAt.audio = Date.now();
+      this.dismissed.audio = false;
+    }
+    if (key === 'v') {
+      this.userInputAt.video = Date.now();
+      this.dismissed.video = false;
+    }
   };
 
   private get document(): Document | undefined {
@@ -147,12 +166,12 @@ export class CallControl extends EventEmitter implements CallControlState {
   /**
    * What a new frame of the call starts with. A device is on only while it is on here and
    * the user wants it so: one switched off a moment ago, which this frame never confirmed,
-   * stays off in the next.
+   * stays off in the next. One the frame was refused is asked for again by the next.
    */
   public mediaChoices(): { microphone: boolean; video: boolean; sound: boolean } {
     return {
-      microphone: this.microphone && this.desiredMedia.audio,
-      video: this.video && this.desiredMedia.video,
+      microphone: this.refused.audio || (this.microphone && this.desiredMedia.audio),
+      video: this.refused.video || (this.video && this.desiredMedia.video),
       sound: this.sound,
     };
   }
@@ -282,6 +301,78 @@ export class CallControl extends EventEmitter implements CallControlState {
   }
 
   /**
+   * What the frame's request for devices came to. Element Call keeps a refused one on, and the
+   * user would speak to nobody: it is switched off there and here, until the user switches it
+   * on again.
+   */
+  public onCaptureAnswer(answers: Partial<Record<MediaDevice, CaptureAnswer>>) {
+    const off = (device: MediaDevice): boolean => {
+      const answer = answers[device];
+      if (!answer) return false;
+      if (answer === 'given') {
+        this.refused[device] = false;
+        this.tell(device, undefined);
+        return false;
+      }
+      if (!this.desiredMedia[device]) return false;
+      this.refused[device] = true;
+      this.tell(device, answer);
+      // A report that it is on, which the user's key press announced, is no longer true.
+      this.userInputAt[device] = 0;
+      return true;
+    };
+    const before = this.told;
+    const audio = off('audio');
+    const video = off('video');
+    if (!audio && !video) {
+      if (before !== this.told) this.emitStateUpdate();
+      return;
+    }
+
+    this.setMediaState({
+      ...(audio && { audio_enabled: false }),
+      ...(video && { video_enabled: false }),
+    }).catch(() => undefined);
+    this.state = new CallControlState(
+      this.microphone && !audio,
+      this.video && !video,
+      this.sound,
+      this.screenshare,
+      this.spotlight,
+      this.screenshareAvailable
+    );
+    this.emitStateUpdate();
+  }
+
+  /** The refused devices the user is told of; another object whenever that changes. */
+  public get refusedDevices(): RefusedDevices {
+    return this.told;
+  }
+
+  /** The user read it: they are told again only when they asked again and were refused again. */
+  public dismissRefusedDevices() {
+    (Object.keys(this.told) as MediaDevice[]).forEach((device) => {
+      this.dismissed[device] = true;
+    });
+    this.told = {};
+    this.emitStateUpdate();
+  }
+
+  private tell(device: MediaDevice, reason: RefusedDevices[MediaDevice]) {
+    if (this.told[device] === reason || (reason && this.dismissed[device])) return;
+    const told = { ...this.told };
+    if (reason) told[device] = reason;
+    else delete told[device];
+    this.told = told;
+  }
+
+  /** The user asks for a device, or does without: what they dismissed about it is over. */
+  private onUserChoice(device: MediaDevice) {
+    this.refused[device] = false;
+    this.dismissed[device] = false;
+  }
+
+  /**
    * Decides what a device change EC reported means:
    * - asked for by the user (host controls, or an EC shortcut just now): adopt it;
    * - switched off by EC itself (device gone, earpiece): show it, but keep what the user
@@ -332,10 +423,12 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   // Each toggle only names its own device, so it never re-asserts a stale value for the other.
   public toggleMicrophone() {
+    this.onUserChoice('audio');
     return this.setMediaState({ audio_enabled: !this.microphone });
   }
 
   public toggleVideo() {
+    this.onUserChoice('video');
     return this.setMediaState({ video_enabled: !this.video });
   }
 

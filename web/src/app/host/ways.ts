@@ -35,6 +35,14 @@ export const isTauriApp = (): boolean => {
 export const isDesktopApp = (): boolean => isTauriApp() && !mobileOrTablet();
 
 /**
+ * Whether the app's shell answers this page's requests for the microphone and
+ * the camera (`src-tauri/src/media_permission.rs`): no question is shown for
+ * them, and who may have them is set in the system. In a browser, and so in a
+ * tab of the desktop app, the browser asks and keeps the answers.
+ */
+export const shellGivesDevices = (): boolean => isTauriApp();
+
+/**
  * The desktop app's small window, which shows nothing but a question asked
  * from its tray menu (`src-tauri/src/question_window.rs`).
  */
