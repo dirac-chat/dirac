@@ -104,8 +104,9 @@ test('takes the app and the environment from the pusher', async () => {
     devices: [{ ...phone, app_id: 'chat.dirac.dev.ios', data: { tag: 't', environment: 'sandbox' } },
       { ...phone, data: { tag: 't', environment: 'production' } }],
   });
-  assert.deepEqual(sent.map(({ host, headers }) => [host, headers['apns-topic']]), [
-    ['api.sandbox.push.apple.com', 'chat.dirac.dev'], ['api.push.apple.com', 'chat.dirac'],
+  // Both go out at once, in no order.
+  assert.deepEqual(sent.map(({ host, headers }) => [host, headers['apns-topic']]).sort(), [
+    ['api.push.apple.com', 'chat.dirac'], ['api.sandbox.push.apple.com', 'chat.dirac.dev'],
   ]);
 });
 
