@@ -8,8 +8,18 @@ const STILL_MS = 1200;
 /** After this a press is no longer the second of the one before. */
 const APART_MS = 700;
 
-/** As long as a person takes at least until the next press that is meant. */
-export const apart = (page) => page.waitForTimeout(APART_MS);
+/**
+ * As long as a person takes at least until the next press that is meant, from
+ * when the page has drawn what is there: a slow one draws it late.
+ */
+export const apart = (page) =>
+  page.evaluate(
+    (ms) =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => setTimeout(() => setTimeout(resolve, ms)));
+      }),
+    APART_MS
+  );
 
 /**
  * Lets the page stand still as soon as what `selector` finds, with `text` on
