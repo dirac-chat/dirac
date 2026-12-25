@@ -34,11 +34,11 @@ export function DeletionNotKnown({
       <Text size="T300">
         {page
           ? `You opened your account provider's page to delete it, and ${SINCE[since]}. Dirac cannot confirm a deletion made there.`
-          : `The answer got lost, and ${SINCE[since]}.`}
+          : `Dirac didn’t receive confirmation, and ${SINCE[since]}.`}
       </Text>
       <Text size="T300">
-        If you can log in again, the account still exists. A refusal may not say whether it was
-        deleted.
+        If you can sign in again, the account still exists. A failed sign-in doesn’t prove the
+        account was deleted.
       </Text>
       <Problem>
         If you remove it from this device, you may lose encrypted messages whose keys are only here,
@@ -66,7 +66,7 @@ export function RemoveFailedText({
       <Text size="T300">
         {unrecorded
           ? `Dirac couldn’t save the deletion confirmation${why}. Your data is still on this device. Try again before closing Dirac. After a restart, Dirac won’t know whether the account was deleted.`
-          : `Dirac could not finish removing it from this device${why}. It tries again when it starts.`}
+          : `Dirac couldn’t finish removing the account from this device${why}. It will try again the next time it starts.`}
       </Text>
     </Box>
   );

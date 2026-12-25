@@ -235,7 +235,7 @@ const underWayElsewhere = async (tab) => {
   const shown = tab.locator('[data-testid="delete-account"][data-phase="otherWindow"]');
   await shown.waitFor({ timeout: 60_000 });
   const text = await shown.innerText();
-  assert.ok(text.includes('is under way in another window of Dirac.'), text);
+  assert.ok(text.includes('You already requested deletion in another Dirac window.'), text);
   for (const name of ['Delete account', 'Ask again']) {
     assert.equal(
       await shown.getByRole('button', { name, exact: true }).count(),
@@ -348,7 +348,7 @@ const appKeys = (page) =>
 
 /** What the dialog says of the look it took when the answer got lost. */
 const FOUND = {
-  open: 'When Dirac looked, the account was still there',
+  open: 'Your account still existed at the last check.',
   underWay: "Dirac is still waiting for your homeserver's answer.",
 };
 
@@ -491,7 +491,7 @@ const run = async (page, context) => {
       text.includes(`Dirac does not know whether ${deletedId} was deleted.`),
       `${mode}: ${text}`
     );
-    assert.ok(text.includes('When Dirac looked, the account was still there'), `${mode}: ${text}`);
+    assert.ok(text.includes('Your account still existed at the last check.'), `${mode}: ${text}`);
     assert.ok(text.includes('Nothing was removed from this device.'), `${mode}: ${text}`);
     assert.ok(!/not deleted|Nothing was deleted/.test(text), `${mode}: ${text}`);
     if (mode !== 'drop')
@@ -622,8 +622,8 @@ const run = async (page, context) => {
   const endedText = await ended.innerText();
   [
     `Dirac does not know whether ${lostId} was deleted.`,
-    'The answer got lost, and this device has since been signed out.',
-    'If you can log in again, the account still exists.',
+    'Dirac didn’t receive confirmation, and this device has since been signed out.',
+    'If you can sign in again, the account still exists.',
     'you may lose encrypted messages whose keys are only here',
   ].forEach((words) => assert.ok(endedText.includes(words), endedText));
   await shoot(page, 'answer-lost');
@@ -788,7 +788,7 @@ const run = async (page, context) => {
   const cutText = await cutEnded.innerText();
   [
     `Dirac does not know whether ${cutId} was deleted.`,
-    'If you can log in again, the account still exists.',
+    'If you can sign in again, the account still exists.',
   ].forEach((words) => assert.ok(cutText.includes(words), cutText));
   await shoot(restarted, 'closed-while-asked');
   assert.ok((await storesOf(restarted, cutId)).slot, 'removed before anyone asked');

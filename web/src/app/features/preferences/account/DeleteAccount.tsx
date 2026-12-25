@@ -103,8 +103,8 @@ function Ask({
 }
 
 const LOOKS: Partial<Record<DeletionLook, string>> = {
-  open: 'When Dirac looked, the account was still there, but your homeserver may still be working on it.',
-  unreachable: 'Dirac could not reach your homeserver to look.',
+  open: 'Your account still existed at the last check. Your homeserver may still be deleting it.',
+  unreachable: 'Dirac couldn’t reach your homeserver to check.',
   underWay: "Dirac is still waiting for your homeserver's answer.",
 };
 
@@ -120,22 +120,22 @@ function OnPage({ opened }: { opened: boolean }) {
   });
   const url = data?.deactivate ?? data?.account;
   if (!url) {
-    if (refreshing) return <Waiting>Asking your homeserver where accounts are deleted.</Waiting>;
+    if (refreshing) return <Waiting>Checking where to delete your account…</Waiting>;
     if (data && !data.unreachable) {
       return (
         <Text size="T300">
           {`${getMxIdServer(
             account
-          )} does not delete accounts through apps, and names no page that does. Ask the people who run it to delete `}
-          <b>{account}</b>. Nothing was changed.
+          )} doesn’t let apps delete accounts. It didn’t provide a deletion page either. Ask the server administrator to delete `}
+          <b>{account}</b>. Nothing changed.
         </Text>
       );
     }
     return (
       <>
         <Text size="T300">
-          Your homeserver does not delete accounts through apps, and Dirac could not reach it to
-          find out where it does. Nothing was changed.
+          Your homeserver doesn’t allow apps to delete accounts. Dirac couldn’t reach it to find the
+          deletion page. Nothing changed.
         </Text>
         <Problem>{error ? reasonOf(error) : undefined}</Problem>
         <Acts>
@@ -175,7 +175,7 @@ function OnPage({ opened }: { opened: boolean }) {
       {!opened && <WhatGoes />}
       <Text size="T300">
         {opened ? (
-          `Once ${host} has deleted it, this device is signed out, and Dirac asks what to do with the account here. It cannot confirm a deletion made there.`
+          `If ${host} deletes the account, you’ll be signed out. Dirac can’t confirm deletion on that site, so it will ask what to do with the data on this device.`
         ) : (
           <>
             You delete it on the page of {host}. Check that it shows <b>{account}</b> first.
@@ -226,8 +226,7 @@ export function DeleteAccount({ onClose }: { onClose: () => void }) {
     case 'otherWindow':
       shown = (
         <Text size="T300">
-          A deletion of this account is under way in another window of Dirac. Wait for its answer
-          there.
+          You already requested deletion in another Dirac window. Check that window for the result.
         </Text>
       );
       break;
@@ -239,7 +238,7 @@ export function DeleteAccount({ onClose }: { onClose: () => void }) {
     case 'replaced':
       shown = (
         <Text size="T300">
-          {`Your homeserver deleted ${account}. This device had signed in to it again meanwhile; that sign-in stays until the homeserver ends it.`}
+          {`Your homeserver deleted ${account}. You signed in again while deletion was in progress. That session will stay open until the server ends it.`}
         </Text>
       );
       break;
@@ -284,7 +283,9 @@ export function DeleteAccount({ onClose }: { onClose: () => void }) {
         <>
           <Text size="H5">{`Dirac does not know whether ${account} was deleted.`}</Text>
           <Text size="T300" role="status">
-            {['The answer got lost.', step.look && LOOKS[step.look]].filter(Boolean).join(' ')}
+            {['Dirac didn’t receive confirmation.', step.look && LOOKS[step.look]]
+              .filter(Boolean)
+              .join(' ')}
           </Text>
           <Text size="T300">Nothing was removed from this device.</Text>
           <Acts>

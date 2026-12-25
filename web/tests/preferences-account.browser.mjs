@@ -1136,7 +1136,7 @@ check('Account: without a clear answer nothing is said to be deleted', async (vi
   await press('Delete account');
   await confirm();
   await window_.getByText('Dirac does not know whether', { exact: false }).waitFor();
-  await window_.getByText('could not reach your homeserver', { exact: false }).waitFor();
+  await window_.getByText('couldn’t reach your homeserver to check', { exact: false }).waitFor();
   await press('Check again');
   await window_.getByText('the account was still there', { exact: false }).waitFor();
   // Opened again it goes on from there, and a look that settles it ends it.
@@ -1193,7 +1193,7 @@ check('Account: a deletion this device could not note is finished from here', as
 check('Account: a deletion in another window is told, and what came of it', async (view) => {
   const { page, window_, done } = await deleting(view);
   await inWorld(page, `world.profile({ deletion: 'underWay' })`);
-  await window_.getByText('in another window of Dirac', { exact: false }).waitFor();
+  await window_.getByText('in another Dirac window', { exact: false }).waitFor();
   await inWorld(page, `world.profile({ deletion: 'notKnown' })`);
   await window_.getByText('Dirac does not know whether', { exact: false }).waitFor();
   await done();
@@ -1217,7 +1217,7 @@ check("Account: a provider's page deletes it where the homeserver does not", asy
   await window_.getByText('could not reach it', { exact: false }).waitFor();
   await inWorld(page, 'world.provider[value] = {}', MIKA);
   await press('Try again');
-  await window_.getByText('names no page that does', { exact: false }).waitFor();
+  await window_.getByText('It didn’t provide a deletion page either.', { exact: false }).waitFor();
   await page.keyboard.press('Escape');
   await window_.waitFor({ state: 'detached' });
 
