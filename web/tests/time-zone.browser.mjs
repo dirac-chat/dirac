@@ -109,7 +109,9 @@ const run = async () => {
       await route.abort().catch(() => undefined);
       return;
     }
-    const text = await response.text();
+    // An answer that is still coming goes away with the page at the end.
+    const text = await response.text().catch(() => undefined);
+    if (text === undefined) return;
     if (!Object.keys(STAMPS).some((body) => text.includes(body))) {
       await route.fulfill({ response, body: text }).catch(() => undefined);
       return;

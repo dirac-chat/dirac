@@ -920,6 +920,14 @@ await signInSuite((check) => {
       await fillReset(view);
       await failsAtTheEnd(view, GATEWAY, UNSURE);
       await failsAtOnce(view, off, earlier);
+      // One begun after it and given up, its link not opened, leaves the doubt.
+      await view.play('offer', 'example.org', { linkFollowed: false });
+      await send(view);
+      await view.button('Continue').click();
+      await view.over.getByText('was not opened yet').waitFor();
+      await giveUp(view);
+      await mailed(view).waitFor({ state: 'detached' });
+      await failsAtOnce(view, off, earlier);
       await failsAtTheEnd(view, off, earlier);
       // However the address is written, and in the form that one comes back to.
       await view.open('/login/example.org');
