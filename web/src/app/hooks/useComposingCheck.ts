@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useSetAtom, useStore } from 'jotai';
 import { lastCompositionEndAtom } from '../state/lastCompositionEnd';
 
 interface TimeStamped {
@@ -35,13 +35,20 @@ interface IsComposingLike {
 export function useComposingCheck({
   compositionEndThreshold = 500,
 }: { compositionEndThreshold?: number } = {}): (evt: IsComposingLike) => boolean {
-  const compositionEnd = useAtomValue(lastCompositionEndAtom);
+  // Read when a key comes, never subscribed to: Firefox tells a composition's
+  // end once the text is in its field and before the `input` that brings it to
+  // React. Whatever renders in between puts the field's text back as it was.
+  const store = useStore();
   return useCallback(
-    (evt: IsComposingLike): boolean =>
-      evt.nativeEvent.isComposing ||
-      (evt.keyCode === 229 &&
-        typeof compositionEnd !== 'undefined' &&
-        evt.timeStamp - compositionEnd < compositionEndThreshold),
-    [compositionEndThreshold, compositionEnd]
+    (evt: IsComposingLike): boolean => {
+      const compositionEnd = store.get(lastCompositionEndAtom);
+      return (
+        evt.nativeEvent.isComposing ||
+        (evt.keyCode === 229 &&
+          typeof compositionEnd !== 'undefined' &&
+          evt.timeStamp - compositionEnd < compositionEndThreshold)
+      );
+    },
+    [store, compositionEndThreshold]
   );
 }

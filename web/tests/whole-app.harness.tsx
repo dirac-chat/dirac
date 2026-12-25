@@ -20,6 +20,7 @@ import '../src/index.css';
 import { createRouter } from '../src/app/pages/Router';
 import { DesktopExternalLinkManager } from '../src/app/components/DesktopExternalLinkManager';
 import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
+import { useCompositionEndTracking } from '../src/app/hooks/useComposingCheck';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import type { ClientConfig } from '../src/app/hooks/useClientConfig';
 import type { CommandName } from '../src/backend/client';
@@ -439,6 +440,11 @@ if (window.location.hash === '') {
 }
 document.body.classList.add(configClass, varsClass);
 const portal = document.getElementById('portalContainer')!;
+/** What `App` listens to for every page. */
+function Listening() {
+  useCompositionEndTracking();
+  return null;
+}
 const start = () =>
   createRoot(document.getElementById('root')!).render(
     <TooltipContainerProvider value={portal}>
@@ -448,6 +454,7 @@ const start = () =>
             <ClientConfigProvider value={config}>
               <JotaiProvider store={getDefaultStore()}>
                 <MockBackendProvider backend={backend}>
+                  <Listening />
                   <DesktopExternalLinkManager />
                   <RouterProvider router={createRouter(config, size, backend.app)} />
                 </MockBackendProvider>
