@@ -58,8 +58,9 @@ const INDEX_RESTARTS = 3;
 const INDEX_RETRY_MS = 10_000;
 const INDEX_RETRY_MAX_MS = 60_000;
 /**
- * How often a worker that the browser ended is started again within
- * `RESTARTS_WITHIN_MS`; one that is gone once more has failed.
+ * How often a worker that the browser ended, or whose script did not load or
+ * run, is started again within `RESTARTS_WITHIN_MS`; one that is gone or
+ * fails once more has failed.
  */
 const RESTARTS = 3;
 const RESTARTS_WITHIN_MS = 10 * 60_000;
@@ -415,14 +416,20 @@ export class WebTransport implements Transport {
     // from may still have messages on their way.
     let port: Port | undefined;
     const current = () => port !== undefined && this.ports.get(worker) === port;
+    // Whether it said that it lives.
+    let alive = false;
     const onMessage = (event: MessageEvent<Down | WorkerControl>) => {
-      if (current()) this.receive(worker, event.data);
+      if (!current()) return;
+      if (event.data?.t === 'alive') alive = true;
+      this.receive(worker, event.data);
     };
-    // The worker's script could not load or run.
+    // The worker's script could not load or run: another is started, as for
+    // one that is gone. Some browsers also report an error of a worker that
+    // runs; whether that one is gone, its lock says (`followLife`).
     const onError = () => {
       diagnostics.note('worker-failed');
-      if (current())
-        this.receive(worker, { t: 'fatal', error: 'the worker failed', assetLoadFailed: true });
+      if (!current() || alive || this.closed || this.lost.has(worker)) return;
+      this.startAgain(worker, true);
     };
     const connect = (): Port => {
       if (sharedWorkersAvailable()) {
@@ -956,11 +963,16 @@ export class WebTransport implements Transport {
       .catch(() => undefined);
   }
 
-  private startAgain(worker: string) {
+  /** `failed` when the worker's script did not load or run, and not when it is gone. */
+  private startAgain(worker: string, failed = false) {
     const lately = (this.restarted.get(worker) ?? []).filter(
       (at) => at > Date.now() - RESTARTS_WITHIN_MS
     );
     diagnostics.note('worker-gone', { hub: worker === HUB, lately: lately.length });
+    if (lately.length >= RESTARTS && failed) {
+      this.receive(worker, { t: 'fatal', error: 'the worker failed', assetLoadFailed: true });
+      return;
+    }
     if (lately.length >= RESTARTS) {
       this.lose(worker, 'the backend stopped: its worker ended');
       this.options.onFatal?.(worker, 'its worker ended');
@@ -974,6 +986,7 @@ export class WebTransport implements Transport {
   private replace(worker: string, patience: number) {
     const { subs, asks } = this.connectAgain([worker], GONE_MEANWHILE, START_AGAIN_AFTER_MS);
     const port = this.ports.get(worker);
+    clearTimeout(this.lifeAwaited.get(worker));
     this.lifeAwaited.set(
       worker,
       setTimeout(() => {

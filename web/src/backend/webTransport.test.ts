@@ -886,3 +886,69 @@ test('a tab that left a worker does not start it again once that one ends', (t) 
   assert.equal(FakeSharedWorker.made.get('dirac-account-one'), moved);
   transport.close();
 });
+
+test('a worker whose script fails is started again, and given up as one that is gone is', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  lifeLocks(t);
+  FakeSharedWorker.made.clear();
+  const failed: string[] = [];
+  let assets = 0;
+  const transport = new WebTransport({
+    onFatal: (worker) => failed.push(worker),
+    onAssetLoadFailure: () => {
+      assets += 1;
+    },
+  });
+  transport.onMessage = () => undefined;
+  const made = () => FakeSharedWorker.made.get('dirac-hub');
+  [1, 2, 3].forEach((time) => {
+    const before = made();
+    before?.onerror?.();
+    // Reported twice, it counts once.
+    before?.onerror?.();
+    t.mock.timers.tick(1_000);
+    assert.notEqual(made(), before, `the start number ${time + 1}`);
+    assert.equal(subsOf('dirac-hub').length, 1, 'the tab’s own on the accounts');
+    assert.deepEqual([failed, assets], [[], 0]);
+  });
+  const last = made();
+  last?.onerror?.();
+  t.mock.timers.tick(600_000);
+  assert.deepEqual([failed, assets], [['dirac-hub'], 1]);
+  assert.equal(made(), last);
+  transport.close();
+});
+
+test('a worker that fails and then starts is not asked for again', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  lifeLocks(t);
+  FakeSharedWorker.made.clear();
+  const transport = new WebTransport({ onFatal: () => assert.fail('it started') });
+  const hub = () => FakeSharedWorker.made.get('dirac-hub');
+  hub()?.onerror?.();
+  t.mock.timers.tick(1_000);
+  const second = hub();
+  second?.port.onmessage?.({ data: { t: 'alive', lock: 'dirac-life-hub' } });
+  t.mock.timers.tick(600_000);
+  assert.equal(hub(), second);
+  transport.close();
+});
+
+test('an error of a worker that lives is left to its lock', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { ends } = lifeLocks(t);
+  FakeSharedWorker.made.clear();
+  const transport = new WebTransport({ onFatal: () => assert.fail('it runs') });
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  accountSays({ t: 'alive', lock: 'dirac-life-one' });
+  const account = () => FakeSharedWorker.made.get('dirac-account-one');
+  const old = account();
+  old?.onerror?.();
+  t.mock.timers.tick(10_000);
+  assert.equal(account(), old);
+  // It broke, and ends itself: started again, once.
+  ends('one');
+  t.mock.timers.tick(1_000);
+  assert.notEqual(account(), old);
+  transport.close();
+});
