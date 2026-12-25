@@ -211,14 +211,24 @@ export function QrSignInDialog({
   const where =
     side === 'new' ? (
       <>
-        On a device where you are signed in, open <b>Settings</b>, then <b>Devices</b>, and choose{' '}
-        <b>Link a New Device</b>.
+        On a device where you’re already signed in, go to <b>Settings</b> →{' '}
+        <b>Devices & Encryption</b> → <b>Link a new device</b> in Dirac. In another Matrix app, look
+        for an option to link a device by QR code.
       </>
     ) : (
       <>
         On the new device, choose <b>Sign In with QR Code</b>.
       </>
     );
+
+  let then = scanning
+    ? 'Then point this camera at the code it shows.'
+    : 'Then scan this code with it.';
+  if (side === 'new') {
+    then = scanning
+      ? 'Then use this camera to scan the code on the other device.'
+      : 'Then use the other device to scan this code.';
+  }
 
   let picture: Pick<RecoveryDialogProps, 'icon' | 'tone'> = { icon: null };
   if (failed && !scanning) picture = { icon: Icons.Warning, tone: 'Warning' };
@@ -311,10 +321,7 @@ export function QrSignInDialog({
     body = (
       <>
         <Text size="T300">
-          {where}{' '}
-          {scanning
-            ? 'Then point this camera at the code it shows.'
-            : 'Then scan this code with it.'}
+          {where} {then}
         </Text>
         {side === 'signedIn' && (
           <Text size="T300">Link only a device of your own: it can read all your messages.</Text>
