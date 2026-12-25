@@ -85,7 +85,8 @@ export class CallEmbed {
 
   public readonly control: CallControl;
 
-  public readonly permissionReady: Promise<boolean>;
+  /** Resolves once Android has said which devices the call may have; the frame loads then. */
+  public readonly permissionReady: Promise<void>;
 
   private readonly container: HTMLElement;
 
@@ -262,17 +263,31 @@ export class CallEmbed {
     this.control = new CallControl(controlState, this.call, iframe, dismissed);
     const permission = new AbortController();
     this.disposables.push(() => permission.abort());
-    this.permissionReady = this.capture.ready.then(() =>
-      requestAndroidCapture(controlState.microphone, controlState.video, permission.signal)
-    );
+    /** The devices Android allows of those the frame asks for. */
+    const allow = async (devices: CapturedDevice[]): Promise<CapturedDevice[]> => {
+      const asked = devices.filter((device) => !this.control.withholds(device));
+      const allowed = await requestAndroidCapture(
+        asked.includes('audio'),
+        asked.includes('video'),
+        permission.signal
+      );
+      return asked.filter((device) => allowed[device]);
+    };
+    // The call starts with what is allowed; what is refused shows as off, and is told.
+    this.permissionReady = this.capture.ready.then(async () => {
+      const wanted: CapturedDevice[] = [];
+      if (controlState.microphone) wanted.push('audio');
+      if (controlState.video) wanted.push('video');
+      const allowed = await allow(wanted);
+      const refused = wanted.filter((device) => !allowed.includes(device));
+      if (this.disposed || refused.length === 0) return;
+      this.control.onCaptureAnswer(
+        Object.fromEntries(refused.map((device) => [device, 'blocked']))
+      );
+    });
     let loading = false;
-    this.permissionReady.then((allowed) => {
+    this.permissionReady.then(() => {
       if (this.disposed) return;
-      if (!allowed) {
-        this.call.stop();
-        this.teardown.onPermissionDenied();
-        return;
-      }
       // The macOS app's shell always says; no word from it (an older shell, a failed
       // request) is no screen sharing there, whatever the page itself has.
       const shell = this.capture.screen ?? (shellDecidesScreen() ? false : undefined);
@@ -300,7 +315,8 @@ export class CallEmbed {
         followFrameDevices(
           devices,
           (answer) => this.control.onCaptureAnswer(answer),
-          shellGivesDevices()
+          shellGivesDevices(),
+          allow
         );
       } catch {
         // A frame the page cannot reach captures nothing for it.

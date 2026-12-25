@@ -87,6 +87,8 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     assert.match(activity, /RESOURCE_VIDEO_CAPTURE -> Manifest\.permission\.CAMERA/);
     assert.match(activity, /RESOURCE_AUDIO_CAPTURE -> Manifest\.permission\.RECORD_AUDIO/);
     assert.match(activity, /addWebMessageListener\(webView, "__diracCapturePermissions", insetOrigins\)/);
+    // An answer for each device, never one for both.
+    assert.match(activity, /capturePermissions\.ask\(needed, id\) \{[\s\S]*?permission in needed && capturePermissions\.has\(permission\)[\s\S]*?reply\.postMessage\(id \+ ":" \+ given\.joinToString/);
     assert.match(activity, /if \(!mainFrame\) return@addWebMessageListener/);
     // The only grant in the activity is the queue's, and the app's answers
     // are its native methods.

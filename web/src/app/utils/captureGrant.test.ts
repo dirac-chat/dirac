@@ -6,6 +6,7 @@ import {
   Invoke,
   keepLateScreensOut,
   offersScreenSharing,
+  requestAndroidCapture,
 } from './captureGrant';
 
 /** A stand-in shell that answers `capture_begin` when told to. */
@@ -192,4 +193,68 @@ test('a picker that answers after its call ended gives that call nothing, and th
   await assert.rejects(asked, { name: 'NotAllowedError' });
   assert.equal((await next).getTracks()[0].kind, 'new');
   assert.deepEqual(stopped, ['old']);
+});
+
+/** The activity's bridge, which answers each request with the devices `given`. */
+const withBridge = async (given: string, act: (asked: string[]) => Promise<void>) => {
+  const asked: string[] = [];
+  const listeners = new Set<(event: MessageEvent<string>) => void>();
+  const bridge = {
+    addEventListener: (_: string, listener: (event: MessageEvent<string>) => void) =>
+      listeners.add(listener),
+    removeEventListener: (_: string, listener: (event: MessageEvent<string>) => void) =>
+      listeners.delete(listener),
+    postMessage: (message: string) => {
+      const [id, media] = message.split(':');
+      asked.push(media);
+      queueMicrotask(() =>
+        [...listeners].forEach((listener) =>
+          listener({ data: `${id}:${given}` } as MessageEvent<string>)
+        )
+      );
+    },
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { __diracCapturePermissions: bridge },
+  });
+  try {
+    await act(asked);
+    assert.equal(listeners.size, 0, 'nothing left listening');
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'window', previous);
+    else delete (globalThis as { window?: unknown }).window;
+  }
+};
+
+test('Android answers for each device', async () => {
+  const { signal } = new AbortController();
+  const cases: [string, boolean, boolean][] = [
+    ['audio,video', true, true],
+    ['audio', true, false],
+    ['video', false, true],
+    ['', false, false],
+  ];
+  // eslint-disable-next-line no-restricted-syntax
+  for (const [given, audio, video] of cases) {
+    // eslint-disable-next-line no-await-in-loop
+    await withBridge(given, async (asked) => {
+      assert.deepEqual(await requestAndroidCapture(true, true, signal), { audio, video }, given);
+      assert.deepEqual(asked, ['both']);
+    });
+  }
+});
+
+test('Android is not asked for nothing, and a call that is over gets nothing', async () => {
+  await withBridge('audio,video', async (asked) => {
+    const { signal } = new AbortController();
+    assert.deepEqual(await requestAndroidCapture(false, false, signal), {
+      audio: false,
+      video: false,
+    });
+    const over = AbortSignal.abort();
+    assert.deepEqual(await requestAndroidCapture(true, true, over), { audio: false, video: false });
+    assert.deepEqual(asked, []);
+  });
 });

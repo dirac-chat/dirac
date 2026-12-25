@@ -24,11 +24,15 @@ const frame = (failing: Partial<Record<CapturedDevice, string>>, takes = 5) => {
       return wanted.join('+') as unknown as MediaStream;
     },
   };
-  const follow = (asksNobody = false) =>
+  const follow = (
+    asksNobody = false,
+    allow: ((devices: CapturedDevice[]) => Promise<CapturedDevice[]>) | undefined = undefined
+  ) =>
     followFrameDevices(
       mediaDevices as unknown as MediaDevices,
       (answer) => answers.push(answer),
       asksNobody,
+      allow,
       () => time
     );
   return { mediaDevices, asked, answers, follow };
@@ -121,4 +125,25 @@ test('a chosen device that is gone is no answer: the call asks for another itsel
 test('a frame without devices is left alone', () => {
   assert.doesNotThrow(() => followFrameDevices(undefined, () => undefined, true));
   assert.doesNotThrow(() => followFrameDevices({} as MediaDevices, () => undefined, true));
+});
+
+test('what the system does not allow is not asked for, and the other device alone is', async () => {
+  const { mediaDevices, asked, answers, follow } = frame({});
+  const wanted: string[] = [];
+  follow(true, async (devices) => {
+    wanted.push(devices.join('+'));
+    return devices.filter((device) => device === 'audio');
+  });
+  assert.equal(await mediaDevices.getUserMedia(BOTH), 'audio');
+  await assert.rejects(mediaDevices.getUserMedia({ video: true }), { name: 'NotAllowedError' });
+  assert.deepEqual(wanted, ['audio+video', 'video']);
+  assert.deepEqual(asked, ['audio']);
+  assert.deepEqual(answers, [{ audio: 'given', video: 'blocked' }, { video: 'blocked' }]);
+});
+
+test('an allowed device that another program holds is told as such beside a refused one', async () => {
+  const { mediaDevices, answers, follow } = frame({ audio: 'NotReadableError' });
+  follow(true, async () => ['audio']);
+  await assert.rejects(mediaDevices.getUserMedia(BOTH), { name: 'NotReadableError' });
+  assert.deepEqual(answers, [{ audio: 'unavailable', video: 'blocked' }]);
 });

@@ -172,10 +172,6 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   );
   useEffect(() => {
     if (!callEmbed || !callError) return;
-    if (callError === 'permission') {
-      callRetry.cancel();
-      return;
-    }
     const title = callEmbed.errorTitle ?? (callError === 'timeout' ? 'Timed out' : undefined);
     // The next attempt starts as the user left this one, above all muted.
     callRetry.failed(callEmbed.roomId, callEmbed.connected, title, mediaParams(callEmbed));
@@ -232,9 +228,8 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
       if (reason) setCallRefused({ roomId: callEmbed.roomId, reason });
       failStartup(reason !== undefined);
     });
-    callEmbed.permissionReady.then((allowed) => {
-      if (!allowed) clearStartup();
-      else if (!settled) {
+    callEmbed.permissionReady.then(() => {
+      if (!settled) {
         startupTimer = window.setTimeout(() => failStartup(), CALL_STARTUP_TIMEOUT_MS);
       }
     });

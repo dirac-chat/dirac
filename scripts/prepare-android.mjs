@@ -473,7 +473,15 @@ class MainActivity : TauriActivity() {
           "both" -> listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
           else -> return@addWebMessageListener
         }
-        capturePermissions.ask(needed, id) { allowed -> reply.postMessage("$id:$allowed") }
+        // An answer for each device: one that is refused does not take the
+        // other along (requestAndroidCapture in the page).
+        capturePermissions.ask(needed, id) {
+          val given = listOf(
+            "audio" to Manifest.permission.RECORD_AUDIO,
+            "video" to Manifest.permission.CAMERA,
+          ).filter { (_, permission) -> permission in needed && capturePermissions.has(permission) }
+          reply.postMessage(id + ":" + given.joinToString(",") { (device, _) -> device })
+        }
       }
     }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

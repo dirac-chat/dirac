@@ -450,53 +450,15 @@ const startCallWithPermissionPrompt = async (callButton, media) => {
   console.log(`call permission: ${media} dialog showed in ${Math.round(shown)} ms`);
 };
 
-/** Starts calls after a fresh runtime permission state, and leaves the granted call open. */
+/**
+ * Starts a call after a fresh runtime permission state, and leaves it open. What Android refuses
+ * is `android.call-devices.mjs`'s.
+ */
 const checkCallPermissions = async (callButton) => {
   const microphone = 'android.permission.RECORD_AUDIO';
   await phone.shell(`pm revoke ${pkg} ${microphone}`);
-  const reset = () =>
-    phone.shell(`pm clear-permission-flags ${pkg} ${microphone} user-set user-fixed`);
-  await reset();
+  await phone.shell(`pm clear-permission-flags ${pkg} ${microphone} user-set user-fixed`);
 
-  const failed = async () => {
-    await page.getByText('Call failed', { exact: true }).waitFor({ timeout: 5_000 });
-    assert.equal(await callMemberships(me), 0, 'a refusal ends the call before joining');
-  };
-  const close = async () => {
-    await page.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
-    await callButton.waitFor(PATIENCE);
-  };
-  await startCallWithPermissionPrompt(callButton, 'microphone');
-  await phone.shell('input keyevent KEYCODE_BACK');
-  await failed();
-  await close();
-  console.log('call permission: dismiss ends the attempt');
-
-  await startCallWithPermissionPrompt(callButton, 'microphone');
-  await pressSystemButton(/^Don.t allow$/i, PATIENCE);
-  await failed();
-  await close();
-  console.log('call permission: denial ends the attempt');
-
-  await startCallWithPermissionPrompt(callButton, 'microphone');
-  await pressSystemButton(/^Don.t allow$/i, PATIENCE);
-  await pressSystemButton(/^Open Settings$/i, { timeout: 10_000 });
-  await eventually(async () =>
-    /mCurrentFocus=.*com\.android\.settings/.test((await phone.shell('dumpsys window')).toString())
-  );
-  await phone.shell('input keyevent KEYCODE_BACK');
-  await failed();
-  await close();
-  console.log('call permission: a second denial offers Android settings');
-
-  await callButton.click(PATIENCE);
-  await pressSystemButton(/^Open Settings$/i, { timeout: 10_000, press: false });
-  await pressSystemButton(/^Cancel$/i, { timeout: 10_000 });
-  await failed();
-  await close();
-  console.log('call permission: a blocked microphone offers settings on the next attempt');
-
-  await reset();
   await startCallWithPermissionPrompt(callButton, 'microphone');
   await pressSystemButton(/^While using the app$/i, PATIENCE);
   const state = (await phone.shell(`dumpsys package ${pkg}`)).toString();
