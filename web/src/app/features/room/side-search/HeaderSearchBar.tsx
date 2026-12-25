@@ -68,6 +68,7 @@ import type { HeaderSearchBarMenu as HeaderSearchBarMenuComponent } from './Head
 import { LazyPartBoundary, lazyPart } from '../../../components/lazy-part';
 import { TouchReach } from '../../../styles/TouchReach.css';
 import { nameInWords } from '../../../utils/nameInWords';
+import { belongsToComposing } from '../../../utils/keyboard';
 
 /** What of the address the bar edits before a search is sent: its scope, filters and order. */
 const DRAFT_PARAMS = ['rooms', 'global', 'order', ...FILTER_PARAMS];
@@ -281,6 +282,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     if (rect) setAnchor(rect);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (belongsToComposing(event.nativeEvent)) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       submit();

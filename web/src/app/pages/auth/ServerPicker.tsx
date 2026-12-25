@@ -26,7 +26,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
 
-import { stopPropagation } from '../../utils/keyboard';
+import { belongsToComposing, stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../../components/popout';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { serverFromInput } from './serverAddress';
@@ -105,6 +105,7 @@ export function ServerPicker({
   };
 
   const handleKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
+    if (belongsToComposing(evt.nativeEvent)) return;
     if (evt.key === 'ArrowDown') {
       evt.preventDefault();
       setServerMenuAnchor(undefined);

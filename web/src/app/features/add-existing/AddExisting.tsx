@@ -49,6 +49,7 @@ import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRooms } from '../../hooks/useRooms';
 import { byName, isChatRoom, isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
 import { nameInWords } from '../../utils/nameInWords';
+import { belongsToComposing } from '../../utils/keyboard';
 
 const SEARCH_OPTS: UseAsyncSearchOptions = {
   limit: 500,
@@ -184,7 +185,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
   };
 
   const handleSearchKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
-    if (!isKeyHotkey('enter', evt)) return;
+    if (!isKeyHotkey('enter', evt) || belongsToComposing(evt.nativeEvent)) return;
     evt.preventDefault();
     if (selected.length > 0 && !applyingChanges) handleApplyChanges();
   };

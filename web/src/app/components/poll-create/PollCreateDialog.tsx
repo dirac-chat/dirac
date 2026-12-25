@@ -46,6 +46,7 @@ import {
 import { pollAnswerIds } from './pollAnswers';
 import { pollEditEvent, pollStartEvent, readPollStart } from '../../utils/pollContent';
 import { shownHeight } from '../../styles/shownHeight';
+import { belongsToComposing } from '../../utils/keyboard';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 20;
@@ -147,7 +148,7 @@ function OptionRow({
           autoComplete="off"
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => onChange(option.id, e.target.value)}
           onKeyDown={(e: React.KeyboardEvent) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !belongsToComposing(e.nativeEvent)) {
               e.preventDefault();
               onEnter();
             }
@@ -393,7 +394,7 @@ export function PollCreateDialog({
               autoComplete="off"
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuestion(e.target.value)}
               onKeyDown={(e: React.KeyboardEvent) => {
-                if (!isKeyHotkey('enter', e)) return;
+                if (!isKeyHotkey('enter', e) || belongsToComposing(e.nativeEvent)) return;
                 e.preventDefault();
                 handleSubmit();
               }}

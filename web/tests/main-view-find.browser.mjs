@@ -310,8 +310,12 @@ await mainViewSuite((define) => {
             set.call(box, typed);
             box.dispatchEvent(new Event('input', { bubbles: true }));
           }
-          const init = { key: 'Enter', bubbles: true, cancelable: true, isComposing: true };
-          box.dispatchEvent(new KeyboardEvent('keydown', init));
+          const init = { key: 'Enter', bubbles: true, cancelable: true };
+          box.dispatchEvent(new KeyboardEvent('keydown', { ...init, isComposing: true }));
+          // Safari sends it with the key code of the composition that ended.
+          const after = new KeyboardEvent('keydown', init);
+          Object.defineProperty(after, 'keyCode', { value: 229 });
+          box.dispatchEvent(after);
         } finally {
           delete performance.now;
         }

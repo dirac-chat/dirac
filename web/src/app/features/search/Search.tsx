@@ -75,6 +75,7 @@ import { FullScreenView } from '../../components/FullScreenView';
 import { DialogErrorBoundary } from '../../components/error-boundary';
 import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { shownHeight } from '../../styles/shownHeight';
+import { belongsToComposing } from '../../utils/keyboard';
 
 enum SearchRoomType {
   Rooms = '#',
@@ -402,7 +403,7 @@ export function SearchContent({
 
   const handleInputKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
     // These keys belong to an input method while it composes.
-    if (evt.nativeEvent.isComposing) return;
+    if (belongsToComposing(evt.nativeEvent)) return;
     const roomId = roomsToRender[listFocus.index];
     if (isKeyHotkey('enter', evt)) {
       // The focus goes back to the message box at once: this Enter is not for it.

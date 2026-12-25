@@ -23,6 +23,7 @@ import { useInDrawer } from '../../../components/drawer/Drawer';
 import { takeEscape } from '../../../utils/escapeTaken';
 import { useSearchHost } from './SearchHost';
 import { Choice, Place, chosenFrom, pickIn, placeOf } from './pickOrder';
+import { belongsToComposing } from '../../../utils/keyboard';
 import * as css from './pick.css';
 
 /** What opens a box in place of a chip: a row of the search bar's menu. */
@@ -179,7 +180,7 @@ export function PickFrame({
 
   const back = () => (field.current ?? frame.current?.querySelector('input'))?.focus();
   const onKeyDown = (evt: KeyboardEvent<HTMLDivElement>) => {
-    if (evt.nativeEvent.isComposing) return;
+    if (belongsToComposing(evt.nativeEvent)) return;
     if (evt.key === 'Escape') {
       takeEscape(evt.nativeEvent);
       evt.stopPropagation();
@@ -361,7 +362,7 @@ export function PickField({
         onFocus={onFocus}
         onChange={(evt) => onAsked(evt.target.value)}
         onKeyDown={(evt) => {
-          if (evt.nativeEvent.isComposing) return;
+          if (belongsToComposing(evt.nativeEvent)) return;
           if (evt.key === 'Enter') {
             evt.preventDefault();
             // Held down, it would go on to what comes after.

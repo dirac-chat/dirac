@@ -1,5 +1,6 @@
 import React, { KeyboardEvent, RefObject } from 'react';
 import { Icon, IconButton, Icons } from 'folds';
+import { belongsToComposing } from '../../utils/keyboard';
 import * as css from './frame.css';
 
 /** The field over the menu that finds a setting by its words. */
@@ -16,7 +17,7 @@ export function SearchField({
   results: RefObject<HTMLElement | null>;
 }) {
   const onKeyDown = (evt: KeyboardEvent) => {
-    if (evt.nativeEvent.isComposing) return;
+    if (belongsToComposing(evt.nativeEvent)) return;
     if (evt.key === 'Enter') onOpenFirst();
     if (evt.key === 'ArrowDown') {
       const first = results.current?.querySelector<HTMLElement>('[data-result]');
