@@ -32,8 +32,8 @@ export const storeEncryptionText = (
     case 'encrypted':
       return `Encrypted. The key is kept in ${encryption.store}.`;
     case 'plain':
-      if (encryption.conversionFailed) return `Not encrypted yet. ${encryption.reason}.`;
-      return `Not encrypted: Dirac has no keychain or keyring that keeps the key on this computer (${encryption.reason}). It encrypts the data on a later start once one does, such as GNOME Keyring or KWallet with a login keyring.`;
+      if (encryption.conversionFailed) return `Not encrypted yet. ${encryption.reason}`;
+      return `Data on this device is unencrypted. Dirac couldn’t store the key in a local keychain or keyring (${encryption.reason}). It will try again at startup. On Linux, you can use GNOME Keyring or KWallet with a login keyring.`;
     case 'notYet':
       return 'Not encrypted on this system yet.';
     default:

@@ -61,9 +61,7 @@ export const readToChange = async <T>(read: Promise<T>): Promise<T> => {
   try {
     return await read;
   } catch (error) {
-    throw new Error(
-      `Nothing was changed, as what is set now could not be read: ${reasonOf(error)}`
-    );
+    throw new Error(`Couldn’t read the current settings. Nothing changed. ${reasonOf(error)}`);
   }
 };
 

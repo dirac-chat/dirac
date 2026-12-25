@@ -152,7 +152,7 @@ function useSyncBanner(): ReactElement | null {
       <TopBanner variant="Warning">
         {sessionsKeptBy() === 'desktop'
           ? 'Dirac is not running. This tab connects again when Dirac starts.'
-          : 'Connection to the Dirac server lost! Reconnecting...'}
+          : 'Lost connection to the Dirac server. Reconnecting…'}
       </TopBanner>
     );
   }
@@ -161,7 +161,7 @@ function useSyncBanner(): ReactElement | null {
     // Connected, and nothing is held back in the app: only said.
     return (
       <TopBanner variant="Warning" data-testid="homeserver-busy">
-        Your homeserver is not answering normally right now. Dirac keeps trying.
+        Your homeserver isn’t responding as expected. Dirac will keep trying.
       </TopBanner>
     );
   }
@@ -169,7 +169,7 @@ function useSyncBanner(): ReactElement | null {
     return session.unreachable ? (
       <TopBanner variant="Critical">{unreachableText(session.unreachable)}</TopBanner>
     ) : (
-      <TopBanner variant="Warning">Connection Lost! Reconnecting...</TopBanner>
+      <TopBanner variant="Warning">Connection lost. Reconnecting…</TopBanner>
     );
   }
   return silent.length > 0 ? notLoaded : null;

@@ -47,7 +47,7 @@ function ProxySetting({ app }: { app: DesktopSettings }) {
           value={uses ? 'use' : 'none'}
           options={[
             { value: 'none', label: 'None' },
-            { value: 'use', label: 'Use one' },
+            { value: 'use', label: 'Use a proxy' },
           ]}
           onChange={(next) => {
             setWanted(next === 'use');
@@ -61,8 +61,8 @@ function ProxySetting({ app }: { app: DesktopSettings }) {
           title="Dirac has to restart"
           note={
             kept
-              ? 'Until then it goes on without the new proxy.'
-              : 'Until then it goes on through the proxy it started with.'
+              ? 'Restart Dirac to use the new proxy.'
+              : 'Dirac will keep using the current proxy until you restart.'
           }
           under={restarting.problem && <Problem>{restarting.problem}</Problem>}
         >

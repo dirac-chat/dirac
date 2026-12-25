@@ -633,7 +633,10 @@ test('a move asks reads and repeatable writes again, with their files, and gives
     ]
   );
   const said = heard[0] as Extract<Down, { t: 'res'; ok: false }>;
-  assert.match(said.error.message, /updated in another tab.*may or may not have been done/);
+  assert.match(
+    said.error.message,
+    /updated in another tab.*Check whether your last action succeeded/
+  );
 
   // The others go to the new worker once the file is there again, under
   // their own IDs, after it.

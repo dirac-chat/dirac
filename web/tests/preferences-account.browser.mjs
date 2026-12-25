@@ -223,7 +223,7 @@ check(
       window.preferences.notifierKept(false);
     });
     await settings.getByText("In Android's settings: Rooms, Invitations.").waitFor();
-    await row('notifyContent').getByText('This device did not save your choice').waitFor();
+    await row('notifyContent').getByText('Dirac couldn’t save this change.').waitFor();
     await done();
   },
   ['phone', 'tablet']

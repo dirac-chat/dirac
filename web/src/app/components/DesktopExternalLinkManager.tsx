@@ -123,7 +123,7 @@ export function DesktopExternalLinkManager() {
             <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
               <Text size="T300" style={{ whiteSpace: compactLayout ? 'normal' : 'nowrap' }}>
                 {pending.other
-                  ? 'This link leads to another address than it shows.'
+                  ? 'The displayed address doesn’t match the link’s destination.'
                   : 'Dirac is about to open this link in your default browser.'}
               </Text>
               <Box

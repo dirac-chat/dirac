@@ -133,7 +133,7 @@ What the design leaves open, each with what a user can see.
 
 ## Several tabs and updates
 
-- A window in a call keeps the account's backend workers running when a newer version of the app opens in another tab: the workers stop for the newer build only once no tab is in a call. The window holds the workers before the call's stream opens, and lets go when the call ends, when the tab closes, and when its connection to the workers closes. The older worker tells the newer one why it waits, and the newer tab says "A call is going on in another Dirac tab; this tab opens when the call ends". Its start goes on by itself once the older worker lets go, with nothing to reload.
+- A window in a call keeps the account's backend workers running when a newer version of the app opens in another tab: the workers stop for the newer build only once no tab is in a call. The window holds the workers before the call's stream opens, and lets go when the call ends, when the tab closes, and when its connection to the workers closes. The older worker tells the newer one why it waits, and the newer tab says "This tab will open when the call in the other tab ends". Its start goes on by itself once the older worker lets go, with nothing to reload.
 
 ## Automated test coverage
 

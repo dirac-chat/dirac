@@ -824,7 +824,10 @@ try {
         assert.match(results.upload.result.url, /^mxc:/);
         assert.equal(results.once.ok, false, 'the room is not made twice');
         assert.equal(results.once.code, 'network');
-        assert.match(results.once.message, /updated in another tab.*may or may not have been done/);
+        assert.match(
+          results.once.message,
+          /updated in another tab.*Check whether your last action succeeded/
+        );
         // The write is in place, as the newer build reads it.
         const stored = await request(
           newer,

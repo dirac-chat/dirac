@@ -170,8 +170,8 @@ pub(crate) fn prepare(
     if root.join(ASIDE_RECORD).exists() {
         move_aside(root, &mut |_| Ok(())).map_err(|why| {
             Refusal::KeyLost(format!(
-                "Dirac could not finish moving the data it cannot open aside: {why}. Dirac's \
-                 data folder is {}",
+                "Dirac couldn’t move the unreadable data to a separate folder. {why}. Your data is \
+                 in {}.",
                 root.display()
             ))
         })?;
@@ -187,6 +187,7 @@ pub(crate) fn prepare(
         let marker = marker.expect("keyed");
         // Where the data is, for the page that offers to set it aside.
         let lost = |why: String| {
+            let why = why.trim_end_matches('.');
             Refusal::KeyLost(format!("{why}. Dirac's data folder is {}", root.display()))
         };
         // Data this version cannot read is no different, for the user, from
@@ -224,23 +225,22 @@ pub(crate) fn prepare(
                 Ok((Some(key), encrypted))
             }
             Lookup::Unusable(_) => Err(lost(format!(
-                "{store} holds another key than the one the data on this device is encrypted with"
+                "The key in {store} doesn’t match the one used to encrypt this device’s data."
             ))),
             Lookup::Missing => match secrets.locked() {
                 // The key may be in it: the page says to unlock it and try
                 // again, and still offers a new sign-in, after a confirm,
                 // for a keyring that cannot be unlocked.
                 Some(locked) => Err(lost(format!(
-                    "{store} holds no key for Dirac where it can look, and has {locked}, which \
-                     may hold it: unlock it, then try again"
+                    "Dirac couldn’t find its key in {store}. Unlock {locked} and try again."
                 ))),
                 // Windows has only the one.
                 None if cfg!(windows) => {
-                    Err(lost(format!("{store} answered and holds no key for Dirac")))
+                    Err(lost(format!("No key for Dirac was found in {store}.")))
                 }
                 None => Err(lost(format!(
-                    "{store} answered and holds no key for Dirac. If the key is kept in another \
-                     keyring that is not running now, start that one, then try again"
+                    "No key for Dirac was found in {store}. If you use another keyring, start it \
+                     and try again."
                 ))),
             },
             Lookup::Unavailable(why) => Err(Refusal::StoreUnreachable(why)),
@@ -390,8 +390,8 @@ fn convert(root: &Path, key: &StoreKey) -> Result<(), Refusal> {
         Err(why) => {
             tracing::error!(%why, "the data could not be encrypted in full");
             Err(Refusal::NotConverted(format!(
-                "Dirac could not encrypt the data on this device: {why}. Nothing was lost, and \
-                 the next start tries again"
+                "Dirac couldn’t encrypt the data on this device ({why}). Nothing was lost. Dirac \
+                 will try again the next time it starts."
             )))
         }
     }
@@ -1307,7 +1307,7 @@ pub(crate) mod tests {
         match prepare(&root, &locked).unwrap_err() {
             Refusal::KeyLost(why) => {
                 assert!(
-                    why.contains("Passwords") && why.contains("unlock it"),
+                    why.contains("Passwords") && why.contains("Unlock "),
                     "{why}"
                 )
             }

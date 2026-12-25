@@ -284,7 +284,7 @@ createRoot(document.getElementById('root') as HTMLElement).render(
         <ClientConfigProvider value={config}>
           <MockBackendProvider backend={backend}>
             <Provider store={getDefaultStore()}>
-              {banner && <TopBanner variant="Critical">Connection Lost!</TopBanner>}
+              {banner && <TopBanner variant="Critical">Connection lost.</TopBanner>}
               <BelowTopBanner>
                 <Pages />
               </BelowTopBanner>

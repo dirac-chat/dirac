@@ -786,7 +786,7 @@ export class TauriTransport implements Transport {
       ? {
           code: 'timeout' as const,
           message:
-            'Dirac lost touch with its backend while this was on its way. It may or may not have been done.',
+            'Dirac lost its connection. Check whether your last action succeeded before trying again.',
         }
       : { code: 'internal' as const, message };
   }

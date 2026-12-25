@@ -53,12 +53,12 @@ export const startProblem = (reason: string, message: string): StartProblem => {
     case 'storeKeyLost':
       return {
         title: 'Saved Data Cannot Be Opened',
-        text: 'The data Dirac keeps on this device (your sign-ins, encryption keys and messages) is encrypted, and the key to it is not available. Dirac cannot open it without that key.',
+        text: 'Dirac can’t find the key that unlocks your saved sign-ins, encryption keys and messages on this device.',
         more: 'If the key is kept in a keychain or keyring that is not running or not unlocked now, start or unlock it, then try again. Otherwise you can sign in again.',
         detail: message,
         reload: false,
         setAside:
-          'Dirac moves the data it cannot open into a new folder beside its data folder (named in the details above), with "unreadable" and the time in its name, and deletes nothing. Your sign-ins on this device end: you sign in again, your rooms and messages come back from the server, and encrypted messages come back from key backup or another of your devices. If the key turns up later, the moved folder can still be opened with it.',
+          'Dirac will move the unreadable data to a folder next to the one shown above. Its name includes “unreadable” and the time. Nothing is deleted. You’ll be signed out on this device. Sign in again to reload rooms and messages from your server. Encrypted messages may require a key backup or another device. If you recover the original key, you can still open the saved data.',
         restart: true,
       };
     case 'secretStoreUnreachable':
@@ -72,7 +72,7 @@ export const startProblem = (reason: string, message: string): StartProblem => {
       return { text: message, reload: false, restart: true };
     case 'pageStorage':
       return {
-        text: 'Dirac cannot open what it keeps for this window on this device (your settings and drafts).',
+        text: 'Dirac can’t open the settings and drafts saved for this window.',
         detail: message,
         reload: false,
         restart: true,

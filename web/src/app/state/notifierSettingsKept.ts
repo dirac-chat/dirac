@@ -15,4 +15,4 @@ export const switchesNotKept = (error: unknown): boolean => String(error).includ
 
 /** What Settings says beside Show Message Content while the switches were not kept. */
 export const NOT_KEPT_WORDS =
-  'This device did not save your choice: it holds until Dirac stops. Dirac tries again.';
+  'Dirac couldn’t save this change. It will keep trying. If you close Dirac before it succeeds, the change will be lost.';

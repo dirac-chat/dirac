@@ -8,7 +8,7 @@ test('a refused certificate may be the sign-in page of the Wi-Fi', () => {
       code: 'certificate',
       message: "this device does not trust the homeserver's certificate",
     }),
-    "Can't connect: this device does not trust the homeserver's certificate. If this Wi-Fi has a sign-in page, sign in there first; Dirac then connects by itself."
+    "Can't connect: this device does not trust the homeserver's certificate. If this Wi-Fi network requires sign-in, sign in first. Dirac will reconnect automatically."
   );
 });
 

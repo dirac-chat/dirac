@@ -8,12 +8,11 @@ import { setAsideUnreadableData } from '../../backend/storeEncryption';
 import { StartAction, startActions, startProblem } from './startProblem';
 
 const WAITING: Record<StartWait, string> = {
-  callElsewhere:
-    'Dirac was updated. A call is going on in another Dirac tab; this tab opens when the call ends.',
+  callElsewhere: 'Dirac was updated. This tab will open when the call in the other tab ends.',
   sendingElsewhere:
-    'Dirac was updated. A message or file is still being sent in another Dirac tab; this tab opens once it is through.',
+    'Dirac was updated. This tab will open when the other tab finishes sending messages and files.',
   olderVersion:
-    'An older version of Dirac is open in another tab. This tab opens once that tab is updated, closed or reloaded; updating it keeps what is open and typed there.',
+    'An older version of Dirac is open in another tab. Update, reload or close that tab to continue. Updating keeps the open room and your draft.',
 };
 
 type ConfigConfigLoadingProps = {

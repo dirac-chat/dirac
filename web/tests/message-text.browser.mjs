@@ -829,7 +829,7 @@ await check('a link that reads as another address is asked about', async () => {
   );
   const [other] = [row.getByRole('link', { name: 'https://example.org' })];
   assert.equal(await other.getAttribute('title'), 'https://far.example/a');
-  const question = page.getByText('This link leads to another address than it shows.');
+  const question = page.getByText('The displayed address doesn’t match the link’s destination.');
   const press = (name) => page.getByRole('button', { name, exact: true }).click();
   for (const options of [{}, { modifiers: ['Control'] }, { button: 'middle' }]) {
     await other.click(options);

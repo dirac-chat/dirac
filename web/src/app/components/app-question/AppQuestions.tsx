@@ -109,8 +109,8 @@ function Restarting({ stage }: { stage: AppRestart }) {
               {late && (
                 <>
                   <Text size="T300">
-                    Start it on this computer, and this tab goes on by itself. What you typed is
-                    kept.
+                    Start Dirac on this computer. This tab will reconnect automatically and keep
+                    what you typed.
                   </Text>
                   <div className={css.Acts}>
                     <Act onClick={() => setClosed(true)}>Close</Act>

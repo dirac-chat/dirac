@@ -45,7 +45,10 @@ test('a change starts from what was read, or from nothing there, never from a fa
   assert.equal(await readToChange(answering(refusal('M_NOT_FOUND', 404))), undefined);
   await assert.rejects(
     readToChange(answering(refusal('M_FORBIDDEN', 403))),
-    /^Error: Nothing was changed.*: M_FORBIDDEN/
+    /^Error: Couldn’t read the current settings\. Nothing changed\. .*M_FORBIDDEN/
   );
-  await assert.rejects(readToChange(answering(() => null)), /^Error: Nothing was changed/);
+  await assert.rejects(
+    readToChange(answering(() => null)),
+    /^Error: Couldn’t read the current settings\. Nothing changed\./
+  );
 });

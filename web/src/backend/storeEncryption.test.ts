@@ -26,7 +26,7 @@ test('the settings say how the data is kept, never more', () => {
   );
   assert.match(
     storeEncryptionText({ state: 'plain', reason: 'no session bus' }) ?? '',
-    /^Not encrypted: .*\(no session bus\)/
+    /^Data on this device is unencrypted\. .*\(no session bus\)/
   );
   assert.equal(storeEncryptionText({ state: 'notOffered' }), undefined);
   assert.match(storeEncryptionText({ state: 'notYet' }) ?? '', /^Not encrypted on this system yet/);
@@ -52,11 +52,12 @@ test('a page whose storage could not be loaded does not start as if nothing were
 test('data left unencrypted after a failed conversion is said so', () => {
   const text = storeEncryptionText({
     state: 'plain',
-    reason: 'Dirac could not encrypt the data on this device: no room',
+    reason:
+      'Dirac couldn’t encrypt the data on this device (no room). Nothing was lost. Dirac will try again the next time it starts.',
     conversionFailed: true,
   });
   assert.equal(
     text,
-    'Not encrypted yet. Dirac could not encrypt the data on this device: no room.'
+    'Not encrypted yet. Dirac couldn’t encrypt the data on this device (no room). Nothing was lost. Dirac will try again the next time it starts.'
   );
 });

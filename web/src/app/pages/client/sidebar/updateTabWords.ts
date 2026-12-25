@@ -50,12 +50,12 @@ export function updateTabWords(
     case 'reloading':
       return {
         title: 'Updating',
-        detail: newVersion ? `Reloading into Dirac ${newVersion}` : 'Reloading into the update',
+        detail: newVersion ? `Reloading Dirac ${newVersion}…` : 'Reloading Dirac…',
       };
     case 'waiting':
       return {
         title: 'Updating',
-        detail: 'Waiting for messages and files still being sent, then reloading',
+        detail: 'Waiting for messages and files to finish sending before reloading…',
       };
     case 'urgent': {
       if (failed === 'backend') {

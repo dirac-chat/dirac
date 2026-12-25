@@ -514,7 +514,7 @@ try {
     await tileState(page, 'waiting');
     await tileState(peer, 'waiting');
     await tooltip(page, 'Updating');
-    await page.getByText(/still being sent, then reloading/).waitFor(PATIENCE);
+    await page.getByText(/to finish sending before reloading/).waitFor(PATIENCE);
     await shot(page, `desktop-${scheme}-6-waiting-for-upload`);
     await unhover(page);
     for (const each of [page, peer]) {
@@ -624,7 +624,7 @@ try {
     await opened.goto(base);
     await opened
       .getByTestId('backend-start-wait')
-      .getByText(/still being sent in another Dirac tab/)
+      .getByText(/when the other tab finishes sending messages and files/)
       .waitFor(PATIENCE);
     await shot(opened, `desktop-${scheme}-8-newer-tab-waits-for-upload`);
     // The older tab moves while its user writes, and has something in hand

@@ -23,7 +23,7 @@ type Fetched = Result<Vec<u8>, Error>;
 
 /// What the user is told of what such a network answered.
 const NOT_THE_HOMESERVER: &str =
-    "The network answered with a web page of its own instead of the homeserver.";
+    "The network returned a web page instead of a response from your homeserver.";
 
 /// How long the homeserver has to say that it is there.
 const ANSWER_WAIT: Duration = Duration::from_secs(15);

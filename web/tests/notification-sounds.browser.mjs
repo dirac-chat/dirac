@@ -171,7 +171,7 @@ const run = async (page) => {
 
   disconnected = true;
   gate.disconnect();
-  await page.getByText(/^Connection Lost!/).waitFor(PATIENCE);
+  await page.getByText(/^Connection lost\./).waitFor(PATIENCE);
   const offlineMention = await friend.sendEvent(rooms[7], 'm.room.message', {
     msgtype: 'm.text',
     body: 'Mention sent while disconnected',

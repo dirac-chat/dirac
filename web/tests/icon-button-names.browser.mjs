@@ -1037,10 +1037,10 @@ const connectionSaid = () =>
     await page.getByTestId('room-header').waitFor(PATIENCE);
     const lose = () => page.evaluate(() => window.topBanner.session({ sync: 'offline' }));
     await lose();
-    await page.getByText('Connection Lost!').waitFor(PATIENCE);
+    await page.getByText('Connection lost.').waitFor(PATIENCE);
     await lose();
     await page.waitForTimeout(300);
-    const times = await saidOf(page, 'Connection Lost!');
+    const times = await saidOf(page, 'Connection lost.');
     expect(times === 1, `the lost connection is said ${times} times`);
   });
 const resultsSaid = () =>

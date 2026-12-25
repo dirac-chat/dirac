@@ -267,7 +267,7 @@ fn teardown_key(slot: &str) -> String {
 fn signed_in_already() -> BackendError {
     BackendError::new(
         ErrorCode::Conflict,
-        "Another tab or window signed in with this sign-in form at the same time. Try again to sign in here.",
+        "Another tab or window already used this sign-in form. Try signing in again here.",
     )
 }
 
@@ -4815,7 +4815,7 @@ impl Inner {
         if self.uploads.lock().unwrap().any() {
             return Err(BackendError::new(
                 ErrorCode::Conflict,
-                "a file is still being uploaded: clear the cache once it is sent",
+                "a file is still uploading. Clear the cache when the upload finishes",
             ));
         }
         // What is dropped comes back from the homeserver only: none of it
@@ -4904,7 +4904,10 @@ impl Inner {
                     .await
                     .is_err()
                 {
-                    break Err((client, "could not start the clear: nothing was cleared"));
+                    break Err((
+                        client,
+                        "couldn’t start clearing the cache. Nothing was cleared",
+                    ));
                 }
                 marked = true;
             }

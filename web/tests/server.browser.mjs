@@ -73,7 +73,7 @@ const openRoom = async (page, roomId, name) => {
 
 const onSignIn = onServerSignIn;
 
-const lostBanner = (page) => page.getByText('Connection to the Dirac server lost! Reconnecting...');
+const lostBanner = (page) => page.getByText('Lost connection to the Dirac server. Reconnecting…');
 
 const run = async () => {
   await startServer();

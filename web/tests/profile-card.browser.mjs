@@ -426,7 +426,7 @@ await mainViewSuite((check) => {
     await give('Member', 'Moderator');
     await card(view)
       .getByRole('alert')
-      .getByText('Nothing was changed, as what is set now could not be read: Bad gateway')
+      .getByText('Couldn’t read the current settings. Nothing changed. Bad gateway')
       .waitFor();
     assert.deepEqual(await written(), []);
     // Somebody else changed them, and the app has not heard of it yet.

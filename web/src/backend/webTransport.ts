@@ -19,9 +19,9 @@ const UNNAMED_FILE_MS = 60_000;
 
 /** Why a request was given up whose worker this tab had to leave. */
 const UPDATED_MEANWHILE =
-  'Dirac was updated in another tab while this was under way, so it may or may not have been done. Check before trying again.';
+  'Dirac was updated in another tab. Check whether your last action succeeded before trying again.';
 const GONE_MEANWHILE =
-  'Dirac lost touch with its backend while this was on its way. It may or may not have been done.';
+  'Dirac lost its connection. Check whether your last action succeeded before trying again.';
 
 type RequestUp = Extract<Up, { t: 'req' }>;
 /** The subscription the transport itself keeps on the `accounts` stream. */

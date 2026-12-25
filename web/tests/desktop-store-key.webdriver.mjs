@@ -247,7 +247,7 @@ const encryptionShown = async () => {
     { ...PATIENCE, what: 'the line about the data on this device' }
   );
   await settings.close();
-  return { state: /Not encrypted/.test(text) ? 'plain' : 'encrypted', text };
+  return { state: /Not encrypted|is unencrypted/.test(text) ? 'plain' : 'encrypted', text };
 };
 
 const walk = (dir, files = []) => {

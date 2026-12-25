@@ -938,7 +938,7 @@ check('Permissions: nothing is changed that could not be read', async (view) => 
   await apply.click();
   await bar(settings)
     .getByRole('alert')
-    .getByText(/^Nothing was changed, as what is set now could not be read: /)
+    .getByText(/^Couldn’t read the current settings\. Nothing changed\. /)
     .waitFor();
   assert.deepEqual(await setBy(page, LEVELS), []);
   await inWorld(page, `world.rooms.garbled = false`);

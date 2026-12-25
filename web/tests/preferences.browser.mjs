@@ -552,7 +552,7 @@ check('the desktop app’s own settings', async (view) => {
   await settings.getByText('Browser tabs are on').waitFor({ state: 'detached' });
 
   // The proxy: nothing is kept until there is an address, and it needs a restart.
-  await row('proxy').getByRole('radio', { name: 'Use one' }).click();
+  await row('proxy').getByRole('radio', { name: 'Use a proxy' }).click();
   const field = row('proxy').getByRole('textbox', { name: 'Address of the proxy' });
   await field.fill('nonsense');
   await page.evaluate(() => {
@@ -610,7 +610,7 @@ check('what the desktop app refuses is said, and stays as it was', async (view) 
   await row('browserTabs').getByRole('button').click();
   await row('browserTabs').getByRole('alert').getByText('Every port is taken.').waitFor();
   await refuse();
-  await row('proxy').getByRole('radio', { name: 'Use one' }).click();
+  await row('proxy').getByRole('radio', { name: 'Use a proxy' }).click();
   const field = row('proxy').getByRole('textbox', { name: 'Address of the proxy' });
   await field.fill('  http://127.0.0.1:8118 ');
   await field.press('Enter');

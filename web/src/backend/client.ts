@@ -389,8 +389,7 @@ export class BackendClient {
       () =>
         this.giveUp(id, {
           code: 'timeout',
-          message:
-            'Dirac got no answer in time and stopped waiting. It may or may not have been done.',
+          message: 'Dirac timed out before it could confirm the result. Check before trying again.',
         }),
       pending.silenceMs
     );

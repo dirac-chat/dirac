@@ -1,4 +1,4 @@
-// The banners across the top of the app ("Connection Lost!", or that the
+// The banners across the top of the app ("Connection lost.", or that the
 // homeserver is not answering normally) where the system's status bar lies
 // over the window, and when they come and go. The harness
 // (`top-banner.harness.tsx`) plays the backend.
@@ -29,17 +29,17 @@ const SCREENS = [
 ];
 const VARIANTS = {
   offline: {
-    text: 'Connection Lost! Reconnecting...',
+    text: 'Connection lost. Reconnecting…',
     session: { sync: 'offline' },
   },
   // Said by a backend that has waited a minute.
   busy: {
-    text: 'Your homeserver is not answering normally right now. Dirac keeps trying.',
+    text: 'Your homeserver isn’t responding as expected. Dirac will keep trying.',
     session: { sync: 'running', refused: true },
     atOnce: true,
   },
   unreachable: {
-    text: "Can't connect: this device does not trust the homeserver's certificate. If this Wi-Fi has a sign-in page, sign in there first; Dirac then connects by itself.",
+    text: "Can't connect: this device does not trust the homeserver's certificate. If this Wi-Fi network requires sign-in, sign in first. Dirac will reconnect automatically.",
     session: {
       sync: 'offline',
       unreachable: {
@@ -48,7 +48,7 @@ const VARIANTS = {
       },
     },
   },
-  server: { text: 'Connection to the Dirac server lost! Reconnecting...' },
+  server: { text: 'Lost connection to the Dirac server. Reconnecting…' },
 };
 
 const errors = [];

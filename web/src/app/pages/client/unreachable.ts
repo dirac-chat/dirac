@@ -11,6 +11,6 @@ export const unreachableText = ({ code, message }: Pick<BackendError, 'code' | '
   const why = message.replace(/\.$/, '');
   const text = `Can't connect: ${why.charAt(0).toLowerCase()}${why.slice(1)}.`;
   return code === 'certificate'
-    ? `${text} If this Wi-Fi has a sign-in page, sign in there first; Dirac then connects by itself.`
+    ? `${text} If this Wi-Fi network requires sign-in, sign in first. Dirac will reconnect automatically.`
     : text;
 };

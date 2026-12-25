@@ -182,7 +182,8 @@ export class ServerTransport implements Transport {
         ok: false,
         error: {
           code: 'network',
-          message: 'The connection to the Dirac server was lost. It may or may not have been done.',
+          message:
+            'The connection to the Dirac server was lost. Check whether the action succeeded before trying again.',
         },
       } as Down)
     );

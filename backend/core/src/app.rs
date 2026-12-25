@@ -1108,7 +1108,7 @@ impl AppBackend {
                 if entry.cleanup.is_some() {
                     return Err(BackendError::new(
                         ErrorCode::Conflict,
-                        "what an earlier sign-in stored on this device is still being deleted",
+                        "Dirac is still removing data from a previous sign-in",
                     ));
                 }
                 entry.user_id = Some(user_id.to_owned());
@@ -1195,7 +1195,7 @@ impl AppBackend {
                     if !recorded_for || !entry.runs(asking) {
                         return Err(BackendError::new(
                             ErrorCode::Conflict,
-                            "the account was signed in to again since its deletion was asked for",
+                            "the account was used to sign in again after the deletion request",
                         ));
                     }
                     entry.deletion = None;

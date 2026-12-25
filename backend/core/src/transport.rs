@@ -62,7 +62,7 @@ impl std::error::Error for CredentialRedirect {}
 
 /// What the user sees for a server whose lookup leads to a homeserver that
 /// would be reached in cleartext.
-pub(crate) const FOUND_NOT_SECURE: &str = "The address this server gives for its homeserver does not use encryption, so Dirac does not sign in there.";
+pub(crate) const FOUND_NOT_SECURE: &str = "The homeserver address provided by this server uses an unencrypted connection. Dirac won’t sign in there.";
 
 fn not_secure() -> BackendError {
     BackendError::new(ErrorCode::Insecure, NOT_SECURE)

@@ -6,21 +6,21 @@
 //
 // - one sync request answered 429, 502, cut off, or held 15 seconds, or
 //   every request answered 429 "Server is unavailable" for two or seven
-//   seconds: no "Connection Lost" banner at all, and a friend's message
+//   seconds: no "Connection lost" banner at all, and a friend's message
 //   still arrives;
 // - the access token stops working at once ("Token is not active") while the
 //   renewal is held 8 seconds, and a room with an image nobody has loaded yet
 //   is opened right then: the image shows once the session is renewed,
 //   without a press of Retry, and no banner shows;
 // - the homeserver cannot be reached for 40 seconds, its connections cut, a
-//   while after a single refused request: "Connection Lost!" shows, stays
+//   while after a single refused request: "Connection lost." shows, stays
 //   without a gap until the homeserver is back, and is gone within 10 seconds
 //   of that;
 // - every request answered 429 "Server is unavailable", or 503 as by a proxy
 //   whose homeserver is down, for 90 seconds: nothing shows for the first
 //   minute, then the line that the homeserver is not answering normally,
 //   which stays without a gap and goes once a request is answered.
-//   "Connection Lost!" never shows.
+//   "Connection lost." never shows.
 //
 // It needs what the `app` suite needs, and two accounts. `CONNECTION_FLAP_ONLY`
 // names the steps to run (refused, renewal, outage, refusing).
@@ -47,7 +47,7 @@ const PATIENCE = { timeout: 60_000 };
 /** How long the page is watched for a banner after a single fault. */
 const QUIET_MS = 12_000;
 /** What the app says of a homeserver that answers, but only refusals. */
-const BUSY = /^Your homeserver is not answering normally/;
+const BUSY = /^Your homeserver isn’t responding as expected/;
 /** The sliding sync endpoint. */
 const SYNC = '/org\\.matrix\\.simplified_msc3575/sync$';
 
@@ -114,7 +114,7 @@ const run = async (page) => {
     const log = { closed: [], current: undefined };
     Reflect.set(window, 'bannerLog', log);
     const look = () => {
-      const text = /(Connection Lost!|Your homeserver is not answering normally)[^\n]*/.exec(
+      const text = /(Connection lost\.|Your homeserver isn’t responding as expected)[^\n]*/.exec(
         document.body?.innerText ?? ''
       )?.[0];
       const now = Date.now();
@@ -230,16 +230,16 @@ const run = async (page) => {
     proxy.faults = { resetShare: 1 };
     proxy.drop();
     const cut = Date.now();
-    await page.getByText(/^Connection Lost!/).waitFor(PATIENCE);
+    await page.getByText(/^Connection lost\./).waitFor(PATIENCE);
     const shownAfter = Date.now() - cut;
     await sleep(Math.max(0, 40_000 - (Date.now() - cut)));
     const during = await banners(page);
     proxy.faults = {};
     const back = Date.now();
-    await page.getByText(/^Connection Lost!/).waitFor({ state: 'detached', timeout: 60_000 });
+    await page.getByText(/^Connection lost\./).waitFor({ state: 'detached', timeout: 60_000 });
     const goneAfter = Date.now() - back;
     assert.equal(during.length, 1, `one banner without a gap: ${JSON.stringify(during)}`);
-    assert.match(during[0].text, /^Connection Lost!/);
+    assert.match(during[0].text, /^Connection lost\./);
     assert.ok(shownAfter < 20_000, `the banner showed ${shownAfter} ms after the cut`);
     assert.ok(
       goneAfter < 10_000,
