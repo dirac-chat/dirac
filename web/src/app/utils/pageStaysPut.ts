@@ -10,13 +10,26 @@
  * part of `--safe-area-bottom`). The bar floats over the page, which keeps its
  * height: only the message field moves up, as far as the bar would lie on it
  * (`--bar-cover`).
+ *
+ * Above the keyboard of an iPhone on its side little is left, less than a
+ * thread's two headers and its field are high. The root element is then marked
+ * (`SHORT`), and a view leaves out what its field needs the room for: a field
+ * that reaches under the keyboard is scrolled to, and the page put back, at
+ * every key.
  */
 
 const KEYBOARD = '--keyboard-cover';
 const BAR = '--bar-cover';
+const SHORT = 'data-short';
 
 /** What covers less than this many px is the bar alone, not a keyboard. */
 const KEYBOARD_MIN = 150;
+/**
+ * With less than this many px above the keyboard the window is short: two
+ * headers (113), a message field (48) and the line of readers (28) with a
+ * message above them do not fit.
+ */
+const SHORT_BELOW = 240;
 /** Between the bar and the message field, in px. */
 const BAR_GAP = 4;
 
@@ -76,6 +89,7 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
         root.style.setProperty(KEYBOARD, `${keyboard ? now : 0}px`);
         root.style.setProperty(BAR, `${now && !keyboard ? now + BAR_GAP : 0}px`);
       }
+      root.toggleAttribute(SHORT, covered >= KEYBOARD_MIN && view.height < SHORT_BELOW);
     }
     back();
   };
@@ -99,5 +113,6 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
     win.removeEventListener('resize', fit);
     root.style.removeProperty(KEYBOARD);
     root.style.removeProperty(BAR);
+    root.removeAttribute(SHORT);
   };
 };

@@ -8,10 +8,12 @@ import React, {
   useState,
 } from 'react';
 import { Box, Line, Spinner } from 'folds';
+import classNames from 'classnames';
 import { useAtomValue } from 'jotai';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { RoomView } from './RoomView';
 import { RoomViewHeader } from './RoomViewHeader';
+import { HeaderOverThread } from './ThreadRootHeader.css';
 import { MembersDrawer } from './MembersDrawer';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { useSetting } from '../../state/preferences';
@@ -128,7 +130,11 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   const headerAbove = !chat;
   const header = (
     <PanelErrorBoundary label="Room header" variant="inline">
-      <Box shrink="No" direction="Column" className={ContainerColor({ variant: 'Surface' })}>
+      <Box
+        shrink="No"
+        direction="Column"
+        className={classNames(ContainerColor({ variant: 'Surface' }), HeaderOverThread)}
+      >
         <RoomViewHeader
           room={room}
           direct={direct}
