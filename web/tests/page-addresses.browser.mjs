@@ -138,7 +138,7 @@ const open = async ({ width, height = 844, touch = false, userAgent = '' }, path
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(`${base}/tests/client-pages.html#${path}`);
+  await page.goto(`${base}/tests/client-pages.html${path === undefined ? '' : `#${path}`}`);
   return {
     page,
     done: async () => {
@@ -193,6 +193,15 @@ const checkAddress = async (view, path, text, isList) => {
   await check('');
   await page.reload();
   await check(', loaded again');
+  await done();
+};
+
+/** Started without any address, as the apps are: Back from the first page leaves the app. */
+const checkBareStart = async (view) => {
+  const { page, done } = await open(view, undefined);
+  await pressable(page.getByText('Lounge'), `${view.name}, no address`);
+  assert.equal(await page.evaluate(() => window.location.hash), '#/home/');
+  assert.equal(await page.evaluate(() => window.history.state.idx), 0, `${view.name}: first step`);
   await done();
 };
 
@@ -390,6 +399,7 @@ try {
     ...VIEWS.map((view) => () => checkCreate(view)),
     ...VIEWS.map((view) => () => checkJoin(view)),
     ...VIEWS.map((view) => () => checkCreateLeft(view)),
+    ...VIEWS.map((view) => () => checkBareStart(view)),
     checkCreateResized,
     checkNoListBeside,
     checkSystemBackOfBox,

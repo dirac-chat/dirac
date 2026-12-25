@@ -220,6 +220,7 @@ export const createRouter = (
   backend: AppBackend
 ): Router => {
   const { accounts } = backend;
+  const { hashRouter } = clientConfig;
   const signedIn = () => loggedInAccounts(accounts.all());
   // The loaders run once there is a router, the first of them a moment later.
   let router: Router;
@@ -234,14 +235,20 @@ export const createRouter = (
     return { ...location, pathname: pathInApp(path) };
   };
 
+  /** What the browser shows, in the router's words: one without a hash is at `#/`. */
+  const shownHref = (): string => {
+    const { href, hash } = window.location;
+    return hashRouter?.enabled && !hash ? new URL('#/', href).href : href;
+  };
+
   /**
    * Leads on to another address: in the place of one the browser is on
    * already, as at the start or by Back, or as the one step of a link.
    */
   const lead = (to: string) => {
     const from = router.state.navigation.location ?? router.state.location;
-    const onIt = new URL(router.createHref(from), window.location.href).href;
-    return onIt === window.location.href ? replace(to) : redirect(to);
+    const href = new URL(router.createHref(from), window.location.href).href;
+    return href === shownHref() ? replace(to) : redirect(to);
   };
 
   /** Where whoever is signed out goes, to come back to the address afterwards. */
@@ -330,7 +337,6 @@ export const createRouter = (
     },
   ];
 
-  const { hashRouter } = clientConfig;
   router = hashRouter?.enabled
     ? createHashRouter(routes, { basename: hashRouter.basename })
     : createBrowserRouter(routes, { basename: import.meta.env.BASE_URL });
