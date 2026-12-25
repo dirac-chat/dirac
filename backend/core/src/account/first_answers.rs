@@ -25,6 +25,9 @@ const HELD: Duration = Duration::from_secs(120);
 /// How soon a stream answers: far less than anybody waits, and enough for a
 /// busy machine.
 const SOON: Duration = Duration::from_secs(5);
+/// How long a failing test goes on listening, to say whether a silent stream
+/// is slow or never answers.
+const LATER: Duration = Duration::from_secs(20);
 
 fn event(kind: &str, id: &str, content: Value) -> Value {
     json!({
@@ -72,25 +75,33 @@ struct Server {
     holds: AtomicBool,
     /// And the syncs.
     holds_syncs: AtomicBool,
+    /// What it holds now.
+    held: Mutex<Vec<String>>,
 }
 
 impl Server {
-    fn hold(&self, what: &AtomicBool) {
+    fn hold(&self, what: &AtomicBool, received: &Received) {
         if !what.load(SeqCst) {
             return;
         }
+        let request = format!("{} {}", received.method, received.path);
+        self.held.lock().unwrap().push(request.clone());
         let until = Instant::now() + HELD;
         while what.load(SeqCst) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut held = self.held.lock().unwrap();
+        if let Some(at) = held.iter().position(|held| *held == request) {
+            held.remove(at);
         }
     }
 
     fn answer(&self, received: &Received) -> Option<(u16, Value)> {
         if !received.path.ends_with("simplified_msc3575/sync") {
-            self.hold(&self.holds);
+            self.hold(&self.holds, received);
             return None;
         }
-        self.hold(&self.holds_syncs);
+        self.hold(&self.holds_syncs, received);
         let first = !received.target.contains("pos=");
         if !first {
             std::thread::sleep(Duration::from_millis(100));
@@ -233,18 +244,22 @@ fn streams() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-/// Opens every stream at once, and tells how long each took to its first
-/// snapshot: `Err` for one that ended or said nothing.
-async fn opened(account: &AccountBackend) -> BTreeMap<&'static str, Result<Duration, String>> {
+type Answers = BTreeMap<u32, (Duration, Result<(), String>)>;
+
+/// Opens every stream at once, and fails if one that may not says nothing
+/// `SOON`: with what did answer, whether the silent ones do later, and what
+/// the homeserver holds.
+async fn all_answer(when: &str, account: &AccountBackend, server: &Server) {
     let started = Instant::now();
-    let answers = Arc::new(Mutex::new(BTreeMap::<u32, Result<Duration, String>>::new()));
+    let answers = Arc::new(Mutex::new(Answers::new()));
     let heard = answers.clone();
     let conn = Connection::new(Arc::new(move |down| {
         let (sub, answer) = match down {
-            Down::Snap { sub, .. } => (sub, Ok(started.elapsed())),
+            Down::Snap { sub, .. } => (sub, Ok(())),
             Down::End { sub, error } => (sub, Err(format!("ended: {}", error.message))),
             _ => return,
         };
+        let answer = (started.elapsed(), answer);
         heard.lock().unwrap().entry(sub).or_insert(answer);
     }));
     let streams = streams();
@@ -252,25 +267,46 @@ async fn opened(account: &AccountBackend) -> BTreeMap<&'static str, Result<Durat
         let subscribe = Subscribe::parse(name, params.clone()).expect("a stream of the protocol");
         account.subscribe(&conn, id, subscribe, None);
     }
-    while answers.lock().unwrap().len() < streams.len() && started.elapsed() < SOON {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    let until = async |limit: Duration, enough: &dyn Fn(&Answers) -> bool| {
+        while !enough(&answers.lock().unwrap()) && started.elapsed() < limit {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        answers.lock().unwrap().clone()
+    };
+    let soon = until(SOON, &|answers| answers.len() == streams.len()).await;
+    let missing = |answers: &Answers| -> Vec<(u32, &str)> {
+        (0..)
+            .zip(&streams)
+            .map(|(id, (what, ..))| (id, *what))
+            .filter(|(id, what)| {
+                !LATE.contains(what) && answers.get(id).is_none_or(|(_, answer)| answer.is_err())
+            })
+            .collect()
+    };
+    let silent = missing(&soon);
+    if silent.is_empty() {
+        conn.close();
+        return;
     }
+    let held = server.held.lock().unwrap().clone();
+    let later = until(SOON + LATER, &|answers| missing(answers).is_empty()).await;
     conn.close();
-    let answers = answers.lock().unwrap();
-    let silent = || Err("said nothing".to_owned());
-    (0..)
-        .zip(&streams)
-        .map(|(id, (what, ..))| (*what, answers.get(&id).cloned().unwrap_or_else(silent)))
-        .collect()
-}
-
-/// Fails naming the streams that said nothing, but those that may.
-fn all_answered(when: &str, answers: &BTreeMap<&'static str, Result<Duration, String>>) {
-    let silent: Vec<_> = answers
+    let silent: Vec<_> = silent
         .iter()
-        .filter(|(what, answer)| answer.is_err() && !LATE.contains(what))
+        .map(|(id, what)| match later.get(id) {
+            Some((after, Ok(()))) => format!("{what}: after {after:.1?}"),
+            Some((after, Err(error))) => format!("{what}: {error}, after {after:.1?}"),
+            None => format!("{what}: not within {:?}", SOON + LATER),
+        })
         .collect();
-    assert!(silent.is_empty(), "{when}: {silent:?}");
+    let answered: Vec<_> = (0..)
+        .zip(&streams)
+        .filter_map(|(id, (what, ..))| Some(format!("{what}: {:.1?}", soon.get(&id)?.0)))
+        .collect();
+    panic!(
+        "{when}: no answer within {SOON:?} from {silent:#?}\nanswered: {answered:#?}\nthe \
+         homeserver held {held:#?}"
+    );
 }
 
 #[test]
@@ -298,11 +334,11 @@ async fn every_stream_answers_while_the_homeserver_holds_what_it_is_asked() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     server.holds.store(true, SeqCst);
     for when in ["held, first", "held, again", "held, third"] {
-        all_answered(when, &opened(&account).await);
+        all_answer(when, &account, &server).await;
     }
     server.holds_syncs.store(true, SeqCst);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    all_answered("syncs held too", &opened(&account).await);
+    all_answer("syncs held too", &account, &server).await;
     drop(active);
 
     // Started again while it holds everything.
@@ -311,8 +347,8 @@ async fn every_stream_answers_while_the_homeserver_holds_what_it_is_asked() {
     drop(account);
     let claims = Arc::new(super::auth::tests::Recorded::default());
     let account = AccountBackend::new_with(host, "slot", claims, false);
-    all_answered("started again", &opened(&account).await);
-    all_answered("started again, again", &opened(&account).await);
+    all_answer("started again", &account, &server).await;
+    all_answer("started again, again", &account, &server).await;
     server.lets_go();
     account.shutdown().await;
 }

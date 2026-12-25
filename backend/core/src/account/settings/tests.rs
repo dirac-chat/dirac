@@ -343,7 +343,7 @@ async fn a_change_made_without_a_connection_outlives_the_app() {
 async fn a_sign_out_writes_the_last_change_and_leaves_nothing_here() {
     let home = Shared::default();
     let of = home.clone();
-    let (account, active, dir, _) = tests::signed_in(move |received| answer(&of, received)).await;
+    let (account, active, dir, log) = tests::signed_in(move |received| answer(&of, received)).await;
     known(&active).await;
     active
         .set_settings(change("theme", json!("dark")))
@@ -351,10 +351,22 @@ async fn a_sign_out_writes_the_last_change_and_leaves_nothing_here() {
         .unwrap();
     let host = active.settings.host.clone();
     assert!(host.load(&record_key("slot")).await.unwrap().is_some());
+    let shown = active.settings.shown.subscribe();
     drop(active);
     let inner = account.inner.clone();
+    let asked_before = log.lock().unwrap().len();
+    let started = Instant::now();
     inner.logout(&inner.bind(None)).await.unwrap();
-    assert_eq!(home.lock().unwrap().has("theme"), json!("dark"));
+    let took = started.elapsed();
+    assert_eq!(
+        home.lock().unwrap().has("theme"),
+        json!("dark"),
+        "the sign-out took {took:.1?} and waits {FLUSH_PATIENCE:?} for the change. Shown last: \
+         {:?}. The homeserver took {} writes, and was asked {:#?}",
+        shown.get().you,
+        home.lock().unwrap().asked.len(),
+        &log.lock().unwrap()[asked_before..],
+    );
     assert_eq!(host.load(&record_key("slot")).await.unwrap(), None);
     account.shutdown().await;
     drop((account, inner));
