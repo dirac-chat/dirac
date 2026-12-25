@@ -177,6 +177,37 @@ pub(super) async fn say(client: &OtherClient, room_id: &str, text: &str) -> Stri
     sent["event_id"].as_str().unwrap().to_owned()
 }
 
+/// How long a start is watched: until all of it has shown, and 5 s from then
+/// on. A start opens the stores before anything shows, with some nine syncs of
+/// the disk one after the other here (this host does not hold its folder
+/// alone, as the apps' do, and also writes the lock between processes), and
+/// what others changed comes with the first sync, which writes as well. On a
+/// disk that takes 0.3 s for each, 5 s from the start were too few at times.
+struct Watch {
+    started: Instant,
+    all_since: Option<Instant>,
+}
+
+impl Watch {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            all_since: None,
+        }
+    }
+
+    fn all_shown(&mut self) {
+        self.all_since.get_or_insert_with(Instant::now);
+    }
+
+    fn goes_on(&self) -> bool {
+        match self.all_since {
+            Some(since) => since.elapsed() < Duration::from_secs(5),
+            None => self.started.elapsed() < Duration::from_secs(30),
+        }
+    }
+}
+
 /// A room read, marked as not unread any more, and a message pinned, while
 /// the homeserver refuses all three until the app is closed: the next start
 /// shows them from its first moment on, with the homeserver still refusing,
@@ -206,7 +237,7 @@ async fn what_was_not_taken_before_the_close_is_finished_at_the_next_start() {
 
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let started = Instant::now();
+    let mut watch = Watch::new();
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     let params = RoomParams {
         room_id: room_id.clone(),
@@ -219,7 +250,7 @@ async fn what_was_not_taken_before_the_close_is_finished_at_the_next_start() {
         .await;
     let mut looks = 0;
     let mut pinned = Value::Null;
-    while started.elapsed() < Duration::from_secs(5) {
+    while watch.goes_on() {
         ui.pump(Duration::from_millis(20)).await;
         if let Some(shown) = ui.replica(rooms).keyed.get(&room_id) {
             let unread = &shown["unread"];
@@ -235,6 +266,9 @@ async fn what_was_not_taken_before_the_close_is_finished_at_the_next_start() {
             assert!(mine, "the pin is not there: {pinned}");
             if details["fullyReadPending"] != true {
                 assert_eq!(details["fullyReadEventId"], latest);
+            }
+            if pinned == json!([first, latest]) {
+                watch.all_shown();
             }
         }
     }
@@ -375,7 +409,7 @@ async fn moves_not_taken_before_the_close_are_made_at_the_next_start() {
 
     backend = start(&dir).await;
     ui = Ui::connect(&backend);
-    let started = Instant::now();
+    let mut watch = Watch::new();
     let spaces = ui
         .subscribe::<p::AccountData>(Some(&me), params(SPACES))
         .await;
@@ -383,7 +417,7 @@ async fn moves_not_taken_before_the_close_are_made_at_the_next_start() {
         .subscribe::<p::AccountData>(Some(&me), params(PINNED))
         .await;
     let mut looks = 0;
-    while started.elapsed() < Duration::from_secs(5) {
+    while watch.goes_on() {
         ui.pump(Duration::from_millis(20)).await;
         let shown = &ui.replica(spaces).value["sidebar"];
         if shown.is_array() {
@@ -393,6 +427,9 @@ async fn moves_not_taken_before_the_close_are_made_at_the_next_start() {
         let shown = &ui.replica(pinned).value["room_ids"];
         if let Some(shown) = shown.as_array() {
             assert!(shown.iter().any(|id| id == mine), "not pinned: {shown:?}");
+        }
+        if looks > 0 && ui.replica(pinned).value == pins(&[theirs, mine]) {
+            watch.all_shown();
         }
     }
     assert!(looks > 0, "the spaces were not shown");
