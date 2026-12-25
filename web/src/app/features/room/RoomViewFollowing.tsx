@@ -106,7 +106,12 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
     return (
       <>
         {latestEvent && open && (
-          <DrawerOrModal open requestClose={() => setOpen(false)} scope="following-read-receipts">
+          <DrawerOrModal
+            open
+            requestClose={() => setOpen(false)}
+            scope="following-read-receipts"
+            label="Seen by"
+          >
             <EventReaders
               roomId={roomId}
               focus={focus}

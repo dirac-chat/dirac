@@ -223,6 +223,12 @@ export class EditAborted extends Error {
   }
 }
 
+/** Fails as soon as the save is aborted, whatever it waits for. */
+const abortOf = (signal: AbortSignal): Promise<never> =>
+  new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new EditAborted()), { once: true });
+  });
+
 export type SaveEditOptions = {
   ownUserId: string;
   item: EventItem;
@@ -265,7 +271,10 @@ export const saveMessageEdit = async ({
   const target = item.inReplyTo;
   const previous = messageContent(item)?.['m.mentions'] as Mentions | undefined;
   if (target && target.event.t !== 'ready' && previous?.user_ids?.length) {
-    const replySender = await replySenderOf(item, fetchEvent).catch((error: unknown) => {
+    const replySender = await Promise.race([
+      replySenderOf(item, fetchEvent),
+      abortOf(signal),
+    ]).catch((error: unknown) => {
       if (signal.aborted) throw new EditAborted();
       throw error;
     });

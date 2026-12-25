@@ -157,7 +157,8 @@ function CompactedImageTile({
   };
 
   const handleTileContextMenu: MouseEventHandler<HTMLDivElement> = (evt) => {
-    if (isInteractivePressTarget(evt.target)) return;
+    // With Alt the browser's own menu opens, as on any message.
+    if (evt.altKey || isInteractivePressTarget(evt.target)) return;
     evt.preventDefault();
     evt.stopPropagation();
     setMenuAnchor({ x: evt.clientX, y: evt.clientY, width: 0, height: 0 });

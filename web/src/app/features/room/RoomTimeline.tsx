@@ -83,6 +83,7 @@ import {
   roomIdToReplyDraftAtomFamily,
 } from '../../state/room/roomInputDrafts';
 import {
+  CHANGED_MEANWHILE,
   changesMessage,
   focusOpenEdit,
   messageBoxOpened,
@@ -1036,6 +1037,8 @@ type RoomTimelineProps = {
   /** The `id` of the item being edited. */
   editId?: string;
   onEdit: (item?: EventItem, byItself?: boolean) => void;
+  /** The message being edited, as it is now. */
+  onEditedItem: (item: EventItem) => void;
   /** An edit left open waits to be gone on with in the view of this draft key, or none does. */
   onEditWaits: (draftId: string | undefined) => void;
   onHold: (scroll: HTMLElement) => void;
@@ -1061,6 +1064,7 @@ export function RoomTimeline({
   editor,
   editId,
   onEdit,
+  onEditedItem,
   onEditWaits,
   onHold,
   onReady,
@@ -3355,7 +3359,7 @@ export function RoomTimeline({
     (kept: IEditDraft, item: EventItem, byItself: boolean) => {
       renameEdit(store, viewDraftKey, kept, item);
       if (kept.before !== editedTextOf(item)) {
-        pushNotice('This message changed. Saving will replace the newer version with yours.');
+        pushNotice(CHANGED_MEANWHILE);
       }
       quietEditRef.current = byItself && eventId ? item.id : undefined;
       openedItselfRef.current = byItself;
@@ -3506,10 +3510,14 @@ export function RoomTimeline({
       (editEventId
         ? items.find((entry) => entry.kind === 'event' && entry.eventId === editEventId)
         : undefined);
-    if (edited?.kind !== 'event' || edited.body.t !== 'redacted') return;
+    if (edited?.kind !== 'event') return;
+    if (edited.body.t !== 'redacted') {
+      onEditedItem(edited);
+      return;
+    }
     deletedUntoldRef.current = true;
     onEdit(undefined);
-  }, [editId, items, onEdit, pushNotice]);
+  }, [editId, items, onEdit, onEditedItem, pushNotice]);
 
   // If the live page cannot reach the address, ask for a focused timeline.
   useEffect(() => {

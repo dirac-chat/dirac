@@ -195,6 +195,11 @@ export function RoomView({
       setEdit({ scope: editScope, item, showHidden, byItself }),
     [editScope, showHidden]
   );
+  // On a phone or tablet the message box edits this item. The rows have their own.
+  const refreshEditItem = useCallback((item: EventItem) => {
+    if (!mobileOrTablet()) return;
+    setEdit((now) => (now.item?.id === item.id && now.item !== item ? { ...now, item } : now));
+  }, []);
   const [editWaitsIn, setEditWaitsIn] = useState<string>();
   const continueEdit = useCallback(() => timelineRef.current?.continueEdit(), []);
   // On a phone or tablet the edit is in the message box. A key of an attached
@@ -432,6 +437,7 @@ export function RoomView({
                           editor={editor}
                           editId={edit.showHidden === showHidden ? editItem?.id : undefined}
                           onEdit={setEditItem}
+                          onEditedItem={refreshEditItem}
                           onEditWaits={setEditWaitsIn}
                           onHold={hold}
                           onReady={ready}

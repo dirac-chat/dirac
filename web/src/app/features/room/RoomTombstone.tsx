@@ -5,6 +5,7 @@ import { Box, Button, Spinner, Text, color } from 'folds';
 import * as css from './RoomTombstone.css';
 import { BreakWord, LineClamp3 } from '../../styles/Text.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { Announced } from '../../components/Announced';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
@@ -53,11 +54,13 @@ export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstone
         <Text size="T400" className={classNames(BreakWord, LineClamp3)} title={text}>
           {text || 'This room has been replaced and is no longer active.'}
         </Text>
-        {joinState.status === AsyncStatus.Error && (
-          <Text style={{ color: color.Critical.Main }} size="T200">
-            {(joinState.error as Error | undefined)?.message ?? 'Couldn’t join the new room.'}
-          </Text>
-        )}
+        <Announced>
+          {replacementRoom?.membership !== 'joined' && joinState.status === AsyncStatus.Error && (
+            <Text style={{ color: color.Critical.Main }} size="T200">
+              {(joinState.error as Error | undefined)?.message ?? 'Couldn’t join the new room.'}
+            </Text>
+          )}
+        </Announced>
       </Box>
       {replacementRoomId && (
         <Box shrink="No">

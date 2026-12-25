@@ -404,6 +404,118 @@ mainViewSuite((check) => {
     assert.equal(await page.getByText(CHANGED).count(), 0);
   });
 
+  /** The message is edited on another device of the user's. */
+  const changeElsewhere = (view, text, more = {}) =>
+    view.world('patch', HARBOR, '$pier', {
+      body: {
+        t: 'message',
+        eventType: 'm.room.message',
+        content: { msgtype: 'm.text', body: text, ...more },
+      },
+      edited: true,
+    });
+  const told = (view) => view.page.getByText(CHANGED);
+
+  check('a message changed while its edit is open is told of at once', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    // Nothing of its words changed: nothing is told.
+    await view.world('patch', HARBOR, '$pier', {
+      reactions: [{ key: '🌊', senders: [{ userId: '@ada:example.org', ts: 1 }] }],
+    });
+    await page.waitForTimeout(300);
+    assert.equal(await told(view).count(), 0);
+
+    await changeElsewhere(view, 'See you at the lighthouse');
+    await told(view).waitFor();
+    assert.equal(await told(view).count(), 1);
+    // The words and the caret stay, and nothing was sent.
+    await page.keyboard.type(' sharp');
+    await editing(view, `${PIER} at two sharp`);
+    assert.deepEqual(await edits(view), []);
+
+    // Each change is told of once, also over a visit elsewhere.
+    await told(view).waitFor({ state: 'detached' });
+    await go(view, 'Trail Notes');
+    await go(view, 'Harbor Plans');
+    await editing(view, `${PIER} at two sharp`);
+    await page.waitForTimeout(300);
+    assert.equal(await told(view).count(), 0);
+    await changeElsewhere(view, 'See you at the ferry');
+    await told(view).waitFor();
+
+    // Saving replaces it, and one's own edit is no news.
+    await told(view).waitFor({ state: 'detached' });
+    await enter(view);
+    await page.keyboard.press('Enter');
+    await view.sees(view.message(`${PIER} at two sharp (edited)`));
+    await editorOf(view).waitFor({ state: 'detached' });
+    await page.waitForTimeout(300);
+    assert.equal(await told(view).count(), 0);
+    assert.deepEqual(await edits(view), [['$pier', `${PIER} at two sharp`]]);
+  });
+
+  check('and before a save that was asked for already', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    // Whom it answers is looked up before it is saved.
+    const mentions = { 'm.mentions': { user_ids: ['@ada:example.org'] } };
+    await view.world('patch', HARBOR, '$pier', {
+      inReplyTo: { eventId: '$tides', event: { t: 'unavailable' } },
+    });
+    await changeElsewhere(view, PIER, mentions);
+    await view.world('hold', 'event.raw');
+    await view.act(`${PIER} (edited)`, 'Edit Message');
+    await eventually(() => wordsIn(editorOf(view)), PIER);
+    await page.keyboard.type(' at two');
+    await page.keyboard.press('Enter');
+    await eventually(async () => (await view.asked('event.raw')).length, 1);
+    await changeElsewhere(view, 'See you at the lighthouse', mentions);
+    await told(view).waitFor();
+    // One can write on at once, though the answer is still to come.
+    await editorOf(view).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' sharp');
+    await editing(view, `${PIER} at two sharp`);
+    await view.world('release', 'event.raw');
+    await page.waitForTimeout(400);
+    assert.deepEqual(await edits(view), []);
+    await editing(view, `${PIER} at two sharp`);
+    assert.equal(await page.getByText('Failed to save edit').count(), 0);
+    // Pressed again, knowing of it, it is saved.
+    await editorOf(view).click();
+    await page.keyboard.press('Enter');
+    await eventually(() => edits(view), [['$pier', `${PIER} at two sharp`]]);
+  });
+
+  check('and where the box was emptied to write it anew', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+    await eventually(() => wordsIn(editorOf(view)), '');
+    await changeElsewhere(view, 'See you at the lighthouse');
+    await told(view).waitFor();
+    await page.keyboard.type('Meet me at two');
+    await editing(view, 'Meet me at two');
+  });
+
+  check('on a phone it is told of in the same words', { at, phone: true }, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await startPhoneEdit(view, ' at two');
+    await changeElsewhere(view, 'See you at the lighthouse');
+    await told(view).waitFor();
+    await eventually(() => wordsIn(view.composer), `${PIER} at two`);
+    await told(view).waitFor({ state: 'detached' });
+    await view.button('Send').tap();
+    await view.page.getByText('Editing Message').waitFor({ state: 'detached' });
+    await view.page.waitForTimeout(300);
+    assert.equal(await told(view).count(), 0);
+    assert.deepEqual(await edits(view), [['$pier', `${PIER} at two`]]);
+  });
+
   const deleted = { body: { t: 'redacted' }, editable: false, canReply: false, reactions: [] };
   check('the words of a deleted message go into the message box', { at }, async (view) => {
     const { page } = view;

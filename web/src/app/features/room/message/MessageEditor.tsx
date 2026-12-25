@@ -91,6 +91,9 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const initializedKey = useRef<string>(undefined);
     const pushNotice = usePushNotice();
     const signIn = useSignIn();
+    const stopSave = useCallback(() => {
+      if (!handedOverRef.current) saveController.current?.abort();
+    }, []);
     const {
       keptText,
       changed,
@@ -102,6 +105,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
       item,
       editor,
       isMarkdown,
+      onChangedElsewhere: stopSave,
     });
     const handleCancel = useCallback(() => {
       if (handedOverRef.current) return;
@@ -390,13 +394,14 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                     <Text size="B300">Cancel</Text>
                   </Chip>
                   <Announced>
-                    {saveState.status === AsyncStatus.Error && (
-                      // The editor stays open on failure, so the text is safe —
-                      // this only makes the failure visible instead of silent.
-                      <Text size="T200" style={{ color: color.Critical.Main }}>
-                        Failed to save edit
-                      </Text>
-                    )}
+                    {saveState.status === AsyncStatus.Error &&
+                      !(saveState.error instanceof EditAborted) && (
+                        // The editor stays open on failure, so the text is safe —
+                        // this only makes the failure visible instead of silent.
+                        <Text size="T200" style={{ color: color.Critical.Main }}>
+                          Failed to save edit
+                        </Text>
+                      )}
                   </Announced>
                 </Box>
                 <Box gap="Inherit">

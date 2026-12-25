@@ -8,6 +8,7 @@ import { useAccount, useCommand } from '../../../backend/hooks';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
 import { memberNameWithId, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
+import { othersCount } from '../../utils/othersCount';
 
 const logDropError = (error: unknown) => {
   console.error('[RoomViewTyping] Failed to drop the typing status:', error);
@@ -122,7 +123,7 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
                 <Text as="span" size="Inherit" priority="300">
                   {' and '}
                 </Text>
-                <b>{typingNames.length - 3} others</b>
+                <b>{othersCount(typingNames.length - 3)}</b>
                 <Text as="span" size="Inherit" priority="300">
                   {' are typing...'}
                 </Text>

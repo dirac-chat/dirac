@@ -1121,7 +1121,8 @@ export const Message = as<'div', MessageProps>(
       replyInThread: canReplyInThread,
       edit: canEdit,
       hiddenContent: !!canToggleHiddenContent && !!onToggleHiddenContent && !!item.eventId,
-      pin: !!item.eventId && !!canPinEvent && !!onPinToggle,
+      // A deleted message can only be taken off the pinned ones.
+      pin: !!item.eventId && !!canPinEvent && !!onPinToggle && (!redacted || !!pinned),
       remove: !localEcho && !redacted && !!canDelete,
       report: !localEcho && !item.isOwn,
     });
@@ -1498,7 +1499,7 @@ export const Message = as<'div', MessageProps>(
                       focusTrapOptions={{
                         initialFocus: false,
                         returnFocusOnDeactivate: false,
-                        onDeactivate: () => setMenuAnchor(undefined),
+                        onDeactivate: closeMenu,
                         clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
                         allowOutsideClick: drawerAwareAllowOutsideClick,
                         isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
@@ -1875,7 +1876,7 @@ export const Event = as<'div', EventProps>(
                       focusTrapOptions={{
                         initialFocus: false,
                         returnFocusOnDeactivate: false,
-                        onDeactivate: () => setMenuAnchor(undefined),
+                        onDeactivate: closeMenu,
                         clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
                         allowOutsideClick: drawerAwareAllowOutsideClick,
                         isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
