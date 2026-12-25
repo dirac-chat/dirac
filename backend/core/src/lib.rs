@@ -618,11 +618,25 @@ impl Backend {
     /// account here has it, an error when that cannot be told now.
     #[cfg(not(target_family = "wasm"))]
     pub async fn account_of_push(&self, tag: &str) -> Result<Option<String>> {
-        let slot = self.inner.slot_of_tag(tag).await?.map(|(slot, _)| slot);
-        Ok(slot.and_then(|slot| {
-            let accounts = self.inner.app.accounts();
-            accounts.into_iter().find(|one| one.slot == slot)?.user_id
-        }))
+        let Some((slot, sign_in)) = self.inner.slot_of_tag(tag).await? else {
+            return Ok(None);
+        };
+        // A slot signed in anew without a pusher keeps the earlier tag.
+        let accounts = self.inner.app.accounts();
+        let now = accounts.iter().find(|one| one.slot == slot);
+        if now.is_some_and(|one| one.sign_in.as_ref().is_some_and(|now| *now != sign_in)) {
+            return Ok(None);
+        }
+        // Asked of the registry: an account being restored does not say yet
+        // who it is.
+        Ok(self.inner.app.user_of(&slot))
+    }
+
+    /// The push token the accounts' pushers carry, as it was given last, in
+    /// this run or an earlier one.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn push_token(&self) -> Option<SetPushTokenParams> {
+        self.inner.app.push_token()
     }
 
     /// Catches up the account of `tag`, whose oldest alerts the device's

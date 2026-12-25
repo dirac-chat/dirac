@@ -58,7 +58,7 @@ export async function appleMessage(device, { tag, room_id, event_id, unread, wak
   if (event_id !== undefined) {
     kind = {
       aps: {
-        alert: { 'loc-key': 'New message' },
+        alert: { 'loc-key': 'New message or invitation' },
         ...(!low && sound !== false && { sound: 'default' }),
         ...number,
         'thread-id': room_id,

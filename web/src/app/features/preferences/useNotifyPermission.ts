@@ -39,6 +39,8 @@ export const useNotifyPermission = () => {
   /** The kinds of notifications turned off in Android's settings. */
   const [blocked, setBlocked] = useState<string[]>([]);
 
+  const [noPushService, setNoPushService] = useState(false);
+
   const look = useCallback(async () => {
     if (who === 'page') setPermission(ofPage());
     // An unanswered question of the system's is no refusal: it asks by itself.
@@ -49,6 +51,7 @@ export const useNotifyPermission = () => {
     const state = await notificationState();
     setPermission(ofPhone(state));
     setBlocked((now) => (now.join() === state.blocked.join() ? now : state.blocked));
+    setNoPushService(state.noPushService === true);
   }, [who]);
 
   useEffect(() => {
@@ -68,11 +71,13 @@ export const useNotifyPermission = () => {
     if (notifiesNatively()) await requestNotificationPermission();
     else await window.Notification.requestPermission();
     await look();
-  }, [who, look]);
+  }, [look]);
 
   return {
     permission,
     blocked,
+    /** This copy of the app has no push service, whatever the user allows (iOS). */
+    noPushService,
     ask,
     /** Opens the system's own settings, where an app can. */
     openSystem: notifiesNatively() ? openNotificationSettings : undefined,

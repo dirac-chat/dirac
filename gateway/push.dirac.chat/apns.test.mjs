@@ -85,7 +85,7 @@ test('tells the phone of a message with the app’s own words, and names no pers
   });
   assert.deepEqual(body, {
     aps: {
-      alert: { 'loc-key': 'New message' },
+      alert: { 'loc-key': 'New message or invitation' },
       sound: 'default',
       badge: 2,
       'thread-id': event.room_id,
@@ -114,7 +114,7 @@ test('makes no sound for a message of low priority', async () => {
   await notify({ ...event, prio: 'low' });
   assert.equal(sent[0].headers['apns-priority'], '5');
   assert.equal(sent[0].body.aps.sound, undefined);
-  assert.deepEqual(sent[0].body.aps.alert, { 'loc-key': 'New message' });
+  assert.deepEqual(sent[0].body.aps.alert, { 'loc-key': 'New message or invitation' });
 });
 
 test('sets the number alone, and lets only that all is read take a waiting message’s place', async () => {

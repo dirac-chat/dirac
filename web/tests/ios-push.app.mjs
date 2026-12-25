@@ -89,14 +89,18 @@ const deliver = async (what, wanted) => {
   );
   return found;
 };
-const told = (eventId) => deliver('the push of a message', ({ payload }) => payload.event_id === eventId);
+const told = (eventId) =>
+  deliver('the push of a message', ({ payload }) => payload.event_id === eventId);
 
 const describe = async (element) =>
   it.session.command('GET', `/element/${element}/attribute/label`).catch(() => '');
 /** The notifications on the screen, as they read. */
 const banners = async () => Promise.all((await it.onScreen(BANNER)).map(describe));
 const bannerShows = () =>
-  eventually(async () => (await banners())[0], { ...PATIENCE, what: 'a notification on the screen' });
+  eventually(async () => (await banners())[0], {
+    ...PATIENCE,
+    what: 'a notification on the screen',
+  });
 
 /**
  * How many stacks of notifications iOS lists (an app's own are one): its
@@ -196,9 +200,11 @@ const run = async () => {
   await told(await friend.send(plans, 'a secret plan'));
   const over = await bannerShows();
   await shot('2-over-the-app');
-  assert.match(over, /New message/);
+  assert.match(over, /New message or invitation/);
   assert.doesNotMatch(over, /secret|Plans|Talk/);
-  console.log('ok: a push shows over the app without what it says, but not for the room in front, nor what does not notify');
+  console.log(
+    'ok: a push shows over the app without what it says, but not for the room in front, nor what does not notify'
+  );
 
   await it.native('pressButton', { name: 'home' });
   await sleep(8_000);
@@ -210,19 +216,27 @@ const run = async () => {
     async () => {
       const [icon] = await it.onScreen(ICON);
       const says =
-        icon && (await it.session.command('GET', `/element/${icon}/attribute/value`).catch(() => ''));
+        icon &&
+        (await it.session.command('GET', `/element/${icon}/attribute/value`).catch(() => ''));
       return /\b2\b/.test(says ?? '');
     },
     { ...PATIENCE, what: 'a 2 on the icon' }
   );
-  await eventually(async () => (await banners()).length === 0, { ...PATIENCE, what: 'the banner to go' });
+  await eventually(async () => (await banners()).length === 0, {
+    ...PATIENCE,
+    what: 'the banner to go',
+  });
   await told(await friend.send(plans, 'tap this'));
   await bannerShows();
   await it.session.click((await it.onScreen(BANNER))[0]);
   await it.toPage();
   const title = (name) =>
     eventually(
-      () => it.js(`return document.querySelector('[data-testid="room-title"]')?.innerText.trim() === arguments[0]`, name),
+      () =>
+        it.js(
+          `return document.querySelector('[data-testid="room-title"]')?.innerText.trim() === arguments[0]`,
+          name
+        ),
       { ...PATIENCE, what: `${name} open` }
     );
   await title('Plans');

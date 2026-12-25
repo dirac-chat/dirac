@@ -43,6 +43,8 @@ export type NativeNotificationState = {
   enabled: boolean;
   /** The channels the user turned off in the system's settings (Android). */
   blocked: string[];
+  /** This copy of the app has no push service, whatever the user allows (iOS). */
+  noPushService?: boolean;
 };
 
 export const notificationState = (): Promise<NativeNotificationState> =>

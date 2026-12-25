@@ -133,7 +133,7 @@ mod tests {
 
     fn message() -> Carried {
         carried(json!({
-            "aps": {"alert": {"loc-key": "New message"}, "content-available": 1},
+            "aps": {"alert": {"loc-key": "New message or invitation"}, "content-available": 1},
             "v": 1, "tag": "tag-1", "room_id": "!a:example.org", "event_id": "$1", "unread": 2,
         }))
     }

@@ -57,12 +57,23 @@ use crate::process;
 /// it.
 const PUSH_BUDGET: Duration = Duration::from_secs(22);
 
+/// When a push is answered at the latest, whatever still waits: iOS may end
+/// an app that has not answered in time.
+const ANSWERED_WITHIN: Duration = Duration::from_secs(26);
+
 /// How long a push that arrives while the app is on screen waits for its
 /// message to be judged before it shows.
 const JUDGED_WITHIN: Duration = Duration::from_secs(4);
 
+/// When it shows at the latest, whatever still waits.
+const SHOWN_AFTER: Duration = Duration::from_secs(8);
+
 /// How long a tap waits to learn whether its room is an invitation.
 const ROOM_KNOWN_WITHIN: Duration = Duration::from_secs(3);
+
+/// What iOS answers a copy that is not signed for Apple's push service
+/// ("no valid aps-environment entitlement string found for application").
+const NO_ENTITLEMENT: isize = 3000;
 
 /// iOS takes notifications away after it answered that it will.
 const TAKEN_AWAY_WITHIN: Duration = Duration::from_millis(300);
@@ -100,15 +111,24 @@ fn center() -> Retained<UNUserNotificationCenter> {
 struct Registration {
     /// None until iOS said.
     allowed: Option<bool>,
+    /// Whether an account is signed in; None until the backend said.
+    signed_in: Option<bool>,
+    /// Whether pushes were asked of iOS (or refused) last, in this run.
+    asked: Option<bool>,
     token: Option<String>,
     /// What the backend was given last.
     given: Option<SetPushTokenParams>,
+    /// iOS said that this copy is not signed for Apple's push service.
+    unsigned: bool,
 }
 
 static REGISTRATION: Mutex<Registration> = Mutex::new(Registration {
     allowed: None,
+    signed_in: None,
+    asked: None,
     token: None,
     given: None,
+    unsigned: false,
 });
 
 /// The app starts or is on its way back to the screen: the user may have
@@ -126,17 +146,42 @@ pub(crate) fn came_back() {
 /// Learns whether the app may notify, and asks Apple for its token if so.
 async fn look() -> Permission {
     let permission = permission().await;
-    let allowed = permission == Permission::Granted;
-    REGISTRATION.lock().unwrap().allowed = Some(allowed);
-    if allowed && app_id().is_some() {
+    {
+        let mut registration = REGISTRATION.lock().unwrap();
+        registration.allowed = Some(permission == Permission::Granted);
         // The token can change with a restore or an update of the system:
         // asked for at each start, as Apple wants it.
-        crate::ios::on_main(|main| {
-            UIApplication::sharedApplication(main).registerForRemoteNotifications();
-        });
+        registration.asked = None;
     }
     settings_changed().await;
     permission
+}
+
+/// Has iOS take pushes for the app, or none: at once when nothing is to
+/// show any more, also while the homeservers cannot be told.
+fn ask_for_pushes(enabled: bool) {
+    let wanted = {
+        let mut registration = REGISTRATION.lock().unwrap();
+        let Some(allowed) = registration.allowed else {
+            return;
+        };
+        let wanted = allowed && enabled && registration.signed_in != Some(false);
+        if registration.asked.replace(wanted) == Some(wanted) {
+            return;
+        }
+        if !wanted {
+            registration.token = None;
+        }
+        wanted
+    };
+    crate::ios::on_main(move |main| {
+        let app = UIApplication::sharedApplication(main);
+        if wanted {
+            app.registerForRemoteNotifications();
+        } else {
+            app.unregisterForRemoteNotifications();
+        }
+    });
 }
 
 /// Gives the backend the token for the accounts' pushers, or takes it away,
@@ -148,12 +193,33 @@ pub async fn settings_changed() {
         return;
     };
     let settings = notifier.settings();
+    ask_for_pushes(settings.enabled);
+    let Some(process) = process::current() else {
+        return;
+    };
+    let backend = match process.backend().await {
+        Ok(backend) => backend,
+        Err(error) => {
+            tracing::error!(%error, "the push token could not be set");
+            return;
+        }
+    };
+    // Until Apple gives this run its token, which it does not without a
+    // network, the one of an earlier run: what else changed holds at once.
+    let kept = backend
+        .push_token()
+        .filter(|kept| {
+            kept.platform == PushPlatform::Apns
+                && kept.app_id == app_id
+                && kept.sandbox == sandbox()
+        })
+        .and_then(|kept| kept.token);
     let params = {
         let registration = REGISTRATION.lock().unwrap();
         let token = match registration.allowed {
             None => return,
-            Some(true) if settings.enabled => match &registration.token {
-                Some(token) => Some(token.clone()),
+            Some(true) if settings.enabled => match registration.token.clone().or(kept) {
+                Some(token) => Some(token),
                 // On its way.
                 None => return,
             },
@@ -172,19 +238,11 @@ pub async fn settings_changed() {
     if REGISTRATION.lock().unwrap().given.as_ref() == Some(&params) {
         return;
     }
-    let Some(process) = process::current() else {
-        return;
-    };
-    let set = match process.backend().await {
-        Ok(backend) => backend
-            .set_push_token(params.clone())
-            .await
-            .map_err(|error| error.message),
-        Err(error) => Err(error),
-    };
-    match set {
+    match backend.set_push_token(params.clone()).await {
         Ok(()) => REGISTRATION.lock().unwrap().given = Some(params),
-        Err(error) => tracing::error!(%error, "the push token could not be set"),
+        Err(error) => {
+            tracing::error!(error = %error.message, "the push token could not be set");
+        }
     }
 }
 
@@ -234,6 +292,9 @@ pub struct State {
     permission: Permission,
     enabled: bool,
     blocked: Vec<String>,
+    /// This copy cannot be pushed to, whatever the user allows: its
+    /// signature or its bundle ID does not give it Apple's push service.
+    no_push_service: bool,
 }
 
 pub async fn state() -> State {
@@ -247,6 +308,7 @@ pub async fn state() -> State {
         permission,
         enabled: permission != Permission::Denied,
         blocked: Vec::new(),
+        no_push_service: app_id().is_none() || REGISTRATION.lock().unwrap().unsigned,
     }
 }
 
@@ -526,12 +588,16 @@ define_class!(
             tauri::async_runtime::spawn(async move {
                 let answer = answer;
                 let mut options = UNNotificationPresentationOptions::empty();
-                if shows_over_the_app(&carried).await {
+                let shows = tokio::time::timeout(SHOWN_AFTER, shows_over_the_app(&carried));
+                if shows.await.unwrap_or(true) {
                     options = UNNotificationPresentationOptions::Banner
                         | UNNotificationPresentationOptions::List
                         | UNNotificationPresentationOptions::Sound;
                 }
-                answer.0.call((options,));
+                crate::ios::on_main(move |_| {
+                    let answer = answer;
+                    answer.0.call((options,));
+                });
             });
         }
 
@@ -588,7 +654,11 @@ fn hear_pushes() {
     extern "C-unwind" fn registered(_: &AnyObject, _: Sel, _app: &UIApplication, token: &NSData) {
         let token = apns::token_text(&token.to_vec());
         tracing::info!("Apple gave the app a push token");
-        REGISTRATION.lock().unwrap().token = Some(token);
+        {
+            let mut registration = REGISTRATION.lock().unwrap();
+            registration.token = Some(token);
+            registration.unsigned = false;
+        }
         tauri::async_runtime::spawn(settings_changed());
     }
 
@@ -596,6 +666,10 @@ fn hear_pushes() {
         // An earlier token goes on: one that is no longer good is taken off
         // the homeserver by the gateway.
         tracing::warn!(%error, "Apple gave the app no push token");
+        // Any other refusal, as without a network, may be over next time.
+        if error.code() == NO_ENTITLEMENT {
+            REGISTRATION.lock().unwrap().unsigned = true;
+        }
     }
 
     extern "C-unwind" fn received(
@@ -609,12 +683,16 @@ fn hear_pushes() {
         let answer = Answer(answer.copy());
         tauri::async_runtime::spawn(async move {
             let answer = answer;
-            let result = if woken(carried).await {
+            let new = tokio::time::timeout(ANSWERED_WITHIN, woken(carried)).await;
+            let result = if new.unwrap_or(false) {
                 UIBackgroundFetchResult::NewData
             } else {
                 UIBackgroundFetchResult::Failed
             };
-            answer.0.call((result,));
+            crate::ios::on_main(move |_| {
+                let answer = answer;
+                answer.0.call((result,));
+            });
         });
     }
 
@@ -772,6 +850,12 @@ impl Output for Ios {
 
     fn shows_pushes(&self) -> bool {
         true
+    }
+
+    fn signed_in(&self, any: bool) {
+        if REGISTRATION.lock().unwrap().signed_in.replace(any) != Some(any) {
+            tauri::async_runtime::spawn(settings_changed());
+        }
     }
 
     fn badge(&self, count: u32) {

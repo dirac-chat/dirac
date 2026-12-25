@@ -3,6 +3,7 @@ import type { AccountSummary, PushState as Push } from '../../../../backend/prot
 import { useStreamValue } from '../../../../backend/hooks';
 import { timeDateAndTime } from '../../../utils/time';
 import { Row, StateIcon } from '../rows';
+import { notifier } from '../../../host/ways';
 import { useSetting } from '../../../state/preferences';
 
 const TITLES: Record<Push['pusher'], string> = {
@@ -12,8 +13,16 @@ const TITLES: Record<Push['pusher'], string> = {
   noToken: 'Messages arrive only while Dirac runs',
 };
 
+const NO_APPLE_PUSH = 'This copy of Dirac can’t use Apple’s push notification service.';
+
+type PushStateProps = {
+  who: AccountSummary;
+  /** This copy of the app cannot be pushed to (iOS). */
+  noPushService: boolean;
+};
+
 /** Whether the account's homeserver wakes this phone, and when it last did. */
-export function PushState({ who }: { who: AccountSummary }) {
+export function PushState({ who, noPushService }: PushStateProps) {
   const push = useStreamValue('push', {}, who.account);
   const [dateFormat] = useSetting('dateFormat');
   const [hour24Clock] = useSetting('clock24');
@@ -25,7 +34,10 @@ export function PushState({ who }: { who: AccountSummary }) {
       push.error ? `: ${push.error.message}` : ''
     }.`;
   } else if (push.pusher === 'noToken') {
-    note = 'This phone has no push service that Dirac can use.';
+    // On an iPhone or iPad also while Apple's answer is on its way, or while
+    // notifications are off for the account or for Dirac, which other rows say.
+    if (notifier() !== 'ios') note = 'This phone has no push service that Dirac can use.';
+    else if (noPushService) note = NO_APPLE_PUSH;
   } else if (push.lastPushAt) {
     note = `Last one: ${timeDateAndTime(push.lastPushAt, dateFormat, hour24Clock, zone)}`;
   }

@@ -87,7 +87,10 @@ const PUSHKEY_MAX: usize = 512;
 /// The path a push gateway's URL must have (the Push Gateway API).
 const NOTIFY_PATH: &str = "/_matrix/push/v1/notify";
 
-use crate::push::{app_ids, overrides_allowed};
+use crate::{
+    app::pending_key,
+    push::{app_ids, overrides_allowed},
+};
 
 impl Target {
     /// What `push.setToken` asks for, checked: None when the device has no
@@ -159,13 +162,9 @@ impl Target {
         accounts: &[AccountSummary],
         slot: &str,
     ) -> Option<Self> {
-        let notifies = |one: &AccountSummary| {
-            let quiet = one
-                .user_id
-                .as_ref()
-                .is_some_and(|id| token.quiet.contains(id));
-            !quiet
-        };
+        // By `account`, which is the user's ID also while the account is
+        // being restored, when `user_id` is not known yet.
+        let notifies = |one: &AccountSummary| !token.quiet.contains(&one.account);
         if accounts
             .iter()
             .any(|one| one.slot == slot && !notifies(one))
@@ -174,7 +173,8 @@ impl Target {
         }
         let others = accounts
             .iter()
-            .filter(|one| one.slot != slot && one.user_id.is_some() && one.cleaning.is_none())
+            .filter(|one| one.slot != slot && one.cleaning.is_none())
+            .filter(|one| one.account != pending_key(&one.slot))
             .any(notifies);
         let mut target = Self::restored(token)?;
         if let Some(apns) = &mut target.apns {
@@ -761,6 +761,56 @@ mod tests {
         );
         apns.quiet = vec!["@ana:example.org".to_owned()];
         assert_eq!(said(&apns, &two), None);
+    }
+
+    /// Whose a push is, is known before the account's session is read: its
+    /// notifications would else count as nobody's and go.
+    #[tokio::test]
+    async fn a_push_has_its_account_before_that_is_restored() {
+        let dir = std::env::temp_dir().join(format!("dirac-push-{}", crate::util::random_id()));
+        let host = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let registry = serde_json::json!({ "accounts": [
+            { "slot": "one", "user_id": "@ana:example.org", "attempt": "login-1" },
+            { "slot": "two", "user_id": "@bo:example.org", "attempt": "login-3" },
+        ]});
+        host.save("registry", &registry.to_string()).await.unwrap();
+        // The second slot was signed in anew since its tag was made.
+        for (slot, sign_in) in [("one", "login-1"), ("two", "login-2")] {
+            let record = serde_json::json!({ "signIn": sign_in, "tag": format!("tag-{slot}") });
+            let key = super::record_key(slot);
+            host.save(&key, &record.to_string()).await.unwrap();
+        }
+        let backend = crate::Backend::start_with_background(host.clone(), true)
+            .await
+            .unwrap();
+        let nameless = async {
+            loop {
+                let accounts = backend.inner.app.accounts();
+                if accounts.iter().all(|one| one.user_id.is_none()) {
+                    break accounts;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let accounts = tokio::time::timeout(Duration::from_secs(5), nameless)
+            .await
+            .unwrap();
+        let ana = backend.account_of_push("tag-one").await.unwrap();
+        assert_eq!(ana.as_deref(), Some("@ana:example.org"));
+        assert_eq!(backend.account_of_push("tag-two").await.unwrap(), None);
+        assert_eq!(backend.account_of_push("tag-3").await.unwrap(), None);
+
+        // Nor does an account that stays quiet have a pusher until then, or
+        // the other one take the icon's number for its own.
+        let mut token = params(Some("token-1"), None);
+        token.platform = PushPlatform::Apns;
+        token.app_id = "chat.dirac.dev.ios".to_owned();
+        let of_ana = Target::of_account(&token, &accounts, "one").unwrap();
+        assert!(!of_ana.apns.unwrap().badge);
+        token.quiet = vec!["@ana:example.org".to_owned()];
+        assert_eq!(Target::of_account(&token, &accounts, "one"), None);
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -515,6 +515,8 @@ pub trait Output: Send + Sync + 'static {
     fn shows_pushes(&self) -> bool {
         false
     }
+    /// Whether any account is signed in, whenever the backend says (iOS).
+    fn signed_in(&self, _any: bool) {}
     /// Puts the number on the app's icon (iOS); none for zero.
     fn badge(&self, _count: u32) {}
     /// Takes what messages say out of every notification shown, as the user
@@ -1804,6 +1806,8 @@ impl Notifier {
             }
         }
         self.show_count();
+        let any = !self.state.lock().unwrap().slots.is_empty();
+        self.output.signed_in(any);
         if self.trigger == Trigger::Native
             && let Some(accounts) = signed_in
         {
