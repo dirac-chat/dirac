@@ -11,7 +11,11 @@ use dirac_protocol::{
     BackendError, ErrorCode,
     rooms::{MarkRoomReadParams, MarkRoomsReadParams, SpaceChild, SpaceNode},
 };
-use futures_util::{StreamExt, future::join_all, join, stream};
+use futures_util::{
+    StreamExt,
+    future::{Either, join_all},
+    join, stream,
+};
 use matrix_sdk::{
     HttpError, Room, RoomState, SendOutsideWasm,
     deserialized_responses::RawAnySyncOrStrippedState,
@@ -404,18 +408,37 @@ impl Active {
         };
         let late = further.is_err();
         let up_to = further.ok().flatten().unwrap_or_else(|| target.clone());
-        if !self.read_goes_back(room, &turn, &up_to).await {
-            self.reading_here(room.room_id(), &up_to).await;
-            write_markers(room, up_to.clone(), private, writes).await?;
-            *turn = Some(up_to);
-        }
-        if let Some(here) = here {
-            here.taken();
-        }
-        drop(turn);
+        let writing = Box::pin(async move {
+            if !self.read_goes_back(room, &turn, &up_to).await {
+                self.reading_here(room.room_id(), &up_to).await;
+                write_markers(room, up_to.clone(), private, writes).await?;
+                *turn = Some(up_to);
+            }
+            if let Some(here) = here {
+                here.taken();
+            }
+            Ok::<_, BackendError>(())
+        });
+        // The placing goes on meanwhile: left alone, it could keep the store's
+        // connection from the whole account until the homeserver answered.
+        let further = if late {
+            match futures_util::future::select(writing, placing).await {
+                Either::Left((written, placing)) => {
+                    written?;
+                    placing.await
+                }
+                Either::Right((further, writing)) => {
+                    writing.await?;
+                    further
+                }
+            }
+        } else {
+            writing.await?;
+            None
+        };
         // Another device had read further after all: a homeserver that let
         // this read replace that one gets it back.
-        if late && let Some(further) = placing.await {
+        if let Some(further) = further {
             let mut turn = self.read_turn(room.room_id()).await;
             if !self.read_goes_back(room, &turn, &further).await {
                 write_markers(room, further.clone(), private, writes).await?;
