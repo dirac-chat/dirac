@@ -211,13 +211,40 @@ test('a refused device that is switched on again is asked for, and off if refuse
   assert.deepEqual(shown(), [true, false]);
 });
 
-test("a refusal after EC's own shortcut is shown too", () => {
-  const { control, report, press, shown } = setup(false, false);
+test("a refusal after EC's own shortcut, of which EC reports nothing, is told too", () => {
+  const { control, sent, press, shown } = setup(false, false);
   press('m');
-  report(true, false);
-  assert.deepEqual(shown(), [true, false]);
   control.onCaptureAnswer({ audio: 'blocked' });
   assert.deepEqual(shown(), [false, false]);
+  assert.deepEqual(control.refusedDevices, { audio: 'blocked' });
+  assert.deepEqual(sent, [{ audio_enabled: false }]);
+  // The next frame asks for it again.
+  assert.equal(control.mediaChoices().microphone, true);
+
+  // One of the other device was not asked for with that key.
+  control.onCaptureAnswer({ video: 'blocked' });
+  assert.deepEqual(control.refusedDevices, { audio: 'blocked' });
+});
+
+test('what was dismissed stays so in the next frame until the user asks again', () => {
+  const { control } = setup(true, true);
+  control.onCaptureAnswer({ audio: 'given', video: 'blocked' });
+  control.dismissRefusedDevices();
+  assert.deepEqual(control.dismissedDevices(), ['video']);
+
+  const call = { send: async () => ({}) };
+  const iframe = { contentDocument: null, contentWindow: null } as unknown as HTMLIFrameElement;
+  const next = new CallControl(
+    new CallControlState(true, true, true),
+    call,
+    iframe,
+    control.dismissedDevices()
+  );
+  next.onCaptureAnswer({ audio: 'given', video: 'blocked' });
+  assert.deepEqual(next.refusedDevices, {});
+  next.toggleVideo();
+  next.onCaptureAnswer({ video: 'blocked' });
+  assert.deepEqual(next.refusedDevices, { video: 'blocked' });
 });
 
 test('the next frame asks again for what this one was refused', () => {

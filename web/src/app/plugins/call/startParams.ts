@@ -42,8 +42,12 @@ export const startRefusal = (
 
 /** The same start again, with what the user chose for the media in `embed` by now. */
 export const mediaParams =
-  (embed: Pick<CallEmbed, 'mediaChoices'>) =>
-  (params: CallStartParams): CallStartParams => ({ ...params, pref: embed.mediaChoices() });
+  (embed: Pick<CallEmbed, 'mediaChoices' | 'dismissedDevices'>) =>
+  (params: CallStartParams): CallStartParams => ({
+    ...params,
+    pref: embed.mediaChoices(),
+    dismissed: embed.dismissedDevices(),
+  });
 
 /**
  * The parameters of a new embed for the call `embed` runs, with the user's media choices by
@@ -51,9 +55,8 @@ export const mediaParams =
  * it would not ring the other person of a direct chat.
  */
 export const reconnectParams =
-  (embed: Pick<CallEmbed, 'mediaChoices' | 'connected'> | undefined) =>
+  (embed: Pick<CallEmbed, 'mediaChoices' | 'dismissedDevices' | 'connected'> | undefined) =>
   (params: CallStartParams): CallStartParams => ({
-    ...params,
+    ...(embed ? mediaParams(embed)(params) : params),
     ongoing: params.ongoing || embed?.connected === true,
-    pref: embed ? embed.mediaChoices() : params.pref,
   });

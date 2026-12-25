@@ -20,7 +20,7 @@ import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { CallBridge, WidgetActionEvent, WidgetMessage } from './CallBridge';
-import { followFrameDevices } from './frameDevices';
+import { followFrameDevices, type CapturedDevice } from './frameDevices';
 import { FrameJoins } from './FrameJoins';
 
 /** The widget's ID; the bridge and the driver only take messages that carry it. */
@@ -44,6 +44,8 @@ export type CallEmbedOptions = {
   theme: ElementCallThemeKind;
   container: HTMLElement;
   initialControlState?: CallControlState;
+  /** The devices whose refusal the user dismissed in an earlier frame of this call. */
+  dismissed?: readonly CapturedDevice[];
   /** The ring the call answers, if it answers one. */
   answering?: RingRef;
   /** The press of Answer the call comes from, if it answers a ring. */
@@ -215,6 +217,7 @@ export class CallEmbed {
     theme,
     container,
     initialControlState,
+    dismissed,
     answering,
     launch,
   }: CallEmbedOptions) {
@@ -256,7 +259,7 @@ export class CallEmbed {
 
     const controlState = initialControlState ?? new CallControlState(true, false, true);
     this.capture = callCapture();
-    this.control = new CallControl(controlState, this.call, iframe);
+    this.control = new CallControl(controlState, this.call, iframe, dismissed);
     const permission = new AbortController();
     this.disposables.push(() => permission.abort());
     this.permissionReady = this.capture.ready.then(() =>
@@ -458,6 +461,11 @@ export class CallEmbed {
   /** What the user chose for the call's media, for a new frame to start with. */
   public mediaChoices(): { microphone: boolean; video: boolean; sound: boolean } {
     return this.control.mediaChoices();
+  }
+
+  /** The devices whose refusal the user dismissed, for a new frame to start with. */
+  public dismissedDevices(): CapturedDevice[] {
+    return this.control.dismissedDevices();
   }
 
   /** The driver could not start the call (the stream ended before the widget was ready). */

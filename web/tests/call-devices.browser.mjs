@@ -234,6 +234,8 @@ const inCall = async (refused, act) => {
           [...listeners].forEach((listener) => listener.call(track, new Event('ended')));
         })
     );
+  /** A key pressed in the call itself, which has shortcuts of its own. */
+  const key = (name) => frameOf(page).locator('body').press(name, PATIENCE);
   const notice = page.getByTestId('refused-devices');
   /** The user is told `text`, or nothing. */
   const tells = async (text) => {
@@ -266,7 +268,7 @@ const inCall = async (refused, act) => {
     if (shots) await page.screenshot({ path: `${shots}/call-devices-wide.png` });
   };
   try {
-    await act({ is, press, refuse, takeAway, tells, dismiss, onPhone });
+    await act({ is, press, key, refuse, takeAway, tells, dismiss, onPhone });
   } catch (error) {
     if (shots)
       await page.screenshot({
@@ -284,7 +286,9 @@ const inCall = async (refused, act) => {
 };
 
 let failed = false;
+const only = process.env.CALL_TEST_ONLY;
 const check = async (what, refused, act) => {
+  if (only && !what.includes(only)) return;
   try {
     await inCall(refused, act);
     console.log(`ok  ${what}`);
@@ -325,9 +329,14 @@ await check('the microphone refused: it shows as off', { audio: NO }, async (cal
   await call.is(false, true, 'the camera alone');
   await call.press('Turn On Microphone');
   await call.is(false, true, 'refused again');
+  await call.dismiss();
+  await call.key('m');
+  await call.tells('Microphone blocked.');
+  await call.is(false, true, 'refused after the shortcut');
   await call.refuse({});
-  await call.press('Turn On Microphone');
+  await call.key('m');
   await call.is(true, true, 'allowed now');
+  await call.tells(undefined);
 });
 
 await check('both refused: neither shows as on', { audio: NO, video: NO }, async (call) => {

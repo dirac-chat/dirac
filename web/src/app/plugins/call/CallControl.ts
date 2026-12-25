@@ -133,8 +133,17 @@ export class CallControl extends EventEmitter implements CallControlState {
     return gridButton ?? undefined;
   }
 
-  constructor(state: CallControlState, call: Pick<CallBridge, 'send'>, iframe: HTMLIFrameElement) {
+  constructor(
+    state: CallControlState,
+    call: Pick<CallBridge, 'send'>,
+    iframe: HTMLIFrameElement,
+    dismissed: readonly MediaDevice[] = []
+  ) {
     super();
+
+    dismissed.forEach((device) => {
+      this.dismissed[device] = true;
+    });
 
     this.state = state;
     this.desiredMedia = { audio: state.microphone, video: state.video };
@@ -174,6 +183,13 @@ export class CallControl extends EventEmitter implements CallControlState {
       video: this.refused.video || (this.video && this.desiredMedia.video),
       sound: this.sound,
     };
+  }
+
+  /** The devices whose refusal the user dismissed, for a new frame of the call to start with. */
+  public dismissedDevices(): MediaDevice[] {
+    return (Object.keys(this.dismissed) as MediaDevice[]).filter(
+      (device) => this.dismissed[device]
+    );
   }
 
   public get screenshare(): boolean {
@@ -314,7 +330,9 @@ export class CallControl extends EventEmitter implements CallControlState {
         this.tell(device, undefined);
         return false;
       }
-      if (!this.desiredMedia[device]) return false;
+      // After EC's own shortcut the user wants it before EC says so: EC reports a device on
+      // only once it has it.
+      if (!this.desiredMedia[device] && !this.justPressed(device)) return false;
       this.refused[device] = true;
       this.tell(device, answer);
       // A report that it is on, which the user's key press announced, is no longer true.
@@ -366,6 +384,11 @@ export class CallControl extends EventEmitter implements CallControlState {
     this.told = told;
   }
 
+  /** Whether the user pressed an EC shortcut for the device that EC has not answered yet. */
+  private justPressed(device: MediaDevice): boolean {
+    return Date.now() - this.userInputAt[device] < USER_INPUT_WINDOW_MS;
+  }
+
   /** The user asks for a device, or does without: what they dismissed about it is over. */
   private onUserChoice(device: MediaDevice) {
     this.refused[device] = false;
@@ -387,7 +410,7 @@ export class CallControl extends EventEmitter implements CallControlState {
   ): { shown: boolean; revert: boolean } {
     if (reported === undefined || reported === shown) return { shown, revert: false };
 
-    const byUser = Date.now() - this.userInputAt[device] < USER_INPUT_WINDOW_MS;
+    const byUser = this.justPressed(device);
     this.userInputAt[device] = 0;
     if (byUser || reported === this.desiredMedia[device]) {
       this.desiredMedia[device] = reported;

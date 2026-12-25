@@ -18,6 +18,9 @@ const UNASKED_MS = 300;
 const errorName = (error: unknown): string =>
   typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : '';
 
+/** No device fits the request, as when a chosen one was unplugged: it says nothing of the others. */
+const asksForAnother = (error: unknown): boolean => errorName(error) === 'OverconstrainedError';
+
 const answerTo = (error: unknown): CaptureAnswer =>
   ['NotAllowedError', 'SecurityError'].includes(errorName(error)) ? 'blocked' : 'unavailable';
 
@@ -26,7 +29,8 @@ const answerTo = (error: unknown): CaptureAnswer =>
  *
  * Element Call goes on showing a device as on that it was refused, so `onAnswer` tells, after
  * each request, what it came to for each device. Of a device that is not there it tells nothing:
- * Element Call sees that by itself, and switches it on again when it is back.
+ * Element Call sees that by itself, and switches it on again when it is back. Nor of a chosen one
+ * that is gone: the call then asks for any other itself, and that request is the one that counts.
  *
  * It asks for both at once when a call starts with both, and gets neither if one of them is
  * refused: the microphone would be silent for want of a camera. The other is then asked for
@@ -56,6 +60,7 @@ export const followFrameDevices = (
       onAnswer(Object.fromEntries(wanted.map((device) => [device, 'given'])));
       return stream;
     } catch (error) {
+      if (asksForAnother(error)) throw error;
       const errors = new Map<CapturedDevice, unknown>(wanted.map((device) => [device, error]));
       const mayAskAlone =
         wanted.length > 1 &&
@@ -77,7 +82,10 @@ export const followFrameDevices = (
       onAnswer(
         Object.fromEntries(
           wanted
-            .filter((device) => errorName(errors.get(device)) !== 'NotFoundError')
+            .filter((device) => {
+              const reason = errors.get(device);
+              return errorName(reason) !== 'NotFoundError' && !asksForAnother(reason);
+            })
             .map((device) => [device, errors.has(device) ? answerTo(errors.get(device)) : 'given'])
         )
       );
