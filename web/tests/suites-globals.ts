@@ -97,6 +97,8 @@ declare global {
       index?: number
     ) => Touch;
     touchList: (touches: Touch[]) => Touch[];
+    /** `main-view-rail`: the spaces in every order they stood in. */
+    ordersSeen: string[];
     /** The emoji board suite's: what the line at the bottom of the board shows. */
     shownLine: () => string | undefined;
     /** And after how many ms a button at its side said its name. */

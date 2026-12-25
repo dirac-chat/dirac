@@ -22,10 +22,7 @@ export const SHEET_MODULES = {
   'src/app/features/person-card/PersonCardRenderer.tsx':
     'a card beside what opened it, or a sheet (useMenuInDrawer)',
   'src/app/features/room/RoomInputAddButton.tsx': "a menu there is only in a phone's width",
-  'src/app/pages/client/sidebar/CreateTab.tsx': 'a menu of the rail (useMenuInDrawer)',
-  'src/app/pages/client/sidebar/HomeTab.tsx': 'a menu of the rail (useMenuInDrawer)',
   'src/app/pages/client/sidebar/OtherAccountTiles.tsx': 'a menu of the rail (useMenuInDrawer)',
-  'src/app/pages/client/sidebar/SpaceTabs.tsx': 'a menu of the rail (useMenuInDrawer)',
 };
 
 export const sheetGuardConfig = {

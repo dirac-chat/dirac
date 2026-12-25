@@ -2,17 +2,7 @@ import { WritableAtom } from 'jotai';
 import { getLocalStorageItem, setLocalStorageItem } from './utils/atomWithLocalStorage';
 import { makeLocalStorageSetAtom } from './utils/localStorageSetAtom';
 
-const OPENED_SIDEBAR_FOLDER = 'openedSidebarFolder';
-
-type OpenedSidebarFolderAction =
-  | {
-      type: 'PUT';
-      id: string;
-    }
-  | {
-      type: 'DELETE';
-      id: string;
-    };
+type OpenedSidebarFolderAction = { type: 'PUT' | 'DELETE'; id: string };
 
 export type OpenedSidebarFolderAtom = WritableAtom<
   Set<string>,
@@ -20,17 +10,19 @@ export type OpenedSidebarFolderAtom = WritableAtom<
   undefined
 >;
 
-export const makeOpenedSidebarFolderAtom = (userId: string): OpenedSidebarFolderAtom =>
-  makeLocalStorageSetAtom<OpenedSidebarFolderAction>(
-    `${OPENED_SIDEBAR_FOLDER}${userId}`,
-    (action) => action.id
-  );
+const keyOf = (account: string): string => `openedSidebarFolder${account}`;
 
-/** The folders an account has open on the rail, as its own client stored them. */
-export const readOpenedSidebarFolders = (userId: string): Set<string> =>
-  new Set(getLocalStorageItem<string[]>(`${OPENED_SIDEBAR_FOLDER}${userId}`, []));
+/** The folders of the rail the account has open on this device, by ID. */
+export const makeOpenedSidebarFolderAtom = (account: string): OpenedSidebarFolderAtom =>
+  makeLocalStorageSetAtom<OpenedSidebarFolderAction>(keyOf(account), ({ id }) => id);
 
-/** Stores the open folders of an account that is not the open one. */
-export const writeOpenedSidebarFolders = (userId: string, opened: ReadonlySet<string>): void => {
-  setLocalStorageItem(`${OPENED_SIDEBAR_FOLDER}${userId}`, Array.from(opened));
+/** The same, for an account that is not the open one. */
+export const readOpenedSidebarFolders = (account: string): Set<string> =>
+  new Set(getLocalStorageItem<string[]>(keyOf(account), []));
+
+export const writeOpenedSidebarFolders = (
+  account: string,
+  folderIds: ReadonlySet<string>
+): void => {
+  setLocalStorageItem(keyOf(account), [...folderIds]);
 };

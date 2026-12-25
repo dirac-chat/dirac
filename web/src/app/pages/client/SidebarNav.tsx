@@ -1,84 +1,71 @@
-import React, { useLayoutEffect, useRef } from 'react';
-import { Box, Scroll } from 'folds';
-
+import React, { RefObject, useLayoutEffect, useRef } from 'react';
 import { Sidebar } from '../../components/sidebar';
+import { SidebarScroll } from '../../components/sidebar/Sidebar.css';
 import { AccountRail } from './sidebar/AccountRail';
-import { RailTools } from './sidebar/RailTools';
 import { ChristmasTab } from './sidebar/ChristmasTab';
+import { RailTools } from './sidebar/RailTools';
+
+// Each account's client brings a rail of its own: it goes on where the one
+// before it was scrolled to.
+let scrolledTo = 0;
+
+/** How long a new rail may take to be as long as the one before it. */
+const SETTLES_MS = 1000;
+const BY_THE_USER = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
 
 /**
- * The rail: Settings at its top (with the update tile when there is a new
- * version), fixed, and under it one group per signed-in account (its avatar,
- * which opens its Home, its spaces and its add button) and Add Account,
- * scrolling down to the rail's bottom edge.
+ * Opens the rail where the last one was. What still comes into it, or a focus
+ * that goes there, does not move it either; the user does.
  */
-// Where the rail was scrolled to. The rail is mounted afresh with each
-// account's client, and a switch of account must not move it.
-let railScrollTop = 0;
-
-/**
- * Keeps the rail where the user scrolled it across its remounts: the saved
- * place is put back before the first paint, and for a moment after it any
- * scrolling the user did not do (the content settling, focus moving into
- * the rail) is put back too, in the scroll and resize handlers, which run
- * before the paint. The place is recorded as the user scrolls and as the
- * rail goes.
- */
-const useKeptRailScroll = (scrollRef: React.RefObject<HTMLDivElement | null>) => {
+const useSamePlace = (
+  scrollRef: RefObject<HTMLElement | null>,
+  contentRef: RefObject<HTMLElement | null>
+) => {
   useLayoutEffect(() => {
-    const scroll = scrollRef.current;
-    if (!scroll) return undefined;
-    const target = railScrollTop;
-    // For the browser suites: where this rail was put back to.
-    scroll.dataset.keptTop = String(target);
-    let holding = true;
-    const apply = () => {
-      if (holding && Math.abs(scroll.scrollTop - target) >= 1) scroll.scrollTop = target;
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    if (!scroller || !content) return undefined;
+    const opensAt = scrolledTo;
+    // The browser suites read where it is to stand.
+    scroller.dataset.keptTop = `${opensAt}`;
+    let settled = false;
+    const settle = () => {
+      settled = true;
     };
-    apply();
-    const resize = new ResizeObserver(apply);
-    resize.observe(scroll);
-    Array.from(scroll.children).forEach((child) => resize.observe(child));
-    // Every frame of the hold too: animation frames run before the paint.
-    let frame = window.requestAnimationFrame(function hold() {
-      apply();
-      if (holding) frame = window.requestAnimationFrame(hold);
-    });
-    const release = () => {
-      holding = false;
+    // Both are told of a change before it is painted.
+    const onChange = () => {
+      if (settled) scrolledTo = scroller.scrollTop;
+      else if (Math.abs(scroller.scrollTop - opensAt) >= 1) scroller.scrollTop = opensAt;
     };
-    const onScroll = () => {
-      if (holding) apply();
-      else railScrollTop = scroll.scrollTop;
-    };
-    const timer = window.setTimeout(release, 1000);
-    const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
-    userEvents.forEach((name) => scroll.addEventListener(name, release, { passive: true }));
-    scroll.addEventListener('scroll', onScroll, { passive: true });
+    const sizes = new ResizeObserver(onChange);
+    [scroller, content].forEach((one) => sizes.observe(one));
+    const listening = new AbortController();
+    const options = { signal: listening.signal, passive: true };
+    scroller.addEventListener('scroll', onChange, options);
+    BY_THE_USER.forEach((name) => scroller.addEventListener(name, settle, options));
+    const timer = window.setTimeout(settle, SETTLES_MS);
+    onChange();
     return () => {
-      // Where it is shown as it goes: the next rail opens there.
-      if (scroll.isConnected) railScrollTop = scroll.scrollTop;
+      if (scroller.isConnected) scrolledTo = scroller.scrollTop;
       window.clearTimeout(timer);
-      window.cancelAnimationFrame(frame);
-      resize.disconnect();
-      userEvents.forEach((name) => scroll.removeEventListener(name, release));
-      scroll.removeEventListener('scroll', onScroll);
+      sizes.disconnect();
+      listening.abort();
     };
-  }, [scrollRef]);
+  }, [scrollRef, contentRef]);
 };
 
 export function SidebarNav() {
   const scrollRef = useRef<HTMLDivElement>(null);
-  useKeptRailScroll(scrollRef);
-
+  const contentRef = useRef<HTMLDivElement>(null);
+  useSamePlace(scrollRef, contentRef);
   return (
     <Sidebar>
       <RailTools />
-      <Box direction="Column" grow="Yes">
-        <Scroll ref={scrollRef} variant="Background" size="0" data-testid="rail-scroll">
+      <div ref={scrollRef} className={SidebarScroll} data-testid="rail-scroll">
+        <div ref={contentRef}>
           <AccountRail scrollRef={scrollRef} />
-        </Scroll>
-      </Box>
+        </div>
+      </div>
       <ChristmasTab />
     </Sidebar>
   );

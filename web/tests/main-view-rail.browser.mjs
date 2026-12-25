@@ -3,6 +3,7 @@
 // what is dragged there.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { mxc, picture } from './support/mediaFiles.mjs';
 import { fingerOn } from './support/touch.mjs';
 import {
   CRAFTS,
@@ -12,6 +13,7 @@ import {
   OFFICE,
   ROBIN,
   idOf,
+  numbered,
   railTile as tile,
   roomsNamed,
   spaceOf,
@@ -340,12 +342,350 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'a folder goes into another, its spaces change places, and it keeps open',
+    {
+      world: [
+        ...grove,
+        [
+          'setAccountData',
+          'in.cinny.spaces',
+          {
+            sidebar: [
+              { id: 'one', name: 'One', content: [idOf('Alder'), idOf('Birch')] },
+              idOf('Cedar'),
+              { id: 'two', name: 'Two', content: [idOf('Dogwood')] },
+            ],
+          },
+          null,
+          ROBIN,
+        ],
+      ],
+    },
+    async (view) => {
+      const { page } = view;
+      const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+      await tile(view, 'Two').waitFor();
+      // Two folders and a space, which goes into one of them.
+      await drag(view, 'Cedar', 'Two', 'middle');
+      await eventually(own, ['One', 'Two']);
+      await drag(view, 'Two', 'One', 'middle');
+      await eventually(own, ['One']);
+      await tile(view, 'One').click();
+      await eventually(own, ['Close folder', 'Alder', 'Birch', 'Dogwood', 'Cedar']);
+      await page.waitForTimeout(300);
+      await drag(view, 'Cedar', 'Alder', 'above');
+      await eventually(own, ['Close folder', 'Cedar', 'Alder', 'Birch', 'Dogwood']);
+      await tile(view, 'Dogwood').focus();
+      await page.keyboard.press('Alt+ArrowUp');
+      await eventually(own, ['Close folder', 'Cedar', 'Alder', 'Dogwood', 'Birch']);
+      await page.reload();
+      await eventually(async () => (await own())[0], 'Close folder', 'open after a reload');
+    }
+  );
+
+  const twoFolders = {
+    world: [
+      ...grove,
+      [
+        'setAccountData',
+        'in.cinny.spaces',
+        {
+          sidebar: [
+            idOf('Alder'),
+            { id: 'one', name: 'One', content: [idOf('Birch')] },
+            { id: 'two', name: 'Two', content: [idOf('Cedar'), idOf('Dogwood')] },
+          ],
+        },
+        null,
+        ROBIN,
+      ],
+    ],
+  };
+
+  check('a folder dropped on a space makes a new one with it', twoFolders, async (view) => {
+    const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+    await tile(view, 'Two').waitFor();
+    await drag(view, 'Two', 'Alder', 'middle');
+    await eventually(own, ['Alder, Cedar, Dogwood', 'One']);
+    // Only what lies under the pointer is meant: between two tiles nothing is.
+    await view.world('setAccountData', 'in.cinny.spaces', { sidebar: [] }, null, ROBIN);
+    await eventually(own, TREES);
+    // They slide to where they belong.
+    await view.page.waitForTimeout(400);
+    const { x, y } = await tile(view, 'Cedar').boundingBox();
+    const marks = view.page.locator(
+      ['above', 'below', 'child'].map((kind) => `[data-drop-${kind}="true"]`).join()
+    );
+    await drag(view, 'Alder', 'Cedar', 'above', async () => {
+      // Nearer to the tile than the line, which is a part of it.
+      await view.page.mouse.move(x + 21, y - 2);
+      await eventually(() => marks.count(), 0);
+    });
+    await view.page.waitForTimeout(200);
+    assert.deepEqual(await own(), TREES);
+  });
+
+  check(
+    'an open folder is dropped beside at its edges, and its spaces out of it',
+    twoFolders,
+    async (view) => {
+      const { page } = view;
+      const { mouse } = page;
+      const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+      const frame = page.locator('[data-folder-id="two"][data-state="Open"]');
+      const toEdge = (down) => async () => {
+        const { x, y, width, height } = await frame.boundingBox();
+        await mouse.move(x + width / 2, down ? y + height - 2 : y - 2);
+        await page.waitForTimeout(80);
+        const shows = down ? 'data-drop-below' : 'data-drop-above';
+        assert.equal(await frame.getAttribute(shows), 'true', shows);
+      };
+      await tile(view, 'Two').click();
+      await eventually(own, ['Alder', 'One', 'Close folder', 'Cedar', 'Dogwood']);
+      await page.waitForTimeout(300);
+      await drag(view, 'Alder', 'One', 'above', toEdge(true));
+      await eventually(own, ['One', 'Close folder', 'Cedar', 'Dogwood', 'Alder']);
+      await drag(view, 'Dogwood', 'One', 'below', toEdge(false));
+      await eventually(own, ['One', 'Dogwood', 'Close folder', 'Cedar', 'Alder']);
+      // The button that closes it is no place to drop on.
+      const { x, y } = await view.button('Close folder').boundingBox();
+      await drag(view, 'Alder', 'Dogwood', 'middle', () => mouse.move(x + 10, y + 16));
+      await page.waitForTimeout(200);
+      assert.deepEqual(await own(), ['One', 'Dogwood', 'Close folder', 'Cedar', 'Alder']);
+    }
+  );
+
+  check(
+    'the keyboard moves a space into an open folder, through it and out again',
+    twoFolders,
+    async (view) => {
+      const { page } = view;
+      const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+      await tile(view, 'Two').click();
+      await tile(view, 'Dogwood').waitFor();
+      await tile(view, 'Alder').focus();
+      for (const now of [
+        ['One', 'Alder', 'Close folder', 'Cedar', 'Dogwood'],
+        ['One', 'Close folder', 'Cedar', 'Alder', 'Dogwood'],
+        ['One', 'Close folder', 'Cedar', 'Dogwood', 'Alder'],
+      ]) {
+        await page.keyboard.press('Alt+ArrowDown');
+        await eventually(own, now);
+        await eventually(() => page.evaluate(() => document.activeElement?.ariaLabel), 'Alder');
+      }
+    }
+  );
+
+  check(
+    'the people to invite to a space are asked for over its menu',
+    { world: threeAccounts },
+    async (view) => {
+      const { page, over } = view;
+      const invite = over.getByRole('button', { name: 'Invite', exact: true }).first();
+      await choose(view, 'Makers Guild', 'Invite');
+      const box = page.getByRole('dialog');
+      await box.waitFor();
+      assert.equal(await invite.getAttribute('aria-pressed'), 'true');
+      await page.keyboard.press('Escape');
+      await box.waitFor({ state: 'detached' });
+      await view.sees(invite, 'the menu it was asked from');
+      await page.keyboard.press('Escape');
+      await invite.waitFor({ state: 'detached' });
+    }
+  );
+
+  check(
+    'the menu of the open account leaves its direct chats when it marks as read',
+    {
+      world: [
+        ['unread', '!ledger:example.org', { messages: 4 }],
+        ['unread', '!ada:example.org', { messages: 1200 }],
+      ],
+    },
+    async (view) => {
+      const home = tile(view, 'Robin Vale: Home');
+      await eventually(async () => (await home.innerText()).split('\n').at(-1), '1.2K');
+      await choose(view, 'Robin Vale: Home', 'Mark as Read');
+      await eventually(async () => (await view.asked('rooms.markRead')).length, 1);
+      const [{ roomIds }] = await view.asked('rooms.markRead');
+      assert.ok(roomIds.includes('!ledger:example.org'));
+      assert.ok(!roomIds.includes('!ada:example.org'));
+    }
+  );
+
+  check(
+    'a tile opens its place, not a room there that was left meanwhile',
+    { world: threeAccounts },
+    async (view) => {
+      const { page } = view;
+      await tile(view, 'Makers Guild').click();
+      await view.row('Looms').click();
+      await view.sees(view.title, 'the room');
+      await tile(view, 'Robin Vale: Home').click();
+      await view.row('Attic').click();
+      await tile(view, 'Makers Guild').click();
+      await eventually(() => page.evaluate(() => window.location.hash.includes('looms')), true);
+      await view.world('forget', '!attic:example.org');
+      await tile(view, 'Robin Vale: Home').click();
+      await eventually(() => page.evaluate(() => window.location.hash), '#/home/');
+    }
+  );
+
   const notSaved = 'The new order could not be saved. Try again.';
   /** How often the page says it: in a notice, and to a screen reader. */
-  const told = async (page) => [
+  const told = async (page, words = notSaved) => [
     await page.getByRole('button', { name: 'Dismiss' }).count(),
-    await page.getByRole('status').filter({ hasText: notSaved }).count(),
+    await page.getByRole('status').filter({ hasText: words }).count(),
   ];
+
+  check(
+    'an order of the spaces that is refused goes back, and it says so',
+    {
+      world: [
+        ...grove,
+        ['setSpaces', [spaceOf(idOf('Alder'), [idOf('Birch')])]],
+        folderOf([idOf('Birch'), idOf('Cedar')]),
+      ],
+    },
+    async (view) => {
+      const { page } = view;
+      const own = async () => without(await listedTiles(view), 'Second Floor', 'West Wing');
+      const start = ['Fold', 'Alder', 'Dogwood'];
+      await eventually(own, start);
+      await view.world('refuse', 'account.arrange', 'Not now');
+      await drag(view, 'Dogwood', 'Alder', 'above');
+      await eventually(() => told(page), [1, 1], 'after the drag');
+      await eventually(own, start);
+      await page.getByRole('button', { name: 'Dismiss' }).click();
+      await eventually(() => told(page), [0, 0], 'put away');
+      await tile(view, 'Dogwood').focus();
+      await page.keyboard.press('Alt+ArrowUp');
+      await eventually(() => told(page), [1, 1], 'after the keys');
+      await eventually(own, start);
+      // A space within another leaves the rail, or it says that it did not.
+      const kept = 'The space could not be removed from the sidebar. Try again.';
+      await tile(view, 'Fold').click();
+      await page.waitForTimeout(300);
+      await choose(view, 'Birch', 'Remove from Sidebar');
+      await eventually(() => told(page, kept), [1, 1], 'after the menu');
+      await eventually(own, ['Close folder', 'Birch', 'Cedar', 'Alder', 'Dogwood']);
+      await view.world('allow', 'account.arrange');
+      await choose(view, 'Birch', 'Remove from Sidebar');
+      await eventually(own, ['Close folder', 'Cedar', 'Alder', 'Dogwood']);
+      await eventually(() => told(page, kept), [0, 0], 'after it is gone');
+    }
+  );
+
+  check(
+    'what else changes while an order is saved never shows the old one',
+    { world: grove },
+    async (view) => {
+      const { page } = view;
+      const four = async () => (await listedTiles(view)).slice(0, 4);
+      await tile(view, 'Dogwood').waitFor();
+      await view.world('hold', 'account.arrange');
+      await tile(view, 'Alder').focus();
+      await page.keyboard.press('Alt+ArrowDown');
+      await page.keyboard.press('Alt+ArrowDown');
+      const moved = ['Birch', 'Cedar', 'Alder', 'Dogwood'];
+      await eventually(four, moved);
+      // From here on every order that stands there is written down.
+      await page.evaluate(() => {
+        const rail = document.querySelector('[data-testid="rail-scroll"]');
+        const names = () => Array.from(rail.querySelectorAll('[data-id]'), (one) => one.ariaLabel);
+        window.ordersSeen = [];
+        new MutationObserver(() => {
+          const now = names().filter((name) => ['Alder', 'Birch', 'Cedar'].includes(name));
+          window.ordersSeen.push(now.join());
+        }).observe(rail, { childList: true, subtree: true });
+      });
+      // Another device puts the last one first, and a list is sent again.
+      await view.world(
+        'setAccountData',
+        'in.cinny.spaces',
+        { sidebar: ['Dogwood', 'Alder', 'Birch', 'Cedar'].map(idOf) },
+        null,
+        ROBIN
+      );
+      const both = ['Dogwood', 'Birch', 'Cedar', 'Alder'];
+      await eventually(four, both);
+      await view.world('resendLists');
+      await view.world('release', 'account.arrange');
+      await page.waitForTimeout(300);
+      assert.deepEqual(await four(), both);
+      const seen = await page.evaluate(() => window.ordersSeen);
+      assert.deepEqual(without(seen, 'Birch,Cedar,Alder'), []);
+      // What comes after it is saved shows as it is.
+      const others = ['Cedar', 'Dogwood', 'Alder', 'Birch'];
+      await view.world(
+        'setAccountData',
+        'in.cinny.spaces',
+        { sidebar: others.map(idOf) },
+        null,
+        ROBIN
+      );
+      await eventually(four, others);
+    }
+  );
+
+  check(
+    'the rail stays where it is scrolled to when another account opens',
+    {
+      world: [...threeAccounts, ['addRooms', roomsNamed(numbered('Pier', 30), { isSpace: true })]],
+    },
+    async (view) => {
+      const scroller = view.page.getByTestId('rail-scroll');
+      const scrolled = () => scroller.evaluate((one) => Math.round(one.scrollTop));
+      const work = tile(view, 'Robin at Work: Home');
+      await tile(view, 'Pier 29').waitFor();
+      // At first a new rail stays where the last one was, unless the user moves it.
+      await view.page.waitForTimeout(1100);
+      await work.scrollIntoViewIfNeeded();
+      const before = await scrolled();
+      assert.ok(before > 300, `scrolled to ${before}`);
+      await work.click();
+      await view.row('Lunch').waitFor();
+      await view.page.waitForTimeout(200);
+      assert.equal(await scrolled(), before);
+    }
+  );
+
+  check(
+    'one "+" of a phone adds to the account that is chosen in it',
+    { world: threeAccounts, phone: true },
+    async (view) => {
+      const { page } = view;
+      await tile(view, 'West Wing').waitFor();
+      const add = page.getByTestId('create-tab');
+      // Firefox cannot be told that it is on a phone: there every account keeps its own.
+      if (page.context().browser().browserType().name() === 'firefox') return;
+      assert.equal(await add.count(), 1);
+      await add.tap();
+      const card = page.getByTestId('add-to-account');
+      await card.getByText('Add to Robin Vale').waitFor();
+      await page.getByTestId('add-account-tab').waitFor();
+      assert.deepEqual(
+        await card
+          .getByRole('radio')
+          .evaluateAll((all) => all.map((one) => [one.ariaLabel, one.ariaChecked])),
+        [
+          ['Robin Vale', 'true'],
+          ['Robin at Work', 'false'],
+          ['Rowing Club', 'false'],
+        ]
+      );
+      await card.getByRole('radio', { name: 'Robin at Work' }).tap();
+      await card.getByText('Add to Robin at Work').waitFor();
+      await card.getByRole('button', { name: 'Create Space' }).tap();
+      await card.waitFor({ state: 'detached' });
+      const box = page.getByRole('dialog').filter({ hasText: 'Create a space' });
+      await box.waitFor();
+      // Under the box that account is the open one now.
+      await box.getByRole('button', { name: 'Cancel' }).tap();
+      await view.row('Lunch').waitFor();
+    }
+  );
 
   check(
     'an order of the accounts that is refused goes back, and it says so',
@@ -405,6 +745,58 @@ await mainViewSuite((check) => {
       await sheet.waitFor({ state: 'detached' });
       await page.waitForTimeout(100);
       assert.deepEqual(await told(page), [0, 0], 'after the sheet');
+    }
+  );
+
+  const styleOf = (locator) =>
+    locator.evaluate((one) => {
+      const { cursor, transform } = getComputedStyle(one);
+      return { cursor, moved: transform !== 'none' };
+    });
+
+  check('a tile answers the mouse by moving, not with a hand', { world: grove }, async (view) => {
+    const alder = tile(view, 'Alder');
+    await alder.hover();
+    await eventually(() => styleOf(alder), { cursor: 'default', moved: true });
+    const { cursor } = await styleOf(view.page.getByTestId('create-tab').first());
+    assert.equal(cursor, 'pointer');
+  });
+
+  check(
+    'the tile a finger was on last stays in its row',
+    { world: grove, phone: true },
+    async (view) => {
+      const alder = tile(view, 'Alder');
+      await alder.hover();
+      // Not every browser can be told that it is on a phone, where nothing hovers.
+      const moved = await view.page.evaluate(() => matchMedia('(any-hover: hover)').matches);
+      await eventually(async () => (await styleOf(alder)).moved, moved);
+    }
+  );
+
+  check(
+    'a finger keeps the space it holds while a picture of it comes',
+    { world: grove, phone: true, pictures: { cedar: picture(32, 32) } },
+    async (view) => {
+      const { page } = view;
+      const cedar = tile(view, 'Cedar');
+      await cedar.waitFor();
+      const touch = await fingerOn(page);
+      const { x, y } = await middle(cedar);
+      await touch('touchStart', [x, y]);
+      await cedar.and(page.locator('[data-drag-source="true"]')).waitFor();
+      const pictured = { isSpace: true, avatarUrl: mxc('cedar') };
+      await view.world('addRooms', roomsNamed(['Cedar'], pictured));
+      await cedar.locator('img').waitFor({ state: 'attached' });
+      const { y: top } = await tile(view, 'Alder').boundingBox();
+      for (let step = 1; step <= 6; step += 1) {
+        await touch('touchMove', [x, y + ((top + 3 - y) * step) / 6]);
+        await page.waitForTimeout(16);
+      }
+      await page.waitForTimeout(80);
+      await touch('touchEnd');
+      const first = async () => (await listedTiles(view)).slice(0, 4);
+      await eventually(first, ['Cedar', 'Alder', 'Birch', 'Dogwood']);
     }
   );
 

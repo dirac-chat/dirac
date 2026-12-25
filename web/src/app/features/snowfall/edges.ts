@@ -40,11 +40,10 @@ const RULES: Rule[] = [
     host: (name) => name.parentElement?.parentElement?.parentElement ?? null,
   },
   {
-    selector: `[data-testid="rail-scroll"] ${own(SidebarAvatar.classNames.base)}`,
+    selector: `[data-testid="rail-scroll"] ${own(SidebarAvatar)}`,
     kind: 'tile',
     // A space's place slides shut and cuts off what stands out of it.
-    host: (tile) =>
-      tile.closest(own(SlotInner))?.parentElement ?? tile.closest(own(SidebarItem.classNames.base)),
+    host: (tile) => tile.closest(own(SlotInner))?.parentElement ?? tile.closest(own(SidebarItem)),
   },
   // What stands under a list's or a page's name.
   { selector: `#root header, ${own(FindRow)}`, kind: 'header' },
