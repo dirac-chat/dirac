@@ -233,12 +233,11 @@ export const collectMentions = (
     if (node.type === BlockType.CodeBlock) return;
 
     if (node.type === BlockType.Mention) {
-      if (node.name === '@room') {
+      if (isUserId(node.id)) {
+        if (node.id !== ownUserId) mentionData.users.add(node.id);
+      } else if (node.name === '@room') {
+        // Of a person it is only their name.
         mentionData.room = true;
-      }
-
-      if (isUserId(node.id) && node.id !== ownUserId) {
-        mentionData.users.add(node.id);
       }
 
       return;
