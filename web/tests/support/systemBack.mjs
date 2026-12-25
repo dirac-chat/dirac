@@ -98,7 +98,9 @@ const watchBack = () => {
   if (!handle) return;
   const backs = w.backsAsked?.backs ?? [];
   const handler = () => {
-    const back = { from: w.history.state?.idx, answer: undefined, moved: [] };
+    // What lies on top of the page has an entry of its own, named after it.
+    const [over] = (w.history.state?.__diracModalHistoryToken ?? '').split(':');
+    const back = { from: w.history.state?.idx, over, answer: undefined, moved: [] };
     backs.push(back);
     back.answer = handle();
     return back.answer;
@@ -154,7 +156,12 @@ export const backsAsked = (page) =>
       page.evaluate(() => {
         const asked = /** @type {any} */ (window).backsAsked;
         if (!asked) return undefined;
-        const backs = asked.backs.map(({ from, answer, moved }) => ({ from, answer, moved }));
+        const backs = asked.backs.map(({ from, over, answer, moved }) => ({
+          from,
+          over,
+          answer,
+          moved,
+        }));
         return JSON.stringify({ backs: backs.slice(-5), now: window.history.state?.idx });
       }),
     5_000
