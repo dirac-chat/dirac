@@ -1,0 +1,22 @@
+# First-party plugin: what Android keeps going for a call that runs in the
+# page: the foreground service with its notification, the sound's place and
+# focus, the screen. The page tells it the call's state and hears what the
+# user asked for outside the page. Registered on Android only.
+[package]
+name = "tauri-plugin-call"
+description = "Keeps a call going on Android while Dirac is not on the screen"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+authors = [ "Marduk Institute, LLC" ]
+edition = "2021"
+rust-version = "1.77.2"
+# Required: tauri-build reads DEP_<links>_ANDROID_LIBRARY_PATH to wire the
+# plugin's android/ project into gen/android/tauri.settings.gradle.
+links = "tauri-plugin-call"
+repository = "https://github.com/dirac-chat/dirac"
+
+[dependencies]
+tauri = { version = "~2.12" }
+
+[build-dependencies]
+tauri-plugin = { version = "~2.7", features = ["build"] }

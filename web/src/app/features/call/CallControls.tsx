@@ -1,11 +1,13 @@
-import React from 'react';
-import { Box, Icon, IconButton, Icons, Line, MenuItem, Text } from 'folds';
+import React, { useState } from 'react';
+import { Box, Icon, IconButton, Icons, Line, MenuItem, Text, color } from 'folds';
 import { useAtom } from 'jotai';
+import { Announced } from '../../components/Announced';
 import { SequenceCard } from '../../components/sequence-card';
 import type { CallEmbed } from '../../plugins/call';
 import { useCallControlState } from '../../plugins/call/hooks';
 import { callChatAtom } from '../../state/callEmbed';
 import { CallMenu } from './CallMenu';
+import { CallOutputButton } from './CallOutputButton';
 import { CallIconButton, EndButton, PictureButtons, SoundButtons } from './callButtons';
 import * as css from './call.css';
 
@@ -91,8 +93,23 @@ const divider = (
 
 /** The strip of buttons under the screen of a running call. */
 export function CallControls({ callEmbed }: { callEmbed: CallEmbed }) {
+  /** Said when the sound could not go where the user wanted it. */
+  const [notSwitched, setNotSwitched] = useState<string>();
   return (
-    <Box className={css.Foot} alignItems="Center" justifyContent="Center">
+    <Box
+      className={css.Foot}
+      direction="Column"
+      gap="200"
+      alignItems="Center"
+      justifyContent="Center"
+    >
+      <Announced>
+        {notSwitched && (
+          <Text size="T300" align="Center" style={{ color: color.Warning.Main }}>
+            {notSwitched}
+          </Text>
+        )}
+      </Announced>
       <SequenceCard
         className={css.Strip}
         variant="SurfaceVariant"
@@ -104,7 +121,10 @@ export function CallControls({ callEmbed }: { callEmbed: CallEmbed }) {
         <Box className={css.StripHalf} gap="400" alignItems="Center">
           {group(<SoundButtons callEmbed={callEmbed} />)}
           {divider}
-          {group(<PictureButtons callEmbed={callEmbed} />)}
+          {group(
+            <PictureButtons callEmbed={callEmbed} />,
+            <CallOutputButton onFailure={setNotSwitched} />
+          )}
         </Box>
         {divider}
         <Box className={css.StripHalf} gap="400" alignItems="Center">

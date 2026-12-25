@@ -166,6 +166,18 @@ pub(crate) fn set_on_screen(on: bool) {
     }
 }
 
+/// The account whose call Android's foreground service keeps going, or none
+/// once the service is gone (`CallSync` in the call plugin): it goes on
+/// syncing while the app is off screen, whose own pause stays as it is.
+#[cfg(target_os = "android")]
+pub(crate) fn set_call(account: Option<&str>) {
+    if let Some(process) = current()
+        && let Some(backend) = process.started()
+    {
+        backend.set_call(account);
+    }
+}
+
 /// The push platform Kotlin names (`DiracBackend.setPushToken`).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn push_platform(name: &str) -> Option<dirac_protocol::push::PushPlatform> {

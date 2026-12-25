@@ -1,0 +1,10 @@
+[default]
+description = "What the app's page may tell and ask about the call it runs"
+permissions = [
+    "allow-set-call",
+    "allow-end-call",
+    "allow-outputs",
+    "allow-choose-output",
+    "allow-registerListener",
+    "allow-remove-listener",
+]

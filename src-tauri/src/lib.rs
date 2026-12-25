@@ -115,7 +115,8 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_sharetarget::init())
         .plugin(tauri_plugin_connectivity::init())
-        .plugin(tauri_plugin_notifier::init());
+        .plugin(tauri_plugin_notifier::init())
+        .plugin(tauri_plugin_call::init());
 
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(tauri_plugin_notifier::init());

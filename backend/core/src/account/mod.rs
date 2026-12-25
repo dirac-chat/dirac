@@ -1172,6 +1172,11 @@ impl AccountBackend {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn in_background(&self) -> bool {
+        *self.inner.background.borrow()
+    }
+
     /// Waits until the account's sync has stopped, for `patience` at most;
     /// says whether it has.
     pub(crate) async fn sync_stopped(&self, patience: std::time::Duration) -> bool {

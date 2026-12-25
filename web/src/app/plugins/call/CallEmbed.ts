@@ -118,6 +118,9 @@ export class CallEmbed {
   /** The call is ending, by the user's hand or Element Call's. */
   leaving = false;
 
+  /** Android has said which of the devices the call begins with it may have. */
+  devicesKnown = false;
+
   private readonly iframe: HTMLIFrameElement;
 
   private readonly events: CallEmbedEvents;
@@ -406,6 +409,8 @@ export class CallEmbed {
     this.control.onCaptureAnswer(
       Object.fromEntries(missing.map((device) => [device, 'blocked' as const]))
     );
+    this.devicesKnown = true;
+    this.changed();
     const engineShares = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
     // A shell that decides, and does not say, shares nothing.
     const shellShares = capture.screen ?? (shellDecidesScreen() ? false : undefined);

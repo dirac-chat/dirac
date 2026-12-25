@@ -133,6 +133,9 @@ tauri-plugin-connectivity = { path = "plugins/tauri-plugin-connectivity" }
 # The app's system notifications: the Kotlin helper the backend's notifier
 # posts through, the permission, and the taps. See plugins/tauri-plugin-notifier.
 tauri-plugin-notifier = { path = "plugins/tauri-plugin-notifier" }
+# A call that goes on while the app is not on the screen: the foreground
+# service, its notification and the sound's place. See plugins/tauri-plugin-call.
+tauri-plugin-call = { path = "plugins/tauri-plugin-call" }
 # The activity's capture gate calls into the app (see media_permission); the
 # version Wry uses.
 jni = "0.21.1"

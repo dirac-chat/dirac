@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-set-call"
+description = "Enables the set_call command without any pre-configured scope."
+commands.allow = ["set_call"]
+
+[[permission]]
+identifier = "deny-set-call"
+description = "Denies the set_call command without any pre-configured scope."
+commands.deny = ["set_call"]

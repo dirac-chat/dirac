@@ -479,6 +479,23 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeOnScreen<'loca
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `CallSync.nativeSyncFor(account)` of the call plugin
+/// (`src-tauri/plugins/tauri-plugin-call`): the account whose call its
+/// foreground service keeps going from now on, null once it stopped.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_chat_dirac_calls_CallSync_nativeSyncFor<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    account: JString<'local>,
+) {
+    env.with_env(|env| -> Result<(), jni::errors::Error> {
+        let account = string(env, &account)?;
+        process::set_call(account.as_deref());
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// `DiracBackend.nativeTrimMemory()`: the system is short of memory
 /// (`DiracApplication.onTrimMemory` at a level of real pressure, never for
 /// the app merely being hidden). Lets go of the kept media bodies and of the

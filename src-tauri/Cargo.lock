@@ -1528,6 +1528,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "tauri-plugin-call",
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-connectivity",
  "tauri-plugin-dialog",
@@ -6976,6 +6977,14 @@ dependencies = [
  "serde_json",
  "tauri-utils",
  "walkdir",
+]
+
+[[package]]
+name = "tauri-plugin-call"
+version = "0.1.0"
+dependencies = [
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

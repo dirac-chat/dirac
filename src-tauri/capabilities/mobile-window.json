@@ -15,6 +15,7 @@
         "opener:allow-default-urls",
         "sharetarget:default",
         "connectivity:default",
-        "notifier:default"
+        "notifier:default",
+        "call:default"
     ]
 }

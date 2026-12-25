@@ -207,6 +207,14 @@ export const notifier = (): Notifier => {
 export const notifiesNatively = (): boolean => ['android', 'ios'].includes(notifier());
 
 /**
+ * Whether the app's shell has to keep a call going while the app is not on
+ * the screen, and decides where its sound goes (`utils/shellCall.ts`): the
+ * Android app. A browser, and the desktop app's window, go on by themselves
+ * and follow the system's choice for the sound.
+ */
+export const keepsCalls = (): boolean => isTauriApp() && isAndroid();
+
+/**
  * Whether this page is the one that has its accounts' notifications shown
  * (and the one that rings for a call no window is looking at): every page
  * but a browser tab of the desktop app, whose window does it for all of the

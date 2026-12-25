@@ -1,5 +1,7 @@
 import { notifiesNatively } from '../host/ways';
 import { useEffect, useRef } from 'react';
+import { useSetAtom } from 'jotai';
+import { callChatAtom } from '../state/callEmbed';
 import { useSwitchAccount } from './useSwitchAccount';
 import { useOpenVerification } from './useOpenVerification';
 import { tapDestination } from '../state/notificationTap';
@@ -27,12 +29,15 @@ export const useNotificationTaps = (ready: boolean, active: string | undefined) 
   const switchRef = useRef(switchAccount);
   switchRef.current = switchAccount;
   const openVerification = useOpenVerification(active);
+  const setCallChat = useSetAtom(callChatAtom);
 
   useEffect(() => {
     if (!ready || !notifiesNatively()) return undefined;
     const open = () => {
       takeNotificationTap().then((tap) => {
         if (!tap) return;
+        // The call itself, not the chat that lies over it on a phone.
+        if (tap.opens === 'call') setCallChat(false);
         const opened =
           tap.opens === 'verification'
             ? openVerification(tap.account)
@@ -53,5 +58,5 @@ export const useNotificationTaps = (ready: boolean, active: string | undefined) 
       stop();
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [ready, openVerification]);
+  }, [ready, openVerification, setCallChat]);
 };

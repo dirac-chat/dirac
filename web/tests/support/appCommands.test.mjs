@@ -61,6 +61,11 @@ const NOT_FOR_TABS = {
   'plugin:notifier|open_settings': 'Android',
   'plugin:notifier|take_tap': 'Android',
   'plugin:notifier|test': 'Android',
+  // A call the shell keeps going off screen (keepsCalls in app/host/ways.ts).
+  'plugin:call|set_call': "Android's service keeps the call; a tab's browser does so itself",
+  'plugin:call|end_call': 'as set_call',
+  'plugin:call|outputs': "a tab's sound goes where its browser and system send it",
+  'plugin:call|choose_output': 'as outputs',
   'plugin:notifier|downgraded_pushes': 'Android',
   'plugin:sharetarget|pop_share_queue': 'Android',
   'plugin:sharetarget|copy_share': 'Android',

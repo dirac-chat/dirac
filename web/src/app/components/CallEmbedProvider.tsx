@@ -24,6 +24,7 @@ import { backendRuns } from '../host/ways';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
+import { useOngoingCall } from '../hooks/useOngoingCall';
 import { useTheme } from '../hooks/useTheme';
 import { CallEmbed, deleteCallLogs } from '../plugins/call/CallEmbed';
 import { CallRetry } from '../plugins/call/CallRetry';
@@ -179,6 +180,7 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
   useAskToStay(running !== undefined);
   useHoldNewerBuilds(running !== undefined);
   useEffect(() => running?.setTheme(theme), [running, theme]);
+  useOngoingCall(running);
 
   const disabled = useDesktopSettings()?.callsDisabled === true;
   useEffect(() => {
