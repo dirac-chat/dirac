@@ -1273,7 +1273,7 @@ check('Emojis: packs of rooms are taken along with one request', async (view) =>
   await packs.getByText('1 in Astrophotography').waitFor();
   // A deleted one is not offered; one of a room that was left can be given up.
   assert.equal(await packs.getByRole('switch').count(), 4);
-  await packs.getByText('You are not in its room any more.').waitFor();
+  await packs.getByText('You’re no longer in the room this pack came from.').waitFor();
   assert.equal((await asked(page, 'room.getStates')).length, 1);
 
   await everywhere('Night Sky').click();
@@ -1325,7 +1325,7 @@ check("Emojis: one's own pack is changed as a whole", async (view) => {
 
   // Leaving loses nothing.
   await settings.getByRole('button', { name: 'Back to Emojis & Stickers' }).click();
-  await row('ownPack').getByText('With changes that are not saved yet.').waitFor();
+  await row('ownPack').getByText('Unsaved changes').waitFor();
   await row('ownPack').getByRole('button', { name: 'Edit your own pack' }).click();
   // Another device adds one meanwhile: it stays.
   await inWorld(

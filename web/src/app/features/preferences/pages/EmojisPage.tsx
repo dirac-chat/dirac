@@ -43,7 +43,7 @@ function OwnPack() {
         )}
         <Row
           title={known ? title : 'Your pack'}
-          note={editing.changed ? 'With changes that are not saved yet.' : undefined}
+          note={editing.changed ? 'Unsaved changes' : undefined}
         >
           <Act icon={Icons.Plus} onClick={() => add().catch(() => undefined)}>
             Add pictures
@@ -79,7 +79,7 @@ function RoomPackRow({
   if (!content && room) {
     title = 'A pack that was deleted';
     note = `It was in ${nameInWords(room.name)}.`;
-  } else if (!content) note = 'You are not in its room any more.';
+  } else if (!content) note = 'You’re no longer in the room this pack came from.';
   return (
     <Row
       before={
@@ -142,7 +142,7 @@ function RoomPacks() {
   const { packs, read, choose } = useRoomPackChoices();
   const failed = !!read.error;
   return (
-    <Section title="From your rooms" note="On, a pack can be used in every room.">
+    <Section title="From your rooms" note="Turn on a pack to use it in every room.">
       <Spot s="packs">
         {failed && (
           <Row

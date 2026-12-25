@@ -14,7 +14,7 @@ export function OwnPackPage() {
       deleting={{
         title: 'Starting over',
         act: 'Empty your pack',
-        question: 'It goes on all your devices.',
+        question: 'This empties your pack on all your devices.',
         run: empty,
       }}
     />

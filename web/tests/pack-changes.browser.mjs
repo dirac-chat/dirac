@@ -274,7 +274,7 @@ const CHECKS = {
     await ui.nothingPending();
     // A name another picture has holds it back. The usage of the pack is not
     // written, and neither is an empty text.
-    await ui.typeImage('big--cat', { body: ' ', usage: 'Like the pack', shortcode: 'dog' });
+    await ui.typeImage('big--cat', { body: ' ', usage: 'Use pack settings', shortcode: 'dog' });
     await ui.says('That name is taken. Choose another.');
     assert.equal(await ui.canSave(), false);
     await ui.renameLast('dog', 'dog-2');

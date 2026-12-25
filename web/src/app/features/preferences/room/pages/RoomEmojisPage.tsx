@@ -77,7 +77,7 @@ function PackOfRoom({ pack, may }: { pack: RoomPack; may: boolean }) {
       )}
       <Row
         title={count === 1 ? '1 emoji or sticker' : `${count.toLocaleString()} emojis and stickers`}
-        note={unsaved ? 'With changes that are not saved yet.' : undefined}
+        note={unsaved ? 'Unsaved changes' : undefined}
       >
         <Act
           icon={may ? Icons.Pencil : undefined}
@@ -191,7 +191,7 @@ function OnePack({ stateKey }: { stateKey: string }) {
         deleting={{
           title: 'Deleting',
           act: 'Delete the pack',
-          question: 'It goes for everyone, also in other rooms.',
+          question: 'This removes the pack for everyone, including people using it in other rooms.',
           run: () =>
             deleteRoomPack(client, new PackAddress(roomId, stateKey), pack.content, () =>
               latest.current.can.stateEvent(TYPE)

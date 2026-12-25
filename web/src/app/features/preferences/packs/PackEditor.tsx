@@ -72,7 +72,7 @@ function PictureFields({
 }) {
   const { id, name, image } = picture;
   const { changePicture, saving, shrinking } = editing;
-  const kinds: Option<Kind | 'pack'>[] = [{ value: 'pack', label: 'Like the pack' }, ...KINDS];
+  const kinds: Option<Kind | 'pack'>[] = [{ value: 'pack', label: 'Use pack settings' }, ...KINDS];
   return (
     <div className={css.Fields}>
       <Text as="span" size="T300" priority="300" aria-hidden>
@@ -139,7 +139,7 @@ function PictureOfPack({
   const kind = kindOf(image.usage);
   const body = typeof image.body === 'string' ? image.body : undefined;
   const note = removed
-    ? 'Goes when you save.'
+    ? 'Will be removed when you save.'
     : [kind && KIND_WORDS[kind], body, unchanged[id] ?? outcome].filter(Boolean).join(' · ');
   return (
     <Row

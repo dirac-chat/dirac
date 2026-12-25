@@ -73,7 +73,9 @@ try {
 
   await button(DELETE).click();
   await question
-    .getByText('It goes for everyone, also in other rooms.', { exact: false })
+    .getByText('This removes the pack for everyone, including people using it in other rooms.', {
+      exact: false,
+    })
     .waitFor();
   await answer('Cancel').click();
   await question.waitFor({ state: 'detached' });
