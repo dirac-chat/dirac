@@ -11,12 +11,12 @@ export const Slot = style({
   maxWidth: '100%',
 });
 /**
- * Part of what is pressed around it: a press is on this element, not on what it
- * shows. Browsers make no click of a press on something that was replaced
- * before it ended, as the placeholder is when the picture comes.
+ * Part of a button or a link: a press is on this element, not on what it shows.
+ * Browsers make no click of a press on something that was replaced before it
+ * ended, as the placeholder is when the picture comes.
  */
 export const Part = style({});
-globalStyle(`${Part} > *`, { pointerEvents: 'none' });
+globalStyle(`:is(button, a) ${Part} > *`, { pointerEvents: 'none' });
 
 export const Placeholder = style({
   border: 0,

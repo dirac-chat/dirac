@@ -6,6 +6,7 @@
 // a message must stay that message's.
 
 import assert from 'node:assert/strict';
+import { drawnPicture } from './support/drawnPicture.mjs';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 
 const HARBOR = '!harbor:example.org';
@@ -712,7 +713,9 @@ await mainViewSuite((check) => {
 
   // --- What rows show -------------------------------------------------------
 
-  check('a double click answers, but not from what is in the row', { at }, async (view) => {
+  const wave = drawnPicture(32, 32, () => [240, 190, 40]);
+  const double = { at, pictures: { wave } };
+  check('a double click answers, but not from what is in the row', double, async (view) => {
     await view.world('push', HARBOR, {
       id: '$link',
       sender: ADA,
@@ -722,6 +725,16 @@ await mainViewSuite((check) => {
     await link.evaluate((element) => element.addEventListener('click', (e) => e.preventDefault()));
     await link.dblclick();
     await view.timeline.getByRole('button', { name: '👍 2' }).dblclick();
+    await view.world('push', HARBOR, {
+      id: '$emoji',
+      sender: ADA,
+      body: words('Said :wave: twice', {
+        format: 'org.matrix.custom.html',
+        formatted_body:
+          'Said <img data-mx-emoticon src="mxc://example.org/wave" alt=":wave:"> twice',
+      }),
+    });
+    await rowOf(view, '$emoji').locator('img[data-mxc]').last().dblclick();
     await view.page.waitForTimeout(200);
     const cancel = view.page.getByRole('button', { name: 'Cancel reply' });
     assert.equal(await cancel.count(), 0);
