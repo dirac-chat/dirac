@@ -60,6 +60,9 @@ internal class CallPlugin(private val activity: Activity) : Plugin(activity), Ca
   private var webView: WebView? = null
   private var requests = 0L
 
+  /** Hold or resume, until the page answers. */
+  private var unanswered: JSObject? = null
+
   override fun load(webView: WebView) {
     super.load(webView)
     this.webView = webView
@@ -77,6 +80,10 @@ internal class CallPlugin(private val activity: Activity) : Plugin(activity), Ca
     handler.post {
       Calls.life.set(call)
       keepScreenOn(call.camera)
+      // A page whose call has only just begun may not have listened yet.
+      unanswered?.let {
+        if (it.getLong("request") == args.answers) unanswered = null else trigger("asked", it)
+      }
       invoke.resolve()
     }
   }
@@ -117,6 +124,10 @@ internal class CallPlugin(private val activity: Activity) : Plugin(activity), Ca
     Calls.life.cameToFront()
   }
 
+  override fun onPause(activity: AppCompatActivity) {
+    Calls.life.leftFront()
+  }
+
   // The page went with its activity.
   override fun onDestroy(activity: AppCompatActivity) {
     end(null)
@@ -130,6 +141,7 @@ internal class CallPlugin(private val activity: Activity) : Plugin(activity), Ca
     asked.put("request", requests)
     asked.put("call", call.id)
     asked.put("what", ask.wire)
+    if (ask == Calls.Ask.HOLD || ask == Calls.Ask.RESUME) unanswered = asked
     trigger("asked", asked)
     // A page that does not answer still has the microphone: it goes, and the
     // call with it.
@@ -144,7 +156,10 @@ internal class CallPlugin(private val activity: Activity) : Plugin(activity), Ca
 
   private fun end(id: String?) {
     Calls.life.end(id)
-    if (Calls.life.call == null) keepScreenOn(false)
+    if (Calls.life.call == null) {
+      keepScreenOn(false)
+      unanswered = null
+    }
   }
 
   private fun keepScreenOn(on: Boolean) {
