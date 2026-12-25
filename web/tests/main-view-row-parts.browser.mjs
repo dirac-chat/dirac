@@ -355,6 +355,130 @@ await mainViewSuite((check) => {
     await eventually(async () => (await view.asked('timeline.cancel')).at(-1)?.itemId, 'going');
   });
 
+  for (const phone of [false, true]) {
+    check(
+      `the ID beside a long name in a reply can be read: ${phone ? 'phone' : 'desktop'}`,
+      { at, phone },
+      async (view) => {
+        await view.message(PIER).waitFor();
+        await view.world('changeMember', HARBOR, ADA, {
+          displayName: 'Alexandrina Wilhelmina von Hohenstaufen the Elder of Somewhere Far',
+          nameAmbiguous: true,
+        });
+        await view.world('push', HARBOR, {
+          id: '$answer',
+          sender: BRAM,
+          text: 'So it is',
+          inReplyTo: {
+            eventId: '$tides',
+            event: {
+              t: 'ready',
+              event: {
+                eventId: '$tides',
+                sender: ADA,
+                senderProfile: { userId: ADA },
+                ts: 1,
+                local: false,
+                failed: false,
+                body: {
+                  t: 'message',
+                  eventType: 'm.room.message',
+                  content: { msgtype: 'm.text', body: 'High tide is at noon, some say' },
+                },
+              },
+            },
+          },
+        });
+        const line = rowOf(view, '$answer').locator('[data-copy="reply"]');
+        await line.locator('[data-id-beside]').waitFor();
+        const { who, name, id, letters, server, words } = await line.evaluate((element) => {
+          const box = (/** @type {Element | null | undefined} */ one) => {
+            const { left, right, width } = /** @type {Element} */ (one).getBoundingClientRect();
+            return { left, right, width };
+          };
+          const beside = element.querySelector('[data-id-beside]');
+          const text = element.lastElementChild;
+          return {
+            who: box(element.firstElementChild),
+            name: box(element.querySelector('b')?.parentElement),
+            id: box(beside),
+            letters: box(beside?.children[0]),
+            server: box(beside?.children[1]),
+            words: box(text),
+          };
+        });
+        assert.ok(letters.width >= 14, `${letters.width} px before the homeserver`);
+        assert.ok(server.right <= words.left && id.right <= who.right + 0.5, 'over nothing');
+        assert.ok(
+          name.width <= who.width * 0.61 && name.width > 30,
+          `${name.width} px of the name`
+        );
+      }
+    );
+  }
+
+  check('a reaction is drawn as sent, and leaves no place when it goes', { at }, async (view) => {
+    const { page } = view;
+    const wide = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 20;
+      return canvas.toDataURL('image/png').split(',')[1];
+    });
+    Object.assign(view.pictures, { wide: Buffer.from(wide, 'base64') });
+    const row = rowOf(view, '$tides');
+    const height = () => row.evaluate((one) => one.getBoundingClientRect().height);
+    await view.message(TIDES).waitFor();
+    await view.world('patch', HARBOR, '$tides', { reactions: [] });
+    await row.locator('[data-reaction-key]').first().waitFor({ state: 'detached' });
+    const alone = await height();
+    await view.world('patch', HARBOR, '$tides', {
+      reactions: [
+        {
+          key: 'mxc://example.org/wide',
+          shortcode: 'wide',
+          senders: [{ userId: ADA, ts: 0, pending: false }],
+        },
+        { key: '🎉', senders: [{ userId: ADA, ts: 0, pending: false }] },
+      ],
+    });
+    const picture = row.locator('[data-reaction-key] img').first();
+    await picture.waitFor();
+    assert.equal(await picture.evaluate((one) => getComputedStyle(one).objectFit), 'contain');
+    // It answers to the press before it is let go.
+    const button = row.locator('[data-reaction-key="🎉"]');
+    const color = () => button.evaluate((one) => getComputedStyle(one).backgroundColor);
+    await button.hover();
+    const pointed = await color();
+    await page.mouse.down();
+    await eventually(async () => (await color()) !== pointed, true, 'the color while pressed');
+    await page.mouse.up();
+    await view.world('patch', HARBOR, '$tides', { reactions: [{ key: '👍', senders: [] }] });
+    await button.waitFor({ state: 'detached' });
+    assert.equal(await height(), alone);
+  });
+
+  check('who reacted is a hint for the mouse, and nothing for a finger', { at }, async (view) => {
+    const { page } = view;
+    await view.message(TIDES).waitFor();
+    const button = rowOf(view, '$tides').locator('[data-reaction-key]').first();
+    const hints = page.getByRole('tooltip');
+    await view.pointAt(button);
+    await hints.filter({ hasText: 'reacted with' }).waitFor();
+    await button.evaluate((one) => {
+      /** @type {any} */ (window).kept = one;
+    });
+    // A finger takes over: no empty box stays, and the button does.
+    await page.evaluate(() =>
+      window.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch' }))
+    );
+    await hints.waitFor({ state: 'detached' });
+    assert.ok(await page.evaluate(() => /** @type {any} */ (window).kept.isConnected));
+    // And the mouse again.
+    await view.pointAt(button);
+    await hints.filter({ hasText: 'reacted with' }).waitFor();
+  });
+
   check('four who reacted are three names and one other', { at }, async (view) => {
     const reacted = (...who) => ({
       reactions: [{ key: '🎉', senders: who.map((userId) => ({ userId, ts: 0, pending: false })) }],

@@ -1,142 +1,130 @@
-import React, { useCallback } from 'react';
-import { Box, Text, as } from 'folds';
+import React, { MouseEvent } from 'react';
 import classNames from 'classnames';
-import { PackMedia } from '../PackMedia';
-import * as css from './Reaction.css';
-import { getHexcodeForEmoji, getShortcodeFor } from '../../plugins/emoji';
+import { Text, as } from 'folds';
 import { useLongPress } from '../../hooks/useLongPress';
-import { othersCount } from '../../utils/othersCount';
+import { nameInWords } from '../../utils/nameInWords';
+import { Faint, NamesInSentence } from '../NamesInSentence';
+import { PackMedia } from '../PackMedia';
+import { reactionName } from './reactionName';
 import { NO_TEXT, reactionKind } from './reactionText';
+import * as css from './Reaction.css';
 
-export const Reaction = as<
-  'button',
-  {
-    count: number;
-    reaction: string;
-    shortcode?: string;
-    roomId?: string;
-    onInspect?: () => void;
-  }
->(({ className, count, reaction, shortcode, roomId, onInspect, ...props }, ref) => {
-  const hold = useLongPress(
-    useCallback(() => onInspect?.(), [onInspect]),
-    {
-      ignoreInteractive: false,
-      disabled: !onInspect,
-      identity: reaction,
-    }
-  );
-  const kind = reactionKind(reaction);
-  return (
-    <Box
-      as="button"
-      aria-label={
-        kind === 'emoji' ? undefined : `${kind === 'words' ? `“${reaction}”` : NO_TEXT}, ${count}`
-      }
-      className={classNames(css.Reaction, className)}
-      alignItems="Center"
-      shrink="No"
-      gap="200"
-      {...props}
-      {...hold}
-      onPointerDownCapture={(event) => {
-        hold.onPointerDownCapture(event);
-        props.onPointerDownCapture?.(event);
-      }}
-      onTouchStart={onInspect ? hold.onTouchStart : props.onTouchStart}
-      onClickCapture={(event) => {
-        hold.onClickCapture(event);
-        if (!event.isPropagationStopped()) props.onClickCapture?.(event);
-      }}
-      ref={ref}
-    >
-      <Text className={css.ReactionText} as="span" size="T400">
-        {reaction.startsWith('mxc://') ? (
-          <PackMedia
-            interactive={false}
-            className={css.ReactionImg}
-            mxc={reaction}
-            roomId={roomId}
-            size={32}
-            alt={shortcode ?? 'emoji'}
-          />
-        ) : (
-          <Text as="span" size="Inherit" truncate>
-            {kind === 'nothing' ? <i>{NO_TEXT}</i> : reaction}
-          </Text>
-        )}
-      </Text>
-      {/* Words can end in a number, and the count is one. */}
-      {kind !== 'emoji' && <span className={css.ReactionLine} />}
-      <Text as="span" size="T300">
-        {count}
-      </Text>
-    </Box>
-  );
-});
+/** Both are told of an event, the first one first. */
+const both =
+  <E,>(first: (event: E) => void, second?: (event: E) => void) =>
+  (event: E) => {
+    first(event);
+    second?.(event);
+  };
 
-type ReactionTooltipMsgProps = {
+const noInspecting = () => undefined;
+
+type ReactionProps = {
+  count: number;
+  /** What was sent: an emoji, the `mxc://` address of a picture, or any words. */
   reaction: string;
-  /** The shortcode a custom emoji was sent with. */
   shortcode?: string;
-  /** What the users who reacted are called. */
-  names: string[];
+  roomId?: string;
+  /** A finger rested on it. */
+  onInspect?: () => void;
 };
 
-export function ReactionTooltipMsg({ reaction, shortcode: sent, names }: ReactionTooltipMsgProps) {
-  const nothing = reactionKind(reaction) === 'nothing';
-  const shortcode = sent ?? getShortcodeFor(getHexcodeForEmoji(reaction)) ?? reaction;
+/** A reaction and how many gave it. */
+export const Reaction = as<'button', ReactionProps>(
+  (
+    {
+      as: Element = 'button',
+      className,
+      count,
+      reaction,
+      shortcode,
+      roomId,
+      onInspect,
+      onTouchStart,
+      onContextMenuCapture,
+      onClickCapture,
+      onPointerDownCapture,
+      onKeyDownCapture,
+      ...props
+    },
+    ref
+  ) => {
+    const hold = useLongPress(onInspect ?? noInspecting, {
+      ignoreInteractive: false,
+      identity: reaction,
+      disabled: !onInspect,
+    });
+    const kind = reactionKind(reaction);
+    const words = kind === 'nothing' ? NO_TEXT : reaction;
 
+    let label: string | undefined;
+    if (kind === 'words') label = `“${nameInWords(reaction)}”, ${count}`;
+    if (kind === 'nothing') label = `${NO_TEXT}, ${count}`;
+
+    return (
+      <Element
+        type="button"
+        aria-label={label}
+        className={classNames(css.Chip, className)}
+        onTouchStart={both(hold.onTouchStart, onTouchStart)}
+        onContextMenuCapture={both(hold.onContextMenuCapture, onContextMenuCapture)}
+        onClickCapture={(evt: MouseEvent<HTMLButtonElement>) => {
+          hold.onClickCapture(evt);
+          // The click that ends a held press is none.
+          if (!evt.isPropagationStopped()) onClickCapture?.(evt);
+        }}
+        onPointerDownCapture={both(hold.onPointerDownCapture, onPointerDownCapture)}
+        onKeyDownCapture={both(hold.onKeyDownCapture, onKeyDownCapture)}
+        {...props}
+        ref={ref}
+      >
+        {reaction.startsWith('mxc://') ? (
+          <Text as="span" size="T400" className={css.Picture}>
+            <PackMedia
+              mxc={reaction}
+              roomId={roomId}
+              size={32}
+              interactive={false}
+              alt={shortcode || 'emoji'}
+            />
+          </Text>
+        ) : (
+          <Text
+            as="span"
+            size="T400"
+            truncate
+            className={classNames(css.What, kind === 'nothing' && css.Nothing)}
+          >
+            {words}
+          </Text>
+        )}
+        {kind !== 'emoji' && <span className={css.Between} />}
+        <Text as="span" size="T300">
+          {count}
+        </Text>
+      </Element>
+    );
+  }
+);
+
+/** The sentence that says who gave a reaction. */
+export function ReactionTooltipMsg({
+  reaction,
+  shortcode,
+  names,
+}: {
+  reaction: string;
+  shortcode?: string;
+  names: string[];
+}) {
   return (
     <>
-      {names.length === 1 && <b>{names[0]}</b>}
-      {names.length === 2 && (
-        <>
-          <b>{names[0]}</b>
-          <Text as="span" size="Inherit" priority="300">
-            {' and '}
-          </Text>
-          <b>{names[1]}</b>
-        </>
-      )}
-      {names.length === 3 && (
-        <>
-          <b>{names[0]}</b>
-          <Text as="span" size="Inherit" priority="300">
-            {', '}
-          </Text>
-          <b>{names[1]}</b>
-          <Text as="span" size="Inherit" priority="300">
-            {' and '}
-          </Text>
-          <b>{names[2]}</b>
-        </>
-      )}
-      {names.length > 3 && (
-        <>
-          <b>{names[0]}</b>
-          <Text as="span" size="Inherit" priority="300">
-            {', '}
-          </Text>
-          <b>{names[1]}</b>
-          <Text as="span" size="Inherit" priority="300">
-            {', '}
-          </Text>
-          <b>{names[2]}</b>
-          <Text as="span" size="Inherit" priority="300">
-            {' and '}
-          </Text>
-          <b>{othersCount(names.length - 3)}</b>
-        </>
-      )}
-      <Text as="span" size="Inherit" priority="300">
-        {' reacted with '}
-      </Text>
-      {nothing ? (
-        NO_TEXT.toLowerCase()
+      <NamesInSentence names={names} />
+      {reactionKind(reaction) === 'nothing' ? (
+        <Faint> reacted with no text</Faint>
       ) : (
         <>
-          :<b>{shortcode}</b>:
+          <Faint> reacted with </Faint>:<b>{reactionName(reaction, shortcode)}</b>:
         </>
       )}
     </>

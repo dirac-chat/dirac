@@ -1,51 +1,36 @@
-import { Box, Icon, Icons, Text, as, toRem } from 'folds';
 import React, { ReactNode } from 'react';
 import classNames from 'classnames';
+import { Icon, Icons, Text, as } from 'folds';
 import { IdBeside } from '../user-id';
 import * as css from './Reply.css';
+
+/** Says that a message is in a thread. */
+export const ThreadIndicator = as<'div'>(({ as: Element = 'div', className, ...props }, ref) => (
+  <Element className={classNames(css.Thread, className)} {...props} ref={ref}>
+    <Icon size="50" src={Icons.Thread} />
+    <Text as="span" size="L400">
+      Thread
+    </Text>
+  </Element>
+));
 
 type ReplyLayoutProps = {
   userColor?: string;
   username?: ReactNode;
-  /** The user ID, where the name does not tell who it is. */
+  /** Shown beside a name that does not tell by itself who it is. */
   userId?: string;
 };
+
+/** One line for the message that is answered: who wrote it, and how it begins. */
 export const ReplyLayout = as<'div', ReplyLayoutProps>(
-  ({ username, userId, userColor, className, children, ...props }, ref) => (
-    <Box
-      className={classNames(css.Reply, className)}
-      alignItems="Center"
-      gap="100"
-      {...props}
-      ref={ref}
-    >
-      <Box
-        className={userId ? css.ReplyNameWithId : undefined}
-        style={{ color: userColor, maxWidth: userId ? undefined : toRem(200) }}
-        alignItems="Center"
-        shrink="No"
-      >
-        <Icon className={css.ReplyArrow} size="100" src={Icons.ReplyArrow} />
-        {userId ? <span className={css.ReplyName}>{username}</span> : username}
-        {userId && <IdBeside userId={userId} />}
-      </Box>
-      <Box grow="Yes" className={css.ReplyContent}>
-        {children}
-      </Box>
-    </Box>
+  ({ as: Element = 'div', userColor, username, userId, className, children, ...props }, ref) => (
+    <Element className={classNames(css.Line, className)} {...props} ref={ref}>
+      <span className={classNames(css.Who, userId && css.WhoWithId)} style={{ color: userColor }}>
+        <Icon className={css.Arrow} size="100" src={Icons.ReplyArrow} />
+        {username && <span className={css.Name}>{username}</span>}
+        {userId && <IdBeside userId={userId} className={css.Id} />}
+      </span>
+      <span className={css.Words}>{children}</span>
+    </Element>
   )
 );
-
-export const ThreadIndicator = as<'div'>(({ ...props }, ref) => (
-  <Box
-    shrink="No"
-    className={css.ThreadIndicator}
-    alignItems="Center"
-    gap="100"
-    {...props}
-    ref={ref}
-  >
-    <Icon size="50" src={Icons.Thread} />
-    <Text size="L400">Thread</Text>
-  </Box>
-));
