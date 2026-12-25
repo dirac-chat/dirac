@@ -236,9 +236,10 @@ export class CallControl {
       if (!name || !key || focused?.closest(TYPING)) return;
       // The bar presses the button that is focused.
       if (key !== 'switch' && focused?.matches('button')) return;
-      if (!this.onHold) this.devices[name].key(key);
-      // Element Call listens below the document. It may hear that the bar is let go of.
-      else if (key !== 'up') event.stopPropagation();
+      if (this.onHold) {
+        // Element Call listens below the document. It may hear that the bar is let go of.
+        if (key !== 'up') event.stopPropagation();
+      } else if (!this.failed) this.devices[name].key(key);
     };
     page.addEventListener('keydown', onKey, true);
     page.addEventListener('keyup', onKey, true);

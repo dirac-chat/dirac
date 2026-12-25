@@ -229,6 +229,69 @@ test('a key pressed twice before a hold switches back', () => {
   assert.deepEqual(asked(), [M_ON]);
 });
 
+test('what Element Call reports after its keys is the choice, whatever they add up to', async () => {
+  // It shows as off, so nothing but the user turns it on.
+  const twice = running();
+  twice.key('m');
+  twice.key('m');
+  twice.says(false, false);
+  assert.equal(twice.shows(), 'S');
+  twice.says(true, false);
+  assert.deepEqual(twice.asked(), [M_OFF]);
+
+  const both = running();
+  await both.control.toggleMicrophone();
+  both.key('m');
+  both.asked();
+  both.says(false, false);
+  both.says(true, false);
+  assert.deepEqual(both.asked(), [M_OFF]);
+
+  // And what shows as on is on in the next frame, and after a hold.
+  const camera = running();
+  await camera.control.toggleVideo();
+  camera.key('v');
+  camera.asked();
+  camera.says(true, true);
+  assert.equal(camera.shows(), 'M C S');
+  assert.equal(camera.chosen(), 'M C S');
+  camera.control.hold();
+  camera.asked();
+  camera.control.resume();
+  assert.deepEqual(camera.asked(), [{ ...M_ON, ...C_ON }]);
+
+  // A tap of the bar chooses nothing.
+  const tapped = running({ microphone: false });
+  tapped.key(' ');
+  tapped.key(' ', 'keyup');
+  tapped.says(true, false);
+  tapped.says(false, false);
+  tapped.says(true, false);
+  assert.deepEqual(tapped.asked(), [M_OFF]);
+});
+
+test('a camera switched off by a key before it came on stays off for good', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const { control, key, asked, chosen } = running();
+  await control.toggleVideo();
+  key('v');
+  assert.equal(chosen(), 'M S');
+  t.mock.timers.tick(11_000);
+  assert.equal(chosen(), 'M S');
+  control.hold();
+  asked();
+  control.resume();
+  assert.deepEqual(asked(), [M_ON]);
+});
+
+test('keys pressed in a frame that failed choose nothing', () => {
+  const { control, key, shows, chosen } = running({ microphone: false });
+  control.setFailed();
+  key('m');
+  assert.equal(shows(), 'S');
+  assert.equal(chosen(), 'S');
+});
+
 test('letters typed in Element Call choose nothing', () => {
   const { key, page, control, asked } = running({ microphone: false });
   page.activeElement = { closest: () => ({}), matches: () => false };

@@ -30,7 +30,7 @@ export class CallDevice {
   private talking = false;
 
   /** The last of Element Call's keys for it that it has not answered, and the choice it makes. */
-  private press: { at: number; makes: boolean } | undefined;
+  private press: { at: number; key: DeviceKey; makes: boolean } | undefined;
 
   /** What its request came to, until the user asks for it again. */
   refused: Refusal | undefined;
@@ -96,7 +96,10 @@ export class CallDevice {
     const { chosen } = this;
     // Talking for as long as the bar is held chooses nothing.
     this.talking = key === 'down' && !chosen;
-    this.press = { at: Date.now(), makes: key === 'switch' ? !chosen : key === 'down' && chosen };
+    const makes = key === 'switch' ? !chosen : key === 'down' && chosen;
+    this.press = { at: Date.now(), key, makes };
+    // Switched off, it is not on its way any more, also once the press is long ago.
+    if (!makes) this.due = false;
     this.dismissed = false;
   }
 
@@ -139,7 +142,8 @@ export class CallDevice {
     const byKey = this.pressed ? this.press : undefined;
     this.press = undefined;
     if (on && !this.wanted && !byKey && !this.talking) return true;
-    if (byKey) this.wanted = byKey.makes;
+    // What came of the keys counts, not what they add up to; but the bar turns nothing on.
+    if (byKey) this.wanted = on && (byKey.key === 'switch' || byKey.makes);
     if (!on) this.talking = false;
     this.on = on;
     this.due = false;
