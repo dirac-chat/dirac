@@ -16,9 +16,6 @@ import {
   configClass,
   varsClass,
 } from 'folds';
-import '@fontsource/inter/variable.css';
-import 'folds/dist/style.css';
-import '../../src/index.css';
 import { BackendProvider } from '../../src/backend/hooks';
 import { AlreadySignedInNotice } from '../../src/app/components/AlreadySignedInNotice';
 import { AppBackendProvider } from '../../src/app/components/BackendLoader';
