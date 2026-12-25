@@ -74,6 +74,8 @@ const run = async () => {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     timezoneId: SYSTEM,
+    // WebKit lets no request be seen once a service worker has the page.
+    ...(browserName === 'webkit' ? { serviceWorkers: 'block' } : {}),
   });
   await context.route('**/config.json', (route) =>
     route.fulfill({

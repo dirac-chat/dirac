@@ -12,6 +12,7 @@ import { matrixProxy } from './support/matrixProxy.mjs';
 import { installSwitchControls } from './support/switchControls.mjs';
 import { watchKeptShown } from './support/keptShown.mjs';
 import { addAccount, openAccount } from './support/accounts.mjs';
+import { touchesIn } from './support/touch.mjs';
 
 /**
  * Home's notifications, from the Notifications row of Home's list. Home is
@@ -972,14 +973,19 @@ const checkRowsKept = async (me, friend) => {
     const touchable = await page.evaluate(() => typeof TouchEvent === 'function');
     if (touchable) {
       const touched = await firstInSight();
-      await scroller.evaluate((box) =>
-        box.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [] }))
-      );
+      await touchesIn(page);
+      const touches = (type) =>
+        scroller.evaluate(
+          (box, name) =>
+            box.dispatchEvent(
+              new TouchEvent(name, { bubbles: true, touches: window.touchList([]) })
+            ),
+          type
+        );
+      await touches('touchstart');
       const underFinger = await mention(shed, 'Oars number 8 are drying');
       await heldFor(touched, underFinger, 'touch');
-      await scroller.evaluate((box) =>
-        box.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [] }))
-      );
+      await touches('touchend');
       await showsAtTop(underFinger);
     }
     await scroller.dispose();

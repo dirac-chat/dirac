@@ -1,6 +1,6 @@
 import React, { RefObject, useEffect, useMemo, useRef } from 'react';
 import { Box, Button, Text, config } from 'folds';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { SearchInput } from './SearchInput';
 import { CURSOR_PARAM, searchStart, shouldAutoFocusSearch } from './searchPlace';
 import { HOMESERVER_NO_OLDEST, anyFilter, readFilters, withParam } from './filterValues';
@@ -53,12 +53,19 @@ export function MessageSearch({
   // unless words are being typed into it: those are kept.
   const inputRef = useRef<HTMLInputElement>(null);
   const shownTerm = useRef(term);
+  // Words sent whose search is not drawn yet. Back can come before that: the
+  // page then goes from the search before to the same one.
+  const sentTerm = useRef<string>(undefined);
+  const location = useLocation();
   useEffect(() => {
     const input = inputRef.current;
     // Blanks around them, as a phone's keyboard adds after a word, are not searched for.
-    if (input && input.value.trim() === (shownTerm.current ?? '')) input.value = term ?? '';
+    const words = input?.value.trim();
+    const known = words === (shownTerm.current ?? '') || words === sentTerm.current;
+    if (input && known && words !== (term ?? '')) input.value = term ?? '';
     shownTerm.current = term;
-  }, [term]);
+    sentTerm.current = undefined;
+  }, [term, location]);
   // Focused on a fresh search only: coming back to results does not bring a
   // phone's keyboard up over them.
   const [autoFocus] = React.useState(() =>
@@ -75,6 +82,7 @@ export function MessageSearch({
   // the place of their entry.
   const setTerm = (next?: string) => {
     const same = !!next && next === term;
+    sentTerm.current = next;
     setParams(
       (prev) => {
         const changed = new URLSearchParams(prev);

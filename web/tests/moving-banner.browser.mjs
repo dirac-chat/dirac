@@ -106,8 +106,16 @@ const colorsOf = async (view) => {
 const moves = async (view) => {
   await colorIs(view, 'red');
   await eventually(() => banner(view).getAttribute('data-moves'), 'true', 'it moves');
-  const seen = await colorsOf(view);
-  assert.deepEqual([...new Set(seen)].sort(), ['blue', 'red'], `it shows both frames: ${seen}`);
+  // A picture of the page can take longer than a frame of the banner lasts.
+  const seen = new Set();
+  await eventually(
+    async () => {
+      seen.add(await colorOf(view));
+      return [...seen].sort();
+    },
+    ['blue', 'red'],
+    'it shows both frames'
+  );
 };
 const standsStill = async (view) => {
   await colorIs(view, 'red');

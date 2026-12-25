@@ -308,6 +308,37 @@ await check(
   }
 );
 
+await check('Back at once puts the words before into the field, too', async () => {
+  await openSearch();
+  const field = page.locator('input[name="searchInput"]');
+  await field.fill('harbor');
+  await field.press('Enter');
+  await searches({ term: 'harbor' }, 'the first search');
+  await settled();
+  await field.fill('anchor ');
+  // One step back before the page has drawn the second search.
+  await field.evaluate(async (input) => {
+    const back = new Promise((resolve) => {
+      window.addEventListener('popstate', resolve, { once: true });
+    });
+    /** @type {HTMLInputElement} */ (input).form?.requestSubmit();
+    window.history.back();
+    await back;
+  });
+  await searches({ term: 'harbor' }, 'back at the first');
+  await until(
+    () => field.inputValue(),
+    (got) => got === 'harbor',
+    'the field says "harbor"'
+  );
+  // Words like those sent before, not sent yet, stay.
+  await field.fill('anchor');
+  await back();
+  await searches({ term: undefined }, 'back before the first');
+  await settled();
+  assert.equal(await field.inputValue(), 'anchor');
+});
+
 await check('a search of this room suggests the people of this room', async () => {
   await open(`/home/${encodeURIComponent(HERE)}/`, desktop);
   await page.getByRole('textbox', { name: 'Search messages' }).click();

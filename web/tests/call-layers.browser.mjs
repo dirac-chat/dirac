@@ -72,6 +72,25 @@ const pressable = (page, locator, why) =>
     assert.ok(seen, `${why}: on top where it is`);
   });
 
+/**
+ * Waits until nothing slides any more. The call moves with a phone's page, and
+ * what is pressed on its way is not what is there as the press ends.
+ */
+const still = (page) =>
+  page.evaluate(async () => {
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const moving = () =>
+      document
+        .getAnimations()
+        .filter((one) => Number.isFinite(one.effect?.getComputedTiming().endTime));
+    for (let quiet = 0; quiet < 2; ) {
+      // eslint-disable-next-line no-await-in-loop
+      await frame();
+      if (moving().some(({ playState }) => playState === 'running')) quiet = 0;
+      else quiet += 1;
+    }
+  });
+
 const frameOf = (page) =>
   page.frames().find((frame) => frame.url().includes('/element-call/index.html'));
 
@@ -111,6 +130,7 @@ const callSeen = async (page, { why, tap = false }) => {
     const tops = await Promise.all(points.map(([x, y]) => onTop(page, x, y)));
     assert.deepEqual([...new Set(tops)], ['call'], `${why}: the tiles are on top`);
   });
+  await still(page);
   const frame = frameOf(page);
   const before = await frame.evaluate(() => window.presses);
   const box = await page.locator('[data-call-embed-container]').boundingBox();
@@ -318,6 +338,7 @@ const checkAway = async (page, { name, tap, phone, android }) => {
   });
   await pressable(page, lounge, why('Home'));
   await callHidden(page, why('in Home'));
+  await still(page);
   await page.getByRole('link', { name: 'Voice Deck' }).first().click();
   await callSeen(page, { why: why('from the list'), tap });
   assert.equal(await loadedAt(page), started, why('it is the same call all along'));

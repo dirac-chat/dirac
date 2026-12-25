@@ -90,7 +90,7 @@ await mainViewSuite((check) => {
   });
 
   check('a changed vote that is not sent can be taken back', { at }, async (view) => {
-    const { timeline } = view;
+    const { page, timeline } = view;
     await view.world(
       'push',
       HARBOR,
@@ -105,6 +105,11 @@ await mainViewSuite((check) => {
     await view.world('refuse', 'timeline.send', REASON);
     await answer('Bread').click();
     await eventually(() => chosen(view), ['Bread: Your changed vote is not counted yet']);
+    // Until the notice of it has gone: it would come back with the room, a
+    // moment later, and push the answers up from under the press below.
+    const notice = page.getByRole('button', { name: 'Dismiss' });
+    await notice.waitFor();
+    await notice.waitFor({ state: 'hidden' });
 
     // Another room and back: the choice is still there.
     await view.openRoom('Attic');
