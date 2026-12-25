@@ -121,7 +121,7 @@ export function ReadFailureToasts({ children }: { children: ReactNode }) {
     <ReadFailuresContext.Provider value={reportFailure}>
       {children}
       <div className={css.ReadAnnouncement} role="status" aria-atomic="true">
-        {shown.map(({ message }) => message).join(' ')}
+        {shown.map(({ message, whose }) => (whose ? `${message} ${whose}` : message)).join(' ')}
       </div>
       {shown.length > 0 && (
         <div className={css.ReadToasts}>
