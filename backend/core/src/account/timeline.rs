@@ -80,7 +80,7 @@ use super::{
 use crate::{
     conn::Emitter,
     error::{Context, Result},
-    util::{clamp_u32, raw_value},
+    util::{clamp_u32, in_own_task, raw_value},
 };
 
 /// How many events around an event the homeserver is asked for to place
@@ -2220,7 +2220,7 @@ impl Active {
     }
 
     pub(super) async fn timeline_stream(
-        &self,
+        self: &Arc<Self>,
         params: TimelineParams,
         emitter: &Emitter,
     ) -> Result<()> {
@@ -2412,7 +2412,10 @@ impl Active {
         loop {
             if !naming_on && !strangers.waiting.is_empty() {
                 let senders = std::mem::take(&mut strangers.waiting);
-                naming.set(Some(self.name_strangers(&room, senders)).into());
+                // It goes on while the loop waits for something else.
+                let (this, room) = (self.clone(), room.clone());
+                let names = async move { this.name_strangers(&room, senders).await };
+                naming.set(Some(in_own_task(Box::pin(names))).into());
                 naming_on = true;
             }
             let changed = tokio::select! {
