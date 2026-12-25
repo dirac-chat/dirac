@@ -214,6 +214,8 @@ export function SSOLogin({
                 key={id}
                 disabled={held}
                 aria-busy={starting === id}
+                // Without the picture's own name before it.
+                aria-label={buttonTitle}
                 onClick={() => open(id)}
                 size="500"
                 variant="Secondary"
