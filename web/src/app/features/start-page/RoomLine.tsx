@@ -1,11 +1,11 @@
 import React from 'react';
 import { Text } from 'folds';
 import type { RoomSummary } from '../../../backend/protocol.gen';
+import { Initial } from '../../components/avatar/Initial';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { UnreadBadge, unreadWords } from '../../components/unread-badge';
 import { useSetting, useTimeZone } from '../../state/preferences';
 import { roomAvatarMxc, roomUnread } from '../../state/rooms';
-import { nameInitials } from '../../utils/common';
 import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../utils/time';
 import { Face } from '../preferences/faces';
 import * as css from './start.css';
@@ -51,9 +51,7 @@ export function RoomLine({
             alt=""
             renderFallback={() =>
               room.isDirect ? (
-                <Text as="span" size="H5">
-                  {nameInitials(room.name)}
-                </Text>
+                <Initial name={room.name} />
               ) : (
                 <RoomIcon size="200" filled joinRule={room.joinRule} roomType={room.roomType} />
               )

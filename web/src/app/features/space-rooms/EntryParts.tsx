@@ -1,8 +1,8 @@
 import React from 'react';
 import { Icon, IconButton, Icons, Text, toRem } from 'folds';
+import { Initial } from '../../components/avatar/Initial';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { millify } from '../../plugins/millify';
-import { nameInitials } from '../../utils/common';
 import { Face } from '../preferences/faces';
 import { Act } from '../preferences/controls';
 import type { Doing } from '../preferences/useAct';
@@ -22,9 +22,7 @@ export function EntryFace({ entry, size, space }: { entry: Entry; size: number; 
         alt=""
         renderFallback={() =>
           space ? (
-            <Text as="span" size={size > 30 ? 'H4' : 'T200'}>
-              {nameInitials(entry.name)}
-            </Text>
+            <Initial name={entry.name} />
           ) : (
             <RoomIcon size="200" filled joinRule={entry.joinRule} roomType={entry.roomType} />
           )
