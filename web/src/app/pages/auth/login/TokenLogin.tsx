@@ -6,10 +6,12 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import {
   alreadySignedInMessage,
+  certificateRefused,
   EXPIRED_SSO,
   LoginError,
   LoginFailure,
   loginWithToken,
+  notSecure,
   rateLimitedMessage,
   unknownFailureMessage,
   useLoginComplete,
@@ -103,6 +105,12 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
           )}
           {loginState.error.errcode === LoginError.UnsupportedServer && (
             <LoginTokenError message="This homeserver doesn’t support simplified sliding sync, which Dirac needs to sign you in." />
+          )}
+          {loginState.error.errcode === LoginError.UntrustedCertificate && (
+            <LoginTokenError message={certificateRefused} />
+          )}
+          {loginState.error.errcode === LoginError.NotSecure && (
+            <LoginTokenError message={notSecure} />
           )}
           {loginState.error.errcode === LoginError.Redirected && (
             <LoginTokenError message={redirected} />

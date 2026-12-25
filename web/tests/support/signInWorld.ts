@@ -85,6 +85,11 @@ const PEOPLE: Person[] = [
 /** Where the sign-ins of this browser are kept, as the backend keeps them. */
 const KEPT = 'mock.signedIn';
 const TOKEN_OF = 'token-';
+/** Tokens the homeserver is not reached with, and why. */
+const UNREACHED: Partial<Record<string, BackendErrorData['code']>> = {
+  'token-untrusted': 'certificate',
+  'token-unencrypted': 'insecure',
+};
 const REGISTRATION_TOKEN = 'seedling';
 
 const matrixError = (errcode: string, status: number, message: string, retryAfterMs?: number) =>
@@ -437,12 +442,14 @@ export class SignInWorld {
         account
       )
     );
-    this.on('auth.loginToken', ({ token }, account) =>
-      this.signIn(
+    this.on('auth.loginToken', ({ token }, account) => {
+      const unreached = UNREACHED[token];
+      if (unreached) throw backendError(unreached, '');
+      return this.signIn(
         this.people.find(({ userId }) => userId === `@${token.slice(TOKEN_OF.length)}:example.org`),
         account
-      )
-    );
+      );
+    });
     this.on('auth.ssoUrl', ({ server, redirectUrl, idpId }) => {
       const url = new URL(`https://id.${server}/sign-on${idpId ? `/${idpId}` : ''}`);
       url.searchParams.set('redirectUrl', redirectUrl);

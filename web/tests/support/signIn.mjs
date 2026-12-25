@@ -46,7 +46,9 @@ const providerPage = (back) => {
 ${link('Continue as Robin', 'token-robin')}
 ${link('Continue as Wren', 'token-wren')}
 ${link('Continue as Gone', 'token-gone')}
-${link('Continue as nobody', 'token-nobody')}`;
+${link('Continue as nobody', 'token-nobody')}
+${link('Continue as untrusted', 'token-untrusted')}
+${link('Continue as unencrypted', 'token-unencrypted')}`;
 };
 
 /** Everything a check does with one browser that has the app open. */

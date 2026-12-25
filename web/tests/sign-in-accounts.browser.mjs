@@ -535,6 +535,8 @@ await signInSuite((check) => {
       const said = {
         Gone: 'This account has been deactivated.',
         nobody: 'Invalid login token.',
+        untrusted: /^The homeserver's certificate was refused: this device does not trust it/,
+        unencrypted: 'This server does not use a secure connection.',
       };
       for (const [who, words] of Object.entries(said)) {
         await view.button('Continue with Lantern').click();
