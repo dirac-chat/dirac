@@ -415,6 +415,11 @@ commands! {
     /// `false` when it was too soon to do anything (before the first sync,
     /// or while a preparation of the room ran): asking later may do more.
     "room.prepareToEncrypt" => RoomPrepareToEncrypt(RoomParams) -> bool, Account;
+    /// Loads who left the room or was kicked, where the member list may lack
+    /// some of them: it is asked for without them once this device had them
+    /// all, since they can be many times the members. The `members` stream
+    /// brings them; until then it shows those it knows.
+    "room.loadDeparted" => RoomLoadDeparted(RoomParams) -> (), Account;
     /// The servers a link to the room should name, so that someone who is
     /// not in the room yet can reach it.
     "room.via" => RoomVia(RoomParams) -> Vec<String>, Account;

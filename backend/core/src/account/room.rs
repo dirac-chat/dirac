@@ -763,6 +763,62 @@ impl Active {
         why.has(room)
     }
 
+    /// `room.loadDeparted`.
+    pub(super) async fn load_departed(&self, params: RoomParams) -> Result<()> {
+        let room = self.room(&params.room_id)?;
+        // To someone invited the homeserver tells no members.
+        if room.state() == RoomState::Invited || !room.departed_to_load() {
+            return Ok(());
+        }
+        // Said first: the next list, whoever asks for it, names them, and one
+        // under way is waited for.
+        room.want_departed();
+        let last = self.member_fetches.last(&room, None);
+        let mut last = last.lock().await;
+        if !room.wants_departed() {
+            return Ok(());
+        }
+        let asked = Instant::now();
+        *last = Some(MembersFetched::given_up(asked));
+        let moment = room.members_moment();
+        let loaded = room.load_departed().await;
+        *last = Some(MembersFetched::since(asked, loaded.is_err()));
+        loaded.context("loading who left the room")?;
+        if room.wants_departed() {
+            return Err(BackendError::internal(
+                "the room's member lists were not taken in",
+            ));
+        }
+        if room.members_usable_since(moment) {
+            self.members_told.listed(room.room_id(), asked);
+        }
+        let _ = self.member_fetches.came.send(room.room_id().to_owned());
+        Ok(())
+    }
+
+    /// Reads the member event of `user`, who wrote in the room and of whom
+    /// nothing is stored: they may have come and left unseen. Not again soon
+    /// where the homeserver does not say.
+    pub(super) async fn load_stranger(&self, room: &Room, user: &UserId) {
+        let last = self.member_fetches.last(room, Some(user));
+        let mut last = last.lock().await;
+        let started = Instant::now();
+        if last.is_some_and(|last| last.next(MembersFor::ItsOwn) > started) {
+            return;
+        }
+        *last = Some(MembersFetched::given_up(started));
+        let loaded = room.load_member(user).await;
+        *last = Some(MembersFetched::since(started, loaded.is_err()));
+        match loaded {
+            Ok(_) => {
+                let _ = self.member_fetches.came.send(room.room_id().to_owned());
+            }
+            Err(error) => {
+                tracing::debug!(room = %room.room_id(), %error, "could not read who wrote");
+            }
+        }
+    }
+
     /// Reads the member event of `user`, whom the room's stored members lack
     /// although they are in it, as rarely as a list is fetched for `why`: what
     /// the homeserver answered once, it answers again.
@@ -3868,6 +3924,155 @@ mod member_list_tests {
         )
         .await
         .unwrap_or_else(|_| panic!("nothing told of {user}"));
+    }
+
+    /// Once this device had the whole list of a room, it is asked for without
+    /// those who left. They are loaded where a view of them asks, once, and
+    /// come into the open list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn those_who_left_are_loaded_where_they_are_wanted() {
+        const ME: &str = "@me:example.org";
+        const BOB: &str = "@bob:example.org";
+        let bob_left = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let left = bob_left.clone();
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                return Some((200, json!({ "room_id": HALL })));
+            }
+            if !received.path.contains("/members") {
+                return None;
+            }
+            let mut chunk = vec![
+                member_event(ME, "Me", "join", 1),
+                member_event(ANN, "Ann", "join", 2),
+            ];
+            let departed = !received.target.contains("not_membership=leave");
+            if departed && left.load(std::sync::atomic::Ordering::SeqCst) {
+                chunk.push(member_event(BOB, "Bob", "leave", 3));
+            }
+            Some((200, json!({ "chunk": chunk })))
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        let lists = || {
+            let log = log.lock().unwrap();
+            let mut lists = log.iter().filter(|line| line.contains("/members"));
+            let without = lists
+                .clone()
+                .filter(|line| line.contains("not_membership=leave"));
+            (without.count(), lists.by_ref().count())
+        };
+        assert!(active.fetch_members(&room, MembersFor::Lacking).await);
+        assert_eq!(lists(), (0, 1), "the first names everyone");
+
+        // Bob came and left, and nothing here tells of it.
+        bob_left.store(true, std::sync::atomic::Ordering::SeqCst);
+        room.mark_members_missing();
+        room.sync_members().await.unwrap();
+        assert_eq!(lists(), (1, 2));
+        let (stream, mut messages) = open_list(&active);
+        told(&mut messages, ANN, |row| row["membership"] == "joined").await;
+        let params = || RoomParams {
+            room_id: HALL.to_owned(),
+        };
+        active.load_departed(params()).await.unwrap();
+        told(&mut messages, BOB, |row| row["membership"] == "left").await;
+        active.load_departed(params()).await.unwrap();
+        assert_eq!(lists(), (1, 3), "asked for once");
+
+        // As after a start, before its first list came: that names them too.
+        room.mark_members_missing();
+        active.load_departed(params()).await.unwrap();
+        assert_eq!(lists(), (1, 4));
+        assert!(room.are_members_synced());
+
+        stream.abort();
+        account.shutdown().await;
+        drop((account, active, room));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Someone joined, wrote and left while nothing told of it: a member list
+    /// without those who left does not have their name, and beside what they
+    /// wrote it stands all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn who_wrote_and_left_unseen_has_their_name() {
+        const ME: &str = "@me:example.org";
+        const BOB: &str = "@bob:example.org";
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                return Some((200, json!({ "room_id": HALL })));
+            }
+            if received.path.contains("/state/m.room.member/") {
+                return Some((200, member_event(BOB, "Bob", "leave", 3)));
+            }
+            if !received.path.contains("/members") {
+                return None;
+            }
+            let chunk = vec![
+                member_event(ME, "Me", "join", 1),
+                member_event(ANN, "Ann", "join", 2),
+            ];
+            Some((200, json!({ "chunk": chunk })))
+        })
+        .await;
+        let asked = |what: &str| {
+            let log = log.lock().unwrap();
+            log.iter().filter(|line| line.contains(what)).count()
+        };
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        // This device had the whole list once, before Bob came.
+        room.sync_members().await.unwrap();
+        room.mark_members_missing();
+        let message = |sender: &str, id: &str| {
+            json!({
+                "type": "m.room.message", "event_id": id, "sender": sender,
+                "origin_server_ts": 4, "content": { "msgtype": "m.text", "body": "Hello" },
+            })
+        };
+        sync(
+            &active,
+            vec![message(BOB, "$b"), message(ANN, "$a")],
+            false,
+            2,
+        )
+        .await;
+        let before = asked("/members");
+
+        let (list, mut messages) = open_list(&active);
+        let connection = crate::conn::Connection::new(Arc::new(|_| ()));
+        let showing = active.clone();
+        let stream = tokio::spawn(async move {
+            let params = dirac_protocol::timeline::TimelineParams {
+                room_id: HALL.to_owned(),
+                focus: Default::default(),
+                show_hidden: false,
+            };
+            showing
+                .timeline_stream(params, &Emitter::new(connection, 1))
+                .await
+        });
+        told(&mut messages, BOB, |row| {
+            row["membership"] == "left" && row["displayName"] == "Bob"
+        })
+        .await;
+        assert_eq!(asked("/members"), before + 1, "no list for him");
+        let alone = asked("/state/m.room.member/@bob") + asked("/state/m.room.member/%40bob");
+        assert_eq!(alone, 1, "{:?}", log.lock().unwrap());
+
+        stream.abort();
+        list.abort();
+        account.shutdown().await;
+        drop((account, active, room));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Someone who joins where the homeserver tells it in the timeline alone

@@ -109,6 +109,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   // Hiding who is shown typing twice hides them once.
   'room.dropTyping': 'repeat',
   'room.prepareToEncrypt': 'repeat',
+  'room.loadDeparted': 'read',
   'room.via': 'read',
   'room.eventAt': 'read',
   'room.markRead': 'once',

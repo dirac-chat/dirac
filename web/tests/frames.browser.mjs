@@ -61,7 +61,7 @@ const frame = (page, src) =>
 /**
  * Frames `src` from a page of another origin and answers with the address
  * and title of what the frame holds; a frame the browser refused holds its
- * error page instead.
+ * error page instead, or in WebKit an empty document at the same address.
  */
 const frameElsewhere = async (page, src) => {
   await page.evaluate(
@@ -82,9 +82,22 @@ const frameElsewhere = async (page, src) => {
     .frames()
     .filter((f) => f !== page.mainFrame())
     .pop();
-  return framed
-    .evaluate(() => `${document.location.href} ${document.title}`)
-    .catch((e) => `unreadable: ${e.message.split('\n')[0]}`);
+  // Playwright's Firefox never answers for a frame that was refused.
+  let limit;
+  const answer = await Promise.race([
+    framed
+      .evaluate(() =>
+        document.querySelector('head *, body *')
+          ? `${document.location.href} ${document.title}`
+          : 'an empty document'
+      )
+      .catch((e) => `unreadable: ${e.message.split('\n')[0]}`),
+    new Promise((resolve) => {
+      limit = setTimeout(() => resolve('unreadable: no answer'), 10_000);
+    }),
+  ]);
+  clearTimeout(limit);
+  return answer;
 };
 
 try {
@@ -188,6 +201,11 @@ try {
     if (/frame-ancestors|X-Frame-Options/.test(message.text())) refusals.push(message.text());
   });
   await site.goto(`${elsewhere}/`);
+  // What may be framed there answers, so that no answer means a refusal.
+  assert.equal(
+    await frameElsewhere(site, `${elsewhere}/allowed`),
+    `${elsewhere}/allowed another site`
+  );
   // eslint-disable-next-line no-restricted-syntax
   for (const path of ['/public/element-call/index.html', '/']) {
     // eslint-disable-next-line no-await-in-loop

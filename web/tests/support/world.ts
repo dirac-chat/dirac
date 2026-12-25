@@ -1633,6 +1633,7 @@ export class World {
     });
     this.on('room.warm', done);
     this.on('room.prepareToEncrypt', () => false);
+    this.on('room.loadDeparted', done);
     this.on('room.checkMembership', done);
     this.on('notifications.setRules', done);
     this.on('profile.refresh', done);

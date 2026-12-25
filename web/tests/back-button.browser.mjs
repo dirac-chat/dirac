@@ -110,8 +110,11 @@ const run = async (page) => {
     );
   const roomList = /#\/home\/$/;
 
-  // The app is opened in a fresh tab: Back from its first page goes to the
-  // blank page the tab started with, which is leaving the app.
+  // The app is opened from another page: Back from its first page goes there,
+  // which is leaving the app. (Firefox keeps no entry for the blank page a
+  // tab starts with.)
+  const outside = `${base}/manifest.json`;
+  await page.goto(outside);
   await page.goto(`${base}/`);
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
 
@@ -166,7 +169,7 @@ const run = async (page) => {
 
   // Back on the room list leaves the app: none of the sign-in pages is
   // left behind it.
-  await back('about:blank');
+  await back(outside);
   // Forward comes back to the room list, still signed in.
   await page.goForward();
   await roomRow.waitFor(PATIENCE);
@@ -200,13 +203,13 @@ const run = async (page) => {
   await roomRow.waitFor(PATIENCE);
 
   // And Back on the room list leaves the app again.
-  await back('about:blank');
+  await back(outside);
 
   // Opened again while signed in, the app shows the room list, and Back
   // leaves it at once.
   await page.goto(`${base}/`);
   await roomRow.waitFor(PATIENCE);
-  await back('about:blank');
+  await back(outside);
 
   // At desktop size a space's own page leads on to Browse Rooms. Opened from a
   // room, that page comes after the room in the history: Back returns to
@@ -262,6 +265,7 @@ const run = async (page) => {
   // page again.
   const tab = await page.context().newPage();
   await tab.setViewportSize({ width: 1280, height: 900 });
+  await tab.goto(outside);
   await tab.goto(`${base}/#/home/`);
   await tab.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
   await tab.getByTestId('timeline').getByText('a message to open').waitFor(PATIENCE);
@@ -272,7 +276,7 @@ const run = async (page) => {
   };
   await signOut();
   await tab.goBack({ waitUntil: 'commit' });
-  await tab.waitForURL('about:blank', PATIENCE);
+  await tab.waitForURL(outside, PATIENCE);
   await tab.goForward({ waitUntil: 'commit' });
   await login.waitFor(PATIENCE);
   // Going forward once more reopens an old route, not a deep link for the

@@ -437,6 +437,8 @@ test('release lint checks platform APIs used by the app and its plugins', (t) =>
   const settings = readFileSync(new URL('./android-gradle-settings.gradle', import.meta.url), 'utf8');
   assert.match(settings, /def apiLint = .*fatal \+= "NewApi"/);
   assert.match(settings, /startsWith\(localPlugins\) && !script\.contains\(apiLint\)/);
+  // Before the copies: Gradle configures the build again when a plugin's sources changed.
+  assert.match(settings, /providers\.of\(PluginSources\)[\s\S]*\.sync\(todir: destination\)/);
 });
 
 test('MainActivity: seeds the first document and replays insets after navigation', (t) => {

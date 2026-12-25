@@ -208,6 +208,7 @@ backend.handle('search.suggest', async () => ({
 }));
 backend.handle('room.warm', async () => null);
 backend.handle('room.prepareToEncrypt', async () => false);
+backend.handle('room.loadDeparted', async () => null);
 backend.handle('timeline.markRead', async () => null);
 backend.handle('notifications.list', async () => ({ notifications: [] }));
 backend.handle('notifications.local', async () => []);

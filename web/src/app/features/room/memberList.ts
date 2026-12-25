@@ -7,6 +7,8 @@ import { Presence } from '../../hooks/presenceState';
 export type MemberFilter = {
   name: string;
   matches: (member: Member) => boolean;
+  /** Those who are gone, whom the member list may lack (`useDepartedMembers`). */
+  departed?: boolean;
 };
 
 // A member who left by someone else's hand was kicked (or had an invitation
@@ -17,8 +19,16 @@ export const MEMBER_FILTERS: MemberFilter[] = [
   { name: 'Joined', matches: (member) => member.membership === 'joined' },
   { name: 'Invited', matches: (member) => member.membership === 'invited' },
   { name: 'Asked to join', matches: (member) => member.membership === 'knocked' },
-  { name: 'Left', matches: (member) => member.membership === 'left' && !removed(member) },
-  { name: 'Kicked', matches: (member) => member.membership === 'left' && removed(member) },
+  {
+    name: 'Left',
+    matches: (member) => member.membership === 'left' && !removed(member),
+    departed: true,
+  },
+  {
+    name: 'Kicked',
+    matches: (member) => member.membership === 'left' && removed(member),
+    departed: true,
+  },
   { name: 'Banned', matches: (member) => member.membership === 'banned' },
 ];
 

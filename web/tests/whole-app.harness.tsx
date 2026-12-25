@@ -232,6 +232,7 @@ usually('room.invite', {});
 usually('room.setState', { eventId: '$state' });
 usually('room.via', ['example.org']);
 usually('room.prepareToEncrypt', false);
+usually('room.loadDeparted', null);
 usually('homeserver.features', { reportRoom: false, reportRoomUnstable: false });
 usually('prefetch.roomChoice', 'default');
 usually('app.state', { sessionsLeft: [], retired: [], listedUsers: [], listedSignIns: [] });

@@ -1,11 +1,12 @@
 import React, { MouseEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, Icons, Input, Spinner } from 'folds';
 import type { Member } from '../../../../../backend/protocol.gen';
+import { useDepartedMembers } from '../../../../hooks/useDepartedMembers';
 import { memberName, useMembers } from '../../../../hooks/useMembers';
 import { useSetting } from '../../../../state/preferences';
 import { useOpenPersonCard } from '../../../../state/personCard';
 import { MEMBER_FILTERS, MEMBER_ORDERS } from '../../../room/memberList';
-import { Option, Pick } from '../../controls';
+import { Act, Option, Pick } from '../../controls';
 import { PersonFace } from '../../faces';
 import { LinkRow, Row, Section } from '../../rows';
 import { byRole, firstOf, isMeant } from '../members';
@@ -106,7 +107,9 @@ export function MembersPage() {
       foreign ? who : undefined
     );
 
-  const loading = !details?.membersLoaded;
+  const departed = useDepartedMembers(room.roomId, !!filter.departed);
+  const loading = !details?.membersLoaded || departed.state === 'loading';
+  const failed = !loading && departed.state === 'failed';
   const shown = firstOf(groups, count);
   const noteOf = (name: string, index: number): string | undefined => {
     if (!joined || query.trim()) {
@@ -152,7 +155,16 @@ export function MembersPage() {
         </Section>
       ))}
       {found.length > count && <End key={count} onNear={() => setCount(count + STEP)} />}
-      {(loading || found.length === 0) && (
+      {failed && (
+        <Section title={found.length > 0 ? 'Everyone else' : filter.name}>
+          <Row title="Could not load more">
+            <Act icon={Icons.Reload} onClick={departed.retry}>
+              Try again
+            </Act>
+          </Row>
+        </Section>
+      )}
+      {(loading || (found.length === 0 && !failed)) && (
         <Section title={loading ? 'Everyone else' : filter.name}>
           <Row
             title={loading ? 'Loading more members…' : 'Nobody'}

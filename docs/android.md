@@ -100,7 +100,7 @@ The scripts `prepare-android-manifest.sh` and `prepare-android-icons.sh` are thi
 
 The toolchain patch sets the Android Gradle Plugin version, the Gradle wrapper URL and checksum, removes the separate Kotlin plugin and its options, adds Java 8 compile options, updates the generated Rust build task to the current Gradle exec API, and applies `scripts/android-gradle-settings.gradle` from `settings.gradle`.
 
-That settings script runs on every Gradle invocation, after Tauri regenerates its plugin list:
+That settings script runs after Tauri regenerates its plugin list, whenever Gradle configures the build. Gradle takes a configured build again (its configuration cache) until something the script read has changed; the script hands it a digest of the plugins' sources, so a changed one is copied again:
 
 - It converts the generated dependency list (project and Maven dependencies) to a Groovy script (`app/tauri-dependencies.gradle`). The lint analyzer crashes on applied Kotlin build scripts, and lint stays enabled.
 - It copies each plugin's Android sources into `src-tauri/gen/android/dirac-plugins/` and points Gradle at the copy, so the shared Cargo cache is never modified.

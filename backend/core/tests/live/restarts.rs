@@ -14,14 +14,15 @@ use std::{
 };
 
 use dirac_protocol::{
-    rooms::{MarkRoomReadParams, SetAccountDataParams},
+    rooms::{MarkRoomReadParams, RoomParams, SetAccountDataParams},
     timeline::SendParams,
 };
+use matrix_sdk::reqwest::Method;
 
 use super::{
     CreateRoomParams, Direction, Empty, Focus, JoinParams, OtherClient, PaginateParams,
     TestAccount, Ui, Value, Verdict, counts_unread, data_dir, json, live, live_timeline, login, p,
-    start, tokio, unread_of,
+    start, tokio, unread_of, urlencode,
 };
 use crate::support::{Proxy, Seen, wait_closed};
 
@@ -410,6 +411,184 @@ async fn kick(homeserver: &str, by: &OtherClient, room_id: &str, user_id: &str) 
         .await
         .expect("the homeserver answers");
     assert!(answer.status().is_success(), "{:?}", answer.status());
+}
+
+/// After a start a room's members are asked for without those who left, whom a
+/// room may have thousands of. Who was there and is gone is asked about alone
+/// and keeps their name; bans and invitations are in the answer. Someone who
+/// came and left while the app was closed is loaded alone where a message of
+/// theirs is shown, and with everyone who left where those are.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_left_while_the_app_was_closed_is_loaded_where_they_are_shown() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let proxy = Proxy::start(&homeserver, |_: &Seen<'_>| Verdict::Forward).await;
+    let raw = OtherClient::login(&homeserver, &accounts[0]).await;
+    let mut others = Vec::new();
+    for account in &accounts[1..7] {
+        others.push(OtherClient::login(&homeserver, account).await);
+    }
+    let [bob, carl, dora, eve, fay, gil] = &others[..] else {
+        unreachable!("six others");
+    };
+    let made = json!({
+        "name": "Who left", "preset": "private_chat",
+        "initial_state": [{
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }],
+    });
+    let made = raw.ask(Method::POST, "/createRoom", made).await;
+    let room_id = made["room_id"].as_str().expect("a room").to_owned();
+    let to = |act: &str| format!("/rooms/{}/{act}", urlencode(&room_id));
+    let of = |user: &OtherClient| json!({ "user_id": user.user_id });
+    let comes = async |user: &OtherClient| {
+        raw.ask(Method::POST, &to("invite"), of(user)).await;
+        user.ask(Method::POST, &to("join"), json!({})).await;
+    };
+    for user in [bob, carl, dora] {
+        comes(user).await;
+    }
+    // What this device asked of the room's members since `from`: its lists,
+    // each with whether it named those who left, and who was asked about alone.
+    let asked = |from: Instant| {
+        let (mut lists, mut alone) = (Vec::new(), Vec::new());
+        for (at, line) in proxy.lines("m") {
+            let line = line
+                .replace("%21", "!")
+                .replace("%40", "@")
+                .replace("%3A", ":");
+            if at < from || !line.contains(&room_id) {
+                continue;
+            }
+            if line.contains("/members") {
+                lists.push(!line.contains("not_membership=leave"));
+            } else if let Some((_, user)) = line.split_once("/state/m.room.member/") {
+                alone.push(user.split(['?', ' ']).next().unwrap().to_owned());
+            }
+        }
+        (lists, alone)
+    };
+    let sends = async |ui: &mut Ui, me: &str, body: &str| {
+        let before = proxy.count("/send/m.room.encrypted/");
+        super::send_text_with_txn(ui, me, &room_id, body, body).await;
+        ui.until("the message to be sent", |_| {
+            (proxy.count("/send/m.room.encrypted/") > before).then_some(())
+        })
+        .await;
+    };
+    let room = || RoomParams {
+        room_id: room_id.clone(),
+    };
+
+    let dir = data_dir("who-left");
+    let first = Instant::now();
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    sends(&mut ui, &me, "first").await;
+    let members = ui.subscribe::<p::Members>(Some(&me), room()).await;
+    let name = ui
+        .wait(members, "Carl in the list", |r| {
+            let carl = r.keyed.get(&carl.user_id)?;
+            (carl["membership"] == "joined").then(|| carl["displayName"].clone())
+        })
+        .await;
+    assert_eq!(
+        asked(first).0.first(),
+        Some(&true),
+        "the first has everyone"
+    );
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    wait_closed(&dir).await;
+
+    carl.ask(Method::POST, &to("leave"), json!({})).await;
+    raw.ask(Method::POST, &to("ban"), of(dora)).await;
+    raw.ask(Method::POST, &to("invite"), of(eve)).await;
+    comes(fay).await;
+    comes(gil).await;
+    let written = super::kept::say(fay, &room_id, "from-fay").await;
+    fay.ask(Method::POST, &to("leave"), json!({})).await;
+    gil.ask(Method::POST, &to("leave"), json!({})).await;
+    // More than a sync brings back.
+    for count in 0..40 {
+        super::kept::say(bob, &room_id, &format!("since-{count}")).await;
+    }
+
+    let second = Instant::now();
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    sends(&mut ui, &me, "second").await;
+    let (lists, alone) = asked(second);
+    assert!(!lists.is_empty() && !lists.contains(&true), "{lists:?}");
+    assert!(alone.contains(&carl.user_id), "{alone:?}");
+    assert!(!alone.contains(&dora.user_id), "her ban is in the list");
+    let members = ui.subscribe::<p::Members>(Some(&me), room()).await;
+    ui.wait(members, "who is there, and who is not", |r| {
+        let is = |user: &OtherClient, membership: &str| {
+            let member = r.keyed.get(&user.user_id)?;
+            (member["membership"] == membership).then_some(member)
+        };
+        is(bob, "joined")?;
+        is(dora, "banned")?;
+        is(eve, "invited")?;
+        (is(carl, "left")?["displayName"] == name).then_some(())
+    })
+    .await;
+    let known = &ui.replica(members).keyed;
+    assert!(!known.contains_key(&gil.user_id), "nothing told of Gil");
+
+    // Fay is loaded with her message, and alone.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    for _ in 0..10 {
+        ui.pump_for(Duration::from_millis(300)).await;
+        let rows = json!(ui.replica(timeline).list);
+        if rows.to_string().contains(&written) {
+            break;
+        }
+        ui.request::<p::TimelinePaginate>(
+            Some(&me),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                dir: Direction::Back,
+                count: 30,
+            },
+        )
+        .await;
+    }
+    let shown = ui
+        .wait(members, "Fay, who wrote", |r| {
+            let fay = r.keyed.get(&fay.user_id)?;
+            (fay["membership"] == "left").then(|| fay["displayName"].clone())
+        })
+        .await;
+    eprintln!("the name beside the message of someone who came and left unseen: {shown}");
+    let (lists, alone) = asked(second);
+    assert!(!lists.contains(&true), "{lists:?}");
+    eprintln!("asked about alone: {alone:?}");
+
+    for _ in 0..2 {
+        ui.request::<p::RoomLoadDeparted>(Some(&me), room()).await;
+        ui.wait(members, "Gil, who only came and left", |r| {
+            (r.keyed.get(&gil.user_id)?["membership"] == "left").then_some(())
+        })
+        .await;
+        let whole = asked(second).0.into_iter().filter(|whole| *whole).count();
+        assert_eq!(whole, 1, "everyone who left, once");
+    }
+    let known = &ui.replica(members).keyed;
+    assert_eq!(known[&carl.user_id]["displayName"], name);
 }
 
 /// A message in an encrypted room that waited for the next start, or is sent

@@ -16,7 +16,7 @@ use std::{
 use dirac_protocol::{
     BackendError, ErrorCode, Json, ListOp, UserRef,
     notifications::Matched,
-    rooms::{EventIdResult, MarkRoomReadParams},
+    rooms::{EventIdResult, MarkRoomReadParams, RoomParams},
     timeline::{
         Cancelled, Change, Direction, EditParams, Edited, Embedded, EventBody, EventItem,
         EventParams, EventSummary, FillGapParams, Focus, GapFilled, InReplyTo, ItemParams,
@@ -28,7 +28,7 @@ use dirac_protocol::{
 };
 use eyeball::SharedObservable;
 use eyeball_im::VectorDiff;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, future::OptionFuture};
 use matrix_sdk::{
     TransmissionProgress,
     deserialized_responses::TimelineEvent,
@@ -59,7 +59,10 @@ use matrix_sdk_ui::timeline::{
 };
 use serde_json::{Value, json};
 use tokio::sync::{
-    broadcast::{self, error::TryRecvError},
+    broadcast::{
+        self,
+        error::{RecvError, TryRecvError},
+    },
     watch,
 };
 
@@ -1770,6 +1773,43 @@ fn references_to_load(references: PollReferences, unreadable: usize, on: LoadOn)
     }
 }
 
+/// How many senders nothing is known of are read one by one.
+const STRANGERS_ALONE: usize = 5;
+
+/// The senders in a timeline who may have joined and left without this client
+/// having heard of it. Member lists are asked for without those who left (see
+/// `matrix_sdk::Room::departed_listed`), and beside what they wrote their name
+/// is to stand all the same.
+#[derive(Default)]
+struct Strangers {
+    /// Looked for already, once in a stream.
+    sought: HashSet<OwnedUserId>,
+    /// To look for.
+    waiting: Vec<OwnedUserId>,
+}
+
+impl Strangers {
+    /// Takes in the senders of `items` that have no name.
+    fn note(&mut self, room: &matrix_sdk::Room, items: &mut dyn Iterator<Item = &Arc<SdkItem>>) {
+        // Before a list came that lacks them, every newcomer is without a name:
+        // the rows are looked at again once it has.
+        if !room.departed_listed() || !room.departed_may_be_missing() {
+            return;
+        }
+        for event in items.filter_map(|item| item.as_event()) {
+            let known = matches!(
+                event.sender_profile(),
+                TimelineDetails::Ready(profile) if profile.display_name.is_some()
+            );
+            if known || self.sought.contains(event.sender()) {
+                continue;
+            }
+            self.sought.insert(event.sender().to_owned());
+            self.waiting.push(event.sender().to_owned());
+        }
+    }
+}
+
 /// The items a change of the timeline adds or replaces.
 fn diff_values<T>(diff: &VectorDiff<T>) -> Box<dyn Iterator<Item = &T> + '_> {
     match diff {
@@ -2155,6 +2195,30 @@ impl Active {
             .ok_or_else(|| BackendError::not_found("no such item in the timeline"))
     }
 
+    /// Loads those of `senders` of whom nothing is known here: their name is in
+    /// no newer list. One by one, or where they are many with everyone who left.
+    /// Shown names follow the member list.
+    async fn name_strangers(&self, room: &matrix_sdk::Room, senders: Vec<OwnedUserId>) {
+        let mut unknown = Vec::new();
+        for sender in senders {
+            if matches!(room.get_member_no_sync(&sender).await, Ok(None)) {
+                unknown.push(sender);
+            }
+        }
+        if unknown.len() <= STRANGERS_ALONE {
+            for user in unknown {
+                self.load_stranger(room, &user).await;
+            }
+            return;
+        }
+        let params = RoomParams {
+            room_id: room.room_id().to_string(),
+        };
+        if let Err(error) = self.load_departed(params).await {
+            tracing::debug!(room = %room.room_id(), ?error, "could not load who left");
+        }
+    }
+
     pub(super) async fn timeline_stream(
         &self,
         params: TimelineParams,
@@ -2308,6 +2372,11 @@ impl Active {
         let mut ignore_changes = self.client.subscribe_to_ignore_user_list_changes();
         load_references(&mut items.iter(), LoadOn::Subscribed);
         want_replies(&mut interest, &mut items.iter());
+        let mut strangers = Strangers::default();
+        let mut listed = room.room_member_updates_sender.subscribe();
+        strangers.note(&room, &mut items.iter());
+        let mut naming = std::pin::pin!(OptionFuture::from(None));
+        let mut naming_on = false;
         // What edited messages said before is looked up in the event cache
         // after the items are out, so that opening a room never waits for it;
         // the messages it finds are sent again.
@@ -2341,7 +2410,24 @@ impl Active {
         #[cfg(feature = "test-hooks")]
         crate::test_hooks::versions_read(room.room_id()).await;
         loop {
+            if !naming_on && !strangers.waiting.is_empty() {
+                let senders = std::mem::take(&mut strangers.waiting);
+                naming.set(Some(self.name_strangers(&room, senders)).into());
+                naming_on = true;
+            }
             let changed = tokio::select! {
+                Some(()) = naming.as_mut(), if naming_on => {
+                    naming.set(None.into());
+                    naming_on = false;
+                    false
+                }
+                members = listed.recv() => {
+                    use matrix_sdk_base::RoomMembersUpdate::FullReload;
+                    if matches!(members, Ok(FullReload) | Err(RecvError::Lagged(_))) {
+                        strangers.note(&room, &mut items.iter());
+                    }
+                    false
+                }
                 update = async {
                     match cache_updates.as_mut() {
                         Some(updates) => updates.recv().await,
@@ -2430,6 +2516,7 @@ impl Active {
                         diff.clone().apply(&mut items);
                         load_references(&mut diff_values(diff), LoadOn::Shown);
                         want_replies(&mut interest, &mut diff_values(diff));
+                        strangers.note(&room, &mut diff_values(diff));
                     }
                     // Lines no longer shown (removed rows, a target the
                     // timeline now holds) are let go; not while the timeline
