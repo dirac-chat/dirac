@@ -877,7 +877,7 @@ pub async fn use_https<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     match https {
         Https::On => Ok(()),
         Https::Declined => Err("The certificate was not accepted.".to_owned()),
-        _ => Err("This system did not take Dirac's certificate.".to_owned()),
+        _ => Err("Your system didn’t accept Dirac’s certificate.".to_owned()),
     }
 }
 

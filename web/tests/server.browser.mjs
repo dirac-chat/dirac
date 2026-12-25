@@ -90,7 +90,7 @@ const run = async () => {
   // A wrong secret is refused and the form stays.
   await first.locator('input[name="secret"]').fill('not the secret at all');
   await first.getByRole('button', { name: 'Sign in' }).click();
-  await first.getByText('That is not the secret.').waitFor(PATIENCE);
+  await first.getByText('Incorrect sign-in secret.').waitFor(PATIENCE);
 
   // The right one opens the app, which has no account yet.
   await first.locator('input[name="secret"]').fill(SERVER_SECRET);

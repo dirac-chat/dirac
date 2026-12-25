@@ -66,7 +66,7 @@ fn tabs_page(status: StatusCode, mark: &str, error: Option<&str>) -> Response<Bo
         .map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", escape(e)))
         .unwrap_or_default();
     let body = format!(
-        "<p>This browser is not connected to Dirac. To use Dirac here, choose Open in Browser in the menu of Dirac's tray icon, or open it from Dirac's settings, under Desktop App.</p>{error}"
+        "<p>This browser isn’t connected to Dirac. In the desktop app, go to Settings → Desktop App → Browser tabs and choose Open. You can also choose Open in Browser from the tray or menu bar.</p>{error}"
     );
     document(status, mark, "Dirac", "Dirac", &body)
 }
@@ -176,12 +176,12 @@ pub(crate) async fn sign_in(State(server): State<Arc<Server>>, request: Request)
         Err(auth::Refusal::Wrong) => page(
             StatusCode::UNAUTHORIZED,
             &server.mark,
-            Some("That is not the secret."),
+            Some("Incorrect sign-in secret."),
         ),
         Err(auth::Refusal::Locked(wait)) => {
             let minutes = wait.as_secs().div_ceil(60).max(1);
             let message = format!(
-                "Too many wrong tries. Try again in {minutes} minute{}.",
+                "Too many failed sign-in attempts. Try again in {minutes} minute{}.",
                 if minutes == 1 { "" } else { "s" }
             );
             page(StatusCode::TOO_MANY_REQUESTS, &server.mark, Some(&message))
@@ -243,7 +243,7 @@ pub(crate) async fn open(
         return tabs_page(
             StatusCode::FORBIDDEN,
             &server.mark,
-            Some("Dirac runs as another user of this computer."),
+            Some("Dirac is running under a different user account on this computer."),
         );
     }
     if !tabs.redeem(&opening.token) {
@@ -252,7 +252,7 @@ pub(crate) async fn open(
             StatusCode::FORBIDDEN,
             &server.mark,
             Some(
-                "This address was used already, or has expired. Open Dirac in your browser from the app again.",
+                "This link is invalid or has expired. Choose Open in Browser in the desktop app to get a new link.",
             ),
         );
     }

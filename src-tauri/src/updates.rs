@@ -197,7 +197,7 @@ async fn update_failed(app: &AppHandle) {
     let words = Words::tell(
         Kind::Warning,
         NOT_INSTALLED,
-        format!("This is still Dirac {}.", app.package_info().version),
+        format!("You’re still using Dirac {}.", app.package_info().version),
     );
     let id = questions::ask(app, words, &views, true);
     questions::answer_to(app, id).await;
@@ -659,7 +659,7 @@ fn reason(error: &Error) -> String {
     match error {
         Error::Reqwest(error) if error.is_timeout() => "The server took too long to answer.",
         Error::Reqwest(error) if error.is_body() || error.is_decode() => {
-            "The download broke off before it was complete."
+            "Dirac couldn’t finish the download."
         }
         Error::Reqwest(error) if error.is_connect() && proxied => {
             "The server could not be reached through the proxy."
@@ -668,18 +668,18 @@ fn reason(error: &Error) -> String {
             "The server could not be reached. Check your internet connection."
         }
         Error::Reqwest(_) | Error::Network(_) | Error::Serialization(_) => {
-            "The server's answer could not be read."
+            "Dirac couldn’t read the update server’s response."
         }
-        Error::ReleaseNotFound => "The server did not say which version is the latest.",
+        Error::ReleaseNotFound => "Dirac couldn’t find the latest version on the update server.",
         Error::TargetNotFound(_) | Error::TargetsNotFound(_) => {
-            "The new version has no update for this kind of installation."
+            "This release doesn’t include an update for your installation."
         }
         Error::Minisign(_)
         | Error::Base64(_)
         | Error::SignatureUtf8(_)
         | Error::SignedVersionMismatch { .. }
         | Error::MissingSignedVersion => {
-            "The download is not what Dirac's publisher signed, so it was not installed."
+            "Dirac couldn’t verify the update’s signature. The update wasn’t installed."
         }
         Error::AuthenticationFailed => "The system did not allow the installation.",
         // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
@@ -828,8 +828,7 @@ impl update::Steps for AppUpdate {
                             InstallError::Write(error) => Error::Io(error),
                             InstallError::Refused => Error::AuthenticationFailed,
                             InstallError::WindowGone => Error::Io(std::io::Error::other(
-                                "The update window closed before the installation, so nothing was \
-                                 installed.",
+                                "The update window closed before installation started.",
                             )),
                             InstallError::NotStarted(code) => {
                                 Error::Io(std::io::Error::other(format!(

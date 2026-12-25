@@ -656,7 +656,7 @@ mod win {
             set(|shared| {
                 shared.visible = true;
                 shared.stage = Stage::Failed(
-                    "Dirac could not be updated, and does not start. Download it again from dirac.chat."
+                    "The update failed and Dirac can’t start. Download Dirac again from dirac.chat."
                         .to_owned(),
                 );
             });

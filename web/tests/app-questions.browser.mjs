@@ -310,7 +310,7 @@ await check('Enter says yes to what the person asked for', WINDOW, async (at) =>
   await page.keyboard.type('Hello');
   const seq = await ask({
     title: 'Quit Dirac?',
-    text: 'This desktop shows no tray icon to bring the window back, so closing it quits Dirac. Notifications stop until you open it again.',
+    text: 'There’s no tray icon to reopen Dirac, so closing the window will quit the app. Notifications will stop until you open it again.',
     yes: 'Quit',
     no: 'Cancel',
     enter: true,

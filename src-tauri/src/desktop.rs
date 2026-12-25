@@ -1344,7 +1344,7 @@ fn close_main_window(app: &AppHandle, state: &DesktopState) {
             ..Words::tell(
                 Kind::Plain,
                 "Quit Dirac?",
-                "This desktop shows no tray icon to bring the window back, so closing it quits Dirac. Notifications stop until you open it again.",
+                "There’s no tray icon to reopen Dirac, so closing the window will quit the app. Notifications will stop until you open it again.",
             )
         }
         };
@@ -1511,8 +1511,8 @@ fn words_losing_sends(leave: Leave, known: bool) -> Words {
             PROMPT_RESTART_ANYWAY_LABEL,
         ),
         (Leave::Restart, false) => (
-            "Restart without an answer?",
-            "Dirac's window does not respond. If it is still preparing a message to send, the message is lost.",
+            "Restart while Dirac isn’t responding?",
+            "If Dirac is still preparing a message, you’ll lose it when you restart.",
             PROMPT_RESTART_ANYWAY_LABEL,
         ),
     };
@@ -2418,7 +2418,7 @@ fn build_tray(
     let toggle_visibility_item =
         MenuItemBuilder::with_id(TRAY_TOGGLE_VISIBILITY_ID, HIDE_LABEL).build(app)?;
     let close_to_tray_item =
-        CheckMenuItemBuilder::with_id(TRAY_CLOSE_TO_TRAY_ID, "Keep running when window is closed")
+        CheckMenuItemBuilder::with_id(TRAY_CLOSE_TO_TRAY_ID, "Keep running when the window closes")
             .checked(close_to_tray_enabled)
             .build(app)?;
     let open_in_browser_item =

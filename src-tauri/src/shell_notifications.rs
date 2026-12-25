@@ -338,10 +338,7 @@ mod tests {
             assert_eq!(off.body, "New message from Bo");
             assert_eq!(off.without_text(), None);
         }
-        assert_eq!(
-            room.without_text().unwrap().body,
-            "New message from Bo"
-        );
+        assert_eq!(room.without_text().unwrap().body, "New message from Bo");
         let mut nameless = told("Boots on?", false);
         let Shown::Message { notification, .. } = &mut nameless else {
             unreachable!()

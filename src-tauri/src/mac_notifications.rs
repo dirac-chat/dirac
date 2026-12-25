@@ -715,10 +715,7 @@ mod tests {
                 output.hide_text().await.unwrap();
                 settled().await;
                 for room in ["!a", "!b"] {
-                    assert_eq!(
-                        body_of(&key(room)).await.unwrap(),
-                        "New message from Bo"
-                    );
+                    assert_eq!(body_of(&key(room)).await.unwrap(), "New message from Bo");
                     let shown = shown_for(&key(room)).await.unwrap();
                     assert!(shown.1.ends_with(".png"), "no picture: {shown:?}");
                 }
