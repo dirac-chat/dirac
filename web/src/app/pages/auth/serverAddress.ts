@@ -9,3 +9,15 @@ export const serverFromInput = (typed: string): string => {
   const address = typed.trim();
   return ONLY_SCHEME.test(address) ? '' : address.replace(/\/+$/, '');
 };
+
+/**
+ * Whether `name`, the server of a full Matrix ID, is the homeserver that was
+ * picked as `picked` and found at `baseUrl`: case tells no names apart, nor
+ * does `https://`.
+ */
+export const isPickedServer = (name: string, picked: string, baseUrl: string): boolean => {
+  const named = name.toLowerCase();
+  return (
+    named === picked.toLowerCase().replace(/^https:\/\//, '') || named === new URL(baseUrl).host
+  );
+};

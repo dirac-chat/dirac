@@ -56,6 +56,7 @@ import { useAuthFlow } from '../authFlow';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
 import { useKeptFields } from '../keptFields';
+import { isPickedServer } from '../serverAddress';
 import { useLeaveAddress } from '../useLeaveAddress';
 import { useHandOver } from '../leftLogin';
 import { useSignInUnderWay } from '../signInUnderWay';
@@ -191,7 +192,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   // Matrix IDs and email addresses apart itself.
   const otherServerOf = (username: string): string | undefined => {
     const named = isUserId(username) ? getMxIdServer(username) : undefined;
-    return named !== server && named !== new URL(info.baseUrl).host ? named : undefined;
+    return named && !isPickedServer(named, server, info.baseUrl) ? named.toLowerCase() : undefined;
   };
   const [typed, setTyped] = useState(defaultUsername ?? defaultEmail ?? '');
   const otherServer = otherServerOf(typed.trim());
