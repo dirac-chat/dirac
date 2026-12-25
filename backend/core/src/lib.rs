@@ -87,8 +87,12 @@ struct Inner {
     app: Arc<AppBackend>,
     /// Every account, by slot.
     accounts: Mutex<HashMap<String, AccountBackend>>,
-    /// Whether the app is in the background, where no account syncs.
+    /// Whether the app is in the background, where no account syncs but
+    /// the one in a call (`in_call`).
     background: AtomicBool,
+    /// The slot of the account in a call the host keeps going, also in the
+    /// background (`Backend::set_call`).
+    in_call: Mutex<Option<String>>,
     /// Taken by a change of the push token.
     #[cfg(not(target_family = "wasm"))]
     push_turn: tokio::sync::Mutex<()>,
@@ -140,6 +144,7 @@ impl Backend {
                 app,
                 accounts: Mutex::new(HashMap::new()),
                 background: AtomicBool::new(background),
+                in_call: Mutex::default(),
                 #[cfg(not(target_family = "wasm"))]
                 push_turn: tokio::sync::Mutex::new(()),
                 #[cfg(not(target_family = "wasm"))]
@@ -541,13 +546,17 @@ impl Backend {
     /// follows. The host says when, after a grace period of its choosing.
     pub fn set_background(&self, background: bool) {
         self.inner.background.store(background, Ordering::SeqCst);
-        for account in self.inner.accounts.lock().unwrap().values() {
-            account.set_background(background);
-            // In front: every account is restored now.
-            if !background {
-                account.begin();
-            }
-        }
+        self.inner.apply_background();
+    }
+
+    /// The account whose call the host keeps going while the app is in the
+    /// background, or none any more: that one alone goes on syncing there,
+    /// as in front. Who joins the call late sends the keys of their sound
+    /// and picture as messages of the sync, and who left is known from it.
+    /// Once there is no such call, it follows the app as the others do.
+    pub fn set_call(&self, account: Option<&str>) {
+        let slot = account.and_then(|account| self.inner.app.slot_of(account));
+        self.inner.set_call_slot(slot);
     }
 
     /// Waits until every account's sync has stopped, after
@@ -912,6 +921,31 @@ impl Inner {
         removed
     }
 
+    /// Whether the account does not sync now, the app being in the
+    /// background and the account in no call that goes on there.
+    fn away(&self, slot: &str) -> bool {
+        self.background.load(Ordering::SeqCst)
+            && self.in_call.lock().unwrap().as_deref() != Some(slot)
+    }
+
+    fn set_call_slot(&self, slot: Option<String>) {
+        *self.in_call.lock().unwrap() = slot;
+        self.apply_background();
+    }
+
+    /// Tells every account whether it syncs. Under the accounts' lock, so
+    /// that of two changes at once the last one here has seen both.
+    fn apply_background(&self) {
+        for (slot, account) in self.accounts.lock().unwrap().iter() {
+            let away = self.away(slot);
+            account.set_background(away);
+            // In front: every account is restored now.
+            if !away {
+                account.begin();
+            }
+        }
+    }
+
     /// Creates the account for a slot and forwards what it reports about
     /// itself to the registry.
     /// `waiting`: its restore waits until a push names it or the app comes
@@ -921,7 +955,7 @@ impl Inner {
         if let Some(account) = accounts.get(slot) {
             return account.clone();
         }
-        let background = self.background.load(Ordering::SeqCst);
+        let background = self.away(slot);
         let account = if waiting && background {
             AccountBackend::new_waiting(self.host.clone(), slot, self.app.clone())
         } else {
@@ -1036,5 +1070,46 @@ impl Inner {
                 other.name()
             ))),
         }
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod call_in_background_tests {
+    use super::*;
+
+    /// Off screen no account syncs but the one whose call goes on there, for
+    /// as long as it does; an account added meanwhile does not either.
+    #[tokio::test]
+    async fn only_the_account_in_the_call_syncs_in_the_background() {
+        let dir = std::env::temp_dir().join(format!("dirac-call-{}", util::random_id()));
+        let host: Arc<dyn Host> = Arc::new(host::native::DirHost::new(&dir, "Dirac test"));
+        let backend = Backend::start(host).await.unwrap();
+        let account = |slot: &str| backend.inner.start_account(slot, false);
+        let (calls, other) = (account("calls"), account("other"));
+        let away = || (calls.in_background(), other.in_background());
+        let slot = |slot: &str| Some(slot.to_owned());
+
+        backend.inner.set_call_slot(slot("calls"));
+        assert_eq!(away(), (false, false), "in front both sync");
+        backend.set_background(true);
+        assert_eq!(away(), (false, true));
+        assert!(account("late").in_background());
+
+        // Hung up off screen: it stops at once.
+        backend.inner.set_call_slot(None);
+        assert_eq!(away(), (true, true));
+
+        // A call kept from before, then back in front and away again.
+        backend.inner.set_call_slot(slot("other"));
+        assert_eq!(away(), (true, false));
+        backend.set_background(false);
+        assert_eq!(away(), (false, false));
+        backend.inner.set_call_slot(None);
+        assert_eq!(away(), (false, false), "the app is in front");
+        backend.set_background(true);
+        assert_eq!(away(), (true, true));
+
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
