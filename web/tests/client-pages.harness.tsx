@@ -8,7 +8,7 @@
 // top. An Android user agent gives the page the insets of the Android app
 // (`--android-inset-*`).
 
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider, getDefaultStore } from 'jotai';
 import { RouterProvider } from 'react-router-dom';
@@ -222,7 +222,8 @@ const config: ClientConfig = {
 
 function Pages() {
   const screenSize = useScreenSize();
-  const router = useMemo(() => createRouter(config, screenSize, backend.app), [screenSize]);
+  // Made once, as in the app: at another width the same pages stay.
+  const [router] = useState(() => createRouter(config, screenSize, backend.app));
   useEffect(() => () => router.dispose(), [router]);
   return (
     <ScreenSizeProvider value={screenSize}>

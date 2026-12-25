@@ -1,14 +1,6 @@
-import { _RoomSearchParams, HomeNewChatSearchParams } from './paths';
+import type { _RoomSearchParams } from './paths';
 
-type SearchParamsGetter<T> = (searchParams: URLSearchParams) => T;
-
-export const getRoomSearchParams: SearchParamsGetter<_RoomSearchParams> = (searchParams) => ({
+export const getRoomSearchParams = (searchParams: URLSearchParams): _RoomSearchParams => ({
   viaServers: searchParams.get('viaServers') ?? undefined,
   thread: searchParams.get('thread') ?? undefined,
-});
-
-export const getHomeNewChatSearchParams: SearchParamsGetter<HomeNewChatSearchParams> = (
-  searchParams
-) => ({
-  userId: searchParams.get('userId') ?? undefined,
 });

@@ -86,6 +86,11 @@ const SUITES = {
   'new-chat': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'start-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-threads': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'shell-notices': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
+  'shell-addresses': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
+  'shell-accounts': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
+  // Builds the worker it looks at, and serves it on a page of its own.
+  'service-worker': { prefix: 'MAIN_VIEW', html: [] },
   'composer-drafts': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-files': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-looks': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

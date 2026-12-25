@@ -68,7 +68,12 @@ export const PARTS = [
     license: 'CC-BY-4.0',
     source: 'https://material.io/design/sound/sound-resources.html',
     in: ['client'],
-    files: ['web/public/sound/invite.ogg', 'web/public/sound/notification.ogg'],
+    files: [
+      'web/public/sound/invite.mp3',
+      'web/public/sound/invite.ogg',
+      'web/public/sound/notification.mp3',
+      'web/public/sound/notification.ogg',
+    ],
     texts: ['The Material sound resources are © Google.', spdx('CC-BY-4.0')],
   },
   {

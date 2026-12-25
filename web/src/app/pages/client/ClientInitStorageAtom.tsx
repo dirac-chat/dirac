@@ -1,50 +1,45 @@
 import React, { ReactNode, useMemo } from 'react';
 import { useAccount } from '../../../backend/hooks';
-import { makeClosedNavCategoriesAtom } from '../../state/closedNavCategories';
-import { ClosedNavCategoriesProvider } from '../../state/hooks/closedNavCategories';
-import { makeClosedLobbyCategoriesAtom } from '../../state/closedLobbyCategories';
-import { ClosedLobbyCategoriesProvider } from '../../state/hooks/closedLobbyCategories';
-import { makeNavToActivePathAtom } from '../../state/navToActivePath';
-import { NavToActivePathProvider } from '../../state/hooks/navToActivePath';
-import { makeOpenedSidebarFolderAtom } from '../../state/openedSidebarFolder';
-import { OpenedSidebarFolderProvider } from '../../state/hooks/openedSidebarFolder';
 import { makeCallPreferencesAtom } from '../../state/callPreferences';
-import { CallPreferencesProvider } from '../../state/hooks/callPreferences';
+import { makeClosedLobbyCategoriesAtom } from '../../state/closedLobbyCategories';
+import { makeClosedNavCategoriesAtom } from '../../state/closedNavCategories';
 import { makeHiddenMediaAtom } from '../../state/hiddenMedia';
+import { CallPreferencesProvider } from '../../state/hooks/callPreferences';
+import { ClosedLobbyCategoriesProvider } from '../../state/hooks/closedLobbyCategories';
+import { ClosedNavCategoriesProvider } from '../../state/hooks/closedNavCategories';
 import { HiddenMediaProvider } from '../../state/hooks/hiddenMedia';
 import { HiddenMediaSync } from '../../state/hooks/hiddenMediaSync';
-import { makeRoomNotificationOverridesAtom } from '../../state/roomNotificationOverrides';
+import { NavToActivePathProvider } from '../../state/hooks/navToActivePath';
+import { OpenedSidebarFolderProvider } from '../../state/hooks/openedSidebarFolder';
 import { RoomNotificationOverridesProvider } from '../../state/hooks/roomNotificationOverrides';
 import { RoomNotificationSync } from '../../state/hooks/roomNotificationSync';
+import { makeNavToActivePathAtom } from '../../state/navToActivePath';
+import { makeOpenedSidebarFolderAtom } from '../../state/openedSidebarFolder';
+import { makeRoomNotificationOverridesAtom } from '../../state/roomNotificationOverrides';
 
-type ClientInitStorageAtomProps = {
-  children: ReactNode;
-};
-export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) {
-  const userId = useAccount();
+const openStores = (account: string) => ({
+  lastPlaces: makeNavToActivePathAtom(account),
+  closedCategories: makeClosedNavCategoriesAtom(account),
+  closedLobby: makeClosedLobbyCategoriesAtom(account),
+  openFolders: makeOpenedSidebarFolderAtom(account),
+  calls: makeCallPreferencesAtom(account),
+  hiddenMedia: makeHiddenMediaAtom(account),
+  roomOverrides: makeRoomNotificationOverridesAtom(account),
+});
 
-  const closedNavCategoriesAtom = useMemo(() => makeClosedNavCategoriesAtom(userId), [userId]);
-
-  const closedLobbyCategoriesAtom = useMemo(() => makeClosedLobbyCategoriesAtom(userId), [userId]);
-
-  const navToActivePathAtom = useMemo(() => makeNavToActivePathAtom(userId), [userId]);
-
-  const openedSidebarFolderAtom = useMemo(() => makeOpenedSidebarFolderAtom(userId), [userId]);
-  const callPreferencesAtom = useMemo(() => makeCallPreferencesAtom(userId), [userId]);
-  const hiddenMediaAtom = useMemo(() => makeHiddenMediaAtom(userId), [userId]);
-  const roomNotificationOverridesAtom = useMemo(
-    () => makeRoomNotificationOverridesAtom(userId),
-    [userId]
-  );
+/** What this browser keeps for the open account alone, read from its own entries. */
+export function ClientInitStorageAtom({ children }: { children: ReactNode }) {
+  const account = useAccount();
+  const stores = useMemo(() => openStores(account), [account]);
 
   return (
-    <ClosedNavCategoriesProvider value={closedNavCategoriesAtom}>
-      <ClosedLobbyCategoriesProvider value={closedLobbyCategoriesAtom}>
-        <NavToActivePathProvider value={navToActivePathAtom}>
-          <OpenedSidebarFolderProvider value={openedSidebarFolderAtom}>
-            <CallPreferencesProvider value={callPreferencesAtom}>
-              <HiddenMediaProvider value={hiddenMediaAtom}>
-                <RoomNotificationOverridesProvider value={roomNotificationOverridesAtom}>
+    <NavToActivePathProvider value={stores.lastPlaces}>
+      <ClosedNavCategoriesProvider value={stores.closedCategories}>
+        <ClosedLobbyCategoriesProvider value={stores.closedLobby}>
+          <OpenedSidebarFolderProvider value={stores.openFolders}>
+            <CallPreferencesProvider value={stores.calls}>
+              <HiddenMediaProvider value={stores.hiddenMedia}>
+                <RoomNotificationOverridesProvider value={stores.roomOverrides}>
                   <HiddenMediaSync>
                     <RoomNotificationSync>{children}</RoomNotificationSync>
                   </HiddenMediaSync>
@@ -52,8 +47,8 @@ export function ClientInitStorageAtom({ children }: ClientInitStorageAtomProps) 
               </HiddenMediaProvider>
             </CallPreferencesProvider>
           </OpenedSidebarFolderProvider>
-        </NavToActivePathProvider>
-      </ClosedLobbyCategoriesProvider>
-    </ClosedNavCategoriesProvider>
+        </ClosedLobbyCategoriesProvider>
+      </ClosedNavCategoriesProvider>
+    </NavToActivePathProvider>
   );
 }

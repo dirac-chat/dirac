@@ -295,7 +295,8 @@ function RoomRow({
           to={linkPath}
           // On a phone the open room can be slid aside for the list: the next
           // one takes its place, so that Back still leads to the list.
-          replace={phone && roomIsOpen}
+          // Elsewhere the link decides: the address that is open is no new step.
+          replace={(phone && roomIsOpen) || undefined}
           onClick={handlePress}
           aria-description={told.join('. ') || undefined}
         >

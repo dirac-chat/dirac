@@ -7,7 +7,6 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomSummary } from '../../hooks/useRooms';
-import { _LOBBY_PATH } from '../../pages/paths';
 import { safeDecode } from '../../state/accountSwitch';
 import { CreateBoxRequest, createBoxAtom } from '../../state/createBox';
 import { BoxWindow } from './BoxWindow';
@@ -18,6 +17,7 @@ import { useCreating } from './useCreating';
 import { useNewPicture } from './useNewPicture';
 
 const SCOPE = 'create-box';
+const LOBBY = 'lobby/';
 
 /**
  * The page an address shows. A phone has a space's rooms at the space's own
@@ -27,7 +27,7 @@ const SCOPE = 'create-box';
 const pageOf = (pathname: string) => {
   // Addresses come encoded or not, with the slash at their end or without.
   const whole = `${safeDecode(pathname).replace(/\/+$/, '')}/`;
-  return whole.endsWith(`/${_LOBBY_PATH}`) ? whole.slice(0, -_LOBBY_PATH.length) : whole;
+  return whole.endsWith(`/${LOBBY}`) ? whole.slice(0, -LOBBY.length) : whole;
 };
 
 function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: () => void }) {

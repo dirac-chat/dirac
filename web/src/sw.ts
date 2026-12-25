@@ -3,6 +3,7 @@
 import { localMediaId, mediaOwner, withoutMediaOwner } from './sw-local';
 import { mediaSessionFor } from './sw-media-sessions';
 import { makeMediaFetch } from './sw-fetch';
+import { addressForNotice, noticeOpens, openNotice } from './sw-notices';
 import { passivePicture } from './sw-picture';
 
 export type {};
@@ -196,10 +197,39 @@ self.addEventListener('activate', (event: ExtendableEvent) => {
   event.waitUntil(self.clients.claim());
 });
 
+type LeftNotice = { title: string; options: NotificationOptions };
+
 // A page loaded past the worker (a hard reload) is not controlled by it, and
 // its media requests would go out without a token. It asks to be taken over.
+//
+// It also asks whether this worker shows notifications, before it relies on
+// that, and leaves those on the screen to it when it closes.
 self.addEventListener('message', (event: ExtendableMessageEvent) => {
-  if ((event.data as { type?: string } | null)?.type === 'claim') {
-    event.waitUntil(self.clients.claim());
+  const { type, notices } = (event.data ?? {}) as { type?: string; notices?: LeftNotice[] };
+  if (type === 'claim') event.waitUntil(self.clients.claim());
+  if (type === 'knowsNotices') event.ports[0]?.postMessage(true);
+  if (type === 'showNotices') {
+    event.waitUntil(
+      Promise.all(
+        (notices ?? []).map(({ title, options }) =>
+          self.registration.showNotification(title, options).catch(() => undefined)
+        )
+      )
+    );
   }
+});
+
+self.addEventListener('notificationclick', (event: NotificationEvent) => {
+  event.notification.close();
+  const opens = noticeOpens(event.notification.data);
+  if (!opens) return;
+  const open = async () => {
+    const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    await openNotice(
+      opens,
+      pages.filter(({ frameType }) => frameType !== 'nested'),
+      () => self.clients.openWindow(addressForNotice(self.registration.scope, opens))
+    );
+  };
+  event.waitUntil(open());
 });

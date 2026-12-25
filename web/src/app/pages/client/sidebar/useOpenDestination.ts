@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useAtomCallback } from 'jotai/utils';
-import { useNavigate } from 'react-router-dom';
 import { useAccount, useStreamItems } from '../../../../backend/hooks';
+import { useGoTo } from '../../../hooks/useGoTo';
 import { useRooms } from '../../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { AccountPlace, destinationPath } from '../../../state/accountSwitch';
@@ -12,7 +12,7 @@ import { useNavToActivePathAtom } from '../../../state/hooks/navToActivePath';
  * switch to another account goes by.
  */
 export const useOpenDestination = (): ((destination: AccountPlace) => void) => {
-  const navigate = useNavigate();
+  const goTo = useGoTo();
   const rooms = useRooms();
   const spaces = useStreamItems('spaces', {}, useAccount());
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
@@ -22,8 +22,8 @@ export const useOpenDestination = (): ((destination: AccountPlace) => void) => {
     (destination) => {
       const saved = readSaved();
       const savedPath = (navId: string) => saved.get(navId);
-      navigate(destinationPath({ rooms, spaces, savedPath, mobile }, destination));
+      goTo(destinationPath({ rooms, spaces, savedPath, mobile }, destination));
     },
-    [navigate, rooms, spaces, mobile, readSaved]
+    [goTo, rooms, spaces, mobile, readSaved]
   );
 };

@@ -4,7 +4,7 @@
 // suites open it at the app's own address (`signIn.mjs`), so that single
 // sign-on comes back to it as it does to the app.
 
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { RouterProvider } from 'react-router-dom';
@@ -29,6 +29,7 @@ import { useCompositionEndTracking } from '../../src/app/hooks/useComposingCheck
 import { ScreenSizeProvider, useScreenSize } from '../../src/app/hooks/useScreenSize';
 import { createRouter } from '../../src/app/pages/Router';
 import { revalidateRestoredSso } from '../../src/app/pages/auth/authHistory';
+import { captureSsoReturn } from '../../src/app/pages/auth/ssoReturn';
 import { queryClient } from '../../src/app/state/queryClient';
 import { installTouchFocusGuard } from '../../src/app/utils/touchFocusGuard';
 import { exposeMockBackend } from './mockBackend';
@@ -51,8 +52,11 @@ window.signIn = signInControlOf(signIn);
 function SignIn() {
   const screenSize = useScreenSize();
   useCompositionEndTracking();
-  const router = useMemo(() => createRouter(config, screenSize, backend.app), [screenSize]);
-  // As in the app: one whose layout is gone hears no Back any more.
+  // Made once, as in the app: at another width the same pages stay.
+  const [router] = useState(() => {
+    captureSsoReturn(config.hashRouter);
+    return createRouter(config, screenSize, backend.app);
+  });
   useEffect(() => () => router.dispose(), [router]);
   const portal = document.getElementById('portalContainer') ?? undefined;
   return (

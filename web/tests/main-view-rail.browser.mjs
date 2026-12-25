@@ -206,9 +206,8 @@ await mainViewSuite((check) => {
 
   check('spaces are dragged to where they are wanted', { world: grove }, async (view) => {
     const { page } = view;
-    await tile(view, 'Cedar').waitFor();
-    const start = await listedTiles(view);
-    assert.deepEqual(start, ['Alder', 'Birch', 'Cedar', 'Dogwood', 'Second Floor', 'West Wing']);
+    const start = ['Alder', 'Birch', 'Cedar', 'Dogwood', 'Second Floor', 'West Wing'];
+    await eventually(() => listedTiles(view), start);
     await drag(view, 'Cedar', 'Alder', 'above');
     await eventually(() => listedTiles(view), ['Cedar', 'Alder', 'Birch', ...start.slice(3)]);
     await drag(view, 'Cedar', 'Birch', 'below');
@@ -450,7 +449,11 @@ await mainViewSuite((check) => {
       await eventually(own, ['One', 'Dogwood', 'Close folder', 'Cedar', 'Alder']);
       // The button that closes it is no place to drop on.
       const { x, y } = await view.button('Close folder').boundingBox();
-      await drag(view, 'Alder', 'Dogwood', 'middle', () => mouse.move(x + 10, y + 16));
+      await drag(view, 'Alder', 'Dogwood', 'middle', async () => {
+        await mouse.move(x + 10, y + 16);
+        // Until the browser has told the page of it.
+        await page.waitForTimeout(80);
+      });
       await page.waitForTimeout(200);
       assert.deepEqual(await own(), ['One', 'Dogwood', 'Close folder', 'Cedar', 'Alder']);
     }

@@ -1525,7 +1525,8 @@ const run = async (page) => {
   await message(`entry ${HISTORY}`).first().waitFor(PATIENCE);
   await page.setViewportSize({ width: normalSize.width, height: 12000 });
   await timeline.getByText('This is the beginning of conversation.').waitFor(PATIENCE);
-  await timeline.getByText('entry 1', { exact: true }).waitFor(PATIENCE);
+  // The replies to it say it too.
+  await timeline.getByText('entry 1', { exact: true }).first().waitFor(PATIENCE);
   // The room's intro says when it was created in the date format chosen in
   // Settings > Appearance (D MMM YYYY by default), and follows a change of it.
   const created = timeline.getByText(/^Created by .* on /);
