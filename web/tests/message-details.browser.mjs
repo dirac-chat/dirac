@@ -83,6 +83,9 @@ const webKitGtkUserAgent =
 const contextOptions =
   browserName === 'webkit' && process.platform === 'linux' ? { userAgent: webKitGtkUserAgent } : {};
 
+/** The sign that the account has its identity, and no recovery yet. */
+const identityReady = '[data-testid="recovery-tab"][data-need="setup"]';
+
 /** The app in a browser of its own, logged in to an account. */
 const newDevice = async (account) => {
   const context = await browser.newContext(contextOptions);
@@ -526,8 +529,10 @@ const run = async () => {
   await friend.send(details, 'the plan is on the board');
 
   const page = await newDevice(accounts[0]);
-  // Signed in since before the update that has the settings follow the account.
-  await page.getByTestId('account-tab').waitFor(PATIENCE);
+  // Signed in since before the update that has the settings follow the account:
+  // not before the new account has its identity, whose setup, made once at the
+  // first sign-in, a reload would end.
+  await page.locator(identityReady).waitFor(PATIENCE);
   await updatedFrom(page, { notificationSettings: { keywords: ['lighthouse'] } });
 
   const timeline = page.getByTestId('timeline');
@@ -846,7 +851,6 @@ const run = async () => {
   const friendPage = await newDevice(accounts[1]);
   // The app has set up the account's identity: keys go only from and to
   // devices that an identity signed.
-  const identityReady = '[data-testid="recovery-tab"][data-need="setup"]';
   await friendPage.locator(identityReady).waitFor(PATIENCE);
   await page.locator(identityReady).waitFor(PATIENCE);
   await openRoom(friendPage, notes, 'Field notes');
