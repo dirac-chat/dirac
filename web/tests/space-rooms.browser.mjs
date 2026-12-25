@@ -455,15 +455,15 @@ check('the menus offer what the account may do, and nothing else', async (view) 
   assert.deepEqual(await menuOf(admin, 'General'), [
     'Invite people',
     'Room settings',
-    'Make suggested',
+    'Suggest room',
     'Remove from Night Sky',
     'Leave room',
   ]);
   await admin.page.keyboard.press('Escape');
-  assert.deepEqual(await menuOf(admin, 'Gear'), ['Not suggested', 'Remove from Night Sky']);
+  assert.deepEqual(await menuOf(admin, 'Gear'), ['Stop suggesting', 'Remove from Night Sky']);
   await admin.page.keyboard.press('Escape');
   assert.deepEqual(await menuOf(admin, 'A room you cannot see'), [
-    'Make suggested',
+    'Suggest room',
     'Remove from Night Sky',
   ]);
   await admin.page.keyboard.press('Escape');
@@ -491,7 +491,7 @@ check('suggesting and removing change their own part of what the homeserver has'
       room(id)
     );
   const before = await child('general');
-  await choose(at, 'General', 'Make suggested');
+  await choose(at, 'General', 'Suggest room');
   await at.row('general').getByText('Suggested').waitFor();
   assert.deepEqual(await child('general'), { ...before, suggested: true });
   assert.equal(before.note, 'kept');

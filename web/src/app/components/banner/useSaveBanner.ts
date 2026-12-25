@@ -38,7 +38,7 @@ export const useSaveBanner = () => {
     const limit = await askLimit();
     check();
     if (file.size > limit) {
-      throw new Error('This picture is larger than your homeserver takes. Choose a smaller one.');
+      throw new Error('This picture exceeds your homeserver’s upload limit. Choose a smaller one.');
     }
     if (!upload.mxc) {
       say('Uploading…');

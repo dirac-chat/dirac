@@ -72,7 +72,7 @@ const PAGES: RoomPage[] = [
   },
   {
     id: 'mine-rail',
-    name: 'On Your Rail',
+    name: 'Sidebar',
     icon: Icons.Pin,
     mine: true,
     only: 'space',

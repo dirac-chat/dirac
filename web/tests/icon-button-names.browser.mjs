@@ -154,7 +154,7 @@ const ROOM_SETTINGS = 'settingsRoom=!astro:harbor.example&settings=';
 const settings = [
   {
     at: 'settings=appearance',
-    names: ['Size of everything: less', 'Size of everything: more'],
+    names: ['Zoom: less', 'Zoom: more'],
     controls: { switch: ['Monochrome'] },
   },
   { at: 'settings=messages' },
@@ -618,7 +618,7 @@ const app = [
     url: 'login-switch.html?view=picker',
     names: ['Username help', 'Choose homeserver', 'Sign In'],
   },
-  { url: 'qr-sign-in.html', names: ['Link a device'] },
+  { url: 'qr-sign-in.html', names: ['Link a new device'] },
   { url: 'crypto-dialogs.html?view=delete', names: ['Close'] },
   { url: 'crypto-dialogs.html?view=sign-in', names: ['Reset', 'Continue for now'] },
 ];

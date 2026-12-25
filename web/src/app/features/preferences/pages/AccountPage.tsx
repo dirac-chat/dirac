@@ -47,7 +47,7 @@ function EmailRow() {
   const { data, error, refetch } = useEmails();
   if (!data && error) {
     return (
-      <Row s="email" note="Your homeserver did not say.">
+      <Row s="email" note="Couldn’t load the email addresses for this account.">
         <Act icon={Icons.Reload} label="Ask the homeserver again" onClick={() => refetch()}>
           Try again
         </Act>
@@ -55,7 +55,7 @@ function EmailRow() {
     );
   }
   return (
-    <Row s="email" note="Only you and your homeserver see it." below>
+    <Row s="email" note="Other people won’t see your email addresses on your Dirac profile." below>
       {data?.length === 0 && <PlainValue>None</PlainValue>}
       {data?.map((address) => (
         <PlainValue key={address}>{address}</PlainValue>

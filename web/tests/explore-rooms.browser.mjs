@@ -447,7 +447,7 @@ const CHECKS = {
     await failed.waitFor();
     assert.equal(
       await failed.innerText(),
-      'This server did not give its list. Failed to reach matrix.example'
+      'Couldn’t load the room list from this server. Failed to reach matrix.example'
     );
     await at.shot('failed');
     await tab('rooms.example').click();

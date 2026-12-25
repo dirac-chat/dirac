@@ -326,7 +326,7 @@ export const SETTINGS = list({
   zoom: {
     page: 'appearance',
     section: 'Size',
-    title: 'Size of everything',
+    title: 'Zoom',
     words: 'page zoom scale text size font bigger',
     layer: 'device',
   },
@@ -347,7 +347,7 @@ export const SETTINGS = list({
   nameColors: {
     page: 'appearance',
     section: 'Messages',
-    title: 'Color names like their pictures',
+    title: 'Match name colors to profile pictures',
     note: 'People without a picture keep the color of their role.',
     words: 'name colors from profile pictures',
     of: ['pictureNameColors'],
@@ -408,8 +408,8 @@ export const SETTINGS = list({
   deleted: {
     page: 'messages',
     section: 'Shown in chats',
-    title: 'What deleted messages said',
-    note: 'Also edited ones before their edit, while this device still has them.',
+    title: 'Deleted messages and earlier versions of edited messages',
+    note: 'Only while this device still has a copy.',
     words: 'show redacted content removed',
     of: ['showDeleted'],
   },

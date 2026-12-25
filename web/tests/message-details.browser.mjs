@@ -597,7 +597,7 @@ const run = async () => {
   await page.getByRole('button', { name: 'Copy Link' }).waitFor(PATIENCE);
   assert.equal(await page.getByRole('button', { name: 'Show earlier content' }).count(), 0);
   await page.keyboard.press('Escape');
-  // With "What deleted messages said" on in the settings, the kept text shows
+  // With "Deleted messages and earlier versions of edited messages" on in the settings, the kept text shows
   // without asking, and the menu hides it for that message only.
   const switchRedactedContent = () => flipSetting(page, 'Messages', 'deleted', PATIENCE);
   assert.equal(await switchRedactedContent(), 'true');

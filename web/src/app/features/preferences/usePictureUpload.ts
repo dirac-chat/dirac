@@ -52,7 +52,9 @@ export const usePictureUpload = (save: (mxc: string) => Promise<unknown>) => {
       const limit = await askLimit();
       check();
       if (prepared.file.size > limit) {
-        throw new Error('This picture is larger than your homeserver takes. Choose a smaller one.');
+        throw new Error(
+          'This picture exceeds your homeserver’s upload limit. Choose a smaller one.'
+        );
       }
       if (!now.mxc) {
         setStep('Uploading…');

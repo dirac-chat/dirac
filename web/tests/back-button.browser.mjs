@@ -190,7 +190,9 @@ const run = async (page) => {
   // Back closes a dialog.
   await page.getByRole('button', { name: 'Add a room' }).click(PATIENCE);
   await page.getByText('Join with Address', { exact: true }).click(PATIENCE);
-  const prompt = page.getByText('Enter public address to join the community', { exact: false });
+  const prompt = page.getByText('Enter a room or space address, a room ID or a Matrix link.', {
+    exact: false,
+  });
   await prompt.waitFor(PATIENCE);
   await modalEntry();
   await back(roomList);

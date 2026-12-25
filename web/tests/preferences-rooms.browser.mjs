@@ -90,7 +90,7 @@ check('a space has pages of its own, and one it has not is not an empty one', as
     at: at(SKY, 'mine-notifications'),
   });
   const menu = settings.getByRole('navigation', { name: 'Settings of Night Sky' });
-  await menu.getByRole('button', { name: 'On Your Rail' }).waitFor();
+  await menu.getByRole('button', { name: 'Sidebar' }).waitFor();
   assert.equal(await menu.getByRole('button', { name: 'Notifications' }).count(), 0);
   if (!phone) await heading('Overview').waitFor();
   await done();
@@ -1448,7 +1448,7 @@ check('Media & Search of a room: hidden media, fetching ahead, the index', async
   await done();
 });
 
-check('On Your Rail: a space stays there while its account is folded', async (view) => {
+check('Sidebar: a space stays there while its account is folded', async (view) => {
   const { page, settings, done } = await open(view, { at: at(SKY, 'mine-rail') });
   const stays = settings.getByRole('switch', { name: 'Keep this space in the sidebar' });
   await stays.click();

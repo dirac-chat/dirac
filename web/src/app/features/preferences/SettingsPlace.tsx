@@ -111,7 +111,7 @@ function Results({
   return (
     <>
       <Text size="T300" priority="300" role="status" style={{ padding: found.length ? 0 : 12 }}>
-        {found.length === 0 && 'No setting is called that.'}
+        {found.length === 0 && 'No matching settings'}
       </Text>
       {found.map(({ id, info }, index) => (
         <button

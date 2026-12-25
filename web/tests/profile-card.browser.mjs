@@ -641,7 +641,7 @@ await mainViewSuite((check) => {
     await page.mouse.up();
     await view.world('refuseProfile', 'M_PROFILE_TOO_LARGE');
     await inBox(view, 'Save').click();
-    const full = 'Your profile is full. Your homeserver takes no more.';
+    const full = 'Your profile has reached your homeserver’s size limit.';
     await box(view).getByRole('alert').getByText(full, { exact: true }).waitFor();
     await view.world('refuseProfile');
     await inBox(view, 'Try again').click();

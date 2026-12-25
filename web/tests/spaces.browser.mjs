@@ -150,7 +150,9 @@ const run = async (page) => {
   await box.getByLabel('Name', { exact: true }).fill('Galley');
   await button('Create room', box).click();
   const notListed = box.getByTestId('left-over');
-  await notListed.getByText('The room is there, but not in Fleet yet.').waitFor(PATIENCE);
+  await notListed
+    .getByText('The room was created but isn’t listed in Fleet yet.')
+    .waitFor(PATIENCE);
   assert.equal(await button('Create room', box).count(), 0, 'the room is not created twice');
   await button('Try again', notListed).click();
   await box.waitFor({ state: 'detached', ...PATIENCE });
@@ -180,7 +182,7 @@ const run = async (page) => {
   // A room is marked as suggested, and the rest of what the space says
   // about it stays.
   await button('Options for Bridge', card(bridge)).click();
-  await option('Make suggested').click();
+  await option('Suggest room').click();
   await card(bridge).getByText('Suggested', { exact: true }).waitFor(PATIENCE);
   const suggested = await child(fleet, bridge);
   assert.equal(suggested.suggested, true);

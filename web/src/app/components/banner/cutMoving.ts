@@ -70,7 +70,7 @@ export const cutMoving = (
     worker.onerror = () => {
       noteWebReloadRequired();
       end();
-      reject(new Error('Dirac cannot cut this moving picture.'));
+      reject(new Error('Dirac can’t crop this animation.'));
     };
     worker.onmessage = ({ data }: MessageEvent<MovingCutAnswer>) => {
       if (data.t === 'progress') {
@@ -82,9 +82,9 @@ export const cutMoving = (
         return;
       }
       end();
-      if (data.t === 'failed') reject(new Error('Dirac cannot cut this moving picture.'));
+      if (data.t === 'failed') reject(new Error('Dirac can’t crop this animation.'));
       else if (data.bytes.length > BANNER_BYTES) {
-        reject(new Error('This moving picture is too long. Choose a shorter one.'));
+        reject(new Error('This animation is too long. Choose a shorter one.'));
       } else {
         const name = file.name.replace(/\.[^.]+$/, '');
         resolve(new File([data.bytes], `${name}.webp`, { type: 'image/webp' }));

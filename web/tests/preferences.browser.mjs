@@ -265,7 +265,7 @@ check('a setting is found by its words and marked on its page', async (view) => 
     await page.keyboard.press('Escape');
     assert.equal(await find.inputValue(), '');
     await find.fill('zzz');
-    await settings.getByText('No setting is called that.').waitFor();
+    await settings.getByText('No matching settings').waitFor();
     await find.fill('size');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
@@ -703,7 +703,7 @@ check(
     const menu = await open(view, { at: 'settings=menu', query: 'app=android' });
     await menu.settings.getByRole('button', { name: 'Android App' }).waitFor();
     await menu.settings.getByLabel('Find a setting').fill('tray');
-    await menu.settings.getByText('No setting is called that.').waitFor();
+    await menu.settings.getByText('No matching settings').waitFor();
     await menu.done();
   },
   ['phone']

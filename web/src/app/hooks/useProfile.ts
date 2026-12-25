@@ -65,7 +65,7 @@ const refusal = (error: unknown): unknown => {
   const code = error instanceof BackendError ? error.errcode : undefined;
   if (code === 'M_FORBIDDEN') return new Error('Your homeserver does not let you change it.');
   if (code === 'M_PROFILE_TOO_LARGE') {
-    return new Error('Your profile is full. Your homeserver takes no more.');
+    return new Error('Your profile has reached your homeserver’s size limit.');
   }
   return error;
 };

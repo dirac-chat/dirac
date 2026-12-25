@@ -97,7 +97,7 @@ const beginOnNew = async (page) => {
 };
 const beginOnOld = async (page) => {
   await openDevices(page, PATIENCE);
-  await page.getByRole('button', { name: 'Link a device', exact: true }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Link a new device', exact: true }).click(PATIENCE);
   await dialogOf(page).waitFor(PATIENCE);
 };
 

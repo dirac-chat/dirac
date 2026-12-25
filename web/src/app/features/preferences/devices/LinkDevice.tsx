@@ -33,7 +33,7 @@ export function LinkDevice() {
       {support && (support.show || canScan) && (
         <Row s="linkDevice">
           <Act icon={Icons.Plus} onClick={() => setLinking(true)}>
-            Link a device
+            Link a new device
           </Act>
         </Row>
       )}

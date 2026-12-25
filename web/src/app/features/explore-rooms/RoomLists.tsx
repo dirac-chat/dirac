@@ -154,7 +154,7 @@ export function ServerRooms({
       </Tools>
       {error !== undefined && (
         <Failed busy={refreshing} onRetry={refetch}>
-          This server did not give its list. {reasonOf(error)}
+          Couldn’t load the room list from this server. {reasonOf(error)}
         </Failed>
       )}
       {!shown && error === undefined && <WaitingRows />}

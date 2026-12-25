@@ -81,10 +81,10 @@ function PackOfRoom({ pack, may }: { pack: RoomPack; may: boolean }) {
       >
         <Act
           icon={may ? Icons.Pencil : undefined}
-          label={may ? `Edit ${name}` : `Look at ${name}`}
+          label={may ? `Edit ${name}` : `View ${name}`}
           onClick={() => openPack(pack.stateKey)}
         >
-          {may ? 'Edit' : 'Look'}
+          {may ? 'Edit' : 'View'}
         </Act>
       </Row>
     </Section>

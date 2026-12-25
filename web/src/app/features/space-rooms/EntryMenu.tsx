@@ -87,7 +87,7 @@ export function EntryMenu({
                       doing.run(() => acts.suggest(parentId, roomId, !suggested))
                     )}
                   >
-                    {suggested ? 'Not suggested' : 'Make suggested'}
+                    {suggested ? 'Stop suggesting' : `Suggest ${space ? 'space' : 'room'}`}
                   </Option>
                   <Option
                     critical

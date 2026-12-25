@@ -37,7 +37,9 @@ export const useNewPicture = () => {
         signal: new AbortController().signal,
       });
       if (prepared.file.size > (await askLimit())) {
-        throw new Error('This picture is larger than your homeserver takes. Choose a smaller one.');
+        throw new Error(
+          'This picture exceeds your homeserver’s upload limit. Choose a smaller one.'
+        );
       }
       const mxc = await uploader(prepared.file, {
         mimeType: prepared.info.mimetype || prepared.file.type,

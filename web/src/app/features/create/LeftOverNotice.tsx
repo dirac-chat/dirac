@@ -89,9 +89,13 @@ export function LeftOverNotice({
   return (
     <div className={classNames(css.Left, Reach, className)} role="alert" data-testid="left-over">
       {listing !== undefined &&
-        line('listing', `${subject} is there, but not in ${space ?? 'its space'} yet.`, listing)}
+        line(
+          'listing',
+          `${subject} was created but isn’t listed in ${space ?? 'its space'} yet.`,
+          listing
+        )}
       {calls !== undefined &&
-        line('calls', `${subject} is there, but its members cannot join its calls yet.`, calls)}
+        line('calls', `${subject} was created, but members can’t join calls yet.`, calls)}
     </div>
   );
 }

@@ -27,7 +27,7 @@ const open = async (query, { phone = false, start = true } = {}) => {
   await page.waitForFunction(() => /** @type {any} */ (window).qrSignIn !== undefined);
   if (start) {
     if (query.includes('view=login')) await page.getByTestId('qr-login').click();
-    else await page.getByRole('button', { name: 'Link a device', exact: true }).click();
+    else await page.getByRole('button', { name: 'Link a new device', exact: true }).click();
     await page.getByTestId('qr-sign-in').waitFor();
   }
   return page;

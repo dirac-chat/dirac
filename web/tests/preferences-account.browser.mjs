@@ -996,7 +996,7 @@ check('Account: a moving banner is kept under every name it has', async (view) =
   // It is moved and made larger as any other.
   await box.getByRole('slider', { name: 'Zoom' }).waitFor();
   await box.getByRole('button', { name: 'Save' }).click();
-  await box.getByText('Your profile is full. Your homeserver takes no more.').waitFor();
+  await box.getByText('Your profile has reached your homeserver’s size limit.').waitFor();
   await inWorld(page, `delete world.refusedFields['chat.commet.profile_banner']`);
   await box.getByRole('button', { name: 'Try again' }).click();
   await box.waitFor({ state: 'detached' });

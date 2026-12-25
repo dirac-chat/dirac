@@ -364,7 +364,7 @@ export function PickFromMany<T extends string>({
               ))}
               {found.length === 0 && (
                 <Text size="T300" priority="300" style={{ padding: config.space.S200 }}>
-                  Nothing is called that.
+                  No matches
                 </Text>
               )}
             </Box>

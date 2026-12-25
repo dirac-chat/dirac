@@ -65,7 +65,7 @@ export class SummaryReader {
       });
       this.known = at;
       const room = readListedRoom(answer);
-      if (!room) throw new Error('The homeserver told nothing of this room.');
+      if (!room) throw new Error('The homeserver didn’t return details for this room.');
       return room;
     } catch (error) {
       const errcode = errcodeOf(error);

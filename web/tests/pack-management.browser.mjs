@@ -59,7 +59,7 @@ try {
   assert.equal(await page.getByRole('textbox').count(), 0, 'read-only: nothing to type in');
   assert.equal(await page.getByRole('button', { name: /^Name and details of/ }).count(), 0);
   await mount('list', false);
-  await button('Look at Dogs').waitFor();
+  await button('View Dogs').waitFor();
   assert.equal(await box('Name of the new pack').count(), 0, 'read-only: no new pack');
 
   // The packs of a room go when it is left and come back when it is joined,

@@ -53,7 +53,7 @@ function ZoomSetting() {
   return (
     <Row s="zoom">
       <Stepper
-        label="Size of everything"
+        label="Zoom"
         shown={`${zoom}%`}
         less={less === undefined ? undefined : () => setZoom(less)}
         more={more === undefined ? undefined : () => setZoom(more)}

@@ -1453,7 +1453,7 @@ const run = async (page) => {
       // the note that the conversation begins there are both shown.
       return (
         (await timeline.getByText('entry 1', { exact: true }).count()) > 0 &&
-        (await timeline.getByText('This is the beginning of conversation.').count()) > 0
+        (await timeline.getByText('This is the start of the conversation.').count()) > 0
       );
     },
     { timeout: 90_000, every: 400 }
@@ -1524,7 +1524,7 @@ const run = async (page) => {
   await page.locator(`[data-room-id="${archive}"]`).getByText('Archive', { exact: true }).click();
   await message(`entry ${HISTORY}`).first().waitFor(PATIENCE);
   await page.setViewportSize({ width: normalSize.width, height: 12000 });
-  await timeline.getByText('This is the beginning of conversation.').waitFor(PATIENCE);
+  await timeline.getByText('This is the start of the conversation.').waitFor(PATIENCE);
   await timeline.getByText('entry 1', { exact: true }).waitFor(PATIENCE);
   // The room's intro says when it was created in the date format chosen in
   // Settings > Appearance (D MMM YYYY by default), and follows a change of it.
