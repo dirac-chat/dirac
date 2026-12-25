@@ -277,6 +277,35 @@ await check('a page opened from another sheet stays, and Back leaves it', async 
   );
 });
 
+await check(
+  'Back puts the words before into the field, also after a blank behind a word',
+  async () => {
+    await openSearch();
+    const field = page.locator('input[name="searchInput"]');
+    const says = (words) =>
+      until(
+        () => field.inputValue(),
+        (got) => got === words,
+        `the field says "${words}"`
+      );
+    await field.fill('harbor');
+    await field.press('Enter');
+    await searches({ term: 'harbor' }, 'the first search');
+    await field.fill('anchor ');
+    await field.press('Enter');
+    await searches({ term: 'anchor' }, 'the second search');
+    await back();
+    await searches({ term: 'harbor' }, 'back at the first');
+    await says('harbor');
+    // Words not sent yet stay.
+    await field.fill('mooring ');
+    await back();
+    await searches({ term: undefined }, 'back before the first');
+    await settled();
+    assert.equal(await field.inputValue(), 'mooring ');
+  }
+);
+
 await check('a search of this room suggests the people of this room', async () => {
   await open(`/home/${encodeURIComponent(HERE)}/`, desktop);
   await page.getByRole('textbox', { name: 'Search messages' }).click();
