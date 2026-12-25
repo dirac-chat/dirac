@@ -133,12 +133,12 @@ const api = {
     );
   },
   /** The icon of a power tag whose content names `key` as it. */
-  tagIcon(key: string) {
+  tagIcon(key: string, name?: string) {
     shown += 1;
     const icon = powerTagIconSrc((mxc) => (mxc && media.mxcUrlToHttp(mxc)) || undefined, { key });
     mount(
       <div key={shown} data-testid="view">
-        {icon && <PowerIcon size="500" iconSrc={icon} name="Tag" />}
+        {icon && <PowerIcon size="500" iconSrc={icon} name={name} />}
       </div>
     );
   },

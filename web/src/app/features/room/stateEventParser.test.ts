@@ -112,3 +112,10 @@ test('a name in a line runs its own way, and the words around it theirs', () => 
   });
   assert.equal(parsed?.details, '\u2068\u202Esnalp\u2069 → Plans');
 });
+
+test('levels written as text, as in old rooms, are told as the numbers they are', () => {
+  const as = (level: unknown) => ({ users: { ...users, '@bram:example.org': level } });
+  assert.equal(line(as('50'), as('100')), 'ada promoted bram to Admin: Moderator → Admin');
+  assert.equal(line(as('100'), as(100)), 'hidden', 'only written down differently');
+  assert.equal(line({ users, notifications: { room: '50' } }, { users }), 'hidden');
+});

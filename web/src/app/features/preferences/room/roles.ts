@@ -1,5 +1,5 @@
 import type { MemberPowerTag } from '../../../../types/matrix/room';
-import type { IPowerLevels } from '../../../hooks/usePowerLevels';
+import { IPowerLevels, readPowerLevel } from '../../../hooks/usePowerLevels';
 import {
   PowerLevelTags,
   getPowerLevelTag,
@@ -56,7 +56,7 @@ export const roleFrom = (
     return { level, name: 'Founders', color: founderTag?.color };
   }
   const tag = getPowerLevelTag(tags, level);
-  const everyone = level === (levels.users_default ?? 0) && tag.name === 'Member';
+  const everyone = level === readPowerLevel.user(levels, undefined) && tag.name === 'Member';
   return { level, name: everyone ? 'Everyone' : roleName(tag), color: tag.color };
 };
 

@@ -239,8 +239,16 @@ try {
   assert.deepEqual(elsewhere, []);
   await page.evaluate(() => window.receivedPictureTests.tagIcon('mxc://fixture/png'));
   await until('a picture as an icon', ({ pictures }) => pictures[0] === 48);
+  // Its role's name stands beside it: a screen reader reads that alone.
+  const described = () => page.getByTestId('view').getByRole('img').count();
+  assert.equal(await described(), 0);
+  await page.evaluate(() => window.receivedPictureTests.tagIcon('mxc://fixture/png', 'Captain'));
+  await page.getByRole('img', { name: 'Captain', exact: true }).waitFor();
   await page.evaluate(() => window.receivedPictureTests.tagIcon('🌻'));
   await until('an emoji as an icon', ({ text }) => text.includes('🌻'));
+  assert.equal(await page.getByTestId('view').locator('[aria-hidden="true"]').innerText(), '🌻');
+  await page.evaluate(() => window.receivedPictureTests.tagIcon('🌻', 'Gardener'));
+  await page.getByRole('img', { name: 'Gardener', exact: true }).waitFor();
 
   assert.deepEqual(
     await page.evaluate(() => window.receivedPictureTests.documents()),
