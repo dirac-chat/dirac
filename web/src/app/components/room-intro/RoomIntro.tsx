@@ -130,7 +130,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
             ))}
         </Box>
         <Announced>
-          {prevRoomState.status === AsyncStatus.Error && (
+          {prevRoom?.membership !== 'joined' && prevRoomState.status === AsyncStatus.Error && (
             <Text size="T200" style={{ color: color.Critical.Main }}>
               {(prevRoomState.error as Error).message}
             </Text>

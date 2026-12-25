@@ -55,7 +55,7 @@ export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstone
           {text || 'This room has been replaced and is no longer active.'}
         </Text>
         <Announced>
-          {joinState.status === AsyncStatus.Error && (
+          {replacementRoom?.membership !== 'joined' && joinState.status === AsyncStatus.Error && (
             <Text style={{ color: color.Critical.Main }} size="T200">
               {(joinState.error as Error | undefined)?.message ?? 'Couldn’t join the new room.'}
             </Text>

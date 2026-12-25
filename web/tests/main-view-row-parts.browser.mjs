@@ -477,6 +477,11 @@ await mainViewSuite((check) => {
     await view.world('refuse', 'room.join', 'Nobody there answers');
     await view.button('Join Old Room').click();
     await page.getByText('Nobody there answers').waitFor();
+    // Joined in another way meanwhile, there is no failure to tell of.
+    await view.world('change', ATTIC, { membership: 'joined' });
+    await view.button('Open Old Room').waitFor();
+    assert.equal(await page.getByText('Nobody there answers').count(), 0);
+    await view.world('change', ATTIC, { membership: 'left' });
     await view.world('allow', 'room.join');
     await view.button('Join Old Room').click();
     await view.button('Open Old Room').waitFor();
