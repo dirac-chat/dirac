@@ -4050,7 +4050,13 @@ mod tests {
     /// start. They are asked about at once, and once.
     #[test]
     fn someone_active_before_the_clock_started_is_asked_about_once() {
-        for known in [None, Some(PresenceState::Offline)] {
+        let others = || (2..8).map(user);
+        for (known, in_view) in [
+            (None, true),
+            (None, false),
+            (Some(PresenceState::Offline), true),
+            (Some(PresenceState::Offline), false),
+        ] {
             let start = clock_start();
             assert!(start.checked_sub(Duration::from_secs(1)).is_none());
             let now = start + Duration::from_secs(1);
@@ -4059,14 +4065,21 @@ mod tests {
             if let Some(known) = known {
                 schedule.answered(&alice, state(known), start);
             }
-            schedule.open(vec![alice.clone()], vec![], now);
+            // Not alone in the list: that would be her profile, which is asked
+            // about whatever she did.
+            let list = std::iter::once(alice.clone()).chain(others()).collect();
+            if in_view {
+                schedule.open(list, vec![], now);
+            } else {
+                schedule.open(vec![], list, now);
+            }
             let wrote = now_ms() - (ACTIVE_FOR - Duration::from_secs(10)).as_millis() as u64;
             schedule.seen_active([(alice.clone(), wrote)], false, now);
             let asked = run(&mut schedule, now, Duration::from_secs(9), |_| {
                 state(PresenceState::Offline)
             });
-            assert_eq!(asked.len(), 1, "{known:?}: {asked:?}");
-            assert_eq!(asked[0].1, alice);
+            let times = asked.iter().filter(|s| s.1 == alice).count();
+            assert_eq!(times, 1, "{known:?}, {in_view}: {asked:?}");
         }
     }
 
