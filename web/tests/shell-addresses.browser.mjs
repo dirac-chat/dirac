@@ -119,7 +119,7 @@ await mainViewSuite((check) => {
       await view.sees(view.message(message));
     }
     await page.goBack();
-    await view.sees(page.getByText('Lately', { exact: true }), 'the start page');
+    await view.sees(page.getByText('Recent', { exact: true }), 'the start page');
     for (const [room] of rooms) {
       await page.goForward();
       await opened(view, room);
@@ -144,7 +144,7 @@ await mainViewSuite((check) => {
     await page.goBack();
     await opened(view, 'Attic');
     await page.goBack();
-    await view.sees(page.getByText('Lately', { exact: true }), 'the start page');
+    await view.sees(page.getByText('Recent', { exact: true }), 'the start page');
   });
 
   check('a reload shows the same room, with what was typed in it', FILE, async (view) => {
@@ -159,7 +159,7 @@ await mainViewSuite((check) => {
     await opened(view, 'Harbor Plans');
     await eventually(async () => (await view.composer.innerText()).trim(), 'Half a sentence');
     await page.goBack();
-    await view.sees(page.getByText('Lately', { exact: true }), 'Back goes on after a reload');
+    await view.sees(page.getByText('Recent', { exact: true }), 'Back goes on after a reload');
   });
 
   check('the bare address opens where one was last', FILE, async (view) => {

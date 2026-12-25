@@ -141,7 +141,7 @@ await mainViewSuite((check) => {
     await view.button('Settings').click();
     await view.button('Log out').first().click();
     const question = page.getByTestId('logout-dialog');
-    await question.getByText('You’re about to log out. Are you sure?').waitFor();
+    await question.getByText('Log out of this account?').waitFor();
     await question.getByRole('button', { name: 'Cancel' }).click();
     await question.waitFor({ state: 'detached' });
     assert.deepEqual(await view.asked('accounts.remove'), []);
