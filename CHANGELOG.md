@@ -4,6 +4,44 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.25] - 2026-12-25
+
+### Calls on Android
+
+- You can now turn off the screen or switch apps during a call. If your camera is on, others can still see you. To keep the call going in the background, Dirac needs microphone access or an active camera.
+- A silent notification shows the person or room and how long you've been on the call. Tap it to return to the call. You can mute, unmute or hang up right from the notification.
+- Use the button beside the camera to switch between the earpiece, speakerphone and a headset. By default, Dirac uses a connected headset. Without one, it uses the earpiece for direct chats with your camera off and the speakerphone for other calls.
+- When you use the earpiece for a voice call, the screen can now go dark as you hold the phone to your ear.
+- Dirac now asks other apps to pause music during a call. Playback may resume when you hang up.
+
+### Writing messages
+
+- Selecting someone named "room" from the mention list now mentions just that person. It could previously alert the whole room.
+- Pasting from some apps could leave the message box blank even after you reopened the room. Dirac now falls back to plain text when it doesn't recognize the formatting.
+- When you type quickly and press Tab, Dirac now uses the whole word to pick a suggestion instead of leaving the last letter behind. This also works when you edit a message.
+- When you're typing in Japanese, Chinese or Korean, Dirac's suggestions no longer take over Tab and the arrow keys while you're choosing a word.
+- In the message box, quote bars, bullets and list numbers now appear on the right in languages like Arabic and Hebrew.
+
+### Sending and deleting messages
+
+- In a browser, Dirac retries messages sooner if you switch networks while sending, even if the connection drops several times in a row.
+- Fixed a problem that could leave a message or reaction visible to others if you removed it while Dirac was trying to send it again. If Dirac already knew it had arrived, it can now finish removing it after a restart.
+- When you return to Dirac, it can reuse the room's member list more often, saving another download before you send an encrypted message.
+
+### Rooms and spaces
+
+- In a browser, the room list appears sooner when you open Dirac, especially if you've joined many rooms.
+- If you close the dialog while adding rooms or subspaces to a space, Dirac now tells you which ones it couldn't add. You can retry just those, even after switching accounts.
+- If you can't join a room, its error no longer appears in the next room you open.
+- In Jump to Time, switching between dates in standard time and daylight saving time no longer shifts your chosen time by an hour. The date picker also opens if the room's creation date is invalid or in the future.
+- In some older rooms, Dirac showed admins as members and hid their controls. It now shows the correct roles and role changes, and no longer offers to delete a role someone still has.
+
+### Labels and notices
+
+- If your homeserver doesn't support starting calls, the call button now explains that you can still join one.
+- Dirac gives clearer instructions when you need to sign in again, a call fails or a PDF needs a password.
+- With larger text, long page titles on phones and selected options in Settings now wrap onto as many lines as they need.
+
 ## [v2.0.0-alpha.24] - 2026-12-25
 
 ### Calls
