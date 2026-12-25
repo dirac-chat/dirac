@@ -290,6 +290,44 @@ await mainViewSuite((define) => {
     await eventually(() => page.url().endsWith('/home/!ada%3Aexample.org'), true, 'the chat');
   });
 
+  check('Return that only confirms a composed word opens nothing', {}, async (find, view) => {
+    const { page } = view;
+    await find.open();
+    const before = page.url();
+    /** Types `text`, where it is given, and confirms it as an input method does. */
+    const confirm = (text) =>
+      find.box.evaluate((/** @type {HTMLInputElement} */ box, typed) => {
+        const now = performance.now.bind(performance);
+        let late = 0;
+        // As above: the search of what is typed still runs at the Return.
+        performance.now = () => {
+          late += 100;
+          return now() + late;
+        };
+        try {
+          if (typed) {
+            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            set.call(box, typed);
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          const init = { key: 'Enter', bubbles: true, cancelable: true, isComposing: true };
+          box.dispatchEvent(new KeyboardEvent('keydown', init));
+        } finally {
+          delete performance.now;
+        }
+      }, text);
+    await confirm('harbor');
+    await find.offers(['Harbor Plans']);
+    await confirm();
+    await page.waitForTimeout(300);
+    assert.equal(page.url(), before);
+    assert.equal(await find.box.count(), 1);
+    // The next one is the user's.
+    await page.keyboard.press('Enter');
+    await find.closed();
+    await eventually(() => view.title.innerText(), 'Harbor Plans');
+  });
+
   check(
     'a pick opens the room within its space, and a space on its lobby',
     {},

@@ -401,6 +401,8 @@ export function SearchContent({
   };
 
   const handleInputKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
+    // These keys belong to an input method while it composes.
+    if (evt.nativeEvent.isComposing) return;
     const roomId = roomsToRender[listFocus.index];
     if (isKeyHotkey('enter', evt)) {
       // The focus goes back to the message box at once: this Enter is not for it.
