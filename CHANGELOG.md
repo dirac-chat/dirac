@@ -4,6 +4,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.23] - 2026-12-24
+
+### Desktop and web
+
+- Fixed a problem introduced in alpha.16 that could keep Dirac from starting in Firefox or prevent parts of the screen from loading in other browsers. It could also affect the Windows and Mac apps just after you turned on your computer.
+
 ## [v2.0.0-alpha.22] - 2026-12-24
 
 ### Settings across devices

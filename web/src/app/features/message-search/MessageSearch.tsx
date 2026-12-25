@@ -55,7 +55,8 @@ export function MessageSearch({
   const shownTerm = useRef(term);
   useEffect(() => {
     const input = inputRef.current;
-    if (input && input.value === (shownTerm.current ?? '')) input.value = term ?? '';
+    // Blanks around them, as a phone's keyboard adds after a word, are not searched for.
+    if (input && input.value.trim() === (shownTerm.current ?? '')) input.value = term ?? '';
     shownTerm.current = term;
   }, [term]);
   // Focused on a fresh search only: coming back to results does not bring a

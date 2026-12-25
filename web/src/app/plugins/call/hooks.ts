@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { CallEmbed } from './CallEmbed';
-import type { CallControl, CallControlSnapshot } from './CallControl';
+import type { CallControl, CallControlSnapshot, RefusedDevices } from './CallControl';
 import { isUserId } from '../../utils/matrix';
 import { SpeakerTile, speakersOf } from '../../features/call-status/entries';
 
 /** What the buttons of a call show now. */
 export const useCallControlState = (control: CallControl): CallControlSnapshot =>
   useSyncExternalStore(control.subscribe, control.getSnapshot);
+
+/** The devices the call does not get, for as long as the user is told of it. */
+export const useRefusedDevices = (control: CallControl): RefusedDevices =>
+  useCallControlState(control).refused;
 
 /** Element Call's tile of one person; the line around it is a picture while they speak. */
 const TILE = '[data-video-fit]';

@@ -215,8 +215,10 @@ export const useKeptEdit = ({ account, draftId, item, editor, isMarkdown }: Kept
       window.removeEventListener('pagehide', writeDown);
       window.removeEventListener('pageshow', onPageShow);
       window.clearTimeout(timer.current);
-      if (ended.current) keepLiveEditDrafts(draftId, without(latest.current.item));
-      else if (!saving.current) keep(held(), latest.current.item);
+      // A save under way keeps the words itself if it fails (`handOver`).
+      if (ended.current || saving.current) {
+        keepLiveEditDrafts(draftId, without(latest.current.item));
+      } else keep(held(), latest.current.item);
       saving.current = undefined;
     };
   }, [itemId, draftId, held, keep, without]);

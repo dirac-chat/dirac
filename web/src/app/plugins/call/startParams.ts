@@ -41,9 +41,50 @@ export const startRefusal = (
 };
 
 /** The same start again, with what the user chose for the media in `embed` by now. */
-export const mediaParams =
-  (embed: Pick<CallEmbed, 'mediaChoices'>) =>
-  (params: CallStartParams): CallStartParams => ({ ...params, pref: embed.mediaChoices() });
+const mediaParams =
+  (embed: Pick<CallEmbed, 'mediaChoices' | 'dismissedDevices'>) =>
+  (params: CallStartParams): CallStartParams => ({
+    ...params,
+    pref: embed.mediaChoices(),
+    dismissed: embed.dismissedDevices(),
+  });
+
+/**
+ * The next attempt of a start that failed, which nobody pressed anything for: what `embed` was
+ * refused is off in it and not asked for again, or the user would have to answer once for each.
+ */
+export const nextAttemptParams =
+  (embed: Pick<CallEmbed, 'mediaChoices' | 'dismissedDevices' | 'refusals'>) =>
+  (params: CallStartParams): CallStartParams => {
+    const next = mediaParams(embed)(params);
+    const refused = embed.refusals();
+    return {
+      ...next,
+      refused,
+      pref: next.pref && {
+        ...next.pref,
+        microphone: next.pref.microphone && !refused.audio,
+        video: next.pref.video && !refused.video,
+      },
+    };
+  };
+
+/**
+ * Whether it is a video call the user starts: also with the camera refused in the attempt before,
+ * or the one that gets through would ring the other person as a voice call.
+ */
+export const startsVideo = ({ pref, refused }: CallStartParams): boolean =>
+  pref?.video === true || refused?.video !== undefined;
+
+/** The same start again because the user pressed for it: what was refused is asked for again. */
+export const askAgain = ({ refused, ...params }: CallStartParams): CallStartParams => ({
+  ...params,
+  pref: params.pref && {
+    ...params.pref,
+    microphone: params.pref.microphone || refused?.audio !== undefined,
+    video: params.pref.video || refused?.video !== undefined,
+  },
+});
 
 /**
  * The parameters of a new embed for the call `embed` runs, with the user's media choices by
@@ -51,9 +92,11 @@ export const mediaParams =
  * it would not ring the other person of a direct chat.
  */
 export const reconnectParams =
-  (embed: Pick<CallEmbed, 'mediaChoices' | 'connected'> | undefined) =>
-  (params: CallStartParams): CallStartParams => ({
-    ...params,
-    ongoing: params.ongoing || embed?.connected === true,
-    pref: embed ? embed.mediaChoices() : params.pref,
-  });
+  (embed: Pick<CallEmbed, 'mediaChoices' | 'dismissedDevices' | 'connected'> | undefined) =>
+  (params: CallStartParams): CallStartParams => {
+    const again = askAgain(params);
+    return {
+      ...(embed ? mediaParams(embed)(again) : again),
+      ongoing: params.ongoing || embed?.connected === true,
+    };
+  };

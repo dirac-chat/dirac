@@ -25,6 +25,13 @@ const receipts = new Set();
 const open = new Set();
 let gated = false;
 let peak = 0;
+// A poll that makes way for another is given up first. Firefox closes its
+// connection a moment later, which is no connection kept.
+const LASTS = 500;
+const counting = setInterval(() => {
+  const lasting = Array.from(polls.values()).filter(({ since }) => Date.now() - since >= LASTS);
+  peak = Math.max(peak, lasting.length);
+}, 50);
 
 const proxy = http.createServer((incoming, outgoing) => {
   const url = new URL(incoming.url, homeserver);
@@ -53,8 +60,7 @@ const proxy = http.createServer((incoming, outgoing) => {
         seen.get(user).add(connection);
       }
       if (!outgoing.destroyed) {
-        polls.set(outgoing, { user, connection });
-        peak = Math.max(peak, polls.size);
+        polls.set(outgoing, { user, connection, since: Date.now() });
       }
     });
   }
@@ -180,6 +186,8 @@ try {
   const row = page.locator(`[data-room-id="${room}"]`);
   await row.waitFor(patience);
   await eventually(() => signedIn.every(({ userId }) => seen.get(userId)?.size === 2), patience);
+  // While the accounts catch up, their polls are answered at once.
+  await eventually(() => peak >= 4, patience);
   assert.equal(peak, 4, 'three accounts must share only four long-poll connections');
 
   // The SDK allows recently created rooms time for their initial state.
@@ -214,7 +222,8 @@ try {
   }, next.userId);
   await page.reload();
   await page.goto(`${base}/#/home/${encodeURIComponent(encrypted)}`);
-  await eventually(() => pollsOf(next.userId).size === 2, prompt);
+  // The app starts first, which takes seconds on a slow machine.
+  await eventually(() => pollsOf(next.userId).size === 2, patience);
   letSync(next.userId);
   const privateText = 'A new encrypted message after switching accounts';
   await page.evaluate(
@@ -240,6 +249,7 @@ try {
   console.log('ok: six sync streams shared four connections, with timely sends and receipts');
   console.log('ok: the newly focused account received both the message and its key');
 } finally {
+  clearInterval(counting);
   gated = false;
   held.forEach((forward) => forward());
   await browser.close();

@@ -141,6 +141,7 @@ declare global {
     clickRecord?: { lines: string[]; stop: () => void };
     copies: any;
     copied: any;
+    splashes: any;
     tapped: any;
     /** What the rows were made of, for the main-view-row suite. */
     parts: Set<Element>;

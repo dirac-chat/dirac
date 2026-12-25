@@ -338,6 +338,8 @@ export class World {
   private readonly unknownUsers = new Map<string, () => void>();
 
   /** Commands whose answers wait for the suite. */
+  private otherRooms: KeyedFixture<'rooms'> | undefined;
+
   private readonly held = new Map<string, Deferred<void>>();
 
   /** Rooms whose details wait for the suite. */
@@ -1810,6 +1812,16 @@ export class World {
     else this.typingRooms.remove(roomId);
   }
 
+  /** What a room calls someone, as the backend names who rings. */
+  nameIn(roomId: string, userId: string): string | undefined {
+    const one = this.room(roomId).members.find((member) => member.userId === userId);
+    return one?.nameAmbiguous ? `${one.displayName} (${userId})` : one?.displayName;
+  }
+
+  pictureIn(roomId: string, userId: string): string | undefined {
+    return this.room(roomId).members.find((member) => member.userId === userId)?.avatarUrl;
+  }
+
   setMembers(roomId: string, members: (Partial<Member> & Pick<Member, 'userId'>)[]) {
     const room = this.room(roomId);
     room.members = members.map((fields) => person(fields.userId, fields));
@@ -2222,6 +2234,26 @@ export class World {
     if (one) accounts?.upsert({ ...one, phase });
   }
 
+  /**
+   * What the second account hears of its rooms, apart from the first one's:
+   * nothing (`held`), them, or that they cannot be had now (`lost`); `cleared`
+   * ends them as a clear of its cache does, and nothing more is heard.
+   */
+  secondRooms(how: 'held' | 'told' | 'lost' | 'cleared') {
+    const { backend } = this;
+    this.otherRooms ??= backend.keyed(
+      'rooms',
+      {},
+      backend.fixture('rooms', {})?.all() ?? [],
+      ALSO_ME
+    );
+    this.otherRooms.refusal = how === 'lost' ? backendError('internal', 'Not now') : undefined;
+    if (how === 'held' || how === 'cleared') this.otherRooms.wait();
+    if (how === 'told') this.otherRooms.resume();
+    if (how === 'lost') this.otherRooms.end({ code: 'internal', message: 'Not now' });
+    if (how === 'cleared') this.otherRooms.end({ code: 'cancelled', message: 'Starting again' });
+  }
+
   /** Keeps the answers to a command back until `release`. */
   hold(method: CommandName) {
     this.held.set(method, deferred<void>());
@@ -2460,6 +2492,7 @@ export type WorldControl = Pick<
   | 'lookUp'
   | 'preview'
   | 'setAccountPhase'
+  | 'secondRooms'
   | 'hold'
   | 'release'
   | 'delayRows'
@@ -2547,6 +2580,7 @@ export const controlOf = (world: World): WorldControl => ({
   lookUp: world.lookUp.bind(world),
   preview: world.preview.bind(world),
   setAccountPhase: world.setAccountPhase.bind(world),
+  secondRooms: world.secondRooms.bind(world),
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   delayRows: world.delayRows.bind(world),

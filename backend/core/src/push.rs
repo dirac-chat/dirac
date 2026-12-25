@@ -7,18 +7,32 @@
 //! the account's own on this install, which the gateway hands back with
 //! every push and which is all that names the account in one.
 
-use dirac_protocol::BackendError;
+use dirac_protocol::{BackendError, push::PushPlatform};
 
 /// The push gateway's notify URL: where the homeserver posts each push of
 /// a pusher, unless a test build names a gateway of its own.
 pub const GATEWAY_URL: &str = "https://push.dirac.chat/_matrix/push/v1/notify";
 
-/// The app's IDs: the app's, and its test builds'.
-pub(crate) const APP_IDS: [&str; 2] = ["chat.dirac", "chat.dirac.dev"];
+/// The app's IDs on Android: the app's, and its test builds'.
+const FCM_APP_IDS: [&str; 2] = ["chat.dirac", "chat.dirac.dev"];
 
-/// Whether `app_id` is the app's, or its test builds'.
+/// The IDs of the iPhone and iPad app, which has the same bundle IDs as the
+/// Android app: the gateway tells the two services apart by these.
+const APNS_APP_IDS: [&str; 2] = ["chat.dirac.ios", "chat.dirac.dev.ios"];
+
+/// The app's IDs where `platform` delivers its pushes.
+pub(crate) fn app_ids(platform: PushPlatform) -> &'static [&'static str] {
+    match platform {
+        PushPlatform::Fcm => &FCM_APP_IDS,
+        PushPlatform::Apns => &APNS_APP_IDS,
+    }
+}
+
+/// Whether `app_id` is the app's, or its test builds', on any platform.
 pub(crate) fn is_app_id(app_id: &str) -> bool {
-    APP_IDS.contains(&app_id)
+    [PushPlatform::Fcm, PushPlatform::Apns]
+        .into_iter()
+        .any(|platform| app_ids(platform).contains(&app_id))
 }
 
 /// Whether this build may name a gateway of its own, or an app ID other

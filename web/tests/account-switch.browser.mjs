@@ -981,7 +981,9 @@ const run = async (context, page) => {
     await page.keyboard.type(`draft of ${b.who}`);
 
     // Back returns to the first account at the same room; its composer has
-    // no draft of the other account, and what it sends is its own.
+    // no draft of the other account, and what it sends is its own. Later than
+    // the page keeps what only the account on the screen had open (3 s).
+    await page.waitForTimeout(4_000);
     fromUrl = await page.evaluate(() => document.documentElement.dataset.path);
     sampled = await sampleSwitch(
       page,

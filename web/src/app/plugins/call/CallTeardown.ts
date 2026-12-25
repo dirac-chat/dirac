@@ -14,7 +14,7 @@ export const CLOSE_GRACE_MS = 4_000;
 // even authenticated with the SFU, so that is no sign of progress.
 export const CONNECT_TIMEOUT_MS = 30_000;
 
-export type CallErrorReason = 'failed' | 'timeout' | 'permission';
+export type CallErrorReason = 'failed' | 'timeout';
 
 type Timer = ReturnType<typeof setTimeout> | undefined;
 
@@ -68,10 +68,6 @@ export class CallTeardown {
     this.connected = true;
     if (this.joinTimer !== undefined) clearTimeout(this.joinTimer);
     this.joinTimer = undefined;
-  }
-
-  public onPermissionDenied(): void {
-    this.setError('permission');
   }
 
   /**

@@ -1,5 +1,6 @@
 import type { CallPreferences } from '../../state/callPreferences';
-import { CallDevice } from './CallDevice';
+import { CallDevice, type Refusal } from './CallDevice';
+import type { CapturedDevice, CaptureAnswer } from './frameDevices';
 import type { ElementMediaStateDetail, ElementMediaStatePayload } from './types';
 
 type DeviceName = 'microphone' | 'video';
@@ -12,6 +13,15 @@ const SETTINGS = ['settings-bottom-left', 'settings-bottom-center'];
 const layoutInput = (layout: CallLayout) => `input[type="radio"][value="${layout}"]`;
 
 const FIELD = { microphone: 'audio_enabled', video: 'video_enabled' } as const;
+/** What the browser calls each when it is asked for. */
+const CAPTURED = { microphone: 'audio', video: 'video' } as const;
+const DEVICES = ['microphone', 'video'] as const;
+
+/** Devices the call does not get, and why. */
+export type RefusedDevices = Partial<Record<CapturedDevice, Refusal>>;
+
+/** What the frame before was refused, and which of it the user has read. */
+type RefusedBefore = { refused?: RefusedDevices; dismissed?: readonly CapturedDevice[] };
 
 /** What the buttons of a call show. */
 export type CallControlSnapshot = {
@@ -22,6 +32,8 @@ export type CallControlSnapshot = {
   sharing?: boolean;
   /** Whether one person has the most room, rather than all the same. */
   spotlight: boolean;
+  /** The devices the user is told of, which the call does not get. */
+  refused: RefusedDevices;
 };
 
 /**
@@ -56,16 +68,17 @@ export class CallControl {
   constructor(
     begins: CallPreferences,
     call: { send: (action: string, data: Record<string, unknown>) => Promise<unknown> },
-    iframe: HTMLIFrameElement
+    iframe: HTMLIFrameElement,
+    { refused = {}, dismissed = [] }: RefusedBefore = {}
   ) {
     this.devices = {
-      microphone: new CallDevice(begins.microphone),
-      video: new CallDevice(begins.video),
+      microphone: new CallDevice(begins.microphone, refused.audio, dismissed.includes('audio')),
+      video: new CallDevice(begins.video, refused.video, dismissed.includes('video')),
     };
     this.hears = begins.sound;
     this.call = call;
     this.iframe = iframe;
-    this.snapshot = { ...begins, spotlight: false };
+    this.snapshot = { ...begins, spotlight: false, refused: this.refusedAs('told') };
   }
 
   get microphone(): boolean {
@@ -93,6 +106,38 @@ export class CallControl {
   mediaChoices(): CallPreferences {
     const { microphone, video } = this.devices;
     return { microphone: microphone.choice, video: video.choice, sound: this.hears };
+  }
+
+  /** What was refused and the user has not asked for again, for a try that follows by itself. */
+  refusals(): RefusedDevices {
+    return this.refusedAs('refused');
+  }
+
+  /** The devices whose refusal the user has read, for a new frame. */
+  dismissedDevices(): CapturedDevice[] {
+    return DEVICES.filter((name) => this.devices[name].dismissed).map((name) => CAPTURED[name]);
+  }
+
+  /** The user has read why the devices are off. */
+  dismissRefusedDevices(): void {
+    DEVICES.forEach((name) => this.devices[name].dismiss());
+    this.changed();
+  }
+
+  /** Whether the frame may not have a device before the user asks for it again. */
+  withholds(device: CapturedDevice): boolean {
+    return this.devices[device === 'audio' ? 'microphone' : 'video'].withheld;
+  }
+
+  /** What the frame's request for devices came to: a refused one goes off, there and here. */
+  onCaptureAnswer(answers: Partial<Record<CapturedDevice, CaptureAnswer>>): void {
+    const off: ElementMediaStatePayload = {};
+    DEVICES.forEach((name) => {
+      const answer = answers[CAPTURED[name]];
+      if (answer && this.devices[name].answer(answer)) off[FIELD[name]] = false;
+    });
+    if (Object.keys(off).length > 0) this.tell(off);
+    this.changed();
   }
 
   /** Follows Element Call's page, once it is there. */
@@ -152,7 +197,7 @@ export class CallControl {
     const data: ElementMediaStatePayload = event.detail.data ?? {};
     const refused: ElementMediaStatePayload = {};
     const spoke = this.microphone;
-    (['microphone', 'video'] as const).forEach((name) => {
+    DEVICES.forEach((name) => {
       const on = data[FIELD[name]];
       if (typeof on !== 'boolean') return;
       if (this.devices[name].report(on)) refused[FIELD[name]] = false;
@@ -244,15 +289,26 @@ export class CallControl {
     });
   }
 
+  private refusedAs(what: 'refused' | 'told'): RefusedDevices {
+    const { microphone, video } = this.devices;
+    return {
+      ...(microphone[what] && { audio: microphone[what] }),
+      ...(video[what] && { video: video[what] }),
+    };
+  }
+
   private changed() {
     // There is Share only where the call offers it, goes on, and Element Call has it itself.
     const share = this.shareOffered && !this.leaving ? this.find(SHARE) : undefined;
+    const told = this.refusedAs('told');
+    const before = this.snapshot.refused;
     const next: CallControlSnapshot = {
       microphone: this.microphone,
       video: this.video,
       sound: this.hears,
       sharing: share ? share.dataset.kind === 'primary' : undefined,
       spotlight: this.find<HTMLInputElement>(layoutInput('spotlight'))?.checked ?? false,
+      refused: before.audio === told.audio && before.video === told.video ? before : told,
     };
     const parts = Object.keys(next) as (keyof CallControlSnapshot)[];
     if (parts.every((part) => this.snapshot[part] === next[part])) return;

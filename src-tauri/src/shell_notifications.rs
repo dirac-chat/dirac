@@ -34,17 +34,17 @@ pub struct Clicked {
 
 impl Clicked {
     pub fn new(key: &Key, said: Option<&Said>) -> Self {
-        let (account, opens, room_id) = match key {
-            Key::Room { account, room_id } => (account, "room", Some(room_id.clone())),
-            Key::Invites { account } => (account, "invites", None),
-            Key::SignIn { account } => (account, "verification", None),
-            Key::Call { account, .. } => (account, "call", None),
+        let opens = match key {
+            Key::Room { .. } => "room",
+            Key::Invites { .. } => "invites",
+            Key::SignIn { .. } => "verification",
+            Key::Call { .. } => "call",
         };
         Clicked {
-            account: account.clone(),
+            account: key.account().to_owned(),
             opens,
             event_id: said.and_then(|said| said.event_id.clone()),
-            room_id,
+            room_id: key.room().map(str::to_owned),
         }
     }
 }
@@ -406,12 +406,16 @@ mod tests {
         assert_eq!(clicked["eventId"], "$1");
         let call = Key::Call {
             account: account(),
-            call: "ring".to_owned(),
+            call: "!a:example.org|@bo:example.org|PHONE".to_owned(),
         };
         let clicked = serde_json::to_value(Clicked::new(&call, None)).unwrap();
         assert_eq!(
             clicked,
-            serde_json::json!({ "account": "@ana:example.org", "opens": "call" })
+            serde_json::json!({
+                "account": "@ana:example.org",
+                "opens": "call",
+                "roomId": "!a:example.org",
+            })
         );
     }
 

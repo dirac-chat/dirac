@@ -450,53 +450,15 @@ const startCallWithPermissionPrompt = async (callButton, media) => {
   console.log(`call permission: ${media} dialog showed in ${Math.round(shown)} ms`);
 };
 
-/** Starts calls after a fresh runtime permission state, and leaves the granted call open. */
+/**
+ * Starts a call after a fresh runtime permission state, and leaves it open. What Android refuses
+ * is `android.call-devices.mjs`'s.
+ */
 const checkCallPermissions = async (callButton) => {
   const microphone = 'android.permission.RECORD_AUDIO';
   await phone.shell(`pm revoke ${pkg} ${microphone}`);
-  const reset = () =>
-    phone.shell(`pm clear-permission-flags ${pkg} ${microphone} user-set user-fixed`);
-  await reset();
+  await phone.shell(`pm clear-permission-flags ${pkg} ${microphone} user-set user-fixed`);
 
-  const failed = async () => {
-    await page.getByText('Call failed', { exact: true }).waitFor({ timeout: 5_000 });
-    assert.equal(await callMemberships(me), 0, 'a refusal ends the call before joining');
-  };
-  const close = async () => {
-    await page.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
-    await callButton.waitFor(PATIENCE);
-  };
-  await startCallWithPermissionPrompt(callButton, 'microphone');
-  await phone.shell('input keyevent KEYCODE_BACK');
-  await failed();
-  await close();
-  console.log('call permission: dismiss ends the attempt');
-
-  await startCallWithPermissionPrompt(callButton, 'microphone');
-  await pressSystemButton(/^Don.t allow$/i, PATIENCE);
-  await failed();
-  await close();
-  console.log('call permission: denial ends the attempt');
-
-  await startCallWithPermissionPrompt(callButton, 'microphone');
-  await pressSystemButton(/^Don.t allow$/i, PATIENCE);
-  await pressSystemButton(/^Open Settings$/i, { timeout: 10_000 });
-  await eventually(async () =>
-    /mCurrentFocus=.*com\.android\.settings/.test((await phone.shell('dumpsys window')).toString())
-  );
-  await phone.shell('input keyevent KEYCODE_BACK');
-  await failed();
-  await close();
-  console.log('call permission: a second denial offers Android settings');
-
-  await callButton.click(PATIENCE);
-  await pressSystemButton(/^Open Settings$/i, { timeout: 10_000, press: false });
-  await pressSystemButton(/^Cancel$/i, { timeout: 10_000 });
-  await failed();
-  await close();
-  console.log('call permission: a blocked microphone offers settings on the next attempt');
-
-  await reset();
   await startCallWithPermissionPrompt(callButton, 'microphone');
   await pressSystemButton(/^While using the app$/i, PATIENCE);
   const state = (await phone.shell(`dumpsys package ${pkg}`)).toString();
@@ -2648,6 +2610,26 @@ const run = async () => {
     // Only now: an event of the account's own reads the room as well.
     await friend.setState(talk, 'm.room.member', friend.userId, friendMember);
     await me.setState(talk, 'm.room.avatar', '', {});
+    /** Taps the notification that says `text`, which brings the app in front. */
+    const tapInShade = async (text) => {
+      await phone.shell('cmd statusbar expand-notifications');
+      await eventually(
+        async () => {
+          await phone.shell('uiautomator dump /sdcard/dirac-ui.xml');
+          const node = (await phone.shell('cat /sdcard/dirac-ui.xml'))
+            .toString()
+            .split('<node ')
+            .find((n) => / text="([^"]*)"/.exec(n)?.[1].includes(text));
+          const bounds = node && /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
+          if (!bounds) return false;
+          const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
+          await phone.shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
+          return true;
+        },
+        { timeout: 20_000, every: 1_000 }
+      );
+      await eventually(inFront, { timeout: 15_000 });
+    };
     // A tap in the shade opens the app at the room, at the message.
     await back();
     await eventually(async () => !(await inFront()), { timeout: 5_000 });
@@ -2655,23 +2637,7 @@ const run = async () => {
     await eventually(async () => /tap to open/.test((await roomNotification()) ?? ''), {
       timeout: 25_000,
     });
-    await phone.shell('cmd statusbar expand-notifications');
-    await eventually(
-      async () => {
-        await phone.shell('uiautomator dump /sdcard/dirac-ui.xml');
-        const node = (await phone.shell('cat /sdcard/dirac-ui.xml'))
-          .toString()
-          .split('<node ')
-          .find((n) => / text="[^"]*tap to open[^"]*"/.test(n));
-        const bounds = node && /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
-        if (!bounds) return false;
-        const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
-        await phone.shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
-        return true;
-      },
-      { timeout: 20_000, every: 1_000 }
-    );
-    await eventually(inFront, { timeout: 15_000 });
+    await tapInShade('tap to open');
     await eventually(
       () =>
         page.evaluate(
@@ -2685,6 +2651,88 @@ const run = async () => {
     );
     await page.getByTestId('timeline').getByText('tap to open').waitFor(PATIENCE);
     console.log('notification tap: opened the room at the message');
+
+    // A call rings through Android while the app is away: on the channel for
+    // calls, once, until the app is in front, where the card is. It is told
+    // again when the user leaves meanwhile, and goes when the caller hangs up.
+    const chat = await me.createRoom({
+      preset: 'trusted_private_chat',
+      is_direct: true,
+      invite: [friend.userId],
+    });
+    await friend.join(chat);
+    const directs = await me.getAccountData('m.direct').catch(() => ({}));
+    await me.setAccountData('m.direct', { ...directs, [friend.userId]: [chat] });
+    await showRoomList();
+    await page.locator(`[data-room-id="${chat}"]`).waitFor(PATIENCE);
+    const setCall = (value) =>
+      friend.setState(chat, MEMBER, `_${friend.userId}_${friend.deviceId}_m.call`, value);
+    const callMe = async () => {
+      const { event_id: membership } = await setCall({
+        application: 'm.call',
+        call_id: '',
+        scope: 'm.room',
+        device_id: friend.deviceId,
+        membershipID: `${friend.userId}:${friend.deviceId}`,
+        created_ts: Date.now(),
+        expires: 14_400_000,
+        focus_active: { type: 'livekit', focus_selection: 'multi_sfu' },
+        foci_preferred: [],
+      });
+      await friend.sendEvent(chat, 'org.matrix.msc4075.rtc.notification', {
+        'm.mentions': { user_ids: [], room: true },
+        notification_type: 'ring',
+        'm.relates_to': { rel_type: 'm.reference', event_id: membership },
+        sender_ts: Date.now(),
+        lifetime: 90_000,
+      });
+    };
+    const rings = async () =>
+      (await notificationRecords()).filter((record) => record.includes(`tag=call|${me.userId}|`));
+    const quiet = async () => (await rings()).length === 0;
+    const leave = async () => {
+      await phone.shell('input keyevent KEYCODE_HOME');
+      await eventually(async () => !(await inFront()), { timeout: 5_000 });
+    };
+    const card = page.getByTestId('incoming-calls');
+    await leave();
+    await callMe();
+    const [ringing] = await eventually(
+      async () => {
+        const all = await rings();
+        return all.length > 0 && all;
+      },
+      { timeout: 25_000 }
+    );
+    assert.match(ringing, /channel=calls/);
+    assert.match(ringing, /Incoming call/);
+    assert.match(ringing, /category=call/);
+    await reopen();
+    await card.waitFor(PATIENCE);
+    await eventually(quiet, { timeout: 10_000 });
+    await leave();
+    await eventually(async () => !(await quiet()), { timeout: 10_000 });
+    await setCall({});
+    await eventually(quiet, { timeout: 20_000 });
+    await reopen();
+    await card.waitFor({ state: 'detached', ...PATIENCE });
+    // A tap opens the chat, with the card over it.
+    await leave();
+    await callMe();
+    await eventually(async () => !(await quiet()), { timeout: 25_000 });
+    await tapInShade('Incoming call');
+    await card.waitFor(PATIENCE);
+    await eventually(
+      () => page.evaluate((room) => decodeURIComponent(window.location.hash).includes(room), chat),
+      { timeout: 30_000 }
+    );
+    await eventually(quiet, { timeout: 10_000 });
+    await setCall({});
+    await card.waitFor({ state: 'detached', ...PATIENCE });
+    console.log('call: rang through Android while away, and by its card in front');
+    await showRoomList();
+    await row.click();
+    await page.getByTestId('timeline').getByText('tap to open').waitFor(PATIENCE);
 
     // A picture, through the backend's media scheme, which answers ranges.
     const sunsetPng = png(64, [200, 80, 40]);

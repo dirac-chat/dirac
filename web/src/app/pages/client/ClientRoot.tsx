@@ -2,8 +2,9 @@ import React, { ReactNode, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useStreamItems, useStreamStatus } from '../../../backend/hooks';
 import { FeatureErrorBoundary } from '../../components/error-boundary';
+import { IncomingCalls } from '../../features/call/IncomingCalls';
 import { DeviceVerification } from '../../features/verification/DeviceVerification';
-import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
+import { useNotificationTaps } from '../../hooks/useNotificationTaps';
 import { useSwitchAccount, useWarmAccounts } from '../../hooks/useSwitchAccount';
 import { AddAccount } from '../auth/AddAccount';
 import { joinPathComponent } from '../pathUtils';
@@ -36,7 +37,7 @@ const useShownForSuites = (account: string | undefined) => {
 
 function NotificationTaps({ shown }: { shown: string | undefined }) {
   const known = useStreamStatus('accounts', {}, undefined) !== 'loading';
-  useAndroidNotificationTaps(known, shown);
+  useNotificationTaps(known, shown);
   return null;
 }
 
@@ -69,6 +70,9 @@ export function ClientRoot({ children }: { children: ReactNode }) {
       <FeatureErrorBoundary label="Notifications">
         <NotificationTaps shown={shown} />
         <AccountNotifications accounts={accounts} shown={shown} />
+      </FeatureErrorBoundary>
+      <FeatureErrorBoundary label="Incoming calls">
+        <IncomingCalls accounts={accounts} shown={shown} />
       </FeatureErrorBoundary>
       <FeatureErrorBoundary label="Unread mark">
         <UnreadMark accounts={accounts} shown={shown} />

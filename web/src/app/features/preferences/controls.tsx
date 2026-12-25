@@ -28,7 +28,7 @@ import {
 } from 'folds';
 import { BUTTON, BUTTON_TEXT, RoleDot } from '../../components/act';
 import { PopOut } from '../../components/popout';
-import { markSaved, stopPropagation } from '../../utils/keyboard';
+import { belongsToComposing, markSaved, stopPropagation } from '../../utils/keyboard';
 import { useEditable } from './editable';
 import * as css from './controls.css';
 
@@ -335,7 +335,8 @@ export function PickFromMany<T extends string>({
               before={<Icon size="50" src={Icons.Search} />}
               onChange={(evt: React.ChangeEvent<HTMLInputElement>) => setQuery(evt.target.value)}
               onKeyDown={(evt) => {
-                if (evt.key === 'Enter' && query.trim() && found[0]) choose(found[0].value, close);
+                if (evt.key !== 'Enter' || belongsToComposing(evt.nativeEvent)) return;
+                if (query.trim() && found[0]) choose(found[0].value, close);
               }}
             />
           </div>

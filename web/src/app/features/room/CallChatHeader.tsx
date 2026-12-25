@@ -4,6 +4,7 @@ import { useSetAtom } from 'jotai';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { PageHeader } from '../../components/page';
 import { callChatAtom } from '../../state/callEmbed';
+import { HeaderOverThread } from '../room/ThreadRootHeader.css';
 
 export function CallChatHeader({
   room,
@@ -12,7 +13,7 @@ export function CallChatHeader({
 }) {
   const setChat = useSetAtom(callChatAtom);
   return (
-    <PageHeader>
+    <PageHeader className={HeaderOverThread}>
       <Box grow="Yes" alignItems="Center" gap="200">
         <Box grow="Yes">
           <Text

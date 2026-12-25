@@ -70,4 +70,7 @@ globalStyle(`${MenuLayer} ${LayerBody} > *`, {
   width: '100% !important' as '100%',
   maxWidth: 'none',
   flexGrow: '1 !important' as '1',
+  // Not higher than the layer: on a low screen the list in it scrolls.
+  flexShrink: '1 !important' as '1',
+  minHeight: 0,
 });

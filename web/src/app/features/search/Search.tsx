@@ -56,6 +56,7 @@ import { searchModalAtom } from '../../state/searchModal';
 import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
 import { nameInitials } from '../../utils/common';
+import { belongsToComposing } from '../../utils/keyboard';
 import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { modKeyLabel } from '../../utils/modKey';
 import { getOrphanParents } from '../../utils/room';
@@ -398,7 +399,7 @@ export function SearchContent({
   };
   const onKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
     // These keys belong to an input method while it composes.
-    if (evt.nativeEvent.isComposing || evt.keyCode === 229) return;
+    if (belongsToComposing(evt.nativeEvent)) return;
     const move =
       (isKeyHotkey('arrowdown', evt) && next) || (isKeyHotkey('arrowup', evt) && previous);
     if (move) {
@@ -509,7 +510,7 @@ export function SearchContent({
 
 /** One Escape closes the search with something typed in it, too: nothing is lost. */
 const closesOnEscape = (evt: KeyboardEvent): boolean => {
-  if (evt.isComposing || evt.keyCode === 229) return false;
+  if (belongsToComposing(evt)) return false;
   evt.stopPropagation();
   return true;
 };

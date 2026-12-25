@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { notifier } from '../../host/ways';
+import { notifier, notifiesNatively } from '../../host/ways';
 import {
-  AndroidNotificationState,
-  androidNotificationState,
-  openAndroidNotificationSettings,
-  requestAndroidNotificationPermission,
-} from '../../utils/androidNotifications';
+  NativeNotificationState,
+  notificationState,
+  openNotificationSettings,
+  requestNotificationPermission,
+} from '../../utils/nativeNotifications';
 import { shellNotificationPermission } from '../../utils/desktop';
 import { browserShowsNotices } from '../../notifications/notices';
 
@@ -25,7 +25,7 @@ const ofPage = (): NotifyPermission => {
   return permission;
 };
 
-const ofAndroid = ({ permission, enabled }: AndroidNotificationState): NotifyPermission => {
+const ofPhone = ({ permission, enabled }: NativeNotificationState): NotifyPermission => {
   if (permission === 'denied') return 'denied';
   if (permission !== 'granted') return 'ask';
   return enabled ? 'granted' : 'denied';
@@ -40,6 +40,8 @@ export const useNotifyPermission = () => {
   /** The kinds of notifications turned off in Android's settings. */
   const [blocked, setBlocked] = useState<string[]>([]);
 
+  const [noPushService, setNoPushService] = useState(false);
+
   const look = useCallback(async () => {
     if (who === 'page') {
       const says = ofPage();
@@ -50,10 +52,11 @@ export const useNotifyPermission = () => {
     if (who === 'app') {
       setPermission((await shellNotificationPermission()) === 'denied' ? 'denied' : 'granted');
     }
-    if (who !== 'android') return;
-    const state = await androidNotificationState();
-    setPermission(ofAndroid(state));
+    if (!notifiesNatively()) return;
+    const state = await notificationState();
+    setPermission(ofPhone(state));
     setBlocked((now) => (now.join() === state.blocked.join() ? now : state.blocked));
+    setNoPushService(state.noPushService === true);
   }, [who]);
 
   useEffect(() => {
@@ -70,16 +73,18 @@ export const useNotifyPermission = () => {
   }, [look]);
 
   const ask = useCallback(async () => {
-    if (who === 'android') await requestAndroidNotificationPermission();
+    if (notifiesNatively()) await requestNotificationPermission();
     else await window.Notification.requestPermission();
     await look();
-  }, [who, look]);
+  }, [look]);
 
   return {
     permission,
     blocked,
+    /** This copy of the app has no push service, whatever the user allows (iOS). */
+    noPushService,
     ask,
     /** Opens the system's own settings, where an app can. */
-    openSystem: who === 'android' ? openAndroidNotificationSettings : undefined,
+    openSystem: notifiesNatively() ? openNotificationSettings : undefined,
   };
 };

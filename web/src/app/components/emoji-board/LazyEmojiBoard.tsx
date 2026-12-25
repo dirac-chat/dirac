@@ -2,6 +2,7 @@ import React, { Suspense, useEffect, useRef } from 'react';
 import type { EmojiBoardProps } from './EmojiBoard';
 import { LazyPartBoundary, lazyPart } from '../lazy-part';
 import { useInDrawer } from '../drawer/Drawer';
+import { belongsToComposing } from '../../utils/keyboard';
 import * as css from './components/styles.css';
 
 const EmojiBoardImpl = lazyPart<EmojiBoardProps>(() =>
@@ -18,7 +19,7 @@ function BoardLoading({ requestClose }: Pick<EmojiBoardProps, 'requestClose'>) {
   useEffect(() => {
     const onKeyDown = (evt: KeyboardEvent) => {
       // An Escape that cancels an input method's composition belongs to it.
-      if (evt.key !== 'Escape' || evt.isComposing || evt.keyCode === 229) return;
+      if (evt.key !== 'Escape' || belongsToComposing(evt)) return;
       evt.stopPropagation();
       close.current();
     };

@@ -16,6 +16,8 @@ use crate::BackendError;
 pub enum PushPlatform {
     /// Firebase Cloud Messaging, through Dirac's push gateway.
     Fcm,
+    /// Apple's push service, through Dirac's push gateway.
+    Apns,
 }
 
 /// This device's push token, for `push.setToken`. It is the same for every
@@ -37,6 +39,22 @@ pub struct SetPushTokenParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub gateway: Option<String>,
+    /// Apple's push service: the token is of its sandbox, which an app
+    /// signed for development has, and not of the one for everyone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub sandbox: bool,
+    /// Apple's push service, which shows a push before the app hears of it:
+    /// notifications make no sound on this device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub silent: bool,
+    /// The accounts (their Matrix IDs) that have no pusher, as they stay
+    /// quiet on this device. On Android they keep theirs: the app itself
+    /// decides there what shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub quiet: Vec<String>,
 }
 
 impl fmt::Debug for SetPushTokenParams {
@@ -46,6 +64,9 @@ impl fmt::Debug for SetPushTokenParams {
             .field("app_id", &self.app_id)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("gateway", &self.gateway)
+            .field("sandbox", &self.sandbox)
+            .field("silent", &self.silent)
+            .field("quiet", &self.quiet.len())
             .finish()
     }
 }

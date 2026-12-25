@@ -614,6 +614,31 @@ impl Backend {
         self.inner.push(push, deadline).await
     }
 
+    /// The account (its Matrix ID) whose pusher carries `tag`; None when no
+    /// account here has it, an error when that cannot be told now.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn account_of_push(&self, tag: &str) -> Result<Option<String>> {
+        let Some((slot, sign_in)) = self.inner.slot_of_tag(tag).await? else {
+            return Ok(None);
+        };
+        // A slot signed in anew without a pusher keeps the earlier tag.
+        let accounts = self.inner.app.accounts();
+        let now = accounts.iter().find(|one| one.slot == slot);
+        if now.is_some_and(|one| one.sign_in.as_ref().is_some_and(|now| *now != sign_in)) {
+            return Ok(None);
+        }
+        // Asked of the registry: an account being restored does not say yet
+        // who it is.
+        Ok(self.inner.app.user_of(&slot))
+    }
+
+    /// The push token the accounts' pushers carry, as it was given last, in
+    /// this run or an earlier one.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn push_token(&self) -> Option<SetPushTokenParams> {
+        self.inner.app.push_token()
+    }
+
     /// Catches up the account of `tag`, whose oldest alerts the device's
     /// push queue collapsed into one: announces what is still unread in
     /// `rooms` by this device's rules, as a push of each would, answered
@@ -735,11 +760,24 @@ impl Backend {
 }
 
 impl Inner {
-    /// The push token every account's pusher carries now.
+    /// What the pusher of the account of `slot` carries now: this device's
+    /// push token, unless the account stays quiet where a push shows by
+    /// itself.
     #[cfg(not(target_family = "wasm"))]
-    fn push_target(&self) -> Option<Arc<account::pushers::Target>> {
+    fn push_target(&self, slot: &str) -> Option<Arc<account::pushers::Target>> {
         let token = self.app.push_token()?;
-        account::pushers::Target::restored(&token).map(Arc::new)
+        let accounts = self.app.accounts();
+        account::pushers::Target::of_account(&token, &accounts, slot).map(Arc::new)
+    }
+
+    /// Hands every account what its pusher carries, after the token, the
+    /// accounts or which of them stay quiet changed. An account whose own
+    /// did not change does nothing.
+    #[cfg(not(target_family = "wasm"))]
+    fn set_push_targets(&self) {
+        for (slot, account) in self.accounts.lock().unwrap().iter() {
+            account.set_push_target(self.push_target(slot));
+        }
     }
 
     /// The `prefetch.*` commands of the app, where the host has the
@@ -804,15 +842,13 @@ impl Inner {
 
     #[cfg(not(target_family = "wasm"))]
     async fn set_push_token(&self, token: SetPushTokenParams) -> Result<()> {
-        let target = account::pushers::Target::from_params(&token)?.map(Arc::new);
+        let target = account::pushers::Target::from_params(&token)?;
         // One at a time, so that the accounts follow the token stored last.
         let _turn = self.push_turn.lock().await;
         self.app
             .set_push_token(target.is_some().then_some(token))
             .await?;
-        for account in self.accounts.lock().unwrap().values() {
-            account.set_push_target(target.clone());
-        }
+        self.set_push_targets();
         Ok(())
     }
 
@@ -848,29 +884,37 @@ impl Inner {
         &self,
         tag: &str,
     ) -> std::result::Result<Option<(AccountBackend, String)>, push::PushOutcome> {
-        let accounts: Vec<_> = self
-            .accounts
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(slot, account)| (slot.clone(), account.clone()))
-            .collect();
+        let found = self.slot_of_tag(tag).await;
+        let Some((slot, sign_in)) = found.map_err(push::PushOutcome::Failed)? else {
+            return Ok(None);
+        };
+        let account = self.accounts.lock().unwrap().get(&slot).cloned();
+        Ok(account.map(|account| {
+            // Restored now, if its restore waited for this.
+            account.begin();
+            (account, sign_in)
+        }))
+    }
+
+    /// The slot of the account whose pusher carries `tag`, and the sign-in
+    /// the tag is of.
+    #[cfg(not(target_family = "wasm"))]
+    async fn slot_of_tag(&self, tag: &str) -> Result<Option<(String, String)>> {
+        let slots: Vec<String> = self.accounts.lock().unwrap().keys().cloned().collect();
         // The tag is read from what each account keeps, so that a push that
         // started the process finds its account before any is restored.
-        for (slot, account) in accounts {
+        for slot in slots {
             let record = match account::pushers::stored_record(self.host.as_ref(), &slot).await {
                 Ok(Some(record)) => record,
                 Ok(None) => continue,
                 // Unreadable now, perhaps the one asked for: tried again.
                 Err(error) => {
                     tracing::warn!(%slot, "could not read an account's push tag");
-                    return Err(push::PushOutcome::Failed(error));
+                    return Err(error);
                 }
             };
             if record.tag == tag {
-                // Restored now, if its restore waited for this.
-                account.begin();
-                return Ok(Some((account, record.sign_in)));
+                return Ok(Some((slot, record.sign_in)));
             }
         }
         Ok(None)
@@ -906,6 +950,8 @@ impl Inner {
         match removed {
             Ok(_) => {
                 self.accounts.lock().unwrap().remove(slot);
+                #[cfg(not(target_family = "wasm"))]
+                self.set_push_targets();
             }
             Err(_) => self.app.cleanup_running(slot, false),
         }
@@ -928,10 +974,12 @@ impl Inner {
             AccountBackend::new_with(self.host.clone(), slot, self.app.clone(), background)
         };
         #[cfg(not(target_family = "wasm"))]
-        account.set_push_target(self.push_target());
+        account.set_push_target(self.push_target(slot));
         accounts.insert(slot.to_owned(), account.clone());
 
         let app = self.app.clone();
+        #[cfg(not(target_family = "wasm"))]
+        let inner = Arc::downgrade(self);
         let mut summaries = account.summary();
         let first = account.current_summary();
         spawn(async move {
@@ -942,6 +990,11 @@ impl Inner {
                     Ok(false) => break,
                     Ok(true) => {}
                     Err(error) => tracing::error!(%error, "could not record an account"),
+                }
+                // Another account may be signed in now, or one fewer.
+                #[cfg(not(target_family = "wasm"))]
+                if let Some(inner) = inner.upgrade() {
+                    inner.set_push_targets();
                 }
                 summary = summaries.next().await;
             }

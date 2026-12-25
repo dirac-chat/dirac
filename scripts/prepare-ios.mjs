@@ -48,11 +48,40 @@ function prepareIcon(genDir) {
   writeFileSync(join(set, 'Contents.json'), `${JSON.stringify(iconContents, null, 2)}\n`);
 }
 
+/** The app's own bundle IDs: a copy signed under another has no push service. */
+const PUSHED_TO = ['chat.dirac', 'chat.dirac.dev'];
+const PUSH_KEY = /\n?[ \t]*<key>aps-environment<\/key>\s*<string>[^<]*<\/string>/;
+
+/**
+ * Lets the app have pushes, or not: Apple gives a token only to an app that
+ * is signed with this entitlement, and signs none with it that its account
+ * may not push to. Exporting for the App Store turns it into "production".
+ */
+export function pushEntitlement(plist, bundle) {
+  const without = plist.replace(PUSH_KEY, '');
+  if (!PUSHED_TO.includes(bundle)) return without;
+  const open = without.replace(/<dict\s*\/>/, '<dict>\n</dict>');
+  return open.replace(
+    '<dict>',
+    '<dict>\n\t<key>aps-environment</key>\n\t<string>development</string>'
+  );
+}
+
+function prepareEntitlements(genDir, settings) {
+  const [, name] = settings.match(/CODE_SIGN_ENTITLEMENTS = "?([^";\n]+)/) ?? [];
+  const [, bundle] = settings.match(/PRODUCT_BUNDLE_IDENTIFIER = "?([^";\n]+)/) ?? [];
+  if (!name || !bundle) throw new Error('the Xcode project names no entitlements or bundle ID');
+  const file = join(genDir, name);
+  const before = readFileSync(file, 'utf8');
+  const after = pushEntitlement(before, bundle);
+  if (after !== before) writeFileSync(file, after);
+}
+
 /**
  * Refuses a project that is not an iPad app as well, or has no icon. XcodeGen
  * leaves both out, and says nothing, when it does not find its own presets (as
  * when it is started through a symbolic link); the app then runs on an iPad as
- * an enlarged iPhone app.
+ * an enlarged iPhone app. Returns the project's settings.
  */
 function checkProject(genDir) {
   const project = readdirSync(genDir).find((name) => name.endsWith('.xcodeproj'));
@@ -66,6 +95,7 @@ function checkProject(genDir) {
       throw new Error(`the Xcode project lacks ${setting}: XcodeGen did not find its presets`);
     }
   }
+  return settings;
 }
 
 /** Prepares the project in `genDir`. Running it again changes nothing. */
@@ -73,8 +103,9 @@ export function prepareIos(genDir = join(repoRoot, 'src-tauri/gen/apple')) {
   if (!existsSync(join(genDir, 'project.yml'))) {
     throw new Error(`no generated Xcode project in ${genDir}: run tauri ios init first`);
   }
-  checkProject(genDir);
+  const settings = checkProject(genDir);
   prepareIcon(genDir);
+  prepareEntitlements(genDir, settings);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

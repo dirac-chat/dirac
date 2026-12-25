@@ -354,9 +354,12 @@ const run = async (page) => {
   await reader.readUpTo(room, secondReply);
   await inList(reader).waitFor(PATIENCE);
   await dismiss(seenBy);
-  // Reading in the thread left Other's place in the room where it was. As
-  // in 1.9.x, the list counts what the room's live timeline holds, so that
-  // is scrolled back to the message first.
+  // Reading in the thread left Other's place in the room where it was, also
+  // for an app that starts anew and has it from its store. As in 1.9.x, the
+  // list counts what the room's live timeline holds, so that is scrolled back
+  // to the message first.
+  await page.reload();
+  await timeline.locator('[data-message-id]').first().waitFor(PATIENCE);
   await toLatest();
   const secondRow = message('second of three').filter({
     hasNot: page.locator('[data-event-preview]'),

@@ -3,9 +3,11 @@ import { useAtomValue } from 'jotai';
 import type { RingRef } from '../../backend/protocol.gen';
 import { useAccount, useStreamLookup } from '../../backend/hooks';
 import { ReadFailuresContext } from '../features/room/NoticeToasts';
+import type { RefusedDevices } from '../plugins/call/CallControl';
 import type { CallEmbed } from '../plugins/call/CallEmbed';
 import type { CallAttempt, CallRetry } from '../plugins/call/CallRetry';
 import type { CallErrorReason } from '../plugins/call/CallTeardown';
+import type { CapturedDevice } from '../plugins/call/frameDevices';
 import { startParams } from '../plugins/call/startParams';
 import { callAttemptAtom, callEmbedAtom } from '../state/callEmbed';
 import type { CallPreferences } from '../state/callPreferences';
@@ -20,6 +22,13 @@ export type CallStartParams = {
   ongoing: boolean;
   /** How it begins; without it as the account last left the choice. */
   pref?: CallPreferences;
+  /** The devices whose refusal the user has read, in an earlier frame of the call. */
+  dismissed?: CapturedDevice[];
+  /**
+   * What the try before was refused, when this one follows it by itself: off
+   * in `pref`, and not asked for until the user turns it on.
+   */
+  refused?: RefusedDevices;
   /** The ring it answers, and the press of Answer it comes from. */
   answering?: RingRef;
   launch?: string;

@@ -1,4 +1,4 @@
-import { notifier } from '../host/ways';
+import { notifiesNatively } from '../host/ways';
 import { useEffect, useRef } from 'react';
 import { useSwitchAccount } from './useSwitchAccount';
 import { useOpenVerification } from './useOpenVerification';
@@ -6,7 +6,7 @@ import { tapDestination } from '../state/notificationTap';
 import {
   onNotificationTap,
   takeNotificationTap,
-} from '../utils/androidNotifications';
+} from '../utils/nativeNotifications';
 
 const failed = (error: unknown) => {
   // eslint-disable-next-line no-console
@@ -14,13 +14,13 @@ const failed = (error: unknown) => {
 };
 
 /**
- * Opens what the user tapped in the Android app's notifications: the
+ * Opens what the user tapped in the notifications of the Android or the iOS app: the
  * account, at the room and the event, its invitations, or its verification
  * request. The app keeps a tap until the page takes it, so one that started
  * the app, or came while the page was loading, opens once `ready`: the
  * accounts are known.
  */
-export const useAndroidNotificationTaps = (ready: boolean, active: string | undefined) => {
+export const useNotificationTaps = (ready: boolean, active: string | undefined) => {
   // The latest switch action: a tap taken is opened even if the page moved
   // on meanwhile, never dropped.
   const switchAccount = useSwitchAccount();
@@ -29,7 +29,7 @@ export const useAndroidNotificationTaps = (ready: boolean, active: string | unde
   const openVerification = useOpenVerification(active);
 
   useEffect(() => {
-    if (!ready || notifier() !== 'android') return undefined;
+    if (!ready || !notifiesNatively()) return undefined;
     const open = () => {
       takeNotificationTap().then((tap) => {
         if (!tap) return;

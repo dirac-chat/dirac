@@ -12,6 +12,7 @@ import type { AccountSummary } from '../../../backend/protocol.gen';
 import {
   AccountProvider,
   useReplica,
+  useStreamError,
   useStreamSize,
   useStreamStatus,
   useStreamValue,
@@ -25,6 +26,7 @@ import { unresolvedDeletion } from '../../features/preferences/account/DeletionN
 import { Option, OptionGroup, OptionsButton } from '../../features/space-rooms/Options';
 import { useListsKnown } from '../../hooks/useListsKnown';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
+import { roomsOnHand } from '../../hooks/useSwitchAccount';
 import { openMessageCache } from '../../plugins/message-cache';
 import { accountOpening } from '../../state/backend';
 import { useFirstViewWaits } from '../../state/preferences';
@@ -129,10 +131,14 @@ function Problem(props: SessionProps) {
 const useAnswered = (account: string): boolean => {
   const session = useStreamValue('session', {}, account);
   const rooms = useStreamStatus('rooms', {}, account);
-  const some = useStreamSize('rooms', {}, account) > 0;
+  const count = useStreamSize('rooms', {}, account);
+  const error = useStreamError('rooms', {}, account);
   const listsKnown = useListsKnown(account);
   const answered =
-    !!session?.homeserver && rooms !== 'loading' && listsKnown && (session.roomListLoaded || some);
+    !!session?.homeserver &&
+    roomsOnHand(rooms, count, error) &&
+    listsKnown &&
+    (session.roomListLoaded || count > 0);
   const waits = useFirstViewWaits(account, answered);
   return answered && !waits;
 };

@@ -1,6 +1,8 @@
 /**
- * What the tab saw of its media, its connection and its reads, kept in memory
- * so that Settings > Developer Tools can copy it when something went wrong: no console script, no reload that would lose it.
+ * What the tab saw of its media, its connection and its reads, kept so that
+ * Settings > Developer Tools can copy it when something went wrong: no console
+ * script, and a reload, the first thing people try, loses none of it
+ * (`keepDiagnostics`).
  *
  * Nothing here holds message text, tokens, file names or addresses: media
  * are counted by kind and cause only, and an account, room or user ID is kept
@@ -51,12 +53,18 @@ const media: Record<string, { loaded: number; failed: Counts; broken: Counts; he
 const counters: Counts = {};
 let dropped = 0;
 
+/** Keeps what was noted for the page after a reload, soon: set by `keepDiagnostics`. */
+let keepSoon: (() => void) | undefined;
+/** The same at once. */
+let keepNow: (() => void) | undefined;
+
 const push = (entry: Omit<DiagnosticsEntry, 't'>) => {
   ring.push({ t: since(), ...entry } as DiagnosticsEntry);
   if (ring.length > DIAGNOSTICS_RING_SIZE) {
     ring.splice(0, ring.length - DIAGNOSTICS_RING_SIZE);
     dropped += 1;
   }
+  keepSoon?.();
 };
 
 /** What a room's count says, for a line about reading it. */
@@ -214,11 +222,41 @@ export const diagnostics = {
     bump(counters, `read-held-${why}`);
     push({ kind: 'read-held', room: pseudonym(roomId), why, newest });
   },
-  /** Anything else worth a line: no IDs or text in `fields`. */
+  /**
+   * Anything else worth a line: no IDs or text in `fields`, but what an error
+   * of the app's own code said, as `said`, which goes with a log-out.
+   */
   note(kind: string, fields: Record<string, string | number | boolean | undefined> = {}): void {
     bump(counters, kind);
     push({ kind, ...fields });
   },
+};
+
+/** What a page of this tab had noted when it was reloaded. */
+type EarlierPage = {
+  startedAt: string;
+  /** How long after its start this was kept last. */
+  keptAtMs: number;
+  build: ReturnType<typeof build>;
+  counters: Counts;
+  entries: DiagnosticsEntry[];
+};
+
+/** Of the pages before this one, what each had noted: see `keepDiagnostics`. */
+let earlier: EarlierPage[] = [];
+
+/**
+ * An account logged out: what errors said is forgotten, here and in what is
+ * kept for the next page. Nothing says that no word of it was the account's.
+ */
+const forgetSaid = () => {
+  const without = (entry: DiagnosticsEntry) => {
+    // eslint-disable-next-line no-param-reassign
+    delete entry.said;
+  };
+  ring.forEach(without);
+  earlier.forEach(({ entries }) => entries.forEach(without));
+  keepNow?.();
 };
 
 /**
@@ -243,6 +281,7 @@ export const watchSyncDiagnostics = (
       .forEach((account) => {
         last.delete(account);
         diagnostics.connection(account, 'gone');
+        forgetSaid();
       });
   };
   look();
@@ -270,10 +309,71 @@ export const stallsReport = (
     }))
   );
 
+const KEPT_KEY = 'dirac-diagnostics';
+/** How many pages before this one are kept, with `DIAGNOSTICS_RING_SIZE` entries in all. */
+const EARLIER_PAGES = 3;
+/** How long after an entry it is kept at the latest, for a page that ends without a word. */
+const KEEP_WITHIN_MS = 5_000;
+
+/** The latest pages, and of their entries the latest, as many as the ring has. */
+const bounded = (pages: EarlierPage[]): EarlierPage[] => {
+  let room = DIAGNOSTICS_RING_SIZE;
+  return pages
+    .slice(-EARLIER_PAGES)
+    .reverse()
+    .map((page) => {
+      const entries = room > 0 ? page.entries.slice(-room) : [];
+      room -= entries.length;
+      return { ...page, entries };
+    })
+    .reverse();
+};
+
+/**
+ * Keeps the entries in `storage`, the tab's own, which outlives a reload and
+ * goes with the tab: what the pages before this one kept there is in the
+ * report from now on. Returns what keeps them at once, as the page ends.
+ */
+export const keepDiagnostics = (storage: Pick<Storage, 'getItem' | 'setItem'>): (() => void) => {
+  try {
+    const kept: unknown = JSON.parse(storage.getItem(KEPT_KEY) ?? '[]');
+    earlier = Array.isArray(kept)
+      ? bounded(kept.filter((page) => Array.isArray(page?.entries)))
+      : [];
+  } catch {
+    earlier = [];
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const keep = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    const now: EarlierPage = {
+      startedAt: new Date(started).toISOString(),
+      keptAtMs: since(),
+      build: build(),
+      counters,
+      entries: ring,
+    };
+    try {
+      storage.setItem(KEPT_KEY, JSON.stringify(bounded([...earlier, now])));
+    } catch {
+      // No room, or no storage: the entries are in memory still.
+    }
+  };
+  keepSoon = () => {
+    if (timer !== undefined) return;
+    timer = setTimeout(keep, KEEP_WITHIN_MS);
+    // Never what keeps a process (a test's) running.
+    (timer as { unref?: () => void }).unref?.();
+  };
+  keepNow = keep;
+  return keep;
+};
+
 /**
  * Everything kept, as one object to copy. `lowered` is what the Android app
  * kept of pushes that came at a lower priority than they were sent with
- * (`downgradedPushes` in `androidNotifications`); absent elsewhere.
+ * (`downgradedPushes` in `nativeNotifications`); absent elsewhere.
  */
 export const diagnosticsReport = (lowered?: { count: number; times: number[] }) => ({
   dirac: 'diagnostics',
@@ -295,12 +395,18 @@ export const diagnosticsReport = (lowered?: { count: number; times: number[] }) 
   },
   ringDropped: dropped,
   entries: ring.map((entry) => ({ ...entry })),
+  // Of the pages this tab had before it was reloaded, the oldest first; the
+  // pseudonyms of each are its own.
+  beforeReload: earlier,
 });
 
 /** For tests: forgets everything kept. */
 export const resetDiagnostics = (): void => {
   ring.length = 0;
   dropped = 0;
+  earlier = [];
+  keepSoon = undefined;
+  keepNow = undefined;
   Object.keys(media).forEach((key) => delete media[key]);
   Object.keys(counters).forEach((key) => delete counters[key]);
 };
@@ -313,6 +419,11 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     document.addEventListener('visibilitychange', () =>
       diagnostics.note('visibility', { state: document.visibilityState })
     );
+    try {
+      window.addEventListener('pagehide', keepDiagnostics(window.sessionStorage));
+    } catch {
+      // The browser gives the page no storage.
+    }
     document.addEventListener('freeze', () => diagnostics.note('page-frozen'));
     document.addEventListener('resume', () => diagnostics.note('page-resumed'));
   }

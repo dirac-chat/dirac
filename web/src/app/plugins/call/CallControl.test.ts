@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CallControl } from './CallControl';
+import { CallControl, type RefusedDevices } from './CallControl';
+import type { CapturedDevice } from './frameDevices';
 import type { ElementMediaStateDetail } from './types';
 
 type Told = Record<string, unknown>;
@@ -9,7 +10,12 @@ type FakeButton = { dataset: { kind?: string }; click: () => void; checked?: boo
 const globals = globalThis as unknown as { MutationObserver?: unknown };
 
 /** One call: Element Call's page as far as the app reads it, and what the two tell each other. */
-const callWith = (microphone: boolean, video: boolean, sound = true) => {
+const callWith = (
+  microphone: boolean,
+  video: boolean,
+  sound = true,
+  before?: { refused?: RefusedDevices; dismissed?: CapturedDevice[] }
+) => {
   const told: Told[] = [];
   const parts = new Map<string, FakeButton>();
   const audios: { muted: boolean }[] = [];
@@ -30,7 +36,8 @@ const callWith = (microphone: boolean, video: boolean, sound = true) => {
         told.push(data);
       },
     },
-    { contentDocument: page } as unknown as HTMLIFrameElement
+    { contentDocument: page } as unknown as HTMLIFrameElement,
+    before
   );
   /** Element Call says what is on. */
   const says = (audio?: boolean, camera?: boolean) =>
@@ -49,6 +56,8 @@ const callWith = (microphone: boolean, video: boolean, sound = true) => {
     /** Something on the page changed. */
     changes: () => look(),
     chooses: () => page.dispatchEvent(new Event('change')),
+    /** What the user is told of. */
+    notice: () => control.getSnapshot().refused,
     on: () => ({ microphone: control.microphone, camera: control.video, sound: control.sound }),
   };
 };
@@ -323,4 +332,114 @@ test('the layout is known when Element Call changes it by itself', () => {
   assert.equal(control.getSnapshot().spotlight, true);
   control.setLayout('grid');
   assert.equal(control.getSnapshot().spotlight, false);
+});
+
+test('a device the frame was refused goes off, in Element Call too, whatever it said before', () => {
+  const { control, says, told, notice, on } = running(true, true);
+  control.onCaptureAnswer({ audio: 'given', video: 'blocked' });
+  assert.deepEqual(on(), { microphone: true, camera: false, sound: true });
+  assert.deepEqual(told, [{ video_enabled: false }]);
+  assert.deepEqual(notice(), { video: 'blocked' });
+  // On its way before Element Call heard of it.
+  says(true, true);
+  says(true, false);
+  assert.equal(on().camera, false);
+});
+
+test('one refused before the first word of the devices is not asked for with the answer', () => {
+  const { control, says, told, on } = callWith(true, true);
+  control.onCaptureAnswer({ video: 'blocked' });
+  says(false, false);
+  assert.deepEqual(told.pop(), { audio_enabled: true, video_enabled: false });
+  assert.deepEqual(on(), { microphone: true, camera: false, sound: true });
+});
+
+test('a refused device is told of until it works, also while it is asked for again', async () => {
+  const { control, says, told, notice, on } = running(true, true);
+  control.onCaptureAnswer({ audio: 'blocked', video: 'unavailable' });
+  says(false, false);
+  await control.toggleMicrophone();
+  assert.deepEqual(told.pop(), { audio_enabled: true });
+  const before = notice();
+  assert.deepEqual(before, { audio: 'blocked', video: 'unavailable' });
+  control.onCaptureAnswer({ audio: 'blocked' });
+  assert.deepEqual(told.pop(), { audio_enabled: false });
+  assert.equal(notice(), before, 'nothing new to tell');
+  await control.toggleMicrophone();
+  control.onCaptureAnswer({ audio: 'given' });
+  says(true, false);
+  assert.equal(on().microphone, true);
+  assert.deepEqual(notice(), { video: 'unavailable' });
+  // It works, and the user has it off: the next frame begins so.
+  await control.toggleMicrophone();
+  assert.equal(control.mediaChoices().microphone, false);
+});
+
+test('a refusal after a key of Element Call, which says nothing of it, is told too', () => {
+  const { control, key, told, notice, on } = running(false, false);
+  key('m');
+  control.onCaptureAnswer({ audio: 'blocked' });
+  assert.equal(on().microphone, false);
+  assert.deepEqual(notice(), { audio: 'blocked' });
+  assert.deepEqual(told, [{ audio_enabled: false }]);
+  assert.equal(control.mediaChoices().microphone, true, 'the next frame asks again');
+  // The camera was not asked for with that key, and is off.
+  control.onCaptureAnswer({ video: 'blocked' });
+  assert.deepEqual(notice(), { audio: 'blocked' });
+  assert.equal(told.length, 1);
+  assert.equal(control.mediaChoices().video, false);
+});
+
+test('what the user has read is told again only when they asked again', async () => {
+  const { control, notice } = running(true, true);
+  control.onCaptureAnswer({ audio: 'blocked', video: 'blocked' });
+  control.dismissRefusedDevices();
+  assert.deepEqual(notice(), {});
+  assert.deepEqual(control.dismissedDevices(), ['audio', 'video']);
+
+  const next = callWith(true, true, true, { dismissed: control.dismissedDevices() });
+  next.control.onCaptureAnswer({ audio: 'given', video: 'blocked' });
+  assert.deepEqual(next.notice(), {});
+  assert.deepEqual(next.control.dismissedDevices(), ['video'], 'the microphone worked since');
+  await next.control.toggleVideo();
+  assert.deepEqual(next.notice(), {});
+  next.control.onCaptureAnswer({ video: 'blocked' });
+  assert.deepEqual(next.notice(), { video: 'blocked' });
+  next.control.onCaptureAnswer({ audio: 'unavailable' });
+  assert.deepEqual(next.notice(), { audio: 'unavailable', video: 'blocked' });
+});
+
+test('a refused device is withheld from the frame until the user asks for it', async () => {
+  const { control, key } = running(true, true);
+  assert.equal(control.withholds('video'), false);
+  control.onCaptureAnswer({ video: 'blocked' });
+  assert.deepEqual([control.withholds('audio'), control.withholds('video')], [false, true]);
+  await control.toggleVideo();
+  assert.equal(control.withholds('video'), false);
+  control.onCaptureAnswer({ video: 'blocked' });
+  assert.equal(control.withholds('video'), true);
+  key('v');
+  assert.equal(control.withholds('video'), false);
+});
+
+test('a try that follows by itself keeps the refusal until the user asks', async () => {
+  const first = running(true, true);
+  first.control.onCaptureAnswer({ audio: 'given', video: 'unavailable' });
+  const refused = first.control.refusals();
+  const { control, notice, on } = callWith(true, false, true, { refused });
+  assert.deepEqual([control.withholds('audio'), control.withholds('video')], [false, true]);
+  assert.deepEqual(notice(), { video: 'unavailable' });
+  // The frame asks all the same.
+  control.onCaptureAnswer({ audio: 'given', video: 'blocked' });
+  assert.equal(on().camera, false);
+  assert.deepEqual(notice(), { video: 'unavailable' });
+  assert.equal(control.mediaChoices().video, true, 'for a start the user presses for');
+  assert.deepEqual(control.refusals(), refused, 'for the try after this one');
+  await control.toggleVideo();
+  assert.deepEqual(control.refusals(), {});
+  assert.equal(control.withholds('video'), false);
+
+  const read = callWith(true, false, true, { refused, dismissed: ['video'] });
+  assert.deepEqual(read.notice(), {});
+  assert.equal(read.control.withholds('video'), true);
 });

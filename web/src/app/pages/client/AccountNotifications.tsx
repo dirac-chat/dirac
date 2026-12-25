@@ -12,7 +12,7 @@ import {
   useStreamValue,
 } from '../../../backend/hooks';
 import { deviceVerification } from '../../features/recovery/recoveryNeed';
-import { notifier, notifiesHere } from '../../host/ways';
+import { notifier, notifiesHere, notifiesNatively } from '../../host/ways';
 import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
@@ -371,7 +371,8 @@ function NoticeClicks({ shown }: { shown?: string }) {
     if (opens === 'verification') opened = openVerification(account);
     else if (opens === 'invites') {
       opened = switchAccount(account, { kind: 'invites' }, notified);
-    } else if (opens === 'room' && roomId) {
+    } else if ((opens === 'room' || opens === 'call') && roomId) {
+      // The card of a ring shows over its room.
       opened = switchAccount(account, notifiedPlace(roomId, eventId), notified);
     } else if (account !== shown) {
       opened = switchAccount(account, { kind: 'home' }, notified);
@@ -402,8 +403,8 @@ function AppNoticeSettings() {
 /**
  * Tells the news of every signed-in account while the person does not see
  * it: messages, invitations and sign-ins to verify, by a notification and a
- * sound. In a browser and in the desktop app's window; the Android app tells
- * them itself, and a browser tab of the desktop app leaves them to its
+ * sound. In a browser and in the desktop app's window; on a phone the system tells
+ * them, and a browser tab of the desktop app leaves them to its
  * window.
  */
 export function AccountNotifications({
@@ -413,7 +414,7 @@ export function AccountNotifications({
   accounts: readonly AccountSummary[];
   shown?: string;
 }) {
-  const here = notifier() !== 'android' && notifiesHere();
+  const here = !notifiesNatively() && notifiesHere();
   useEffect(() => {
     if (here) loadNoticeSounds();
   }, [here]);

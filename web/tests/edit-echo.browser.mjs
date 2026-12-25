@@ -58,6 +58,9 @@ const secret = await createRoom('Secrets', true);
 // once it has it ('answer').
 /** @type {{ kind: 'request' | 'fail' | 'answer', gate: ReturnType<typeof holdRequests>, taken: () => void } | undefined} */
 let armed;
+/** When a held answer went on, and the page was reloaded and loaded. */
+/** @type {Record<string, number>} */
+const times = {};
 const heldAnswers = new Map();
 const isMessageSend = (method, url) =>
   method === 'PUT' && /\/send\/m\.room\.(message|encrypted)\//.test(url.pathname);
@@ -82,6 +85,7 @@ const proxy = await matrixProxy(
     if (!held || !isMessageSend(method, url)) return;
     heldAnswers.delete(url.pathname);
     await held;
+    times.answered = Date.now();
   }
 );
 const arm = (kind) => {
@@ -164,7 +168,7 @@ const notesSince = async (page, final) => {
  * it as `kind` says, and waits for the other side to read `final`
  * (`received`) and for the sender's row to show the edit back.
  */
-const sendAndEdit = async (page, first, final, kind, received, between) => {
+const sendAndEdit = async (page, room, first, final, kind, received, between) => {
   const timeline = page.getByTestId('timeline');
   const row = (text) => timeline.locator('[data-item-id]').filter({ hasText: text });
   const composer = page.locator('[data-editable-name="RoomInput"]');
@@ -191,7 +195,22 @@ const sendAndEdit = async (page, first, final, kind, received, between) => {
   gate.release();
   await received();
   // The sender's row is the edited message the homeserver has.
-  await eventually(async () => (await row(final).innerText()).includes('edited'), PATIENCE);
+  await eventually(async () => (await row(final).innerText()).includes('edited'), PATIENCE).catch(
+    async (error) => {
+      // Seen once without its mark, and not since: what the homeserver has
+      // then, what the row shows, and when the page was loaded.
+      const events = (await friend.latest(room, 6)).map((event) => ({
+        id: event.event_id,
+        body: event.content?.body,
+        relation: event.content?.['m.relates_to'],
+        replaced: !!event.unsigned?.['m.relations']?.['m.replace'],
+        at: event.origin_server_ts,
+      }));
+      console.log('the edit has no mark:', await row(final).allInnerTexts());
+      console.log(JSON.stringify({ events, times }, null, 1));
+      throw error;
+    }
+  );
   return id;
 };
 
@@ -224,6 +243,7 @@ try {
     eventually(async () => (await readByFriend(plain, first)) === final, PATIENCE);
   let id = await sendAndEdit(
     page,
+    plain,
     'draft A ready',
     'final A ready',
     'request',
@@ -235,6 +255,7 @@ try {
   // Refused once, then sent again by the app.
   id = await sendAndEdit(
     page,
+    plain,
     'draft B ready',
     'final B ready',
     'fail',
@@ -248,12 +269,15 @@ try {
   // first sent, and the edit, kept across the reload, follows it.
   await sendAndEdit(
     page,
+    plain,
     'draft C ready',
     'final C ready',
     'answer',
     readPlain('draft C ready', 'final C ready'),
     async () => {
+      times.reload = Date.now();
       await page.reload();
+      times.loaded = Date.now();
       await open(page, plain, 'Plans');
       await page
         .getByTestId('timeline')
@@ -268,7 +292,7 @@ try {
   // Encrypted: the other side, Dirac too, shows the edited text.
   await open(page, secret, 'Secrets');
   await open(peer, secret, 'Secrets');
-  id = await sendAndEdit(page, 'draft D ready', 'final D ready', 'request', () =>
+  id = await sendAndEdit(page, secret, 'draft D ready', 'final D ready', 'request', () =>
     peer
       .getByTestId('timeline')
       .locator('[data-item-id]')

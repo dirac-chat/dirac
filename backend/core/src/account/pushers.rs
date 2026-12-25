@@ -34,6 +34,7 @@ use std::{
 
 use dirac_protocol::{
     BackendError, ErrorCode,
+    accounts::AccountSummary,
     push::{PushPlatform, PushState, PusherState, SetPushTokenParams},
 };
 use eyeball::SharedObservable;
@@ -65,6 +66,19 @@ pub(crate) struct Target {
     pub app_id: String,
     pub pushkey: String,
     pub url: String,
+    /// What Apple's push service needs to know; None on Android.
+    pub apns: Option<Apns>,
+}
+
+/// What the gateway tells Apple's push service with each push, which shows
+/// it before the app hears of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Apns {
+    pub sandbox: bool,
+    pub silent: bool,
+    /// The account's count is the number on the app's icon: only where no
+    /// other account of the device has one too.
+    pub badge: bool,
 }
 
 /// The longest `pushkey` the spec allows.
@@ -73,7 +87,10 @@ const PUSHKEY_MAX: usize = 512;
 /// The path a push gateway's URL must have (the Push Gateway API).
 const NOTIFY_PATH: &str = "/_matrix/push/v1/notify";
 
-use crate::push::{APP_IDS, overrides_allowed};
+use crate::{
+    app::pending_key,
+    push::{app_ids, overrides_allowed},
+};
 
 impl Target {
     /// What `push.setToken` asks for, checked: None when the device has no
@@ -95,8 +112,7 @@ impl Target {
     }
 
     fn checked(params: &SetPushTokenParams, overrides: bool) -> Result<Option<Self>> {
-        let PushPlatform::Fcm = params.platform;
-        let known = APP_IDS.contains(&params.app_id.as_str());
+        let known = app_ids(params.platform).contains(&params.app_id.as_str());
         if !known && !(overrides && !params.app_id.is_empty() && params.app_id.len() <= 64) {
             return Err(BackendError::bad_request("not an app ID of Dirac's"));
         }
@@ -130,7 +146,41 @@ impl Target {
             app_id: params.app_id.clone(),
             pushkey: token.clone(),
             url,
+            apns: (params.platform == PushPlatform::Apns).then_some(Apns {
+                sandbox: params.sandbox,
+                silent: params.silent,
+                badge: true,
+            }),
         }))
+    }
+
+    /// What the pusher of the account of `slot`, one of `accounts`, carries
+    /// with `token`: none for one that stays quiet, where a push shows by
+    /// itself.
+    pub(crate) fn of_account(
+        token: &SetPushTokenParams,
+        accounts: &[AccountSummary],
+        slot: &str,
+    ) -> Option<Self> {
+        // By `account`, which is the user's ID also while the account is
+        // being restored, when `user_id` is not known yet.
+        let notifies = |one: &AccountSummary| !token.quiet.contains(&one.account);
+        if accounts
+            .iter()
+            .any(|one| one.slot == slot && !notifies(one))
+        {
+            return None;
+        }
+        let others = accounts
+            .iter()
+            .filter(|one| one.slot != slot && one.cleaning.is_none())
+            .filter(|one| one.account != pending_key(&one.slot))
+            .any(notifies);
+        let mut target = Self::restored(token)?;
+        if let Some(apns) = &mut target.apns {
+            apns.badge = !others;
+        }
+        Some(target)
     }
 
     fn ids(&self) -> SetWith {
@@ -538,10 +588,32 @@ async fn strays(client: &Client, tag: &str, target: Option<&Target>) -> Vec<SetW
         .collect()
 }
 
-async fn set(client: &Client, target: &Target, tag: &str) -> Result<()> {
+/// What the pusher carries: the tag, and for Apple's push service how its
+/// pushes are to be shown (`gateway/push.dirac.chat/apns.mjs`).
+fn pusher_data(target: &Target, tag: &str) -> HttpPusherData {
     let mut data = HttpPusherData::new(target.url.clone());
     data.format = Some(PushFormat::EventIdOnly);
     data.data.insert("tag".to_owned(), tag.into());
+    if let Some(apns) = target.apns {
+        let environment = if apns.sandbox {
+            "sandbox"
+        } else {
+            "production"
+        };
+        data.data
+            .insert("environment".to_owned(), environment.into());
+        if apns.silent {
+            data.data.insert("sound".to_owned(), false.into());
+        }
+        if !apns.badge {
+            data.data.insert("badge".to_owned(), false.into());
+        }
+    }
+    data
+}
+
+async fn set(client: &Client, target: &Target, tag: &str) -> Result<()> {
+    let data = pusher_data(target, tag);
     let pusher = PusherInit {
         ids: PusherIds::new(target.pushkey.clone(), target.app_id.clone()),
         kind: PusherKind::Http(data),
@@ -632,7 +704,113 @@ mod tests {
             app_id: "chat.dirac.dev".to_owned(),
             token: token.map(str::to_owned),
             gateway: gateway.map(str::to_owned),
+            sandbox: false,
+            silent: false,
+            quiet: Vec::new(),
         }
+    }
+
+    /// Each platform takes only its own app IDs, and only Apple's pushers say
+    /// how a push is shown.
+    #[test]
+    fn a_pusher_for_apple_says_how_its_pushes_show() {
+        let fcm = params(Some("token-1"), None);
+        let mut apns = SetPushTokenParams {
+            platform: PushPlatform::Apns,
+            ..fcm.clone()
+        };
+        assert!(Target::checked(&apns, false).is_err(), "Android's app ID");
+        apns.app_id = "chat.dirac.dev.ios".to_owned();
+        let account = |name: &str| -> AccountSummary {
+            serde_json::from_value(serde_json::json!({
+                "account": name, "slot": name, "phase": "ready", "userId": name, "order": 0,
+                "sync": "running", "unread": {"notifications": 0, "mentions": 0},
+            }))
+            .unwrap()
+        };
+        let one = [account("@ana:example.org")];
+        let two = [account("@ana:example.org"), account("@bo:example.org")];
+        let said = |params: &SetPushTokenParams, accounts: &[AccountSummary]| {
+            let target = Target::of_account(params, accounts, "@ana:example.org")?;
+            Some(serde_json::to_value(pusher_data(&target, "tag-1").data).unwrap())
+        };
+        assert_eq!(
+            said(&fcm, &two),
+            Some(serde_json::json!({ "tag": "tag-1" }))
+        );
+        assert_eq!(
+            said(&apns, &one),
+            Some(serde_json::json!({ "tag": "tag-1", "environment": "production" }))
+        );
+        apns.sandbox = true;
+        apns.silent = true;
+        // Two accounts share the icon's number: neither homeserver sets it.
+        assert_eq!(
+            said(&apns, &two),
+            Some(serde_json::json!({
+                "tag": "tag-1", "environment": "sandbox", "sound": false, "badge": false,
+            }))
+        );
+        // A quiet account has no pusher, and leaves the number to the other.
+        apns.quiet = vec!["@bo:example.org".to_owned()];
+        assert_eq!(
+            said(&apns, &two),
+            Some(serde_json::json!({
+                "tag": "tag-1", "environment": "sandbox", "sound": false,
+            }))
+        );
+        apns.quiet = vec!["@ana:example.org".to_owned()];
+        assert_eq!(said(&apns, &two), None);
+    }
+
+    /// Whose a push is, is known before the account's session is read: its
+    /// notifications would else count as nobody's and go.
+    #[tokio::test]
+    async fn a_push_has_its_account_before_that_is_restored() {
+        let dir = std::env::temp_dir().join(format!("dirac-push-{}", crate::util::random_id()));
+        let host = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let registry = serde_json::json!({ "accounts": [
+            { "slot": "one", "user_id": "@ana:example.org", "attempt": "login-1" },
+            { "slot": "two", "user_id": "@bo:example.org", "attempt": "login-3" },
+        ]});
+        host.save("registry", &registry.to_string()).await.unwrap();
+        // The second slot was signed in anew since its tag was made.
+        for (slot, sign_in) in [("one", "login-1"), ("two", "login-2")] {
+            let record = serde_json::json!({ "signIn": sign_in, "tag": format!("tag-{slot}") });
+            let key = super::record_key(slot);
+            host.save(&key, &record.to_string()).await.unwrap();
+        }
+        let backend = crate::Backend::start_with_background(host.clone(), true)
+            .await
+            .unwrap();
+        let nameless = async {
+            loop {
+                let accounts = backend.inner.app.accounts();
+                if accounts.iter().all(|one| one.user_id.is_none()) {
+                    break accounts;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let accounts = tokio::time::timeout(Duration::from_secs(5), nameless)
+            .await
+            .unwrap();
+        let ana = backend.account_of_push("tag-one").await.unwrap();
+        assert_eq!(ana.as_deref(), Some("@ana:example.org"));
+        assert_eq!(backend.account_of_push("tag-two").await.unwrap(), None);
+        assert_eq!(backend.account_of_push("tag-3").await.unwrap(), None);
+
+        // Nor does an account that stays quiet have a pusher until then, or
+        // the other one take the icon's number for its own.
+        let mut token = params(Some("token-1"), None);
+        token.platform = PushPlatform::Apns;
+        token.app_id = "chat.dirac.dev.ios".to_owned();
+        let of_ana = Target::of_account(&token, &accounts, "one").unwrap();
+        assert!(!of_ana.apns.unwrap().badge);
+        token.quiet = vec!["@ana:example.org".to_owned()];
+        assert_eq!(Target::of_account(&token, &accounts, "one"), None);
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

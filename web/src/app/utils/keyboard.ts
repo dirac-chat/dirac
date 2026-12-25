@@ -95,6 +95,14 @@ const typedField = (): TextField | undefined => {
 };
 
 /**
+ * Whether a key belongs to an input method that composes a word, such as the
+ * Enter that confirms it: it is not the field's then. Safari sends that one
+ * once the composition has ended, with the composition's key code.
+ */
+export const belongsToComposing = (evt: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>): boolean =>
+  evt.isComposing || evt.keyCode === 229;
+
+/**
  * For a dialog's or a menu's `escapeDeactivates`: Escape closes it, also
  * from one of its text fields, and goes no further (the room behind is not
  * read). It stays open when the Escape belongs to something inside it: an
@@ -106,9 +114,8 @@ const typedField = (): TextField | undefined => {
  * says nothing: a focused button's tooltip prevents it for every Escape.
  */
 export const stopPropagation = (evt: KeyboardEvent): boolean => {
-  // An Escape that cancels an input method's composition belongs to it (some
-  // browsers send it with the composition's key code once it has ended).
-  if (evt.isComposing || evt.keyCode === 229) return false;
+  // An Escape that cancels an input method's composition belongs to it.
+  if (belongsToComposing(evt)) return false;
   if (document.activeElement?.getAttribute('contenteditable') === 'true') return false;
   const field = typedField();
   if (field) {

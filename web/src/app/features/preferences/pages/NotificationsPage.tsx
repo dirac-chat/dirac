@@ -42,6 +42,7 @@ const refusal = (permission: NotifyPermission): string | undefined => {
   const who = notifier();
   if (who === 'page') return "They are turned off for Dirac in your browser's settings.";
   if (who === 'android') return "They are turned off for Dirac in Android's settings.";
+  if (who === 'ios') return 'Turn on notifications for Dirac in Settings.';
   if (isMacOS()) return 'Allow them in System Settings, under Notifications.';
   return isWindows()
     ? 'Turn them on in Windows Settings, under System, then Notifications.'
@@ -49,8 +50,8 @@ const refusal = (permission: NotifyPermission): string | undefined => {
 };
 
 /** What stands in the way of notifications outside of Dirac, with the way past it. */
-function Allowed() {
-  const { permission, blocked, ask, openSystem } = useNotifyPermission();
+function Allowed({ allowed }: { allowed: ReturnType<typeof useNotifyPermission> }) {
+  const { permission, blocked, ask, openSystem } = allowed;
   const asking = useAct();
   const off = blocked.flatMap((channel) => ANDROID_KINDS[channel] ?? []);
   if (permission === 'granted' && off.length === 0) return null;
@@ -120,12 +121,16 @@ function HereSection({ who, accounts }: PageProps) {
   const [sound, setSound] = useSetting('notifySound');
   const kept = useAtomValue(notifierSettingsKeptAtom);
   const several = accounts.length > 1;
-  const android = usePlatform() === 'android';
+  const allowed = useNotifyPermission();
+  const platform = usePlatform();
+  // The system shows the app's notifications, also while the page does not run.
+  const phone = platform === 'android' || platform === 'ios';
   return (
     <Section title="On this device" mark={<Mark kind="device" words="Not synced" />}>
       <Toggle s="notifyHere" value={on} onChange={setOn} />
-      {on && <Allowed />}
-      {on && (
+      {on && <Allowed allowed={allowed} />}
+      {/* On iOS a notification never says what a message does. */}
+      {on && platform !== 'ios' && (
         <Toggle
           s="notifyContent"
           value={content}
@@ -133,11 +138,11 @@ function HereSection({ who, accounts }: PageProps) {
           under={!kept && <Problem>{NOT_KEPT_WORDS}</Problem>}
         />
       )}
-      {/* Android's sound is a notification's own; elsewhere it plays without one too. */}
-      {(on || !android) && <Toggle s="notifySound" value={sound} onChange={setSound} />}
+      {/* A phone's sound is a notification's own; elsewhere it plays without one too. */}
+      {(on || !phone) && <Toggle s="notifySound" value={sound} onChange={setSound} />}
       {several && on && <QuietAccounts accounts={accounts} />}
-      {android && on && <PushState who={who} />}
-      {android && on && <SendTest />}
+      {phone && on && <PushState who={who} noPushService={allowed.noPushService} />}
+      {phone && on && <SendTest />}
     </Section>
   );
 }

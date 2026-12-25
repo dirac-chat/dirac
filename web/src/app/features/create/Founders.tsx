@@ -10,6 +10,7 @@ import { PersonFace } from '../preferences/faces';
 import * as rows from '../preferences/rows.css';
 import { useHeldEscape } from './heldEscape';
 import { nameOf, suggested } from './people';
+import { belongsToComposing } from '../../utils/keyboard';
 import * as css from './create.css';
 
 /** The people the account's own list of rooms knows already. */
@@ -63,7 +64,7 @@ export function Founders({
     type('');
   };
   const onKeyDown = (evt: KeyboardEvent<HTMLInputElement>) => {
-    if (evt.nativeEvent.isComposing) return;
+    if (belongsToComposing(evt.nativeEvent)) return;
     if (evt.key === 'Enter') {
       // It chooses a person here; it never makes the room.
       evt.preventDefault();

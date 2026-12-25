@@ -405,6 +405,9 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSetPushToken<'
             app_id: app_id.try_to_string(env)?,
             token: string(env, &token)?,
             gateway: None,
+            sandbox: false,
+            silent: false,
+            quiet: Vec::new(),
         };
         tauri::async_runtime::spawn(async move {
             let Some(process) = process::current() else {

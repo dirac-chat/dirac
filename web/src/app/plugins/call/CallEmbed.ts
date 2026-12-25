@@ -1,6 +1,7 @@
 import type { BackendClient, BackendError } from '../../../backend/client';
 import type { CallStartParams } from '../../hooks/useCallEmbed';
 import type { ThemeKind } from '../../hooks/themePreference';
+import { shellGivesDevices } from '../../host/ways';
 import type { CallPreferences } from '../../state/callPreferences';
 import {
   CallCapture,
@@ -12,9 +13,11 @@ import {
 } from '../../utils/captureGrant';
 import { trimTrailingSlash } from '../../utils/common';
 import { CallBridge } from './CallBridge';
-import { CallControl, LEAVE } from './CallControl';
+import { CallControl, LEAVE, type RefusedDevices } from './CallControl';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
+import { type CapturedDevice, followFrameDevices } from './frameDevices';
 import { FrameJoins } from './FrameJoins';
+import { startsVideo } from './startParams';
 import { ElementCallIntent, ElementMediaStateDetail } from './types';
 
 const WIDGET_ID = 'call-embed';
@@ -197,7 +200,7 @@ export class CallEmbed {
         this.changed();
       },
     });
-    this.control = new CallControl(media, this.call, this.iframe);
+    this.control = new CallControl(media, this.call, this.iframe, params);
     this.listen();
     this.load(url, media, options.container);
   }
@@ -228,6 +231,16 @@ export class CallEmbed {
 
   mediaChoices(): CallPreferences {
     return this.control.mediaChoices();
+  }
+
+  /** What the frame was refused and the user has not asked for again. */
+  refusals(): RefusedDevices {
+    return this.control.refusals();
+  }
+
+  /** The devices whose refusal the user has read. */
+  dismissedDevices(): CapturedDevice[] {
+    return this.control.dismissedDevices();
   }
 
   /** Hears once why the call could not start, also when it was refused before. */
@@ -307,7 +320,11 @@ export class CallEmbed {
       userId,
       deviceId,
       baseUrl: homeserver,
-      intent: CallEmbed.getIntent(params.dm, params.ongoing, media.video),
+      intent: CallEmbed.getIntent(
+        params.dm,
+        params.ongoing,
+        startsVideo({ ...params, pref: media })
+      ),
       skipLobby: 'true',
       confineToRoom: 'true',
       lang: 'en-EN',
@@ -379,14 +396,16 @@ export class CallEmbed {
   private async load(url: URL, media: CallPreferences, container: HTMLElement) {
     const { capture, gone, iframe } = this;
     await capture.ready;
-    const allowed = await requestAndroidCapture(media.microphone, media.video, gone.signal);
+    const wanted: CapturedDevice[] = [];
+    if (media.microphone) wanted.push('audio');
+    if (media.video) wanted.push('video');
+    const allowed = await this.allow(wanted);
     if (gone.signal.aborted) return;
-    if (!allowed) {
-      // There will be no page to talk to: the backend's side goes, what the bar says stays.
-      this.call.stop();
-      this.teardown.onPermissionDenied();
-      return;
-    }
+    // The call starts with what it may have; the rest shows as off, and why.
+    const missing = wanted.filter((device) => !allowed.includes(device));
+    this.control.onCaptureAnswer(
+      Object.fromEntries(missing.map((device) => [device, 'blocked' as const]))
+    );
     const engineShares = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
     // A shell that decides, and does not say, shares nothing.
     const shellShares = capture.screen ?? (shellDecidesScreen() ? false : undefined);
@@ -404,12 +423,30 @@ export class CallEmbed {
     );
   }
 
+  /** The devices Android lets the call have of those it asks for; it asks once for each. */
+  private async allow(devices: CapturedDevice[]): Promise<CapturedDevice[]> {
+    const asked = devices.filter((device) => !this.control.withholds(device));
+    const allowed = await requestAndroidCapture(
+      asked.includes('audio'),
+      asked.includes('video'),
+      this.gone.signal
+    );
+    return asked.filter((device) => allowed[device]);
+  }
+
   private loaded() {
     const { page, capture } = this;
     // Some engines load a blank page into a new frame first.
     if (this.gone.signal.aborted || !page || page.URL === 'about:blank') return;
     capture.loaded();
-    keepLateScreensOut(page.defaultView?.navigator.mediaDevices, () => capture.ended);
+    const devices = page.defaultView?.navigator.mediaDevices;
+    keepLateScreensOut(devices, () => capture.ended);
+    followFrameDevices(
+      devices,
+      (answers) => this.control.onCaptureAnswer(answers),
+      shellGivesDevices(),
+      (asked) => this.allow(asked)
+    );
     this.dress();
   }
 

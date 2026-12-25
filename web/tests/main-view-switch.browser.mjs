@@ -293,6 +293,96 @@ mainViewSuite((check) => {
     await eventually(() => sent(view), [[ATTIC, 'Still here']]);
   });
 
+  /** Robin, who was in Wren's account just before, in the same room. */
+  const backToWren = {
+    ...inAttic,
+    start: { secondAccount: true },
+    world: [['secondRooms', 'told']],
+  };
+  const inAccount = (view, name) =>
+    eventually(() => view.page.evaluate(() => document.documentElement.dataset.account), name);
+  const wasInWren = async (view) => {
+    await opened(view, 'Attic');
+    for (const [name, account] of [
+      ['Wren Vale', '@wren:example.org'],
+      ['Robin Vale', '@robin:example.org'],
+    ]) {
+      await view.page
+        .getByTestId('account-home')
+        .and(view.page.getByLabel(`${name}: Home`))
+        .click();
+      await inAccount(view, account);
+      await view.openRoom('Attic');
+      await opened(view, 'Attic');
+    }
+  };
+  /** Counts from now on what covers the app: its loading screen, drawn even once. */
+  const watchForSplash = (view) =>
+    view.page.evaluate(() => {
+      window.splashes = 0;
+      new MutationObserver(() => {
+        if (document.querySelector('[data-testid="splash-brand"]')) window.splashes += 1;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+  const splashes = (view) => view.page.evaluate(() => window.splashes);
+
+  check('back to an account whose rooms were lost a moment ago', backToWren, async (view) => {
+    const { page } = view;
+    await wasInWren(view);
+    await watchForSplash(view);
+    await view.world('secondRooms', 'lost');
+    // The page takes it in with its next frame, and asks again, in vain, after half a second.
+    await page.waitForTimeout(700);
+    // Robin's list of rooms, then Wren's room.
+    await page.evaluate(() => window.history.go(-2));
+    await inAccount(view, '@wren:example.org');
+    await opened(view, 'Attic');
+    assert.equal(await splashes(view), 0, 'no loading screen');
+    await view.world('secondRooms', 'told');
+    await view.row('Trail Notes').click();
+    await opened(view, 'Trail Notes');
+  });
+
+  check('back to an account whose cache is being cleared', backToWren, async (view) => {
+    const { page } = view;
+    await wasInWren(view);
+    await watchForSplash(view);
+    await view.world('secondRooms', 'cleared');
+    await view.world('setAccountPhase', '@wren:example.org', 'restoring');
+    await page.waitForTimeout(700);
+    await page.evaluate(() => window.history.go(-2));
+    await page.waitForTimeout(300);
+    // It runs again, and its rooms are not known yet: those from before are none.
+    await view.world('setAccountPhase', '@wren:example.org', 'ready');
+    await page.waitForTimeout(500);
+    await inAccount(view, '@robin:example.org');
+    await opened(view, 'Attic');
+    await view.world('secondRooms', 'told');
+    await inAccount(view, '@wren:example.org');
+    await opened(view, 'Attic');
+    assert.equal(await splashes(view), 0, 'no loading screen');
+  });
+
+  check('back to an account whose rooms are not there yet', backToWren, async (view) => {
+    const { page } = view;
+    await wasInWren(view);
+    await page.addInitScript(() => {
+      window.worldAtStart = [['secondRooms', 'held']];
+    });
+    await page.reload();
+    await inAccount(view, '@robin:example.org');
+    await opened(view, 'Attic');
+    await watchForSplash(view);
+    await page.evaluate(() => window.history.go(-2));
+    await page.waitForTimeout(500);
+    await inAccount(view, '@robin:example.org');
+    await opened(view, 'Attic');
+    await view.world('secondRooms', 'told');
+    await inAccount(view, '@wren:example.org');
+    await opened(view, 'Attic');
+    assert.equal(await splashes(view), 0, 'no loading screen');
+  });
+
   check('the open room pressed again keeps its box', inAttic, async (view) => {
     const { page } = view;
     await opened(view, 'Attic');

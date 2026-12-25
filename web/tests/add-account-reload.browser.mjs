@@ -209,7 +209,10 @@ const cases = {
   rapidReloads: async (page, first) => {
     for (const wait of [150, 400, 800, 1500, 250, 3000, 100, 600, 2000, 50]) {
       // eslint-disable-next-line no-await-in-loop
-      await page.reload({ waitUntil: 'commit' });
+      await page.reload({ waitUntil: 'commit' }).catch((error) => {
+        // Firefox tells the reload before, which this one cut off.
+        if (!String(error).includes('NS_BINDING_ABORTED')) throw error;
+      });
       // eslint-disable-next-line no-await-in-loop
       await sleep(wait);
     }

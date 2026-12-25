@@ -494,6 +494,13 @@ await check('/poll opens the poll dialog, and is not offered without the power',
   await page.keyboard.press('Enter');
   await question.waitFor();
   assert.equal(await question.inputValue(), 'Tea or coffee?');
+  // Text put in at once is a composition in Firefox.
+  const option = page.getByPlaceholder('Option 1');
+  await option.fill('Tea');
+  await page.getByPlaceholder('Option 2').fill('Coffee');
+  await page.waitForTimeout(300);
+  assert.equal(await option.inputValue(), 'Tea');
+  assert.ok(await page.getByRole('button', { name: 'Create poll', exact: true }).isEnabled());
   await open();
   await app('power', 0, { events: { 'org.matrix.msc3381.poll.start': 50 } });
   await composer.click();

@@ -1,5 +1,5 @@
 import type { AppBackend } from '../../../state/backend';
-import { isCanceled, isClaimed, pageSlot } from '../addAccountAttempt';
+import { LISTING_PATIENCE_MS, isCanceled, isClaimed, pageSlot } from '../addAccountAttempt';
 
 let pending: Promise<string> | undefined;
 /** The account `pending` resolved to, once it did. */
@@ -55,6 +55,50 @@ export const pendingAccountUsed = () => {
 /** The slot of a blank login's account key (`pending:<slot>`). */
 const pendingSlot = (account: string): string | undefined =>
   account.startsWith('pending:') ? account.slice('pending:'.length) : undefined;
+
+/**
+ * Waits until the account list says what became of the blank login `account`:
+ * that a login can run on it, who signed in there, or that it is gone. A
+ * login just begun is listed a moment after the backend answered with it
+ * (`ms` at most), and at first as one whose stored session is still looked
+ * for (`restoring`), for as long as that takes: a password manager can be
+ * faster than either.
+ */
+export const untilListed = (
+  backend: AppBackend,
+  account: string,
+  ms = LISTING_PATIENCE_MS
+): Promise<void> =>
+  new Promise((resolve) => {
+    const slot = pendingSlot(account);
+    let seen = false;
+    let over: ReturnType<typeof setTimeout> | undefined;
+    let stop = (): void => undefined;
+    /** Whether there is nothing more to wait for. */
+    const settled = (): boolean => {
+      const entry = backend.accounts
+        .all()
+        .find((one) => one.account === account || one.slot === slot);
+      if (!entry) return seen;
+      if (entry.account !== account || entry.phase !== 'restoring') return true;
+      seen = true;
+      clearTimeout(over);
+      return false;
+    };
+    if (settled()) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(over);
+      stop();
+      resolve();
+    };
+    if (!seen) over = setTimeout(done, ms);
+    stop = backend.accounts.subscribe(() => {
+      if (settled()) done();
+    });
+  });
 
 /**
  * Whether a single sign-on that came back was started for a login that

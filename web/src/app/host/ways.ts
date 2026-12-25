@@ -35,6 +35,14 @@ export const isTauriApp = (): boolean => {
 export const isDesktopApp = (): boolean => isTauriApp() && !mobileOrTablet();
 
 /**
+ * Whether the app's shell answers this page's requests for the microphone and
+ * the camera (`src-tauri/src/media_permission.rs`): no question is shown for
+ * them, and who may have them is set in the system. In a browser, and so in a
+ * tab of the desktop app, the browser asks and keeps the answers.
+ */
+export const shellGivesDevices = (): boolean => isTauriApp();
+
+/**
  * The desktop app's small window, which shows nothing but a question asked
  * from its tray menu (`src-tauri/src/question_window.rs`).
  */
@@ -180,17 +188,23 @@ export const onAppEventsMissed = (load: () => void): (() => void) => {
  * Who shows the notifications of this page's accounts, each the way its
  * system shows an app's:
  * - `android`: the Android app, natively, also while the page does not run;
+ * - `ios`: iOS itself, which shows each push of the homeserver, also while the
+ *   app does not run, without what the message says;
  * - `app`: the desktop app, as the system's own with Dirac's name. Its window
  *   has it show them for every window of the app, its browser tabs
  *   included, so that each shows once wherever the user is (`notifiesHere`);
  * - `page`: the page, through the browser's notifications, as in any browser.
  */
-export type Notifier = 'android' | 'app' | 'page';
+export type Notifier = 'android' | 'ios' | 'app' | 'page';
 
 export const notifier = (): Notifier => {
   if (isTauriApp() && isAndroid()) return 'android';
+  if (isTauriApp() && isIOS()) return 'ios';
   return appAnswers() ? 'app' : 'page';
 };
+
+/** Whether notifications show without the page, as on a phone. */
+export const notifiesNatively = (): boolean => ['android', 'ios'].includes(notifier());
 
 /**
  * Whether this page is the one that has its accounts' notifications shown

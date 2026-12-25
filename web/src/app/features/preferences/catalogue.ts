@@ -157,6 +157,8 @@ export const SETTINGS = list({
     note: 'Otherwise a notification names only the chat and the sender.',
     words: 'message content preview hide lock screen',
     layer: 'device',
+    // On iOS no notification says it.
+    on: ['desktop', 'android', 'web', 'server'],
   },
   notifySound: {
     page: 'notifications',
@@ -171,7 +173,7 @@ export const SETTINGS = list({
     title: 'Send a test notification',
     words: 'push check',
     layer: 'device',
-    on: ['android'],
+    on: ['android', 'ios'],
   },
   notifyAccount: {
     page: 'notifications',

@@ -1,6 +1,6 @@
 import type { AccountDestination } from './accountSwitch';
 
-/** A tap on one of the Android app's notifications. */
+/** A tap on one of the Android or the iOS app's notifications. */
 export type NotificationTap = {
   account: string;
   /** A room's notification, the account's invitations, its verification request, or its group. */

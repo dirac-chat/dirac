@@ -10,6 +10,7 @@ import { PersonFace } from '../preferences/faces';
 import * as rows from '../preferences/rows.css';
 import { Person, wordsOf } from './people';
 import type { Finder } from './usePeopleFinder';
+import { belongsToComposing } from '../../utils/keyboard';
 import * as css from './finder.css';
 
 /** What a row says of someone, and whether they can be picked. */
@@ -95,7 +96,7 @@ export function PeopleFinder({
     if (stop) document.getElementById(`${id}${stop.key}`)?.scrollIntoView({ block: 'nearest' });
   };
   const onKeyDown = (evt: KeyboardEvent<HTMLInputElement>) => {
-    if (evt.nativeEvent.isComposing) return;
+    if (belongsToComposing(evt.nativeEvent)) return;
     if (evt.key === 'Enter') {
       evt.preventDefault();
       // Held down it would go on to what the pick leads to.

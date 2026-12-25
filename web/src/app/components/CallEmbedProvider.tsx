@@ -27,7 +27,12 @@ import { useDesktopSettings } from '../hooks/useDesktopSettings';
 import { useTheme } from '../hooks/useTheme';
 import { CallEmbed, deleteCallLogs } from '../plugins/call/CallEmbed';
 import { CallRetry } from '../plugins/call/CallRetry';
-import { mediaParams, reconnectParams, startRefusal } from '../plugins/call/startParams';
+import {
+  askAgain,
+  nextAttemptParams,
+  reconnectParams,
+  startRefusal,
+} from '../plugins/call/startParams';
 import { callAttemptAtom, callEmbedAtom, callPlaceAtom, callRefusedAtom } from '../state/callEmbed';
 import { useCallPreferencesAtom } from '../state/hooks/callPreferences';
 import { reloadStage } from '../state/updateCarry';
@@ -128,11 +133,9 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
         onConnected: () => retry.connected(roomId),
         onError: () => {
           const { error, connected, errorTitle } = embed;
-          // A device that was refused is refused again: the user has to act first.
-          if (error === 'permission') retry.cancel();
-          if (!error || error === 'permission') return;
+          if (!error) return;
           const title = errorTitle ?? (error === 'timeout' ? 'Timed out' : undefined);
-          retry.failed(roomId, connected, title, mediaParams(embed));
+          retry.failed(roomId, connected, title, nextAttemptParams(embed));
         },
         onNotStarted: (error) => {
           end(embed);
@@ -187,7 +190,7 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
   return (
     <CallRetryContextProvider value={retry}>
       <HolderContext.Provider value={holder}>{children}</HolderContext.Provider>
-      <ReplacedInCall onJoin={() => last.current && retry.start(last.current)} />
+      <ReplacedInCall onJoin={() => last.current && retry.start(askAgain(last.current))} />
     </CallRetryContextProvider>
   );
 }

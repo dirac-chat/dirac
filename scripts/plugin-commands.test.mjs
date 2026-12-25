@@ -15,12 +15,12 @@ import { join } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
 
-/** The Rust files under `dir`. */
+/** The Rust files under `dir`, but those only the iOS app is built from: they never run on Android. */
 const rustFiles = (dir) =>
   readdirSync(join(root, dir)).flatMap((name) => {
     const path = join(dir, name);
     if (statSync(join(root, path)).isDirectory()) return rustFiles(path);
-    return name.endsWith('.rs') ? [path] : [];
+    return name.endsWith('.rs') && !/^ios(_\w+)?\.rs$/.test(name) ? [path] : [];
   });
 
 /** Where the brace that closes the one at `open` is, past strings and comments. */

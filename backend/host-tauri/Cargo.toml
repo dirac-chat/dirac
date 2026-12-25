@@ -55,14 +55,16 @@ security-framework-sys = "2.17"
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 
-# iOS: the time it gives an app that leaves the screen, its notices, and the
-# sheet a sign-in is shown in (`ios.rs`).
+# iOS: the time it gives an app that leaves the screen, its notices, the
+# sheet a sign-in is shown in (`ios.rs`), and its notifications
+# (`notifier/ios.rs`).
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2 = "0.6"
 objc2-foundation = "0.3.2"
 objc2-ui-kit = "0.3.2"
+objc2-user-notifications = "0.3.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }

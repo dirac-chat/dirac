@@ -29,8 +29,8 @@ import {
   SidebarItemTooltip,
   SidebarStack,
 } from '../../../components/sidebar';
+import { Initial } from '../../../components/avatar/Initial';
 import { UserAvatar } from '../../../components/user-avatar';
-import { nameInitials } from '../../../utils/common';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import { getAddAccountPath } from '../../auth/addAccountPath';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
@@ -114,7 +114,7 @@ export function AccountPicture({
       userId={summary.account}
       src={own || hasOwnMedia(summary) ? summary.avatarUrl : undefined}
       alt={name}
-      renderFallback={() => <Text size="H4">{nameInitials(name)}</Text>}
+      renderFallback={() => <Initial name={name} />}
     />
   );
 }

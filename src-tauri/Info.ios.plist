@@ -12,6 +12,11 @@
 	-->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Dirac adds a picture to your photos when you save it there.</string>
+	<!-- A push lets the app run for a moment, to tidy what it showed. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

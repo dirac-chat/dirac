@@ -1,11 +1,11 @@
 import React from 'react';
-import { Avatar, AvatarFallback, AvatarImage, Text, toRem } from 'folds';
+import { Avatar, AvatarFallback, AvatarImage, toRem } from 'folds';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import { useAccount } from '../../../backend/hooks';
+import { Initial } from '../../components/avatar/Initial';
 import { RoomAvatar } from '../../components/room-avatar';
 import { UserAvatar } from '../../components/user-avatar';
 import { AccountPicture } from '../../pages/client/sidebar/AccountRail';
-import { nameInitials } from '../../utils/common';
 import { As } from './As';
 
 /** A picture in the shape the settings use, at `size` CSS px. */
@@ -65,12 +65,7 @@ export function PersonFace({
 }) {
   return (
     <Face size={size} round={round}>
-      <UserAvatar
-        userId={id}
-        src={picture}
-        alt=""
-        renderFallback={() => <Text size="T200">{nameInitials(name)}</Text>}
-      />
+      <UserAvatar userId={id} src={picture} alt="" renderFallback={() => <Initial name={name} />} />
     </Face>
   );
 }
@@ -91,12 +86,7 @@ export function RoomFace({
 }) {
   return (
     <Face size={size} round={round}>
-      <RoomAvatar
-        roomId={id}
-        src={picture}
-        alt=""
-        renderFallback={() => <Text size="T200">{nameInitials(name)}</Text>}
-      />
+      <RoomAvatar roomId={id} src={picture} alt="" renderFallback={() => <Initial name={name} />} />
     </Face>
   );
 }
@@ -109,9 +99,7 @@ export function DrawnFace({ src, name, size }: { src?: string; name: string; siz
         <AvatarImage src={src} alt="" draggable={false} style={{ borderRadius: 'inherit' }} />
       ) : (
         <AvatarFallback style={{ borderRadius: 'inherit' }}>
-          <Text as="span" size="T200">
-            {nameInitials(name)}
-          </Text>
+          <Initial name={name} />
         </AvatarFallback>
       )}
     </Face>

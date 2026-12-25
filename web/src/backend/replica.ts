@@ -637,7 +637,9 @@ export class Replica {
         store = value;
       } else if (meta.shape === 'keyed') {
         const keyed = new KeyedStore(key, stream, params, account, meta.key, signIn);
-        if (stream === 'accounts') keyed.keep = keepAccounts() as typeof keyed.keep;
+        if (stream === 'accounts') {
+          keyed.keep = keepAccounts((slot) => this.client.startsAnew(slot)) as typeof keyed.keep;
+        }
         store = keyed;
       } else store = new ListStore(key, stream, params, account, signIn);
       this.stores.set(key, store);
@@ -743,6 +745,7 @@ export class Replica {
    */
   askAgain(): void {
     if (this.closed) return;
+    this.client.hurry();
     this.silentNow.forEach((store) => {
       store.restartWaits();
       if (store.close) this.reask(store);

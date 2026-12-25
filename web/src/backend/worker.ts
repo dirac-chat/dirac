@@ -24,6 +24,8 @@ import {
   type VersionMessage,
   type WorkerControl,
 } from './workerControl';
+import { wasmBroken, wasmTrapped } from './wasmBroken';
+import { WorkerTabs } from './workerTabs';
 import { WorkerYield, letOlderWorkerStop } from './workerYield';
 
 type TabPort = {
@@ -72,6 +74,24 @@ const tellIndexScript = (port: TabPort) => {
 const tellTabs = (control: WorkerControl) => ports.forEach((port) => port.postMessage(control));
 
 /**
+ * Held for as long as this worker lives. The browser may end a worker (when
+ * memory runs out, say) and tells no tab: each asks for this lock, and gets
+ * it once the worker is gone.
+ */
+const lifeLock = `dirac-life-${scope.name}-${Math.random().toString(36).slice(2)}-${Date.now()}`;
+let holdsLife = false;
+const tellLife = (port: TabPort) => {
+  if (holdsLife) port.postMessage({ t: 'alive', lock: lifeLock } satisfies WorkerControl);
+};
+scope.navigator.locks?.request(lifeLock, () => {
+  holdsLife = true;
+  ports.forEach(tellLife);
+  return new Promise<void>(() => {
+    // Never resolved: the lock goes with the worker.
+  });
+});
+
+/**
  * A renewal of the account's session under way. The homeserver may have
  * spent the refresh token it carries, so the worker must not end before
  * its answer is stored; closing the last tab ends it. That tab asks the
@@ -114,6 +134,40 @@ if (
 }
 
 /**
+ * Ways a worker ends, for the suite that sees its tabs start a new one
+ * (`worker-gone.browser.mjs`) in browsers that let no suite end a worker.
+ * `who` tells one worker from the next. Never in a production build.
+ */
+if (import.meta.env.DEV && typeof BroadcastChannel !== 'undefined') {
+  const control = new BroadcastChannel('dirac-test-ends');
+  // Modules of one function: it traps, as a panic in Rust does, or calls
+  // itself until the stack runs out.
+  const head = [0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0];
+  const run = (code: number[]) => {
+    const bytes = new Uint8Array([...head, ...code]);
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+    (exports.f as () => void)();
+  };
+  const trap = () => run([10, 5, 1, 3, 0, 0, 11]);
+  const overflow = () => run([10, 6, 1, 4, 0, 16, 0, 11]);
+  control.onmessage = (event) => {
+    const { t, worker } = event.data as { t?: string; worker?: string };
+    if (!worker || !scope.name.startsWith(worker)) return;
+    if (t === 'who') control.postMessage({ t: 'here', worker, life: lifeLock, tabs: ports.size });
+    else if (t === 'end') scope.close();
+    else if (t === 'trap') setTimeout(trap, 0);
+    else if (t === 'trap-in-promise') Promise.resolve().then(trap);
+    else if (t === 'overflow') setTimeout(overflow, 0);
+    else if (t === 'reject') Promise.reject(new Error('of the worker’s own code'));
+    else if (t === 'hang') {
+      setTimeout(() => {
+        for (;;);
+      }, 0);
+    }
+  };
+}
+
+/**
  * The backend broke, or could not start: every tab hears why, and the
  * worker ends. A shared worker another tab keeps open would otherwise
  * answer every later connection with the same error, so that Retry could
@@ -131,6 +185,33 @@ const breakDown = (error: unknown) => {
 
 /** How long a shutdown for a newer build may take at most. */
 const SHUTDOWN_PATIENCE_MS = 60_000;
+
+/**
+ * How long a backend that broke may still take to store a renewal of the
+ * session that is under way: a slow homeserver takes its time to answer, but
+ * the broken backend may never get to it.
+ */
+const BROKEN_RENEWAL_MS = 5 * 60_000;
+
+/**
+ * The backend broke outside a message of a tab (a panic in one of its
+ * tasks), which leaves it unusable: its locks stay taken, and whatever waits
+ * for them never answers. The worker ends, and its tabs start a new one; a
+ * renewal of the session under way may still be stored first.
+ */
+let broken = false;
+const endBroken = () => {
+  if (broken) return;
+  broken = true;
+  if (renewing) setTimeout(() => scope.close(), BROKEN_RENEWAL_MS);
+  else scope.close();
+};
+scope.addEventListener('error', (event) => {
+  if (wasmBroken((event as ErrorEvent).error)) endBroken();
+});
+scope.addEventListener('unhandledrejection', (event) => {
+  if (wasmTrapped((event as PromiseRejectionEvent).reason)) endBroken();
+});
 
 /** Gives the lock up, once the backend has let go of its stores. */
 let releaseLock: (() => void) | undefined;
@@ -220,14 +301,19 @@ if (siblings) {
   };
 }
 
+const tabs = new WorkerTabs(scope.navigator.locks);
+
 const attach = (port: TabPort) => {
   const id = nextId;
   nextId += 1;
   ports.add(port);
   if (renewing) tellRenewing();
+  tellLife(port);
   // A tab that comes while this worker waits hears why.
   if (toldBlocked) port.postMessage({ t: 'blocked', call: olderInCall, sends: olderSending });
   let connected = false;
+  /** The tab is gone, or attached again on another port. */
+  let left = false;
   /** The tab's key exports under way, for `faults`. */
   const exports = new Set<number>();
   const connect = () => {
@@ -251,7 +337,7 @@ const attach = (port: TabPort) => {
   // A file the tab hands over is kept for the command that names it; every
   // other message is the protocol's.
   const handle = (message: unknown) => {
-    if (failure !== undefined) return;
+    if (failure !== undefined || left) return;
     const file = message as { t?: string; id?: string; data?: ArrayBuffer; method?: string };
     try {
       if (file?.t === 'show-account') {
@@ -293,7 +379,8 @@ const attach = (port: TabPort) => {
       // the tab is gone.
       if (typeof message.build === 'number') tabBuilds.set(port, message.build);
       tellIndexScript(port);
-      scope.navigator.locks?.request(message.lock, () => {
+      tabs.attach(message.lock, () => {
+        left = true;
         ports.delete(port);
         tabBuilds.delete(port);
         if (renewing) tellRenewing();
@@ -307,6 +394,15 @@ const attach = (port: TabPort) => {
       // A tab of a newer build than this worker: only in development, where
       // a worker outlives a restart of the server with the same script.
       if (typeof message.build === 'number' && isNewer(message.build)) yielding.supersede();
+      return;
+    }
+    if (message?.t === 'ping') {
+      port.postMessage({ t: 'pong' } satisfies WorkerControl);
+      return;
+    }
+    if (message?.t === 'broke') {
+      // Firefox tells only the tabs that the stack ran out in a task.
+      endBroken();
       return;
     }
     if (message?.t === 'hold') {
@@ -371,6 +467,7 @@ const attach = (port: TabPort) => {
   };
 
   const start = () => {
+    if (left) return;
     connect();
     queued.splice(0).forEach(handle);
   };
@@ -459,6 +556,7 @@ const run = async (alone: boolean) => {
     if (on === renewing) return;
     renewing = on;
     tellRenewing();
+    if (broken && !renewing) scope.close();
   });
 };
 

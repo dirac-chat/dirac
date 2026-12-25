@@ -5,7 +5,7 @@ import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { setOverlayBackHandler } from '../../pages/client/androidBack';
 import { owedPlace, returnPlace } from '../../utils/dialogFocus';
 import { dialogOpen } from '../../utils/dom';
-import { stopPropagation } from '../../utils/keyboard';
+import { belongsToComposing, stopPropagation } from '../../utils/keyboard';
 import { coverPage } from '../../utils/pageCover';
 import { FOCUS_HOLDER_ATTRIBUTE } from '../../utils/touchFocusGuard';
 import type { SettingsAddress } from './address';
@@ -33,8 +33,7 @@ const useEscape = (root: RefObject<HTMLElement | null>, leave: () => void) => {
     };
     const last = (evt: KeyboardEvent) => {
       if (evt.key !== 'Escape' || taken || evt.defaultPrevented) return;
-      // Some browsers send the one that ends a composition with its key code.
-      if (evt.isComposing || evt.keyCode === 229) return;
+      if (belongsToComposing(evt)) return;
       if (stopPropagation(evt)) leave();
       else root.current?.focus({ preventScroll: true });
     };

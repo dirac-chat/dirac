@@ -1,6 +1,6 @@
 import React, { type ComponentType } from 'react';
 import { FeatureErrorBoundary } from '../../components/error-boundary';
-import { IncomingCalls } from '../../features/call/IncomingCalls';
+import { AnsweredRing } from '../../features/call/IncomingCalls';
 import { CreateBox } from '../../features/create';
 import { MediaAutoLoadPrompt } from '../../features/media-auto-load/MediaAutoLoadPrompt';
 import { OutboxManager } from '../../features/outbox/OutboxManager';
@@ -17,7 +17,7 @@ import { PerfSession } from '../../perf/PerfSession';
 import { ConnectionStateBinder } from '../../state/hooks/connectionState';
 import { usePrefetchLinkPreviews } from '../../state/hooks/usePrefetchLinkPreviews';
 import { useUnreadRules } from '../../state/hooks/useUnreadRules';
-import { AndroidNotifier } from './AndroidNotifier';
+import { NativeNotifier } from './NativeNotifier';
 import { DroppedSendNotice } from './SyncStatus';
 
 function UnreadRules() {
@@ -38,10 +38,10 @@ const FEATURES: [label: string, Feature: ComponentType][] = [
   ['Sending', OutboxManager],
   ['Sending', RestoreMovedTexts],
   ['Sending', DroppedSendNotice],
-  ['Notifications', AndroidNotifier],
+  ['Notifications', NativeNotifier],
   ['Notifications', RoomInFront],
   ['Presence', OwnPresence],
-  ['Calls', IncomingCalls],
+  ['Calls', AnsweredRing],
   ['Search', SearchModalRenderer],
   ['Profile', PersonCardRenderer],
   ['Create', CreateBox],
