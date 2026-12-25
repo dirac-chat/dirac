@@ -42,8 +42,12 @@ const SOON_MS = 4_000;
  */
 const DOWN_MS = 25_000;
 const TRIES_WHILE_DOWN = 5;
-/** Of one that answers all but messages: at once, after 5 s and 10 s more, and three soon after a sync's answer. */
-const TRIES_REFUSED = 3 + 3;
+/**
+ * Of one that answers all but messages: at once, after 5 s and 10 s more, and
+ * where syncs are answered often, three soon after an answer and one more once
+ * 15 s have passed.
+ */
+const TRIES_REFUSED = 3 + 3 + 1;
 
 const proxy = await faultProxy(homeserver);
 const me = await device(homeserver, accounts[0]);
