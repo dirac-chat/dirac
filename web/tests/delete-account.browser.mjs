@@ -632,7 +632,7 @@ const run = async (page, context) => {
   await page.waitForTimeout(5_000);
   assert.ok((await storesOf(page, lostId)).slot, 'removed without the press');
   // Logging in again answers the question: the homeserver says so.
-  await ended.getByRole('button', { name: 'Log In Again' }).click();
+  await ended.getByRole('button', { name: 'Sign In Again' }).click();
   const loginPassword = page.locator('input[name="passwordInput"]');
   await loginPassword.waitFor(PATIENCE);
   await loginPassword.fill(lost.password);
@@ -941,7 +941,7 @@ const runProvider = async (page, context) => {
   assert.ok(signedOutText.includes(`Dirac does not know whether ${abandonedId} was deleted.`));
   assert.ok(!/was deleted by|Account Deleted|homeserver deleted/.test(signedOutText));
   await shoot(page, 'provider-abandoned-signed-out');
-  await signedOut.getByRole('button', { name: 'Log In Again' }).click();
+  await signedOut.getByRole('button', { name: 'Sign In Again' }).click();
   const password = page.locator('input[name="passwordInput"]');
   await password.waitFor(PATIENCE);
   await password.fill(abandoned.password);

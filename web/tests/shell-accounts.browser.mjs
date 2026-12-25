@@ -146,7 +146,7 @@ await mainViewSuite((check) => {
     await question.waitFor({ state: 'detached' });
     assert.deepEqual(await view.asked('accounts.remove'), []);
     await view.button('Log out').first().click();
-    await question.getByRole('button', { name: 'Logout' }).click();
+    await question.getByRole('button', { name: 'Log Out' }).click();
     await view.sees(signInPage(page));
     assert.equal((await view.asked('accounts.remove')).length, 1);
   });

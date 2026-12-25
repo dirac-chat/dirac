@@ -95,7 +95,7 @@ function Starting({ summary, signIn, media }: SessionProps & { media?: MediaClie
                 Clear Cache and Reload
               </Option>
               <Option icon={Icons.ArrowGoRight} critical onClick={then(signOut)}>
-                Logout
+                Log Out
               </Option>
             </OptionGroup>
           )}

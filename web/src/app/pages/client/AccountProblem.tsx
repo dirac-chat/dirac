@@ -160,7 +160,7 @@ function SessionEnded({ summary, signIn }: ProblemProps) {
           }`}
         </Failure>
       )}
-      <CardButton onClick={signInAgain}>{unresolved ? 'Log In Again' : 'Log in again'}</CardButton>
+      <CardButton onClick={signInAgain}>{unresolved ? 'Sign In Again' : 'Log in again'}</CardButton>
       <CardButton
         variant={unresolved ? 'Critical' : 'Secondary'}
         fill="Soft"
