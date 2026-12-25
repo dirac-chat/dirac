@@ -200,7 +200,7 @@ await mainViewSuite((define) => {
     const all = (await Promise.all(both.map(everNoticed))).flat();
     assert.deepEqual(all.sort(), [
       'Garden Club: Ada Quill: Rain is due tonight',
-      'Invitation: You have 1 new invitation request.',
+      'Invitation: You have a new invitation.',
     ]);
     assert.deepEqual((await Promise.all(both.map(heard))).flat().sort(), ['invite', 'message']);
     // In one of them the person reads the room: the other is quiet too.
@@ -317,7 +317,7 @@ await mainViewSuite((define) => {
     await again.waitForTimeout(SETTLED);
     assert.deepEqual(await everNoticed(again), []);
     await shell(again, 'invite', '!shed:example.org', 'Shed');
-    await eventually(() => noticed(again), ['Invitation: You have 1 new invitation request.']);
+    await eventually(() => noticed(again), ['Invitation: You have a new invitation.']);
     assert.deepEqual(await heard(again), ['invite']);
     await press(again, 'Invitation');
     await again.getByRole('button', { name: 'Accept' }).first().waitFor();
@@ -345,7 +345,7 @@ await mainViewSuite((define) => {
       window.shell.invite('!loft:example.org', 'Loft');
       window.shell.invite('!quay:example.org', 'Quay');
     });
-    await eventually(() => noticed(page), ['Invitation: You have 2 new invitation requests.']);
+    await eventually(() => noticed(page), ['Invitation: You have 2 new invitations.']);
     assert.deepEqual(await heard(page), ['invite', 'invite', 'invite']);
   });
 
@@ -396,10 +396,7 @@ await mainViewSuite((define) => {
       await shell(page, 'read', GARDEN, '$beans');
       await eventually(() => noticedByWorker(page), []);
       await shell(page, 'invite', '!shed:example.org', 'Shed');
-      await eventually(
-        () => noticedByWorker(page),
-        ['Invitation: You have 1 new invitation request.']
-      );
+      await eventually(() => noticedByWorker(page), ['Invitation: You have a new invitation.']);
     }
   );
 

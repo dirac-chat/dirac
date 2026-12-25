@@ -385,7 +385,7 @@ const run = async (context, page) => {
     const { notifications, sounds } = await recorded(page);
     return (
       notifications.some(
-        ({ title, body }) => title === 'Invitation' && body === 'You have 1 new invitation request.'
+        ({ title, body }) => title === 'Invitation' && body === 'You have a new invitation.'
       ) && sounds.some((src) => /invite/.test(src))
     );
   }, PATIENCE);

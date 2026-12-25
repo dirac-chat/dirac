@@ -410,7 +410,7 @@ await mainViewSuite((check) => {
       Reflect.set(window, 'Notification', RecordedNotification);
     });
   const noting = { before: ({ page }) => note(page) };
-  const ONE = 'Invitation: You have 1 new invitation request.';
+  const ONE = 'Invitation: You have a new invitation.';
   /** Whatever would tell of something once more has had the time to. */
   const toldOnly = async (view, ...expected) => {
     await eventually(() => told(view), expected, 'told');
@@ -503,7 +503,7 @@ await mainViewSuite((check) => {
       (all) => all.forEach((one) => window.world.addRoom(one)),
       [QUIZ, KITS]
     );
-    await toldOnly(view, 'Invitation: You have 2 new invitation requests.');
+    await toldOnly(view, 'Invitation: You have 2 new invitations.');
   });
 
   check('of two tabs one tells of an invitation, however late the other', noting, async (view) => {

@@ -27,7 +27,7 @@ export type InviteNoticesIO = {
 const TOGETHER_MS = 50;
 
 export const invitesBody = (count: number): string =>
-  `You have ${count} new invitation ${count === 1 ? 'request' : 'requests'}.`;
+  count === 1 ? 'You have a new invitation.' : `You have ${count} new invitations.`;
 
 /**
  * Follows the invitations of an account and tells those that arrive. The

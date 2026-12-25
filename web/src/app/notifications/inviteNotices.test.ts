@@ -118,6 +118,6 @@ test('what another tab tells of is left to it', (t) => {
 });
 
 test('one is an invitation request, more are requests', () => {
-  assert.equal(invitesBody(1), 'You have 1 new invitation request.');
-  assert.equal(invitesBody(2), 'You have 2 new invitation requests.');
+  assert.equal(invitesBody(1), 'You have a new invitation.');
+  assert.equal(invitesBody(2), 'You have 2 new invitations.');
 });
