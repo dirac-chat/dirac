@@ -859,6 +859,10 @@ await mainViewSuite((check) => {
         for (const width of [320, 390, 600, 768, 1024, 1280, 1920]) {
           await page.setViewportSize({ width, height: 800 });
           await page.waitForTimeout(120);
+          // The layout follows the window a frame later.
+          await page.waitForFunction(
+            () => document.documentElement.scrollWidth <= window.innerWidth
+          );
           const found = await page.evaluate(() => {
             const box = (one) => one.getBoundingClientRect();
             const rail = document.querySelector('[data-testid="rail-scroll"]');

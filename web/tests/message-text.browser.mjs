@@ -793,7 +793,9 @@ await check('a spoiler that is not open is copied by its name', async () => {
   const log = await copyOf(one, await other.elementHandle());
   assert.match(log, /the end: \[Spoiler: the film\]!/);
   assert.doesNotMatch(log, /leaves/);
-  await one.getByRole('button', { name: /^Spoiler/ }).click();
+  const closed = one.getByRole('button', { name: /^Spoiler/ });
+  await closed.click();
+  await closed.waitFor({ state: 'detached' });
   assert.match(await copyOf(one, await other.elementHandle()), /the end: he leaves!/);
 });
 
