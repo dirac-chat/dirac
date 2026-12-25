@@ -250,7 +250,7 @@ const run = async () => {
     window.location.hash = `#/login/${encodeURIComponent(server)}/`;
   }, homeserver);
   await openDevices(old, PATIENCE);
-  await old.getByRole('button', { name: 'Link a device', exact: true }).click(PATIENCE);
+  await old.getByRole('button', { name: 'Link a new device', exact: true }).click(PATIENCE);
   shoot(await codeOf(old));
   await app.getByTestId('qr-login').click(PATIENCE);
   await tapSystem(/^While using the app$/i);
@@ -282,7 +282,7 @@ const run = async () => {
   shoot({ side: 1, dark: [] });
   await app.getByRole('button', { name: 'Back' }).first().click(PATIENCE);
   await openDevices(app, PATIENCE);
-  await app.getByRole('button', { name: 'Link a device', exact: true }).click(PATIENCE);
+  await app.getByRole('button', { name: 'Link a new device', exact: true }).click(PATIENCE);
   await dialogOf(app).locator('video').waitFor(PATIENCE);
   capture('scan');
   const fresh = await newBrowser();
