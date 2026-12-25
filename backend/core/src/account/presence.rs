@@ -733,12 +733,16 @@ impl Schedule {
                 && !nudged
             {
                 // They show online for now, whatever is answered.
-                let look_at = until - LAPSE_LOOK;
-                if now < look_at {
+                // In a browser the clock starts with the worker, and a time
+                // before that cannot be told: `None`, which is over.
+                let look_at = until.checked_sub(LAPSE_LOOK);
+                if let Some(look_at) = look_at.filter(|at| now < *at) {
                     later = Some(later.map_or(look_at, |l| l.min(look_at)));
                     continue;
                 }
-                let looked = entry.is_some_and(|e| e.attempted.is_some_and(|at| at >= look_at));
+                let looked = entry
+                    .and_then(|e| e.attempted)
+                    .is_some_and(|at| look_at.is_none_or(|look_at| at >= look_at));
                 if looked || own.away && look == Look::Listed {
                     later = Some(later.map_or(until, |l| l.min(until)));
                     continue;
@@ -4022,6 +4026,47 @@ mod tests {
             assert!(at >= over - LAPSE_LOOK && at <= over, "{:?}", over - at);
             let shown = schedule.shown(&alice, over).unwrap();
             assert_eq!(shown.presence, PresenceState::Online);
+        }
+    }
+
+    /// The earliest time there is: in a browser the clock starts with the
+    /// worker, elsewhere far back.
+    fn clock_start() -> Instant {
+        let now = Instant::now();
+        let (mut back, mut step) = (Duration::ZERO, Duration::from_secs(1 << 63));
+        while !step.is_zero() {
+            if let Some(more) = back.checked_add(step)
+                && now.checked_sub(more).is_some()
+            {
+                back = more;
+            }
+            step /= 2;
+        }
+        now.checked_sub(back).unwrap()
+    }
+
+    /// The clock has only just started, and who did something did it almost
+    /// [`ACTIVE_FOR`] ago: the time to ask about them lies before the clock's
+    /// start. They are asked about at once, and once.
+    #[test]
+    fn someone_active_before_the_clock_started_is_asked_about_once() {
+        for known in [None, Some(PresenceState::Offline)] {
+            let start = clock_start();
+            assert!(start.checked_sub(Duration::from_secs(1)).is_none());
+            let now = start + Duration::from_secs(1);
+            let mut schedule = Schedule::default();
+            let alice = user(1);
+            if let Some(known) = known {
+                schedule.answered(&alice, state(known), start);
+            }
+            schedule.open(vec![alice.clone()], vec![], now);
+            let wrote = now_ms() - (ACTIVE_FOR - Duration::from_secs(10)).as_millis() as u64;
+            schedule.seen_active([(alice.clone(), wrote)], false, now);
+            let asked = run(&mut schedule, now, Duration::from_secs(9), |_| {
+                state(PresenceState::Offline)
+            });
+            assert_eq!(asked.len(), 1, "{known:?}: {asked:?}");
+            assert_eq!(asked[0].1, alice);
         }
     }
 
