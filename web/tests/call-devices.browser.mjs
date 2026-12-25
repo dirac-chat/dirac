@@ -198,8 +198,8 @@ const inCall = async (refused, act) => {
       );
     return {
       shown: {
-        audio: (await shows('Turn Off Microphone')) > 0,
-        video: (await shows('Stop Camera')) > 0,
+        audio: (await shows('Mute Microphone')) > 0,
+        video: (await shows('Turn Off Camera')) > 0,
       },
       element: { audio: await own('incall_mute'), video: await own('incall_videomute') },
       // The beep's energy, not the dither of a silent decoder.
@@ -307,7 +307,7 @@ const HELD = 'NotReadableError';
 
 await check('nothing refused: both are sent', {}, async (call) => {
   await call.is(true, true, 'both on');
-  await call.press('Turn Off Microphone');
+  await call.press('Mute Microphone');
   await call.is(false, true, 'muted');
 });
 
@@ -316,22 +316,22 @@ await check('the camera refused: the microphone is sent', { video: NO }, async (
   await call.tells('Camera blocked.');
   await call.onPhone();
   await call.dismiss();
-  await call.press('Turn Off Microphone');
-  await call.press('Turn On Microphone');
+  await call.press('Mute Microphone');
+  await call.press('Unmute Microphone');
   await call.is(true, false, 'the microphone off and on');
   await call.tells(undefined);
-  await call.press('Start Camera');
+  await call.press('Turn On Camera');
   await call.tells('Camera blocked.');
   await call.is(true, false, 'refused again');
   await call.refuse({});
-  await call.press('Start Camera');
+  await call.press('Turn On Camera');
   await call.is(true, true, 'allowed now');
   await call.tells(undefined);
 });
 
 await check('the microphone refused: it shows as off', { audio: NO }, async (call) => {
   await call.is(false, true, 'the camera alone');
-  await call.press('Turn On Microphone');
+  await call.press('Unmute Microphone');
   await call.is(false, true, 'refused again');
   await call.dismiss();
   await call.key('m');
@@ -347,7 +347,7 @@ await check('both refused: neither shows as on', { audio: NO, video: NO }, async
   await call.is(false, false, 'nothing');
   await call.tells('Microphone and camera blocked.');
   await call.refuse({});
-  await call.press('Turn On Microphone');
+  await call.press('Unmute Microphone');
   await call.is(true, false, 'the microphone allowed now');
 });
 
@@ -362,8 +362,8 @@ await check('taken away in the call: both go off', {}, async (call) => {
   await call.takeAway();
   await call.is(false, false, 'gone');
   await call.refuse({});
-  await call.press('Turn On Microphone');
-  await call.press('Start Camera');
+  await call.press('Unmute Microphone');
+  await call.press('Turn On Camera');
   await call.is(true, true, 'and back');
 });
 

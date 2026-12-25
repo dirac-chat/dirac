@@ -36,8 +36,8 @@ const stateOf = async (call) => ({
  */
 const settled = async (view, call, start) => {
   await start();
-  await view.button('Turn Off Microphone').first().click();
-  await view.button('Start Camera').first().click();
+  await view.button('Mute Microphone').first().click();
+  await view.button('Turn On Camera').first().click();
   await call.devicesAre(false, true, true, 'muted, with the camera');
   const before = await stateOf(call);
   return async (what) => {
@@ -236,7 +236,7 @@ await callSuite((check) => {
   });
 
   check('a device the call turns on by itself is turned off again', inDeck, async (view, call) => {
-    await view.button('Turn Off Microphone').click();
+    await view.button('Mute Microphone').click();
     await call.join();
     await call.devicesAre(false, false, true, 'as it was set');
     // Element Call falls back to its own defaults when a device appears.
@@ -244,16 +244,16 @@ await callSuite((check) => {
     await call.devicesAre(false, false, true, 'the microphone stays off');
     await call.on((screen) => screen.device('camera', true));
     await call.devicesAre(false, false, true, 'the camera stays off');
-    await view.sees(view.button('Turn On Microphone').first());
+    await view.sees(view.button('Unmute Microphone').first());
 
     // One that goes is shown as off, and is back as it was with the device.
-    await view.button('Turn On Microphone').first().click();
+    await view.button('Unmute Microphone').first().click();
     await call.devicesAre(true, false, true, 'on by hand');
     await call.on((screen) => screen.device('microphone', false));
-    await view.sees(view.button('Turn On Microphone').first(), 'the headset is out');
+    await view.sees(view.button('Unmute Microphone').first(), 'the headset is out');
     await call.on((screen) => screen.device('microphone', true));
     await call.devicesAre(true, false, true, 'and in again');
-    await view.sees(view.button('Turn Off Microphone').first());
+    await view.sees(view.button('Mute Microphone').first());
   });
 
   check('nothing but a press starts a call', {}, async (view, call) => {

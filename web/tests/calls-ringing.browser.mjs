@@ -102,7 +102,7 @@ await callSuite((check) => {
 
   check('a ring is answered with video, muted if that is set', inHarbor, async (view, call) => {
     await view.row('Voice Deck').click();
-    await view.button('Turn Off Microphone').click();
+    await view.button('Mute Microphone').click();
     await adaRings(call);
     await action(call, 'Video').click();
     await call.joined();

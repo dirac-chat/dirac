@@ -7,7 +7,8 @@ export type SpokenPart = { text: string; who: boolean };
 export const speakingText = (names: readonly string[]): SpokenPart[] => {
   if (names.length === 0) return [];
   const others = names.length - MOST_NAMES;
-  const said = others > 0 ? [...names.slice(0, MOST_NAMES), `${others} others`] : names;
+  const rest = others === 1 ? 'one other person' : `${others} others`;
+  const said = others > 0 ? [...names.slice(0, MOST_NAMES), rest] : names;
   const last = said.length - 1;
   const parts = said.flatMap((name, index): SpokenPart[] => {
     const who = { text: name, who: true };

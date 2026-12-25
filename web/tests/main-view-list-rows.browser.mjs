@@ -216,7 +216,7 @@ await mainViewSuite((check) => {
       // The room of a call has its chat beside it, shown from its row.
       const deck = page.getByRole('link', { name: 'Voice Deck' });
       await deck.click();
-      const chat = page.locator('[data-room-id="!deck:example.org"]').getByLabel('Toggle Chat');
+      const chat = page.locator('[data-room-id="!deck:example.org"]').getByLabel('Show chat');
       await chat.waitFor();
       const other = (await chat.getAttribute('aria-pressed')) === 'true' ? 'false' : 'true';
       await chat.click();

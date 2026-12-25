@@ -77,7 +77,7 @@ export function CallIconButton({
  */
 const DEVICES = {
   microphone: {
-    names: ['Turn On Microphone', 'Turn Off Microphone'],
+    names: ['Unmute Microphone', 'Mute Microphone'],
     icons: [Icons.MicMute, Icons.Mic],
     variants: ['Warning', 'Surface'],
   },
@@ -87,7 +87,7 @@ const DEVICES = {
     variants: ['Warning', 'Surface'],
   },
   camera: {
-    names: ['Start Camera', 'Stop Camera'],
+    names: ['Turn On Camera', 'Turn Off Camera'],
     icons: [Icons.VideoCameraMute, Icons.VideoCamera],
     variants: ['Surface', 'Success'],
   },
@@ -201,7 +201,7 @@ export const useCallMessage = (callEmbed: CallEmbed | undefined) => {
   const attempt = useCallAttempt(callEmbed?.roomId);
   const error = useCallError(callEmbed);
   const title = useCallState(callEmbed, ({ errorTitle }) => errorTitle);
-  const why = error === 'timeout' ? "Call couldn't connect" : title ?? 'Call failed';
+  const why = error === 'timeout' ? 'Couldn’t connect to the call' : title ?? 'Call failed';
   return {
     message: getCallAttemptMessage(attempt) ?? (error && why),
     /** The next try comes by itself. */

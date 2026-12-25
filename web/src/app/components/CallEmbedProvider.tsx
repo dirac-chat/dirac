@@ -147,7 +147,10 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
           end(embed);
           // `bad_request` is the end of the account's place in the room, which it knows of.
           if (embed.leaving || code === 'bad_request') return;
-          trouble(roomId, 'was cut off. You are no longer in it.');
+          trouble(
+            roomId,
+            (room) => `You were disconnected from the call${room ? ` in ${room}` : ''}.`
+          );
         },
         onReconnect: () => retry.retry(reconnectParams(embed)),
         onRelayUnreachable: (port) => {
@@ -158,7 +161,10 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
           store.set(callRefusedAtom, { roomId, reason: 'relay', port });
           // The room itself says it with all there is to say.
           if (openRoomRef.current === roomId) return;
-          trouble(roomId, "could not reach the Dirac server's call relay. Its room says more.");
+          trouble(
+            roomId,
+            (room) => `Dirac couldn’t reach the call relay. Open ${room ?? 'the room'} for details.`
+          );
         },
         onClosed: () => end(embed),
       },

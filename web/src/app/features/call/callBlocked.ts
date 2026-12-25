@@ -44,12 +44,13 @@ export const callBlocked = (facts: CallFacts): CallBlock | undefined => {
 export const CALL_BLOCK_HINT: Record<CallBlock, string> = {
   server: 'Calls are off on this Dirac server',
   settings: 'Calls are turned off in Settings, under Desktop App',
-  engine: "This system's web engine cannot make calls",
+  engine: 'This app can’t make calls on this device',
   permission: "You don't have permission to call here",
   busy: 'End your current call first',
-  elsewhere: 'You are in this call in another window',
-  asking: 'Asking your homeserver whether it supports calling…',
-  unsupported: 'Your homeserver does not support calling',
+  elsewhere: 'You’re already in this call in another window',
+  asking: 'Checking whether your homeserver supports calls…',
+  unsupported:
+    'Your homeserver doesn’t support starting calls. You can still join calls others start.',
 };
 
 /** What a voice room says under its buttons, and how much it matters. */
@@ -58,16 +59,13 @@ export type RoomLine = { text: string; tone?: 'Warning' | 'Critical' };
 const warning = (text: string): RoomLine => ({ text, tone: 'Warning' });
 
 const LINES = {
-  engine: warning("This system's web engine cannot make calls: it was built without WebRTC."),
+  engine: warning('Calls require WebRTC, which isn’t available here.'),
   elsewhere: warning('End the call in your other window before joining here.'),
   ended: warning('This call has ended.'),
   busy: warning('End your current call before joining this one.'),
   permission: { text: 'You don’t have permission to join this call.' },
   asking: { text: CALL_BLOCK_HINT.asking },
-  unsupported: {
-    text: 'Your homeserver doesn’t support starting calls. You can still join calls others start.',
-    tone: 'Critical',
-  },
+  unsupported: { text: CALL_BLOCK_HINT.unsupported, tone: 'Critical' },
   empty: { text: 'No one’s in the call yet.' },
 } satisfies Record<string, RoomLine>;
 
@@ -110,6 +108,6 @@ export const addressLine = ({ owner, disabled, proxied }: AddressFacts): string 
     return 'Calls are off in Settings → Desktop App to protect your IP address.';
   }
   return proxied
-    ? 'You are using a proxy, but calls use WebRTC, which connects directly and may reveal your IP address to call servers and participants.'
+    ? 'Calls bypass your proxy. Call servers and other participants may see your IP address.'
     : undefined;
 };

@@ -423,7 +423,11 @@ const run = async (sessions) => {
   // Without a call transport the button says why it cannot call.
   if ((await callButton(one.page).isDisabled()) && !focus) {
     await callButton(one.page).hover();
-    await one.page.getByText('Your homeserver does not support calling').waitFor(PATIENCE);
+    await one.page
+      .getByText(
+        'Your homeserver doesn’t support starting calls. You can still join calls others start.'
+      )
+      .waitFor(PATIENCE);
     results.call = 'no transport';
     return;
   }
@@ -436,10 +440,7 @@ const run = async (sessions) => {
   await callButton(one.page).click(PATIENCE);
   await one.page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
   if (proxy) {
-    await one.page
-      .getByText(/retrying \(attempt [23] of 3\)/)
-      .first()
-      .waitFor(PATIENCE);
+    await one.page.getByText('Couldn’t connect. Retrying…').first().waitFor(PATIENCE);
   }
   await eventually(async () => (await membership(caller)).length === 1, PATIENCE);
   if (proxy) {

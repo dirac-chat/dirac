@@ -79,17 +79,15 @@ export const useCallTrouble = () => {
   const report = useContext(ReadFailuresContext);
   const roomOf = useStreamLookup('rooms', {}, useAccount());
   return useCallback(
-    (roomId?: string, what?: string) => {
+    (roomId?: string, sayOf?: (room: string | undefined) => string) => {
       const name = roomId && roomOf(roomId)?.name;
-      report(
-        TROUBLE,
-        what ? { message: `The call${name ? ` in ${nameInWords(name)}` : ''} ${what}` } : undefined
-      );
+      report(TROUBLE, sayOf ? { message: sayOf(name ? nameInWords(name) : undefined) } : undefined);
     },
     [report, roomOf]
   );
 };
-export const COULD_NOT_START = 'could not start. Try again in a moment.';
+export const COULD_NOT_START = (room: string | undefined) =>
+  `Couldn’t connect to the call${room ? ` in ${room}` : ''}. Try again in a moment.`;
 
 /** Starts or joins the call of a room, for a direct chat (`dm`) as one that rings. */
 export const useCallStart = (dm = false) => {

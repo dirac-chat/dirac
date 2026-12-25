@@ -22,7 +22,7 @@ export type CallAttempt = {
 
 export const getCallAttemptMessage = (attempt: CallAttempt | undefined): string | undefined => {
   if (attempt?.phase === 'retrying') {
-    return `Couldn't connect — retrying (attempt ${attempt.attempt} of ${attempt.maxAttempts})…`;
+    return 'Couldn’t connect. Retrying…';
   }
   if (attempt?.phase === 'failed') {
     const title = attempt.lastErrorTitle ? `: ${attempt.lastErrorTitle}` : '';
