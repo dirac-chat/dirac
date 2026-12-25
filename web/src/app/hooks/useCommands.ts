@@ -273,7 +273,7 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.StartDm]: {
         name: Command.StartDm,
-        description: 'Start direct message with user. Example: /startdm userId1',
+        description: 'Start a direct chat. For example, /startdm userId1',
         exe: async (payload) => {
           await forWords(
             payload,
@@ -285,7 +285,7 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.Join]: {
         name: Command.Join,
-        description: 'Join room with address. Example: /join address1 address2',
+        description: 'Join rooms by address. For example, /join address1 address2',
         exe: async (payload) => {
           await forWords(
             payload,
@@ -300,7 +300,7 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.Leave]: {
         name: Command.Leave,
-        description: 'Leave current room.',
+        description: 'Leave this room, or specify room IDs to leave other rooms.',
         exe: async (payload) => {
           if (payload.trim() === '') {
             await command('room.leave', { roomId });
@@ -313,7 +313,7 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.Invite]: {
         name: Command.Invite,
-        description: 'Invite user to room. Example: /invite userId1 userId2 [-r reason]',
+        description: 'Invite people to this room. For example, /invite userId1 userId2 [-r reason]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
           const reason = flags.r;
@@ -357,7 +357,8 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.Kick]: {
         name: Command.Kick,
-        description: 'Kick user from room. Example: /kick userId1 userId2 servername [-r reason]',
+        description:
+          'Kick users by user ID or server name. For example, /kick userId1 userId2 servername [-r reason]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
           const reason = flags.r;
@@ -371,7 +372,8 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.Ban]: {
         name: Command.Ban,
-        description: 'Ban user from room. Example: /ban userId1 userId2 servername [-r reason]',
+        description:
+          'Ban users by user ID or server name. For example, /ban userId1 userId2 servername [-r reason]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
           const reason = flags.r;
@@ -385,7 +387,7 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.UnBan]: {
         name: Command.UnBan,
-        description: 'Unban user from room. Example: /unban userId1 userId2',
+        description: 'Unban users from this room. For example, /unban userId1 userId2',
         exe: async (payload) => {
           await forWords(payload, USER, isUserId, (users) =>
             Promise.all(users.map((userId) => command('room.unban', { roomId, userId })))
@@ -394,14 +396,14 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.Ignore]: {
         name: Command.Ignore,
-        description: 'Ignore user. Example: /ignore userId1 userId2',
+        description: 'Block users. For example, /ignore userId1 userId2',
         exe: async (payload) => {
           await forWords(payload, USER, isUserId, (userIds) => command('user.ignore', { userIds }));
         },
       },
       [Command.UnIgnore]: {
         name: Command.UnIgnore,
-        description: 'Unignore user. Example: /unignore userId1 userId2',
+        description: 'Unblock users. For example, /unignore userId1 userId2',
         exe: async (payload) => {
           await forWords(payload, USER, isUserId, (userIds) =>
             command('user.unignore', { userIds })
@@ -410,10 +412,10 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.MyRoomNick]: {
         name: Command.MyRoomNick,
-        description: 'Change nick in current room.',
+        description: 'Change your display name in this room.',
         exe: async (payload) => {
           const nick = payload.trim();
-          if (nick === '') throw new Error('it needs a nick');
+          if (nick === '') throw new Error('enter a display name');
           const content = await getState<Record<string, unknown>>(StateEvent.RoomMember, account);
           if (!content) throw new CommandFailure('Could not read your membership in this room.');
           await setState(StateEvent.RoomMember, { ...content, displayname: nick }, account);
@@ -460,14 +462,14 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.ConvertToDm]: {
         name: Command.ConvertToDm,
-        description: 'Convert room to direct message',
+        description: 'Mark this room as a direct chat for your account',
         exe: async () => {
           await convertToDirectChat(directIo(), roomId, account);
         },
       },
       [Command.ConvertToRoom]: {
         name: Command.ConvertToRoom,
-        description: 'Convert direct message to room',
+        description: 'Remove this room from your direct chats',
         exe: async () => {
           await convertToRoom(directIo(), roomId);
         },
@@ -475,7 +477,7 @@ export const useCommands = (roomId: string): CommandRecord => {
       [Command.Delete]: {
         name: Command.Delete,
         description:
-          'Delete messages from users. Example: /delete userId1 servername -past 1d|2h|5m|30s [-t m.room.message] [-r spam]',
+          'Delete messages by user or server. For example, /delete userId1 servername -past 1d|2h|5m|30s [-t m.room.message] [-r spam]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['past', 't', 'r']);
           const reason = flags.r;
@@ -484,7 +486,7 @@ export const useCommands = (roomId: string): CommandRecord => {
           const messageTypes: string[] = msgTypeContent ? splitWithSpace(msgTypeContent) : [];
 
           const ts = parseTimestampFlag(pastContent);
-          if (!ts) throw new Error('it needs how far back, as in -past 2h');
+          if (!ts) throw new Error('specify how far back to delete messages, for example -past 2h');
 
           await forMembers(content, { left: true, self: true }, async (users) => {
             // The first event after the given time, and from there every page

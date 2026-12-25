@@ -485,7 +485,13 @@ await check('a command names what it cannot take, and does the rest', async () =
     ['startdm', ME, 'room.create', [], `not another user's ID: ${ME}`],
     ['join', 'harbor', 'room.join', [], 'not a room address: harbor'],
     ['leave', 'harbor', 'room.leave', [], 'not a room ID: harbor'],
-    ['delete', ALICE, 'raw.request', [], 'it needs how far back, as in -past 2h'],
+    [
+      'delete',
+      ALICE,
+      'raw.request',
+      [],
+      'specify how far back to delete messages, for example -past 2h',
+    ],
   ]) {
     // eslint-disable-next-line no-await-in-loop
     await open();
