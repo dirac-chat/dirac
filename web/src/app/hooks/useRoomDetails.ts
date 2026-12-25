@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useAccount, useStreamValue, useStreamValuesOfMany } from '../../backend/hooks';
 import { RoomDetails } from '../../backend/protocol.gen';
-import { IPowerLevels, PowerLevelActions } from './usePowerLevels';
+import { IPowerLevels, PowerLevelActions, firstLevels } from './usePowerLevels';
 import { RoomPermissionsAPI, getRoomPermissionsAPI } from './useRoomPermissions';
 import { creatorsSupported } from '../utils/matrix';
 
@@ -49,6 +49,31 @@ export const namedCreators = (
   details: Pick<RoomDetails, 'version' | 'creators'> | undefined
 ): readonly string[] => (privilegedCreators(details).size > 0 ? [] : details?.creators ?? []);
 
+const NO_LEVELS: IPowerLevels = {};
+
+/** By the creators named: the same levels for the same room each time. */
+const levelsWithoutEvent = new WeakMap<readonly string[], IPowerLevels>();
+
+/**
+ * The levels that hold in a room. One without an event for them, and whose
+ * version does not put its creators above every level, gives them 100, as
+ * homeservers do. An empty event gives nobody anything, and where the levels
+ * could not be read nobody is taken to have any.
+ */
+export const levelsOf = (
+  details:
+    | Pick<RoomDetails, 'version' | 'creators' | 'powerLevels' | 'powerLevelsUnread'>
+    | undefined
+): IPowerLevels => {
+  if (!details) return NO_LEVELS;
+  const { version, creators, powerLevels, powerLevelsUnread } = details;
+  if (powerLevels) return powerLevels as IPowerLevels;
+  if (powerLevelsUnread || !version || creatorsSupported(version)) return NO_LEVELS;
+  const known = levelsWithoutEvent.get(creators) ?? firstLevels(creators);
+  levelsWithoutEvent.set(creators, known);
+  return known;
+};
+
 /** `privilegedCreators`, kept the same set while the room's creators stay the same. */
 export const usePrivilegedCreators = (details: RoomDetails | undefined): Set<string> => {
   const version = details?.version;
@@ -65,6 +90,10 @@ export type OwnPermissions = {
   action(action: PowerLevelActions): boolean;
 };
 
+/** Deleting is a message too, which the room can keep from people by itself. */
+export const mayDeleteOthers = (may: Pick<OwnPermissions, 'event' | 'action'>): boolean =>
+  may.action('redact') && may.event('m.room.redaction');
+
 const NOTHING: OwnPermissions = {
   event: () => false,
   stateEvent: () => false,
@@ -75,10 +104,7 @@ export const useOwnPermissions = (details: RoomDetails | undefined): OwnPermissi
   const userId = useAccount();
   return useMemo(() => {
     if (!details) return NOTHING;
-    const api = getRoomPermissionsAPI(
-      privilegedCreators(details),
-      details.powerLevels as IPowerLevels
-    );
+    const api = getRoomPermissionsAPI(privilegedCreators(details), levelsOf(details));
     return {
       event: (type) => api.event(type, userId),
       stateEvent: (type) => api.stateEvent(type, userId),
@@ -89,4 +115,4 @@ export const useOwnPermissions = (details: RoomDetails | undefined): OwnPermissi
 
 /** What anyone may do in a room, by user ID, from its details. */
 export const roomPermissions = (details: RoomDetails): RoomPermissionsAPI =>
-  getRoomPermissionsAPI(privilegedCreators(details), details.powerLevels as IPowerLevels);
+  getRoomPermissionsAPI(privilegedCreators(details), levelsOf(details));

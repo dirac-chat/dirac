@@ -240,10 +240,18 @@ pub struct RoomDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub guest_access: Option<String>,
-    /// The content of `m.room.power_levels`, with defaults filled in.
-    pub power_levels: Json,
-    /// The account's own power level; absent for a room creator with
-    /// unlimited power.
+    /// The content of `m.room.power_levels` as the room has it, also an empty
+    /// one. Absent where the room has no such event, or, with
+    /// `powerLevelsUnread`, where it is not known whether it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub power_levels: Option<Json>,
+    /// The room's state has not arrived, or could not be read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub power_levels_unread: bool,
+    /// The account's own power level, with the specification's defaults;
+    /// absent for a room creator with unlimited power.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub own_power_level: Option<i64>,

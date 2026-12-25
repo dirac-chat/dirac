@@ -103,7 +103,12 @@ await mainViewSuite((check) => {
       'only what failed is still picked'
     );
     assert.equal((await written(view)).length, 3, 'the others were added all the same');
+    await view.world('hold', 'room.setState');
     await choose(view, 'Apply Changes');
+    // What failed is told no more while it is tried again.
+    await page.getByText('could not be added').waitFor({ state: 'detached' });
+    await page.getByText('Apply when ready. (1 Selected)').waitFor();
+    await view.world('release', 'room.setState');
     await closed(view);
     const all = await written(view);
     assert.equal(all.length, 4);
@@ -127,6 +132,10 @@ await mainViewSuite((check) => {
     await page.getByText('Not added to Makers Guild: Garden Club.').last().waitFor();
     // Whose space it is.
     await page.getByText('@robin:example.org', { exact: true }).waitFor();
+    await page
+      .getByRole('status')
+      .filter({ hasText: 'Not added to Makers Guild: Garden Club. @robin:example.org' })
+      .waitFor();
     await shot(view, 'existing-told');
     await page.getByRole('button', { name: 'Retry' }).click();
     await eventually(async () => (await written(view)).length, 2);
@@ -138,6 +147,32 @@ await mainViewSuite((check) => {
         .map(({ account }) => account)
     );
     assert.deepEqual(by, ['@robin:example.org', '@robin:example.org']);
+  });
+
+  check('the same failure twice leaves one notice', { at }, async (view) => {
+    const { page } = view;
+    const told = page.getByText('Not added to Makers Guild: Garden Club.');
+    const failsClosed = async () => {
+      await item(view, 'Garden Club').click();
+      await view.world('hold', 'room.setState');
+      await view.world('fail', 'room.setState', { message: 'The homeserver is away' });
+      await choose(view, 'Apply Changes');
+      await page.getByRole('button', { name: 'Close', exact: true }).click();
+      await closed(view);
+    };
+    await open(view);
+    await failsClosed();
+    await view.world('release', 'room.setState');
+    await told.last().waitFor();
+    await view.button('Add to Makers Guild').click();
+    await page.getByRole('menuitem', { name: 'Existing room', exact: true }).click();
+    await failsClosed();
+    // It goes as soon as they are tried again.
+    await told.first().waitFor({ state: 'detached' });
+    await view.world('release', 'room.setState');
+    await page.getByRole('button', { name: 'Retry' }).waitFor();
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByRole('button', { name: 'Retry' }).count(), 1);
   });
 
   check('rooms are found by their names', { at }, async (view) => {

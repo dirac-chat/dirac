@@ -1,1 +1,1 @@
-export * from './JoinAddressPrompt';
+export { JoinAddressPrompt } from './JoinAddressPrompt';

@@ -74,16 +74,22 @@ test('what one may do needs the right and more power than the person', () => {
     invite: true,
     kick: false,
     ban: false,
-    // Someone banned is let back in by whoever may ban, whatever they were.
-    unban: true,
+    unban: false,
     role: false,
   });
   assert.deepEqual(rightsOver({ ...over, can: { ...all, kick: false, levels: false } }), {
     invite: true,
     kick: false,
     ban: true,
-    unban: true,
+    unban: false,
     role: false,
+  });
+  assert.deepEqual(rightsOver({ ...over, can: { ...all, ban: false } }), {
+    invite: true,
+    kick: true,
+    ban: false,
+    unban: false,
+    role: true,
   });
 });
 

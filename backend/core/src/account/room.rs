@@ -55,6 +55,7 @@ use super::{
     ledger::Book,
     members_told::MembersTold,
     pins::Pins,
+    power::Levels,
     rooms::summarize,
     unread::{self, Rules, Touch},
     walks::asked_again,
@@ -582,16 +583,12 @@ async fn details(
     told: &MembersTold,
     (kept, pins): (&Kept, &Pins),
 ) -> RoomDetails {
-    let power_levels = match room
-        .get_state_event(StateEventType::RoomPowerLevels, "")
-        .await
-    {
-        Ok(Some(event)) => state_json(&event).and_then(|e| e.get("content").cloned()),
-        _ => None,
-    };
-    let own_power_level = match room.get_user_power_level(room.own_user_id()).await {
-        Ok(level) => power_level(level),
-        Err(_) => Some(0),
+    let levels = Levels::of(room).await;
+    let own_power_level = levels.own(room).await;
+    let (power_levels, power_levels_unread) = match levels {
+        Levels::Written(content) => (Some(content), false),
+        Levels::Absent => (None, false),
+        Levels::Unread => (None, true),
     };
     // The `m.fully_read` marker, from the room's account data in the store,
     // as the room's own timeline places it (`unread::marker_in_main`). A
@@ -634,7 +631,8 @@ async fn details(
             .map(|event_id| event_id.to_string()),
         history_visibility: room.history_visibility().map(|h| h.to_string()),
         guest_access: Some(room.guest_access().to_string()),
-        power_levels: power_levels.unwrap_or_else(|| Value::Object(Default::default())),
+        power_levels,
+        power_levels_unread,
         own_power_level,
         pinned_event_ids: pins.shown(
             room.room_id(),

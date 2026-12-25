@@ -1,1 +1,1 @@
-export * from './JoinBeforeNavigate';
+export { JoinBeforeNavigate } from './JoinBeforeNavigate';

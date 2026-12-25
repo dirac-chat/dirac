@@ -113,7 +113,6 @@ import {
   withRead,
 } from './timelineRead';
 import { getPowerLevelTag } from '../../hooks/usePowerLevelTags';
-import { IPowerLevels } from '../../hooks/usePowerLevels';
 import { SenderLook, usePowerTags, useSenderLook } from '../../hooks/usePowerTags';
 import {
   EventItem,
@@ -135,7 +134,7 @@ import {
 } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import { LoadFailure, loadFailure, loadWaiting, MOST_TIMER_MS } from './timelineLoadRetry';
-import { OwnPermissions } from '../../hooks/useRoomDetails';
+import { OwnPermissions, levelsOf, mayDeleteOthers } from '../../hooks/useRoomDetails';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import {
@@ -1103,7 +1102,7 @@ export function RoomTimeline({
   const dismissKey = `${account}\n${signIn ?? ''}\n${roomId}`;
   const setReplyDraft = useSetAtom(roomIdToReplyDraftAtomFamily(viewDraftKey));
 
-  const canRedact = permissions.action('redact');
+  const canRedact = mayDeleteOthers(permissions);
   const canDeleteOwn = permissions.event('m.room.redaction');
   const canSendReaction = permissions.event('m.reaction');
   const canMessage = permissions.event('m.room.message');
@@ -1111,7 +1110,7 @@ export function RoomTimeline({
   // Names in the color of their power tag; in a direct chat, and with the
   // legacy setting, in a color of each user's own.
   const senderLook = useSenderLook(roomId, details, direct);
-  const powerTags = usePowerTags(roomId, details.powerLevels as IPowerLevels);
+  const powerTags = usePowerTags(roomId, levelsOf(details));
 
   // ---- what the room holds
 

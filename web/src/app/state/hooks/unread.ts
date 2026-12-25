@@ -1,46 +1,54 @@
-import { useCallback } from 'react';
-import { useAtomValue } from 'jotai';
-import { selectAtom } from 'jotai/utils';
-import { RoomToUnread, Unread } from '../../../types/matrix/room';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
+import { useStore } from 'jotai';
+import type { RoomToUnread, Unread } from '../../../types/matrix/room';
 import { roomToUnreadAtom, unreadEqual } from '../room/roomToUnread';
 
-const compareUnreadEqual = (u1?: Unread, u2?: Unread): boolean => {
-  if (!u1 || !u2) return false;
-  return unreadEqual(u1, u2);
-};
+type UnreadAtom = typeof roomToUnreadAtom;
 
-const getRoomsUnread = (rooms: string[], roomToUnread: RoomToUnread): Unread | undefined => {
-  const unread = rooms.reduce<Unread | undefined>((u, roomId) => {
-    const roomUnread = roomToUnread.get(roomId);
-    if (!roomUnread) return u;
-    const newUnread: Unread = u ?? {
-      total: 0,
-      highlight: 0,
-      from: new Set(),
-    };
-    newUnread.total += roomUnread.total;
-    newUnread.highlight += roomUnread.highlight;
-    newUnread.from?.add(roomId);
-    return newUnread;
-  }, undefined);
-  return unread;
-};
+const same = (a: Unread | undefined, b: Unread | undefined): boolean =>
+  a === b || (!!a && !!b && unreadEqual(a, b));
 
-export const useRoomsUnread = (
-  rooms: string[],
-  roomToUnreadAtm: typeof roomToUnreadAtom
+/**
+ * What `read` finds in the unread state. As long as that says the same it is
+ * the same object, and whoever shows it is not drawn again.
+ */
+const useUnreadIn = (
+  unreadAtom: UnreadAtom,
+  read: (roomToUnread: RoomToUnread) => Unread | undefined
 ): Unread | undefined => {
-  const selector = useCallback(
-    (roomToUnread: RoomToUnread) => getRoomsUnread(rooms, roomToUnread),
-    [rooms]
+  const store = useStore();
+  const last = useRef<Unread | undefined>(undefined);
+  const subscribe = useCallback(
+    (changed: () => void) => store.sub(unreadAtom, changed),
+    [store, unreadAtom]
   );
-  return useAtomValue(selectAtom(roomToUnreadAtm, selector, compareUnreadEqual));
+  const now = () => {
+    const found = read(store.get(unreadAtom));
+    if (!same(last.current, found)) last.current = found;
+    return last.current;
+  };
+  return useSyncExternalStore(subscribe, now, now);
 };
 
-export const useRoomUnread = (
-  roomId: string,
-  roomToUnreadAtm: typeof roomToUnreadAtom
-): Unread | undefined => {
-  const selector = useCallback((roomToUnread: RoomToUnread) => roomToUnread.get(roomId), [roomId]);
-  return useAtomValue(selectAtom(roomToUnreadAtm, selector, compareUnreadEqual));
+/** What is unread in a room; nothing in one that is read, or not known. */
+export const useRoomUnread = (roomId: string, unreadAtom: UnreadAtom): Unread | undefined =>
+  useUnreadIn(unreadAtom, (roomToUnread) => roomToUnread.get(roomId));
+
+const sumOf = (rooms: string[], roomToUnread: RoomToUnread): Unread | undefined => {
+  const from = new Set(rooms.filter((roomId) => roomToUnread.has(roomId)));
+  if (from.size === 0) return undefined;
+  const sum = { total: 0, highlight: 0, from };
+  from.forEach((roomId) => {
+    const { total = 0, highlight = 0 } = roomToUnread.get(roomId) ?? {};
+    sum.total += total;
+    sum.highlight += highlight;
+  });
+  return sum;
 };
+
+/**
+ * What is unread in several rooms together, naming those that are. A room with
+ * a dot alone, or unread in its own row only, is one of them.
+ */
+export const useRoomsUnread = (rooms: string[], unreadAtom: UnreadAtom): Unread | undefined =>
+  useUnreadIn(unreadAtom, (roomToUnread) => sumOf(rooms, roomToUnread));

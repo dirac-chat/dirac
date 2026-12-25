@@ -39,6 +39,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use super::{
     members_told::{MembersTold, stored_profile},
+    power::Levels,
     spoilers,
     unread::{RoomKind, Rules, level_of},
 };
@@ -852,19 +853,17 @@ impl Matcher {
     }
 
     /// The room's power levels, looked up when not known; `None` while its
-    /// state has not arrived. A room without a power levels event has the
-    /// defaults of the specification (its creators above everyone in room
-    /// version 12): its state has arrived once its creation is known.
+    /// state has not arrived or could not be read. A room without a power
+    /// levels event has the defaults of the specification.
     pub async fn power(&self, room: &matrix_sdk::Room) -> Option<Arc<RoomPowerLevels>> {
         if let Some(power) = self.powers.lock().unwrap().get(room.room_id()) {
             return power.clone();
         }
-        let power = match room.power_levels().await {
-            Ok(power) => Some(power),
-            Err(_) if room.creators().is_some() => Some(room.power_levels_or_default().await),
-            Err(_) => None,
-        };
-        let power = power.map(Arc::new);
+        let power = Levels::of(room).await.in_force(room).await.map(Arc::new);
+        // The state is there, and is only to be read again.
+        if power.is_none() && room.creators().is_some() {
+            return None;
+        }
         self.powers
             .lock()
             .unwrap()

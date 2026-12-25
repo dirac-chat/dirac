@@ -1,101 +1,95 @@
 import { useCallback, useMemo } from 'react';
 import { useAccount, useStreamItem } from '../../backend/hooks';
-import { RoomDetails } from '../../backend/protocol.gen';
+import type { RoomDetails } from '../../backend/protocol.gen';
+import { MemberPowerTag, StateEvent } from '../../types/matrix/room';
 import colorMXID from '../../util/colorMXID';
 import { accessibleColor } from '../plugins/color';
 import { powerTagIconSrc } from '../utils/powerTagIcon';
 import { useMediaUrl } from './useMediaClient';
-import { useTheme } from './useTheme';
-import { MemberPowerTag, StateEvent } from '../../types/matrix/room';
 import { IPowerLevels, readPowerLevel } from './usePowerLevels';
-import { getPowerLevelTag, makePowerLevelTags, PowerLevelTags } from './usePowerLevelTags';
+import { PowerLevelTags, getPowerLevelTag, makePowerLevelTags } from './usePowerLevelTags';
 import { useRoomCreatorsTag } from './useRoomCreatorsTag';
-import { usePrivilegedCreators } from './useRoomDetails';
+import { levelsOf, usePrivilegedCreators } from './useRoomDetails';
+import { useTheme } from './useTheme';
 
-/** The names and colors a room gives its power levels, with the defaults. */
-export const usePowerTags = (roomId: string, powerLevels: IPowerLevels): PowerLevelTags => {
-  const event = useStreamItem(
+/** What a room calls its levels, as it changes; the same object until it does. */
+export const usePowerTags = (roomId: string, levels: IPowerLevels): PowerLevelTags => {
+  const state = useStreamItem(
     'roomState',
     { roomId, type: StateEvent.PowerLevelTags },
     useAccount(),
     ''
   );
-  const content = event?.content;
-  return useMemo(() => makePowerLevelTags(content, powerLevels), [content, powerLevels]);
+  const content = state?.content;
+  return useMemo(() => makePowerLevelTags(content, levels), [content, levels]);
 };
 
-/** Finds the tag of a user in a room: the creators' own, or their level's. */
+/** Gives a person's role: that of their level, or the creators' own for `creators`. */
 export const useGetPowerTag = (
   roomId: string,
   creators: Set<string>,
-  powerLevels: IPowerLevels
+  levels: IPowerLevels
 ): ((userId: string) => MemberPowerTag) => {
+  const tags = usePowerTags(roomId, levels);
   const creatorsTag = useRoomCreatorsTag();
-  const powerTags = usePowerTags(roomId, powerLevels);
-
   return useCallback(
-    (userId) => {
-      if (creators.has(userId)) return creatorsTag;
-      return getPowerLevelTag(powerTags, readPowerLevel.user(powerLevels, userId));
-    },
-    [creators, creatorsTag, powerLevels, powerTags]
+    (userId) =>
+      creators.has(userId)
+        ? creatorsTag
+        : getPowerLevelTag(tags, readPowerLevel.user(levels, userId)),
+    [creators, creatorsTag, tags, levels]
   );
 };
 
-/** How a message shows who sent it. */
+/** What the room gives a sender beside their name and picture. */
 export type SenderLook = {
-  /** The color of the name; `undefined` for the text's own. */
+  /** For `useNameColor` alone. */
   color?: string;
-  /** The icon of the sender's power tag: an emoji, or the address of a picture. */
+  /** An emoji, or the address of a picture on the account's homeserver. */
   tagIcon?: string;
-  /** The name of the sender's power tag. */
   tagName: string;
-  /** Whether the sender's role is above the room's default level (or a creator's). */
+  /** Whether they stand above the room's ordinary people. */
   ranked?: boolean;
 };
 
-const NO_POWER_LEVELS: IPowerLevels = {};
-
 /**
- * How a room shows the names of those who write in it: in the color of
- * their power tag, made readable on the theme, with the tag's icon beside
- * them. With `ownColors` (the legacy setting, and direct chats) every user
- * gets a color of their own instead, from their user ID.
+ * Gives how a sender looks in a room. With `ownColors` everybody has a color
+ * of their own, whatever their role. Until the room's details are there all
+ * are ordinary members.
  */
 export const useSenderLook = (
   roomId: string,
   details: RoomDetails | undefined,
   ownColors: boolean
 ): ((userId: string) => SenderLook) => {
-  const powerLevels = (details?.powerLevels as IPowerLevels | undefined) ?? NO_POWER_LEVELS;
+  const levels = levelsOf(details);
   const creators = usePrivilegedCreators(details);
-  const getTag = useGetPowerTag(roomId, creators, powerLevels);
-  const themeKind = useTheme().kind;
+  const tagOf = useGetPowerTag(roomId, creators, levels);
   const mediaUrl = useMediaUrl();
+  const { kind } = useTheme();
 
-  return useMemo(() => {
-    const readable = new Map<string, string>();
-    const colorOf = (color: string) => {
-      let found = readable.get(color);
-      if (found === undefined) {
-        found = accessibleColor(themeKind, color);
-        readable.set(color, found);
-      }
+  // Hundreds of rows ask, and few roles have a color.
+  const readable = useMemo(() => {
+    const known = new Map<string, string>();
+    return (color: string): string => {
+      const found = known.get(color) ?? accessibleColor(kind, color);
+      known.set(color, found);
       return found;
     };
-    return (userId: string): SenderLook => {
-      const tag = getTag(userId);
-      let color: string | undefined;
-      if (ownColors) color = colorMXID(userId);
-      else if (tag.color) color = colorOf(tag.color);
+  }, [kind]);
+
+  return useCallback(
+    (userId) => {
+      const tag = tagOf(userId);
+      const roleColor = tag.color && readable(tag.color);
+      const ordinary = readPowerLevel.user(levels, undefined);
       return {
-        color,
-        tagIcon: tag.icon ? powerTagIconSrc(mediaUrl, tag.icon) : undefined,
+        color: ownColors ? colorMXID(userId) : roleColor || undefined,
+        tagIcon: powerTagIconSrc(mediaUrl, tag.icon),
         tagName: tag.name,
-        ranked:
-          creators.has(userId) ||
-          readPowerLevel.user(powerLevels, userId) > readPowerLevel.user(powerLevels, undefined),
+        ranked: creators.has(userId) || readPowerLevel.user(levels, userId) > ordinary,
       };
-    };
-  }, [getTag, ownColors, themeKind, mediaUrl, creators, powerLevels]);
+    },
+    [tagOf, readable, levels, creators, ownColors, mediaUrl]
+  );
 };

@@ -1,1 +1,1 @@
-export * from './PowerIcon';
+export { PowerIcon } from './PowerIcon';

@@ -1,1 +1,1 @@
-export * from './JumpToTime';
+export { JumpToTime } from './JumpToTime';

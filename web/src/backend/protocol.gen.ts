@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 54;
+export const PROTOCOL_VERSION = 55;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -2615,12 +2615,18 @@ export type RoomDetails = { summary: RoomSummary, altAliases: Array<string>, ver
  */
 predecessorEventId?: string, historyVisibility?: string, guestAccess?: string,
 /**
- * The content of `m.room.power_levels`, with defaults filled in.
+ * The content of `m.room.power_levels` as the room has it, also an empty
+ * one. Absent where the room has no such event, or, with
+ * `powerLevelsUnread`, where it is not known whether it has one.
  */
-powerLevels: JsonValue,
+powerLevels?: JsonValue,
 /**
- * The account's own power level; absent for a room creator with
- * unlimited power.
+ * The room's state has not arrived, or could not be read.
+ */
+powerLevelsUnread?: boolean,
+/**
+ * The account's own power level, with the specification's defaults;
+ * absent for a room creator with unlimited power.
  */
 ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string,
 /**

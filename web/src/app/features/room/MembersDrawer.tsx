@@ -44,7 +44,6 @@ import { millify } from '../../plugins/millify';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { UserAvatar } from '../../components/user-avatar';
 import { NameOverId } from '../../components/user-id';
-import { IPowerLevels } from '../../hooks/usePowerLevels';
 import { MembershipFilterMenu } from '../../components/MembershipFilterMenu';
 import { MemberSortMenu } from '../../components/MemberSortMenu';
 import { useOpenPersonCard, useOpenedPersonCard } from '../../state/personCard';
@@ -56,7 +55,7 @@ import { useAccount } from '../../../backend/hooks';
 import { Member, RoomDetails } from '../../../backend/protocol.gen';
 import { useDepartedMembers } from '../../hooks/useDepartedMembers';
 import { memberName, useMembers, useMembersKnown } from '../../hooks/useMembers';
-import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
+import { levelsOf, usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
 import { WithPresence } from '../../components/presence-dot';
@@ -80,7 +79,6 @@ import { RowStart, rowsMoved } from './steadyRows';
 
 const FILTER_NAMES = MEMBER_FILTERS.map((filter) => filter.name);
 const ORDER_NAMES = MEMBER_ORDERS.map((order) => order.name);
-const NO_POWER_LEVELS: IPowerLevels = {};
 const NOBODY: readonly string[] = [];
 /** How long after the last scroll the list keeps its groups. */
 const HOLD_AFTER_SCROLL = 1000;
@@ -223,7 +221,7 @@ function MemberList({
   const [findingMember, setFindingMember] = useState(false);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
 
-  const powerLevels = (details?.powerLevels as IPowerLevels | undefined) ?? NO_POWER_LEVELS;
+  const powerLevels = levelsOf(details);
   const creators = usePrivilegedCreators(details);
   const getPowerTag = useGetPowerTag(roomId, creators, powerLevels);
 

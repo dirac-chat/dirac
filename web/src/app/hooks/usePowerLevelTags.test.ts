@@ -141,3 +141,16 @@ test('a level that is written as text is in use', () => {
     [100, 70, 50, 5, 0]
   );
 });
+
+test('levels written as text are in use, and other text is none', () => {
+  const levels = {
+    users: { '@a:example.org': '90', '@b:example.org': 'king' },
+    events: { 'm.room.name': ' 70 ' },
+    kick: '+60',
+    'org.example.note': '2031',
+  } as unknown as IPowerLevels;
+  assert.deepEqual(
+    [...getUsedPowers(levels)].sort((a, b) => a - b),
+    [0, 50, 60, 70, 90]
+  );
+});

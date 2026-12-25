@@ -9,6 +9,7 @@ import { useAccount, useCommand, useStreamItem, useStreamStatus } from '../../..
 import type { IPowerLevels } from '../../../hooks/usePowerLevels';
 import {
   OwnPermissions,
+  levelsOf,
   useOwnPermissions,
   usePrivilegedCreators,
   useRoomDetails,
@@ -43,13 +44,11 @@ export const useRoomHere = (): RoomHere => {
   return here;
 };
 
-const NO_LEVELS: IPowerLevels = {};
-
 export const useRoomAt = (who: AccountSummary, room: RoomSummary, foreign: boolean): RoomHere => {
   const details = useRoomDetails(room.roomId);
   const can = useOwnPermissions(details);
   const founders = usePrivilegedCreators(details);
-  const levels = (details?.powerLevels as IPowerLevels | undefined) ?? NO_LEVELS;
+  const levels = levelsOf(details);
   return useMemo(
     () => ({
       who,
