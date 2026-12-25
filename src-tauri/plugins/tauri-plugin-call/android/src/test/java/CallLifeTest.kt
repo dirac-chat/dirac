@@ -163,6 +163,25 @@ class CallLifeTest {
   }
 
   @Test
+  fun aDeviceRefusedOffScreenIsNamedOnceInFront() {
+    var front = false
+    val service = FakeService { it.camera && !front }
+    life.set(call)
+    life.started(service)
+    val video = call.copy(camera = true)
+    life.set(video)
+    life.cameToFront()
+    front = true
+    service.did.clear()
+    life.cameToFront()
+    // Named now, and not again.
+    life.cameToFront()
+    life.set(video)
+    assertEquals(listOf("microphone+camera", "show Ada"), service.did)
+    assertEquals(listOf("launch"), android.did)
+  }
+
+  @Test
   fun aLaunchAndroidDoesNotTakeIsTriedAgain() {
     android.takes = false
     life.set(call)

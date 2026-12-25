@@ -19,6 +19,9 @@ import chat.dirac.notifications.DiracNotifications
  */
 internal class CallService : Service(), CallLife.Service {
   private var shown: OngoingCall? = null
+
+  /** The account that goes on syncing for the call. */
+  private var synced: String? = null
   private var sound: CallSound? = null
   private var awake: PowerManager.WakeLock? = null
   private var ear: PowerManager.WakeLock? = null
@@ -59,8 +62,8 @@ internal class CallService : Service(), CallLife.Service {
     } else {
       sound.follow(call)
     }
+    sync(call.account)
     if (call == shown) return
-    if (call.account != shown?.account) CallSync.syncFor(call.account)
     shown = call
     // Refused notifications take nothing from the call: this one alone is
     // then seen in Android's list of active apps only.
@@ -70,8 +73,14 @@ internal class CallService : Service(), CallLife.Service {
     }
   }
 
+  private fun sync(account: String?) {
+    if (account == synced) return
+    synced = account
+    CallSync.syncFor(account)
+  }
+
   private fun begin(call: OngoingCall) {
-    CallSync.syncFor(call.account)
+    sync(call.account)
     val power = getSystemService(PowerManager::class.java)
     // Nothing else keeps the processor running for a silent call.
     awake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:call").apply {
@@ -117,7 +126,7 @@ internal class CallService : Service(), CallLife.Service {
     Calls.sound = null
     ear?.let { if (it.isHeld) it.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY) }
     awake?.let { if (it.isHeld) it.release() }
-    if (shown != null) CallSync.syncFor(null)
+    sync(null)
     stopForeground(STOP_FOREGROUND_REMOVE)
     Calls.outputsChanged()
     super.onDestroy()

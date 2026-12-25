@@ -57,9 +57,7 @@ internal class CallLife(private val android: Android) {
       leave()
       return
     }
-    // Android may refuse a device to a service that did not have it as the
-    // app was in front. The call goes on as it was.
-    if (wanted != devices && service.foreground(next, wanted)) devices = wanted
+    name(service, next, wanted)
     service.show(next)
   }
 
@@ -70,9 +68,14 @@ internal class CallLife(private val android: Android) {
     leave()
   }
 
-  /** The app is in front: a service Android did not let run before may now. */
+  /**
+   * The app is in front: Android may now take a service, or a device of it,
+   * that it refused while the app was off the screen.
+   */
   fun cameToFront() {
-    if (call != null && service == null) launch()
+    val call = call ?: return
+    val service = service
+    if (service == null) launch() else name(service, call, devicesOf(call))
   }
 
   /** The service is there. Whether it stays: not without a call. */
@@ -94,6 +97,12 @@ internal class CallLife(private val android: Android) {
   fun gone(service: Service) {
     if (this.service !== service) return
     this.service = null
+  }
+
+  // Android may refuse a device to a service that did not have it as the app
+  // was in front. The call goes on as it was.
+  private fun name(service: Service, call: OngoingCall, wanted: Devices) {
+    if (wanted.any && wanted != devices && service.foreground(call, wanted)) devices = wanted
   }
 
   private fun devicesOf(call: OngoingCall) =
