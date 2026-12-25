@@ -326,7 +326,7 @@ const run = async () => {
   const firstBackup = (await outside.get('/room_keys/version')).version;
   await (await backupDetails(second, PATIENCE)).getByRole('button', { name: 'Delete…' }).click();
   const deletion = second.locator('[data-testid="delete-message-backup"][data-phase="confirm"]');
-  await deletion.getByText(`version ${firstBackup}`, { exact: false }).waitFor(PATIENCE);
+  await deletion.getByText(`backup ${firstBackup}`, { exact: false }).waitFor(PATIENCE);
   await outside.del(`/room_keys/version/${firstBackup}`);
   const swapped = await outside.post('/room_keys/version', {
     algorithm: 'm.megolm_backup.v1.curve25519-aes-sha2',
@@ -334,7 +334,7 @@ const run = async () => {
   });
   await deletion.getByRole('button', { name: 'Delete Backup' }).click();
   const changed = second.locator('[data-testid="delete-message-backup"][data-phase="changed"]');
-  await changed.getByText(`version ${swapped.version}`, { exact: false }).waitFor(PATIENCE);
+  await changed.getByText(`backup ${swapped.version}`, { exact: false }).waitFor(PATIENCE);
   assert.equal((await outside.get('/room_keys/version')).version, swapped.version);
 
   // Confirmed again, it is deleted. Recovery, its key and the account's
@@ -373,7 +373,7 @@ const run = async () => {
   // Gone before it is deleted, there is nothing to delete.
   await (await backupDetails(second, PATIENCE)).getByRole('button', { name: 'Delete…' }).click();
   const again = second.locator('[data-testid="delete-message-backup"][data-phase="confirm"]');
-  await again.getByText(`version ${ours}`, { exact: false }).waitFor(PATIENCE);
+  await again.getByText(`backup ${ours}`, { exact: false }).waitFor(PATIENCE);
   await outside.del(`/room_keys/version/${ours}`);
   await again.getByRole('button', { name: 'Delete Backup' }).click();
   const none = second.locator('[data-testid="delete-message-backup"][data-phase="none"]');
