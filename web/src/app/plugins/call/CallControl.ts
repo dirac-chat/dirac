@@ -327,6 +327,7 @@ export class CallControl extends EventEmitter implements CallControlState {
       if (!answer) return false;
       if (answer === 'given') {
         this.refused[device] = false;
+        this.dismissed[device] = false;
         this.tell(device, undefined);
         return false;
       }

@@ -30,7 +30,8 @@ const answerTo = (error: unknown): CaptureAnswer =>
  * Element Call goes on showing a device as on that it was refused, so `onAnswer` tells, after
  * each request, what it came to for each device. Of a device that is not there it tells nothing:
  * Element Call sees that by itself, and switches it on again when it is back. Nor of a chosen one
- * that is gone: the call then asks for any other itself, and that request is the one that counts.
+ * that is gone, if the call learns of it: it then asks for any other itself, and that request is
+ * the one that counts.
  *
  * It asks for both at once when a call starts with both, and gets neither if one of them is
  * refused: the microphone would be silent for want of a camera. The other is then asked for
@@ -82,10 +83,7 @@ export const followFrameDevices = (
       onAnswer(
         Object.fromEntries(
           wanted
-            .filter((device) => {
-              const reason = errors.get(device);
-              return errorName(reason) !== 'NotFoundError' && !asksForAnother(reason);
-            })
+            .filter((device) => errorName(errors.get(device)) !== 'NotFoundError')
             .map((device) => [device, errors.has(device) ? answerTo(errors.get(device)) : 'given'])
         )
       );
