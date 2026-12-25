@@ -54,7 +54,7 @@ import { draftKey, roomIdToReplyDraftAtomFamily } from '../src/app/state/room/ro
 import { escapeTaken } from '../src/app/utils/escapeTaken';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
 import { useSignIn } from '../src/backend/hooks';
-import type { EventItem, TimelineItem, UserRecency } from '../src/backend/protocol.gen';
+import type { EventItem, Member, TimelineItem, UserRecency } from '../src/backend/protocol.gen';
 import {
   MockBackend,
   MockBackendProvider,
@@ -292,8 +292,8 @@ const textEditor = {
   /** The presses of Escape that nothing used: each reads the room. */
   freeEscapes: () => freeEscapes,
   setRecency: (users: UserRecency[]) => recency.set(users),
-  addMember: (userId: string, displayName: string) =>
-    members.upsert(member({ userId, displayName })),
+  addMember: (userId: string, displayName: string, membership: Member['membership'] = 'joined') =>
+    members.upsert(member({ userId, displayName, membership })),
   /** Whether the account may start polls here. */
   allowPolls: (allowed: boolean) =>
     room.set(

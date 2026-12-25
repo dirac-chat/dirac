@@ -85,6 +85,23 @@ await textEditorSuite((check) => {
     await only(editor, ['Bram Tenfold', 'Robin Vale']);
   });
 
+  check(
+    'who asked to join is offered, and stays one person whatever the name',
+    {},
+    async (editor) => {
+      await editor.call('addMember', '@knock:example.org', 'room', 'knocked');
+      await editor.field.click();
+      await editor.type('@knock');
+      await editor.offers('Mentions');
+      await eventually(() => editor.names(), ['room']);
+      await editor.press('Tab', 'Enter');
+      const [message] = await editor.sent(1);
+      // Not everyone in the room, though it reads the same.
+      assert.match(message.formatted_body, />@room<\/a>$/);
+      assert.deepEqual(message['m.mentions'], { user_ids: ['@knock:example.org'] });
+    }
+  );
+
   check('who spoke last comes first, and stays put while the list is open', {}, async (editor) => {
     await editor.call('setRecency', [
       { userId: '@guest7:example.org', spoke: 50 },
@@ -435,6 +452,41 @@ await textEditorSuite((check) => {
       await editor.focused();
     }
   );
+
+  check('an input method keeps Tab and the arrows under an open list', {}, async (editor) => {
+    await editor.field.click();
+    for (const [sign, heading] of [
+      ['@ad', 'Mentions'],
+      ['#ga', 'Rooms'],
+      [':wa', 'Emojis'],
+      ['/no', 'Commands'],
+    ]) {
+      await editor.fill([['p', '']]);
+      await editor.type(sign);
+      await editor.offers(heading);
+      for (const key of ['Tab', 'ArrowDown', 'ArrowUp', 'Escape']) {
+        // Safari says so by the key's code alone.
+        for (const isComposing of [true, false]) {
+          await editor.field.evaluate(
+            (element, fields) =>
+              element.dispatchEvent(
+                new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...fields })
+              ),
+            { key, code: key, keyCode: 229, isComposing }
+          );
+          await editor.drawn();
+          assert.ok(await editor.hasFocus(), `${key} leaves the box`);
+          await editor.has([['p', sign]], `${key} takes a suggestion`);
+          await editor.offers(heading);
+        }
+      }
+      // The key itself still does what it did.
+      await editor.press('ArrowDown');
+      assert.equal(await editor.hasFocus(), false);
+      await editor.press('Escape');
+      await editor.focused();
+    }
+  });
 
   check('pressing a suggestion never takes the focus from the box', {}, async (editor) => {
     await write(editor, '@guest', 'Mentions');
