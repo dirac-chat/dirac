@@ -92,7 +92,7 @@ const DEVICES = {
     variants: ['Surface', 'Success'],
   },
   screen: {
-    names: ['Start Screenshare', 'Stop Screenshare'],
+    names: ['Share Screen', 'Stop Sharing Screen'],
     icons: [Icons.ScreenShare, Icons.ScreenShare],
     variants: ['Surface', 'Success'],
   },

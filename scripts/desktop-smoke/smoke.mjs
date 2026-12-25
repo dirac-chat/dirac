@@ -589,13 +589,13 @@ await runTier(tiers[2], async () => {
     results.macShare = { webkit: version, expectedControl: sharingAvailable ? 'available' : 'hidden' };
     if (sharingAvailable) {
       checkpoint = 'macOS Share stays inactive without a selected screen';
-      await session.click(await hoverButton('Start Screenshare'));
-      await hoverButton('Start Screenshare');
+      await session.click(await hoverButton('Share Screen'));
+      await hoverButton('Share Screen');
     } else {
       checkpoint = 'macOS Share is hidden on unsupported WebKit';
-      assert.equal(await textPresent('Start Screenshare'), false);
+      assert.equal(await textPresent('Share Screen'), false);
     }
-    assert.equal(await textPresent('Stop Screenshare'), false);
+    assert.equal(await textPresent('Stop Sharing Screen'), false);
     assert.ok((await progress()).inCall);
   }
   checkpoint = 'end the call and remove its MatrixRTC membership';

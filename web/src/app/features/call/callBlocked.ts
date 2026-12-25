@@ -46,7 +46,7 @@ export const CALL_BLOCK_HINT: Record<CallBlock, string> = {
   settings: 'Calls are turned off in Settings, under Desktop App',
   engine: "This system's web engine cannot make calls",
   permission: "You don't have permission to call here",
-  busy: 'End the current call to call here',
+  busy: 'End your current call first',
   elsewhere: 'You are in this call in another window',
   asking: 'Asking your homeserver whether it supports calling…',
   unsupported: 'Your homeserver does not support calling',
@@ -59,16 +59,16 @@ const warning = (text: string): RoomLine => ({ text, tone: 'Warning' });
 
 const LINES = {
   engine: warning("This system's web engine cannot make calls: it was built without WebRTC."),
-  elsewhere: warning('You are in a call in another window — End it there to join here!'),
+  elsewhere: warning('End the call in your other window before joining here.'),
   ended: warning('This call has ended.'),
-  busy: warning('Already in another call — End the current call to join!'),
-  permission: { text: "You don't have permission to join!" },
+  busy: warning('End your current call before joining this one.'),
+  permission: { text: 'You don’t have permission to join this call.' },
   asking: { text: CALL_BLOCK_HINT.asking },
   unsupported: {
-    text: 'Your homeserver does not support calling. But you can still join call started by others.',
+    text: 'Your homeserver doesn’t support starting calls. You can still join calls others start.',
     tone: 'Critical',
   },
-  empty: { text: 'Voice chat’s empty — Be the first to hop in!' },
+  empty: { text: 'No one’s in the call yet.' },
 } satisfies Record<string, RoomLine>;
 
 /**
@@ -104,10 +104,10 @@ export type AddressFacts = {
 export const addressLine = ({ owner, disabled, proxied }: AddressFacts): string | undefined => {
   if (owner === 'off') return 'Calls are off on this Dirac server.';
   if (owner === 'direct') {
-    return "This call connects from this device directly: the call's server sees its IP address.";
+    return 'This call connects directly to the call server, which can see your device’s IP address.';
   }
   if (disabled) {
-    return 'Calls are turned off in Settings, under Desktop App, so that they cannot show your IP address.';
+    return 'Calls are off in Settings → Desktop App to protect your IP address.';
   }
   return proxied
     ? 'You are using a proxy, but calls use WebRTC, which connects directly and may reveal your IP address to call servers and participants.'

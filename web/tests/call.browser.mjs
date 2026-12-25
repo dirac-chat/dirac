@@ -707,7 +707,7 @@ const run = async (sessions) => {
   twin.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
   await twin.goto(`${baseOf(1)}/#/home/`);
   await voiceRow(twin).click(PATIENCE);
-  await twin.getByText('You are in a call in another window').waitFor(PATIENCE);
+  await twin.getByText('End the call in your other window before joining here.').waitFor(PATIENCE);
   assert.ok(await voiceJoin(twin).isDisabled(), 'Join is offered in the other tab');
   // Another device of the account joins this call too: the call view of the
   // tab not in it shows a card for each device.
@@ -725,7 +725,7 @@ const run = async (sessions) => {
         requestAnimationFrame(() => setTimeout(resolve, 0));
       })
   );
-  await twin.getByText('You are in a call in another window').waitFor(PATIENCE);
+  await twin.getByText('End the call in your other window before joining here.').waitFor(PATIENCE);
   assert.equal(launches, 0, 'the other tab launched Element Call');
   assert.equal(await twin.locator('iframe[title="Call Embed"]').count(), 0);
   assert.equal(await twin.getByText(/already in a call|Call failed/i).count(), 0);

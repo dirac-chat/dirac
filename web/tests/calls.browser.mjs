@@ -18,7 +18,7 @@ const ME = '@robin:example.org';
 const NOTICES = '!notices:example.org';
 const PIER = 'See you at the pier';
 const RAIN = 'Rain is due tonight';
-const EMPTY = 'Voice chat’s empty — Be the first to hop in!';
+const EMPTY = 'No one’s in the call yet.';
 const inHarbor = { at: `/home/${HARBOR}/` };
 const inDeck = { at: `/home/${DECK}/` };
 const inChat = { at: `/home/${ADA_CHAT}/` };
@@ -198,7 +198,7 @@ await callSuite((check) => {
 
     await view.page.getByRole('link', { name: /Voice Deck/ }).click();
     await view.sees(view.page.locator(`[data-call-member="${DOV}"]`), 'who is in the other call');
-    await view.sees(view.page.getByText('Already in another call — End the current call to join!'));
+    await view.sees(view.page.getByText('End your current call before joining this one.'));
     assert.equal(await view.button('Join').isDisabled(), true);
   });
 
@@ -370,8 +370,8 @@ await callSuite((check) => {
 
   check('sharing, the layout, reactions and settings', inHarbor, async (view, call) => {
     await call.start();
-    await view.button('Start Screenshare').first().click();
-    await view.sees(call.bar.getByRole('button', { name: 'Stop Screenshare' }));
+    await view.button('Share Screen').first().click();
+    await view.sees(call.bar.getByRole('button', { name: 'Stop Sharing Screen' }));
     const pick = async (name) => {
       await view.button('Call options').click();
       await view.choose(name);
@@ -387,8 +387,8 @@ await callSuite((check) => {
     await pick('Reactions');
     await pick('Settings');
     assert.deepEqual(await call.on(({ pressed }) => pressed), ['reactions', 'settings']);
-    await call.bar.getByRole('button', { name: 'Stop Screenshare' }).click();
-    await view.sees(view.button('Start Screenshare').first());
+    await call.bar.getByRole('button', { name: 'Stop Sharing Screen' }).click();
+    await view.sees(view.button('Share Screen').first());
   });
 
   check('a call with its chat beside it', inHarbor, async (view, call) => {
@@ -433,7 +433,7 @@ await callSuite((check) => {
     async (view, call) => {
       await view.sees(view.page.getByText('Asking your homeserver whether it supports calling…'));
       assert.equal(
-        await view.page.getByText('does not support calling', { exact: false }).count(),
+        await view.page.getByText('support starting calls', { exact: false }).count(),
         0
       );
       assert.equal(await view.button('Join').isDisabled(), true);
@@ -448,7 +448,7 @@ await callSuite((check) => {
     { ...inDeck, query: '?calls=none' },
     async (view, call) => {
       await view.sees(
-        view.page.getByText('Your homeserver does not support calling.', { exact: false })
+        view.page.getByText('Your homeserver doesn’t support starting calls.', { exact: false })
       );
       assert.equal(await view.button('Join').isDisabled(), true);
       await call.calls('inCall', DECK, [ADA]);
@@ -475,9 +475,7 @@ await callSuite((check) => {
   );
 
   check('a call in another window of the account', inDeck, async (view, call) => {
-    const elsewhere = view.page.getByText(
-      'You are in a call in another window — End it there to join here!'
-    );
+    const elsewhere = view.page.getByText('End the call in your other window before joining here.');
     // Known before: there is no way in.
     await call.calls('inCall', DECK, [`${ME}|MOCKDEVICE`], true);
     await view.sees(elsewhere);

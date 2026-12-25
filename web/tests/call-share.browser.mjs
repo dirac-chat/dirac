@@ -19,7 +19,7 @@ const shares = (page) =>
     const read = (id) =>
       Array.from(document.querySelectorAll(`#${id} button`))
         .map((b) => b.getAttribute('aria-label'))
-        .filter((label) => label === 'Start Screenshare' || label === 'Stop Screenshare');
+        .filter((label) => label === 'Share Screen' || label === 'Stop Sharing Screen');
     return { view: read('view'), status: read('status') };
   });
 
@@ -42,27 +42,27 @@ try {
   await page.evaluate(() => window.callShareHarness.mount(true));
   assert.deepEqual(
     await shares(page),
-    { view: ['Start Screenshare'], status: ['Start Screenshare'] },
+    { view: ['Share Screen'], status: ['Share Screen'] },
     'offered'
   );
-  await page.locator('#view button[aria-label="Start Screenshare"]').click();
+  await page.locator('#view button[aria-label="Share Screen"]').click();
   await settle(page);
   assert.equal(await page.evaluate(() => window.callShareHarness.frameKind()), 'primary');
   assert.deepEqual(
     await shares(page),
-    { view: ['Stop Screenshare'], status: ['Stop Screenshare'] },
+    { view: ['Stop Sharing Screen'], status: ['Stop Sharing Screen'] },
     'sharing'
   );
-  await page.locator('#status button[aria-label="Stop Screenshare"]').click();
+  await page.locator('#status button[aria-label="Stop Sharing Screen"]').click();
   await settle(page);
   assert.deepEqual(
     await shares(page),
-    { view: ['Start Screenshare'], status: ['Start Screenshare'] },
+    { view: ['Share Screen'], status: ['Share Screen'] },
     'stopped'
   );
 
   // Element Call's footer goes while sharing: Share goes from both, not left on Stop.
-  await page.locator('#view button[aria-label="Start Screenshare"]').click();
+  await page.locator('#view button[aria-label="Share Screen"]').click();
   await settle(page);
   await page.evaluate(() => window.callShareHarness.removeFooter());
   await settle(page);
@@ -70,7 +70,7 @@ try {
 
   // End while sharing, with Element Call slow to answer: Share goes at once from both.
   await page.evaluate(() => window.callShareHarness.mount(true));
-  await page.locator('#view button[aria-label="Start Screenshare"]').click();
+  await page.locator('#view button[aria-label="Share Screen"]').click();
   await settle(page);
   await page.locator('#view').getByRole('button', { name: 'End', exact: true }).click();
   await settle(page);
@@ -78,7 +78,7 @@ try {
 
   // The same from the status bar's End.
   await page.evaluate(() => window.callShareHarness.mount(true));
-  await page.locator('#status button[aria-label="Start Screenshare"]').click();
+  await page.locator('#status button[aria-label="Share Screen"]').click();
   await settle(page);
   await page.locator('#status').getByRole('button', { name: 'End', exact: true }).click();
   await settle(page);

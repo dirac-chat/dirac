@@ -201,7 +201,7 @@ const SCENES = [
       'Turn Off Microphone',
       'Turn Off Sound',
       'Start Camera',
-      'Start Screenshare',
+      'Share Screen',
       'Open Chat',
       'Call options',
       'End',
