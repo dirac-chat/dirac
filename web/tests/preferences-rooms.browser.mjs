@@ -889,13 +889,15 @@ check('Permissions: giving them up oneself is asked about', async (view) => {
   );
   await pick(at_, 'They start as', 'Members');
   await bar(settings).getByRole('button', { name: 'Apply' }).click();
-  await question(page).getByText('Only a higher role than yours could give that back.').waitFor();
+  await question(page)
+    .getByText('Only someone with a higher role can give you that permission back.')
+    .waitFor();
   assert.deepEqual(await unevenButtons(page), []);
   await question(page).getByRole('button', { name: 'Cancel' }).click();
   await question(page).waitFor({ state: 'detached' });
   assert.deepEqual(await setBy(page, LEVELS), []);
   await bar(settings).getByRole('button', { name: 'Apply' }).click();
-  await question(page).getByRole('button', { name: 'Apply all the same' }).click();
+  await question(page).getByRole('button', { name: 'Apply anyway' }).click();
   await question(page).waitFor({ state: 'detached' });
   assert.deepEqual(await state(page, SKY, LEVELS), { users_default: 0, state_default: 50 });
   await done();

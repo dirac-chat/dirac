@@ -188,13 +188,13 @@ export function PermissionsPage() {
       )}
       {asking && (
         <Question
-          title="Give up changing permissions?"
-          act="Apply all the same"
+          title="Give up the ability to change permissions?"
+          act="Apply anyway"
           doing={saving}
           onAct={apply}
           onClose={() => setAsking(false)}
         >
-          Only a higher role than yours could give that back.
+          Only someone with a higher role can give you that permission back.
         </Question>
       )}
     </>
