@@ -1182,7 +1182,7 @@ check('Account: a deletion this device could not note is finished from here', as
   await press('Delete account');
   await confirm();
   await window_
-    .getByText('Dirac could not note this (the disk is full)', { exact: false })
+    .getByText('Dirac couldn’t save the deletion confirmation (the disk is full)', { exact: false })
     .waitFor();
   await answers(page, { t: 'closed', recorded: true, removed: true });
   await press('Try again');

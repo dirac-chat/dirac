@@ -65,7 +65,7 @@ export function RemoveFailedText({
       <Text>{`Your homeserver deleted ${who}.`}</Text>
       <Text size="T300">
         {unrecorded
-          ? `Dirac could not note this${why}, so everything of the account is still on this device. Try again before you close Dirac: after that it only knows that it asked.`
+          ? `Dirac couldn’t save the deletion confirmation${why}. Your data is still on this device. Try again before closing Dirac. After a restart, Dirac won’t know whether the account was deleted.`
           : `Dirac could not finish removing it from this device${why}. It tries again when it starts.`}
       </Text>
     </Box>
