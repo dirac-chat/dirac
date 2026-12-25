@@ -235,7 +235,11 @@ const inCall = async (refused, act) => {
         })
     );
   /** A key pressed in the call itself, which has shortcuts of its own. */
-  const key = (name) => frameOf(page).locator('body').press(name, PATIENCE);
+  const key = async (name) => {
+    await page.locator('iframe[title="Call Embed"]').focus(PATIENCE);
+    await frameOf(page).evaluate(() => window.focus());
+    await page.keyboard.press(name);
+  };
   const notice = page.getByTestId('refused-devices');
   /** The user is told `text`, or nothing. */
   const tells = async (text) => {
