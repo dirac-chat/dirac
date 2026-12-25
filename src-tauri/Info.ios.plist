@@ -11,7 +11,7 @@
 	  size the user chooses on an iPad.
 	-->
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Dirac adds a picture to your photos when you save it there.</string>
+	<string>Dirac saves pictures you choose from chats to your Photos library.</string>
 	<!-- A push lets the app run for a moment, to tidy what it showed. -->
 	<key>UIBackgroundModes</key>
 	<array>

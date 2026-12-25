@@ -20,7 +20,7 @@
 	  moment it asks.
 	-->
 	<key>NSCameraUsageDescription</key>
-	<string>Dirac uses the camera for video calls, and to scan the QR code another device shows when you verify it.</string>
+	<string>Dirac uses the camera for video calls and to scan QR codes for sign-in and verification.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dirac uses the microphone for calls.</string>
 </dict>

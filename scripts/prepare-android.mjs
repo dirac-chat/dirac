@@ -684,13 +684,13 @@ class CapturePermissions(private val activity: AppCompatActivity) {
       !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !activity.hasWindowFocus()) return
     if (blocked.isNotEmpty()) {
       val media = when {
-        blocked.size > 1 -> "The microphone and camera for Dirac are"
-        blocked.single() == Manifest.permission.CAMERA -> "The camera for Dirac is"
-        else -> "The microphone for Dirac is"
+        blocked.size > 1 -> "the microphone and camera"
+        blocked.single() == Manifest.permission.CAMERA -> "the camera"
+        else -> "the microphone"
       }
       blocked = emptyList()
       settingsDialog = AlertDialog.Builder(activity)
-        .setMessage("$media turned off in Android's settings.")
+        .setMessage("Android settings block Dirac’s access to $media.")
         .setPositiveButton("Open Settings") { _, _ ->
           activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
         }
