@@ -2299,8 +2299,7 @@ mod tests {
         let service = |name: &str| json!({ "type": "livekit", "livekit_service_url": name });
         let both = json!([service("https://one.org"), service("https://two.org")]);
         for key in ["transports", "rtc_transports"] {
-            let well_known = vec![service("https://one.org")];
-            let found = offered(Ok(json!({ (key): both })), well_known).unwrap();
+            let found = offered(Ok(json!({ (key): both })), Vec::new()).unwrap();
             assert_eq!(json!(found.transports), both, "{key}");
         }
     }
