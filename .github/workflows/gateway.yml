@@ -26,13 +26,14 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: node --test gateway/push.dirac.chat/*.test.mjs
-      - name: Dry-run the Worker with a fixture secret
+      - name: Dry-run the Worker with fixture secrets
         working-directory: gateway/push.dirac.chat
         run: |
           set -o pipefail
-          printf '%s\n' '{"FCM_SERVICE_ACCOUNT_JSON":"{}"}' > "$RUNNER_TEMP/dirac-push-fixture.json"
+          printf '%s\n' '{"FCM_SERVICE_ACCOUNT_JSON":"{}","APNS_KEY_JSON":"{}"}' > "$RUNNER_TEMP/dirac-push-fixture.json"
           npx --yes wrangler@4.146.0 deploy --dry-run --secrets-file "$RUNNER_TEMP/dirac-push-fixture.json" | tee "$RUNNER_TEMP/dirac-push-dry-run.log"
           grep -F 'env.FCM_SERVICE_ACCOUNT_JSON' "$RUNNER_TEMP/dirac-push-dry-run.log"
+          grep -F 'env.APNS_KEY_JSON' "$RUNNER_TEMP/dirac-push-dry-run.log"
           grep -F 'env.ADDRESS_LIMITER' "$RUNNER_TEMP/dirac-push-dry-run.log"
           grep -F 'env.PUSHKEY_LIMITER' "$RUNNER_TEMP/dirac-push-dry-run.log"
           grep -F 'env.WAKE_ADDRESS_LIMITER' "$RUNNER_TEMP/dirac-push-dry-run.log"
@@ -52,10 +53,21 @@ jobs:
       - name: Prepare Worker secret
         env:
           FCM_SERVICE_ACCOUNT_JSON: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
+          APNS_KEY: ${{ secrets.APNS_KEY }}
+          APNS_KEY_ID: ${{ secrets.APNS_KEY_ID }}
+          APNS_TEAM_ID: ${{ secrets.APNS_TEAM_ID }}
         run: |
           test -n "$FCM_SERVICE_ACCOUNT_JSON" || { echo "::error::The repository secret FCM_SERVICE_ACCOUNT_JSON is missing or empty, so the push gateway was not deployed. gateway/README.md says how to create it."; exit 1; }
           umask 077
-          jq -cn '{FCM_SERVICE_ACCOUNT_JSON: env.FCM_SERVICE_ACCOUNT_JSON}' > "$RUNNER_TEMP/dirac-push-secrets.json"
+          # Apple's part is there once all three of its secrets are.
+          if [ -n "$APNS_KEY" ] && [ -n "$APNS_KEY_ID" ] && [ -n "$APNS_TEAM_ID" ]; then
+            jq -cn '{FCM_SERVICE_ACCOUNT_JSON: env.FCM_SERVICE_ACCOUNT_JSON,
+              APNS_KEY_JSON: ({key_id: env.APNS_KEY_ID, team_id: env.APNS_TEAM_ID, private_key: env.APNS_KEY} | tojson)}' > "$RUNNER_TEMP/dirac-push-secrets.json"
+          elif [ -z "$APNS_KEY$APNS_KEY_ID$APNS_TEAM_ID" ]; then
+            jq -cn '{FCM_SERVICE_ACCOUNT_JSON: env.FCM_SERVICE_ACCOUNT_JSON}' > "$RUNNER_TEMP/dirac-push-secrets.json"
+          else
+            echo "::error::Only some of the repository secrets APNS_KEY, APNS_KEY_ID and APNS_TEAM_ID are set, so the push gateway was not deployed. gateway/README.md says how to create them."; exit 1
+          fi
       # The edge rules need a token permission the deployment itself does not.
       # Without it the Worker is still deployed, and the run says what is missing.
       - name: Apply the push gateway edge rules

@@ -553,9 +553,9 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
   assert.deepEqual([...gatewayJobs.keys()], ['test', 'deploy']);
   const testJob = gatewayJobs.get('test');
   assert.doesNotMatch(testJob, /secrets\./);
-  const dryRun = shellStep(testJob, 'Dry-run the Worker with a fixture secret');
+  const dryRun = shellStep(testJob, 'Dry-run the Worker with fixture secrets');
   assert.ok(dryRun.includes('npx --yes wrangler@4.146.0 deploy --dry-run --secrets-file'));
-  for (const binding of ['FCM_SERVICE_ACCOUNT_JSON', 'ADDRESS_LIMITER', 'PUSHKEY_LIMITER']) {
+  for (const binding of ['FCM_SERVICE_ACCOUNT_JSON', 'APNS_KEY_JSON', 'ADDRESS_LIMITER', 'PUSHKEY_LIMITER']) {
     assert.ok(dryRun.includes(`grep -F 'env.${binding}' "$RUNNER_TEMP/dirac-push-dry-run.log"`), binding);
   }
   const deploy = gatewayJobs.get('deploy');
@@ -578,6 +578,31 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
   assert.ok(note > edge && note < deploy.indexOf('uses: cloudflare/wrangler-action@'));
   assert.equal(deploy.match(/continue-on-error/g).length, 1);
   assert.match(deploy, /name: Remove temporary Worker secret\n        if: always\(\)\n        run: rm -f "\$RUNNER_TEMP\/dirac-push-secrets\.json"\n/);
+});
+
+test('the push gateway gets Apple’s key only whole, and Android needs none of it', (t) => {
+  const step = shellStep(jobs(workflow('gateway')).get('deploy'), 'Prepare Worker secret');
+  const prepare = (apple) => {
+    const cwd = scratch(t);
+    const run = spawnSync('bash', ['-e', '-c', step], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, RUNNER_TEMP: cwd, FCM_SERVICE_ACCOUNT_JSON: '{"a":1}', APNS_KEY: '', APNS_KEY_ID: '', APNS_TEAM_ID: '', ...apple },
+    });
+    const file = join(cwd, 'dirac-push-secrets.json');
+    return { status: run.status, said: run.stdout, secrets: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined };
+  };
+  assert.deepEqual(prepare({}).secrets, { FCM_SERVICE_ACCOUNT_JSON: '{"a":1}' });
+  const key = '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n';
+  const whole = { APNS_KEY: key, APNS_KEY_ID: 'KEY1234567', APNS_TEAM_ID: 'TEAM123456' };
+  const { secrets } = prepare(whole);
+  assert.deepEqual(JSON.parse(secrets.APNS_KEY_JSON), { key_id: 'KEY1234567', team_id: 'TEAM123456', private_key: key });
+  assert.equal(secrets.FCM_SERVICE_ACCOUNT_JSON, '{"a":1}');
+  for (const name of Object.keys(whole)) {
+    const partial = prepare({ ...whole, [name]: '' });
+    assert.equal(partial.status, 1, name);
+    assert.match(partial.said, /^::error::Only some of/);
+    assert.equal(partial.secrets, undefined);
+  }
 });
 
 // A step of the desktop job with its name or its action.

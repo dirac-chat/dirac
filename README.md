@@ -158,7 +158,7 @@ Tests: `npm test` for the tooling in `scripts/` and the push gateway in `gateway
 - Web client details, self-hosting, browser suites and performance tooling: [web/README.md](web/README.md)
 - The backend, its protocol and its live tests: [backend/README.md](backend/README.md)
 - Android builds: [docs/android.md](docs/android.md)
-- The push gateway for Android notifications: [gateway/README.md](gateway/README.md)
+- The push gateway for notifications on Android and iOS: [gateway/README.md](gateway/README.md)
 - Release procedure: [AGENTS.md](AGENTS.md)
 
 ## Documentation

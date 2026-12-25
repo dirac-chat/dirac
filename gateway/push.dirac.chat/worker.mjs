@@ -1,3 +1,4 @@
+import { appleMessage, createAppleClient, isAppleApp, isAppleDevice } from './apns.mjs';
 import { createFcmClient } from './fcm.mjs';
 
 const path = '/_matrix/push/v1/notify';
@@ -57,7 +58,7 @@ function isText(value, maxLength) {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= maxLength;
 }
 
-function prepareMessages(notification) {
+async function prepareMessages(notification, now) {
   const { devices, event_id, room_id, counts, prio, wake } = notification ?? {};
   if (!Array.isArray(devices) || devices.length > maxDevices) return null;
   if (counts !== undefined && (!counts || typeof counts !== 'object' || Array.isArray(counts))) {
@@ -88,13 +89,20 @@ function prepareMessages(notification) {
     const token = device?.pushkey;
     if (typeof token !== 'string') continue;
     const tag = device.data?.tag;
-    if (!appIds.has(device.app_id) || !isText(tag, 256) ||
+    const apple = isAppleApp(device.app_id);
+    if (!(apple ? isAppleDevice(device) : appIds.has(device.app_id)) || !isText(tag, 256) ||
         !isText(token, 512) || utf8.encode(token).byteLength > 512) {
       rejected.add(token);
       continue;
     }
     validPushkeys.add(token);
     if (!shouldSend) continue;
+    if (apple) {
+      const push = { tag, room_id, event_id, unread, wake, low: prio === 'low' };
+      const message = await appleMessage(device, push, Math.floor(now() / 1000));
+      if (message) messages.push(message);
+      continue;
+    }
 
     // A future version can carry ciphertext under the same payload key.
     const payload = JSON.stringify({ tag, room_id, event_id, unread, wake });
@@ -127,6 +135,7 @@ export function createWorker({
   log = (event) => console.warn(event),
 } = {}) {
   const fcm = createFcmClient(fetcher, now);
+  const apns = createAppleClient(fetcher, now, log);
   return {
     async fetch(request, env) {
       if (new URL(request.url).pathname !== path) return reply(404, {});
@@ -143,7 +152,7 @@ export function createWorker({
       try {
         const { body, status } = await readJson(request);
         if (status) return reply(status, {});
-        prepared = prepareMessages(body?.notification);
+        prepared = await prepareMessages(body?.notification, now);
       } catch {
         return reply(400, {});
       }
@@ -171,26 +180,31 @@ export function createWorker({
       } else if (verdicts.includes(false)) return tooMany();
 
       let access;
-      try {
-        access = await fcm.getAccess(env.FCM_SERVICE_ACCOUNT_JSON);
-      } catch {
-        // There have been no sends, so a homeserver retry is safe.
-        return reply(502, {});
+      if (messages.some(({ service }) => service !== 'apns')) {
+        try {
+          access = await fcm.getAccess(env.FCM_SERVICE_ACCOUNT_JSON);
+        } catch {
+          // There have been no sends, so a homeserver retry is safe.
+          return reply(502, {});
+        }
       }
+      const send = (message) => (message.service === 'apns'
+        ? apns.send(env.APNS_KEY_JSON, message)
+        : fcm.send(access, message));
 
       let delivered = 0;
       let transientFailures = 0;
       for (let offset = 0; offset < messages.length; offset += concurrentSends) {
         const batch = messages.slice(offset, offset + concurrentSends);
         const outcomes = await Promise.all(batch.map(async (message) => {
-          const outcome = await fcm.send(access, message);
+          const outcome = await send(message);
           if (outcome !== 'transient') return outcome;
           await pause(retryDelayMs);
-          return fcm.send(access, message);
+          return send(message);
         }));
         for (const [index, outcome] of outcomes.entries()) {
           if (outcome === 'delivered') delivered += 1;
-          if (outcome === 'transient') transientFailures += 1;
+          if (outcome === 'transient' || outcome === 'refused') transientFailures += 1;
           if (outcome === 'unregistered') rejected.add(batch[index].token);
         }
       }

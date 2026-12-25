@@ -1,6 +1,8 @@
 # Push gateway
 
-`push.dirac.chat` is the Matrix push gateway for the Android app. It is a Cloudflare Worker (`push.dirac.chat/`) that takes push notifications from homeservers at `POST /_matrix/push/v1/notify` and hands them to Firebase Cloud Messaging (FCM), which wakes the app. Both Android app IDs, `chat.dirac` and `chat.dirac.dev`, use the same Firebase project and the same gateway.
+`push.dirac.chat` is the Matrix push gateway for the Android app and for the iPhone and iPad app. It is a Cloudflare Worker (`push.dirac.chat/`) that takes push notifications from homeservers at `POST /_matrix/push/v1/notify` and hands them to Firebase Cloud Messaging (FCM), which wakes the Android app, or to Apple's push service (APNs), which shows them on an iPhone or iPad. The pusher's `app_id` says which: `chat.dirac` and `chat.dirac.dev` are the Android app and its test builds, `chat.dirac.ios` and `chat.dirac.dev.ios` those on iOS.
+
+What follows is about Android where it names FCM; [iPhone and iPad](#iphone-and-ipad) says what differs there.
 
 ## What it forwards
 
@@ -13,6 +15,30 @@ What such a call tells the gateway beyond a homeserver's push is the address it 
 The gateway cannot tell who makes the call, and nothing depends on it: the push shows nothing by itself. The phone takes only the tag from it, drops it if no account of its own has that tag (about 120 random bits), and otherwise asks its own homeserver. It notifies only of a request the homeserver then hands it from another device of the same account. Someone who learned both a device token and the tag could make the phone look, a few times a minute (below), and show nothing.
 
 A push waits in FCM for up to 24 hours for an offline phone. A homeserver also pushes the unread count alone when it changes, which happens when a room is read on another device. The app then takes down the notifications of what was read; the push names no room, so the app asks the homeserver itself. With a count of zero it closes everything but what it finds unread. Such a push goes out with normal priority, which Android may hold back while the phone sleeps, and replaces an earlier one of the account that still waits. Synapse and Tuwunel send these pushes, Continuwuity does not; there the app looks when the next message's push wakes it. If FCM fails transiently (a network error, a timeout, a quota error or an HTTP 5xx), the Worker tries that device once more after one second. A request can list up to 24 devices, so the OAuth call and two attempts per device stay within the Workers Free subrequest limit.
+
+## iPhone and iPad
+
+iOS lets no app wait for messages by itself, and an app that was not running need not be started for a push. So Apple's service gets a notification that iOS shows on its own:
+
+- The alert is the key of a text that is part of the app (`loc-key`), never what a message says. With it go the number for the app's icon, the account tag, the room ID and the event ID, which open the right room when it is tapped; the room ID also groups the notifications. The sender, the names of the room and the account and the message body are dropped, as on Android, so nothing in it says who wrote.
+- Each push also lets the app run for a moment in the background (`content-available`), where iOS allows it: to fetch what is new, and to take down the notifications of what was read elsewhere. iOS allows that a few times an hour, and never for an app the user swiped away.
+- A message of `prio: low` comes without a sound.
+- A count alone sets the number on the icon and shows nothing. Apple keeps only the latest push for a device that is offline. A changed count is therefore not kept, or it could take the place of a message; that everything was read is kept for 24 hours, like a message.
+- A homeserver knows only its own account's count. An app with several accounts sets `badge: false` in its pushers' `data`; its pushes then carry no number for the icon, and the app sets the sum when it runs.
+- A verification request wakes the app silently. iOS may put that off, or leave it out.
+- The same event sent twice replaces its notification (`apns-collapse-id`, a hash).
+
+A token of an app signed for development belongs to Apple's sandbox. Such an app sets `environment: "sandbox"` in its pusher's `data`; anything else is Apple's production service.
+
+The gateway signs its requests with a key of the developer account (a `.p8` file) and makes a new token of it every half hour. Without that key it serves Android as ever, and answers 502 for an iPhone. What Apple says decides the answer to the homeserver:
+
+| Apple | Gateway |
+| --- | --- |
+| The token is gone, or is not this app's or this environment's (`Unregistered`, `ExpiredToken`, `BadDeviceToken`, `DeviceTokenNotForTopic`) | Listed in `rejected`, so that the homeserver removes the pusher. The app sets it again when it next starts. |
+| Too many requests, an error of its own, or no answer | Tried once more after a second, then HTTP 502. |
+| The gateway itself is refused: its key, its topic, or how it asks | HTTP 502 at once, and one log event, so that the homeserver keeps the push until this is mended. |
+
+Apple's service speaks only HTTP/2. A deployed Worker's requests use it where the other side offers it, says Cloudflare; its local runtime (`wrangler dev`) does not, so there every push to an iPhone fails. The first deployment with the key has to show that it works.
 
 ## What it answers the homeserver
 
@@ -30,9 +56,9 @@ Error answers always have the body `{}`.
 
 ## What it logs
 
-The Worker writes one log event, `matrix_push_partial_delivery`, when some sends of a request were delivered and others failed transiently. It holds two counts and nothing else. Workers Logs collects it; invocation logs and traces are off, and the Worker has no `workers.dev` address or preview URLs.
+The Worker writes two log events. `matrix_push_partial_delivery` comes when some sends of a request were delivered and others failed transiently; it holds two counts and nothing else. `apns_refused` comes when Apple refuses the gateway itself, or its key is missing or unusable; it holds the HTTP status and the one word Apple gives as the reason. Workers Logs collects it; invocation logs and traces are off, and the Worker has no `workers.dev` address or preview URLs.
 
-The Worker never logs a request or notification body, a device token, an account tag, a room or event ID, an FCM answer or the service account. Cloudflare itself keeps request metadata (time, path, status, client address) as it does for any site it serves.
+The Worker never logs a request or notification body, a device token, an account tag, a room or event ID, any other part of an answer, the service account or Apple's key. Cloudflare itself keeps request metadata (time, path, status, client address) as it does for any site it serves.
 
 ## Protection against floods
 
@@ -73,14 +99,22 @@ Requests these rules block never reach the Worker and do not count against its d
 
 ## Deployment
 
-The Push gateway workflow (`.github/workflows/gateway.yml`) runs the tests and a Wrangler dry run with a fixture secret, which also checks that the rate limiters are bound, on every pull request and push to `master` that touches `gateway/`. On `master` it then applies the edge rules where the token allows it and deploys the Worker. A pull request never deploys and never sees a secret.
+The Push gateway workflow (`.github/workflows/gateway.yml`) runs the tests and a Wrangler dry run with fixture secrets, which also checks that the rate limiters are bound, on every pull request and push to `master` that touches `gateway/`. On `master` it then applies the edge rules where the token allows it and deploys the Worker. A pull request never deploys and never sees a secret.
 
-Run the tests locally with `node --test gateway/push.dirac.chat/*.test.mjs` (they are also part of `npm test`). They use fake OAuth, FCM and Cloudflare services.
+Run the tests locally with `node --test gateway/push.dirac.chat/*.test.mjs` (they are also part of `npm test`). They use fake OAuth, FCM, Apple and Cloudflare services. `node scripts/test-push-gateway.mjs` runs the Worker itself on this machine, with a stand-in for Apple's service that speaks HTTP/2 and refuses what Apple's documents say it refuses. A homeserver can push to it, and `/captures` lists what Apple would have delivered.
 
 ## Secrets
 
-The deployment uses three repository secrets:
+The deployment needs three repository secrets:
 
 - `CLOUDFLARE_API_TOKEN`: the token needs Workers Scripts Edit and Workers Routes Edit for the Worker and its custom domain. The edge rules also need Zone Read and Zone WAF Edit on `dirac.chat`; if Cloudflare refuses them, the run's error names the missing permission and the Worker is deployed without them.
 - `CLOUDFLARE_ACCOUNT_ID`.
 - `FCM_SERVICE_ACCOUNT_JSON`: the key of a dedicated service account for the gateway. Enable the Firebase Cloud Messaging API (v1) in the Android app's Firebase project, create a service account that has only the Firebase Cloud Messaging API Admin role (`roles/firebasecloudmessaging.admin`, which includes `cloudmessaging.messages.create`), and store a JSON key for that account. Keep the project's default Firebase Admin SDK key out of the workflow: it has admin rights over the whole project. The workflow installs the key as an encrypted Worker secret of the same name. Until this secret exists, the deploy job fails with an error saying so.
+
+Pushes to iPhones and iPads need three more, all of them or none. With only some of them the deploy job fails:
+
+- `APNS_KEY`: the text of the `.p8` file. Create the key in the company's Apple developer account under Certificates, Identifiers & Profiles > Keys, with the Apple Push Notifications service (APNs) for both the sandbox and production. Apple offers the file once.
+- `APNS_KEY_ID`: the key's ID, ten characters.
+- `APNS_TEAM_ID`: the ID of the developer account's team, ten characters.
+
+The workflow installs them together as the encrypted Worker secret `APNS_KEY_JSON`. Removing them from the repository does not take the key off the Worker: `wrangler secret delete APNS_KEY_JSON` does, and revoking the key in the developer account ends it for good.
