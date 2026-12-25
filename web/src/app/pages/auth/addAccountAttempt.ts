@@ -421,7 +421,9 @@ export const settleClaims = (backend: AppBackend): void => {
     const slot = key.slice('pending:'.length);
     const summary = backend.accounts.all().find((each) => each.slot === slot);
     if (!summary) {
-      if (!claim.page || now - claim.at > LISTING_PATIENCE_MS) writeClaim(key, undefined);
+      // One just begun may not be listed yet.
+      const mayCome = claim.page || claim.state === 'open';
+      if (!mayCome || now - claim.at > LISTING_PATIENCE_MS) writeClaim(key, undefined);
       return;
     }
     if (claim.state === 'blank') {

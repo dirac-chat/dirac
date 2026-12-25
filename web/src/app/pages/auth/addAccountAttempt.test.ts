@@ -318,6 +318,26 @@ test('no claim, whatever it says, signs out a session it did not record as its o
   assert.ok(accounts.has('@late:example.org'));
 });
 
+test('the claim of an attempt just begun stays while the list does not name its slot yet', async () => {
+  stored.clear();
+  const { backend, accounts } = fakeBackend();
+  const key = await new AddAccountAttempt(backend).slot();
+  accounts.delete(key);
+  settleClaims(backend);
+  assert.ok(isClaimed(key));
+  // Past the time a list may take, the slot is gone.
+  const claims = JSON.parse(stored.get('dirac.addAccountClaims') ?? '{}');
+  claims[key].at = Date.now() - 11_000;
+  stored.set('dirac.addAccountClaims', JSON.stringify(claims));
+  settleClaims(backend);
+  assert.equal(isClaimed(key), false);
+  // A canceled one goes at once.
+  claims[key] = { state: 'canceled', at: Date.now() };
+  stored.set('dirac.addAccountClaims', JSON.stringify(claims));
+  settleClaims(backend);
+  assert.equal(stored.size, 0);
+});
+
 test('a sign-on returns only to the attempt that waits for it, in time', async () => {
   stored.clear();
   const { backend } = fakeBackend();
