@@ -43,7 +43,9 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
 
     const handleHour = (hour: number) =>
       handleClock(hour24Clock ? hour : hour12to24(hour, selectedPM), selectedMinute);
-    const handleMinute = (minute: number) => handleClock(hour24, minute);
+    // Within the hour, also in one that the clock shows twice.
+    const handleMinute = (minute: number) =>
+      handleSubmit(value + minutesToMs(minute - selectedMinute));
     const handlePeriod = (pm: boolean) => handleClock(hour12to24(selectedHour, pm), selectedMinute);
 
     const minHour24 = inZone(min, zone).hour();

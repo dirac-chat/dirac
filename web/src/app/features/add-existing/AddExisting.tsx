@@ -118,6 +118,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
     count: items.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 32,
+    getItemKey: (index) => items[index],
     overscan: 5,
   });
   const vItems = virtualizer.getVirtualItems();

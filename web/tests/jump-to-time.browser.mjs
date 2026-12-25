@@ -280,6 +280,17 @@ await mainViewSuite((check) => {
     await says(view, '15:00', '9 Mar 2031');
   });
 
+  const twice = { ...pacific, now: Date.UTC(2031, 10, 2, 9, 30, 0) };
+  check('a minute stays in its hour where the clock shows that twice', twice, async (view) => {
+    await open(view);
+    await says(view, '01:30', '2 Nov 2031');
+    await opener(view, 'Time').click();
+    await pick(view, 'Minutes', '10');
+    await says(view, '01:10', '2 Nov 2031');
+    await closePicker(view, 'Hour');
+    await goes(view, Date.UTC(2031, 10, 2, 9, 10));
+  });
+
   check('it is worked with the keyboard', old, async (view) => {
     const { page } = view;
     const focused = () => page.evaluate(() => document.activeElement?.textContent ?? '');
