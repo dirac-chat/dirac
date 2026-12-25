@@ -210,7 +210,10 @@ export class WebTransport implements Transport {
   /** Workers that rest before they are tried again, with why they are not there. */
   private readonly resting = new Map<string, string>();
 
-  /** Accounts whose worker was gone, by slot, and until when their start is not the user's. */
+  /**
+   * Accounts whose worker was gone, by slot, and until when their start is
+   * not the user's: past the longest rest, or until it is through.
+   */
   private readonly anew = new Map<string, number>();
 
   /** Those of them whose new worker has reported that it starts the account. */
@@ -1039,7 +1042,10 @@ export class WebTransport implements Transport {
     );
     diagnostics.note('worker-gone', { hub: worker === HUB, lately: lately.length });
     if (lately.length === 0) this.rests.delete(worker);
-    if (worker !== HUB) this.anew.set(worker.slice(ACCOUNT_PREFIX.length), Infinity);
+    if (worker !== HUB) {
+      const until = Date.now() + REST_MAX_MS + RESTARTS_WITHIN_MS;
+      this.anew.set(worker.slice(ACCOUNT_PREFIX.length), until);
+    }
     // A renewal it had under way went with it; one that lives says so again.
     this.keepRenewing(worker, false);
     if (lately.length < RESTARTS) {

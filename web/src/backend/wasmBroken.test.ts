@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { wasmBroken } from './wasmBroken';
+import { wasmBroken, wasmTrapped } from './wasmBroken';
 
 const HEAD = [0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0];
 const run = (bytes: number[], imports?: WebAssembly.Imports): unknown => {
@@ -17,10 +17,12 @@ test('a trap, a stack that ran out and an exception that went through break the 
   const trap = run([3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 5, 1, 3, 0, 0, 11]);
   assert.ok(trap instanceof WebAssembly.RuntimeError);
   assert.equal(wasmBroken(trap), true);
+  assert.equal(wasmTrapped(trap), true);
 
   const endless = run([3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 6, 1, 4, 0, 16, 0, 11]);
   assert.equal(endless instanceof WebAssembly.RuntimeError, false);
   assert.equal(wasmBroken(endless), true);
+  assert.equal(wasmTrapped(endless), true);
 
   const thrown = new Error('from an import');
   const through = run(
@@ -35,6 +37,8 @@ test('a trap, a stack that ran out and an exception that went through break the 
   );
   assert.equal((through as Error).message, thrown.message);
   assert.equal(wasmBroken(through), true);
+  // A promise rejected with it says nothing of the backend.
+  assert.equal(wasmTrapped(through), false);
 });
 
 test('as Firefox and Safari report them', () => {

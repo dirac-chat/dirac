@@ -1067,6 +1067,15 @@ test('an account whose worker is gone starts by itself until its new worker is t
   transport.close();
 });
 
+test('a start that is never reported does not hide a later one of the user’s', (t) => {
+  const { transport } = spent(t);
+  t.mock.timers.tick(39 * 60_000);
+  assert.equal(transport.startsAnew('one'), true);
+  t.mock.timers.tick(60_000);
+  assert.equal(transport.startsAnew('one'), false);
+  transport.close();
+});
+
 test('the user’s Try Again ends the rest of a worker', (t) => {
   const { transport, ends } = spent(t);
   const made = () => FakeSharedWorker.made.get('dirac-account-one');

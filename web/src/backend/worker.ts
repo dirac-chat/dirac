@@ -24,7 +24,7 @@ import {
   type VersionMessage,
   type WorkerControl,
 } from './workerControl';
-import { wasmBroken } from './wasmBroken';
+import { wasmBroken, wasmTrapped } from './wasmBroken';
 import { WorkerTabs } from './workerTabs';
 import { WorkerYield, letOlderWorkerStop } from './workerYield';
 
@@ -210,7 +210,7 @@ scope.addEventListener('error', (event) => {
   if (wasmBroken((event as ErrorEvent).error)) endBroken();
 });
 scope.addEventListener('unhandledrejection', (event) => {
-  if (wasmBroken((event as PromiseRejectionEvent).reason)) endBroken();
+  if (wasmTrapped((event as PromiseRejectionEvent).reason)) endBroken();
 });
 
 /** Gives the lock up, once the backend has let go of its stores. */
