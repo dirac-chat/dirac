@@ -200,16 +200,16 @@ try {
           .sort((a, b) => a.top - b.top)
           .map(({ id }) => id)
       );
-  const scrollListTop = () =>
-    list.evaluate((content) => {
-      const scroll = /** @type {HTMLElement} */ (content.parentElement);
-      scroll.scrollTop = 0;
-    });
+  // Its header at the top: only the rows near the list's window are drawn.
+  const scrollToSection = (categoryId) =>
+    page
+      .locator(`[data-category-id="${categoryId}"]`)
+      .evaluate((header) => header.scrollIntoView({ block: 'start' }));
 
   // A room renamed on another device takes its new place in Rooms.
   const renamed = listRooms[ROOMS - 1];
   await me.setState(renamed, 'm.room.name', '', { name: 'Aaaa Aardvark' });
-  await scrollListTop();
+  await scrollToSection('home|room');
   await eventually(async () => (await sectionOrder('home|room'))[0] === renamed, PATIENCE).catch(
     async () => {
       throw new Error(`the renamed room stayed in its place: ${await sectionOrder('home|room')}`);
@@ -219,7 +219,7 @@ try {
   // A chat with new activity moves to the top of People.
   const quiet = pals[0];
   await me.send(quiet, 'back again');
-  await scrollListTop();
+  await scrollToSection('direct|direct');
   await eventually(async () => (await sectionOrder('direct|direct'))[0] === quiet, PATIENCE).catch(
     async () => {
       throw new Error(`the active chat did not move up: ${await sectionOrder('direct|direct')}`);
