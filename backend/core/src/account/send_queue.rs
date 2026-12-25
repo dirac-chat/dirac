@@ -1330,8 +1330,9 @@ enum Restart {
     Sooner,
 }
 
-/// How long after it was heard of what waited is sent to the homeserver.
-const HEARD_FOR: Duration = Duration::from_millis(300);
+/// How long after a send was cut it goes again where nothing else was: no
+/// sync's answer is waited for then, which else sets the pace.
+const CUT_ALONE: Duration = Duration::from_millis(300);
 
 /// The restarts of a room's queue before their pause was over, since
 /// something last went out: a connection that comes and goes every few
@@ -1343,8 +1344,15 @@ struct Sooner {
     times: u32,
 }
 
-/// The least time between two such restarts, doubled with each up to
-/// [`SOONER_AT_MOST`].
+/// How many such restarts there may be one right after the other, each once
+/// the homeserver was heard of again: a device that changes its network often
+/// loses more than one, as its old connections go and the new ones come. A
+/// browser sends a request once; elsewhere the transport itself sends it
+/// again a few times before it fails.
+const SOONER_IN_A_ROW: u32 = if cfg!(target_family = "wasm") { 3 } else { 1 };
+
+/// The least time between two such restarts after those, doubled with each up
+/// to [`SOONER_AT_MOST`].
 const SOONER_EVERY: Duration = Duration::from_secs(15);
 const SOONER_AT_MOST: Duration = Duration::from_secs(120);
 
@@ -1357,9 +1365,13 @@ impl Sooner {
         }
     }
 
-    /// Whether there may be another by now.
-    fn may(&self) -> bool {
-        let every = SOONER_EVERY * (1 << (self.times - 1).min(8));
+    /// Whether there may be another by now, where there may be `in_a_row`
+    /// one right after the other.
+    fn may(&self, in_a_row: u32) -> bool {
+        let Some(more) = self.times.checked_sub(in_a_row) else {
+            return true;
+        };
+        let every = SOONER_EVERY * (1 << more.min(8));
         self.last.elapsed() >= every.min(SOONER_AT_MOST)
     }
 }
@@ -1687,7 +1699,10 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                                     | SendWaitReason::EncryptionCheck
                                     | SendWaitReason::Unknown
                             );
-                        let heard = network && sooner.get(&room_id).is_none_or(Sooner::may);
+                        let heard = network
+                            && sooner
+                                .get(&room_id)
+                                .is_none_or(|sooner| sooner.may(SOONER_IN_A_ROW));
                         let answer = active.client.next_sync_response();
                         let least = match &room {
                             Some(room) => restart_after(&active, room, Duration::ZERO),
@@ -1702,10 +1717,13 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                             if !heard {
                                 return std::future::pending().await;
                             }
-                            if !back {
+                            if back {
+                                sleep(least.max(CUT_ALONE)).await;
+                            } else {
+                                // Told once what the answer brought is taken in.
                                 answer.await;
+                                sleep(least).await;
                             }
-                            sleep(least.max(HEARD_FOR)).await;
                         };
                         *count = count.saturating_add(1);
                         // One that failed by itself lets the messages behind
@@ -1827,6 +1845,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 if restart == Some(Restart::Sooner) {
                     let before = sooner.get(&room_id).copied();
                     sooner.insert(room_id.clone(), Sooner::again(before));
+                    // The homeserver was there again: the pause does not grow
+                    // for it, as it does while the homeserver stays away.
+                    if let Some(count) = failures.get_mut(&room_id) {
+                        *count = count.saturating_sub(1);
+                    }
                 }
                 if restart.is_some()
                     && let Some(room) = active.client.get_room(&room_id)
@@ -3215,13 +3238,20 @@ mod tests {
             last: Instant::now() - Duration::from_secs(seconds),
             times,
         };
-        assert!(!Sooner::again(None).may());
-        assert!(!ago(14, 1).may());
-        assert!(ago(15, 1).may());
-        assert!(!ago(29, 2).may());
-        assert!(ago(30, 2).may());
-        assert!(!ago(119, 40).may());
-        assert!(ago(120, 40).may(), "still soon on a long flight");
+        assert!(!Sooner::again(None).may(1));
+        assert!(!ago(14, 1).may(1));
+        assert!(ago(15, 1).may(1));
+        assert!(!ago(29, 2).may(1));
+        assert!(ago(30, 2).may(1));
+        assert!(!ago(119, 40).may(1));
+        assert!(ago(120, 40).may(1), "still soon on a long flight");
+        // Where a request is sent once: three in a row, then the same.
+        assert!(Sooner::again(None).may(3));
+        assert!(ago(0, 2).may(3));
+        assert!(!ago(14, 3).may(3));
+        assert!(ago(15, 3).may(3));
+        assert!(!ago(29, 4).may(3));
+        assert!(ago(30, 4).may(3));
         assert_eq!(Sooner::again(Some(ago(20, 1))).times, 2);
     }
 
