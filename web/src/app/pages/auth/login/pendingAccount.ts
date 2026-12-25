@@ -57,10 +57,11 @@ const pendingSlot = (account: string): string | undefined =>
   account.startsWith('pending:') ? account.slice('pending:'.length) : undefined;
 
 /**
- * Waits until the account list names the slot of the blank login `account`,
- * as itself or as who signed in there. The list tells of a login just begun
- * a moment after the backend answered with it, which a password manager can
- * be faster than.
+ * Waits until the account list says what became of the blank login `account`:
+ * that a login can run on it, or who signed in there. A login just begun is
+ * listed a moment after the backend answered with it, and at first as one
+ * whose stored session is still looked for (`restoring`), which a password
+ * manager can be faster than.
  */
 export const untilListed = (
   backend: AppBackend,
@@ -70,7 +71,9 @@ export const untilListed = (
   new Promise((resolve) => {
     const slot = pendingSlot(account);
     const listed = () =>
-      backend.accounts.all().some((one) => one.account === account || one.slot === slot);
+      backend.accounts
+        .all()
+        .some((one) => (one.account === account ? one.phase !== 'restoring' : one.slot === slot));
     if (listed()) {
       resolve();
       return;

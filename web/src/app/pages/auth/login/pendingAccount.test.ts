@@ -100,6 +100,11 @@ test('a login just begun is waited for until the account list names it', async (
     setTimeout(resolve, 5);
   });
   assert.equal(waited, false, 'another one says nothing of it');
+  tell({ account: 'pending:a', slot: 'a', phase: 'restoring' });
+  await new Promise((resolve) => {
+    setTimeout(resolve, 5);
+  });
+  assert.equal(waited, false, 'listed, but no login can run on it yet');
   tell({ account: 'pending:a', slot: 'a', phase: 'pending' });
   await waiting;
   assert.equal(listeners.size, 0);
