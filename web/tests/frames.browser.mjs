@@ -61,7 +61,7 @@ const frame = (page, src) =>
 /**
  * Frames `src` from a page of another origin and answers with the address
  * and title of what the frame holds; a frame the browser refused holds its
- * error page instead.
+ * error page instead, or in WebKit an empty document at the same address.
  */
 const frameElsewhere = async (page, src) => {
   await page.evaluate(
@@ -86,7 +86,11 @@ const frameElsewhere = async (page, src) => {
   let limit;
   const answer = await Promise.race([
     framed
-      .evaluate(() => `${document.location.href} ${document.title}`)
+      .evaluate(() =>
+        document.querySelector('head *, body *')
+          ? `${document.location.href} ${document.title}`
+          : 'an empty document'
+      )
       .catch((e) => `unreadable: ${e.message.split('\n')[0]}`),
     new Promise((resolve) => {
       limit = setTimeout(() => resolve('unreadable: no answer'), 10_000);

@@ -211,6 +211,17 @@ const sendAndEdit = async (page, room, first, final, kind, received, between) =>
       throw error;
     }
   );
+  // The mark shows before the edit is sent. Sent only after the next one is
+  // armed, the edit would be held in the place of the next message.
+  if (room === plain) {
+    await eventually(
+      async () =>
+        (
+          await friend.latest(room, 6)
+        ).some((event) => event.content?.['m.new_content']?.body === final),
+      PATIENCE
+    );
+  }
   return id;
 };
 
@@ -275,7 +286,7 @@ try {
     'answer',
     readPlain('draft C ready', 'final C ready'),
     async () => {
-      // Reloaded sooner, the message goes out once, edited, without a mark.
+      // The homeserver has it, or it would go out once, edited, without a mark.
       await eventually(
         async () =>
           (await friend.latest(plain, 6)).some((e) => e.content?.body === 'draft C ready'),

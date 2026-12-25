@@ -278,9 +278,16 @@ try {
             // Click the menu's padding without activating a button. By its
             // place: Firefox takes the corner for the menu's, not its list's.
             const markAsRead = menuSurface.locator('button').filter({ hasText: /^Mark as Read$/ });
-            // eslint-disable-next-line no-await-in-loop
-            const corner = await markAsRead.locator('..').boundingBox(PATIENCE);
-            const point = { x: corner.x + 2, y: corner.y + 2 };
+            // Once it stands still: on a phone the menu slides in.
+            let point = { x: -1, y: -1 };
+            // eslint-disable-next-line no-await-in-loop, no-loop-func
+            await eventually(async () => {
+              const corner = await markAsRead.locator('..').boundingBox(PATIENCE);
+              const last = point;
+              point = { x: corner.x + 2, y: corner.y + 2 };
+              await pause(100);
+              return last.x === point.x && last.y === point.y;
+            }, `${label} stands still`);
             // eslint-disable-next-line no-await-in-loop
             const hit = await page.evaluate(({ x, y }) => {
               const element = document.elementFromPoint(x, y);
