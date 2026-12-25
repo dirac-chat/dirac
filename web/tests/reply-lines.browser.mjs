@@ -27,7 +27,7 @@ const PATIENCE = { timeout: 60_000 };
 const QUESTIONS = 4;
 const FILLERS = 60;
 const PAIRS = 20;
-const FAILED = 'Failed to load message';
+const FAILED = 'Preview unavailable';
 
 const errors = [];
 const consoleLines = [];

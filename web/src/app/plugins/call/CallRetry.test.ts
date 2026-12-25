@@ -212,14 +212,17 @@ test('a launch that throws on a retry ends in the failed state', () =>
     retry.failed('!a:test', false);
     mock.timers.tick(CALL_RETRY_DELAYS_MS[0]);
     assert.equal(retry.attempt?.phase, 'failed');
-    assert.equal(retry.attempt?.lastErrorTitle, 'Calls are turned off in Settings, under Desktop App.');
+    assert.equal(
+      retry.attempt?.lastErrorTitle,
+      'Calls are turned off in Settings, under Desktop App.'
+    );
   }));
 
 test('status messages', () => {
   const base = { roomId: '!a:test', attempt: 2, maxAttempts: 3 };
   assert.equal(
     getCallAttemptMessage({ ...base, phase: 'retrying' }),
-    "Couldn't connect — retrying (attempt 2 of 3)…"
+    'Couldn’t connect. Retrying…'
   );
   assert.equal(getCallAttemptMessage({ ...base, phase: 'failed' }), 'Call failed after 3 attempts');
   assert.equal(getCallAttemptMessage({ ...base, phase: 'connecting' }), undefined);

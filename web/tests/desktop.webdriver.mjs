@@ -1262,7 +1262,7 @@ const run = async () => {
         ),
       { ...PATIENCE, what: 'the PDF not saved said' }
     );
-    assert.match(pdfNotSaved, /^The file was not saved\b.*Try Download again\.$/s);
+    assert.match(pdfNotSaved, /^The file was not saved\b.*Try downloading the PDF again\.$/s);
   } finally {
     chmodSync(downloads, 0o755);
   }

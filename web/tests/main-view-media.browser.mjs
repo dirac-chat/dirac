@@ -445,7 +445,7 @@ await mainViewSuite((check) => {
     await view.message('Seen all the same').waitFor();
     await showsPictures(view, 'fine.png', 'Image');
     for (const name of Object.keys(odd))
-      assert.match(await rowOf(view, name).innerText(), /Broken message/, name);
+      assert.match(await rowOf(view, name).innerText(), /Dirac can’t read this message\./, name);
     assert.deepEqual(
       server.asked.filter((one) => one.startsWith('odd')),
       []

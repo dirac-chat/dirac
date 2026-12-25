@@ -673,15 +673,15 @@ await signInSuite((check) => {
     async (view) => {
       const { page } = view;
       await page
-        .getByText(`The session of ${ROBIN} has ended. Log in again to continue.`)
+        .getByText(`You’ve been signed out of ${ROBIN} on this device. Sign in again to continue.`)
         .waitFor();
-      await view.button('Log in again').click();
+      await view.button('Sign In Again').click();
       await dialog(view).waitFor();
       assert.equal(await view.username.inputValue(), 'robin');
       // Nothing of the account goes before somebody signed in.
       await page.keyboard.press('Escape');
       await closed(view);
-      await view.button('Log in again').click();
+      await view.button('Sign In Again').click();
       await view.logIn('wren');
       await eventually(async () => (await view.alerts()).length, 1);
       assert.deepEqual(await signedIn(view), [ROBIN]);
@@ -709,7 +709,7 @@ await signInSuite((check) => {
       },
     },
     async (view) => {
-      await view.button('Log in again').click();
+      await view.button('Sign In Again').click();
       await dialog(view).waitFor();
       await view.logIn('robin');
       await closed(view);
@@ -723,11 +723,13 @@ await signInSuite((check) => {
     { at: HARBOR, start: { servers, signedIn: [ROBIN], ended: { [ROBIN]: 'softLogout' } } },
     async (view) => {
       await view.page
-        .getByText(`The session of ${ROBIN} has expired. Log in again to continue.`)
+        .getByText(`Your session for ${ROBIN} has expired. Sign in again to continue.`)
         .waitFor();
       await view.play('refuse', 'accounts.remove', { code: 'network', message: 'No answer.' });
       await view.button('Remove from This Device').click();
-      await view.page.getByText("Couldn't sign it out of this device: No answer.").waitFor();
+      await view.page
+        .getByText('Couldn’t remove the account from this device. No answer.')
+        .waitFor();
       await view.play('allow', 'accounts.remove');
       await view.button('Remove from This Device').click();
       await view.username.waitFor();

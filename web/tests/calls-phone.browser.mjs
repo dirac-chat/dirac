@@ -18,9 +18,9 @@ await callSuite((check) => {
     await eventually(() => call.bar.count(), 0, 'no second set of buttons');
     const { width } = view.page.viewportSize();
     for (const name of [
-      'Turn Off Microphone',
+      'Mute Microphone',
       'Turn Off Sound',
-      'Start Camera',
+      'Turn On Camera',
       'Open Chat',
       'Call options',
       'End',
@@ -29,7 +29,7 @@ await callSuite((check) => {
       assert.ok(box.x >= 0 && box.x + box.width <= width, `${name} is on the page`);
       await view.sees(view.button(name).first());
     }
-    await view.button('Turn Off Microphone').tap();
+    await view.button('Mute Microphone').tap();
     await call.devicesAre(false, false, true, 'muted');
     await view.button('End').tap();
     await call.over();
@@ -43,7 +43,7 @@ await callSuite((check) => {
     await view.row('Garden Club').tap();
     await view.sees(view.message(RAIN));
     await view.sees(call.bar.getByRole('button', { name: 'Harbor Plans' }));
-    await call.bar.getByRole('button', { name: 'Turn Off Microphone' }).tap();
+    await call.bar.getByRole('button', { name: 'Mute Microphone' }).tap();
     await call.devicesAre(false, false, true, 'muted in the bar');
     await call.bar.getByRole('button', { name: 'Harbor Plans' }).tap();
     await call.sees(true);
@@ -62,7 +62,7 @@ await callSuite((check) => {
     await call.sees(false, 'the chat has its place');
     const end = call.bar.getByRole('button', { name: 'End', exact: true });
     await view.sees(end, 'the call can be ended');
-    await call.bar.getByRole('button', { name: 'Turn Off Microphone' }).tap();
+    await call.bar.getByRole('button', { name: 'Mute Microphone' }).tap();
     await call.devicesAre(false, false, true, 'and muted');
     // What is written stands above the bar.
     const box = await view.composer.boundingBox();

@@ -165,7 +165,7 @@ export function RemoveFromSidebarMenuItem({ size, onClick }: MenuEntryProps) {
   );
 }
 
-/** Every room of an account, for "Mark Everything as Read". */
+/** Every room of an account, for "Mark All as Read". */
 export type AccountEverything = { rooms: string[]; unread: boolean };
 
 /** Marks every room of the account read, those in its spaces too. */
@@ -182,7 +182,7 @@ export function MarkEverythingReadMenuItem({
     <MarkAsReadMenuItem
       roomIds={everything.rooms}
       requestClose={close}
-      label="Mark Everything as Read"
+      label="Mark All as Read"
       size={mobile ? '400' : '300'}
       radii="300"
       aria-disabled={!everything.unread}

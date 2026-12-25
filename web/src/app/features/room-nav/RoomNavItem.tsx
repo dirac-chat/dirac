@@ -105,7 +105,7 @@ function ChatOption({ room }: { room: RoomSummary }) {
       radii="300"
       variant="Background"
       fill="None"
-      aria-label="Toggle Chat"
+      aria-label="Show chat"
       aria-pressed={shown}
       onClick={() => setShown(!shown)}
     >

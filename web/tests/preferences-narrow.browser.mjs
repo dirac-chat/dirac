@@ -144,4 +144,47 @@ PAGES.forEach(([name, address, query]) =>
   )
 );
 
+// A role's name on the button that picks one: two lines at the usual size, all of it at a larger.
+[100, 200].forEach((pageZoom) =>
+  check(
+    `a long name on a menu's button at ${pageZoom}%`,
+    async (view) => {
+      const { page, settings, done } = await open(view, {
+        at: at(ASTRO, 'permissions'),
+        viewport: { width: 390, height: HEIGHT },
+        stored: { settings: { pageZoom } },
+      });
+      await inWorld(
+        page,
+        `const tags = Object.fromEntries(
+           [0, 50, 100].map((level) => [level, { name: value.name }])
+         );
+         world.rooms.set(value.room, 'in.cinny.room.power_level_tags', tags);`,
+        { room: ASTRO, name: `${NAMES.room} and ${NAMES.space}` }
+      );
+      const button = settings
+        .locator('button[aria-haspopup="menu"]')
+        .getByText(NAMES.room, { exact: false })
+        .first();
+      await button.waitFor();
+      const seen = await button.evaluate((text) => {
+        const around = text.closest('button');
+        return {
+          lines: Math.round(text.clientHeight / parseFloat(getComputedStyle(text).lineHeight)),
+          cut: text.scrollHeight > text.clientHeight + 2,
+          inside: text.getBoundingClientRect().bottom <= around.getBoundingClientRect().bottom,
+        };
+      });
+      if (pageZoom === 100) assert.deepEqual(seen, { lines: 2, cut: true, inside: true });
+      else {
+        assert.ok(seen.lines > 2, `it takes ${seen.lines} lines`);
+        assert.deepEqual([seen.cut, seen.inside], [false, true]);
+      }
+      await shoot(page, `narrow-long-role-${pageZoom}`, view);
+      await done();
+    },
+    ['phone']
+  )
+);
+
 await run();

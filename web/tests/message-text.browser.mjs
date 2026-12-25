@@ -128,7 +128,7 @@ await check('a message without a text to show says so', async () => {
     said({ body: null, formatted_body: '<b>bold</b>' })
   );
   const shown = await Promise.all(messages.map(words));
-  shown.forEach((lines) => assert.match(lines.join(' '), /broken/i));
+  shown.forEach((lines) => assert.equal(lines.join(' '), 'Dirac can’t read this message.'));
 });
 
 await check('formatted text of the wrong kind gives way to the plain one', async () => {
@@ -233,7 +233,7 @@ await check('links, mentions and rooms', async () => {
   const [alice, lighthouse, message, mail, www] = await links(plain);
   assert.deepEqual(alice, ['@Alice', 'https://matrix.to/#/@alice:example.org']);
   assert.equal(lighthouse[0], '#Lighthouse');
-  assert.equal(message[0], 'Message: #Harbor');
+  assert.equal(message[0], 'Message in #Harbor');
   assert.deepEqual(mail, ['ann@example.org', 'mailto:ann@example.org']);
   assert.equal(www, undefined);
   assert.deepEqual(
@@ -325,7 +325,7 @@ await check('long code opens and closes', async () => {
   const height = () => row.locator('pre').evaluate((e) => e.getBoundingClientRect().height);
   const closed = await height();
   await row.getByText('40 lines').waitFor();
-  const button = row.getByRole('button', { name: 'Show all lines' });
+  const button = row.getByRole('button', { name: /^Show (all|fewer) lines$/ });
   assert.equal(await button.getAttribute('aria-expanded'), 'false');
   await button.click();
   assert.equal(await button.getAttribute('aria-expanded'), 'true');
@@ -926,7 +926,7 @@ await check('names that come late and an edit change a message in its place', as
   );
   const opened = async () => {
     assert.match(await row.innerText(), /he leaves/);
-    const button = row.getByRole('button', { name: 'Show all lines' });
+    const button = row.getByRole('button', { name: 'Show fewer lines' });
     assert.equal(await button.getAttribute('aria-expanded'), 'true');
     const all = await row
       .locator('p a, pre, [data-mx-spoiler]')
@@ -972,7 +972,7 @@ await check('a mention of a room says which room it is', async () => {
     ['#Lighthouse', pill],
     ['#Lighthouse', pill],
     ['!far:example.com', pill],
-    ['Message: #Lighthouse', pill],
+    ['Message in #Lighthouse', pill],
     // Words of one's own are a link like any other.
     ['our other room', 'rgba(0, 0, 0, 0)'],
   ]);

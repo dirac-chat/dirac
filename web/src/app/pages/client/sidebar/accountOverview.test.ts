@@ -133,7 +133,7 @@ test('a collapsed account keeps its pinned spaces, those with a mention and the 
   );
 });
 
-test('Mark Everything as Read takes every joined room, those in spaces too', async () => {
+test('Mark All as Read takes every joined room, those in spaces too', async () => {
   const { accountOverview } = await load();
   const overview = accountOverview(rooms, spaces, undefined);
   assert.deepEqual(

@@ -363,7 +363,7 @@ await mainViewSuite((check) => {
     await view.link('Invites 1 invite').click();
     await page.getByText('Night Watch').first().waitFor();
 
-    await view.button('Direct Message').click();
+    await view.button('New chat').click();
     await page.getByRole('heading', { name: 'New chat', exact: true }).waitFor();
     await view.button('Add a room').click();
     assert.deepEqual(await view.offered(), ['Create Room', 'Join with an address']);
@@ -597,12 +597,13 @@ await mainViewSuite((check) => {
     await view.sees(view.row('Harbor Plans'));
     const ids = ['ada', 'attic', 'dov', 'garden', 'harbor', 'ledger', 'notices', 'trail'];
     await Promise.all(ids.map((id) => view.world('forget', `!${id}:example.org`)));
-    await lists(view, [...PAGES, 'Direct Message', 'Create Room', 'Join with an address']);
+    await lists(view, [...PAGES, 'New chat', 'Create Room', 'Join with an address']);
     // Out of the rooms of its spaces too, the page beside the list has the ways to start.
     await Promise.all(['kilns', 'looms'].map((id) => view.world('forget', `!${id}:example.org`)));
-    await page.getByText('No rooms yet', { exact: true }).waitFor();
+    await page.getByText('No rooms or direct chats here yet', { exact: true }).waitFor();
     await lists(view, PAGES);
     await view.link('Invites').click();
-    await page.getByText('No Rooms', { exact: true }).waitFor();
+    await view.button('Create Room').waitFor();
+    await page.getByText('No rooms or direct chats here yet', { exact: true }).waitFor();
   });
 });

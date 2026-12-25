@@ -27,9 +27,9 @@ export const sessionLeftText = ({ userId, neverReached, ended, deleted }: Sessio
     return `${who} was removed from this device. Dirac does not know whether its homeserver deleted it; if the account still exists, you can log in to it again.`;
   }
   if (ended) {
-    return `The session of ${
+    return `Dirac removed ${
       userId ?? 'an account'
-    } was ended on its homeserver, so it was signed out of this device. Log in again to continue.`;
+    } from this device after the homeserver ended your session. Sign in again to continue.`;
   }
   if (neverReached) {
     return `${who} was removed from this device. Its homeserver does not use a secure connection, so this device cannot tell it that the session ended, and will not try again. The session may still be listed among the account's devices; sign it out from another session.`;

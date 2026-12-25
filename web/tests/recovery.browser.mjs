@@ -473,13 +473,15 @@ const run = async () => {
   // in again" would keep what it stored; "Remove from This Device" deletes
   // it, says why, and is back at the login form.
   const waiting = first.getByTestId('session-ended');
-  await waiting.getByText(/ has ended\. Log in again to continue\.$/).waitFor(PATIENCE);
-  await waiting.getByRole('button', { name: 'Log in again' }).waitFor(PATIENCE);
+  await waiting
+    .getByText(/^You’ve been signed out of .+ on this device\. Sign in again to continue\.$/)
+    .waitFor(PATIENCE);
+  await waiting.getByRole('button', { name: 'Sign In Again' }).waitFor(PATIENCE);
   await waiting.getByRole('button', { name: 'Remove from This Device' }).click();
   const ended = first.getByTestId('session-left-notice');
   await ended.getByText('Signed Out', { exact: true }).waitFor(PATIENCE);
   await ended
-    .getByText('was ended on its homeserver, so it was signed out of this device.')
+    .getByText('from this device after the homeserver ended your session.')
     .waitFor(PATIENCE);
   await ended.getByRole('button', { name: 'OK' }).click();
   await first.locator('input[name="usernameInput"]').waitFor(PATIENCE);

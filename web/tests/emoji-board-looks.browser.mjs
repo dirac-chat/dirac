@@ -153,7 +153,7 @@ const frame = async () => {
 const items = async () => {
   for (const name of THEMES) {
     const page = await open({}, { theme: name });
-    const label = page.locator('label', { hasText: 'Personal Pack' });
+    const label = page.locator('label', { hasText: 'Your Own Pack' });
     await assertStyles(`a group's name in ${name}`, label, {
       position: 'sticky',
       top: '8px',
@@ -257,7 +257,7 @@ const sidebar = async () => {
       height: '24px',
       objectFit: 'contain',
     });
-    const [own, room] = [await box(button(page, 'Personal Pack')), await box(tools)];
+    const [own, room] = [await box(button(page, 'Your Own Pack')), await box(tools)];
     assert.equal(room.top - own.bottom, 4, 'between two buttons');
     // A short line stands between the emoji used most and the packs.
     assert.equal(own.top - seen.bottom, 9);

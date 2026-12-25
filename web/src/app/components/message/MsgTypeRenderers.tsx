@@ -65,7 +65,7 @@ export function UnsupportedContent() {
 export function MBadEncrypted() {
   return (
     <Text>
-      <MessageNote icon={Icons.Lock}>Unable to decrypt message</MessageNote>
+      <MessageNote icon={Icons.Lock}>This message couldn’t be decrypted.</MessageNote>
     </Text>
   );
 }
@@ -398,7 +398,7 @@ export function MLocation({ content }: { content: object }) {
         radii="Pill"
         before={<Icon src={Icons.External} size="50" />}
       >
-        <Text size="B300">Open Location</Text>
+        <Text size="B300">Open in OpenStreetMap</Text>
       </Chip>
     </Box>
   );

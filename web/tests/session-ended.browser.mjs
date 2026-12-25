@@ -255,7 +255,7 @@ const waitsForTheUser = async (page, userId, before, what, reason, since, onRelo
   const ended = page.getByTestId('session-ended');
   await ended.waitFor(PATIENCE);
   await ended
-    .getByText(/( has (ended|expired)| on this device)\. Log in again to continue\.$/)
+    .getByText(/( has expired| on this device)\. Sign in again to continue\.$/)
     .waitFor(PATIENCE);
   await tellsWhy(page, before.slot, reason, since, what);
   const deadline = Date.now() + LEFT_ALONE_MS;
@@ -267,7 +267,7 @@ const waitsForTheUser = async (page, userId, before, what, reason, since, onRelo
   }
   await ended.waitFor({ timeout: 1000 });
   assert.ok(
-    await ended.getByRole('button', { name: 'Log in again' }).isEnabled(),
+    await ended.getByRole('button', { name: 'Sign In Again' }).isEnabled(),
     `${what}: the button is not there to press`
   );
   const check = async (when) => {
@@ -455,7 +455,7 @@ const cases = {
       .click(PATIENCE);
     await page
       .getByTestId('session-ended')
-      .getByRole('button', { name: 'Log in again', exact: true })
+      .getByRole('button', { name: 'Sign In Again', exact: true })
       .click(PATIENCE);
     await dialog.waitFor(PATIENCE);
     assert.equal(
@@ -534,7 +534,7 @@ const cases = {
   },
 
   /**
-   * Log in again carries the room keys of the replaced device into the new
+   * Sign In Again carries the room keys of the replaced device into the new
    * one, once the new one is verified under the identity the replaced one
    * trusted: a message whose key was in no backup is readable then, and the
    * replaced device's keys are deleted.
@@ -581,7 +581,7 @@ const cases = {
 
     await page
       .getByTestId('session-ended')
-      .getByRole('button', { name: 'Log in again', exact: true })
+      .getByRole('button', { name: 'Sign In Again', exact: true })
       .click(PATIENCE);
     const dialog = page.getByTestId('add-account');
     await dialog.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
@@ -652,7 +652,9 @@ const cases = {
     // homeserver ended it.
     await page
       .getByTestId('session-ended')
-      .getByText(/^Dirac could not start .+ on this device\. Log in again to continue\.$/)
+      .getByText(
+        /^Dirac couldn’t open the data for .+ on this device\. Sign in again to continue\.$/
+      )
       .waitFor(PATIENCE);
     // As it was: the account opens again.
     await page.goto(`${base}/config.json`);
@@ -747,7 +749,7 @@ const cases = {
     await waitsForTheUser(page, who.userId, before, 'expired', REASONS.newLogin, since);
     await page
       .getByTestId('session-ended')
-      .getByText(/ has expired\. Log in again to continue\.$/)
+      .getByText(/^Your session for .+ has expired\. Sign in again to continue\.$/)
       .waitFor(PATIENCE);
     assert.equal(gate.seen.filter((s) => /\/logout(\/all)?$/.test(s)).length, 0, 'logged out');
     gate.mode = 'pass';

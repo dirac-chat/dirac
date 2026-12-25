@@ -102,7 +102,7 @@ await callSuite((check) => {
 
   check('a ring is answered with video, muted if that is set', inHarbor, async (view, call) => {
     await view.row('Voice Deck').click();
-    await view.button('Turn Off Microphone').click();
+    await view.button('Mute Microphone').click();
     await adaRings(call);
     await action(call, 'Video').click();
     await call.joined();
@@ -245,7 +245,7 @@ await callSuite((check) => {
     await call.plan({ failures: 3 });
     await view.button('Start Call').click();
     await adaRings(call);
-    await view.sees(call.bar.getByText(/^Couldn't connect/));
+    await view.sees(call.bar.getByText('Couldn’t connect. Retrying…'));
     await view.page.waitForTimeout(200);
     assert.equal(await call.ring.count(), 0, 'not while it is still tried');
     await view.sees(call.bar.getByText(/^Call failed after 3 attempts/));

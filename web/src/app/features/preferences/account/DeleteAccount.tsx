@@ -232,7 +232,7 @@ export function DeleteAccount({ onClose }: { onClose: () => void }) {
       break;
     case 'going':
       shown = (
-        <Waiting>{`Your homeserver deleted ${account}. Removing it from this device…`}</Waiting>
+        <Waiting>{`Your homeserver deleted ${account}. Removing its data from this device…`}</Waiting>
       );
       break;
     case 'replaced':

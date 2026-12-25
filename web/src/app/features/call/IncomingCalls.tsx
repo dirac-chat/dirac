@@ -389,7 +389,9 @@ export function AnsweredRing() {
   const pushNotice = usePushNotice();
   const failed = (error: unknown, roomId: string) => {
     ringFailed(error);
-    pushNotice("Call couldn't connect", 'error', { place: noticePlace(account, signIn, roomId) });
+    pushNotice('Couldn’t connect to the call', 'error', {
+      place: noticePlace(account, signIn, roomId),
+    });
   };
   const joinRef = useRef(join);
   joinRef.current = join;

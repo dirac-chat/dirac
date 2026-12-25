@@ -36,15 +36,15 @@ export function MessageDeletedContent({ reason }: { reason?: unknown }) {
 }
 
 export function MessageUnsupportedContent() {
-  return <MessageNote fault>Unsupported message</MessageNote>;
+  return <MessageNote fault>Dirac doesn’t support this type of message.</MessageNote>;
 }
 
 export function MessageFailedContent() {
-  return <MessageNote fault>Failed to load message</MessageNote>;
+  return <MessageNote fault>Preview unavailable</MessageNote>;
 }
 
 export function MessageBrokenContent() {
-  return <MessageNote fault>Broken message</MessageNote>;
+  return <MessageNote fault>Dirac can’t read this message.</MessageNote>;
 }
 
 /** Why a message cannot be read, by the cause the backend names. */
@@ -71,7 +71,7 @@ const UTD_REASONS = new Map([
 export function UtdContent({ cause }: { cause: string }) {
   return (
     <MessageNote icon={Icons.Lock}>
-      {UTD_REASONS.get(cause) ?? 'This device does not yet have the room key for this message.'}
+      {UTD_REASONS.get(cause) ?? 'This device doesn’t have the key to read this message yet.'}
     </MessageNote>
   );
 }

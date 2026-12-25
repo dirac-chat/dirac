@@ -197,6 +197,28 @@ try {
   await keys.getByText('The dialog is closed.').waitFor(PATIENCE);
   await keys.close();
 
+  // --- A title is on two lines at most, but for large text, which shows all of it.
+  const titled = await open('message-keys', SMALL);
+  await session(titled, { recovery: 'incomplete' });
+  const title = titled.getByRole('heading').first();
+  await title.waitFor(PATIENCE);
+  const cut = () =>
+    title.evaluate((heading) => {
+      const { bottom } = heading.getBoundingClientRect();
+      const head = heading.closest('header').getBoundingClientRect();
+      return [heading.scrollHeight > heading.clientHeight + 2, bottom <= head.bottom];
+    });
+  await title.evaluate((heading) =>
+    heading.replaceChildren('Finish setting up the recovery of the messages on this new device')
+  );
+  await titled.evaluate(() => {
+    document.documentElement.style.fontSize = '200%';
+  });
+  assert.deepEqual(await cut(), [true, true], 'two lines');
+  await titled.evaluate(() => document.documentElement.classList.add('large-text'));
+  assert.deepEqual(await cut(), [false, true], 'all of a title in large text');
+  await titled.close();
+
   // --- With room for it, a dialog, clear of the insets as well.
   const wide = await open('verify-with-recovery', { width: 1000, height: 420 }, { phone: false });
   await session(wide, { verified: false });

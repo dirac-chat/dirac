@@ -66,7 +66,7 @@ function Starting({ summary, signIn, media }: SessionProps & { media?: MediaClie
     }
     removeAccount(backend, account, { signIn }).catch((error: Error) =>
       setFailure({
-        what: `Still signed in: signing out failed. ${error.message}`,
+        what: `Couldn’t finish signing out. ${error.message}`,
         signOut: true,
       })
     );

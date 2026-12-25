@@ -558,11 +558,11 @@ const run = async (context, page) => {
     await holdAccount({ attention: 'loggedOut', whyEnded: note });
     try {
       const groupB = page.locator(group(b));
-      const sessionProblem = groupB.getByRole('button', { name: 'Session ended. Log in again' });
+      const sessionProblem = groupB.getByRole('button', { name: 'Session ended. Sign in again' });
       await sessionProblem.waitFor(PATIENCE);
       assert.equal(await groupB.getByTestId('account-shield').count(), 0);
       await sessionProblem.click(PATIENCE);
-      await end.getByText('Log in again', { exact: true }).waitFor({ timeout: 5000 });
+      await end.getByText('Sign In Again', { exact: true }).waitFor({ timeout: 5000 });
       assert.match(await end.getByTestId('session-ended-reason').innerText(), /no longer accepts/);
       assert.ok((await end.innerText()).includes(b.userId));
       assert.equal(page.url(), current);
@@ -617,7 +617,7 @@ const run = async (context, page) => {
       });
       await tile.click(PATIENCE);
       await end
-        .getByText(/could not start/)
+        .getByText(/couldn’t open the data/)
         .first()
         .waitFor({ timeout: 5000 });
       await dismiss();
@@ -634,7 +634,7 @@ const run = async (context, page) => {
       await cleanup.getByText(/Signing out/).waitFor({ timeout: 5000 });
       assert.ok(await cleanup.getByRole('button').isDisabled());
       await holdAccount({ attention: 'teardownUnfinished' });
-      await cleanup.getByText(/Couldn't finish signing out/).waitFor(PATIENCE);
+      await cleanup.getByText(/Couldn’t finish signing out/).waitFor(PATIENCE);
       await dismiss();
       await holdAccount({ attention: 'clearUnfinished' });
       await homeB.click(PATIENCE);

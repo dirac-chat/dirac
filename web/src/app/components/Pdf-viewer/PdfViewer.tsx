@@ -105,7 +105,7 @@ function Page({ pdf, number, zoom }: { pdf: Pdf; number: number; zoom: number })
   return (
     <Scroll ref={scroll} direction="Both" size="300" variant="Surface" visibility="Hover">
       <Box>
-        {damaged && <Text className={css.Damaged}>This page could not be shown.</Text>}
+        {damaged && <Text className={css.Damaged}>Couldn’t display this page.</Text>}
         <div
           ref={setSheet}
           className={css.Sheet}
@@ -175,7 +175,7 @@ function PageNumber({
                 outlined
               />
               <Button type="submit" size="300" variant="Primary" radii="300">
-                <Text size="B300">Jump To Page</Text>
+                <Text size="B300">Go to Page</Text>
               </Button>
             </Box>
           </Menu>
@@ -255,11 +255,11 @@ export const PdfViewer = as<'div', PdfViewerProps>(
       if (reading.state === 'read') return <Page pdf={reading.pdf} number={number} zoom={zoom} />;
       if (reading.state === 'reading') return <Spinner variant="Secondary" size="600" />;
       if (reading.locked) {
-        return <Text>This PDF is locked with a password. Download it to open it.</Text>;
+        return <Text>This PDF requires a password. Download it and open it in a PDF reader.</Text>;
       }
       return (
         <>
-          <Text>Failed to load PDF</Text>
+          <Text>Couldn’t open this PDF</Text>
           <Button
             variant="Critical"
             fill="Soft"
@@ -334,7 +334,7 @@ export const PdfViewer = as<'div', PdfViewerProps>(
         </Header>
         {fault !== undefined && (
           <Text className={css.NotSaved} size="T200" align="Center" data-testid="pdf-not-saved">
-            <b>{fault}</b> Try Download again.
+            <b>{fault}</b> Try downloading the PDF again.
           </Text>
         )}
         <Box grow="Yes" direction="Column" alignItems="Center" justifyContent="Center" gap="200">

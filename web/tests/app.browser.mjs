@@ -199,11 +199,11 @@ const run = async (context, page) => {
   await found(chat).waitFor(PATIENCE);
   assert.equal(await found(lounge).count(), 0);
   await finder.fill('#common room');
-  await page.getByText('No rooms matched "common room".', { exact: true }).waitFor(PATIENCE);
+  await page.getByText('No matches found', { exact: true }).waitFor(PATIENCE);
   await me.setState(lounge, 'm.room.name', '', { name: 'Common room' });
   await found(lounge).getByText('Common room', { exact: true }).waitFor(PATIENCE);
   await me.setState(lounge, 'm.room.name', '', { name: 'Lounge, renamed' });
-  await page.getByText('No rooms matched "common room".', { exact: true }).waitFor(PATIENCE);
+  await page.getByText('No matches found', { exact: true }).waitFor(PATIENCE);
 
   // A direct mapping can outlive its member. An empty chat falls back to
   // the signed-in user for Find Rooms, even with a stale mapping.
@@ -246,7 +246,7 @@ const run = async (context, page) => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   });
-  await page.getByText('No rooms matched "lounge".', { exact: true }).waitFor(PATIENCE);
+  await page.getByText('No matches found', { exact: true }).waitFor(PATIENCE);
   assert.equal(await found(lounge).count(), 0);
   assert.equal(page.url(), before);
   await finder.waitFor();

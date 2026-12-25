@@ -38,7 +38,7 @@ const PATIENCE = { timeout: 60_000 };
 const FILLERS = 120;
 const QUESTION = 'The lighthouse keeper asks for the tide table';
 const QUESTION2 = 'The pier master asks when the ferry leaves';
-const FAILED = 'Failed to load message';
+const FAILED = 'Preview unavailable';
 
 const errors = [];
 const consoleLines = [];

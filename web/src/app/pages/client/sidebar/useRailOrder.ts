@@ -6,7 +6,7 @@ import { SidebarItems, useSidebarItems } from '../../../hooks/useSidebarItems';
 import { ORDER_NOT_SAVED } from './accountOrder';
 import { arranged, sameItems } from './arrangeItems';
 
-export const NOT_REMOVED = 'The space could not be removed from the sidebar. Try again.';
+export const NOT_REMOVED = 'Couldn’t remove the space from the sidebar. Try again.';
 
 type Move = {
   id: string;

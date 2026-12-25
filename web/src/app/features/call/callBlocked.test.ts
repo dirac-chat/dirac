@@ -84,7 +84,7 @@ test('a voice room says why there is no call, or that nobody is in it', () => {
     says({ inOtherWindow: true }),
     'End the call in your other window before joining here'
   );
-  assert.equal(says({ webrtcMissing: true, inOtherWindow: true })?.slice(0, 11), 'This system');
+  assert.equal(says({ webrtcMissing: true, inOtherWindow: true })?.slice(0, 11), 'Calls requi');
 });
 
 test('what became of the last try is said before anything the room says', () => {
@@ -97,14 +97,14 @@ test('what became of the last try is said before anything the room says', () => 
     says({ inOtherWindow: true }, 'relay'),
     'End the call in your other window before joining here'
   );
-  assert.equal(says({ webrtcMissing: true }, 'ended')?.slice(0, 11), 'This system');
+  assert.equal(says({ webrtcMissing: true }, 'ended')?.slice(0, 11), 'Calls requi');
 });
 
 test('who learns the address of this device is said once, by what decides it', () => {
   const none = { owner: undefined, disabled: false, proxied: false };
   assert.equal(addressLine(none), undefined);
   assert.equal(addressLine({ ...none, owner: 'relay' }), undefined);
-  assert.match(addressLine({ ...none, proxied: true }) ?? '', /^You are using a proxy/);
+  assert.match(addressLine({ ...none, proxied: true }) ?? '', /^Calls bypass your proxy\./);
   assert.match(
     addressLine({ ...none, disabled: true, proxied: true }) ?? '',
     /^Calls are off in Settings → Desktop App/

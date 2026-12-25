@@ -412,7 +412,7 @@ export const SCREENS = [
     },
   },
   { name: 'new-chat', path: '/home/new-chat/' },
-  { name: 'new-chat-dialog', path: HOME, open: press('Direct Message') },
+  { name: 'new-chat-dialog', path: HOME, open: press('New chat') },
 
   // Settings.
   {

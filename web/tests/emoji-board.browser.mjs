@@ -24,7 +24,7 @@ const WRITING_GROUPS = [
   'Symbols',
   'Flags',
 ];
-const OWN = 'Personal Pack';
+const OWN = 'Your Own Pack';
 /** In the page: what the line at the bottom of the board shows, the text in colons. */
 const defineShownLine = () => {
   window.shownLine = () => {
@@ -448,7 +448,7 @@ check(
   'a reaction can be text',
   { open: { allowTextCustomEmoji: true, stays: true } },
   async (board) => {
-    assert.equal(await board.search.getAttribute('placeholder'), 'Search or Text Reaction ');
+    assert.equal(await board.search.getAttribute('placeholder'), 'Search or type a reaction ');
     const react = board.button('React');
     assert.equal(await react.count(), 0);
     await board.search.fill('  ship it ');

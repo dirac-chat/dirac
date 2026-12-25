@@ -16,10 +16,10 @@ export type AnswerFacts = {
  */
 export const answerBlocked = (facts: AnswerFacts): { blocked: boolean; reason?: string } => {
   if (facts.callsDisabled) {
-    return { blocked: true, reason: 'Calls are turned off in Settings, under Desktop App.' };
+    return { blocked: true, reason: 'Calls are off in Settings → Desktop App.' };
   }
   if (facts.webrtcMissing) {
-    return { blocked: true, reason: "This system's web engine cannot make calls." };
+    return { blocked: true, reason: 'This app can’t make calls on this device.' };
   }
   if (!facts.permissionsKnown) return { blocked: true };
   if (!facts.canCall) {

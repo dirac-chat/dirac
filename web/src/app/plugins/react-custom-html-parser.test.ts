@@ -97,10 +97,10 @@ test('a link to a person, a room or a message is a mention', () => {
     ['!harbor:example.org', 'https://example.org', '#Harbor'],
     ['!harbor:example.org', '', '#Harbor'],
     ['!far:example.org', '#harbor:example.org', '!far:example.org'],
-    ['!harbor:example.org/$message', '#Lighthouse', 'Message: #Harbor'],
+    ['!harbor:example.org/$message', '#Lighthouse', 'Message in #Harbor'],
     ['#harbor:example.org', '', '#Harbor'],
     ['!far:example.org?via=example.org', '', '!far:example.org'],
-    ['!harbor:example.org/$message', '', 'Message: #Harbor'],
+    ['!harbor:example.org/$message', '', 'Message in #Harbor'],
   ];
   cases.forEach(([to, text, name]) => {
     const html = shown(link(to, text));
@@ -245,8 +245,8 @@ test('a text with an address in it stays one text around its emoji', () => {
 test('a link to a message says whether it is in a thread', () => {
   const link = (more: string) =>
     words(`<a href="https://matrix.to/#/!harbor:example.org/$message${more}"></a>`);
-  assert.equal(link(''), 'Message: #Harbor');
-  assert.equal(link('?thread=%24root'), 'Thread message: #Harbor');
+  assert.equal(link(''), 'Message in #Harbor');
+  assert.equal(link('?thread=%24root'), 'Thread message in #Harbor');
   assert.match(
     markup('<a href="https://matrix.to/#/!harbor:example.org/$message?thread=%24root"></a>'),
     / data-mention-[a-z-]*="\$root"/

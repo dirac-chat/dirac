@@ -15,7 +15,7 @@ test('who speaks is said with up to three names', () => {
     'Ada is speaking...',
     'Ada and Bram are speaking...',
     'Ada, Bram and Cleo are speaking...',
-    'Ada, Bram, Cleo and 1 others are speaking...',
+    'Ada, Bram, Cleo and one other person are speaking...',
     'Ada, Bram, Cleo and 2 others are speaking...',
   ]);
   assert.deepEqual(speakingText([]), []);

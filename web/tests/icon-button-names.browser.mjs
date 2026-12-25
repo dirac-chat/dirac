@@ -198,9 +198,9 @@ const SCENES = [
     url: 'call-share.html',
     mount: () => window.callShareHarness.mount(true),
     names: [
-      'Turn Off Microphone',
+      'Mute Microphone',
       'Turn Off Sound',
-      'Start Camera',
+      'Turn On Camera',
       'Share Screen',
       'Open Chat',
       'Call options',
@@ -264,7 +264,7 @@ const SCENES = [
   { url: 'crypto-dialogs.html?view=set-up-recovery&phone', phone: true, names: ['Close'] },
   { url: 'recent-mentions.html', press: ['Open mentions'], names: ['Close'] },
   { url: 'login-switch.html', names: ['Username help', 'Show password'] },
-  { url: 'sign-out.html?view=ended', names: ['Log in again'] },
+  { url: 'sign-out.html?view=ended', names: ['Sign In Again'] },
   ...['poll', 'jump'].flatMap((dialog) => [
     { url: `room-dialogs.html?dialog=${dialog}` },
     { url: `room-dialogs.html?dialog=${dialog}&mobile`, phone: true },
@@ -546,7 +546,7 @@ const app = [
         { sender: ADA, body: { t: 'poll', eventType: 'm.poll.start', content: {}, poll } }
       ),
     names: ['pier.png', 'Play', 'Mute', 'Open PDF', 'Open File'],
-    controls: { slider: ['Volume', 'Position'] },
+    controls: { slider: ['Volume', 'Playback position'] },
     states: [
       ['radio', /Monday/, 'aria-checked', 'true'],
       ['radio', 'Tuesday', 'aria-checked', 'false'],
@@ -604,7 +604,7 @@ const app = [
   },
   {
     url: VOICE_PAGE,
-    names: ['Join', 'Turn Off Microphone', 'Turn Off Sound', 'Start Camera', 'Open Chat'],
+    names: ['Join', 'Mute Microphone', 'Turn Off Sound', 'Turn On Camera', 'Open Chat'],
     controls: { link: [/^Voice Deck/] },
   },
   {
@@ -1004,7 +1004,7 @@ const callErrorSaid = (viewport) =>
       await page.waitForTimeout(300);
       const said = (await page.evaluate(() => window.said)).map(({ text }) => text);
       expect(new Set(said).size === said.length, `said again ${where}: ${said.join(' | ')}`);
-      expect((await saidOf(page, 'retrying (attempt 1 of 3)')) === 1, `no attempt said ${where}`);
+      expect((await saidOf(page, 'Couldn’t connect. Retrying…')) === 1, `no attempt said ${where}`);
     },
     viewport
   );

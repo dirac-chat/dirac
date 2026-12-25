@@ -165,10 +165,10 @@ const keys = async () => {
     await page.goto(`${base}/tests/quick-switcher.html`);
     await page.waitForFunction(() => window.quickSwitcher);
     await page.evaluate(() => window.quickSwitcher.show({}));
-    const foot = page.getByText('Type # for rooms');
+    const foot = page.getByText('Start with # for rooms');
     assert.equal(
       (await foot.innerText()).replace(/\s+/g, ' '),
-      `Type # for rooms, @ for DMs and * for spaces. Hotkey: ${key} + k`,
+      `Start with # for rooms, @ for direct chats or * for spaces. ${key}+K opens Find Rooms.`,
       platform
     );
     await page.close();
@@ -228,7 +228,7 @@ const late = async () => {
   const waiting = page.getByTestId('search-rooms-loading');
   await waiting.waitFor();
   assert.equal(await waiting.getAttribute('aria-busy'), 'true');
-  assert.equal(await page.getByText('No Rooms Yet').count(), 0);
+  assert.equal(await page.getByText('No rooms or direct chats yet').count(), 0);
   await page.evaluate(() => window.quickSwitcher.arrive());
   await eventually(() => rows(page).count(), 10);
   assert.equal(await waiting.count(), 0);
@@ -246,7 +246,9 @@ const searching = async () => {
     new MutationObserver((changes) =>
       changes.forEach(({ addedNodes }) =>
         addedNodes.forEach((node) => {
-          const words = node.textContent?.match(/No Rooms (Yet|Found)|No rooms matched ".*"/g);
+          const words = node.textContent?.match(
+            /No matches found|No (rooms|direct chats|spaces)[a-z ]* yet/g
+          );
           if (words) said.push(...words);
         })
       )
@@ -260,8 +262,8 @@ const searching = async () => {
   }
   // The answer that there is none is said once it is there.
   await page.getByRole('textbox').fill('nowhere');
-  await page.getByText('No rooms matched "nowhere".', { exact: true }).waitFor();
-  assert.deepEqual(await said(), ['No Rooms Found', 'No rooms matched "nowhere"']);
+  await page.getByText('No matches found', { exact: true }).waitFor();
+  assert.deepEqual(await said(), ['No matches found']);
   await close(page);
   console.log('searching: nothing is said before the search is done');
 };
@@ -330,13 +332,13 @@ const places = async () => {
     [390, 780],
   ]) {
     const page = await open({}, { width, height });
-    const foot = page.getByText('Type # for rooms');
+    const foot = page.getByText('Start with # for rooms');
     await slidIn(page);
     await page.getByRole('textbox').fill('Nowhere');
-    const why = page.getByText('No rooms matched "nowhere".', { exact: true });
-    await why.waitFor();
-    const top = (await box(page.getByText('No Rooms Found', { exact: true }))).top;
-    const middle = (top + (await box(why)).bottom) / 2;
+    const nothing = page.getByText('No matches found', { exact: true });
+    await nothing.waitFor();
+    const { top, bottom } = await box(nothing);
+    const middle = (top + bottom) / 2;
     // Below 32 px it is in the middle of what is left; the foot has 9 px over its words.
     const from = (await box(page.getByRole('textbox').locator('..'))).bottom + 32;
     const to = width === 390 ? height : (await box(foot)).top - 9;
@@ -521,7 +523,7 @@ const looks = async () => {
     });
 
     // The foot.
-    const foot = page.getByText('Type # for rooms');
+    const foot = page.getByText('Start with # for rooms');
     await assertStyles('the foot', foot, small);
     assert.equal(at.bottom - (await box(foot)).bottom, 9);
 
@@ -533,16 +535,13 @@ const looks = async () => {
       color: 'rgb(0, 0, 0)',
     });
     await page.getByRole('textbox').fill('nowhere');
-    const nothing = page.getByText('No Rooms Found', { exact: true });
+    const nothing = page.getByText('No matches found', { exact: true });
     await assertStyles('nothing found', nothing, {
       fontSize: '14px',
       lineHeight: '18px',
       fontWeight: '600',
       textAlign: 'center',
     });
-    const why = page.getByText('No rooms matched "nowhere".');
-    await assertStyles('why', why, { fontSize: '12px', lineHeight: '18px' });
-    assert.equal((await box(why)).top - (await box(nothing)).bottom, 4);
     assert.equal((await box(dialog(page))).height, 400, 'it keeps its height');
     await close(page);
   }
@@ -594,7 +593,7 @@ const sizes = async () => {
   ];
   assert.deepEqual([head.left, field.left, field.top, field.width], [16, 16, 70, 358]);
   assert.deepEqual([first.left, first.top - field.bottom, first.height], [16, 16, 40]);
-  assert.equal(await page.getByText('Type # for rooms').count(), 0);
+  assert.equal(await page.getByText('Start with # for rooms').count(), 0);
   assert.equal(await paintedOn(title), await theme(page, 'Surface.Container'));
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('textbox').waitFor({ state: 'detached' });

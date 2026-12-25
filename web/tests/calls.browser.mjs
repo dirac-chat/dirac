@@ -106,7 +106,7 @@ await callSuite((check) => {
     await call.calls('inCall', HARBOR, [`${ME}|MOCKDEVICE`], true);
     const { x, y, width, height } = await view.button('Join Call').boundingBox();
     await view.page.mouse.move(x + width / 2, y + height / 2);
-    await eventually(hint, ['You are in this call in another window']);
+    await eventually(hint, ['You’re already in this call in another window']);
   });
 
   check('leaving the page during a call is asked about', inHarbor, async (view, call) => {
@@ -133,7 +133,7 @@ await callSuite((check) => {
       call.on((_, message) => window.parent.postMessage(message, window.location.origin), said);
     const inRoom = view.page.getByTestId('call-relay-notice');
     const anywhere = view.page.getByText(
-      "The call in Harbor Plans could not reach the Dirac server's call relay.",
+      'Dirac couldn’t reach the call relay. Open Harbor Plans for details.',
       { exact: false }
     );
     await call.start();
@@ -231,8 +231,8 @@ await callSuite((check) => {
   });
 
   check('what is set before a call is how it starts', inDeck, async (view, call) => {
-    await view.button('Turn Off Microphone').click();
-    await view.button('Start Camera').click();
+    await view.button('Mute Microphone').click();
+    await view.button('Turn On Camera').click();
     await call.join();
     assert.equal(await call.on(({ intent }) => intent), 'start_call');
     await call.devicesAre(false, true, true, 'the camera alone is on');
@@ -240,10 +240,10 @@ await callSuite((check) => {
     await call.over();
     // It is kept, also for the next start of the app.
     await view.page.reload();
-    await view.sees(view.button('Turn On Microphone'));
-    await view.sees(view.button('Stop Camera'));
+    await view.sees(view.button('Unmute Microphone'));
+    await view.sees(view.button('Turn Off Camera'));
     await view.button('Turn Off Sound').click();
-    await view.button('Stop Camera').click();
+    await view.button('Turn Off Camera').click();
     await call.join();
     await call.devicesAre(false, false, false, 'nothing is on');
   });
@@ -251,18 +251,18 @@ await callSuite((check) => {
   check('who hears nobody before a call is not heard either', inDeck, async (view, call) => {
     const are = (...names) =>
       eventually(
-        () => call.offered('Turn Off Microphone', 'Turn Off Sound', 'Stop Camera'),
+        () => call.offered('Mute Microphone', 'Turn Off Sound', 'Turn Off Camera'),
         names,
         'what is on'
       );
-    await are('Turn Off Microphone', 'Turn Off Sound');
+    await are('Mute Microphone', 'Turn Off Sound');
     await view.button('Turn Off Sound').click();
     await are();
     await view.button('Turn On Sound').click();
     await are('Turn Off Sound');
     await view.button('Turn Off Sound').click();
-    await view.button('Turn On Microphone').click();
-    await are('Turn Off Microphone', 'Turn Off Sound');
+    await view.button('Unmute Microphone').click();
+    await are('Mute Microphone', 'Turn Off Sound');
     await call.join();
     await call.devicesAre(true, false, true, 'and so it starts');
   });
@@ -289,7 +289,7 @@ await callSuite((check) => {
       await call.start();
       await call.devicesAre(true, false, true, 'at first');
       const shown = await view.page.evaluate(() => document.documentElement.dataset.names);
-      assert.equal(shown, 'Turn Off Microphone');
+      assert.equal(shown, 'Mute Microphone');
       // The call's first word of its devices is answered with how they shall be.
       const told = await call.on(({ heard }) =>
         heard.filter(({ action }) => action === 'io.element.device_mute').map(({ data }) => data)
@@ -313,7 +313,9 @@ await callSuite((check) => {
     await call.calls('refuse', 'internal', 'the store is gone');
     await view.row('Harbor Plans').click();
     await view.button('Start Call').click();
-    await view.sees(view.page.getByText('could not start', { exact: false }).last());
+    await view.sees(
+      view.page.getByText('Couldn’t connect to the call in', { exact: false }).last()
+    );
     await eventually(waits, false, 'nor after one that failed');
   });
 
@@ -345,13 +347,13 @@ await callSuite((check) => {
     const inCall = (name) => view.button(name).first();
     const inBar = (name) => call.bar.getByRole('button', { name, exact: true });
 
-    await inCall('Turn Off Microphone').click();
+    await inCall('Mute Microphone').click();
     await call.devicesAre(false, false, true, 'muted');
-    await view.sees(inBar('Turn On Microphone'), 'the bar says so');
-    await inBar('Start Camera').click();
+    await view.sees(inBar('Unmute Microphone'), 'the bar says so');
+    await inBar('Turn On Camera').click();
     await call.devicesAre(false, true, true, 'with the camera');
-    await view.sees(inCall('Stop Camera'), 'the call says so');
-    await inBar('Turn On Microphone').click();
+    await view.sees(inCall('Turn Off Camera'), 'the call says so');
+    await inBar('Unmute Microphone').click();
     await call.devicesAre(true, true, true, 'heard again');
 
     // Without the sound nobody is heard, those who come later neither, and
@@ -360,7 +362,7 @@ await callSuite((check) => {
     await call.devicesAre(false, true, false, 'deaf and mute');
     await call.on((screen, who) => screen.person(who), BRAM);
     await call.devicesAre(false, true, false, 'someone came');
-    await inCall('Turn On Microphone').click();
+    await inCall('Unmute Microphone').click();
     await call.devicesAre(true, true, true, 'all on');
     await inCall('Turn Off Sound').click();
     await call.devicesAre(false, true, false, 'deaf again');
@@ -414,7 +416,7 @@ await callSuite((check) => {
     await view.sees(view.message(RAIN));
     await call.sees(false, 'not over another room');
     assert.equal(await view.button('Start Call').isDisabled(), true, 'one call at a time');
-    await call.bar.getByRole('button', { name: 'Turn Off Microphone' }).click();
+    await call.bar.getByRole('button', { name: 'Mute Microphone' }).click();
     await call.bar.getByRole('button', { name: 'Harbor Plans' }).click();
     await call.sees(true, 'back in it');
     await call.devicesAre(false, false, true, 'as it was left');
@@ -431,7 +433,7 @@ await callSuite((check) => {
     'a homeserver that cannot be asked is not said to have no calls',
     { ...inDeck, query: '?calls=unreachable' },
     async (view, call) => {
-      await view.sees(view.page.getByText('Asking your homeserver whether it supports calling…'));
+      await view.sees(view.page.getByText('Checking whether your homeserver supports calls…'));
       assert.equal(
         await view.page.getByText('support starting calls', { exact: false }).count(),
         0
@@ -529,7 +531,7 @@ await callSuite((check) => {
       assert.ok((await question.innerText()).includes('Dov Ashby'));
     };
     await hold();
-    assert.equal(await view.page.getByText('could not start').count(), 0);
+    assert.equal(await view.page.getByText('Couldn’t connect to the call in').count(), 0);
     await question.getByRole('button', { name: 'Cancel', exact: true }).click();
     await question.waitFor({ state: 'detached' });
     await call.over();
@@ -587,7 +589,7 @@ await callSuite((check) => {
 
   check('a call that cannot start says so', inHarbor, async (view, call) => {
     const trouble = view.page
-      .getByText('The call in Harbor Plans could not start. Try again in a moment.')
+      .getByText('Couldn’t connect to the call in Harbor Plans. Try again in a moment.')
       .last();
     await call.calls('refuse', 'internal', 'the store is gone');
     await view.button('Start Call').click();
@@ -601,7 +603,9 @@ await callSuite((check) => {
   });
 
   check('a call that is cut off says so, wherever one is', inHarbor, async (view, call) => {
-    const trouble = view.page.getByText('The call in Harbor Plans was cut off.', { exact: false });
+    const trouble = view.page.getByText('You were disconnected from the call in Harbor Plans.', {
+      exact: false,
+    });
     await call.start();
     await view.row('Garden Club').click();
     await view.sees(view.message(RAIN));
@@ -622,13 +626,13 @@ await callSuite((check) => {
     await call.calls('end', 'bad_request', 'no longer in the room');
     await call.over();
     await view.page.waitForTimeout(150);
-    assert.equal(await view.page.getByText('was cut off', { exact: false }).count(), 0);
+    assert.equal(await view.page.getByText('You were disconnected', { exact: false }).count(), 0);
   });
 
   check('a call that does not get through is tried three times', inHarbor, async (view, call) => {
     await call.plan({ failures: 3 });
     await view.button('Start Call').click();
-    await view.sees(view.page.getByText(/^Couldn't connect — retrying/).first());
+    await view.sees(view.page.getByText('Couldn’t connect. Retrying…').first());
     await view.sees(call.bar.getByText('Cancel'));
     await view.sees(call.bar.getByText('Call failed after 3 attempts: Call service refused'));
     assert.equal((await call.calls('starts')).length, 3);
@@ -653,7 +657,10 @@ await callSuite((check) => {
     await call.calls('end');
     await view.page.waitForTimeout(200);
     await view.sees(failed);
-    assert.equal(await view.page.getByText('could not start', { exact: false }).count(), 0);
+    assert.equal(
+      await view.page.getByText('Couldn’t connect to the call in', { exact: false }).count(),
+      0
+    );
     await call.bar.getByText('Close').click();
     await call.over();
   });
@@ -685,7 +692,9 @@ await callSuite((check) => {
     { ...inHarbor, first: unlike(300) },
     async (view, call) => {
       await view.button('Start Call').click();
-      await view.sees(view.page.getByText('could not start', { exact: false }).last());
+      await view.sees(
+        view.page.getByText('Couldn’t connect to the call in', { exact: false }).last()
+      );
       await call.over();
       assert.equal((await call.calls('starts')).length, 1, 'and is not tried again');
     }
@@ -710,7 +719,7 @@ await callSuite((check) => {
       eventually(async () => (await call.calls('starts')).length, count, `start ${count}`);
     await call.plan({ connects: false });
     await call.start();
-    await view.button('Turn Off Microphone').first().click();
+    await view.button('Mute Microphone').first().click();
     await call.devicesAre(false, false, true, 'muted');
     await fail();
     await nth(2);
@@ -725,7 +734,7 @@ await callSuite((check) => {
     await nth(4);
     await call.joined();
     await call.devicesAre(false, false, true, 'and when tried again by hand');
-    await view.sees(view.button('Turn On Microphone').first());
+    await view.sees(view.button('Unmute Microphone').first());
   });
 
   check('a call to a person rings them also when it is tried again', inChat, async (view, call) => {
@@ -763,7 +772,7 @@ await callSuite((check) => {
     inHarbor,
     async (view, call) => {
       await call.start();
-      await view.button('Turn Off Microphone').first().click();
+      await view.button('Mute Microphone').first().click();
       await call.devicesAre(false, false, true, 'muted');
       await call.on((screen) => screen.fail('Connection lost'));
       await view.sees(call.bar.getByText('Connection lost'), 'the bar says it');

@@ -148,8 +148,8 @@ const now = async () => {
     );
   return {
     shown: {
-      audio: (await shows('Turn Off Microphone')) > 0,
-      video: (await shows('Stop Camera')) > 0,
+      audio: (await shows('Mute Microphone')) > 0,
+      video: (await shows('Turn Off Camera')) > 0,
     },
     element: { audio: await own('incall_mute'), video: await own('incall_videomute') },
     // Measured: a live microphone in a silent room, as an emulator's is, sends five packets a
@@ -193,7 +193,7 @@ const run = async () => {
   await tells('Microphone and camera blocked.');
   await capture('call-both-refused');
   await askAgain();
-  await press('Turn On Microphone');
+  await press('Unmute Microphone');
   await answerAndroid(shell, { audio: 'allow' });
   await is(true, false, 'the microphone allowed after all');
   await tells('Camera blocked.');
@@ -206,11 +206,11 @@ const run = async () => {
   await tells('Camera blocked.');
   await capture('call-camera-refused');
   await askAgain();
-  await press('Start Camera');
+  await press('Turn On Camera');
   await answerAndroid(shell, { video: 'refuse' });
   await is(true, false, 'the camera refused later');
   await askAgain();
-  await press('Start Camera');
+  await press('Turn On Camera');
   await answerAndroid(shell, { video: 'allow' });
   await is(true, true, 'the camera allowed after all');
   await tells(undefined);
@@ -223,11 +223,11 @@ const run = async () => {
   await tells('Microphone blocked.');
   await capture('call-microphone-refused');
   await askAgain();
-  await press('Turn On Microphone');
+  await press('Unmute Microphone');
   await answerAndroid(shell, { audio: 'refuse' });
   await is(false, true, 'the microphone refused later');
   await askAgain();
-  await press('Turn On Microphone');
+  await press('Unmute Microphone');
   await answerAndroid(shell, { audio: 'allow' });
   await is(true, true, 'the microphone allowed after all');
   await tells(undefined);
@@ -240,10 +240,10 @@ const run = async () => {
   await start({ audio: 'back' });
   await is(false, true, "Android's question closed: the camera is sent");
   await tells('Microphone blocked.');
-  await press('Turn On Microphone');
+  await press('Unmute Microphone');
   await answerAndroid(shell, { audio: 'refuse' });
   await is(false, true, 'the microphone refused once');
-  await press('Turn On Microphone');
+  await press('Unmute Microphone');
   await answerAndroid(shell, { audio: 'refuse' });
   await declineSettings(shell);
   await is(false, true, 'the microphone refused for good');
@@ -270,7 +270,7 @@ const run = async () => {
   await is(true, false, 'the camera refused in a start that takes three attempts');
   assert.deepEqual(attempts, ['1', '2']);
   await tells('Camera blocked.');
-  await press('Start Camera');
+  await press('Turn On Camera');
   await answerAndroid(shell, { video: 'refuse' });
   await declineSettings(shell);
   await is(true, false, 'the camera refused for good');

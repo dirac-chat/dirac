@@ -29,7 +29,7 @@ export const previewOfRawEvent = (
   const type = typeof raw.type === 'string' ? raw.type : '';
   // Still encrypted: this device has no key for it.
   if (type === 'm.room.encrypted')
-    return { sender, body: 'Unable to decrypt message', muted: true };
+    return { sender, body: 'This message couldn’t be decrypted.', muted: true };
   const body = getEventDisplayBody(type, content);
   if (!body) return { sender, body: 'Message', muted: true };
 
@@ -45,7 +45,7 @@ export const previewOfItem = (
     case 'redacted':
       return { sender, body: 'Message deleted', muted: true };
     case 'utd':
-      return { sender, body: 'Unable to decrypt message', muted: true };
+      return { sender, body: 'This message couldn’t be decrypted.', muted: true };
     case 'message':
     case 'sticker':
     case 'poll':

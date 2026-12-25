@@ -157,9 +157,11 @@ await mainViewSuite((check) => {
     await view.sees(view.message('Boxes are upstairs'));
     await shell(page, 'sessionEnded');
     await view.sees(
-      page.getByText('The session of @robin:example.org has ended. Log in again to continue.')
+      page.getByText(
+        'You’ve been signed out of @robin:example.org on this device. Sign in again to continue.'
+      )
     );
-    await view.sees(view.button('Log in again'));
+    await view.sees(view.button('Sign In Again'));
     await view.sees(view.button('Remove from This Device'));
     assert.deepEqual(await view.asked('accounts.remove'), [], 'nothing is removed by itself');
   });

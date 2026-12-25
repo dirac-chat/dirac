@@ -119,7 +119,7 @@ await mainViewSuite((define) => {
     // Without a prefix all kinds are searched, the spaces too.
     await find.finds('craft', ['Crafts Makers Guild']);
     await find.finds('#craft', []);
-    await over.getByText('No rooms matched "craft".', { exact: true }).waitFor();
+    await over.getByText('No matches found', { exact: true }).waitFor();
   });
 
   check(
@@ -144,8 +144,7 @@ await mainViewSuite((define) => {
       await find.finds('example.org', []);
       await find.finds('makers', ['Makers Guild']);
       await find.finds('nowhere', []);
-      await over.getByText('No Rooms Found', { exact: true }).waitFor();
-      await over.getByText('No rooms matched "nowhere".', { exact: true }).waitFor();
+      await over.getByText('No matches found', { exact: true }).waitFor();
       await find.finds(
         '',
         ['Harbor Plans', 'Garden Club 2', 'Ada Quill @ada example.org'].concat(
@@ -185,7 +184,7 @@ await mainViewSuite((define) => {
     await press('ArrowUp', 1);
     await press('ArrowUp', 0);
     await press('ArrowUp', LATEST.length - 1);
-    const foot = await view.over.getByText('Type # for rooms').boundingBox();
+    const foot = await view.over.getByText('Start with # for rooms').boundingBox();
     await eventually(
       async () => {
         const { y, height } = await find.rows.last().boundingBox();
@@ -537,14 +536,21 @@ await mainViewSuite((define) => {
     ]);
     await Promise.all(ids.map((id) => view.world('forget', `!${id}:example.org`)));
     await find.open();
-    await view.over.getByText('No Rooms Yet', { exact: true }).waitFor();
-    await view.over.getByText('You do not have any rooms to show yet.', { exact: true }).waitFor();
+    await view.over.getByText('No rooms or direct chats yet', { exact: true }).waitFor();
+    await find.finds('#', []);
+    await view.over.getByText('No rooms yet', { exact: true }).waitFor();
+    await find.finds('@', []);
+    await view.over.getByText('No direct chats yet', { exact: true }).waitFor();
+    await find.finds('*', []);
+    await view.over.getByText('No spaces yet', { exact: true }).waitFor();
   });
 
   check('its foot names the prefixes and the shortcut', {}, async (find, view) => {
     await find.open();
     await view.over
-      .getByText('Type # for rooms, @ for DMs and * for spaces. Hotkey: Ctrl + k')
+      .getByText(
+        'Start with # for rooms, @ for direct chats or * for spaces. Ctrl+K opens Find Rooms.'
+      )
       .waitFor();
   });
 
@@ -559,7 +565,7 @@ await mainViewSuite((define) => {
       await find.offers(LATEST);
       // No keyboard comes up before the box is tapped.
       assert.equal(await find.focused(), false);
-      assert.equal(await page.getByText('Hotkey').count(), 0);
+      assert.equal(await page.getByText('opens Find Rooms').count(), 0);
       const covers = () =>
         page.locator('[data-mobile-fullscreen]').evaluate((one) => {
           const { left, top, width, height } = one.getBoundingClientRect();

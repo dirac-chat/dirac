@@ -807,7 +807,7 @@ const run = async (context, page) => {
     assert.equal(await shownAccount(page), a.me.userId);
     await outsider.post(`/rooms/${encodeURIComponent(invite)}/leave`, {}).catch(() => undefined);
 
-    // Mark Everything as Read reads the rooms of its spaces too, as that
+    // Mark All as Read reads the rooms of its spaces too, as that
     // account, and the first account stays open.
     const workbench = await outsider.createRoom({ name: 'Workbench', invite: [b.me.userId] });
     await b.me.join(workbench);
@@ -872,7 +872,7 @@ const run = async (context, page) => {
     await b.me.setState(b.space, 'm.space.child', workbench, {});
     await b.me.post(`/rooms/${encodeURIComponent(workbench)}/leave`, {}).catch(() => undefined);
     console.log(
-      "a space with a mention stays collapsed, slides out once read and back with a new one; Mark Everything as Read reads another account's space rooms"
+      "a space with a mention stays collapsed, slides out once read and back with a new one; Mark All as Read reads another account's space rooms"
     );
   }
 

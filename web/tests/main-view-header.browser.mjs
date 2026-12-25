@@ -235,7 +235,9 @@ await mainViewSuite((check) => {
         await call.hover({ force: true });
         await page.getByText(why, { exact: true }).waitFor();
       };
-      await says('Your homeserver does not support calling');
+      await says(
+        'Your homeserver doesn’t support starting calls. You can still join calls others start.'
+      );
       await view.world('setPowers', '!ada:example.org', {
         ban: 50,
         invite: 0,

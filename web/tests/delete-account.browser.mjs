@@ -707,7 +707,7 @@ const run = async (page, context) => {
   // it by itself at once).
   await Promise.race([
     page
-      .getByText(`Your homeserver deleted ${killedId}. Removing it from this device…`)
+      .getByText(`Your homeserver deleted ${killedId}. Removing `)
       .first()
       .waitFor({ timeout: 120_000 }),
     notice.waitFor({ timeout: 120_000 }),
