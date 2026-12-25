@@ -1,0 +1,53 @@
+import React from 'react';
+import { Box, Icon, Icons, Text, color, config, toRem } from 'folds';
+import { Act } from '../../components/act';
+import { Announced } from '../../components/Announced';
+import { CallControl, useHeldCall } from '../../plugins/call';
+import { resumesHeldCalls } from '../../host/ways';
+import { resumeShellCall } from '../../utils/shellCall';
+
+const WHY = {
+  resumes:
+    'This call is on hold until your phone call ends. No one here can see or hear you. Resuming now puts your phone call on hold instead.',
+  waits:
+    'No one here can see or hear you while this call is on hold. It resumes automatically when your phone call ends.',
+};
+
+/**
+ * Above a call's buttons, or its bar (`short`), while a phone call holds the call. The system
+ * decides when it goes on, also when the user asks for it here, where they can.
+ */
+export function HeldNotice({ control, short }: { control: CallControl; short?: boolean }) {
+  const held = useHeldCall(control);
+  const resumes = resumesHeldCalls();
+  return (
+    <Announced>
+      {held && (
+        <Box
+          shrink="No"
+          alignItems="Center"
+          gap="300"
+          data-testid="held-call"
+          style={{ padding: `${config.space.S200} ${config.space.S400}` }}
+        >
+          <Box grow="Yes" gap="300" alignItems="Center" style={{ minWidth: 0 }}>
+            <Icon
+              src={Icons.Phone}
+              size="100"
+              filled
+              style={{ color: color.Warning.Main, flexShrink: 0 }}
+            />
+            <Text size="T300" style={{ minWidth: 0, maxWidth: toRem(640) }}>
+              {short ? 'Call on hold' : WHY[resumes ? 'resumes' : 'waits']}
+            </Text>
+          </Box>
+          {resumes && (
+            <Box shrink="No">
+              <Act onClick={() => resumeShellCall().catch(() => undefined)}>Resume now</Act>
+            </Box>
+          )}
+        </Box>
+      )}
+    </Announced>
+  );
+}

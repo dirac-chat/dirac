@@ -12,7 +12,9 @@
   - `connects`: false for one that joins and never gets through;
   - `failures`: how many frames in a row show an error before they connect;
   - `leaves`: false for one that does not answer Hang Up;
-  - `reports`: false for one that keeps to itself what became of a device.
+  - `reports`: false for one that keeps to itself what became of a device;
+  - `asks`: true for one that asks the browser for the devices it has on, as
+    Element Call does, and does without those it is refused.
 -->
 <html lang="en">
   <head>
@@ -60,7 +62,14 @@
       const query = new URLSearchParams(window.location.search);
       const widgetId = query.get('widgetId');
       const app = window.parent;
-      const plan = { joins: true, connects: true, failures: 0, leaves: true, reports: true };
+      const plan = {
+        joins: true,
+        connects: true,
+        failures: 0,
+        leaves: true,
+        reports: true,
+        asks: false,
+      };
       Object.assign(plan, app.callPlan);
       const fails = plan.failures > 0;
       if (fails) app.callPlan.failures -= 1;
@@ -71,6 +80,17 @@
       const heard = [];
       const pressed = [];
       const answers = [];
+      const captured = [];
+      const capture = async () => {
+        if (!plan.asks || (!devices.microphone && !devices.camera)) return;
+        const wanted = { audio: devices.microphone, video: devices.camera };
+        try {
+          captured.push(await navigator.mediaDevices.getUserMedia(wanted));
+        } catch {
+          // Refused: it does without.
+        }
+      };
+      window.addEventListener('load', () => setTimeout(capture));
       let next = 1;
       const say = (action, data = {}) => {
         app.postMessage(
@@ -146,6 +166,7 @@
           const before = JSON.stringify(devices);
           devices.microphone = audio ?? devices.microphone;
           devices.camera = video ?? devices.camera;
+          if (audio || video) capture();
           if (plan.reports && JSON.stringify(devices) !== before) report();
         }
         if (data.action === 'im.vector.hangup' && plan.leaves) leave();
@@ -158,6 +179,8 @@
         theme: query.get('theme'),
         /** What the microphone and the camera do now. */
         devices,
+        /** What the browser gave the call, in order. */
+        captured,
         /** What the app asked the call for, in order. */
         heard,
         /** Which of the call's own buttons the app pressed. */

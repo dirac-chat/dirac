@@ -183,6 +183,17 @@ test('the next attempts start as the user left the failed one', () =>
     assert.deepEqual(launched[4], muted);
   }));
 
+test('what is changed until the next attempt starts counts for it', () =>
+  withTimers(() => {
+    const { retry, launched } = setup();
+    let pref = 'heard';
+    retry.start(ROOM);
+    retry.failed('!a:test', false, undefined, (params) => ({ ...params, pref }));
+    pref = 'muted';
+    mock.timers.tick(CALL_RETRY_DELAYS_MS[0]);
+    assert.deepEqual(launched[1], { ...ROOM, pref: 'muted' });
+  }));
+
 test('cancel stops pending retries and clears the state', () =>
   withTimers(() => {
     const { retry, launched, states } = setup();

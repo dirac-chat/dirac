@@ -123,7 +123,7 @@ export function CallControls({ callEmbed }: { callEmbed: CallEmbed }) {
           {divider}
           {group(
             <PictureButtons callEmbed={callEmbed} />,
-            <CallOutputButton onFailure={setNotSwitched} />
+            <CallOutputButton control={callEmbed.control} onFailure={setNotSwitched} />
           )}
         </Box>
         {divider}

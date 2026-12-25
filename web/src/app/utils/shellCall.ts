@@ -20,12 +20,16 @@ export type ShellCall = {
   since?: number;
 };
 
-/** What the user asked for outside the page. */
+/**
+ * What the user asked for outside the page, and what the shell knows of the
+ * phone: whether a phone call holds this one (`hold`), or none does (`resume`),
+ * also as each call begins.
+ */
 export type AskedOfCall = {
   request: number;
   /** The call it was asked of. */
   call: string;
-  what: 'mute' | 'unmute' | 'end';
+  what: 'mute' | 'unmute' | 'end' | 'hold' | 'resume';
 };
 
 /** A place the sound of the call can go. */
@@ -42,6 +46,12 @@ export const setShellCall = (call: ShellCall, answers?: number): Promise<void> =
   invoke('plugin:call|set_call', { call, answers });
 
 export const endShellCall = (id: string): Promise<void> => invoke('plugin:call|end_call', { id });
+
+/**
+ * Asks the system to go on with a call that a phone call holds, where it can: then the shell
+ * says `resume`.
+ */
+export const resumeShellCall = (): Promise<void> => invoke('plugin:call|resume_call');
 
 /** Where the sound can go; nothing while the shell keeps no call. */
 export const callOutputs = async (): Promise<CallOutput[]> =>
@@ -75,9 +85,16 @@ const listen = (adding: Promise<PluginListener>): (() => void) => {
   };
 };
 
-/** Calls `handler` with what the user asks of the call outside the page. */
-export const onAskedOfCall = (handler: (asked: AskedOfCall) => void): (() => void) =>
-  listen(addPluginListener('call', 'asked', handler));
+/**
+ * Calls `handler` with what is asked of the call outside the page. `ready` resolves once it
+ * hears, or cannot: what is asked before that is lost.
+ */
+export const onAskedOfCall = (
+  handler: (asked: AskedOfCall) => void
+): { ready: Promise<unknown>; stop: () => void } => {
+  const adding = addPluginListener('call', 'asked', handler);
+  return { ready: adding.catch(() => undefined), stop: listen(adding) };
+};
 
 /** Calls `handler` with where the sound can go whenever that changes. */
 export const onCallOutputs = (handler: (outputs: CallOutput[]) => void): (() => void) =>

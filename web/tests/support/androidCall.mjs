@@ -176,7 +176,10 @@ export const shellCall = async (shell, pkg) => {
           ],
         }
       : undefined,
-    notification: record && { channel: /channel=(\S+)/.exec(record)?.[1] },
+    notification: record && {
+      channel: /channel=(\S+)/.exec(record)?.[1],
+      text: /android\.text=\w+ \((.*)\)/.exec(record)?.[1],
+    },
   };
 };
 
@@ -222,15 +225,23 @@ export const inShade = async (phone, then) => {
         // Newer versions put the picture of Hang Up into its text, with marks for the direction
         // around the words. The driver takes no flags.
         const button = { text: new RegExp(`^(.*\\W)?${label}\\W*$`) };
-        const shown = await phone.wait(button, { timeout: 15_000 }).then(
-          () => true,
-          () => false
-        );
-        // Below another notification it shows no buttons until it is pulled open.
-        if (!shown) {
+        const shown = (timeout) =>
+          phone.wait(button, { timeout }).then(
+            () => true,
+            () => false
+          );
+        // Below another notification it shows no buttons until it is pulled open, which a busy
+        // device may take for a scroll.
+        let open = await shown(15_000);
+        for (let pulls = 0; !open && pulls < 4; pulls += 1) {
+          // eslint-disable-next-line no-await-in-loop
           const { x, y, height } = (await phone.info(CALL)).bounds;
+          // eslint-disable-next-line no-await-in-loop
           await phone.shell(`input swipe ${x + 5} ${y} ${x + 5} ${y + 10 * height} 400`);
+          // eslint-disable-next-line no-await-in-loop
           await settled();
+          // eslint-disable-next-line no-await-in-loop
+          open = await shown(5_000);
         }
         await tap(button);
       },

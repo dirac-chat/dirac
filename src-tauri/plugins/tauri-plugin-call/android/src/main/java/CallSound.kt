@@ -19,18 +19,26 @@ import androidx.annotation.RequiresApi
  * speaker) whenever it opens the microphone. Both are put right here when
  * Android says they changed, and nothing else of its sound is touched.
  */
-internal class CallSound(context: Context, private val changed: () -> Unit) {
+internal class CallSound(
+  context: Context,
+  private val changed: () -> Unit,
+  private val heldChanged: () -> Unit,
+) {
   private val audio = context.getSystemService(AudioManager::class.java)
   private val handler = Handler(Looper.getMainLooper())
   private val route = SoundRoute()
+  private val hold = PhoneHold {
+    Calls.ask(it)
+    heldChanged()
+  }
   private var call: OngoingCall? = null
 
   /** The choice Android did not take, until something else changes. */
   private var refused: Output? = null
 
   // For the length of the call only: who had the sound before gets it back.
-  // Losing it (a phone call, music the user starts) changes nothing here:
-  // the call goes on, and Android gives it back after a phone call.
+  // Losing it (a phone that rings, music the user starts) changes nothing
+  // here: the call goes on. A phone call that is taken shows in the mode.
   private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
     .setAudioAttributes(
       AudioAttributes.Builder()
@@ -56,10 +64,21 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
 
   private val modes: Any? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      AudioManager.OnModeChangedListener { callMode() }
+      AudioManager.OnModeChangedListener { modeChanged() }
     } else {
       null
     }
+
+  /** Android 10 and 11 tell nobody that the mode changed. */
+  private val watch = object : Runnable {
+    override fun run() {
+      modeChanged()
+      handler.postDelayed(this, WATCH_MS)
+    }
+  }
+
+  /** Whether a phone call holds the call. */
+  val held: Boolean get() = hold.held
 
   val outputs: List<Output> get() = route.outputs
 
@@ -81,12 +100,17 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       audio.addOnCommunicationDeviceChangedListener({ handler.post(it) }, listener())
       audio.addOnModeChangedListener({ handler.post(it) }, modeListener())
+    } else {
+      handler.postDelayed(watch, WATCH_MS)
     }
+    hold.begin(audio.mode)
     apply()
   }
 
   fun follow(call: OngoingCall) {
+    val another = call.id != this.call?.id
     this.call = call
+    if (another) hold.begin(audio.mode)
     callMode()
     apply()
   }
@@ -104,6 +128,7 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
 
   fun stop() {
     call = null
+    handler.removeCallbacks(watch)
     audio.unregisterAudioDeviceCallback(devices)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       audio.removeOnCommunicationDeviceChangedListener(listener())
@@ -114,6 +139,15 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
     }
     audio.mode = AudioManager.MODE_NORMAL
     audio.abandonAudioFocusRequest(focus)
+  }
+
+  private fun modeChanged() {
+    // Told once more after the end.
+    if (call == null) return
+    val before = hold.held
+    hold.mode(audio.mode)
+    callMode()
+    if (before != hold.held) look()
   }
 
   /** Call mode, unless a phone call or another app's call has the phone. */
@@ -133,6 +167,11 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
   private fun apply(): Boolean {
     val call = call ?: return false
     val picked = route.pick(call)
+    // Where the sound goes is the phone call's to say.
+    if (hold.held || audio.mode == AudioManager.MODE_IN_CALL) {
+      changed()
+      return false
+    }
     val there = picked != null && picked != refused && put(picked)
     // Not asked again until something changes: Android would be told so in
     // turn, over and over.
@@ -203,4 +242,8 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
 
   @RequiresApi(Build.VERSION_CODES.S)
   private fun modeListener() = modes as AudioManager.OnModeChangedListener
+
+  private companion object {
+    const val WATCH_MS = 1_000L
+  }
 }

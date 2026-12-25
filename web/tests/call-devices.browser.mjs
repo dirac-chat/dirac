@@ -3,8 +3,10 @@
 // with devices that are taken away during a call and refused from then on. The
 // one that is not refused is sent, a refused one shows as off and stays so
 // when it is refused again, and is sent once it is allowed. So it is with a
-// device another program holds. The real app and Element Call, with invented
-// devices, and a second person in the call.
+// device another program holds. While a phone call holds the call nothing is
+// sent, also of a call that begins so, and afterwards what the user has on.
+// The real app and Element Call, with invented devices, and a second person in
+// the call.
 //
 // "Sent" is what comes out at that person's: the energy of the decoded sound
 // and the frames of the decoded picture, while they go on growing.
@@ -116,8 +118,11 @@ const setDevices = (refused) => {
 
 const frameOf = (page) => page.frames().find((each) => each.url().includes('/element-call/'));
 
-/** Signs an account in and joins the room's call, with the microphone and the camera on. */
-const joinCall = async (browser, index, refused) => {
+/**
+ * Signs an account in and joins the room's call, with the microphone and the camera on;
+ * `meanwhile` is done before the press, and what it gives after it.
+ */
+const joinCall = async (browser, index, refused, meanwhile) => {
   const through = `http://127.0.0.1:${port + index}`;
   const { userId } = [me, friend][index];
   const context = await browser.newContext({
@@ -154,12 +159,14 @@ const joinCall = async (browser, index, refused) => {
   await page.evaluate((id) => {
     window.location.hash = `#/home/${encodeURIComponent(id)}/`;
   }, room);
+  const done = meanwhile && (await meanwhile(page));
   // Where the call is on already, its screen offers to join it.
   await page
     .locator('[data-testid="room-call"]')
     .or(page.getByRole('button', { name: 'Join Call' }))
     .first()
     .click(PATIENCE);
+  await done?.();
   await page.locator('button[aria-label$="Microphone"]').first().waitFor(PATIENCE);
   return { context, page };
 };
@@ -182,8 +189,16 @@ const received = () =>
     return sum;
   });
 
-const inCall = async (refused, act) => {
-  const { context, page } = await joinCall(mine, 0, refused);
+/** Does to the call what a phone's shell asks for, all at once: `hold`, `resume` and others. */
+const does = (page, ...what) =>
+  page.evaluate(async (names) => {
+    const path = '/tests/support/runningCall.ts';
+    const { runningCall } = await import(path);
+    names.forEach((name) => runningCall().control[name]());
+  }, what);
+
+const inCall = async (refused, act, meanwhile) => {
+  const { context, page } = await joinCall(mine, 0, refused, meanwhile);
   /** What Dirac's buttons show, what Element Call's do, and what the other gets in 1.5 s. */
   const now = async () => {
     const before = await received();
@@ -271,8 +286,15 @@ const inCall = async (refused, act) => {
     await page.waitForTimeout(500);
     if (shots) await page.screenshot({ path: `${shots}/call-devices-wide.png` });
   };
+  /** Whether the others can be heard, and how many devices the browser gave this frame. */
+  const hears = () =>
+    frameOf(page).evaluate(() =>
+      Array.from(document.querySelectorAll('audio')).some(({ muted }) => !muted)
+    );
+  const given = () => frameOf(page).evaluate(() => /** @type {any} */ (window).__given.length);
+  const phone = (...what) => does(page, ...what);
   try {
-    await act({ is, press, key, refuse, takeAway, tells, dismiss, onPhone });
+    await act({ is, press, key, refuse, takeAway, tells, dismiss, onPhone, phone, hears, given });
   } catch (error) {
     if (shots)
       await page.screenshot({
@@ -280,10 +302,15 @@ const inCall = async (refused, act) => {
       });
     throw error;
   } finally {
+    // One that is gone without a goodbye stays in the room's call, and Element Call mutes who joins
+    // a call of more than a few.
     await page
       .locator('button', { hasText: /^End$/ })
       .first()
-      .click({ timeout: 3_000 })
+      .click({ timeout: 15_000 })
+      .then(() =>
+        page.locator('iframe[title="Call Embed"]').waitFor({ state: 'detached', timeout: 15_000 })
+      )
       .catch(() => undefined);
     await context.close();
   }
@@ -291,10 +318,10 @@ const inCall = async (refused, act) => {
 
 let failed = false;
 const only = process.env.CALL_TEST_ONLY;
-const check = async (what, refused, act) => {
+const check = async (what, refused, act, meanwhile = undefined) => {
   if (only && !what.includes(only)) return;
   try {
-    await inCall(refused, act);
+    await inCall(refused, act, meanwhile);
     console.log(`ok  ${what}`);
   } catch (error) {
     failed = true;
@@ -366,6 +393,99 @@ await check('taken away in the call: both go off', {}, async (call) => {
   await call.press('Turn On Camera');
   await call.is(true, true, 'and back');
 });
+
+await check('a phone call holds the call', {}, async (call) => {
+  await call.is(true, true, 'both on');
+  assert.equal(await call.hears(), true);
+  await call.phone('hold');
+  await call.is(false, false, 'held');
+  assert.equal(await call.hears(), false);
+  await call.key('m');
+  await call.key('v');
+  await call.is(false, false, 'its keys do nothing');
+  await call.phone('resume');
+  await call.is(true, true, 'as it was');
+  assert.equal(await call.hears(), true);
+  await call.phone('hold', 'resume', 'hold');
+  await call.is(false, false, 'held again at once');
+  await call.phone('resume');
+  await call.is(true, true, 'as it was again');
+  await call.phone('toggleMicrophone', 'hold');
+  await call.is(false, false, 'muted right before it');
+  await call.phone('resume');
+  await call.is(false, true, 'and muted still');
+  await call.tells(undefined);
+});
+
+/**
+ * Has the first two attempts fail, and does `then` before the third. Each asks for its token
+ * twice: at /get_token, then as older services are asked.
+ */
+const beforeTheThird = (then) => async (page) => {
+  await page.evaluate(() => {
+    /** @type {any} */ (window).__refusals = 4;
+  });
+  await page.addInitScript((service) => {
+    const app = /** @type {any} */ (window.top);
+    const fetchResource = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      // Read without a request of its own, which would take the body out of this one.
+      const asked = typeof input === 'object' && 'method' in input ? input : undefined;
+      const url = asked?.url ?? String(input);
+      const method = init?.method ?? asked?.method;
+      if (!app.__refusals || method !== 'POST' || !url.startsWith(service)) {
+        return fetchResource(input, init);
+      }
+      app.__refusals -= 1;
+      return Response.json(
+        { errcode: 'M_UNAUTHORIZED', error: 'refused by the test' },
+        { status: 401 }
+      );
+    };
+  }, new URL(focus).origin);
+  const second = page.waitForEvent('console', {
+    predicate: (message) => message.text().startsWith('Call attempt 2 of 3 failed'),
+    timeout: 120_000,
+  });
+  return async () => {
+    await second;
+    await does(page, 'hold');
+    await page.evaluate(then);
+  };
+};
+
+await check(
+  'a call that begins during a phone call',
+  {},
+  async (call) => {
+    await call.is(false, false, 'held from its first moment');
+    assert.equal(await call.given(), 0, 'it got no device at any time');
+    assert.equal(await call.hears(), false);
+    await call.tells(undefined);
+    await call.phone('resume');
+    await call.is(true, true, 'on once it is over');
+    assert.equal(await call.hears(), true);
+    await call.phone('hold');
+    await call.is(false, false, 'held once more');
+  },
+  beforeTheThird(async () => {
+    const path = '/tests/support/runningCall.ts';
+    const { untilCall } = await import(path);
+    await untilCall((call) => call?.connected && call.joined && !call.error);
+  })
+);
+
+await check(
+  'a phone call that ends as the call begins',
+  {},
+  async (call) => call.is(true, true, 'as without it'),
+  beforeTheThird(async () => {
+    const path = '/tests/support/runningCall.ts';
+    const { runningCall, untilCall } = await import(path);
+    const before = runningCall();
+    (await untilCall((call) => call && call !== before)).control.resume();
+  })
+);
 
 await mine.close();
 await theirs.close();
