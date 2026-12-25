@@ -1,7 +1,8 @@
 import React, { useCallback, useState } from 'react';
-import { Avatar, Box, Button, Spinner, Text, as } from 'folds';
+import { Avatar, Box, Button, Spinner, Text, as, color } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { Announced } from '../Announced';
 import { RoomAvatar } from '../room-avatar';
 import { nameInitials } from '../../utils/common';
 import { RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
@@ -48,8 +49,12 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
 
   const [prevRoomState, joinPrevRoom] = useAsyncCallback(
     useCallback(
-      async (roomId: string) => command('room.join', { idOrAlias: roomId, via: [] }),
-      [command]
+      async (oldRoomId: string) => {
+        // Who is in this room may know the old one: a room's ID alone does not say who does.
+        const via = await command('room.via', { roomId: room.roomId }).catch(() => [] as string[]);
+        return command('room.join', { idOrAlias: oldRoomId, via });
+      },
+      [command, room.roomId]
     )
   );
 
@@ -124,6 +129,13 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
               </Button>
             ))}
         </Box>
+        <Announced>
+          {prevRoomState.status === AsyncStatus.Error && (
+            <Text size="T200" style={{ color: color.Critical.Main }}>
+              {(prevRoomState.error as Error).message}
+            </Text>
+          )}
+        </Announced>
       </Box>
     </Box>
   );
