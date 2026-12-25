@@ -44,7 +44,7 @@ const onVisibility = (listener: () => void) => {
   return () => document.removeEventListener('visibilitychange', listener);
 };
 
-/** How long after its account opened an answer waits for the account's client. */
+/** How long, once its account is open, an answer waits for the account's client. */
 const ANSWER_TAKEN_MS = 10_000;
 
 const ringFailed = (error: unknown) => {
@@ -173,12 +173,16 @@ function IncomingCallCard({ ring, who, own }: IncomingCallCardProps) {
   const join = (video: boolean) => {
     const answer: Answer = { account, ring: ringRef(ring), video, switches: !own };
     setAnswer(answer);
-    if (own) return;
+    // Its client takes it at once; never leave the cards waiting for it.
+    const dropLater = () => window.setTimeout(() => dropAnswer(answer), ANSWER_TAKEN_MS);
+    if (own) {
+      dropLater();
+      return;
+    }
     switchTo(account, notifiedPlace(roomId, undefined))
       .then((outcome) => {
         if (outcome.status !== 'opened') dropAnswer(answer);
-        // Its client takes it at once; never leave the cards waiting for it.
-        else window.setTimeout(() => dropAnswer(answer), ANSWER_TAKEN_MS);
+        else dropLater();
       })
       .catch((error: unknown) => {
         dropAnswer(answer);
@@ -375,8 +379,12 @@ export function AnsweredRing() {
   const { microphone } = useCallPreferences();
   const { navigateRoom } = useRoomNavigate();
   const join = ({ ring, video, switches }: Answer) => {
-    startCall(ring.roomId, true, { microphone, video, sound: true }, ring);
-    if (!switches) navigateRoom(ring.roomId);
+    try {
+      startCall(ring.roomId, true, { microphone, video, sound: true }, ring);
+    } finally {
+      // Also when the call cannot start: the room says so.
+      if (!switches) navigateRoom(ring.roomId);
+    }
   };
   const pushNotice = usePushNotice();
   const failed = (error: unknown, roomId: string) => {
