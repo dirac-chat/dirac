@@ -162,6 +162,9 @@ declare global {
   }
 }
 
+/** What the homeserver tells of a room to someone who is not in it. */
+type SummaryThere = { room_id: string; [field: string]: JsonValue };
+
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -362,6 +365,10 @@ export class World {
 
   /** Why no thread can be opened now. */
   private threadsRefused?: BackendError;
+
+  private readonly created = new Map<string, number>();
+
+  private readonly summaries = new Map<string, SummaryThere>();
 
   /** Commands whose next runs fail, one after the other, with these errors. */
   private readonly failing = new Map<string, Failure[]>();
@@ -1379,7 +1386,8 @@ export class World {
           }));
       }
       if (type !== 'm.room.create') return [];
-      return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: events[0]?.ts }];
+      const created = this.created.get(roomId) ?? events[0]?.ts;
+      return [{ type, state_key: '', sender: ADA, content: {}, origin_server_ts: created }];
     });
     this.on('room.getStates', ({ roomIds }) => roomIds.map((roomId) => ({ roomId, events: [] })));
     this.on('room.via', () => ['example.org']);
@@ -1615,6 +1623,9 @@ export class World {
         >;
         if (one) return { membership: words[one.membership] ?? one.membership };
       }
+      const told = /^\/_matrix\/client\/v1\/room_summary\/(.+)$/.exec(path);
+      const summary = told && this.summaries.get(decodeURIComponent(told[1]));
+      if (summary) return summary;
       // No emoji packs and no earlier versions kept on the homeserver.
       if (/\/(account_data|state|relations|room_summary)\//.test(path)) {
         throw backendError('matrix', 'Not found', { errcode: 'M_NOT_FOUND', status: 404 });
@@ -1688,6 +1699,9 @@ export class World {
       mutualRooms: true,
     }));
     this.on('room.join', ({ idOrAlias }) => {
+      // The sync brings it later: `addRoom` does.
+      const told = this.summaries.get(idOrAlias);
+      if (told) return { roomId: told.room_id };
       this.change(idOrAlias, { membership: 'joined' });
       return { roomId: idOrAlias };
     });
@@ -2032,6 +2046,16 @@ export class World {
   addRoom(fields: SummaryFields) {
     this.add({ summary: fields });
     this.publishRoom(fields.roomId);
+  }
+
+  /** When a room was created, where that is not when its first message was sent. */
+  setCreated(roomId: string, ts: number) {
+    this.created.set(roomId, ts);
+  }
+
+  /** What the homeserver tells of rooms the account is not in, by the ID or address asked for. */
+  setSummaries(summaries: Record<string, SummaryThere>) {
+    Object.entries(summaries).forEach(([name, summary]) => this.summaries.set(name, summary));
   }
 
   /** Whom the homeserver finds, by their addresses. */
@@ -2480,6 +2504,8 @@ export type WorldControl = Pick<
   | 'resendLists'
   | 'forget'
   | 'setDirectory'
+  | 'setCreated'
+  | 'setSummaries'
   | 'setListLags'
   | 'setComing'
   | 'setRoomListLoaded'
@@ -2568,6 +2594,8 @@ export const controlOf = (world: World): WorldControl => ({
   resendLists: world.resendLists.bind(world),
   forget: world.forget.bind(world),
   setDirectory: world.setDirectory.bind(world),
+  setCreated: world.setCreated.bind(world),
+  setSummaries: world.setSummaries.bind(world),
   setListLags: world.setListLags.bind(world),
   setComing: world.setComing.bind(world),
   setRoomListLoaded: world.setRoomListLoaded.bind(world),
