@@ -15,6 +15,9 @@ export const useRefusedDevices = (control: CallControl): RefusedDevices =>
 /** Whether a phone call holds the call. */
 export const useHeldCall = (control: CallControl): boolean => useCallControlState(control).held;
 
+/** Whether it does, and nothing of the user is sent any more. */
+export const useSilentCall = (control: CallControl): boolean => useCallControlState(control).silent;
+
 /** Element Call's tile of one person; the line around it is a picture while they speak. */
 const TILE = '[data-video-fit]';
 

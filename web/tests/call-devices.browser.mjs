@@ -77,18 +77,49 @@ const mine = engine === 'chromium' ? theirs : await start(engine);
 
 /**
  * In Element Call's frame: `__refused` names the devices that are not to be had,
- * with the error a browser gives for it, `__given` keeps the tracks it was
+ * with the error a browser gives for it, `__slow` delays what it is told and
+ * `__slowOffers` how it publishes, `__given` keeps the tracks it was
  * given and `__peers` its connections.
  */
 const setDevices = (refused) => {
   const frame = /** @type {any} */ (window);
   if (!frame.location.pathname.includes('/element-call/')) return;
-  Object.assign(frame, { __refused: refused, __given: [], __peers: [] });
+  Object.assign(frame, {
+    __refused: refused,
+    __given: [],
+    __peers: [],
+    __slow: 0,
+    __slowOffers: 0,
+  });
+  // What it is asked to have its devices at reaches Element Call `__slow` ms late.
+  frame.addEventListener(
+    'message',
+    (event) => {
+      const { data, origin, source } = event;
+      if (!frame.__slow || !event.isTrusted || data?.action !== 'io.element.device_mute') return;
+      if (data.api !== 'toWidget') return;
+      event.stopImmediatePropagation();
+      setTimeout(
+        () => frame.dispatchEvent(new MessageEvent('message', { data, origin, source })),
+        frame.__slow
+      );
+    },
+    true
+  );
   const Native = frame.RTCPeerConnection;
   frame.RTCPeerConnection = class extends Native {
     constructor(...given) {
       super(...given);
       frame.__peers.push(this);
+    }
+
+    async setLocalDescription(...given) {
+      if (frame.__slowOffers) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, frame.__slowOffers);
+        });
+      }
+      return super.setLocalDescription(...given);
     }
   };
   const { mediaDevices } = frame.navigator;
@@ -293,8 +324,66 @@ const inCall = async (refused, act, meanwhile) => {
     );
   const given = () => frameOf(page).evaluate(() => /** @type {any} */ (window).__given.length);
   const phone = (...what) => does(page, ...what);
+  const slow = (ms) =>
+    frameOf(page).evaluate((time) => {
+      /** @type {any} */ (window).__slow = time;
+    }, ms);
+  const publishSlowly = (ms) =>
+    frameOf(page).evaluate((time) => {
+      /** @type {any} */ (window).__slowOffers = time;
+    }, ms);
+  /** Waits until the browser has given the frame `count` devices. */
+  const isGiven = async (count) => {
+    const deadline = Date.now() + 15_000;
+    // eslint-disable-next-line no-await-in-loop
+    while ((await given()) < count && Date.now() < deadline) await page.waitForTimeout(50);
+    assert.equal(await given(), count);
+  };
+  /** How many devices run as the user first reads that the call is on hold, and how soon that is. */
+  const heldAt = () =>
+    page.evaluate(async () => {
+      const path = '/tests/support/runningCall.ts';
+      const { runningCall } = await import(path);
+      const read = new Promise((resolve) => {
+        const look = () => {
+          if (!document.querySelector('[data-testid="held-call"]')) return false;
+          resolve(undefined);
+          return true;
+        };
+        const watch = new MutationObserver(() => look() && watch.disconnect());
+        watch.observe(document.body, { childList: true, subtree: true });
+      });
+      const { contentWindow } = /** @type {any} */ (
+        document.querySelector('iframe[title="Call Embed"]')
+      );
+      const asked = performance.now();
+      runningCall().control.hold();
+      await read;
+      return {
+        after: performance.now() - asked,
+        live: contentWindow.__given.filter(
+          ({ track }) => track.readyState === 'live' && track.enabled
+        ).length,
+      };
+    });
   try {
-    await act({ is, press, key, refuse, takeAway, tells, dismiss, onPhone, phone, hears, given });
+    await act({
+      is,
+      press,
+      key,
+      refuse,
+      takeAway,
+      tells,
+      dismiss,
+      onPhone,
+      phone,
+      hears,
+      given,
+      slow,
+      heldAt,
+      publishSlowly,
+      isGiven,
+    });
   } catch (error) {
     if (shots)
       await page.screenshot({
@@ -415,6 +504,38 @@ await check('a phone call holds the call', {}, async (call) => {
   await call.phone('resume');
   await call.is(false, true, 'and muted still');
   await call.tells(undefined);
+});
+
+await check('a phone call while Element Call is slow', {}, async (call) => {
+  await call.is(true, true, 'both on');
+  const quick = await call.heldAt();
+  assert.equal(quick.live, 0, 'nothing is sent once the user reads of the hold');
+  await call.phone('resume');
+  await call.is(true, true, 'as it was');
+  await call.slow(3_000);
+  const { live, after } = await call.heldAt();
+  assert.equal(live, 0, 'nor without a word of Element Call');
+  assert.ok(after < 1_500, `within ${Math.round(after)} ms`);
+  await call.is(false, false, 'held');
+  await call.phone('resume');
+  await call.is(true, true, 'both come back');
+  // Over before Element Call has heard of it.
+  await call.heldAt();
+  await call.phone('resume');
+  await call.is(true, true, 'and again');
+});
+
+await check('a phone call shorter than the microphone takes', { audio: NO }, async (call) => {
+  await call.is(false, true, 'the camera alone');
+  const before = await call.given();
+  await call.refuse({});
+  await call.publishSlowly(4_000);
+  await call.press('Turn On Microphone');
+  await call.isGiven(before + 1);
+  assert.equal((await call.heldAt()).live, 0, 'also the one that is being turned on');
+  await call.phone('resume');
+  await call.publishSlowly(0);
+  await call.is(true, true, 'the microphone is heard after it');
 });
 
 /**

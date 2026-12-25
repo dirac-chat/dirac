@@ -24,6 +24,14 @@ const asksForAnother = (error: unknown): boolean => errorName(error) === 'Overco
 const answerTo = (error: unknown): CaptureAnswer =>
   ['NotAllowedError', 'SecurityError'].includes(errorName(error)) ? 'blocked' : 'unavailable';
 
+/** The devices a frame was given. */
+export type FrameDevices = {
+  /** Stops them all, and says which ran. */
+  stop: () => CapturedDevice[];
+  /** Whether one runs. */
+  has: (device: CapturedDevice) => boolean;
+};
+
 /**
  * Follows what the frame of a call is given when it asks for the microphone and the camera.
  *
@@ -44,6 +52,8 @@ const answerTo = (error: unknown): CaptureAnswer =>
  *
  * While the call is `held` it gets none: nobody is asked, and one that arrives late is stopped at
  * once. Of that nothing is told, since nobody refused it.
+ *
+ * What it returns knows the devices the frame has, with the copies it made of one.
  */
 export const followFrameDevices = (
   mediaDevices: Pick<MediaDevices, 'getUserMedia'> | undefined,
@@ -52,9 +62,32 @@ export const followFrameDevices = (
   allow?: (devices: CapturedDevice[]) => Promise<CapturedDevice[]>,
   now: () => number = () => performance.now(),
   held: () => boolean = () => false
-): void => {
+): FrameDevices => {
+  const running = new Set<MediaStreamTrack>();
+  const keep = (track: MediaStreamTrack) => {
+    running.forEach((one) => one.readyState === 'ended' && running.delete(one));
+    running.add(track);
+    const { clone } = track;
+    Object.assign(track, {
+      clone: () => {
+        const copy = clone.call(track);
+        keep(copy);
+        return copy;
+      },
+    });
+  };
+  const live = () => [...running].filter(({ readyState }) => readyState !== 'ended');
+  const devices: FrameDevices = {
+    stop: () => {
+      const stopped = new Set(live().map(({ kind }) => kind as CapturedDevice));
+      running.forEach((track) => track.stop());
+      running.clear();
+      return [...stopped];
+    },
+    has: (device) => live().some(({ kind }) => kind === device),
+  };
   const ask = mediaDevices?.getUserMedia;
-  if (!mediaDevices || typeof ask !== 'function') return;
+  if (!mediaDevices || typeof ask !== 'function') return devices;
 
   // eslint-disable-next-line no-param-reassign
   mediaDevices.getUserMedia = async function getUserMedia(
@@ -69,6 +102,7 @@ export const followFrameDevices = (
       const stream = await ask.call(this ?? mediaDevices, one);
       if (held()) stream.getTracks().forEach((track) => track.stop());
       refuseHeld();
+      stream.getTracks().forEach(keep);
       return stream;
     };
     refuseHeld();
@@ -130,4 +164,5 @@ export const followFrameDevices = (
       throw error;
     }
   };
+  return devices;
 };

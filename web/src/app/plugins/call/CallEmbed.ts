@@ -15,7 +15,7 @@ import { trimTrailingSlash } from '../../utils/common';
 import { CallBridge } from './CallBridge';
 import { CallControl, LEAVE, type RefusedDevices } from './CallControl';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
-import { type CapturedDevice, followFrameDevices } from './frameDevices';
+import { type CapturedDevice, followFrameDevices, type FrameDevices } from './frameDevices';
 import { FrameJoins } from './FrameJoins';
 import { startsVideo } from './startParams';
 import { ElementCallIntent, ElementMediaStateDetail } from './types';
@@ -149,6 +149,8 @@ export class CallEmbed {
 
   private relayTold = false;
 
+  private frameDevices: FrameDevices | undefined;
+
   private dressed = false;
 
   static getIntent(dm: boolean, ongoing: boolean, video: boolean): ElementCallIntent {
@@ -209,6 +211,7 @@ export class CallEmbed {
       refused: params.refused,
       dismissed: params.dismissed,
       held: options.held,
+      frameDevices: () => this.frameDevices,
     });
     this.listen();
     this.load(url, media, options.container);
@@ -454,7 +457,7 @@ export class CallEmbed {
     capture.loaded();
     const devices = page.defaultView?.navigator.mediaDevices;
     keepLateScreensOut(devices, () => capture.ended);
-    followFrameDevices(
+    this.frameDevices = followFrameDevices(
       devices,
       (answers) => this.control.onCaptureAnswer(answers),
       shellGivesDevices(),

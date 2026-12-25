@@ -8,6 +8,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import androidx.annotation.RequiresApi
 
@@ -64,17 +65,32 @@ internal class CallSound(
 
   private val modes: Any? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      AudioManager.OnModeChangedListener { modeChanged() }
+      AudioManager.OnModeChangedListener { modeChanged(it) }
     } else {
       null
     }
 
-  /** Android 10 and 11 tell nobody that the mode changed. */
-  private val watch = object : Runnable {
-    override fun run() {
-      modeChanged()
-      handler.postDelayed(this, WATCH_MS)
-    }
+  /**
+   * Android 10 and 11 tell nobody that the mode changed. Looked for beside the
+   * main thread: Android lets who asks wait while it moves the sound.
+   */
+  private var watcher: HandlerThread? = null
+
+  private fun watch() {
+    val thread = HandlerThread("dirac-call-mode").apply { start() }
+    watcher = thread
+    val beside = Handler(thread.looper)
+    beside.post(object : Runnable {
+      private var last: Int? = null
+
+      override fun run() {
+        val mode = audio.mode
+        // Also while it is nobody's: call mode is asked for until Android gives it.
+        if (mode != last || mode == AudioManager.MODE_NORMAL) handler.post { modeChanged(mode) }
+        last = mode
+        beside.postDelayed(this, WATCH_MS)
+      }
+    })
   }
 
   /** Whether a phone call holds the call. */
@@ -101,7 +117,7 @@ internal class CallSound(
       audio.addOnCommunicationDeviceChangedListener({ handler.post(it) }, listener())
       audio.addOnModeChangedListener({ handler.post(it) }, modeListener())
     } else {
-      handler.postDelayed(watch, WATCH_MS)
+      watch()
     }
     hold.begin(audio.mode)
     apply()
@@ -128,7 +144,8 @@ internal class CallSound(
 
   fun stop() {
     call = null
-    handler.removeCallbacks(watch)
+    watcher?.quit()
+    watcher = null
     audio.unregisterAudioDeviceCallback(devices)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       audio.removeOnCommunicationDeviceChangedListener(listener())
@@ -141,13 +158,19 @@ internal class CallSound(
     audio.abandonAudioFocusRequest(focus)
   }
 
-  private fun modeChanged() {
+  /** Android has [mode] now. It is not asked again: that waits for as long as Android moves the sound. */
+  private fun modeChanged(mode: Int) {
     // Told once more after the end.
     if (call == null) return
     val before = hold.held
-    hold.mode(audio.mode)
-    callMode()
-    if (before != hold.held) look()
+    hold.mode(mode)
+    val turned = before != hold.held
+    // After the page has heard of it: what follows asks Android, on the thread the page hears by.
+    handler.post {
+      if (call == null) return@post
+      callMode()
+      if (turned) look()
+    }
   }
 
   /** Call mode, unless a phone call or another app's call has the phone. */
@@ -244,6 +267,6 @@ internal class CallSound(
   private fun modeListener() = modes as AudioManager.OnModeChangedListener
 
   private companion object {
-    const val WATCH_MS = 1_000L
+    const val WATCH_MS = 200L
   }
 }

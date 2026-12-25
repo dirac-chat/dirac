@@ -50,6 +50,11 @@ export class CallDevice {
     this.told = dismissed ? undefined : refused;
   }
 
+  /** As far as the user goes it is on, or may come on at any moment. */
+  get expected(): boolean {
+    return this.chosen || this.talking;
+  }
+
   /** What Element Call is told to have it at, also when it is not there now. */
   get asked(): boolean {
     return this.wanted;
