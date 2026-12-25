@@ -44,7 +44,7 @@ const player = (view, name) => {
     play: button('Play'),
     pause: button('Pause'),
     retry: button('Retry'),
-    position: row.getByRole('slider', { name: 'Position' }),
+    position: row.getByRole('slider', { name: 'Playback position' }),
     /** Where it is and how long it is, as written: "0:01 / 0:04". */
     time: async () => {
       const text = await row.innerText();

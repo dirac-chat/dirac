@@ -201,7 +201,7 @@ await mainViewSuite((check) => {
 
   check('the emoji picker is whole in the window, the first time too', { at }, async (view) => {
     const { page, over } = view;
-    const search = over.getByRole('textbox', { name: 'Search or Text Reaction' });
+    const search = over.getByRole('textbox', { name: 'Search or type a reaction' });
     const opens = async () => {
       await view.act(PIER, 'Add Reaction');
       await search.waitFor();
@@ -228,7 +228,7 @@ await mainViewSuite((check) => {
   check('any emoji can be found and reacted with', { at }, async (view) => {
     const { page } = view;
     await view.act(PIER, 'Add Reaction');
-    const search = view.over.getByRole('textbox', { name: 'Search or Text Reaction' });
+    const search = view.over.getByRole('textbox', { name: 'Search or type a reaction' });
     await search.waitFor();
     await search.pressSequentially('rocket');
     await view.over.getByText('Search Results').waitFor();

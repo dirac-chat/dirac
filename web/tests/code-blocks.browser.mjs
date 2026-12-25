@@ -75,7 +75,8 @@ try {
   assert.equal(await headerOf('sh', 'ls\n'.repeat(20)), 'Shell20 linesCopy');
 
   // The button that unfolds a block can be used without seeing it.
-  const fold = page.getByRole('button', { name: 'Show all lines' });
+  const fold = page.getByRole('button', { name: /^Show (all|fewer) lines$/ });
+  assert.equal(await fold.getAttribute('aria-label'), 'Show all lines');
   assert.equal(await fold.getAttribute('aria-expanded'), 'false');
   const controlled = await fold.getAttribute('aria-controls');
   assert.equal(
@@ -84,6 +85,7 @@ try {
   );
   await fold.press('Enter');
   assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+  assert.equal(await fold.getAttribute('aria-label'), 'Show fewer lines');
 
   // What stands in code is text, whatever it says.
   const markup = '<img src="x" onerror="alert(1)"><b>a</b> &amp; <script>let a;</script>';

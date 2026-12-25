@@ -54,7 +54,7 @@ test('a message this device cannot decrypt says so', () => {
       sender: '@ada:example.org',
       content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'AwgA' },
     }),
-    { sender: '@ada:example.org', body: 'Unable to decrypt message', muted: true }
+    { sender: '@ada:example.org', body: 'This message couldn’t be decrypted.', muted: true }
   );
 });
 
@@ -72,7 +72,7 @@ test('the message as the timeline shows it now beats the copy fetched before', (
   assert.equal(previewOf(undefined, edited, fetched).body, 'Meeting at one');
   assert.equal(
     previewOf(undefined, item({ t: 'utd', cause: 'unknown' }), fetched).body,
-    'Unable to decrypt message'
+    'This message couldn’t be decrypted.'
   );
   assert.equal(previewOf(undefined, undefined, fetched).body, 'Meeting at noon');
 });

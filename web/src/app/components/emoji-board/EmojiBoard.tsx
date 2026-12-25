@@ -212,7 +212,7 @@ const usePackNames = (packs: ImagePack[]): (string | null)[] => {
   const names = new Map(rooms.map((room) => [room?.roomId, room?.name]));
   return packs.map(({ meta, address }) => {
     if (meta.name) return meta.name;
-    return address ? names.get(address.roomId) ?? null : 'Personal Pack';
+    return address ? names.get(address.roomId) ?? null : 'Your Own Pack';
   });
 };
 
@@ -239,8 +239,7 @@ const usePackGroups = (usage: ImageUsage, roomId: string | undefined) => {
     const nameOf: (string | null)[] = JSON.parse(names);
     return contents.map((content, index) => ({
       ...content,
-      name: nameOf[index] ?? 'Unknown',
-      buttonName: nameOf[index] ?? 'Unknown Pack',
+      name: nameOf[index] ?? 'Room Pack',
     }));
   }, [contents, names]);
 };
@@ -363,11 +362,11 @@ function Contents({
     requestClose();
   };
 
-  const packButtons = packs.map(({ id, buttonName, picture }) => (
+  const packButtons = packs.map(({ id, name, picture }) => (
     <GroupButton
       key={id}
       id={id}
-      label={buttonName}
+      label={name}
       image={picture}
       active={standsAt === id}
       onSelect={goTo}

@@ -4,7 +4,7 @@
 // the pinned messages, the room's thread list, Recent Mentions, the
 // Notifications page, a search result that answers them, and a banner. Once
 // the user is ignored none of these show their name or words (a reply to
-// them reads "Failed to load message", as v1.9.3 showed one when the
+// them reads "Preview unavailable", as v1.9.3 showed one when the
 // homeserver gave no such message), also after a reload; once no longer
 // ignored, everything shows again. Needs three accounts; see the README.
 
@@ -28,7 +28,7 @@ const browser = engines[browserName]
   : await chromium.launch({ channel: browserName, headless: true });
 
 const PATIENCE = { timeout: 60_000 };
-const FAILED = 'Failed to load message';
+const FAILED = 'Preview unavailable';
 // Every message of the ignored user says "Blocked", and their name is Bianca.
 const LEAK = /Blocked|Bianca/;
 // More than the room shows when it opens: the oldest message is fetched.

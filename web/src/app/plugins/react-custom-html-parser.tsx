@@ -222,7 +222,7 @@ const roomLink = (context: MessageRenderContext, href: string): RoomLink | undef
     'data-mention-thread-id': event?.threadRootId,
     'data-mention-via': target.viaServers?.join(','),
   };
-  const message = event?.threadRootId ? 'Thread message: ' : 'Message: ';
+  const message = event?.threadRootId ? 'Thread message in ' : 'Message in ';
   return { id, name: room?.name, message: event && message, props: { href, ...data } };
 };
 
@@ -361,7 +361,7 @@ const CodeBlock = memo(({ code, className, label, highlightRegex }: CodeBlockPro
       radii="300"
       outlined
       onClick={() => setOpen(folded)}
-      aria-label="Show all lines"
+      aria-label={folded ? 'Show all lines' : 'Show fewer lines'}
       aria-expanded={open}
       aria-controls={id}
     >

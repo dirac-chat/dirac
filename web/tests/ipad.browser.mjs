@@ -576,7 +576,7 @@ const sheets = async (world) => {
       const board = await open(`${size}-emoji`, async () => {
         await finger.hold(rope());
         await finger.tap(drawer(page).getByText('Add Reaction'));
-        await page.getByPlaceholder('Search or Text Reaction').waitFor(SOON);
+        await page.getByPlaceholder('Search or type a reaction').waitFor(SOON);
       });
       check(board.width === viewport.width, `${size}: the emoji board fills the width`, board);
     }

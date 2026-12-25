@@ -643,7 +643,7 @@ const run = async (page) => {
   await reactedWith(secondPicture, '🎉');
   await secondTile.getByRole('button', { name: 'Image options' }).click();
   await page.getByText('Add Reaction', { exact: true }).click();
-  await page.getByPlaceholder('Search or Text Reaction').fill('thumbsup');
+  await page.getByPlaceholder('Search or type a reaction').fill('thumbsup');
   await page
     .locator(
       '[data-group-id="search_group"] [data-emoji-data="👍"][data-emoji-shortcode="thumbsup"]'

@@ -358,7 +358,7 @@ const run = async () => {
   await addReaction.waitFor(PATIENCE);
   assert.equal(await octopus.count(), 0);
   await addReaction.click();
-  await second.getByPlaceholder('Search or Text Reaction').fill('octopus');
+  await second.getByPlaceholder('Search or type a reaction').fill('octopus');
   await second.locator('[data-emoji-data="🐙"]').first().click(PATIENCE);
   await eventually(async () =>
     (

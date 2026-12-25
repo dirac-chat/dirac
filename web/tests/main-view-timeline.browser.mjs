@@ -876,7 +876,7 @@ await mainViewSuite((check) => {
       '03:00 PM',
       'Bram Tenfold',
       '03:00 PM',
-      'This device does not yet have the room key for this message.',
+      'This device doesn’t have the key to read this message yet.',
       'Bram Tenfold',
       '03:00 PM',
       'Bram Tenfold waves',

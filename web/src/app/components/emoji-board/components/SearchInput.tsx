@@ -34,7 +34,7 @@ export function SearchInput({ onType, searching, sendText }: SearchInputProps) {
       // On a phone or a tablet the keyboard would cover half of the board.
       autoFocus={!mobileOrTablet()}
       // The space at the end belongs to the name the box is known by.
-      placeholder={sendText ? 'Search or Text Reaction ' : 'Search'}
+      placeholder={sendText ? 'Search or type a reaction ' : 'Search'}
       maxLength={50}
       size="400"
       variant="SurfaceVariant"

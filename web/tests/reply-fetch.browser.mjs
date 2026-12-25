@@ -46,7 +46,7 @@ const LIMITED = 6;
 const FILLERS = 400;
 // How many of the newest pins the pinned timeline loads (the SDK's default).
 const PINNED_LOADED = 128;
-const FAILED = 'Failed to load message';
+const FAILED = 'Preview unavailable';
 const DELETED = 'This message has been deleted';
 // What a rate limit asks the app to wait, longer than its own first pause.
 const WAIT_MS = 1500;

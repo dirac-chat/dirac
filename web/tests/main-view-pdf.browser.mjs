@@ -122,9 +122,9 @@ await mainViewSuite((check) => {
     await gone.close.click();
     const words = await pdfIn(view, server, 'words', Buffer.from('These are only words.'));
     await words.open.click();
-    await view.over.getByText('Failed to load PDF').waitFor();
+    await view.over.getByText('Couldn’t open this PDF').waitFor();
     await words.button('Retry').click();
-    await view.over.getByText('Failed to load PDF').waitFor();
+    await view.over.getByText('Couldn’t open this PDF').waitFor();
     assert.equal(await words.button('Download').count(), 1, 'it can still be saved');
   });
 
@@ -156,13 +156,13 @@ await mainViewSuite((check) => {
     await open.click();
     await sheet.waitFor();
     await next.click();
-    await view.over.getByText('This page could not be shown.').waitFor();
+    await view.over.getByText('Couldn’t display this page.').waitFor();
     // The reader counts no page behind the damaged one.
     await button('2/2').waitFor();
     assert.equal(await sheet.count(), 0, 'not the page before under its number');
     await previous.click();
     await sheet.waitFor();
-    assert.equal(await view.over.getByText('This page could not be shown.').count(), 0);
+    assert.equal(await view.over.getByText('Couldn’t display this page.').count(), 0);
   });
 
   check('a locked PDF says that it needs a password', { at }, async (view) => {
@@ -170,7 +170,7 @@ await mainViewSuite((check) => {
     const { open, button } = await pdfIn(view, server, 'secret', pdf(1, { locked: true }));
     await open.click();
     await view.over
-      .getByText('This PDF is locked with a password. Download it to open it.')
+      .getByText('This PDF requires a password. Download it and open it in a PDF reader.')
       .waitFor();
     assert.equal(await button('Retry').count(), 0, 'trying again would change nothing');
     assert.equal(await button('Download').count(), 1);

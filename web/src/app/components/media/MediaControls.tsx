@@ -132,7 +132,13 @@ export function MediaControl({ player, loading, onPlay, failure, children }: Med
           />
         </Box>
       </Box>
-      <Slider label="Position" value={position} max={length || 1} step={1} onChange={player.seek} />
+      <Slider
+        label="Playback position"
+        value={position}
+        max={length || 1}
+        step={1}
+        onChange={player.seek}
+      />
       {children}
     </Box>
   );

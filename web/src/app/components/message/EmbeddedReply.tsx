@@ -124,7 +124,7 @@ export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
           }
           data-event-id={reply.eventId}
           onClick={onClick}
-          aria-label={reply.event.t === 'loading' ? 'Replied message' : undefined}
+          aria-label={reply.event.t === 'loading' ? 'Go to original message' : undefined}
         >
           {content}
         </ReplyLayout>
