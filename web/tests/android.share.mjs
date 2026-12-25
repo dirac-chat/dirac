@@ -69,7 +69,7 @@ const attach = async () => {
   // Asked once per account; on a start by a share it waits behind the share
   // screen, and is answered once that is gone.
   await page.addLocatorHandler(
-    page.getByText('Load media automatically on mobile data?'),
+    page.getByText('When should pictures and videos load automatically?'),
     async () => {
       if (await page.getByTestId('share-accounts').isVisible()) return;
       // The share screen may come up over it meanwhile (and hide it from the

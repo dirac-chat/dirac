@@ -1407,7 +1407,7 @@ const run = async () => {
   await shot('1-room-list');
   // A fresh install on Android asks once whether media loads on mobile data,
   // whatever the network. "Always" keeps what media did before the question.
-  const prompt = page.getByText('Load media automatically on mobile data?');
+  const prompt = page.getByText('When should pictures and videos load automatically?');
   await prompt.waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Always', exact: true }).click();
   await prompt.waitFor({ ...PATIENCE, state: 'hidden' });

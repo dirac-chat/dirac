@@ -4,11 +4,9 @@ import { hiddenRoomMediaKey } from '../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../state/hooks/hiddenMedia';
 
 const DISABLE_TITLE =
-  'Block media in this room: images, videos and preview media show a ' +
-  '"View" button and only load when you click them (link preview text still ' +
-  'loads). Saves bandwidth and keeps unwanted media from ever loading. The same ' +
-  'on all your devices.';
-const ENABLE_TITLE = 'Allow media in this room again: resume auto-loading it.';
+  'Pictures, videos and preview images in this room load only when you choose View. ' +
+  'Link preview text still loads.';
+const ENABLE_TITLE = 'Use your usual media loading settings in this room.';
 
 type RoomMediaAutoLoadItemProps = {
   roomId: string;
@@ -38,7 +36,7 @@ export function RoomMediaAutoLoadItem({ roomId, onClose }: RoomMediaAutoLoadItem
       title={disabled ? ENABLE_TITLE : DISABLE_TITLE}
     >
       <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-        {disabled ? 'Allow Media' : 'Block Media'}
+        {disabled ? 'Use usual media settings' : 'Load media manually'}
       </Text>
     </MenuItem>
   );

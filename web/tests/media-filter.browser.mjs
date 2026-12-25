@@ -345,7 +345,7 @@ const run = async () => {
   // Media is blocked in the room from the first device: what had loaded is
   // put behind "View" again, and a new picture is not fetched at all. The
   // second device follows.
-  await roomMenu(first, 'Block Media');
+  await roomMenu(first, 'Load media manually');
   await eventually(async () => (await lists()).rooms.includes(gallery), PATIENCE);
   await viewButton(first, harbor).waitFor(PATIENCE);
   const lighthouse = await postPicture('lighthouse.png', [200, 200, 40]);
@@ -365,7 +365,7 @@ const run = async () => {
     localStorage.setItem('settings', JSON.stringify({ ...kept, syncHiddenMediaLists: false }));
     window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
   });
-  await roomMenu(first, 'Allow Media');
+  await roomMenu(first, 'Use usual media settings');
   await eventually(async () => !(await lists()).rooms.includes(gallery), PATIENCE);
   await eventually(() => shows(first, lighthouse), PATIENCE);
   const tower = await postPicture('tower.png', [40, 40, 200]);
@@ -480,7 +480,7 @@ const run = async () => {
   const stored = (page) =>
     page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? '[]'), listKey);
   link.state.dropWrites = true;
-  await roomMenu(restarted, 'Block Media');
+  await roomMenu(restarted, 'Load media manually');
   await eventually(async () => link.state.dropped > 0, PATIENCE);
   await restarted.context().close();
   assert.deepEqual(await lists(), { users: [friend.userId], rooms: [] });

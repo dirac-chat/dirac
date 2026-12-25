@@ -317,7 +317,7 @@ export const useMediaDownload = (): ((params: DownloadRequest) => void) => {
       const initialName = shownFileName(rest.filename ?? rest.body ?? rest.title ?? 'file');
       if (!asked) {
         const id = nextDownloadId();
-        const error = 'the message names no file that can be downloaded';
+        const error = 'this message has no file to download';
         setTasks((tasks) => [
           { id, filename: initialName, status: 'error', received: 0, error },
           ...tasks,

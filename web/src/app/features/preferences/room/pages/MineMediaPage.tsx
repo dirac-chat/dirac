@@ -27,7 +27,7 @@ const CHOICES: Option<RoomPrefetch>[] = [
 ];
 const CHOICE_NOTES: Partial<Record<RoomPrefetch, string>> = {
   default: 'Leaves out muted, low-priority and large public rooms.',
-  never: 'What was fetched is deleted.',
+  never: 'Dirac removes media downloaded in advance for this room from this device.',
 };
 
 function FetchAhead() {
@@ -170,7 +170,7 @@ export function MineMediaPage() {
       <Section title="Pictures and videos">
         <JoinList controller={controller} copy={HIDDEN_MEDIA_SYNC_COPY} />
         <Toggle
-          title="Load media in this room"
+          title="Allow automatic media loading in this room"
           value={!hidden}
           onChange={(load) => setHidden({ type: load ? 'SHOW' : 'HIDE', key })}
         />

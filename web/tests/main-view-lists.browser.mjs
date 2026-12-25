@@ -535,7 +535,7 @@ await mainViewSuite((check) => {
         await keyboard.press('Enter');
         await back(view.row('Garden Club'), name);
       };
-      await entry('Block Media');
+      await entry('Load media manually');
       await entry('Mark as Read');
       await entry('Pin Room');
       // What a menu opens has the focus, and gives it back.

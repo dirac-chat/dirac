@@ -139,7 +139,7 @@ await mainViewSuite((check) => {
     const items = [
       'Mark as Read',
       'Notifications',
-      'Block Media',
+      'Load media manually',
       'Pin Room',
       'Invite',
       'Copy Link',

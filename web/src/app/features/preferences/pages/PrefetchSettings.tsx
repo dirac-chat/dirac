@@ -45,7 +45,7 @@ export function PrefetchSection({ prefetch }: { prefetch: Prefetch }) {
     if (pause.t === 'metered') return 'Waiting for a network that is not metered.';
     if (pause.t === 'battery') return 'Waiting for the battery to charge.';
     const until = timeDateAndTime(pause.until, dateFormat, hour24Clock, timeZone || undefined);
-    return `The limit is reached. Goes on ${until}.`;
+    return `Network limit reached. Automatic downloads resume ${until}.`;
   };
   const limitNow = limitKey(networkLimit, networkPeriod);
   const limits = LIMITS.some(([bytes, period]) => limitKey(bytes, period) === limitNow)
@@ -53,7 +53,7 @@ export function PrefetchSection({ prefetch }: { prefetch: Prefetch }) {
     : [...LIMITS, [networkLimit ?? 0, networkPeriod] as [number, PrefetchPeriod]];
 
   return (
-    <Section title="Fetch ahead" note="Only what is posted from now on.">
+    <Section title="Fetch ahead" note="Applies only to new pictures and videos.">
       <Toggle
         s="prefetch"
         value={settings.enabled}
@@ -62,7 +62,10 @@ export function PrefetchSection({ prefetch }: { prefetch: Prefetch }) {
       />
       {settings.enabled && (
         <>
-          <Row s="prefetchSpace" note="When it is full, the oldest go first.">
+          <Row
+            s="prefetchSpace"
+            note="When the cache fills up, Dirac removes the oldest pictures first."
+          >
             <Pick
               label="Storage for pictures"
               value={String(settings.pictureStorage)}

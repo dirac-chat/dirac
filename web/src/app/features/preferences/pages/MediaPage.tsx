@@ -24,7 +24,7 @@ function LoadingSettings() {
     <Section title="Loading" mark={<Mark kind="device" />}>
       <Row s="autoLoad" below>
         <Segments
-          label="Load pictures and videos"
+          label="Load pictures and videos automatically"
           value={!tellsWifi && load === 'unmetered' ? 'always' : load}
           options={modes}
           // Chosen here, the question at the first start has its answer.
@@ -68,7 +68,7 @@ export function MediaPage() {
         {hovers && (
           <Toggle
             s="fitHover"
-            title={whole ? 'Fill the frame under the pointer' : 'Show whole under the pointer'}
+            title={whole ? 'Fill the frame on hover' : 'Show the whole picture on hover'}
             value={swap}
             onChange={setSwap}
           />
@@ -80,7 +80,7 @@ export function MediaPage() {
             options={[
               { value: 'row', label: 'One line' },
               { value: 'wrapped', label: 'Several lines' },
-              { value: 'separate', label: 'Apart' },
+              { value: 'separate', label: 'Separately' },
             ]}
             onChange={setInARow}
           />

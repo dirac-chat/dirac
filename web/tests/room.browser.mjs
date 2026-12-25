@@ -671,7 +671,7 @@ const run = async (page) => {
   assert.equal(await wrapped.count(), 0);
   await inARow('Several lines');
   await wrapped.first().waitFor(PATIENCE);
-  await inARow('Apart');
+  await inARow('Separately');
   assert.equal(await flipSetting(page, 'Media', 'thumbnails', PATIENCE), 'false');
   await group.waitFor({ state: 'detached', ...PATIENCE });
   await timeline

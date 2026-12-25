@@ -67,7 +67,7 @@ await mainViewSuite((check) => {
     // While it is open, one press on another row does what that says.
     await page.mouse.move(at.x, at.y);
     await menu.waitFor();
-    await over.getByRole('button', { name: 'Block Media', exact: true }).click();
+    await over.getByRole('button', { name: 'Load media manually', exact: true }).click();
     await row.waitFor({ state: 'detached' });
     assert.equal(await isOpen(), false);
   });

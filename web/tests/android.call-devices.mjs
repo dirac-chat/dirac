@@ -91,7 +91,7 @@ const attach = async () => {
   page = await (await phone.webView({ pkg })).page();
   await goOnUnverified(page);
   await page.addLocatorHandler(
-    page.getByText('Load media automatically on mobile data?'),
+    page.getByText('When should pictures and videos load automatically?'),
     async () => {
       await page.getByRole('button', { name: 'Always', exact: true }).click();
     }

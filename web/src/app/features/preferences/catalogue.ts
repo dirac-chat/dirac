@@ -433,7 +433,7 @@ export const SETTINGS = list({
   autoLoad: {
     page: 'media',
     section: 'Loading',
-    title: 'Load pictures and videos',
+    title: 'Load pictures and videos automatically',
     words: 'media auto load disable wi-fi mobile data metered',
     layer: 'device',
   },

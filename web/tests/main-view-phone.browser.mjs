@@ -300,7 +300,7 @@ await mainViewSuite((define) => {
       'Recent Mentions',
       'Mark as Read',
       'Notifications',
-      'Block Media',
+      'Load media manually',
       'Invite',
       'Copy Link',
       'Room Settings',

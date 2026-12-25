@@ -240,6 +240,6 @@ await mainViewSuite((check) => {
     });
     await page.locator('[data-message-id="$dock"]').click({ button: 'right' });
     await view.choose('Download Image');
-    await page.getByText('the message names no file that can be downloaded').waitFor();
+    await page.getByText('this message has no file to download').waitFor();
   });
 });

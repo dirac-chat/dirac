@@ -134,7 +134,7 @@ const checkPrompt = async () => {
     };
   });
   const page = await open(true, context);
-  const prompt = page.getByText('Load media automatically on mobile data?');
+  const prompt = page.getByText('When should pictures and videos load automatically?');
   await show(page, request());
   const accept = page
     .getByTestId('verification-dialog')

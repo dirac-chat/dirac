@@ -58,7 +58,7 @@ export function MediaAutoLoadPrompt() {
       <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
         <Box gap="200" alignItems="Center">
           <Icon src={Icons.Photo} size="400" />
-          <Text size="H4">Load media automatically on mobile data?</Text>
+          <Text size="H4">When should pictures and videos load automatically?</Text>
         </Box>
         <Text size="T300" priority="300">
           Images and videos in your chats download as soon as they scroll into view. On mobile data

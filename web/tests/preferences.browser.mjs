@@ -444,7 +444,7 @@ settingChecks('Media', 'settings=media', '', [
     radio('grouped', 'Several lines'),
     { compactImageAttachmentMessages: true, wrapCompactImageAttachmentMessages: true },
   ],
-  ['apart', radio('grouped', 'Apart'), { compactImageAttachmentMessages: false }],
+  ['apart', radio('grouped', 'Separately'), { compactImageAttachmentMessages: false }],
   [
     'one line',
     radio('grouped', 'One line'),

@@ -60,7 +60,7 @@ const capture = async (name) => {
 const run = async () => {
   await goOnUnverified(page);
   await page.addLocatorHandler(
-    page.getByText('Load media automatically on mobile data?'),
+    page.getByText('When should pictures and videos load automatically?'),
     async () => {
       await page.getByRole('button', { name: 'Always', exact: true }).click();
     }

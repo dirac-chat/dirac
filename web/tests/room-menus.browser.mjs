@@ -208,13 +208,13 @@ await withRoomOptions(async (harness) => {
       accountData: { [HIDDEN]: { user_ids: ['@kim:example.org'], room_ids: [HARBOR] } },
     });
     await openRoomMenu();
-    await button('Block Media').click();
+    await button('Load media manually').click();
     await expectSent([
       accountData(HIDDEN, { user_ids: ['@kim:example.org'], room_ids: [HARBOR, ROOM] }),
     ]);
     assert.ok((await hidden()).includes(`room:${ROOM}`));
     await openRoomMenu();
-    await button('Allow Media').click();
+    await button('Use usual media settings').click();
     await expectSent([accountData(HIDDEN, { user_ids: ['@kim:example.org'], room_ids: [HARBOR] })]);
     assert.ok(!(await hidden()).includes(`room:${ROOM}`));
   });
@@ -222,7 +222,7 @@ await withRoomOptions(async (harness) => {
   await check('Blocked media stays here when its sync is off', async () => {
     await opened({ settings: { syncHiddenMediaLists: false } });
     await openRoomMenu();
-    await button('Block Media').click();
+    await button('Load media manually').click();
     await until(async () => (await hidden())?.includes(`room:${ROOM}`));
     await settled();
     assert.deepEqual(await sent(), []);

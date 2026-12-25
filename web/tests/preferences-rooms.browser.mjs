@@ -1410,7 +1410,9 @@ check(
 
 check('Media & Search of a room: hidden media, fetching ahead, the index', async (view) => {
   const { page, settings, heading, done } = await open(view, { at: at(ASTRO, 'mine-media') });
-  await settings.getByRole('switch', { name: 'Load media in this room' }).click();
+  await settings
+    .getByRole('switch', { name: 'Allow automatic media loading in this room' })
+    .click();
   await eventually(
     () =>
       page.evaluate(
@@ -1420,7 +1422,9 @@ check('Media & Search of a room: hidden media, fetching ahead, the index', async
     [ASTRO, FILM]
   );
   await settings.getByRole('radio', { name: 'Never' }).click();
-  await settings.getByText('What was fetched is deleted.').waitFor();
+  await settings
+    .getByText('Dirac removes media downloaded in advance for this room from this device.')
+    .waitFor();
   assert.deepEqual(await asked(page, 'prefetch.setRoomChoice'), [
     { roomId: ASTRO, choice: 'never' },
   ]);

@@ -254,7 +254,9 @@ const run = async () => {
     await eventually(async () => (await radio.getAttribute('aria-checked')) === 'true', PATIENCE);
   };
   await chooseForRoom('Never');
-  await settingsOf(page).getByText('What was fetched is deleted.').waitFor(PATIENCE);
+  await settingsOf(page)
+    .getByText('Dirac removes media downloaded in advance for this room from this device.')
+    .waitFor(PATIENCE);
   await openStorage(page);
   await eventually(async () => (await sizeOf(page, PICTURES)) === undefined, PATIENCE).catch(
     async (cause) => {

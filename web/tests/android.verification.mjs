@@ -244,7 +244,7 @@ const activeAccount = (page) =>
 
 /** Answers what a fresh install asks once, before the rooms show. */
 const clearPrompts = async (page) => {
-  const media = page.getByText('Load media automatically on mobile data?');
+  const media = page.getByText('When should pictures and videos load automatically?');
   const asked = await media.waitFor({ timeout: 10_000 }).then(
     () => true,
     () => false

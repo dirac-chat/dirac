@@ -104,7 +104,7 @@ const signIn = (page, account) => rawSignIn(page, homeserver, account);
 
 /** Answers what a start may ask before the app is free to use. */
 const clearPrompts = async (page) => {
-  const media = page.getByText('Load media automatically on mobile data?');
+  const media = page.getByText('When should pictures and videos load automatically?');
   const shows = (locator) =>
     locator
       .first()

@@ -17,7 +17,7 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
 
 /** The questions of a first start, by their titles. */
 const TITLES = {
-  media: 'Load media automatically on mobile data?',
+  media: 'When should pictures and videos load automatically?',
   rooms: 'Which room notification settings should sync?',
   lists: 'Sync hidden media lists?',
   previews: 'Show link previews here?',

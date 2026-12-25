@@ -449,7 +449,7 @@ const [mine, second, writer] = await Promise.all(
  * room, nothing in it is read.
  */
 const clearPrompts = async (page) => {
-  const media = page.getByText('Load media automatically on mobile data?');
+  const media = page.getByText('When should pictures and videos load automatically?');
   const shows = (locator) =>
     locator
       .first()
