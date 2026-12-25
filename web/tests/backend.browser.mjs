@@ -103,9 +103,13 @@ stallReport.unref();
 const openTab = async (context, errors) => {
   const page = await context.newPage();
   pages.add(page);
-  page.on('pageerror', (error) => errors.push(error.message));
+  // Firefox tells the page too of the workers that this suite breaks.
+  const note = (text) => {
+    if (!text.includes('broken on purpose by a test')) errors.push(text);
+  };
+  page.on('pageerror', (error) => note(error.message));
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text());
+    if (message.type() === 'error') note(message.text());
   });
   await trace('load backend harness', () => page.goto(`${base}/tests/backend.html`));
   await trace('backend harness is ready', () =>
