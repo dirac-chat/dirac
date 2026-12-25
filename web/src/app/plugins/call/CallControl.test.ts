@@ -269,6 +269,22 @@ test('the next frame asks again for what this one was refused', () => {
   assert.equal(control.mediaChoices().video, false);
 });
 
+test('a refused device is withheld from the frame until the user asks for it again', () => {
+  const { control, press } = setup(true, true);
+  assert.equal(control.withholds('video'), false);
+  control.onCaptureAnswer({ video: 'blocked' });
+  assert.deepEqual([control.withholds('audio'), control.withholds('video')], [false, true]);
+
+  control.toggleVideo();
+  assert.equal(control.withholds('video'), false);
+  control.onCaptureAnswer({ video: 'blocked' });
+  assert.equal(control.withholds('video'), true);
+
+  // Or with EC's own shortcut.
+  press('v');
+  assert.equal(control.withholds('video'), false);
+});
+
 test('a refusal of what the user has off changes nothing', () => {
   const { control, sent, shown } = setup(false, true);
   control.onCaptureAnswer({ audio: 'blocked' });

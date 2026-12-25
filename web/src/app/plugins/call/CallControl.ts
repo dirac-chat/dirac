@@ -363,6 +363,14 @@ export class CallControl extends EventEmitter implements CallControlState {
     this.emitStateUpdate();
   }
 
+  /**
+   * Whether the frame may not have the device now: it was refused, and the user has not asked for
+   * it again since. Where the system asks the user (Android), it is not asked a second time.
+   */
+  public withholds(device: MediaDevice): boolean {
+    return this.refused[device] && !this.justPressed(device);
+  }
+
   /** The refused devices the user is told of; another object whenever that changes. */
   public get refusedDevices(): RefusedDevices {
     return this.told;

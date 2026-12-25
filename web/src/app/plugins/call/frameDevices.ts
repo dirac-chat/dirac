@@ -38,11 +38,15 @@ const answerTo = (error: unknown): CaptureAnswer =>
  * alone, but not after a question the user just answered, which would be a second one about the
  * same: only where a page's requests raise none (`asksNobody`: in the app, whose shell answers),
  * or where the refusal came at once.
+ *
+ * `allow`, where the system has to be asked before the page's request (Android), answers which
+ * of the wanted devices the page may have; only those are asked for.
  */
 export const followFrameDevices = (
   mediaDevices: Pick<MediaDevices, 'getUserMedia'> | undefined,
   onAnswer: (answer: Partial<Record<CapturedDevice, CaptureAnswer>>) => void,
   asksNobody: boolean,
+  allow?: (devices: CapturedDevice[]) => Promise<CapturedDevice[]>,
   now: () => number = () => performance.now()
 ): void => {
   const ask = mediaDevices?.getUserMedia;
@@ -54,11 +58,29 @@ export const followFrameDevices = (
     constraints?: MediaStreamConstraints
   ) {
     const askFor = (one?: MediaStreamConstraints) => ask.call(this ?? mediaDevices, one);
-    const wanted = DEVICES.filter((device) => constraints?.[device]);
+    const all = DEVICES.filter((device) => constraints?.[device]);
+    const wanted = allow ? await allow(all) : all;
+    const disallowed = all.filter((device) => !wanted.includes(device));
+    const tell = (answer: Partial<Record<CapturedDevice, CaptureAnswer>>) =>
+      onAnswer({
+        ...Object.fromEntries(disallowed.map((device) => [device, 'blocked'])),
+        ...answer,
+      });
+    if (disallowed.length > 0 && wanted.length === 0) {
+      tell({});
+      throw new DOMException('Permission denied', 'NotAllowedError');
+    }
     const askedAt = now();
     try {
-      const stream = await askFor(constraints);
-      onAnswer(Object.fromEntries(wanted.map((device) => [device, 'given'])));
+      const stream = await askFor(
+        disallowed.length > 0
+          ? {
+              ...constraints,
+              ...Object.fromEntries(disallowed.map((device) => [device, false])),
+            }
+          : constraints
+      );
+      tell(Object.fromEntries(wanted.map((device) => [device, 'given'])));
       return stream;
     } catch (error) {
       if (asksForAnother(error)) throw error;
@@ -80,7 +102,7 @@ export const followFrameDevices = (
       // One after the other, and the second only if the first is not to be had either: with
       // the microphone given, it is the camera that both were refused for.
       const given = (await alone('audio')) ?? (await alone('video'));
-      onAnswer(
+      tell(
         Object.fromEntries(
           wanted
             .filter((device) => errorName(errors.get(device)) !== 'NotFoundError')

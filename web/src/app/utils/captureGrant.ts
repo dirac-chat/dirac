@@ -14,19 +14,28 @@ type AndroidPermissionBridge = Pick<MessagePort, 'addEventListener' | 'removeEve
   postMessage: (message: string) => void;
 };
 
-/** Ask the Android activity for the devices before the frame starts capturing. */
+/** Which of the devices asked for the page may use. */
+export type CaptureAllowed = { audio: boolean; video: boolean };
+
+const NOTHING_ALLOWED: CaptureAllowed = { audio: false, video: false };
+
+/**
+ * Asks Android, through the activity, for the devices, with the system's questions where it has
+ * not been answered yet: before anything captures, since the webview's own request is refused as
+ * a whole when one of its devices is. Everywhere else what is asked for is allowed here.
+ */
 export const requestAndroidCapture = (
   audio: boolean,
   video: boolean,
   signal: AbortSignal
-): Promise<boolean> => {
+): Promise<CaptureAllowed> => {
   const { __diracCapturePermissions: bridge } = window as Window & {
     __diracCapturePermissions?: AndroidPermissionBridge;
   };
-  if (signal.aborted) return Promise.resolve(false);
-  if (!bridge || (!audio && !video)) return Promise.resolve(true);
+  if (signal.aborted) return Promise.resolve(NOTHING_ALLOWED);
+  if (!bridge || (!audio && !video)) return Promise.resolve({ audio, video });
 
-  return new Promise<boolean>((resolve, reject) => {
+  return new Promise<CaptureAllowed>((resolve, reject) => {
     const id = crypto.randomUUID();
     let media = 'video';
     if (audio) media = video ? 'both' : 'audio';
@@ -34,11 +43,12 @@ export const requestAndroidCapture = (
     const receive = (event: MessageEvent<string>) => {
       if (typeof event.data !== 'string' || !event.data.startsWith(`${id}:`)) return;
       cleanup();
-      resolve(event.data === `${id}:true`);
+      const given = event.data.slice(id.length + 1).split(',');
+      resolve({ audio: given.includes('audio'), video: given.includes('video') });
     };
     const cancel = () => {
       cleanup();
-      resolve(false);
+      resolve(NOTHING_ALLOWED);
       bridge.postMessage(`${id}:cancel`);
     };
     cleanup = () => {
@@ -53,7 +63,7 @@ export const requestAndroidCapture = (
       cleanup();
       reject(error);
     }
-  }).catch(() => false);
+  }).catch(() => NOTHING_ALLOWED);
 };
 
 /**

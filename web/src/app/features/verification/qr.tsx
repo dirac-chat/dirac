@@ -119,7 +119,7 @@ export function QrScanner({ onScan, instead }: QrScannerProps) {
         if (hold.ended) return;
         const allowed = await requestAndroidCapture(false, true, permission.signal);
         if (hold.ended) return;
-        if (!allowed) throw new DOMException('Camera permission denied', 'NotAllowedError');
+        if (!allowed.video) throw new DOMException('Camera permission denied', 'NotAllowedError');
         const devices = frame.contentWindow?.navigator.mediaDevices;
         if (!devices) throw new Error('The camera frame did not open.');
         const media = await devices.getUserMedia({
