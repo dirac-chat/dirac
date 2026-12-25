@@ -48,43 +48,28 @@ export type ReadPowerLevelAPI = {
   notification: (powerLevels: IPowerLevels, action: PowerLevelNotificationsAction) => number;
 };
 
-export const readPowerLevel: ReadPowerLevelAPI = {
-  user: (powerLevels, userId) => {
-    const { users_default: usersDefault, users } = powerLevels;
+/** A level as homeservers read it: in rooms before version 10 it may be written as text. */
+const levelOf = (value: unknown): number | undefined => {
+  if (typeof value === 'number') return value;
+  return typeof value === 'string' && /^\s*[+-]?\d+\s*$/.test(value) ? Number(value) : undefined;
+};
 
-    if (userId && users && typeof users[userId] === 'number') {
-      return users[userId];
-    }
-    return usersDefault ?? DEFAULT_POWER_LEVELS.users_default;
-  },
-  event: (powerLevels, eventType) => {
-    const { events, events_default: eventsDefault } = powerLevels;
-    if (events && eventType && typeof events[eventType] === 'number') {
-      return events[eventType];
-    }
-    return eventsDefault ?? DEFAULT_POWER_LEVELS.events_default;
-  },
-  state: (powerLevels, eventType) => {
-    const { events, state_default: stateDefault } = powerLevels;
-    if (events && eventType && typeof events[eventType] === 'number') {
-      return events[eventType];
-    }
-    return stateDefault ?? DEFAULT_POWER_LEVELS.state_default;
-  },
-  action: (powerLevels, action) => {
-    const powerLevel = powerLevels[action];
-    if (typeof powerLevel === 'number') {
-      return powerLevel;
-    }
-    return DEFAULT_POWER_LEVELS[action];
-  },
-  notification: (powerLevels, action) => {
-    const powerLevel = powerLevels.notifications?.[action];
-    if (typeof powerLevel === 'number') {
-      return powerLevel;
-    }
-    return DEFAULT_POWER_LEVELS.notifications[action];
-  },
+export const readPowerLevel: ReadPowerLevelAPI = {
+  user: ({ users, users_default: usersDefault }, userId) =>
+    (userId ? levelOf(users?.[userId]) : undefined) ??
+    levelOf(usersDefault) ??
+    DEFAULT_POWER_LEVELS.users_default,
+  event: ({ events, events_default: eventsDefault }, eventType) =>
+    (eventType ? levelOf(events?.[eventType]) : undefined) ??
+    levelOf(eventsDefault) ??
+    DEFAULT_POWER_LEVELS.events_default,
+  state: ({ events, state_default: stateDefault }, eventType) =>
+    (eventType ? levelOf(events?.[eventType]) : undefined) ??
+    levelOf(stateDefault) ??
+    DEFAULT_POWER_LEVELS.state_default,
+  action: (powerLevels, action) => levelOf(powerLevels[action]) ?? DEFAULT_POWER_LEVELS[action],
+  notification: ({ notifications }, action) =>
+    levelOf(notifications?.[action]) ?? DEFAULT_POWER_LEVELS.notifications[action],
 };
 
 /**
