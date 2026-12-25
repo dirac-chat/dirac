@@ -341,7 +341,10 @@ test('a room dragged within a space that no longer lists it is not listed again'
 test('a join rule event without a rule stops the move before anything is written', async () => {
   const w = world({ rules: { '!hall': {} } });
   const { io, writes } = fake(w);
-  await assert.rejects(moveRoom(io, { ...across, joinRule: 'public' }), /could not be told/);
+  await assert.rejects(
+    moveRoom(io, { ...across, joinRule: 'public' }),
+    /returned invalid access settings/
+  );
   assert.deepEqual(writes, []);
 });
 

@@ -316,7 +316,7 @@ const run = async (page, restore) => {
   await page.waitForTimeout(600);
   await question.getByRole('button', { name: 'Report', exact: true }).click();
   const reported = profile.getByText('Report sent.');
-  const unsupported = profile.getByText('Your homeserver does not take reports of users.', {
+  const unsupported = profile.getByText('Your homeserver doesn’t support reporting people.', {
     exact: false,
   });
   await reported.or(unsupported).waitFor(PATIENCE);

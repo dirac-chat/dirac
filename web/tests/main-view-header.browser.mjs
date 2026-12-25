@@ -470,7 +470,7 @@ await mainViewSuite((check) => {
     await eventually(() => line.innerText(), 'Cleo Marsh is typing...');
     await view.world('type', HARBOR, [CLEO, ADA]);
     await eventually(() => line.innerText(), 'Cleo Marsh and Ada Quill are typing...');
-    await page.getByRole('button', { name: 'Drop Typing Status' }).click();
+    await page.getByRole('button', { name: 'Dismiss typing indicator' }).click();
     await view.askedFor('room.dropTyping', { roomId: HARBOR });
     await line.waitFor({ state: 'detached' });
   });

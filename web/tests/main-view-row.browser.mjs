@@ -698,11 +698,11 @@ await mainViewSuite((check) => {
     await reason.fill('This is spam');
     await view.world('refuse', 'raw.request');
     await view.choose('Report');
-    await over.getByText('Failed to report message! Please try again.').waitFor();
+    await over.getByText('Couldn’t report the message. Try again.').waitFor();
     assert.equal(await reason.inputValue(), 'This is spam');
     await view.world('allow', 'raw.request');
     await view.choose('Report');
-    await over.getByText('Message has been reported to server.').waitFor();
+    await over.getByText('Report sent.').waitFor();
     const reports = (await view.asked('raw.request')).filter(({ method }) => method === 'POST');
     assert.deepEqual(
       reports.map(({ body }) => body.reason),
@@ -744,13 +744,13 @@ await mainViewSuite((check) => {
     await row.focus();
     await tabTo(view, 'Message options');
     await view.page.keyboard.press('Enter');
-    await view.button('Show Hidden Content').waitFor();
+    await view.button('Show earlier content').waitFor();
     const offered = await view.offered();
     ['Reply', 'Reply in Thread', 'Edit Message', 'Copy Text', 'Delete'].forEach((gone) =>
       assert.ok(!offered.includes(gone), gone)
     );
     // This device showed it, and still has its text.
-    await view.choose('Show Hidden Content');
+    await view.choose('Show earlier content');
     await view.message(TIDES).waitFor();
   });
 

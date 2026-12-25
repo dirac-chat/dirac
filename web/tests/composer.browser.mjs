@@ -695,7 +695,7 @@ const run = async (page) => {
 
   // Typers keep their place: a second one comes after the first whatever
   // order the homeserver names them in, also once the first stopped and
-  // started again. "Drop Typing Status" hides them in the room and in its
+  // started again. "Dismiss typing indicator" hides them in the room and in its
   // row until they start anew, also when the room is left and opened again.
   {
     const other = await device(homeserver, accounts[2]);
@@ -723,7 +723,7 @@ const run = async (page) => {
     await wait(3000);
     assert.deepEqual(await names(), [friendName, otherName], 'typing again moved the typer');
 
-    await typingLine.getByRole('button', { name: 'Drop Typing Status' }).click();
+    await typingLine.getByRole('button', { name: 'Dismiss typing indicator' }).click();
     await typingLine.waitFor({ state: 'detached', timeout: 2000 });
     await openRoom(benchRow, 'Bench');
     await renew(workshop, true);

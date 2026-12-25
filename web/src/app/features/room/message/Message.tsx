@@ -1652,8 +1652,8 @@ export const Message = as<'div', MessageProps>(
                                 truncate
                               >
                                 {hiddenContentVisible
-                                  ? 'Hide Hidden Content'
-                                  : 'Show Hidden Content'}
+                                  ? 'Hide earlier content'
+                                  : 'Show earlier content'}
                               </Text>
                             </MenuItem>
                           )}

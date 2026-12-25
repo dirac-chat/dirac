@@ -375,10 +375,10 @@ await mainViewSuite((check) => {
 
     // What it said before can be read, and put away again.
     await edited.click({ button: 'right' });
-    await view.choose('Show Hidden Content');
+    await view.choose('Show earlier content');
     await view.message(PIER).waitFor();
     await edited.click({ button: 'right' });
-    await view.choose('Hide Hidden Content');
+    await view.choose('Hide earlier content');
     await view.message(PIER).waitFor({ state: 'detached' });
 
     // Up in the empty composer edits the newest; Escape leaves it as it is.
@@ -487,7 +487,7 @@ await mainViewSuite((check) => {
     await view.act(TIDES, 'Delete');
     await over.getByRole('textbox').fill('Wrong day');
     await view.choose('Delete');
-    await over.getByText('Failed to delete message! Please try again.').waitFor();
+    await over.getByText('Couldn’t delete the message. Try again.').waitFor();
     assert.equal(await view.message(TIDES).count(), 1, 'refused, it is still there');
     await view.world('allow', 'timeline.redact');
     await over.getByRole('textbox').press('Enter');
@@ -500,7 +500,7 @@ await mainViewSuite((check) => {
 
     // This device still has the words, for whoever wants to see them.
     await view.message('This message has been deleted. Wrong day').click({ button: 'right' });
-    await view.choose('Show Hidden Content');
+    await view.choose('Show earlier content');
     await view.message(TIDES).waitFor();
 
     await view.act(PIER, 'Delete');

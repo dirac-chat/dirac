@@ -10,8 +10,8 @@ export const userReportFailure = (error: unknown): string => {
   const status = error instanceof BackendError ? error.matrix?.status : undefined;
   if (errcode === 'M_NOT_FOUND') return 'Your homeserver does not know this user.';
   if (errcode === 'M_UNRECOGNIZED' || status === 404 || status === 405) {
-    return 'Your homeserver does not take reports of users. Report one of their messages instead.';
+    return 'Your homeserver doesn’t support reporting people. Report one of their messages instead.';
   }
   if (errcode === 'M_LIMIT_EXCEEDED') return 'Too many reports at once. Please try again later.';
-  return 'Failed to report user! Please try again.';
+  return 'Couldn’t report this user. Try again.';
 };

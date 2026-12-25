@@ -111,7 +111,7 @@ try {
     if (action === 'Report') {
       await page.locator('input[name="reasonInput"]').fill('Test reason');
       await page.getByRole('button', { name: 'Report', exact: true }).click();
-      await page.getByText('Message has been reported to server.').waitFor();
+      await page.getByText('Report sent.').waitFor();
       assert.deepEqual(await page.evaluate(() => window.mobileSurfaceTests.reports), [
         {
           method: 'POST',

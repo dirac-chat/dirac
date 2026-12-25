@@ -26,10 +26,10 @@ export function MessageReportViewer({ roomId, eventId, requestClose }: MessageRe
   return (
     <ReportViewer
       title="Report Message"
-      description="Report this message to server, which may then notify the appropriate people to take action."
+      description="Your report goes to your homeserver."
       send={send}
-      done="Message has been reported to server."
-      failed={() => 'Failed to report message! Please try again.'}
+      done="Report sent."
+      failed={() => 'Couldn’t report the message. Try again.'}
       requestClose={requestClose}
     />
   );

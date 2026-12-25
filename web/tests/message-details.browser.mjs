@@ -582,7 +582,7 @@ const run = async () => {
   assert.equal(await deletedRows.count(), 1);
 
   await openOptions(deleted);
-  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await page.getByRole('button', { name: 'Show earlier content' }).click();
   const kept = deleted.getByText('meet at the north gate', { exact: true });
   await kept.waitFor(PATIENCE);
   assert.equal(
@@ -590,12 +590,12 @@ const run = async () => {
     'line-through'
   );
   await openOptions(deleted);
-  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await page.getByRole('button', { name: 'Hide earlier content' }).click();
   await kept.waitFor({ state: 'detached', ...PATIENCE });
   // A message that is not deleted has nothing hidden to show.
   await openOptions(message('the plan is on the board'));
   await page.getByRole('button', { name: 'Copy Link' }).waitFor(PATIENCE);
-  assert.equal(await page.getByRole('button', { name: 'Show Hidden Content' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Show earlier content' }).count(), 0);
   await page.keyboard.press('Escape');
   // With "What deleted messages said" on in the settings, the kept text shows
   // without asking, and the menu hides it for that message only.
@@ -603,7 +603,7 @@ const run = async () => {
   assert.equal(await switchRedactedContent(), 'true');
   await kept.waitFor(PATIENCE);
   await openOptions(deleted);
-  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await page.getByRole('button', { name: 'Hide earlier content' }).click();
   await kept.waitFor({ state: 'detached', ...PATIENCE });
   assert.equal(await switchRedactedContent(), 'false');
   await deleted.waitFor(PATIENCE);
@@ -613,10 +613,10 @@ const run = async () => {
   await openRoom(page, details, 'Details');
   await deleted.waitFor(PATIENCE);
   await openOptions(deleted);
-  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await page.getByRole('button', { name: 'Show earlier content' }).click();
   await kept.waitFor(PATIENCE);
   await openOptions(deleted);
-  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await page.getByRole('button', { name: 'Hide earlier content' }).click();
   await kept.waitFor({ state: 'detached', ...PATIENCE });
   done.deletedText = true;
 
@@ -811,7 +811,7 @@ const run = async () => {
   const latest = message('version three');
   await latest.getByText('(edited)').waitFor(PATIENCE);
   await openOptions(latest);
-  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await page.getByRole('button', { name: 'Show earlier content' }).click();
   await latest.getByText('version two', { exact: true }).waitFor(PATIENCE);
   assert.deepEqual(await latest.getByText(/^version (one|two)$/).allInnerTexts(), [
     'version one',
@@ -824,7 +824,7 @@ const run = async () => {
     'line-through'
   );
   await openOptions(latest);
-  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await page.getByRole('button', { name: 'Hide earlier content' }).click();
   await latest
     .getByText('version one', { exact: true })
     .waitFor({ state: 'detached', ...PATIENCE });
@@ -833,7 +833,7 @@ const run = async () => {
   const gone = deletedRows.filter({ hasNot: page.getByText('wrong gate') });
   await gone.waitFor(PATIENCE);
   await openOptions(gone);
-  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await page.getByRole('button', { name: 'Show earlier content' }).click();
   await gone.getByText('version one', { exact: true }).waitFor(PATIENCE);
   done.earlierVersions = true;
 

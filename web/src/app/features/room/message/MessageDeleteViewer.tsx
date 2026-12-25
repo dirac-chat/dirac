@@ -91,9 +91,7 @@ export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
           direction="Column"
           gap="400"
         >
-          <Text priority="400">
-            This action is irreversible! Are you sure that you want to delete this message?
-          </Text>
+          <Text priority="400">You can’t undo this.</Text>
           <Box direction="Column" gap="100">
             <Text as="label" htmlFor={`${id}reason`} size="L400">
               Reason{' '}
@@ -105,7 +103,7 @@ export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
             <Announced>
               {deleteState.status === AsyncStatus.Error && (
                 <Text style={{ color: color.Critical.Main }} size="T300">
-                  Failed to delete message! Please try again.
+                  Couldn’t delete the message. Try again.
                 </Text>
               )}
             </Announced>
