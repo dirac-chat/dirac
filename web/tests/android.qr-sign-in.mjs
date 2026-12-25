@@ -243,7 +243,8 @@ const run = async () => {
   // The phone is the new device, and films the browser's code.
   shell(`am start -n ${pkg}/.MainActivity`);
   const app = await attach();
-  await offerHomeserver(app, homeserver);
+  // A build for tests may offer only its own homeservers, and then the app scans no code.
+  await offerHomeserver(app, homeserver, { allowCustomHomeservers: true });
   await keepLinkPreviewsOff(app);
   await app.evaluate((server) => {
     window.location.hash = `#/login/${encodeURIComponent(server)}/`;

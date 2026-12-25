@@ -15,21 +15,33 @@ export const openRoom = (page, room) =>
     window.location.hash = `#/home/${encodeURIComponent(id)}/`;
   }, room);
 
-/** Makes `homeserver` the one the app offers: the packed configuration names others. */
-export const offerHomeserver = async (page, homeserver) => {
-  await page.addInitScript((address) => {
-    const fetchResource = window.fetch.bind(window);
-    window.fetch = async (input, init) => {
-      const url = new URL(
-        input instanceof Request ? input.url : String(input),
-        window.location.href
-      );
-      const response = await fetchResource(input, init);
-      if (url.origin !== window.location.origin || url.pathname !== '/config.json') return response;
-      const config = await response.json();
-      return Response.json({ ...config, defaultHomeserver: 0, homeserverList: [address] });
-    };
-  }, homeserver);
+/**
+ * Makes `homeserver` the one the app offers: the packed configuration names others. `more` is
+ * what else of the configuration to replace.
+ */
+export const offerHomeserver = async (page, homeserver, more = {}) => {
+  await page.addInitScript(
+    ([address, others]) => {
+      const fetchResource = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+          window.location.href
+        );
+        const response = await fetchResource(input, init);
+        if (url.origin !== window.location.origin || url.pathname !== '/config.json')
+          return response;
+        const config = await response.json();
+        return Response.json({
+          ...config,
+          ...others,
+          defaultHomeserver: 0,
+          homeserverList: [address],
+        });
+      };
+    },
+    [homeserver, more]
+  );
   await page.reload();
 };
 
