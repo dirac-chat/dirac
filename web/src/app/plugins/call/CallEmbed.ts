@@ -414,8 +414,9 @@ export class CallEmbed {
     this.control.setScreenshareOffered(shares);
 
     iframe.addEventListener('load', () => this.loaded());
-    iframe.src = url.href;
+    // In the page first: Firefox would load a new frame's address into its blank window.
     container.append(iframe);
+    iframe.src = url.href;
     this.teardown.start();
     this.comeUpTimer = setTimeout(
       () => this.events.onNotStarted({ message: 'the call did not come up' }),
