@@ -9,11 +9,15 @@
 // (scripts/test-push-gateway.mjs), whose stand-in for Apple lists what it
 // takes; this suite hands each to the simulator, as Apple would to a device.
 // The app is a debug build made with that gateway's address
-// (DIRAC_TEST_PUSH_URL). See the README.
+// (DIRAC_TEST_PUSH_URL). A simulator runs no app for a push; with
+// IOS_TEST_WAKE, which starts support/iosWake.py on the app, the suite also has
+// it take pushes off the screen. See the README.
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { device } from './support/homeserver.mjs';
 import { iosApp } from './support/iosApp.mjs';
 import { scrubber } from './support/scrub.mjs';
@@ -25,6 +29,7 @@ const {
   IOS_TEST_IPHONE: udid,
   IOS_TEST_APP: app,
   IOS_TEST_PUSH_CAPTURES: captures,
+  IOS_TEST_WAKE: wakeCommand,
   IOS_TEST_SCREENSHOTS: shots,
 } = process.env;
 if (!homeserver || accounts.length < 2 || !udid || !app || !captures) {
@@ -39,7 +44,7 @@ if (shots) mkdirSync(shots, { recursive: true });
 const { scrub } = scrubber(homeserver);
 
 const PATIENCE = { timeout: 60_000 };
-const BANNER = `//XCUIElementTypeOther[@name="NotificationShortLookView"] | //XCUIElementTypeButton[@name="NotificationCell"]`;
+const BANNER = `//*[@name="NotificationShortLookView" or @name="NotificationCell"]`;
 const ICON = `//XCUIElementTypeIcon[@name="Dirac Dev"]`;
 
 const sleep = (ms) =>
@@ -69,7 +74,10 @@ const deliver = async (what, wanted) => {
       const new_ = await (await fetch(`${captures}?from=${taken}`)).json();
       for (const push of new_) {
         taken += 1;
-        await it.native('pushNotification', { bundleId, payload: push.payload });
+        // simctl takes only a push that shows something, and runs no app for one.
+        if (push.payload.aps.alert) {
+          await it.native('pushNotification', { bundleId, payload: push.payload });
+        }
         if (wanted(push)) {
           found = push;
           return true;
@@ -90,13 +98,50 @@ const banners = async () => Promise.all((await it.onScreen(BANNER)).map(describe
 const bannerShows = () =>
   eventually(async () => (await banners())[0], { ...PATIENCE, what: 'a notification on the screen' });
 
+/**
+ * How many stacks of notifications iOS lists (an app's own are one): its
+ * Notification Center, looked into from its Home Screen.
+ */
+const listed = async () => {
+  await it.outside(() =>
+    it.native('dragFromToForDuration', { duration: 0.2, fromX: 60, fromY: 2, toX: 60, toY: 700 })
+  );
+  await sleep(1_500);
+  const count = (await it.onScreen(BANNER)).length;
+  await it.native('pressButton', { name: 'home' });
+  await sleep(1_000);
+  return count;
+};
+
+/** Has the app take pushes as iOS would let it, off the screen. */
+const waker = async () => {
+  const child = spawn(wakeCommand, { shell: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  assert.equal((await lines.next()).value, 'ready');
+  return {
+    wake: async ({ payload }) => {
+      child.stdin.write(`${JSON.stringify(payload)}\n`);
+      assert.equal((await lines.next()).value, '0');
+    },
+    end: () => child.stdin.end(),
+  };
+};
+
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
-  const talk = await me.createRoom({ name: 'Talk', preset: 'private_chat', invite: [friend.userId] });
-  await friend.join(talk);
-  const plans = await me.createRoom({ name: 'Plans', preset: 'private_chat', invite: [friend.userId] });
-  await friend.join(plans);
+  const chat = async (name) => {
+    const roomId = await me.createRoom({ name, preset: 'private_chat', invite: [friend.userId] });
+    await friend.join(roomId);
+    return roomId;
+  };
+  const talk = await chat('Talk');
+  const plans = await chat('Plans');
+  // A room of several, where by Dirac's own rules only a mention notifies.
+  const crowd = await chat('Crowd');
+  await me.put(`/user/${encodeURIComponent(me.userId)}/account_data/m.direct`, {
+    [friend.userId]: [talk, plans],
+  });
 
   await it.toPage();
   await it.waitFor('input[name="usernameInput"]', 'the first login page');
@@ -144,24 +189,32 @@ const run = async () => {
   await told(await friend.send(talk, 'are you there'));
   await sleep(3_000);
   assert.deepEqual(await banners(), []);
+  await told(await friend.send(crowd, 'anyone here'));
+  await sleep(5_000);
+  assert.deepEqual(await banners(), []);
   await it.toPage();
   await told(await friend.send(plans, 'a secret plan'));
   const over = await bannerShows();
   await shot('2-over-the-app');
   assert.match(over, /New message/);
   assert.doesNotMatch(over, /secret|Plans|Talk/);
-  console.log('ok: a push shows over the app without what it says, but not for the room in front');
+  console.log('ok: a push shows over the app without what it says, but not for the room in front, nor what does not notify');
 
   await it.native('pressButton', { name: 'home' });
   await sleep(8_000);
   await told(await friend.send(plans, 'and more of it'));
   await bannerShows();
   await shot('3-home');
-  // One room of two has something unread.
-  await eventually(async () => {
-    const [icon] = await it.onScreen(ICON);
-    return icon && /\b1\b/.test(await it.session.command('GET', `/element/${icon}/attribute/value`));
-  }, { ...PATIENCE, what: 'a 1 on the icon' });
+  // The homeserver's own count, by the account's push rules: the crowd too.
+  await eventually(
+    async () => {
+      const [icon] = await it.onScreen(ICON);
+      const says =
+        icon && (await it.session.command('GET', `/element/${icon}/attribute/value`).catch(() => ''));
+      return /\b2\b/.test(says ?? '');
+    },
+    { ...PATIENCE, what: 'a 2 on the icon' }
+  );
   await eventually(async () => (await banners()).length === 0, { ...PATIENCE, what: 'the banner to go' });
   await told(await friend.send(plans, 'tap this'));
   await bannerShows();
@@ -185,26 +238,91 @@ const run = async () => {
   await shot('5-started');
   console.log('ok: a tap that starts the app opens its room');
 
-  // Read on another device: the homeserver sends the count, and the app
-  // takes the notification away.
-  await it.native('pressButton', { name: 'home' });
-  await sleep(15_000);
+  const readElsewhere = async (roomId, eventId) => {
+    await me.post(
+      `/rooms/${encodeURIComponent(roomId)}/receipt/m.read/${encodeURIComponent(eventId)}`,
+      {}
+    );
+    return deliver('the push of the count', ({ payload }) => !payload.event_id);
+  };
+  /** Leaves the app until it has stopped its own sync. */
+  const goHome = async () => {
+    await it.outside(() => it.native('pressButton', { name: 'home' }));
+    await sleep(14_000);
+  };
+  const comeBack = async () => {
+    await it.native('activateApp', { bundleId });
+    await it.toPage();
+    await sleep(2_000);
+  };
+  const left = async (count, what) => {
+    await eventually(async () => (await listed()) === count, { ...PATIENCE, what });
+  };
+  if (wakeCommand) {
+    const app_ = await waker();
+    await goHome();
+    // What does not notify by Dirac's rules shows, and goes as soon as the app
+    // may look; what does stays.
+    const plain = await told(await friend.send(crowd, 'still nobody'));
+    await left(1, 'the notification of the crowd');
+    await app_.wake(plain);
+    await left(0, 'no notification of the crowd');
+    await comeBack();
+    await goHome();
+    const secret = await friend.send(plans, 'one more plan');
+    await app_.wake(await told(secret));
+    await left(1, "the chat's notification");
+    await comeBack();
+    await goHome();
+    await left(1, "the chat's notification still");
+    await app_.wake(await readElsewhere(plans, secret));
+    await left(0, 'no notification left');
+    app_.end();
+    await comeBack();
+    console.log('ok: off the screen the app takes away what does not notify or was read elsewhere');
+  }
+
+  // What the app could not tidy then goes when it opens.
+  await goHome();
   const last = await friend.send(plans, 'read me elsewhere');
   await told(last);
-  await bannerShows();
-  await sleep(8_000);
-  const center = async () => {
-    await it.native('swipe', { direction: 'down' }).catch(() => undefined);
-    return banners();
-  };
-  await me.post(`/rooms/${encodeURIComponent(plans)}/receipt/m.read/${encodeURIComponent(last)}`, {});
-  await deliver('the push of the count', ({ payload }) => !payload.event_id);
-  await sleep(5_000);
-  await shot('6-read-elsewhere');
-  console.log(`note: ${(await center()).length} left`);
-
+  await left(1, 'the notification');
+  await readElsewhere(plans, last);
   await it.native('activateApp', { bundleId });
   await it.toPage();
+  await sleep(5_000);
+  await left(0, 'no notification left');
+  await it.native('activateApp', { bundleId });
+  await it.toPage();
+  console.log('ok: a notification read elsewhere goes when the app opens');
+
+  const pushers = (count, what) =>
+    eventually(async () => (await me.get('/pushers')).pushers.length === count, {
+      ...PATIENCE,
+      what,
+    });
+  if (await it.js(`return !document.querySelector('[data-testid="account-tab"]')`)) {
+    await it.click('[aria-label="Back"]');
+  }
+  await it.click('[data-testid="account-tab"]');
+  await it.clickText('[data-settings-menu] button *', 'Notifications');
+  await it.waitFor('[data-setting="notifyHere"]');
+  await sleep(1_000);
+  await shot('6-settings');
+  await it.click('[data-setting="notifyHere"] [role="switch"]');
+  await pushers(0, 'no pusher while notifications are off');
+  await it.click('[data-setting="notifyHere"] [role="switch"]');
+  await pushers(1, 'the pusher again');
+  console.log('ok: the switch in Settings takes the pusher away and brings it back');
+  await it.click('[aria-label="All settings"]');
+  await sleep(1_000);
+  await it.js(
+    `Array.from(document.querySelectorAll('[data-settings-menu] button'))
+       .find((button) => button.innerText.trim().startsWith('Log out')).click()`
+  );
+  await it.clickText('[data-testid="logout-dialog"] button', 'Logout');
+  await pushers(0, 'no pusher after the log-out');
+  console.log('ok: a log-out takes the pusher along');
 };
 
 let failed = false;
