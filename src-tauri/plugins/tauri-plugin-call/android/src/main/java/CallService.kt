@@ -111,7 +111,8 @@ internal class CallService : Service(), CallLife.Service {
     val sound = sound ?: Calls.sound ?: return
     val dark = !sound.held && sound.current?.kind == Output.Kind.EARPIECE && Calls.life.call?.camera != true
     ear?.let { if (dark) it.acquire() else if (it.isHeld) it.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY) }
-    Calls.outputsChanged()
+    // The page shows no output of a held call, and Android lets who asks for it wait.
+    if (!sound.held) Calls.outputsChanged()
   }
 
   private fun notification(call: OngoingCall) = DiracNotifications.callNotification(
