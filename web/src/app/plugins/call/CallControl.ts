@@ -1,6 +1,6 @@
 import type { CallPreferences } from '../../state/callPreferences';
 import { CallDevice, type DeviceKey, type Refusal } from './CallDevice';
-import type { CapturedDevice, CaptureAnswer } from './frameDevices';
+import type { CapturedDevice, CaptureAnswer, FrameDevices } from './frameDevices';
 import type { ElementMediaStateDetail, ElementMediaStatePayload } from './types';
 
 type DeviceName = 'microphone' | 'video';
@@ -48,8 +48,8 @@ type Before = {
   refused?: RefusedDevices;
   dismissed?: readonly CapturedDevice[];
   held?: boolean;
-  /** Stops the devices the frame has, without asking Element Call. */
-  stopDevices?: () => void;
+  /** What the frame was given, once it has loaded. */
+  frameDevices?: () => FrameDevices | undefined;
 };
 
 /** What the buttons of a call show. */
@@ -109,7 +109,10 @@ export class CallControl {
 
   private silenceTimer: ReturnType<typeof setTimeout> | undefined;
 
-  private readonly stopDevices: () => void;
+  private readonly frameDevices: () => FrameDevices | undefined;
+
+  /** Stopped here, and not reported on since. */
+  private readonly stopped = new Set<CapturedDevice>();
 
   /** What Element Call last said is on, wanted or not. */
   private readonly runs: Record<DeviceName, boolean> = { microphone: false, video: false };
@@ -127,7 +130,7 @@ export class CallControl {
     begins: CallPreferences,
     call: { send: (action: string, data: Record<string, unknown>) => Promise<unknown> },
     iframe: HTMLIFrameElement,
-    { refused = {}, dismissed = [], held = false, stopDevices = () => undefined }: Before = {}
+    { refused = {}, dismissed = [], held = false, frameDevices = () => undefined }: Before = {}
   ) {
     this.devices = {
       microphone: new CallDevice(begins.microphone, refused.audio, dismissed.includes('audio')),
@@ -137,7 +140,7 @@ export class CallControl {
     this.onHold = held;
     // A frame that begins held gets no device.
     this.silent = held;
-    this.stopDevices = stopDevices;
+    this.frameDevices = frameDevices;
     if (held) DEVICES.forEach((name) => this.devices[name].rest());
     this.call = call;
     this.iframe = iframe;
@@ -330,6 +333,7 @@ export class CallControl {
         if (data[FIELD[name]] === on && !this.onHold && !this.failed) device.report(on);
       });
       this.tell(shall);
+      this.renewStopped(data);
       this.applySound();
       this.changed();
       return;
@@ -345,6 +349,7 @@ export class CallControl {
       if (mayNot) refused[FIELD[name]] = false;
     });
     if (Object.keys(refused).length > 0) this.tell(refused);
+    this.renewStopped(data);
     // Who begins to speak hears again. That the microphone is still on, said
     // on the occasion of something else, brings no sound back.
     if (this.microphone && !spoke) this.hear(true);
@@ -441,6 +446,30 @@ export class CallControl {
   private fallsSilent() {
     clearTimeout(this.silenceTimer);
     this.silent = true;
+  }
+
+  private stopDevices() {
+    this.frameDevices()
+      ?.stop()
+      .forEach((device) => this.stopped.add(device));
+  }
+
+  /**
+   * Element Call opens a stopped device anew only when it turns it on. One it was still turning on
+   * as the hold began, and went on with after it, it reports as on though nothing is sent: that
+   * one is turned off and on again.
+   */
+  private renewStopped(data: ElementMediaStatePayload) {
+    if (this.onHold || this.failed || this.leaving) return;
+    DEVICES.forEach((name) => {
+      const device = this.devices[name];
+      if (data[FIELD[name]] !== true || !device.on || !this.stopped.delete(CAPTURED[name])) return;
+      if (this.frameDevices()?.has(CAPTURED[name])) return;
+      device.rest();
+      device.goOn();
+      this.tell({ [FIELD[name]]: false });
+      this.tell({ [FIELD[name]]: true });
+    });
   }
 
   /** Element Call is not waited for. It opens the devices anew when it is asked for them. */

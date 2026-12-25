@@ -723,12 +723,21 @@ const withTimers =
 
 /** A running call whose devices can be stopped; `silent` is when the user reads of the hold. */
 const stoppable = (on: Parameters<typeof makeFrame>[0], before: Before = {}) => {
-  const stopDevices = mock.fn();
-  const frame = makeFrame(on, { ...before, stopDevices });
+  const live = new Set<CapturedDevice>(['audio']);
+  const stop = mock.fn(() => {
+    const stopped = [...live];
+    live.clear();
+    return stopped;
+  });
+  const frame = makeFrame(on, {
+    ...before,
+    frameDevices: () => ({ stop, has: (device) => live.has(device) }),
+  });
   return {
     ...frame,
     silent: () => frame.control.getSnapshot().silent,
-    stops: () => stopDevices.mock.callCount(),
+    stops: () => stop.mock.callCount(),
+    live,
   };
 };
 
@@ -785,6 +794,51 @@ test(
     assert.equal(silent(), false);
     mock.timers.tick(500);
     assert.deepEqual([silent(), stops()], [true, 2]);
+  })
+);
+
+test(
+  'a microphone that comes on after a hold that stopped it is opened anew, once',
+  withTimers(async () => {
+    const begin = async () => {
+      const frame = stoppable({ microphone: false });
+      frame.says(false, false);
+      await frame.control.toggleMicrophone();
+      frame.control.hold();
+      mock.timers.tick(500);
+      assert.equal(frame.stops(), 1);
+      frame.control.resume();
+      frame.asked();
+      return frame;
+    };
+    // Element Call goes on turning it on, with what was stopped.
+    const { says, asked, shows, chosen, live } = await begin();
+    says(true, false);
+    assert.deepEqual(asked(), [M_OFF, M_ON]);
+    assert.equal(shows(), 'S', 'it does not show as on while nobody hears it');
+    assert.equal(chosen(), 'M S');
+    says(false, false);
+    live.add('audio');
+    says(true, false);
+    assert.deepEqual(asked(), []);
+    assert.equal(shows(), 'M S');
+    live.clear();
+    says(false, false);
+    says(true, false);
+    assert.deepEqual(asked(), [], 'later it is as without a hold');
+
+    const opened = await begin();
+    opened.live.add('audio');
+    opened.says(true, false);
+    assert.deepEqual(opened.asked(), []);
+    assert.equal(opened.shows(), 'M S');
+
+    // Muted meanwhile, it only goes off.
+    const muted = await begin();
+    muted.control.setMicrophone(false);
+    muted.asked();
+    muted.says(true, false);
+    assert.deepEqual(muted.asked(), [M_OFF]);
   })
 );
 

@@ -151,6 +151,7 @@ test('an allowed device that another program holds is told as such beside a refu
 test('what the frame has is stopped at once, and the copies it made', async () => {
   const track = () => {
     const one = {
+      kind: 'audio',
       readyState: 'live',
       stop: () => {
         one.readyState = 'ended';
@@ -167,17 +168,21 @@ test('what the frame has is stopped at once, and the copies it made', async () =
       return { getTracks: () => [one] } as unknown as MediaStream;
     },
   };
-  const stopAll = followFrameDevices(mediaDevices, () => undefined, true);
+  const devices = followFrameDevices(mediaDevices, () => undefined, true);
   await mediaDevices.getUserMedia();
   const copy = given[0].clone();
   const second = copy.clone();
-  stopAll();
+  given[0].stop();
+  assert.deepEqual([devices.has('audio'), devices.has('video')], [true, false]);
+  assert.deepEqual(devices.stop(), ['audio']);
+  assert.equal(devices.has('audio'), false);
+  assert.deepEqual(devices.stop(), []);
   assert.deepEqual(
     [given[0], copy, second].map(({ readyState }) => readyState),
     ['ended', 'ended', 'ended']
   );
   await mediaDevices.getUserMedia();
   assert.equal(given[1].readyState, 'live', 'one asked for later is the next to be stopped');
-  stopAll();
+  devices.stop();
   assert.equal(given[1].readyState, 'ended');
 });
