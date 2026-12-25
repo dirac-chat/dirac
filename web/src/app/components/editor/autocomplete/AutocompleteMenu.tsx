@@ -1,69 +1,91 @@
-import React, { ReactNode, useRef } from 'react';
+import React, { MouseEvent, ReactNode, useLayoutEffect, useRef } from 'react';
 import { FocusTrap } from 'focus-trap-react';
+import { Header, Menu, Scroll, Text } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
-import { Header, Menu, Scroll, config } from 'folds';
-
+import {
+  belongsToComposing,
+  preventScrollWithArrowKey,
+  stopPropagation,
+} from '../../../utils/keyboard';
 import * as css from './AutocompleteMenu.css';
-import { preventScrollWithArrowKey, stopPropagation } from '../../../utils/keyboard';
-import { useAlive } from '../../../hooks/useAlive';
+
+/**
+ * Asks once to be closed, and never after it is gone: the box takes the focus
+ * when it is asked, and by then something else can have it.
+ */
+const useAskOnce = (ask: () => void): (() => void) => {
+  const latest = useRef(ask);
+  const canAsk = useRef(true);
+  useLayoutEffect(() => {
+    latest.current = ask;
+  });
+  useLayoutEffect(() => {
+    // Strict mode takes it down once for trial.
+    canAsk.current = true;
+    return () => {
+      canAsk.current = false;
+    };
+  }, []);
+  return () => {
+    if (!canAsk.current) return;
+    canAsk.current = false;
+    latest.current();
+  };
+};
+
+/** The arrows go through the suggestions, unless an input method chooses among its words with them. */
+const isArrow = (arrow: string) => (evt: KeyboardEvent) =>
+  !belongsToComposing(evt) && isKeyHotkey(arrow, evt);
 
 type AutocompleteMenuProps = {
   requestClose: () => void;
   headerContent: ReactNode;
   children: ReactNode;
 };
-export function AutocompleteMenu({ headerContent, requestClose, children }: AutocompleteMenuProps) {
-  const alive = useAlive();
+/**
+ * The list of suggestions over the message box, which keeps the focus while
+ * the list opens. Whoever shows it gives the focus back when it closes.
+ */
+export function AutocompleteMenu({ requestClose, headerContent, children }: AutocompleteMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
+  const close = useAskOnce(requestClose);
 
-  const handleDeactivate = () => {
-    if (alive()) {
-      // The component is unmounted so we will not call for `requestClose`
-      requestClose();
-    }
+  /** A press on a suggestion leaves the focus in the box; one on the bar of the list scrolls it. */
+  const keepFocus = (evt: MouseEvent) => {
+    if (evt.button === 0 && (evt.target as Element).closest('button')) evt.preventDefault();
   };
 
   return (
-    <div className={css.AutocompleteMenuBase} data-autocomplete-menu>
-      <div className={css.AutocompleteMenuContainer}>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onPostDeactivate: handleDeactivate,
-            returnFocusOnDeactivate: false,
-            clickOutsideDeactivates: true,
-            allowOutsideClick: true,
-            isKeyForward: (evt: KeyboardEvent) => isKeyHotkey('arrowdown', evt),
-            isKeyBackward: (evt: KeyboardEvent) => isKeyHotkey('arrowup', evt),
-            escapeDeactivates: stopPropagation,
-            fallbackFocus: () => menuRef.current as HTMLDivElement,
-          }}
+    <div className={css.Frame} data-autocomplete-menu>
+      <FocusTrap
+        focusTrapOptions={{
+          initialFocus: false,
+          fallbackFocus: () => menuRef.current ?? document.body,
+          returnFocusOnDeactivate: false,
+          // After the press, which would take away the focus that the box is given.
+          onPostDeactivate: close,
+          clickOutsideDeactivates: true,
+          allowOutsideClick: true,
+          isKeyForward: isArrow('arrowdown'),
+          isKeyBackward: isArrow('arrowup'),
+          escapeDeactivates: stopPropagation,
+        }}
+      >
+        <Menu
+          ref={menuRef}
+          className={css.Suggestions}
+          tabIndex={-1}
+          onMouseDown={keepFocus}
+          onKeyDown={preventScrollWithArrowKey}
         >
-          <Menu
-            ref={menuRef}
-            tabIndex={-1}
-            className={css.AutocompleteMenu}
-            onMouseDown={(evt) => {
-              // Keep the IME attached while a suggestion is pressed. Refocusing
-              // in onClick is too late once Android has hidden the keyboard.
-              if (
-                evt.button === 0 &&
-                evt.target instanceof Element &&
-                evt.target.closest('button')
-              ) {
-                evt.preventDefault();
-              }
-            }}
-          >
-            <Header className={css.AutocompleteMenuHeader} size="400">
-              {headerContent}
-            </Header>
-            <Scroll style={{ flexGrow: 1 }} onKeyDown={preventScrollWithArrowKey}>
-              <div style={{ padding: config.space.S200 }}>{children}</div>
-            </Scroll>
-          </Menu>
-        </FocusTrap>
-      </div>
+          <Header className={css.Head} size="400">
+            <Text size="L400">{headerContent}</Text>
+          </Header>
+          <Scroll>
+            <div className={css.Rows}>{children}</div>
+          </Scroll>
+        </Menu>
+      </FocusTrap>
     </div>
   );
 }

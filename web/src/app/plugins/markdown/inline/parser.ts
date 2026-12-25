@@ -1,4 +1,4 @@
-import { Code, Row, addressesIn, codesIn } from '../internal';
+import { Code, Row, addressesIn, codesIn, withoutBackslashes } from '../internal';
 
 /** A format in a line: from `start` to `end`, with its words from `from` to `to`. */
 type Format = { start: number; end: number; from: number; to: number; tag: string; name: string };
@@ -122,17 +122,24 @@ const finders = (text: string, codes: Code[]): Find[] => {
     for (let index = count - 1; index >= 0; index -= 1) {
       const { start } = all[first + index];
       const end = Math.min(all[first + index].end, to);
-      const length = end - start;
+      const before = text[start - 1];
+      // A sign with a backslash is text, and no part of a pair.
+      const isText = before === '\\';
+      const length = end - start - (isText ? 1 : 0);
       const closes = !(wholeWords && end < to && isWordAt(text, end));
       const beyond = ends[index + 1];
       const last = closes ? end : beyond;
       const paired = next >= 2 ? endsPaired[index + 1] : last;
-      const before = text[start - 1];
-      if (length > 1) ends[index] = paired;
-      else ends[index] = isSpace(before) || before === '\\' ? beyond : last;
-      if (length === 2) endsPaired[index] = beyond;
-      else endsPaired[index] = length === 3 ? last : paired;
-      next = length;
+      if (length === 0) {
+        ends[index] = beyond;
+        endsPaired[index] = endsPaired[index + 1];
+      } else {
+        if (length > 1) ends[index] = paired;
+        else ends[index] = !isText && isSpace(before) ? beyond : last;
+        if (length === 2) endsPaired[index] = beyond;
+        else endsPaired[index] = length === 3 ? last : paired;
+        next = length;
+      }
     }
     return { first, ends };
   };
@@ -219,11 +226,11 @@ type Stretch = {
 };
 
 /**
- * The formats of a line of Markdown as HTML. The line is itself HTML: its
- * signs are escaped. Of the formats that could begin next the first one does,
- * and what it holds is read as a line of its own.
+ * Reads the formats of a line. Of those that could begin next the first one
+ * does, and what it holds is read as a line of its own. Each format gets its
+ * tags, or with `keepsSigns` the signs that it was typed with.
  */
-export const parseInlineMD = (text: string): string => {
+const readInline = (text: string, keepsSigns: boolean): string => {
   const codes = codesIn(text);
   const finds = finders(text, codes);
   const parts: string[] = [];
@@ -234,8 +241,10 @@ export const parseInlineMD = (text: string): string => {
     for (; code < codes.length && codes[code].start < to; code += 1) {
       const { start, end, ticks } = codes[code];
       const inside = text.slice(start + ticks, end - ticks);
-      parts.push(text.slice(at, start), `<code data-md="${text.slice(start, start + ticks)}">`);
-      parts.push(inside, '</code>');
+      const signs = text.slice(start, start + ticks);
+      parts.push(text.slice(at, start));
+      if (keepsSigns) parts.push(signs, withoutBackslashes(inside), signs);
+      else parts.push(`<code data-md="${signs}">`, inside, '</code>');
       at = end;
     }
     parts.push(text.slice(at, to));
@@ -256,13 +265,17 @@ export const parseInlineMD = (text: string): string => {
     }
     if (first) {
       take(at, first.start);
-      parts.push(first.tag);
+      const { name } = first;
+      if (name) parts.push(keepsSigns ? text.slice(first.start, first.from) : first.tag);
       // An address takes in what follows it, until it is itself behind.
       const isAddress = text.slice(first.start, first.end).includes('://');
       open.push({ ...stretch, at: first.end, next: isAddress ? finds.map(() => undefined) : next });
-      if (first.name) {
+      if (name) {
         const inner = { at: first.from, to: first.to, next: finds.map(() => undefined) };
-        open.push({ ...inner, tag: `</${first.name}>` });
+        open.push({
+          ...inner,
+          tag: keepsSigns ? text.slice(first.to, first.end) : `</${name}>`,
+        });
       } else take(first.from, first.to);
     } else {
       take(at, to);
@@ -271,3 +284,13 @@ export const parseInlineMD = (text: string): string => {
   }
   return parts.join('');
 };
+
+/** The formats of a line of Markdown as HTML. The line is itself HTML: its signs are escaped. */
+export const parseInlineMD = (text: string): string => readInline(text, false);
+
+/**
+ * The line of Markdown as plain text: as it was typed, but without the
+ * backslashes that keep its signs from being formats, the same as in its HTML.
+ */
+export const plainInlineMD = (text: string): string =>
+  text.includes('\\') ? readInline(text, true) : text;

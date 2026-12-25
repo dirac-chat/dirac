@@ -12,7 +12,12 @@ export interface KeyboardEventLike {
   preventDefault(): void;
 }
 
-export const onTabPress = (evt: KeyboardEventLike, callback: () => void) => {
+/** Runs for Tab, unless an input method has it to choose among its words. */
+export const onTabPress = (
+  evt: KeyboardEventLike & { keyCode?: number; isComposing?: boolean },
+  callback: () => void
+) => {
+  if (evt.isComposing || evt.keyCode === 229) return;
   if (isKeyHotkey('tab', evt)) {
     evt.preventDefault();
     callback();

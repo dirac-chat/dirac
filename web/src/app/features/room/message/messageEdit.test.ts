@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createEditor } from 'slate';
+import { Descendant, createEditor } from 'slate';
 import {
   EditAborted,
   MessageEdit,
@@ -177,6 +177,51 @@ test('an unchanged message sends no edit', () => {
   const editor = createEditor();
   editor.children = getMessageEditInitialValue(item, false);
   assert.equal(getMessageEdit(sender, item, editor, false), undefined);
+});
+
+test('an edit that was only opened sends nothing, whatever app wrote the message', () => {
+  const written: [string, string][] = [
+    ['* a b', '* a <b>b</b>'],
+    ['``` a b', '``` a <strong>b</strong>'],
+    ['one two', '<p>one</p>\n<p><em>two</em></p>'],
+    ['- one', '<ul>\n<li>one</li>\n</ul>\n'],
+    ['code', '<pre><code>\ncode\n\n</code></pre>'],
+  ];
+  written.forEach(([body, html]) => {
+    const item = message({
+      msgtype: 'm.text',
+      body,
+      format: 'org.matrix.custom.html',
+      formatted_body: html,
+    });
+    [true, false].forEach((isMarkdown) => {
+      const children = getMessageEditInitialValue(item, isMarkdown);
+      assert.equal(getMessageEdit(sender, item, { children }, isMarkdown), undefined, html);
+      const more = [...children, { type: BlockType.Paragraph, children: [{ text: 'more' }] }];
+      assert.ok(getMessageEdit(sender, item, { children: more as Descendant[] }, isMarkdown));
+    });
+  });
+});
+
+test('a link that only looks like "@room" does not notify everybody when its message is edited', () => {
+  const mentionsOf = (words: string) => {
+    const link = `<a href="https://matrix.to/#/!room:test">${words}</a>`;
+    const item = message({
+      msgtype: 'm.text',
+      body: 'hall',
+      format: 'org.matrix.custom.html',
+      formatted_body: `${link} is there`,
+    });
+    const children = getMessageEditInitialValue(item, true);
+    children.push({ type: BlockType.Paragraph, children: [{ text: 'more' }] });
+    const result = getMessageEdit(sender, item, { children }, true);
+    assert.ok(result);
+    assert.ok(String(result.content.formatted_body).startsWith(link));
+    return [result.mentions, result.content['m.mentions']];
+  };
+  assert.deepEqual(mentionsOf('@room '), [{}, {}]);
+  assert.deepEqual(mentionsOf(' @room'), [{}, {}]);
+  assert.deepEqual(mentionsOf('@room'), [{ room: true }, { room: true }]);
 });
 
 test('editing a reply whose target is not loaded asks who sent it, and keeps the mention', async () => {

@@ -1,11 +1,13 @@
 import { BaseRange, Editor } from 'slate';
 
+/** The signs that ask for suggestions at the start of a word. */
 export enum AutocompletePrefix {
   RoomMention = '#',
   UserMention = '@',
   Emoticon = ':',
   Command = '/',
 }
+
 export const AUTOCOMPLETE_PREFIXES: readonly AutocompletePrefix[] = [
   AutocompletePrefix.RoomMention,
   AutocompletePrefix.UserMention,
@@ -13,37 +15,20 @@ export const AUTOCOMPLETE_PREFIXES: readonly AutocompletePrefix[] = [
   AutocompletePrefix.Command,
 ];
 
+/** A word that asks for suggestions: where it stands, its sign, and what follows that. */
 export type AutocompleteQuery<TPrefix extends string> = {
   range: BaseRange;
   prefix: TPrefix;
   text: string;
 };
 
-export const getAutocompletePrefix = <TPrefix extends string>(
-  editor: Editor,
-  queryRange: BaseRange,
-  validPrefixes: readonly TPrefix[]
-): TPrefix | undefined => {
-  const world = Editor.string(editor, queryRange);
-  return validPrefixes.find((p) => world.startsWith(p));
-};
-
-export const getAutocompleteQueryText = (
-  editor: Editor,
-  queryRange: BaseRange,
-  prefix: string
-): string => Editor.string(editor, queryRange).slice(prefix.length);
-
+/** What the word in a range asks for; undefined when it begins with none of the signs. */
 export const getAutocompleteQuery = <TPrefix extends string>(
   editor: Editor,
   queryRange: BaseRange,
   validPrefixes: readonly TPrefix[]
 ): AutocompleteQuery<TPrefix> | undefined => {
-  const prefix = getAutocompletePrefix(editor, queryRange, validPrefixes);
-  if (!prefix) return undefined;
-  return {
-    range: queryRange,
-    prefix,
-    text: getAutocompleteQueryText(editor, queryRange, prefix),
-  };
+  const word = Editor.string(editor, queryRange);
+  const prefix = validPrefixes.find((sign) => word.startsWith(sign));
+  return prefix && { range: queryRange, prefix, text: word.slice(prefix.length) };
 };

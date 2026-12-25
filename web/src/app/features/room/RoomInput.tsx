@@ -34,20 +34,18 @@ import { OverlayCenter } from '../../components/OverlayCenter';
 import { PackImageReader } from '../../plugins/custom-emoji';
 
 import {
+  BlockType,
   CustomEditor,
   Toolbar,
   toggleKeyboardShortcut,
   toMatrixCustomHTML,
   toPlainText,
-  AUTOCOMPLETE_PREFIXES,
   AutocompletePrefix,
-  AutocompleteQuery,
-  getAutocompleteQuery,
-  getPrevWorldRange,
   resetEditor,
   RoomMentionAutocomplete,
   UserMentionAutocomplete,
   EmoticonAutocomplete,
+  createCommandElement,
   createEmoticonElement,
   moveCursor,
   resetEditorHistory,
@@ -119,6 +117,7 @@ import { getFileName } from '../../utils/fileName';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { RoomInputAddButton } from './RoomInputAddButton';
 import { CommandAutocomplete } from './CommandAutocomplete';
+import { useSuggestionQuery } from './useSuggestionQuery';
 import { PollCreateDialog } from '../../components/poll-create/PollCreateDialog';
 import { POLL_REFUSED, useCanStartPoll } from '../../components/poll-create/pollPermission';
 import { Command, useCommands } from '../../hooks/useCommands';
@@ -373,7 +372,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     );
 
     const [toolbar, setToolbar] = useSetting('formattingToolbar');
-    const [draftQuery, setAutocompleteQuery] = useState<AutocompleteQuery<AutocompletePrefix>>();
+    const {
+      query: draftQuery,
+      close: closeSuggestions,
+      onPress: keyPressed,
+      onTextChange: textChanged,
+      onRelease: keyReleased,
+    } = useSuggestionQuery(editor);
     const autocompleteQuery = canSend ? draftQuery : undefined;
 
     const sendTypingStatus = useTypingNotice(roomId);
@@ -883,8 +888,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         setWordsInBox(!isEmptyEditor(editor));
         if (pageMayEndUnheard()) keepLiveDraft();
         editChanged();
+        textChanged();
       }
-    }, [editor, keepLiveDraft, editChanged]);
+    }, [editor, keepLiveDraft, editChanged, textChanged]);
 
     useLayoutEffect(() => {
       const live = liveDraft.current;
@@ -1216,13 +1222,31 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
         const typed = editor.children;
-        const words = `/${commandName} ${plainText}`.trim();
-        commandContent.exe(plainText).then((failure) => {
+        // What the command could not do, when it did the rest.
+        let left: string | undefined;
+        const keepLeft = (words: string) => {
+          left = words;
+        };
+        commandContent.exe(plainText, keepLeft).then((failure) => {
           if (!failure) return;
+          const words = `/${commandName} ${left ?? plainText}`.trim();
+          const again: Descendant[] =
+            left === undefined
+              ? typed
+              : [
+                  {
+                    type: BlockType.Paragraph,
+                    children: [
+                      { text: '' },
+                      createCommandElement(commandName),
+                      { text: ` ${left}` },
+                    ],
+                  },
+                ];
           // Back to be corrected, unless the user wrote on: then the notice
           // is all that is left of the words, and stays.
           const back =
-            boxFreeRef.current(draftId) && jotaiStore.set(restoreDraftWordsAtom, draftId, typed);
+            boxFreeRef.current(draftId) && jotaiStore.set(restoreDraftWordsAtom, draftId, again);
           if (back) pushNotice(failure, 'error');
           else pushNotice(`${failure}. You typed: ${words}`, 'error', { stays: true });
         });
@@ -1340,6 +1364,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
       (evt) => {
+        keyPressed(evt);
         if (
           (isKeyHotkey('mod+enter', evt) || (!enterForNewline && isKeyHotkey('enter', evt))) &&
           !isComposing(evt)
@@ -1359,7 +1384,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }
           if (autocompleteQuery) {
             const menuShown = !!document.querySelector('[data-autocomplete-menu]');
-            setAutocompleteQuery(undefined);
+            closeSuggestions();
             if (menuShown) {
               takeEscape(evt.nativeEvent);
               return;
@@ -1390,6 +1415,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         setReplyDraft,
         enterForNewline,
         autocompleteQuery,
+        closeSuggestions,
+        keyPressed,
         isComposing,
         editing,
         abortEdit,
@@ -1407,19 +1434,15 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           if (!hideActivity) sendTypingStatus(!isEmptyEditor(editor));
           prepareToEncrypt();
         }
-        const prevWordRange = getPrevWorldRange(editor);
-        const query = prevWordRange
-          ? getAutocompleteQuery<AutocompletePrefix>(editor, prevWordRange, AUTOCOMPLETE_PREFIXES)
-          : undefined;
-        setAutocompleteQuery(query);
+        keyReleased();
       },
-      [canSend, editor, sendTypingStatus, hideActivity, prepareToEncrypt]
+      [canSend, editor, sendTypingStatus, hideActivity, prepareToEncrypt, keyReleased]
     );
 
     const handleCloseAutocomplete = useCallback(() => {
-      setAutocompleteQuery(undefined);
+      closeSuggestions();
       ReactEditor.focus(editor);
-    }, [editor]);
+    }, [editor, closeSuggestions]);
 
     // The room is left (see `leftRoom.ts`): the board above it still shows.
     const isLeft = () => !!fileDropContainerRef.current?.inert;

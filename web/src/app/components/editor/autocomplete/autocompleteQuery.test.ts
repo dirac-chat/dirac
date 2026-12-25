@@ -5,9 +5,7 @@ import { editorWith, line } from '../../../../../tests/support/slateEditor';
 import {
   AUTOCOMPLETE_PREFIXES,
   AutocompletePrefix,
-  getAutocompletePrefix,
   getAutocompleteQuery,
-  getAutocompleteQueryText,
 } from './autocompleteQuery';
 
 const all = (editor: Editor) => Editor.range(editor, []);
@@ -22,8 +20,6 @@ test('a word that starts with #, @, : or / asks for suggestions', () => {
       prefix,
       text: 'ada',
     });
-    assert.equal(getAutocompletePrefix(editor, range, AUTOCOMPLETE_PREFIXES), prefix);
-    assert.equal(getAutocompleteQueryText(editor, range, prefix), 'ada');
   });
 });
 

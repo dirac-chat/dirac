@@ -1,288 +1,196 @@
-import { BasePoint, BaseRange, Editor, Element, Point, Range, Text, Transforms } from 'slate';
-import { BlockType, MarkType } from './types';
 import {
+  Ancestor,
+  BaseRange,
+  Descendant,
+  Editor,
+  Element,
+  Node,
+  Path,
+  Point,
+  Range,
+  Text,
+  Transforms,
+} from 'slate';
+import type {
   CommandElement,
   EmoticonElement,
   FormattedText,
-  HeadingLevel,
-  LinkElement,
   MentionElement,
+  ParagraphElement,
+  PieceElement,
 } from './slate';
+import { BlockType } from './types';
+import { lineAt, turnLineInto } from './blocks';
 
-const ALL_MARK_TYPE: MarkType[] = [
-  MarkType.Bold,
-  MarkType.Code,
-  MarkType.Italic,
-  MarkType.Spoiler,
-  MarkType.StrikeThrough,
-  MarkType.Underline,
-];
+// --- Making nodes ---------------------------------------------------------------
+// An editor takes no node that is in it, or in another one, already: every node
+// made here is a new one, down to its text.
 
-export const isMarkActive = (editor: Editor, format: MarkType) => {
-  const marks = Editor.marks(editor);
-  return marks ? marks[format] === true : false;
-};
+/** The text of an empty line, and the one that Slate wants in a piece. */
+const emptyText = () => [{ text: '' }];
 
-export const isAnyMarkActive = (editor: Editor) => {
-  const marks = Editor.marks(editor);
-  return marks && !!ALL_MARK_TYPE.find((type) => marks[type] === true);
-};
+export const createEmptyLine = (): ParagraphElement => ({
+  type: BlockType.Paragraph,
+  children: emptyText(),
+});
 
-export const toggleMark = (editor: Editor, format: MarkType) => {
-  const isActive = isMarkActive(editor, format);
-
-  if (isActive) {
-    Editor.removeMark(editor, format);
-  } else {
-    Editor.addMark(editor, format, true);
-  }
-};
-
-export const removeAllMark = (editor: Editor) => {
-  ALL_MARK_TYPE.forEach((mark) => {
-    if (isMarkActive(editor, mark)) Editor.removeMark(editor, mark);
-  });
-};
-
-export const isBlockActive = (editor: Editor, format: BlockType) => {
-  const [match] = Editor.nodes(editor, {
-    match: (node) => Element.isElement(node) && node.type === format,
-  });
-
-  return !!match;
-};
-
-export const headingLevel = (editor: Editor): HeadingLevel | undefined => {
-  const [nodeEntry] = Editor.nodes(editor, {
-    match: (node) => Element.isElement(node) && node.type === BlockType.Heading,
-  });
-  const [node] = nodeEntry ?? [];
-  if (!node) return undefined;
-  if ('level' in node) return node.level;
-  return undefined;
-};
-
-type BlockOption = { level: HeadingLevel };
-const NESTED_BLOCK = [
-  BlockType.OrderedList,
-  BlockType.UnorderedList,
-  BlockType.BlockQuote,
-  BlockType.CodeBlock,
-];
-
-export const toggleBlock = (editor: Editor, format: BlockType, option?: BlockOption) => {
-  Transforms.collapse(editor, {
-    edge: 'end',
-  });
-  const isActive = isBlockActive(editor, format);
-
-  Transforms.unwrapNodes(editor, {
-    match: (node) => Element.isElement(node) && NESTED_BLOCK.includes(node.type),
-    split: true,
-  });
-
-  if (isActive) {
-    Transforms.setNodes(editor, {
-      type: BlockType.Paragraph,
-    });
-    return;
-  }
-
-  if (format === BlockType.OrderedList || format === BlockType.UnorderedList) {
-    Transforms.setNodes(editor, {
-      type: BlockType.ListItem,
-    });
-    const block = {
-      type: format,
-      children: [],
-    };
-    Transforms.wrapNodes(editor, block);
-    return;
-  }
-  if (format === BlockType.CodeBlock) {
-    Transforms.setNodes(editor, {
-      type: BlockType.CodeLine,
-    });
-    const block = {
-      type: format,
-      children: [],
-    };
-    Transforms.wrapNodes(editor, block);
-    return;
-  }
-
-  if (format === BlockType.BlockQuote) {
-    Transforms.setNodes(editor, {
-      type: BlockType.QuoteLine,
-    });
-    const block = {
-      type: format,
-      children: [],
-    };
-    Transforms.wrapNodes(editor, block);
-    return;
-  }
-
-  if (format === BlockType.Heading) {
-    Transforms.setNodes(editor, {
-      type: format,
-      level: option?.level ?? 1,
-    });
-  }
-
-  Transforms.setNodes(editor, {
-    type: format,
-  });
-};
-
-export const resetEditor = (editor: Editor) => {
-  Transforms.delete(editor, {
-    at: {
-      anchor: Editor.start(editor, []),
-      focus: Editor.end(editor, []),
-    },
-  });
-
-  toggleBlock(editor, BlockType.Paragraph);
-  removeAllMark(editor);
-};
-
-export const resetEditorHistory = (editor: Editor) => {
-  // eslint-disable-next-line no-param-reassign
-  editor.history = {
-    undos: [],
-    redos: [],
-  };
-};
-
-export const createMentionElement = (
+/** A person, a room, or a message in one, by its ID or address. */
+export function createMentionElement(
   id: string,
   name: string,
   highlight: boolean,
   eventId?: string,
   viaServers?: string[]
-): MentionElement => ({
-  type: BlockType.Mention,
-  id,
-  eventId,
-  viaServers,
-  highlight,
-  name,
-  children: [{ text: '' }],
-});
+): MentionElement {
+  const target = { id, eventId, viaServers };
+  return { type: BlockType.Mention, ...target, name, highlight, children: emptyText() };
+}
 
-export const createEmoticonElement = (key: string, shortcode: string): EmoticonElement => ({
-  type: BlockType.Emoticon,
-  key,
-  shortcode,
-  children: [{ text: '' }],
-});
+/** An emoji: the character itself, or the address of its picture. */
+export function createEmoticonElement(key: string, shortcode: string): EmoticonElement {
+  return { type: BlockType.Emoticon, key, shortcode, children: emptyText() };
+}
 
-export const createLinkElement = (
-  href: string,
-  children: string | FormattedText[]
-): LinkElement => ({
-  type: BlockType.Link,
-  href,
-  children: typeof children === 'string' ? [{ text: children }] : children,
-});
+/** A slash command, by its name without the slash. */
+export function createCommandElement(command: string): CommandElement {
+  return { type: BlockType.Command, command, children: emptyText() };
+}
 
-export const createCommandElement = (command: string): CommandElement => ({
-  type: BlockType.Command,
-  command,
-  children: [{ text: '' }],
-});
-
-export const replaceWithElement = (editor: Editor, selectRange: BaseRange, element: Element) => {
-  Transforms.select(editor, selectRange);
-  Transforms.insertNodes(editor, element);
-  Transforms.collapse(editor, {
-    edge: 'end',
+/** Puts a piece where the text of this range stands, and the caret onto it. */
+export const replaceWithElement = (
+  editor: Editor,
+  selectRange: BaseRange,
+  element: PieceElement
+): void => {
+  Editor.withoutNormalizing(editor, () => {
+    Transforms.select(editor, selectRange);
+    if (Range.isExpanded(selectRange)) Transforms.delete(editor, { hanging: true });
+    Transforms.insertNodes(editor, element, { select: true });
   });
 };
 
-export const moveCursor = (editor: Editor, withSpace?: boolean) => {
+/** Moves the caret one place on, from a piece to right behind it, where a space can be typed. */
+export const moveCursor = (editor: Editor, withSpace?: boolean): void => {
   Transforms.move(editor);
   if (withSpace) editor.insertText(' ');
 };
 
-interface PointUntilCharOptions {
-  match: (char: string) => boolean;
-  reverse?: boolean;
-}
-export const getPointUntilChar = (
-  editor: Editor,
-  cursorPoint: BasePoint,
-  options: PointUntilCharOptions
-): BasePoint | undefined => {
-  let targetPoint: BasePoint | undefined;
-  let prevPoint: BasePoint | undefined;
-  let char: string | undefined;
-
-  // Bound the scan to the cursor's current line block. Editor.string emits no
-  // separator between blocks, so anchoring at the document start lets the scan
-  // leak across line boundaries — which broke autocomplete (`:`, `@`, `#`, `/`)
-  // detection on every line but the first.
-  const blockEntry = Editor.above(editor, {
-    at: cursorPoint,
-    match: (node) => Element.isElement(node) && Editor.isBlock(editor, node),
-    mode: 'lowest',
-  });
-  const blockStart = blockEntry ? Editor.start(editor, blockEntry[1]) : Editor.start(editor, []);
-
-  const pointItr = Editor.positions(editor, {
-    at: {
-      anchor: blockStart,
-      focus: Editor.point(editor, cursorPoint, { edge: 'start' }),
-    },
-    unit: 'character',
-    reverse: options.reverse,
-  });
-
-  // eslint-disable-next-line no-restricted-syntax
-  for (const point of pointItr) {
-    if (!Point.equals(point, cursorPoint) && prevPoint) {
-      char = Editor.string(editor, { anchor: point, focus: prevPoint });
-
-      // No letter between two places: a mention, an emoji or a command is
-      // there, which belongs to no word.
-      if (char === '' || options.match(char)) break;
-      targetPoint = point;
-    }
-    prevPoint = point;
-  }
-  return targetPoint;
+const isEmptyLine = (node: Descendant): boolean => {
+  if (!Element.isElement(node) || node.type !== BlockType.Paragraph || 'level' in node)
+    return false;
+  const [text, ...others] = node.children;
+  return others.length === 0 && Object.keys(text).length === 1 && 'text' in text && !text.text;
 };
 
+/** Takes away all that stands beside a node, and beside what the node is in. */
+const removeOthers = (editor: Editor, path: Path): void => {
+  let kept = path;
+  path.forEach((_, depth) => {
+    const parent = kept.slice(0, depth);
+    const { children } = Node.get(editor, parent) as Ancestor;
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      if (index !== kept[depth]) Transforms.removeNodes(editor, { at: [...parent, index] });
+    }
+    kept = [...parent, 0, ...kept.slice(depth + 1)];
+  });
+};
+
+/**
+ * Makes the line of the caret the only one, a paragraph with nothing in it. The
+ * line stays the same one on the page: were it another, the keyboard of a phone
+ * would start anew, or close. False when there is no such line.
+ */
+const emptyLineOfCaret = (editor: Editor): boolean => {
+  if (editor.children.length === 0) return false;
+  const { selection } = editor;
+  const caret = selection && Range.end(selection);
+  const isThere = caret && Editor.hasPath(editor, caret.path);
+  const line = lineAt(editor, isThere ? caret : Editor.start(editor, []));
+  if (!line) return false;
+  const [{ children }, path] = line;
+  const ofCaret = isThere ? caret.path[path.length] : 0;
+  const index = Text.isText(children[ofCaret]) ? ofCaret : children.findIndex(Text.isText);
+  if (index === -1) return false;
+  const { text, ...formats } = children[index] as FormattedText;
+
+  removeOthers(editor, [...path, index]);
+  const at = [...path.map(() => 0), 0];
+  if (text) editor.apply({ type: 'remove_text', path: at, offset: 0, text });
+  const names = Object.keys(formats) as (keyof FormattedText)[];
+  if (names.length > 0) Transforms.unsetNodes<FormattedText>(editor, names, { at });
+  Transforms.select(editor, { path: at, offset: 0 });
+  turnLineInto(editor, BlockType.Paragraph);
+  return true;
+};
+
+/** Leaves one empty paragraph with the caret in it, whatever the editor held. */
+export const resetEditor = (editor: Editor): void => {
+  const { children, marks } = editor;
+  Editor.withoutNormalizing(editor, () => {
+    // What is so already stays the same object: who compares it sees no change.
+    const isEmpty = children.length === 1 && isEmptyLine(children[0]);
+    if (!isEmpty && !emptyLineOfCaret(editor)) {
+      for (let last = children.length - 1; last >= 0; last -= 1) {
+        Transforms.removeNodes(editor, { at: [last] });
+      }
+      Transforms.insertNodes(editor, createEmptyLine(), { at: [0] });
+    }
+    Transforms.select(editor, Editor.start(editor, [0]));
+  });
+  if (!marks) return;
+  // eslint-disable-next-line no-param-reassign
+  editor.marks = null;
+  editor.onChange();
+};
+
+/** Forgets everything that could be undone or done again. */
+export const resetEditorHistory = (editor: Editor): void => {
+  // eslint-disable-next-line no-param-reassign
+  editor.history = { undos: [], redos: [] };
+};
+
+// --- Reading it -----------------------------------------------------------------
+
+/** The word right before the caret, back to a space, a piece or the start of the line. */
 export const getPrevWorldRange = (editor: Editor): BaseRange | undefined => {
   const { selection } = editor;
-  if (!selection || !Range.isCollapsed(selection)) return undefined;
-  const [cursorPoint] = Range.edges(selection);
-  const worldStartPoint = getPointUntilChar(editor, cursorPoint, {
-    reverse: true,
-    match: (char) => char === ' ',
-  });
-  return worldStartPoint && Editor.range(editor, worldStartPoint, cursorPoint);
-};
-
-export const isEmptyEditor = (editor: Editor): boolean => {
-  const firstChildren = editor.children[0];
-  if (firstChildren && Element.isElement(firstChildren)) {
-    const isEmpty = editor.children.length === 1 && Editor.isEmpty(editor, firstChildren);
-    return isEmpty;
+  if (!selection || Range.isExpanded(selection)) return undefined;
+  const caret = selection.anchor;
+  const line = lineAt(editor, caret);
+  // On a piece, the caret is deeper than the texts of the line.
+  if (!line || caret.path.length !== line[1].length + 1) return undefined;
+  const [{ children }, path] = line;
+  const inChild = caret.path[path.length];
+  let start: Point | undefined;
+  // A change of format parts the text, but not the word.
+  for (let index = inChild; index >= 0; index -= 1) {
+    const child = children[index];
+    if (!Text.isText(child)) break;
+    const before = index === inChild ? child.text.slice(0, caret.offset) : child.text;
+    const space = before.lastIndexOf(' ');
+    if (space + 1 < before.length) start = { path: [...path, index], offset: space + 1 };
+    if (space >= 0) break;
   }
-  return false;
+  return start && { anchor: start, focus: caret };
 };
 
-export const getBeginCommand = (editor: Editor): string | undefined => {
-  const lineBlock = editor.children[0];
-  if (!Element.isElement(lineBlock)) return undefined;
-  if (lineBlock.type !== BlockType.Paragraph) return undefined;
-
-  const [firstInline, secondInline] = lineBlock.children;
-  const isEmptyText = Text.isText(firstInline) && firstInline.text.trim() === '';
-  if (!isEmptyText) return undefined;
-  if (Element.isElement(secondInline) && secondInline.type === BlockType.Command)
-    return secondInline.command;
-  return undefined;
+/** Whether nothing is written: one line without words and pieces, which is in no block. */
+export const isEmptyEditor = (editor: Editor): boolean => {
+  const [line, ...others] = editor.children;
+  return (
+    others.length === 0 &&
+    Element.isElement(line) &&
+    line.children.every((child) => Text.isText(child) && child.text === '')
+  );
 };
+
+/** The command that the message starts with, which it therefore runs. */
+export const findBeginCommand = (editor: Editor): CommandElement | undefined => {
+  const [line] = editor.children;
+  if (!Element.isElement(line) || line.type !== BlockType.Paragraph) return undefined;
+  const first = line.children.find((child) => !Text.isText(child) || child.text.trim() !== '');
+  return first && 'type' in first && first.type === BlockType.Command ? first : undefined;
+};
+
+export const getBeginCommand = (editor: Editor): string | undefined =>
+  findBeginCommand(editor)?.command;

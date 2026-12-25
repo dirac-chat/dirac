@@ -178,6 +178,8 @@ backend.onStream('roomState', (params, account, b) => b.keyed('roomState', param
 /** An answer a suite sets: what a command gives back, or how it is refused. */
 type Answer = { result?: unknown; error?: { code: BackendError['code']; message: string } };
 const answers = new Map<string, Answer>();
+/** Answers for the next call of a command alone. */
+const answersOnce = new Map<string, Answer>();
 /** Answers to requests to the homeserver, by a part of their path; the newest first. */
 const requests: { part: string; answer: Answer }[] = [];
 const give = (answer: Answer): never => {
@@ -189,7 +191,9 @@ const heldCommands = new Map<CommandName, Deferred<void>>();
 const usually = (method: CommandName, result: unknown) =>
   backend.handle(method, async () => {
     await heldCommands.get(method)?.promise;
-    return give(answers.get(method) ?? { result });
+    const once = answersOnce.get(method);
+    answersOnce.delete(method);
+    return give(once ?? answers.get(method) ?? { result });
   });
 
 const STAMP = { revision: 1, session: 'harness' };
@@ -421,6 +425,8 @@ const api = {
     if (answer) answers.set(method, answer);
     else answers.delete(method);
   },
+  /** How the next call of a command is answered, and none after it. */
+  answerOnce: (method: CommandName, answer: Answer) => void answersOnce.set(method, answer),
   /** A command waits for its answer until `release`. */
   hold: (method: CommandName) => void heldCommands.set(method, deferred<void>()),
   release(method: CommandName) {

@@ -105,6 +105,35 @@ test('the blocks as HTML and as plain text', () => {
   });
 });
 
+test('a format with no words in it is not sent', () => {
+  const mention = createMentionElement('@ada:example.org', '@Ada', false);
+  const nodes = [line({ text: '', bold: true }, mention, { text: '', spoiler: true, code: true })];
+  const expected = '<a href="https://matrix.to/#/@ada:example.org">@Ada</a><br/>';
+  assert.equal(html(...nodes), expected);
+  assert.equal(toMatrixCustomHTML(nodes, WITH_MARKDOWN), expected);
+});
+
+test('Markdown is read on each side of a mention by itself', () => {
+  const mention = createMentionElement('@a_b_c:example.org', '@*Ada*', false);
+  const link = '<a href="https://matrix.to/#/@a_b_c:example.org">@*Ada*</a>';
+  const words = ['**hi ', mention, ' there** *b*'];
+  const expected = `**hi ${link} there** <i data-md="*">b</i>`;
+  assert.equal(toMatrixCustomHTML([line(...words)], WITH_MARKDOWN), `${expected}<br/>`);
+  const { children } = line(...words) as Extract<Descendant, { type: BlockType.Paragraph }>;
+  const heading: Descendant = { type: BlockType.Heading, level: 1, children };
+  assert.equal(toMatrixCustomHTML([heading], WITH_MARKDOWN), `<h1>${expected}</h1>`);
+});
+
+test('a piece that lacks a field, as an old draft may hold, is still sent', () => {
+  const broken = (fields: object) => line({ ...fields, children: [{ text: '' }] } as never);
+  assert.equal(html(broken({ type: BlockType.Emoticon })), '<br/>');
+  assert.equal(plain(broken({ type: BlockType.Emoticon })), '\n');
+  assert.equal(
+    html(broken({ type: BlockType.Mention, id: '@ada:example.org' })),
+    '<a href="https://matrix.to/#/@ada:example.org">@ada:example.org</a><br/>'
+  );
+});
+
 test('code is sent as it is written, also with Markdown on', () => {
   const expected = '<pre><code>&lt;a&gt; &amp; *b*\n  c\n</code></pre>';
   assert.equal(html(code), expected);
@@ -241,5 +270,14 @@ test('who a draft mentions: people once, oneself never, the room by its name', (
   assert.deepEqual(collectMentions(null, { children }).users.has(me), true);
   const everyone = [line(mention('!hall:example.org', '@room'))];
   assert.deepEqual(collectMentions(me, { children: everyone }), { room: true, users: new Set() });
+  // Someone who is named so is still one person.
+  assert.deepEqual(collectMentions(me, { children: [line(mention(ada, '@room'))] }), {
+    room: false,
+    users: new Set([ada]),
+  });
+  assert.deepEqual(collectMentions(me, { children: [line(mention(me, '@room'))] }), {
+    room: false,
+    users: new Set(),
+  });
   assert.deepEqual(collectMentions(me, { children: [] }), { room: false, users: new Set() });
 });
