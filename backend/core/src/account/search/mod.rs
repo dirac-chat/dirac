@@ -3257,7 +3257,7 @@ async fn walk_page(
     if next.is_some() && next == walk.from {
         return Err(Some(FetchFailure {
             refused: true,
-            ..FetchFailure::from("The homeserver gave the same page of history again.".to_owned())
+            ..FetchFailure::from("Your homeserver returned the same page of messages twice.".to_owned())
         }));
     }
     active
@@ -4403,7 +4403,7 @@ fn walk(
         } => (token, Some(stop_event.as_str())),
     };
     if end.is_some() && end == *token {
-        return Err("The homeserver gave the same page of history again.".to_owned());
+        return Err("Your homeserver returned the same page of messages twice.".to_owned());
     }
     let mut changes = Vec::new();
     let mut reached = false;

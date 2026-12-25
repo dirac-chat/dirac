@@ -299,11 +299,11 @@ try {
       : undefined;
   try {
     await button('Fetch older messages for the index').click(patience);
-    await page.getByText(/Fetching older ones failed and is tried again/).waitFor(patience);
+    await page.getByText(/Couldn’t fetch older messages\. Retrying…/).waitFor(patience);
     const head = await me.setState(room, 'm.room.topic', '', { topic: 'Backfetch test head' });
     // Copied is how the index stands at the press.
     const copy = await eventually(async () => {
-      await button('Copy how the index of this room stands').click(patience);
+      await button('Copy this room’s index status').click(patience);
       const status = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
       return status.progress?.headEvent === head.event_id ? status : undefined;
     }, patience);

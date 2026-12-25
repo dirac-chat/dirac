@@ -79,7 +79,7 @@ function SearchIndex() {
     picking.run(() => command('search.pickRoom', { roomId, picked }));
 
   let title = 'Not indexed yet';
-  let note: string | undefined = 'Only new messages go in.';
+  let note: string | undefined = 'Only new messages are indexed.';
   if (index && !index.enabled) {
     title = 'The search index is off for your account';
     note = undefined;
@@ -129,9 +129,9 @@ function SearchIndex() {
         </Row>
       )}
       {developer && status && (
-        <Row title="How the index stands">
+        <Row title="Index status">
           <Act
-            label="Copy how the index of this room stands"
+            label="Copy this room’s index status"
             onClick={() =>
               copyText(JSON.stringify(status, null, 2)).then((done) => done && setCopied())
             }

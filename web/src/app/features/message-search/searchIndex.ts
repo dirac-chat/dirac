@@ -36,9 +36,9 @@ export const encryptedSearchFailedReason = (app: boolean): string =>
  * new index no rooms to fetch the history of.
  */
 export const encryptedSearchUnreadableReason = (app: boolean): string =>
-  `Dirac could not read the search index for encrypted rooms. ${
+  `Dirac couldn’t read the search index for encrypted rooms. ${
     app ? 'Restart' : 'Reload'
-  } Dirac to try again. If this message stays, delete the index and make it again in Settings → Storage; Dirac then starts a new index, and you choose again which rooms it fetches the history of.`;
+  } Dirac to try again. If this keeps happening, delete and rebuild the index in Settings → Storage. You’ll need to choose which rooms to index again.`;
 
 export const ENCRYPTED_SEARCH_NEWER_REASON =
   'The search index on this device was made by a newer version of Dirac, which this one cannot read. Update Dirac, or delete the index and make it again in Settings → Storage.';

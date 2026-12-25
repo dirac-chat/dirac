@@ -225,7 +225,7 @@ await check('people: oneself, those active lately, then the room; nobody moves',
   await openBox('From a person');
   const all = [ME, CAROL, ADA, GONE, ALICE, OTHER_ADA, BOB];
   await becomes(rows, all, 'the order');
-  await becomes(headings, ['Lately', 'Also in Harbor'], 'the headings');
+  await becomes(headings, ['Recently active', 'Also in Harbor'], 'the headings');
   assert.match(await row(ME).textContent(), /You$/);
   assert.match(await row(CAROL).textContent(), /Carol@carol:other\.example/);
   assert.doesNotMatch(await row(GONE).textContent(), /Left$/, 'not over several rooms');
@@ -278,7 +278,7 @@ await check('the people of the room are there at once, before the backend answer
   const before = await places();
   await page.evaluate(() => window.wholeApp.releaseSuggestions());
   await becomes(rows, [...room, ADA, GONE, OTHER_ADA], 'the others below');
-  await becomes(headings, ['In Harbor', 'Lately'], 'the headings');
+  await becomes(headings, ['In Harbor', 'Recently active'], 'the headings');
   assert.deepEqual(await places(), before, 'nobody moved');
 });
 
@@ -304,7 +304,11 @@ await check('people come in parts, and each adds to those there', async () => {
   await settled();
   // Carol and Alice stand with the room already.
   assert.deepEqual(await rows(), [...first, GONE, OTHER_ADA]);
-  await becomes(headings, ['Lately', 'Also in Harbor', 'Also lately'], 'the headings');
+  await becomes(
+    headings,
+    ['Recently active', 'Also in Harbor', 'Also active recently'],
+    'the headings'
+  );
 });
 
 await check(
@@ -374,7 +378,7 @@ await check('a list that shows stays while other rooms are asked about', async (
     window.wholeApp.releaseSuggestions();
   });
   await row('@quinn:example.org').waitFor();
-  const lately = box().getByRole('group', { name: 'Lately' }).locator('[data-pick-row]');
+  const lately = box().getByRole('group', { name: 'Recently active' }).locator('[data-pick-row]');
   assert.equal(await lately.last().getAttribute('data-pick-row'), '@quinn:example.org');
   assert.deepEqual((await rows()).slice(0, 6), before.slice(0, 6), 'nobody moves');
 });
@@ -622,7 +626,7 @@ await check('reactions: emoji and by whom, added as one filter', async () => {
   assert.equal(await emoji.getAttribute('placeholder'), 'Any emoji');
   assert.equal(await by.getAttribute('placeholder'), 'By anyone');
   assert.ok(await add.isDisabled());
-  await becomes(headings, ['Lately'], 'those used most');
+  await becomes(headings, ['Recent emoji'], 'those used most');
   await becomes(rows, ['u:\u{1F389}', 'u:\u{1F44D}'], 'in their order');
   await row('u:\u{1F389}').click();
   await type('rocket');

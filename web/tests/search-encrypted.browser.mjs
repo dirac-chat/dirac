@@ -300,7 +300,7 @@ const run = async () => {
   });
   await samples.dispose();
   assert.ok(
-    readings.some(({ status }) => /Fetching older ones/.test(status)),
+    readings.some(({ status }) => /Fetching older messages/.test(status)),
     JSON.stringify(readings)
   );
   assert.deepEqual(
@@ -537,7 +537,7 @@ const run = async () => {
   assert.equal(await second.getByText(/Your index is kept/).count(), 0);
   // It stays so: longer than a worker may go without a word.
   await second.waitForTimeout(13_000);
-  await second.getByText(/^Dirac could not read the search index for encrypted rooms\./).waitFor();
+  await second.getByText(/^Dirac couldn’t read the search index for encrypted rooms\./).waitFor();
   await second.getByRole('button', { name: 'Open Storage Settings', exact: true }).click();
   const unreadable = settingRow(second, 'index').getByText('The index could not be read.', {
     exact: false,

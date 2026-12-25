@@ -148,7 +148,7 @@ const lastIndexStates = new Map<string, IndexState>();
 
 /** What relevance does over both searches, as the sort menu says. */
 export const RANK_NOTE =
-  'Over encrypted and other rooms: the best of each search first, one from each in turn.';
+  'Results alternate between encrypted and unencrypted rooms, starting with the best match from each group.';
 
 /**
  * Puts the list `scroll` back on a place, before the first paint and again
@@ -1029,7 +1029,7 @@ export function MergedSearch({
             <PageHero
               icon={<Icon size="600" src={Icons.MessageSearch} />}
               title="Search Messages"
-              subTitle="Search encrypted and other rooms together, by words, by filters, or both."
+              subTitle="Search encrypted and unencrypted rooms by keyword, filter or both."
             />
           </PageHeroSection>
         </PageHeroEmpty>

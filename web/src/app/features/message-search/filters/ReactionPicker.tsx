@@ -206,7 +206,7 @@ function ReactionBox({
       {active === 'emoji' ? (
         <PickList
           key="emoji"
-          groups={[{ heading: emojiAsked.trim() ? undefined : 'Lately', rows: emojiRows }]}
+          groups={[{ heading: emojiAsked.trim() ? undefined : 'Recent emoji', rows: emojiRows }]}
           nothing={emojiAsked.trim() ? 'No emoji found' : undefined}
           loading={found.loading}
           failed={found.failed ? 'Some emoji may be missing.' : undefined}

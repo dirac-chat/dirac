@@ -2141,7 +2141,7 @@ impl Active {
         Err(match token {
             None => BackendError {
                 code: ErrorCode::Matrix,
-                message: "Nothing has been said in the room since then.".to_owned(),
+                message: "No messages found at or after that time.".to_owned(),
                 matrix: Some(MatrixErrorInfo {
                     errcode: "M_NOT_FOUND".to_owned(),
                     status: 404,
@@ -2149,7 +2149,7 @@ impl Active {
                 }),
             },
             Some(_) => BackendError::internal(
-                "Only reactions, edits and deletions follow that time for a long while.",
+                "Only reactions, edits and deletions turned up near that time. Try a later time.",
             ),
         })
     }

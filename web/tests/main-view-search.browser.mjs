@@ -45,7 +45,7 @@ const search = async (view, field, words = 'note 7') => {
   await field.press('Enter');
 };
 const bar = (view) => view.page.getByRole('textbox', { name: 'Search messages' });
-const pageField = (view) => view.page.getByPlaceholder('Search for keyword');
+const pageField = (view) => view.page.getByPlaceholder('Search by keyword');
 
 const result = (view, id) =>
   view.page.locator(`[data-testid="search-result"][data-event-id="$${id}"]`);

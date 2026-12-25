@@ -12,22 +12,22 @@ const counted = (count: number, one: string, many: string) =>
 const historyWords = ({ history, error }: IndexedRoom): string => {
   switch (history) {
     case 'fetching':
-      return 'Fetching older ones.';
+      return 'Fetching older messages…';
     case 'retrying':
-      return `Fetching older ones failed and is tried again${error ? `: ${error}` : '.'}`;
+      return `Couldn’t fetch older messages. Retrying…${error ? ` ${error}` : ''}`;
     case 'complete':
-      return 'Everything is in.';
+      return 'Finished fetching message history.';
     case 'incomplete':
-      return 'Some older ones could not be fetched.';
+      return 'Couldn’t fetch some older messages.';
     default:
-      return 'Only what this device has seen.';
+      return 'Only messages received on this device.';
   }
 };
 
 const keysWords = ({ waitingForKeys, missing }: IndexedRoom): string | undefined => {
   const words = [
     waitingForKeys > 0 && `${counted(waitingForKeys, 'waits', 'wait')} for a key`,
-    missing > 0 && `${missing.toLocaleString()} had no key and were left out`,
+    missing > 0 && `${missing.toLocaleString()} skipped because the keys were missing`,
   ].filter(Boolean);
   return words.length > 0 ? `${words.join(', ')}.` : undefined;
 };
@@ -56,9 +56,9 @@ export const indexProblem = (unavailable: IndexUnavailable | undefined): string 
   const again = backendRuns() === 'page' ? 'Reload' : 'Restart';
   switch (unavailable) {
     case 'noStorage':
-      return 'This window gives Dirac no place to keep an index, as private windows do.';
+      return 'Dirac can’t store a search index in this window. If you’re browsing privately, try a regular window.';
     case 'failed':
-      return `The index could not be opened. It is kept: ${again.toLowerCase()} Dirac to try again.`;
+      return `Dirac couldn’t open the index. It’s still saved. ${again} Dirac to try again.`;
     case 'unreadable':
       return `The index could not be read. ${again} Dirac to try again, or delete it.`;
     case 'newer':
@@ -97,8 +97,8 @@ export function ResetIndex({
       onClose={onClose}
     >
       {keepPicks && !unread
-        ? 'Dirac makes it again, and fetches the messages of the rooms you chose once more.'
-        : 'Only messages that arrive from then on are found, until you choose rooms again.'}
+        ? 'Dirac will rebuild the index by downloading the message history of your selected rooms again.'
+        : 'Only new messages will appear in search until you choose rooms to index again.'}
     </Question>
   );
 }
@@ -125,7 +125,7 @@ export function ForgetIndex({
       }}
       onClose={onClose}
     >
-      Messages of <bdi>{name}</bdi> are then not found any more on this device.
+      Search on this device will no longer find indexed messages from <bdi>{name}</bdi>.
     </Question>
   );
 }

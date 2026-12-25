@@ -74,7 +74,7 @@ await mainViewSuite((check) => {
   check('those one knows are found without asking anybody', { at: PAGE }, async (view) => {
     await introduce(view);
     await focused(view, field(view), 'one can type at once');
-    await eventually(() => names(view), [['Lately', ...KNOWN]]);
+    await eventually(() => names(view), [['Recent', ...KNOWN]]);
     const [[, first]] = await found(view);
     assert.equal(first, 'Ada Quill | @ada:example.org | Open chat');
     assert.equal(await looker(view).count(), 0);
@@ -86,7 +86,7 @@ await mainViewSuite((check) => {
     await field(view).fill('xyz');
     await view.page.getByText('Nobody found', { exact: true }).waitFor();
     await view.button('Clear').click();
-    await eventually(() => names(view), [['Lately', ...KNOWN]]);
+    await eventually(() => names(view), [['Recent', ...KNOWN]]);
     await focused(view, field(view), 'and type on after clearing');
     assert.deepEqual(await lookedFor(view), []);
   });
@@ -168,7 +168,7 @@ await mainViewSuite((check) => {
 
   check('the keys go through the list and back to the field', { at: PAGE }, async (view) => {
     await introduce(view);
-    await eventually(() => names(view), [['Lately', ...KNOWN]]);
+    await eventually(() => names(view), [['Recent', ...KNOWN]]);
     const active = () =>
       view.page.evaluate(() => {
         const id = document.activeElement?.getAttribute('aria-activedescendant');

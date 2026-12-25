@@ -284,7 +284,10 @@ const run = async () => {
   last = await check('history complete', last);
   assert.equal(last.messages, TOTAL, last.text);
   // What the sync skipped meanwhile is looked at first, a page every few seconds.
-  await eventually(async () => (await count()).text.endsWith('Everything is in.'), PATIENCE);
+  await eventually(
+    async () => (await count()).text.endsWith('Finished fetching message history.'),
+    PATIENCE
+  );
   assert.equal((await count()).messages, TOTAL, 'nothing is counted twice');
 
   assert.deepEqual(errors, []);

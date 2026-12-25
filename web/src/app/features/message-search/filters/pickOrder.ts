@@ -147,7 +147,7 @@ export const peopleGroups = ({
       const items = once(people);
       if (items.length === 0) return;
       let heading: string | undefined;
-      if (lately) heading = met.lately ? 'Also lately' : 'Lately';
+      if (lately) heading = met.lately ? 'Also active recently' : 'Recently active';
       else if (roomName && (met.lately || met.room)) heading = `Also in ${roomName}`;
       // Alone, the people of the room need no heading.
       else if (roomName && named) heading = `In ${roomName}`;

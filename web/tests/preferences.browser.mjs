@@ -716,10 +716,12 @@ check('Indexed rooms: each says how far it goes, is fetched and forgotten', asyn
   const { page, settings, done } = at;
   await settings
     .getByText(
-      '18,204 messages back to 3 Mar 2024. Everything is in. 2 wait for a key, 1 had no key and were left out.'
+      '18,204 messages back to 3 Mar 2024. Finished fetching message history. 2 wait for a key, 1 skipped because the keys were missing.'
     )
     .waitFor();
-  await settings.getByText(/^1 message back to .* Only what this device has seen\.$/).waitFor();
+  await settings
+    .getByText(/^1 message back to .* Only messages received on this device\.$/)
+    .waitFor();
   const all = settings.getByRole('switch', { name: 'Fetch all messages of Finn' });
   assert.equal(await all.getAttribute('aria-checked'), 'false');
   await all.click();
@@ -783,10 +785,10 @@ check('Indexed rooms: with the index off the page leads to its switch', async (v
 
 check('Storage: an index that cannot be read is made again once asked', async (view) => {
   const { page, row, settings, done } = await open(view, { at: 'settings=storage' });
-  const again = settings.getByText('Delete this index and make it again');
+  const again = settings.getByText('Delete and rebuild this index');
   // One that only did not open is kept.
   await inWorld(page, `world.index({ unavailable: 'failed' })`);
-  await row('index').getByText('It is kept: reload Dirac', { exact: false }).waitFor();
+  await row('index').getByText('It’s still saved. Reload Dirac', { exact: false }).waitFor();
   assert.equal(await again.count(), 0);
   await inWorld(page, `world.index({ unavailable: 'newer' })`);
   await row('index')
@@ -797,7 +799,7 @@ check('Storage: an index that cannot be read is made again once asked', async (v
   await row('index').getByRole('button', { name: 'Delete…' }).click();
   const question = page.getByTestId('settings-question');
   // The rooms chosen in it cannot be read either.
-  await question.getByText('until you choose rooms again', { exact: false }).waitFor();
+  await question.getByText('until you choose rooms to index again', { exact: false }).waitFor();
   await question.getByRole('button', { name: 'Cancel' }).click();
   assert.deepEqual(await asked(page, 'search.reset'), []);
   await inWorld(page, `world.refuse('search.reset', 'the files could not be deleted')`);
@@ -1219,7 +1221,7 @@ check('Developer tools: account data is read, changed and added', async (view) =
       'settings=indexedRooms'
     );
   });
-  await settings.getByRole('button', { name: 'Make the whole index again' }).waitFor();
+  await settings.getByRole('button', { name: 'Rebuild the entire index' }).waitFor();
   await settings.getByRole('button', { name: 'Delete the whole index' }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await settings.getByText('None yet').waitFor();

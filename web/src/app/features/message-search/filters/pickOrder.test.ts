@@ -37,7 +37,7 @@ test('nothing typed: oneself, who was active lately, the rest of the room', () =
     ),
     [
       [undefined, '@mika'],
-      ['Lately', '@jun', '@ada'],
+      ['Recently active', '@jun', '@ada'],
       ['Also in General', '@ada_b', '@zoe'],
     ]
   );
@@ -59,9 +59,9 @@ test('the room shows first: its heading stays, and what comes later goes on belo
     names(peopleGroups({ ...shown, runs: [room(ADA), lately(JUN), room(ZOE), lately(ADA2)] })),
     [
       ['In General', '@ada'],
-      ['Lately', '@jun'],
+      ['Recently active', '@jun'],
       ['Also in General', '@zoe'],
-      ['Also lately', '@ada_b'],
+      ['Also active recently', '@ada_b'],
     ]
   );
 });
@@ -203,7 +203,7 @@ test('those chosen are on top when a box opens; ticking moves nothing', () => {
     names(peopleGroups({ asked: '', top: [ZOE], you: YOU, runs: [lately(JUN, ZOE), room(ADA)] })),
     [
       [undefined, '@zoe', '@mika'],
-      ['Lately', '@jun'],
+      ['Recently active', '@jun'],
       [undefined, '@ada'],
     ]
   );

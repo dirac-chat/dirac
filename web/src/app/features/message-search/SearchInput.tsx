@@ -49,7 +49,7 @@ export function SearchInput({
         autoFocus={autoFocus}
         size="500"
         variant="Background"
-        placeholder="Search for keyword"
+        placeholder="Search by keyword"
         autoComplete="off"
         before={
           active && loading ? (

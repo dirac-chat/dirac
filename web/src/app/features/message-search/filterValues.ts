@@ -217,14 +217,13 @@ export const deviceFilterSet = (filters: SearchFilterValues): boolean =>
 /** The kinds of message the homeserver's search never finds: it searches messages' text alone. */
 export const HOMESERVER_UNSEARCHED_KINDS = ['sticker', 'poll'];
 /** Said where filters are set without words over rooms the homeserver searches. */
-export const HOMESERVER_NEEDS_WORDS =
-  'Rooms that are not encrypted are searched by words: add words to search them too.';
+export const HOMESERVER_NEEDS_WORDS = 'Add a search term to include unencrypted rooms.';
 /** Said where stickers or polls are asked for over rooms the homeserver searches. */
 export const HOMESERVER_NO_STICKERS =
-  'Stickers and polls are found in encrypted rooms only: the homeserver searches text.';
+  'Only encrypted rooms show sticker and poll results. Your homeserver searches text only.';
 /** Said where the oldest come first over rooms the homeserver searches. */
 export const HOMESERVER_NO_OLDEST =
-  'Oldest first lists encrypted rooms only: the homeserver lists newest first or by relevance.';
+  '“Oldest first” only searches encrypted rooms. Your homeserver sorts by newest first or by relevance.';
 
 const POLL_TYPES = ['m.poll.start', 'org.matrix.msc3381.poll.start'];
 const MSGTYPE_OF: Record<string, string> = {

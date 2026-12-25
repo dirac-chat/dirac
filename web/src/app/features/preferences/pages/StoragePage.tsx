@@ -181,7 +181,7 @@ function IndexSwitch({ who, alone, used }: { who: AccountSummary; alone: boolean
     <>
       {toggle}
       {canRemake(index?.unavailable) && (
-        <Row title="Delete this index and make it again">
+        <Row title="Delete and rebuild this index">
           <Act tone="Critical" onClick={() => setResetting(true)}>
             Delete…
           </Act>

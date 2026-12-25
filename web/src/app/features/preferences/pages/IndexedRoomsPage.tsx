@@ -114,7 +114,7 @@ export function IndexedRoomsPage({ who }: PageProps) {
   // What is indexed can be seen and deleted while nothing is added to it.
   const off = !!index && !index.enabled;
   return (
-    <Section title="Rooms" note="Switched on, a room's older messages are fetched too.">
+    <Section title="Rooms" note="Choose which rooms to search for older messages.">
       {off && (
         <LinkRow
           title="The search index is off for this account"
@@ -161,14 +161,14 @@ export function IndexedRoomsPage({ who }: PageProps) {
       {!off && index?.roomsKnown && indexed.length === 0 && (
         <Row title="None yet" note="Encrypted rooms appear here once messages arrive in them." />
       )}
-      {indexed.length > 0 && shown.length === 0 && <Row title="No indexed room is called that" />}
+      {indexed.length > 0 && shown.length === 0 && <Row title="No matching indexed rooms" />}
       {developer && !!index && !index.unavailable && (
         <Row title="The whole index">
           <Act label="Delete the whole index" tone="Critical" onClick={() => setResetting('all')}>
             Delete…
           </Act>
-          <Act label="Make the whole index again" onClick={() => setResetting('again')}>
-            Make again…
+          <Act label="Rebuild the entire index" onClick={() => setResetting('again')}>
+            Rebuild…
           </Act>
         </Row>
       )}

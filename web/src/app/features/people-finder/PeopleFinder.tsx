@@ -72,7 +72,7 @@ export function PeopleFinder({
   });
   const groups = [
     { name: 'This address', entries: address ? [entryOf(address)] : [] },
-    { name: words ? 'People you know' : 'Lately', entries: known.map(entryOf) },
+    { name: words ? 'People you know' : 'Recent', entries: known.map(entryOf) },
     { name: `Others on ${server}`, entries: (others ?? []).map(entryOf) },
   ].filter(({ entries }) => entries.length > 0);
   const people = groups.flatMap(({ entries }) => entries);

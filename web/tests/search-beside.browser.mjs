@@ -678,7 +678,7 @@ const run = async () => {
   // and the list says so.
   await searchFor({ term: '', has: 'image' });
   await expectRows('no words', all([cabin], ['picture']));
-  assert.match(await column.getByTestId('side-search-left-out').innerText(), /by words/);
+  assert.match(await column.getByTestId('side-search-left-out').innerText(), /Add a search term/);
   step('filters without words');
 
   // The column's controls in every scope: Filters with its count, and the
@@ -730,7 +730,10 @@ const run = async () => {
       menu.getByText(name, { exact: true }).waitFor(PATIENCE)
     )
   );
-  assert.equal(await menu.getByText(/encrypted rooms only/).count(), 0);
+  assert.equal(
+    await menu.getByText(/Only encrypted rooms|only searches encrypted rooms/).count(),
+    0
+  );
   // The menu gets its people ready a moment after it opens, sooner than a
   // person gets to them.
   await p.waitForTimeout(1_000);
@@ -741,7 +744,7 @@ const run = async () => {
   // Whoever wrote is among those active lately, also of the room that is not
   // indexed.
   await picker
-    .getByRole('group', { name: 'Lately' })
+    .getByRole('group', { name: 'Recently active' })
     .locator(`[data-pick-row="${friend.userId}"]`)
     .waitFor(PATIENCE);
   await picker.locator('input').fill(friend.userId);
