@@ -175,10 +175,8 @@ const run = async () => {
   await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`).catch(() => undefined);
   await attach();
   await offerHomeserver(page, through);
-  await signIn(page, through, accounts[0], room);
-  await page.getByTestId('room-call').waitFor(PATIENCE);
   await startsWith(page, me.userId, true, true);
-  await page.reload();
+  await signIn(page, through, accounts[0], room);
   other = await secondPerson({
     webUrl,
     homeserver: through,
