@@ -2433,7 +2433,8 @@ const run = async () => {
       { ...PATIENCE, what: "the other account's saved room" }
     );
     await click(accountHome(me));
-    await waitFor(`[data-room-id="${talk}"]`);
+    // Its own room: the other account is in `talk` too, and may still be shown.
+    await waitFor(`[data-room-id="${vault}"]`);
     const beforeClickIndex = await js('return history.state.idx');
     daemon.click(invitation.id);
     await eventually(() => js("return location.hash.includes('/home/invites') || null"), {
