@@ -162,7 +162,7 @@ check('a browser that has not allowed notifications is asked from here', async (
       window.answer = 'denied';
     },
   });
-  await settings.getByText('Notifications wait for your permission').waitFor();
+  await settings.getByText('Allow Dirac to send notifications').waitFor();
   await settings.getByRole('button', { name: 'Allow' }).click();
   await settings.getByText("They are turned off for Dirac in your browser's settings.").waitFor();
   // Allowed meanwhile in the browser's own settings: seen on coming back.
@@ -170,7 +170,7 @@ check('a browser that has not allowed notifications is asked from here', async (
     /** @type {any} */ (window.Notification).permission = 'granted';
     window.dispatchEvent(new Event('focus'));
   });
-  await settings.getByText('Notifications do not show').waitFor({ state: 'detached' });
+  await settings.getByText('Notifications are unavailable').waitFor({ state: 'detached' });
   await done();
 });
 
@@ -181,8 +181,8 @@ check(
       at: 'settings=notifications',
       query: 'host=window',
     });
-    const refused = settings.getByText('Notifications do not show');
-    await settings.getByRole('switch', { name: 'Show what messages say' }).waitFor();
+    const refused = settings.getByText('Notifications are unavailable');
+    await settings.getByRole('switch', { name: 'Show message content' }).waitFor();
     assert.equal(await refused.count(), 0);
     // Turned off in the system meanwhile: seen on coming back.
     const say = (/** @type {string} */ answer) =>
@@ -323,7 +323,7 @@ check(
       at: 'settings=notifications',
       ...androidPhone,
     });
-    await settings.getByText('Messages arrive also while Dirac is closed').waitFor();
+    await settings.getByText('Notifications can arrive even when Dirac is closed').waitFor();
     const called = (name) =>
       page.evaluate(
         (one) => window.androidApp.calls.filter((call) => call.name === one).length,
@@ -361,7 +361,9 @@ check('what the homeserver makes of one’s own presence is said', async (view) 
   await inWorld(page, `world.presence({ untold: true })`);
   await row('presence').getByText('Others may see you as offline.', { exact: false }).waitFor();
   await inWorld(page, `world.presence({ disabled: true, untold: true })`);
-  await row('presence').getByText('it tells nobody who is online', { exact: false }).waitFor();
+  await row('presence')
+    .getByText('Your homeserver doesn’t share online status.', { exact: false })
+    .waitFor();
   await done();
 });
 
@@ -371,7 +373,7 @@ check('a Dirac server says whom it asks for links to X', async (view) => {
     exact: false,
   });
   await note.waitFor();
-  await row('encryptedPreviews').getByText('Your homeserver then learns the links.').waitFor();
+  await row('encryptedPreviews').getByText('Your homeserver sees the links it previews.').waitFor();
   await page.evaluate(() => {
     window.location.hash = window.location.hash.replace('settings=privacy', 'settings=messages');
   });

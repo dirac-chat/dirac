@@ -138,7 +138,7 @@ export const SETTINGS = list({
     page: 'account',
     section: 'Leaving',
     title: 'Delete account',
-    note: 'On its homeserver, for good.',
+    note: 'Permanently deletes your account on your homeserver.',
     words: 'deactivate remove close',
   },
 
@@ -153,8 +153,8 @@ export const SETTINGS = list({
   notifyContent: {
     page: 'notifications',
     section: 'On this device',
-    title: 'Show what messages say',
-    note: 'Otherwise a notification names only the chat and the sender.',
+    title: 'Show message content',
+    note: 'Turn this off to hide message text in notifications.',
     words: 'message content preview hide lock screen',
     layer: 'device',
     // On iOS no notification says it.
@@ -222,7 +222,7 @@ export const SETTINGS = list({
     page: 'privacy',
     section: 'What others see',
     title: 'Typing and read receipts',
-    note: 'Off, you do not see when others type either.',
+    note: 'If you turn this off, you won’t see when others are typing either.',
     words: 'hide typing read receipts activity seen',
     of: ['activity'],
   },
@@ -238,7 +238,7 @@ export const SETTINGS = list({
     page: 'privacy',
     section: 'Links in encrypted rooms',
     title: 'Preview links in encrypted rooms',
-    note: 'Your homeserver then learns the links.',
+    note: 'Your homeserver sees the links it previews.',
     words: 'url preview encrypted room link previews',
     of: ['encryptedPreviews'],
   },
@@ -251,7 +251,7 @@ export const SETTINGS = list({
   hiddenRooms: {
     page: 'privacy',
     section: 'Rooms without media',
-    title: 'Rooms whose media you hide',
+    title: 'Rooms where you hide media',
     words: 'block media room hidden allow',
   },
 

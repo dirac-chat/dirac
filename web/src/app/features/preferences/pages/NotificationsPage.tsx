@@ -37,7 +37,7 @@ const ANDROID_KINDS: Record<string, string> = {
 };
 
 const refusal = (permission: NotifyPermission): string | undefined => {
-  if (permission === 'missing') return 'This browser has no notifications.';
+  if (permission === 'missing') return 'This browser doesn’t support notifications.';
   if (permission !== 'denied') return undefined;
   const who = notifier();
   if (who === 'page') return "They are turned off for Dirac in your browser's settings.";
@@ -55,10 +55,10 @@ function Allowed({ allowed }: { allowed: ReturnType<typeof useNotifyPermission> 
   const asking = useAct();
   const off = blocked.flatMap((channel) => ANDROID_KINDS[channel] ?? []);
   if (permission === 'granted' && off.length === 0) return null;
-  let title = 'Notifications do not show';
+  let title = 'Notifications are unavailable';
   let note = refusal(permission);
   if (permission === 'ask') {
-    title = 'Notifications wait for your permission';
+    title = 'Allow Dirac to send notifications';
   } else if (permission === 'granted') {
     title = 'Some notifications are turned off';
     note = `In Android's settings: ${off.join(', ')}.`;
@@ -89,7 +89,7 @@ function QuietAccounts({ accounts }: Pick<PageProps, 'accounts'>) {
   const quiet = useQuietAccounts(accounts.map((one) => one.account));
   return (
     <Spot s="notifyAccount">
-      <Row title="Accounts that notify here" />
+      <Row title="Accounts with notifications on this device" />
       {accounts.map((one) => (
         <Toggle
           key={one.account}
@@ -211,7 +211,7 @@ function EmailSection() {
   if (!known && failed) {
     return (
       <Section title="Email">
-        <Row s="emailNotify" note="Your homeserver did not say whether it does.">
+        <Row s="emailNotify" note="Couldn’t check whether this account has an email address.">
           <Act icon={Icons.Reload} label="Ask the homeserver again" onClick={refresh}>
             Try again
           </Act>

@@ -392,7 +392,9 @@ await mainViewSuite((check) => {
     await eventually(() => roles.allInnerTexts(), ['Moderator', 'Member']);
     await roles.getByText('Moderator').click();
     // Afterwards they are as powerful: that cannot be undone.
-    await question(view).getByText('Make Dov Ashby your equal?', { exact: true }).waitFor();
+    await question(view)
+      .getByText('Give Dov Ashby the same permissions as you?', { exact: true })
+      .waitFor();
     await answer(view, 'Make Moderator');
     await card(view).getByText('Moderator', { exact: true }).waitFor();
     assert.deepEqual(await levels(), [{ [ADA]: 100, [ROBIN]: 50, [DOV]: 50 }]);

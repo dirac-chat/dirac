@@ -28,9 +28,9 @@ import * as css from '../rows.css';
 /** What the homeserver makes of the account's own presence, where that is not as wished. */
 const usePresenceNote = (): string | undefined => {
   const own = useOwnPresence();
-  if (own?.disabled) return 'Your homeserver has this turned off: it tells nobody who is online.';
+  if (own?.disabled) return 'Your homeserver doesn’t share online status.';
   if (own?.untold) {
-    return 'Your homeserver is not taking your own status right now. Others may see you as offline.';
+    return 'Your homeserver isn’t accepting status updates. Others may see you as offline.';
   }
   return undefined;
 };
@@ -63,7 +63,7 @@ function PreviewSection({ who }: { who: AccountSummary }) {
         s="encryptedPreviews"
         value={previews}
         onChange={setPreviews}
-        note={['Your homeserver then learns the links.', fxTwitterAskerNote()]
+        note={['Your homeserver sees the links it previews.', fxTwitterAskerNote()]
           .filter(Boolean)
           .join(' ')}
       />
@@ -138,7 +138,7 @@ function PeopleSection({ who }: { who: AccountSummary }) {
   };
   const problem = wrong ?? adding.problem;
   return (
-    <Section title="People" note="They are not told.">
+    <Section title="People" note="Dirac won’t notify people you add here.">
       <JoinList controller={controller} copy={HIDDEN_MEDIA_SYNC_COPY} />
       <Spot s="people">
         <form className={css.Row} onSubmit={submit}>

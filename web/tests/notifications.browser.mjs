@@ -355,7 +355,7 @@ const run = async (context, page) => {
   );
   await eventually(() => closedFor(regret), PATIENCE);
 
-  // With "Show what messages say" off, the notification on the screen loses its
+  // With "Show message content" off, the notification on the screen loses its
   // text, and the next one names only who wrote.
   const contentSwitch = settingRow(page, 'notifyContent').getByRole('switch');
   const openNotificationSettings = async () => {

@@ -7,10 +7,10 @@ import { notifier } from '../../../host/ways';
 import { useSetting } from '../../../state/preferences';
 
 const TITLES: Record<Push['pusher'], string> = {
-  set: 'Messages arrive also while Dirac is closed',
-  setting: 'Asking your homeserver to send messages here',
-  failed: 'Messages arrive only while Dirac runs',
-  noToken: 'Messages arrive only while Dirac runs',
+  set: 'Notifications can arrive even when Dirac is closed',
+  setting: 'Setting up notifications with your homeserver…',
+  failed: 'Background notifications aren’t set up for this account on this device',
+  noToken: 'Background notifications aren’t set up for this account on this device',
 };
 
 const NO_APPLE_PUSH = 'This copy of Dirac can’t use Apple’s push notification service.';
@@ -30,9 +30,9 @@ export function PushState({ who, noPushService }: PushStateProps) {
   if (!push) return null;
   let note: string | undefined;
   if (push.pusher === 'failed') {
-    note = `Your homeserver did not agree to send them here${
-      push.error ? `: ${push.error.message}` : ''
-    }.`;
+    note = `Dirac couldn’t set up notifications with your homeserver.${
+      push.error ? ` ${push.error.message}` : ''
+    }`;
   } else if (push.pusher === 'noToken') {
     // On an iPhone or iPad also while Apple's answer is on its way, or while
     // notifications are off for the account or for Dirac, which other rows say.

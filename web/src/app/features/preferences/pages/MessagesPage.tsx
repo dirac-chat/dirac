@@ -55,7 +55,7 @@ export function MessagesPage({ who, accounts }: PageProps) {
         {previews && (
           <LinkRow
             title="In encrypted rooms"
-            note="Your homeserver then learns the links."
+            note="Your homeserver sees the links it previews."
             shown={several ? undefined : inEncrypted}
             onClick={() =>
               follow({ page: 'privacy', account: who.account, at: 'encryptedPreviews' }, 'previews')

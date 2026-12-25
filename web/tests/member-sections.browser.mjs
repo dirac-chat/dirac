@@ -365,7 +365,7 @@ const run = async () => {
     });
     await openSettings(page, 'Privacy', PATIENCE);
     const setting = settingRow(page, 'presence');
-    const note = setting.getByText('it tells nobody who is online', { exact: false });
+    const note = setting.getByText('doesn’t share online status', { exact: false });
     await setting.waitFor(PATIENCE);
     await setting.scrollIntoViewIfNeeded();
     if (withPresence) assert.equal(await note.count(), 0, 'a note though presence works');
