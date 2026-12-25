@@ -251,7 +251,9 @@ const run = async () => {
   await settings.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
   const button = (name) => settings.getByRole('button', { name, exact: true });
   await openRoomSettings(settings, 'Media & Search', PATIENCE);
-  await settings.getByText(/^3 messages\b.*\. Only what this device has seen\.$/).waitFor(PATIENCE);
+  await settings
+    .getByText(/^3 messages\b.*\. Only messages received on this device\.$/)
+    .waitFor(PATIENCE);
   const fetchOlder = button('Fetch older messages for the index');
   const samples = await fetchOlder.evaluateHandle((act) => {
     const page = act.closest('[data-testid="settings-page"]');
@@ -277,7 +279,7 @@ const run = async () => {
   holdBackfetch = true;
   await fetchOlder.click();
   await eventually(() => backfetchRequested, PATIENCE);
-  await settings.getByText(/^3 messages\b.*\. Fetching older ones\.$/).waitFor(PATIENCE);
+  await settings.getByText(/^3 messages\b.*\. Fetching older messages…$/).waitFor(PATIENCE);
   const rope = timeline.locator('[data-item-id]').filter({ hasText: 'A rope for the mast' });
   await rope.hover({ position: { x: 40, y: 4 } });
   await rope.getByRole('button', { name: 'Message options' }).click();
@@ -288,11 +290,13 @@ const run = async () => {
   // Keep the redaction in flight through the history updates, or until a
   // faulty snapshot already made the room disappear.
   await settings
-    .getByText(/^(Not indexed yet|\d+ messages\b.*\. Everything is in\.)$/)
+    .getByText(/^(Not indexed yet|\d+ messages\b.*\. Finished fetching message history\.)$/)
     .waitFor(PATIENCE);
   redaction.release();
   await settings
-    .getByText(new RegExp(`^${archivedMessages + 2} messages\\b.*\\. Everything is in\\.$`))
+    .getByText(
+      new RegExp(`^${archivedMessages + 2} messages\\b.*\\. Finished fetching message history\\.$`)
+    )
     .waitFor(PATIENCE);
   const readings = await samples.evaluate(({ observer, readings: values }) => {
     observer.disconnect();
@@ -531,7 +535,7 @@ const run = async () => {
   await second.reload();
   await second
     .getByText(
-      /^Dirac could not read the search index for encrypted rooms\. Reload Dirac to try again\. If this message stays, delete the index and make it again in Settings → Storage;/
+      /^Dirac couldn’t read the search index for encrypted rooms\. Reload Dirac to try again\. If this keeps happening, delete and rebuild the index in Settings → Storage\./
     )
     .waitFor(PATIENCE);
   assert.equal(await second.getByText(/Your index is kept/).count(), 0);

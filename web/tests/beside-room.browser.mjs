@@ -115,7 +115,7 @@ try {
   const settings = await openRoomSettings(page, 'Media & Search', PATIENCE);
   await button('Fetch older messages for the index').click(PATIENCE);
   await settings
-    .getByText(new RegExp(`^${MESSAGES} messages\\b.*\\. Everything is in\\.$`))
+    .getByText(new RegExp(`^${MESSAGES} messages\\b.*\\. Finished fetching message history\\.$`))
     .waitFor(PATIENCE);
   // The index has asked for its last page.
   let asked = -1;

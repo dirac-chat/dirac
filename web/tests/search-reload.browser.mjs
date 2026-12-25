@@ -202,7 +202,7 @@ const run = async () => {
   // Backfetching on, as the user sets it.
   await openIndex();
   await page.getByRole('button', { name: 'Fetch older messages for the index' }).click();
-  await page.getByText(/^[\d,]+ messages\b.*\. Fetching older ones\.$/).waitFor(PATIENCE);
+  await page.getByText(/^[\d,]+ messages\b.*\. Fetching older messages…$/).waitFor(PATIENCE);
   let last = await count();
   await eventually(async () => {
     last = await count();
@@ -271,7 +271,7 @@ const run = async () => {
   // Fetching goes on from where it was, to the start of the room, and
   // counts each message once.
   await page
-    .getByText(/^[\d,]+ messages\b.*\. Everything is in\.$/)
+    .getByText(/^[\d,]+ messages\b.*\. Finished fetching message history\.$/)
     .waitFor(HISTORY_PATIENCE)
     .catch(async () => {
       throw new Error(`history never completed: ${(await count()).text}`);
