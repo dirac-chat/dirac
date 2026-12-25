@@ -160,7 +160,10 @@ try {
     const page = await open(view, { start: false });
     await page.waitForTimeout(500);
     assert.equal(await page.getByTestId('qr-login').count(), 0);
-    assert.equal(await page.getByRole('button', { name: 'Link a new device', exact: true }).count(), 0);
+    assert.equal(
+      await page.getByRole('button', { name: 'Link a new device', exact: true }).count(),
+      0
+    );
     await close(page);
   }
   console.log('not offered where the homeserver does not');
