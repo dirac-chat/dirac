@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { _android as android } from 'playwright-core';
-import { allowCalls, device, eventually, goOnUnverified } from './support/homeserver.mjs';
+import { allowCalls, device, goOnUnverified } from './support/homeserver.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { scrubber } from './support/scrub.mjs';
@@ -23,6 +23,7 @@ import {
   answerAndroid,
   asksNow,
   callFrame,
+  declineSettings,
   offerHomeserver,
   openRoom,
   secondPerson,
@@ -60,6 +61,7 @@ await friend.join(room);
 const proxy = await startRtcProxy({
   homeserver,
   focus,
+  frontJwt: true,
   port: Number(process.env.CALL_TEST_PROXY_PORT ?? 0),
 });
 const through = `http://127.0.0.1:${proxy.port}`;
@@ -232,22 +234,47 @@ const run = async () => {
   console.log('ok  the microphone refused at the start, again later, then allowed');
   await end();
 
-  // Refused for good: Android asks nothing any more, the app offers its settings.
+  // Android's question closed without an answer, then the microphone refused for good: Android
+  // asks nothing any more, the app offers its settings, and does so again in the next call.
+  await takeBack(MICROPHONE);
+  await start({ audio: 'back' });
+  await is(false, true, "Android's question closed: the camera is sent");
+  await tells('Microphone blocked.');
+  await press('Turn On Microphone');
+  await answerAndroid(shell, { audio: 'refuse' });
+  await is(false, true, 'the microphone refused once');
+  await press('Turn On Microphone');
+  await answerAndroid(shell, { audio: 'refuse' });
+  await declineSettings(shell);
+  await is(false, true, 'the microphone refused for good');
+  await end();
+  await page.getByTestId('room-call').click(PATIENCE);
+  await declineSettings(shell);
+  await is(false, true, 'the next call');
+  await tells('Microphone blocked.');
+  console.log('ok  the question closed, then the microphone refused for good');
+  await end();
+
+  // The first two attempts fail before they connect: those that follow by themselves do not ask.
+  await askAgain();
   await takeBack(CAMERA);
+  await shell(`pm grant ${pkg} ${MICROPHONE}`);
+  const attempts = [];
+  page.on('console', (message) => {
+    const failed = /Call attempt (\d) of \d failed/.exec(message.text());
+    if (failed) attempts.push(failed[1]);
+  });
+  proxy.refuseTokens(2);
   await start({ video: 'refuse' });
+  await is(true, false, 'the camera refused in a start that takes three attempts');
+  assert.deepEqual(attempts, ['1', '2']);
+  await tells('Camera blocked.');
   await press('Start Camera');
   await answerAndroid(shell, { video: 'refuse' });
-  await eventually(
-    async () => {
-      await shell('uiautomator dump /sdcard/dirac-ui.xml >/dev/null 2>&1');
-      return /text="Open Settings"/i.test(await shell('cat /sdcard/dirac-ui.xml'));
-    },
-    { timeout: 20_000, every: 500 }
-  );
-  await shell('input keyevent KEYCODE_BACK');
+  await declineSettings(shell);
   await is(true, false, 'the camera refused for good');
   await tells('Camera blocked.');
-  console.log('ok  refused for good: the settings are offered, the call goes on');
+  console.log('ok  attempts that follow by themselves do not ask; the camera refused for good');
   await end();
 };
 

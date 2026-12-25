@@ -16,7 +16,7 @@ import {
   ElementMediaStateDetail,
   ElementWidgetActions,
 } from './types';
-import { CallControl } from './CallControl';
+import { CallControl, type RefusedDevices } from './CallControl';
 import { CallControlState } from './CallControlState';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { CallBridge, WidgetActionEvent, WidgetMessage } from './CallBridge';
@@ -46,6 +46,8 @@ export type CallEmbedOptions = {
   initialControlState?: CallControlState;
   /** The devices whose refusal the user dismissed in an earlier frame of this call. */
   dismissed?: readonly CapturedDevice[];
+  /** What the attempt before was refused, when this one follows it by itself. */
+  refused?: RefusedDevices;
   /** The ring the call answers, if it answers one. */
   answering?: RingRef;
   /** The press of Answer the call comes from, if it answers a ring. */
@@ -219,6 +221,7 @@ export class CallEmbed {
     container,
     initialControlState,
     dismissed,
+    refused,
     answering,
     launch,
   }: CallEmbedOptions) {
@@ -260,7 +263,10 @@ export class CallEmbed {
 
     const controlState = initialControlState ?? new CallControlState(true, false, true);
     this.capture = callCapture();
-    this.control = new CallControl(controlState, this.call, iframe, dismissed);
+    this.control = new CallControl(controlState, this.call, iframe, {
+      dismissed,
+      refused,
+    });
     const permission = new AbortController();
     this.disposables.push(() => permission.abort());
     /** The devices Android allows of those the frame asks for. */
@@ -279,10 +285,10 @@ export class CallEmbed {
       if (controlState.microphone) wanted.push('audio');
       if (controlState.video) wanted.push('video');
       const allowed = await allow(wanted);
-      const refused = wanted.filter((device) => !allowed.includes(device));
-      if (this.disposed || refused.length === 0) return;
+      const missing = wanted.filter((device) => !allowed.includes(device));
+      if (this.disposed || missing.length === 0) return;
       this.control.onCaptureAnswer(
-        Object.fromEntries(refused.map((device) => [device, 'blocked']))
+        Object.fromEntries(missing.map((device) => [device, 'blocked']))
       );
     });
     let loading = false;
@@ -477,6 +483,11 @@ export class CallEmbed {
   /** What the user chose for the call's media, for a new frame to start with. */
   public mediaChoices(): { microphone: boolean; video: boolean; sound: boolean } {
     return this.control.mediaChoices();
+  }
+
+  /** What the frame was refused and the user has not asked for again since. */
+  public refusals(): RefusedDevices {
+    return this.control.refusals();
   }
 
   /** The devices whose refusal the user dismissed, for a new frame to start with. */
