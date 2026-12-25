@@ -233,29 +233,35 @@ export function RenderElement({
           </Scroll>
         </Text>
       );
+    // The side of a line or a dot is that of the first letter, as in the
+    // message: the lines leave it to what they stand in.
     case BlockType.QuoteLine:
-      return <div {...attributes}>{children}</div>;
+      return (
+        <div {...attributes} dir={undefined}>
+          {children}
+        </div>
+      );
     case BlockType.BlockQuote:
       return (
-        <Text as="blockquote" className={css.BlockQuote} {...attributes}>
+        <Text as="blockquote" className={css.BlockQuote} {...attributes} dir="auto">
           {children}
         </Text>
       );
     case BlockType.ListItem:
       return (
-        <Text as="li" {...attributes}>
+        <Text as="li" {...attributes} dir={undefined}>
           {children}
         </Text>
       );
     case BlockType.OrderedList:
       return (
-        <ol className={css.List} {...attributes}>
+        <ol className={css.List} {...attributes} dir="auto">
           {children}
         </ol>
       );
     case BlockType.UnorderedList:
       return (
-        <ul className={css.List} {...attributes}>
+        <ul className={css.List} {...attributes} dir="auto">
           {children}
         </ul>
       );
