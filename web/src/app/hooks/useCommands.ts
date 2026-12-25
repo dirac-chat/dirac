@@ -20,6 +20,8 @@ import {
   directChatIo,
 } from '../utils/directChat';
 import { historyShareDone, historyShareText, sendInvite } from '../state/historyShare';
+import { homeserverStateReader } from '../utils/homeserverState';
+import { cancelInvitations } from './cancelInvitations';
 import { deleteMessages, MessagesPage } from './deleteMessages';
 
 export const SHRUG = '¯\\_(ツ)_/¯';
@@ -133,6 +135,9 @@ export const useCommands = (roomId: string): CommandRecord => {
     };
     const setState = (type: string, content: unknown, stateKey = '') =>
       command('room.setState', { roomId, type, stateKey, content: content as JsonValue });
+
+    // From the homeserver itself: what the sync brought can be behind.
+    const readMember = homeserverStateReader(command);
 
     /** Who is in the room or invited from one of the servers; `everybody`, also who was before. */
     const serverMembers = async (servers: string[], everybody: boolean): Promise<string[]> => {
@@ -334,13 +339,20 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.DisInvite]: {
         name: Command.DisInvite,
-        description: 'Disinvite user to room. Example: /disinvite userId1 userId2 [-r reason]',
+        description:
+          'Cancel pending invitations to this room. For example, /disinvite userId1 userId2 [-r reason]',
         exe: async (payload) => {
           const { content, flags } = readFlags(payload, ['r']);
           const reason = flags.r;
-          await forWords(content, USER, isUserId, (users) =>
-            Promise.all(users.map((userId) => command('room.kick', { roomId, userId, reason })))
-          );
+          await forWords(content, USER, isUserId, async (users) => {
+            const { leftAlone, failures } = await cancelInvitations(
+              users,
+              (userId) => readMember(roomId, StateEvent.RoomMember, userId),
+              (userId) => command('room.kick', { roomId, userId, reason })
+            );
+            if (leftAlone.length > 0) pushNotice(leftAlone.join(' '), 'error');
+            refused(users, failures);
+          });
         },
       },
       [Command.Kick]: {

@@ -215,9 +215,29 @@ await check('/invite and /disinvite take users and a reason', async () => {
     ]
   );
   await notSent(from);
-  from = await run('disinvite', BOB);
+  await app('answerRequest', `/state/m.room.member/${encodeURIComponent(BOB)}`, {
+    result: { membership: 'invite' },
+  });
+  from = await run('disinvite', `${BOB} -r plans changed`);
   const [kicked] = await made(from, 'room.kick');
-  assert.deepEqual([kicked.roomId, kicked.userId], [HERE, BOB]);
+  assert.deepEqual([kicked.roomId, kicked.userId, kicked.reason], [HERE, BOB, 'plans changed']);
+});
+
+await check('/disinvite removes nobody who has joined, and names whom it left alone', async () => {
+  const is = (userId, answer) =>
+    app('answerRequest', `/state/m.room.member/${encodeURIComponent(userId)}`, answer);
+  await is(ALICE, { result: { membership: 'join' } });
+  await is(BOB, { result: { membership: 'invite' } });
+  await is(CAROL, { result: { membership: 'ban' } });
+  const from = await run('disinvite', `${ALICE} ${BOB} ${CAROL}`);
+  await said(
+    `${ALICE} has already joined this room. ${CAROL} has no pending invitation to this room.`
+  );
+  const kicked = await made(from, 'room.kick');
+  assert.deepEqual(
+    kicked.map(({ userId }) => userId),
+    [BOB]
+  );
 });
 
 await check('/kick and /ban take users and whole servers, /unban users', async () => {
