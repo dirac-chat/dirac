@@ -256,6 +256,42 @@ impl Opened {
             .any(|event| event["content"]["m.relates_to"]["event_id"] == event_id)
     }
 
+    /// Deletes a message that is not sent yet.
+    async fn take_back(&mut self, body: &str) {
+        // One that is being tried right then is not taken back.
+        loop {
+            let item = row(&self.ui.replica(self.timeline).list, body).unwrap();
+            assert!(!item["eventId"].is_string(), "{item:#?}");
+            let params = ItemParams {
+                room_id: self.room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id: item["id"].as_str().unwrap().to_owned(),
+            };
+            let taken = self
+                .ui
+                .request::<p::TimelineCancel>(Some(&self.account), params)
+                .await;
+            if taken.cancelled {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Closes the app and opens it again, with the same room open.
+    async fn opened_again(mut self) -> Self {
+        drop(self.ui);
+        self.backend.shutdown().await;
+        self.backend = start(&self.dir).await;
+        self.ui = Ui::connect(&self.backend);
+        self.timeline = self
+            .ui
+            .subscribe::<p::Timeline>(Some(&self.account), live_timeline(&self.room_id))
+            .await;
+        self
+    }
+
     async fn close(self) {
         drop(self.ui);
         self.backend.shutdown().await;
@@ -742,9 +778,27 @@ async fn a_reaction_whose_answer_was_lost_stays_unless_it_is_taken_back() {
                 })
                 .await;
             open.how.store(PASSES, SeqCst);
+            // The sync that brings this change brings the reaction before it.
+            let path = format!(
+                "/_matrix/client/v3/rooms/{}/state/m.room.topic",
+                open.room_id
+            );
+            let meanwhile = RawRequestParams {
+                method: "PUT".to_owned(),
+                path,
+                query: None,
+                body: Some(json!({ "topic": "Meanwhile" })),
+            };
+            let changed = open
+                .ui
+                .request::<p::RawRequest>(Some(&account), meanwhile)
+                .await;
             open.ui
-                .until_within(HELD_LONG, "the sync to bring it", |ui| {
-                    (reactions(ui)? == 1).then_some(())
+                .until_within(HELD_LONG, "the sync after the reaction", |ui| {
+                    assert_eq!(reactions(ui)?, 0);
+                    let list = &ui.replica(timeline).list;
+                    let came = |item: &Value| item["eventId"] == changed["event_id"];
+                    list.iter().any(came).then_some(())
                 })
                 .await;
             assert!(tokio::time::Instant::now() < answered);
@@ -776,7 +830,6 @@ async fn a_deleted_message_whose_answer_was_lost_is_deleted_for_everybody() {
     let Some(mut open) = opened("deleted").await else {
         return;
     };
-    let account = open.account.clone();
     for (how, body, next) in [
         (LOSES, "in the wrong room", "after it"),
         (BREAKS, "never there", "after that"),
@@ -785,25 +838,7 @@ async fn a_deleted_message_whose_answer_was_lost_is_deleted_for_everybody() {
         open.send(body).await;
         open.follow(body, |_| {}, |state| is(state, "waiting"))
             .await;
-        // One that is being tried right then is not taken back.
-        loop {
-            let item = row(&open.ui.replica(open.timeline).list, body).unwrap();
-            assert!(!item["eventId"].is_string(), "{item:#?}");
-            let params = ItemParams {
-                room_id: open.room_id.clone(),
-                focus: Focus::Live,
-                show_hidden: false,
-                item_id: item["id"].as_str().unwrap().to_owned(),
-            };
-            let taken = open
-                .ui
-                .request::<p::TimelineCancel>(Some(&account), params)
-                .await;
-            if taken.cancelled {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        open.take_back(body).await;
         let tried = open.tries.lock().unwrap().len();
         let there = open.on_the_homeserver(body).await;
         assert_eq!(there.is_some(), how == LOSES, "{there:#?}");
@@ -906,5 +941,87 @@ async fn a_message_edited_after_a_lost_answer_never_reads_as_before() {
             (item["edited"] == true && item["sendState"].is_null()).then_some(())
         })
         .await;
+    open.close().await;
+}
+
+/// A message and a reaction arrived with their answers lost, and are taken back.
+/// The app closes before a sync brings them: once it is open again, neither
+/// shows, and each is redacted once.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_taken_back_is_deleted_for_everybody_after_a_restart() {
+    let Some(mut open) = opened("restart").await else {
+        return;
+    };
+    let account = open.account.clone();
+    let (stays, body, next) = ("one to react to", "in the wrong room", "after it");
+    open.send(stays).await;
+    open.follow(stays, |_| {}, |_| false).await;
+    let item = row(&open.ui.replica(open.timeline).list, stays).unwrap();
+    let message = item["eventId"].as_str().unwrap().to_owned();
+    let react = ReactParams {
+        room_id: open.room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        item_id: item["id"].as_str().unwrap().to_owned(),
+        key: "👍".to_owned(),
+        shortcode: None,
+        join: None,
+    };
+
+    for taken_back in ["reaction", "message"] {
+        let redacted_before = open.redactions.lock().unwrap().len();
+        let before = open.tries.lock().unwrap().len();
+        open.how.store(LOSES, SeqCst);
+        if taken_back == "reaction" {
+            open.ui
+                .request::<p::TimelineReact>(Some(&account), react.clone())
+                .await;
+            let tries = open.tries.clone();
+            open.ui
+                .until_within(Duration::from_secs(60), "the reaction's try", |_| {
+                    (tries.lock().unwrap().len() > before).then_some(())
+                })
+                .await;
+            // Its answer is lost on its way.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(open.reaction_to(&message).await);
+            open.ui
+                .request::<p::TimelineReact>(Some(&account), react.clone())
+                .await;
+        } else {
+            open.send(body).await;
+            open.follow(body, |_| {}, |state| is(state, "waiting"))
+                .await;
+            assert!(open.on_the_homeserver(body).await.is_some());
+            open.take_back(body).await;
+        }
+
+        open = open.opened_again().await;
+        let tried = open.tries.lock().unwrap().len();
+        open.how.store(PASSES, SeqCst);
+        let (timeline, redactions) = (open.timeline, open.redactions.clone());
+        let next = format!("{next}: {taken_back}");
+        let mut opened = false;
+        open.ui
+            .until_within(Duration::from_secs(120), "the redaction", |ui| {
+                let list = &ui.replica(timeline).list;
+                assert!(row(list, body).is_none(), "{list:#?}");
+                if let Some(item) = row(list, stays) {
+                    opened = true;
+                    let shown = item["reactions"].as_array().map_or(0, Vec::len);
+                    assert_eq!(shown, 0, "{item:#?}");
+                }
+                (opened && redactions.lock().unwrap().len() > redacted_before).then_some(())
+            })
+            .await;
+        open.send(&next).await;
+        open.follow(&next, |_| {}, |_| false).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!open.reaction_to(&message).await);
+        assert!(open.on_the_homeserver(body).await.is_none());
+        assert_eq!(open.redactions.lock().unwrap().len(), redacted_before + 1);
+        // The next message alone: what was taken back is not sent again.
+        assert_eq!(open.tries.lock().unwrap().len(), tried + 1);
+    }
     open.close().await;
 }
