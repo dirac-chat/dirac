@@ -17,7 +17,7 @@ import { CallAttempt, CallRetry, getCallAttemptMessage } from '../plugins/call/C
 import { CallPreferences } from '../state/callPreferences';
 import type { RefusedDevices } from '../plugins/call/CallControl';
 import type { CapturedDevice } from '../plugins/call/frameDevices';
-import { askAgain, reconnectParams, startParams } from '../plugins/call/startParams';
+import { askAgain, reconnectParams, startParams, startsVideo } from '../plugins/call/startParams';
 import { areCallsDisabled } from '../utils/desktop';
 import type { BackendClient } from '../../backend/client';
 import type { RingRef } from '../../backend/protocol.gen';
@@ -88,10 +88,11 @@ export const useCallAttempt = (roomId?: string): CallAttempt | undefined => {
 export const createCallEmbed = (
   client: BackendClient,
   identity: CallIdentity,
-  { room, dm, ongoing, pref, dismissed, refused, answering, launch }: CallStartParams,
+  params: CallStartParams,
   themeKind: ElementCallThemeKind,
   container: HTMLElement
 ): CallEmbed => {
+  const { room, dm, ongoing, pref, dismissed, refused, answering, launch } = params;
   // Hard stop, not just hidden UI: with calls disabled the Element Call widget
   // must never load, since its WebRTC traffic can reveal the real IP no matter
   // what proxy is configured. Fail-closed: this also fires while the desktop
@@ -103,7 +104,7 @@ export const createCallEmbed = (
 
   const controlState = pref && new CallControlState(pref.microphone, pref.video, pref.sound);
   // Without preferences the embed starts with the camera off (CallEmbed's default state).
-  const intent = CallEmbed.getIntent(dm, ongoing, controlState?.video ?? false);
+  const intent = CallEmbed.getIntent(dm, ongoing, startsVideo(params));
 
   return new CallEmbed({
     client,

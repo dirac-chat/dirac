@@ -7,6 +7,7 @@ import {
   reconnectParams,
   startParams,
   startRefusal,
+  startsVideo,
 } from './startParams';
 
 const ring = {
@@ -59,6 +60,10 @@ test('an attempt that follows by itself does not ask for what was refused; a pre
   const next = nextAttemptParams(embed)(started);
   assert.deepEqual(next.pref, { ...pref, video: false });
   assert.deepEqual(next.refused, refused);
+  // It is the same kind of call all the same.
+  assert.deepEqual([started, next].map(startsVideo), [true, true]);
+  assert.equal(startsVideo({ ...next, refused: { audio: 'blocked' } }), false);
+  assert.equal(startsVideo(startParams('!room:example.org', true, false)), false);
 
   // Retry with the frame there and without it, from the call bar.
   const pressed = [reconnectParams(embed)(next), reconnectParams(undefined)(next), askAgain(next)];
