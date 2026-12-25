@@ -660,9 +660,9 @@ await callSuite((check) => {
     await call.over();
   });
 
-  /** The screen of a call as a page that says only `messages`, given 0.3 s to come up. */
+  /** The screen of a call as a page that says only `messages`, given `patience` ms to come up. */
   const unlike =
-    (...messages) =>
+    (patience, ...messages) =>
     async ({ context }) => {
       await context.route('**/public/element-call/index.html**', (route) =>
         route.fulfill({
@@ -674,17 +674,17 @@ await callSuite((check) => {
           </script>`,
         })
       );
-      await context.addInitScript(() => {
+      await context.addInitScript((given) => {
         window.setTimeout = new Proxy(window.setTimeout, {
           apply: (later, page, [run, wait, ...rest]) =>
-            later.call(page, run, wait === 15_000 ? 300 : wait, ...rest),
+            later.call(page, run, wait === 15_000 ? given : wait, ...rest),
         });
-      });
+      }, patience);
     };
 
   check(
     'a call whose screen does not come up is given up',
-    { ...inHarbor, first: unlike() },
+    { ...inHarbor, first: unlike(300) },
     async (view, call) => {
       await view.button('Start Call').click();
       await view.sees(view.page.getByText('could not start', { exact: false }).last());
@@ -695,11 +695,11 @@ await callSuite((check) => {
 
   check(
     'a call that fails at once is not given up as well',
-    { ...inHarbor, first: unlike(['set_always_on_screen', { value: false }]) },
+    { ...inHarbor, first: unlike(3_000, ['set_always_on_screen', { value: false }]) },
     async (view, call) => {
       await view.button('Start Call').click();
       await view.sees(call.bar.getByText('Call failed after 3 attempts'));
-      await view.page.waitForTimeout(500);
+      await view.page.waitForTimeout(3_200);
       await view.sees(call.bar.getByText('Call failed after 3 attempts'));
       await call.bar.getByText('Close').click();
       await call.over();
