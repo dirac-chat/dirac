@@ -96,7 +96,9 @@ const send = async () => {
     const before = notices();
     seen.sent = 'no';
     new MutationObserver((_, observer) => {
-      if (!box.querySelector('[data-slate-placeholder]') && notices() <= before) return;
+      // A command that opens another room takes the box along with this one.
+      const waits = box.isConnected && !box.querySelector('[data-slate-placeholder]');
+      if (waits && notices() <= before) return;
       seen.sent = 'yes';
       observer.disconnect();
     }).observe(document.body, { childList: true, subtree: true });
@@ -363,6 +365,15 @@ await check('/startdm goes to the direct chat there is, unless more are named', 
     'the chat is open'
   );
   assert.deepEqual(await calls('room.create', from), []);
+  assert.deepEqual(
+    await page.evaluate(() =>
+      Object.entries(window.localStorage).filter(
+        ([key, value]) => key.startsWith('dirac.draft.text:') && value.includes('startdm')
+      )
+    ),
+    [],
+    'the command is not left in the room it was typed in'
+  );
   await open();
   await app('joined', chat, 'Alice');
   await app('accountData', 'm.direct', { [ALICE]: [chat] });
