@@ -1,4 +1,4 @@
-import { KeyboardEvent, useCallback, useRef, useState } from 'react';
+import { KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { isKeyHotkey } from 'is-hotkey';
 import { Editor, Node, Range, Text } from 'slate';
 import {
@@ -60,6 +60,19 @@ export const useSuggestionQuery = (editor: Editor) => {
     const next = wordAsking(editor);
     setQuery((shown) => (isSame(shown, next) ? shown : next));
   }, [editor]);
+
+  // A key pressed in the box may be let go elsewhere, or in another window.
+  useEffect(() => {
+    const letGo = () => {
+      pressed.current = false;
+    };
+    window.addEventListener('keyup', letGo, true);
+    window.addEventListener('blur', letGo);
+    return () => {
+      window.removeEventListener('keyup', letGo, true);
+      window.removeEventListener('blur', letGo);
+    };
+  }, []);
 
   /** For each key pressed in the box, before anything is done for it. */
   const onPress = useCallback((evt: KeyboardEvent) => {
