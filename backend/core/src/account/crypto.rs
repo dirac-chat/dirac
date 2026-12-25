@@ -103,8 +103,8 @@ pub(super) fn key_change_error(error: RecoveryError) -> BackendError {
         ),
         // Both drop the change before they are returned.
         RecoveryError::StagedKeyIncomplete => gone(
-            "It could not read everything your old Recovery Key does, so the old key stays in \
-             use. Discard any copy you saved, and change the key again.",
+            "Keep your old Recovery Key. The new key couldn’t unlock everything the old one could. \
+             Discard any copies of the new key and try changing it again.",
         ),
         RecoveryError::BackupChangedElsewhere => gone(
             "Your key backup changed on another device meanwhile, so the old Recovery Key stays \
