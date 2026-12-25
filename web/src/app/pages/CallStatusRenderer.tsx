@@ -1,16 +1,20 @@
 import React from 'react';
 import { useAtomValue } from 'jotai';
-import { useCallEmbed } from '../hooks/useCallEmbed';
+import { useCallAttempt, useCallEmbed, useCallError } from '../hooks/useCallEmbed';
 import { callChatAtom } from '../state/callEmbed';
+import { HeldNotice } from '../features/call/HeldNotice';
 import { RefusedDevicesNotice } from '../features/call/RefusedDevicesNotice';
 import { CallStatus } from '../features/call-status';
 import { ReplacedWhileCalling } from '../features/replaced-identity';
+import { goesOn } from '../plugins/call/ongoingCall';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { usePageCovered } from '../utils/pageCover';
 
 export function CallStatusRenderer() {
   const callEmbed = useCallEmbed();
+  const error = useCallError(callEmbed);
+  const phase = useCallAttempt(callEmbed?.roomId)?.phase;
   const selectedRoom = useSelectedRoom();
   const chat = useAtomValue(callChatAtom);
 
@@ -30,6 +34,8 @@ export function CallStatusRenderer() {
     <>
       {!own && <ReplacedWhileCalling roomId={callEmbed.roomId} />}
       {!own && <RefusedDevicesNotice control={callEmbed.control} />}
+      {/* Also between two attempts. Of one that failed for good nobody knows when the hold ends. */}
+      {!own && goesOn(error, phase) && <HeldNotice control={callEmbed.control} short />}
       <CallStatus callEmbed={callEmbed} />
     </>
   );

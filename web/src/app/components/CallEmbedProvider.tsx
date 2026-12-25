@@ -117,6 +117,8 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
       retry.cancel();
       store.set(callEmbedAtom, undefined);
     };
+    // A phone call holds whatever call the user is in, until the shell says otherwise.
+    const held = store.get(callEmbedAtom)?.control.held;
     // The try before lets go of the devices and of the backend before the next one asks for
     // them. Nobody sees it gone in between, unless no next one comes of this.
     store.set(callEmbedAtom, undefined);
@@ -129,6 +131,7 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
       params,
       media: params.pref ?? store.get(preferencesAtom),
       theme,
+      held,
       container: holder.current,
       events: {
         onConnected: () => retry.connected(roomId),
@@ -180,7 +183,7 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
   useAskToStay(running !== undefined);
   useHoldNewerBuilds(running !== undefined);
   useEffect(() => running?.setTheme(theme), [running, theme]);
-  useOngoingCall(running);
+  useOngoingCall();
 
   const disabled = useDesktopSettings()?.callsDisabled === true;
   useEffect(() => {

@@ -70,6 +70,7 @@ const proxy = await startRtcProxy({
   homeserver,
   focus,
   port: Number(process.env.CALL_TEST_PROXY_PORT ?? 0),
+  frontJwt: true,
 });
 const through = `http://127.0.0.1:${proxy.port}`;
 
@@ -143,7 +144,8 @@ const nothingLeft = (what) =>
     throw new Error(`${what}: ${JSON.stringify(await callOf())} is left`);
   });
 
-const begin = async (room = direct) => {
+/** The user presses the button of `room`'s call, in which nobody is. */
+const press = async (room) => {
   await person.leave();
   await toFront();
   // An app that has just started goes to its own place first.
@@ -156,8 +158,15 @@ const begin = async (room = direct) => {
       .catch(() => false);
   }, PATIENCE);
   await page.getByTestId('room-call').click(PATIENCE);
+};
+/** Both in the call of `room`, whether or not anything is sent. */
+const enter = async (room) => {
+  await press(room);
   await page.locator('button[aria-label$="Microphone"]').first().waitFor(PATIENCE);
   await person.join(room);
+};
+const begin = async (room = direct) => {
+  await enter(room);
   await eventually(async () => (await person.receivedIn(1_000)).packets > 0, PATIENCE);
   await eventually(async () => (await callOf()).service, { timeout: 20_000 });
 };
@@ -335,6 +344,140 @@ const parts = [
       await page.getByRole('button', { name: 'End', exact: true }).first().click();
       await over();
       assert.equal(await screenKept(), false, 'the screen may go off after a call');
+    },
+  ],
+  [
+    'a phone call',
+    async () => {
+      if (!phone.serial().startsWith('emulator-')) {
+        console.log('    left out: only an emulator can pretend one');
+        return;
+      }
+      const gsm = (what, number = '5551234') =>
+        execFileSync('adb', ['-s', phone.serial(), 'emu', 'gsm', what, number]);
+      const silent = async (what) => {
+        const { packets, frames } = await person.receivedIn(3_000);
+        assert.deepEqual({ packets, frames }, { packets: 0, frames: 0 }, what);
+      };
+      const microphone = (label) =>
+        page.locator(`button[aria-label="${label} Microphone"]`).first();
+      const notice = page.getByTestId('held-call').first();
+      // The next attempt comes three seconds after the second.
+      const failsTwice = async () => {
+        const second = page.waitForEvent('console', {
+          predicate: (message) => message.text().startsWith('Call attempt 2 of 3 failed'),
+          ...PATIENCE,
+        });
+        // Each attempt asks twice: at /get_token, then as older services are asked.
+        proxy.refuseTokens(4);
+        await press(direct);
+        await second;
+      };
+      const holds = async () => {
+        gsm('call');
+        await pause(3_000);
+        gsm('accept');
+        await notice.waitFor(PATIENCE);
+        await eventually(async () => (await person.receivedIn(3_000)).packets === 0, PATIENCE);
+      };
+      await begin();
+      await microphone('Turn Off').waitFor(PATIENCE);
+      try {
+        gsm('call');
+        await bothWaysFor(10_000, 'the phone rings');
+        assert.equal(await notice.count(), 0, 'a phone that rings holds nothing');
+        gsm('cancel');
+        await holds();
+        assert.match(await notice.innerText(), /It resumes automatically/);
+        assert.equal(await page.getByRole('button', { name: 'Resume now' }).count(), 0);
+        assert.equal((await callOf()).notification.text, 'Call on hold');
+        assert.ok(await microphone('Turn On').isDisabled(), 'nothing can be switched');
+        const output = page.getByTestId('call-output');
+        if ((await output.count()) > 0) assert.ok(await output.isDisabled(), 'nor the output');
+        // Another one that rings, also while the first is on hold, is not the end of it.
+        gsm('hold');
+        await pause(2_000);
+        await silent('the phone call is on hold');
+        gsm('call', '5555678');
+        await pause(3_000);
+        console.log(`    another one rings: ${(await audio()).mode}`);
+        await silent('another one rings');
+        assert.equal(await notice.count(), 1);
+        gsm('cancel', '5555678');
+        await pause(2_000);
+        await silent('the other one is over');
+        await capture('call-held');
+        gsm('cancel');
+        await notice.waitFor({ state: 'detached', timeout: 15_000 });
+        await eventually(async () => heard(await person.receivedIn(3_000), 3), PATIENCE);
+        assert.equal((await callOf()).notification.text, 'Ongoing call');
+        await bothWaysFor(10_000, 'after the phone call');
+        // Who was muted stays muted.
+        await microphone('Turn Off').click();
+        await microphone('Turn On').waitFor(PATIENCE);
+        await holds();
+        gsm('cancel');
+        await notice.waitFor({ state: 'detached', timeout: 15_000 });
+        await pause(3_000);
+        assert.equal((await person.receivedIn(3_000)).packets, 0, 'muted still');
+        assert.ok(await microphone('Turn On').isEnabled());
+        // The camera comes back as well, and off the screen.
+        await microphone('Turn On').click();
+        await page.locator('button[aria-label="Start Camera"]').first().click(PATIENCE);
+        await eventually(async () => (await person.receivedIn(2_000)).frames > 0, PATIENCE);
+        await shell('input keyevent KEYCODE_HOME');
+        await holds();
+        await silent('the camera is held');
+        gsm('cancel');
+        await notice.waitFor({ state: 'detached', timeout: 15_000 });
+        await eventually(async () => {
+          const got = await person.receivedIn(3_000);
+          return heard(got, 3) && got.frames > 0;
+        }, PATIENCE);
+        await toFront();
+        await page.getByRole('button', { name: 'End', exact: true }).first().click();
+        await over();
+        // One that starts during a phone call is held from the start.
+        gsm('call');
+        await pause(3_000);
+        gsm('accept');
+        await eventually(
+          async () => (await shell('dumpsys telephony.registry')).includes('mCallState=2'),
+          PATIENCE
+        );
+        await enter(direct);
+        await notice.waitFor(PATIENCE);
+        await pause(3_000);
+        await silent('started during a phone call');
+        gsm('cancel');
+        await notice.waitFor({ state: 'detached', timeout: 15_000 });
+        await eventually(async () => heard(await person.receivedIn(3_000), 3), PATIENCE);
+        // Between two attempts to connect there is no frame that could be told.
+        gsm('call');
+        await failsTwice();
+        gsm('accept');
+        await person.join(direct);
+        await notice.waitFor(PATIENCE);
+        await microphone('Turn On').waitFor(PATIENCE);
+        await pause(3_000);
+        await silent('a phone call taken between two attempts');
+        gsm('cancel');
+        await notice.waitFor({ state: 'detached', timeout: 15_000 });
+        await eventually(async () => heard(await person.receivedIn(3_000), 3), PATIENCE);
+        gsm('call');
+        await pause(3_000);
+        gsm('accept');
+        await failsTwice();
+        gsm('cancel');
+        await person.join(direct);
+        await microphone('Turn Off').waitFor(PATIENCE);
+        await eventually(async () => heard(await person.receivedIn(3_000), 3), PATIENCE);
+        assert.equal(await notice.count(), 0, 'a phone call over between two attempts');
+      } finally {
+        gsm('cancel');
+      }
+      await page.getByRole('button', { name: 'End', exact: true }).first().click();
+      await over();
     },
   ],
   [

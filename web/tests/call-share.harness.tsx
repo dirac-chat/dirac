@@ -1,14 +1,16 @@
-// The host's two Share controls, the call view's and the status bar's, over a
+// The host's two controls of a call, the call view's and the status bar's, over a
 // stand-in for Element Call's page in a same-origin frame: its footer, with a
-// Share button that switches `data-kind` as Element Call's does. The suite
+// Share button that switches `data-kind` as Element Call's does. One suite
 // (`call-share.browser.mjs`) mounts a call with or without screen sharing,
-// presses the host's Share, takes Element Call's footer away, and presses End.
+// presses the host's Share, takes Element Call's footer away, and presses End;
+// the other (`call-held.browser.mjs`) has a phone call hold it.
 
 import React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
 import { CallControls } from '../src/app/features/call/CallControls';
+import { HeldNotice } from '../src/app/features/call/HeldNotice';
 import { CallControl as StatusCallControl } from '../src/app/features/call-status/CallControl';
 import { CallControl } from '../src/app/plugins/call/CallControl';
 import type { CallEmbed } from '../src/app/plugins/call/CallEmbed';
@@ -26,6 +28,13 @@ const FRAME = `<!DOCTYPE html><body><div id="footer-container" data-testid="foot
 
 let root: Root | undefined;
 let current: { control: CallControl; iframe: HTMLIFrameElement } | undefined;
+/** What Element Call was asked to do with its devices, and not looked at yet. */
+const sent: Record<string, unknown>[] = [];
+
+const says = (audio: boolean, video: boolean) =>
+  current?.control.onMediaState({
+    detail: { data: { audio_enabled: audio, video_enabled: video } },
+  } as Parameters<CallControl['onMediaState']>[0]);
 
 const frameDocument = () => current?.iframe.contentDocument ?? undefined;
 
@@ -59,12 +68,19 @@ const api = {
       });
     const control = new CallControl(
       { microphone: true, video: false, sound: true },
-      { send: async () => ({}) },
+      {
+        send: async (_, data) => {
+          sent.push(data);
+          return {};
+        },
+      },
       iframe
     );
     control.setScreenshareOffered(offered);
     control.startObserving();
     current = { control, iframe };
+    // Its first word comes before it has looked for devices.
+    says(false, false);
     const listeners = new Set<() => void>();
     const embed = {
       control,
@@ -90,10 +106,12 @@ const api = {
     root.render(
       <ScreenSizeProvider value={ScreenSize.Desktop}>
         <CallRetryContextProvider value={retry as never}>
-          <div id="view" style={{ width: 900 }}>
+          <div id="view" style={{ maxWidth: 900 }}>
+            <HeldNotice control={control} />
             <CallControls callEmbed={embed} />
           </div>
           <div id="status">
+            <HeldNotice control={control} short />
             <StatusCallControl callEmbed={embed} compact={false} running />
           </div>
         </CallRetryContextProvider>
@@ -105,6 +123,13 @@ const api = {
   },
   /** Element Call's footer goes: a direct call the other person left, or its error page. */
   removeFooter: () => frameDocument()?.querySelector('[data-testid="footer-container"]')?.remove(),
+  /** Element Call says what its devices do. */
+  report: (audio: boolean, video: boolean) => says(audio, video),
+  /** What Element Call was asked since the last look. */
+  sent: () => sent.splice(0),
+  /** A phone call holds the call, and is over. */
+  hold: () => current?.control.hold(),
+  resume: () => current?.control.resume(),
   /** Element Call's Share state, `primary` while sharing. */
   frameKind: () =>
     frameDocument()?.querySelector('[data-testid="incall_screenshare"]')?.getAttribute('data-kind'),

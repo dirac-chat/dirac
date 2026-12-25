@@ -41,13 +41,17 @@ const answerTo = (error: unknown): CaptureAnswer =>
  *
  * `allow`, where the system has to be asked before the page's request (Android), answers which
  * of the wanted devices the page may have; only those are asked for.
+ *
+ * While the call is `held` it gets none: nobody is asked, and one that arrives late is stopped at
+ * once. Of that nothing is told, since nobody refused it.
  */
 export const followFrameDevices = (
   mediaDevices: Pick<MediaDevices, 'getUserMedia'> | undefined,
   onAnswer: (answer: Partial<Record<CapturedDevice, CaptureAnswer>>) => void,
   asksNobody: boolean,
   allow?: (devices: CapturedDevice[]) => Promise<CapturedDevice[]>,
-  now: () => number = () => performance.now()
+  now: () => number = () => performance.now(),
+  held: () => boolean = () => false
 ): void => {
   const ask = mediaDevices?.getUserMedia;
   if (!mediaDevices || typeof ask !== 'function') return;
@@ -57,9 +61,20 @@ export const followFrameDevices = (
     this: unknown,
     constraints?: MediaStreamConstraints
   ) {
-    const askFor = (one?: MediaStreamConstraints) => ask.call(this ?? mediaDevices, one);
+    const refuseHeld = () => {
+      if (held()) throw new DOMException('The call is on hold', 'NotAllowedError');
+    };
+    const askFor = async (one?: MediaStreamConstraints) => {
+      refuseHeld();
+      const stream = await ask.call(this ?? mediaDevices, one);
+      if (held()) stream.getTracks().forEach((track) => track.stop());
+      refuseHeld();
+      return stream;
+    };
+    refuseHeld();
     const all = DEVICES.filter((device) => constraints?.[device]);
     const wanted = allow ? await allow(all) : all;
+    refuseHeld();
     const disallowed = all.filter((device) => !wanted.includes(device));
     const tell = (answer: Partial<Record<CapturedDevice, CaptureAnswer>>) =>
       onAnswer({
@@ -83,6 +98,7 @@ export const followFrameDevices = (
       tell(Object.fromEntries(wanted.map((device) => [device, 'given'])));
       return stream;
     } catch (error) {
+      refuseHeld();
       if (asksForAnother(error)) throw error;
       const errors = new Map<CapturedDevice, unknown>(wanted.map((device) => [device, error]));
       const mayAskAlone =
@@ -102,6 +118,7 @@ export const followFrameDevices = (
       // One after the other, and the second only if the first is not to be had either: with
       // the microphone given, it is the camera that both were refused for.
       const given = (await alone('audio')) ?? (await alone('video'));
+      refuseHeld();
       tell(
         Object.fromEntries(
           wanted

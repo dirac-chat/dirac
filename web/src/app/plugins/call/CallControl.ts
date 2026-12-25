@@ -1,5 +1,5 @@
 import type { CallPreferences } from '../../state/callPreferences';
-import { CallDevice, type Refusal } from './CallDevice';
+import { CallDevice, type DeviceKey, type Refusal } from './CallDevice';
 import type { CapturedDevice, CaptureAnswer } from './frameDevices';
 import type { ElementMediaStateDetail, ElementMediaStatePayload } from './types';
 
@@ -17,11 +17,35 @@ const FIELD = { microphone: 'audio_enabled', video: 'video_enabled' } as const;
 const CAPTURED = { microphone: 'audio', video: 'video' } as const;
 const DEVICES = ['microphone', 'video'] as const;
 
+/** Where Element Call leaves its keys alone: in a dialog, and where text is typed. */
+const TYPING = [
+  'dialog',
+  '[role="dialog"]',
+  'textarea',
+  '[contenteditable]:not([contenteditable="false"])',
+  ...['text', 'search', 'email', 'url', 'password', 'number', 'tel'].map(
+    (type) => `input[type="${type}"]`
+  ),
+  'input:not([type])',
+].join();
+
+/** What a key of Element Call's does, if it is one that switches a device. */
+const keyOf = ({ type, key }: KeyboardEvent): [DeviceName, DeviceKey] | undefined => {
+  if (key === ' ') return ['microphone', type === 'keydown' ? 'down' : 'up'];
+  if (type !== 'keydown') return undefined;
+  if (key === 'm') return ['microphone', 'switch'];
+  return key === 'v' ? ['video', 'switch'] : undefined;
+};
+
 /** Devices the call does not get, and why. */
 export type RefusedDevices = Partial<Record<CapturedDevice, Refusal>>;
 
-/** What the frame before was refused, and which of it the user has read. */
-type RefusedBefore = { refused?: RefusedDevices; dismissed?: readonly CapturedDevice[] };
+/** How the call was in the frame before: what was refused, what of it was read, whether it was held. */
+type Before = {
+  refused?: RefusedDevices;
+  dismissed?: readonly CapturedDevice[];
+  held?: boolean;
+};
 
 /** What the buttons of a call show. */
 export type CallControlSnapshot = {
@@ -34,12 +58,21 @@ export type CallControlSnapshot = {
   spotlight: boolean;
   /** The devices the user is told of, which the call does not get. */
   refused: RefusedDevices;
+  /** A phone call holds the call: nothing is on, whatever the user chose. */
+  held: boolean;
+  /** Whether the user is heard, or seen, but for a hold: then as they chose, until all is back. */
+  heard: boolean;
+  seen: boolean;
 };
 
 /**
  * The devices, the sound and the menus of the call in one frame. The devices
  * are Element Call's: it is asked with `io.element.device_mute` and reports
  * back with the same. For the rest its page is worked directly.
+ *
+ * A phone call can hold the call: until it is over nothing of the user is sent
+ * and nothing is heard, and then all is as they chose, also when they chose it
+ * meanwhile, or in another frame.
  */
 export class CallControl {
   private readonly devices: Record<DeviceName, CallDevice>;
@@ -56,6 +89,11 @@ export class CallControl {
 
   private leaving = false;
 
+  /** The frame failed. What it still reports says nothing of the user's choice. */
+  private failed = false;
+
+  private onHold: boolean;
+
   /** Element Call has reported its devices once. */
   private reported = false;
 
@@ -69,16 +107,23 @@ export class CallControl {
     begins: CallPreferences,
     call: { send: (action: string, data: Record<string, unknown>) => Promise<unknown> },
     iframe: HTMLIFrameElement,
-    { refused = {}, dismissed = [] }: RefusedBefore = {}
+    { refused = {}, dismissed = [], held = false }: Before = {}
   ) {
     this.devices = {
       microphone: new CallDevice(begins.microphone, refused.audio, dismissed.includes('audio')),
       video: new CallDevice(begins.video, refused.video, dismissed.includes('video')),
     };
     this.hears = begins.sound;
+    this.onHold = held;
+    if (held) DEVICES.forEach((name) => this.devices[name].rest());
     this.call = call;
     this.iframe = iframe;
-    this.snapshot = { ...begins, spotlight: false, refused: this.refusedAs('told') };
+    this.snapshot = {
+      ...this.shown(),
+      sharing: undefined,
+      spotlight: false,
+      refused: this.refusedAs('told'),
+    };
   }
 
   get microphone(): boolean {
@@ -89,8 +134,14 @@ export class CallControl {
     return this.devices.video.on;
   }
 
+  /** Whether the others are heard. */
   get sound(): boolean {
-    return this.hears;
+    return this.hears && !this.onHold;
+  }
+
+  /** Whether a phone call holds the call. */
+  get held(): boolean {
+    return this.onHold;
   }
 
   readonly getSnapshot = (): CallControlSnapshot => this.snapshot;
@@ -116,6 +167,37 @@ export class CallControl {
   /** The devices whose refusal the user has read, for a new frame. */
   dismissedDevices(): CapturedDevice[] {
     return DEVICES.filter((name) => this.devices[name].dismissed).map((name) => CAPTURED[name]);
+  }
+
+  /** A phone call holds the call: all goes off, in Element Call too. The choices stay. */
+  hold(): void {
+    if (this.onHold) return;
+    this.onHold = true;
+    DEVICES.forEach((name) => this.devices[name].rest());
+    // Also a frame that only took too long to connect: it may yet be in the call.
+    this.tell({ audio_enabled: false, video_enabled: false });
+    this.applySound();
+    this.changed();
+  }
+
+  /** The phone call is over: all goes on as the user chose. */
+  resume(): void {
+    if (!this.onHold) return;
+    this.onHold = false;
+    if (this.failed || this.leaving) {
+      // The next frame begins with it, if one comes: nothing more is asked of this one.
+      DEVICES.forEach((name) => this.devices[name].showChoice());
+    } else {
+      // Nothing of one that is off: Element Call would be asked for what it was refused.
+      const on: ElementMediaStatePayload = {};
+      DEVICES.forEach((name) => {
+        this.devices[name].goOn();
+        if (this.devices[name].asked) on[FIELD[name]] = true;
+      });
+      if (Object.keys(on).length > 0) this.tell(on);
+    }
+    this.applySound();
+    this.changed();
   }
 
   /** The user has read why the devices are off. */
@@ -146,18 +228,23 @@ export class CallControl {
     const page = this.iframe.contentDocument;
     if (!page) return;
     const onKey = (event: Event) => {
-      const { type, key, altKey, ctrlKey, metaKey, shiftKey } = event as KeyboardEvent;
+      const { altKey, ctrlKey, metaKey, shiftKey } = event as KeyboardEvent;
       // With one of these it is a shortcut of something else, which Element Call leaves alone.
       if (altKey || ctrlKey || metaKey || shiftKey) return;
-      // The space bar is held to talk: letting go of it means something too.
-      if (key === ' ' || (key === 'm' && type === 'keydown')) this.devices.microphone.key();
-      else if (key === 'v' && type === 'keydown') this.devices.video.key();
+      const [name, key] = keyOf(event as KeyboardEvent) ?? [];
+      const focused = page.activeElement;
+      if (!name || !key || focused?.closest(TYPING)) return;
+      // The bar presses the button that is focused.
+      if (key !== 'switch' && focused?.matches('button')) return;
+      if (!this.onHold) this.devices[name].key(key);
+      // Element Call listens below the document. It may hear that the bar is let go of.
+      else if (key !== 'up') event.stopPropagation();
     };
     page.addEventListener('keydown', onKey, true);
     page.addEventListener('keyup', onKey, true);
     const look = () => {
       // Someone who comes brings a sound of their own, which is not heard either.
-      if (!this.hears) this.applySound();
+      if (!this.sound) this.applySound();
       this.changed();
     };
     // A radio button that is chosen changes nothing that an observer sees.
@@ -185,22 +272,33 @@ export class CallControl {
 
   /** Element Call says what the devices do now. */
   onMediaState(event: CustomEvent<ElementMediaStateDetail>): void {
+    const data: ElementMediaStatePayload = event.detail.data ?? {};
     if (!this.reported) {
-      // Its first word comes before it has looked for devices, and says that
-      // all are off. That is no news of them: it is told how they shall be.
+      // Its first word comes before it has looked for devices, and is about how
+      // it begins, not about them: it is told how they shall be.
       this.reported = true;
-      const { microphone, video } = this.devices;
-      this.tell({ audio_enabled: microphone.asked, video_enabled: video.asked });
+      const shall: ElementMediaStatePayload = {};
+      DEVICES.forEach((name) => {
+        const device = this.devices[name];
+        const on = device.asked && !this.onHold;
+        shall[FIELD[name]] = on;
+        // One that is so already it says nothing more of.
+        if (data[FIELD[name]] === on && !this.onHold && !this.failed) device.report(on);
+      });
+      this.tell(shall);
       this.applySound();
+      this.changed();
       return;
     }
-    const data: ElementMediaStatePayload = event.detail.data ?? {};
     const refused: ElementMediaStatePayload = {};
     const spoke = this.microphone;
     DEVICES.forEach((name) => {
       const on = data[FIELD[name]];
       if (typeof on !== 'boolean') return;
-      if (this.devices[name].report(on)) refused[FIELD[name]] = false;
+      const device = this.devices[name];
+      const mayNot =
+        this.onHold || this.failed ? on && (this.onHold || !device.chosen) : device.report(on);
+      if (mayNot) refused[FIELD[name]] = false;
     });
     if (Object.keys(refused).length > 0) this.tell(refused);
     // Who begins to speak hears again. That the microphone is still on, said
@@ -217,10 +315,20 @@ export class CallControl {
     await this.turn('video', !this.video);
   }
 
+  /** The microphone as it is asked for outside the page; false where it is so already. */
+  setMicrophone(on: boolean): boolean {
+    const { chosen } = this.devices.microphone;
+    const { heard } = this.shown();
+    if (on ? chosen && heard : !chosen && !heard) return false;
+    this.turn('microphone', on);
+    return true;
+  }
+
   /** Who hears nobody is not heard either; hearing again leaves the microphone off. */
   toggleSound(): void {
-    this.hear(!this.hears);
-    if (!this.hears && this.microphone) this.turn('microphone', false);
+    this.hear(!this.sound);
+    const { on, chosen } = this.devices.microphone;
+    if (!this.hears && (on || chosen)) this.turn('microphone', false);
   }
 
   setScreenshareOffered(offered: boolean): void {
@@ -232,6 +340,27 @@ export class CallControl {
   setLeaving(): void {
     this.leaving = true;
     this.changed();
+  }
+
+  /**
+   * The frame failed: its screen can no longer be shared, and until the next one
+   * the buttons show the choice itself.
+   */
+  setFailed(): void {
+    if (!this.failed) {
+      this.failed = true;
+      const off: ElementMediaStatePayload = {};
+      if (!this.onHold) {
+        DEVICES.forEach((name) => {
+          const { on } = this.devices[name];
+          this.devices[name].showChoice();
+          // One that only took too long to connect would go on sending it.
+          if (on && !this.devices[name].on) off[FIELD[name]] = false;
+        });
+      }
+      if (Object.keys(off).length > 0) this.tell(off);
+    }
+    this.setLeaving();
   }
 
   toggleScreenshare(): void {
@@ -266,7 +395,16 @@ export class CallControl {
 
   private async turn(name: DeviceName, on: boolean): Promise<void> {
     this.devices[name].ask(on);
-    await this.tell({ [FIELD[name]]: on });
+    if (!this.onHold && !this.failed) {
+      this.changed();
+      await this.tell({ [FIELD[name]]: on });
+      return;
+    }
+    // No frame reports what becomes of it: the choice alone changes.
+    if (!this.onHold) this.devices[name].showChoice();
+    if (name === 'microphone' && on) this.hears = true;
+    this.changed();
+    if (this.failed && !on) await this.tell({ [FIELD[name]]: false });
   }
 
   /** Element Call's answer changes nothing: what became of the device is in its next report. */
@@ -283,10 +421,23 @@ export class CallControl {
 
   /** Each person in the call has a sound of their own, which can come at any time. */
   private applySound() {
+    const { sound } = this;
     this.iframe.contentDocument?.querySelectorAll('audio').forEach((audio) => {
       // eslint-disable-next-line no-param-reassign
-      if (audio.muted === this.hears) audio.muted = !this.hears;
+      if (audio.muted === sound) audio.muted = !sound;
     });
+  }
+
+  private shown() {
+    const { microphone, video } = this.devices;
+    return {
+      microphone: this.microphone,
+      video: this.video,
+      sound: this.sound,
+      held: this.onHold,
+      heard: this.onHold ? microphone.chosen : microphone.counts,
+      seen: this.onHold ? video.chosen : video.counts,
+    };
   }
 
   private refusedAs(what: 'refused' | 'told'): RefusedDevices {
@@ -303,9 +454,7 @@ export class CallControl {
     const told = this.refusedAs('told');
     const before = this.snapshot.refused;
     const next: CallControlSnapshot = {
-      microphone: this.microphone,
-      video: this.video,
-      sound: this.hears,
+      ...this.shown(),
       sharing: share ? share.dataset.kind === 'primary' : undefined,
       spotlight: this.find<HTMLInputElement>(layoutInput('spotlight'))?.checked ?? false,
       refused: before.audio === told.audio && before.video === told.video ? before : told,

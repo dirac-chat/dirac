@@ -13,6 +13,7 @@ import { ContainerColor } from '../../styles/ContainerColor.css';
 import { ReplacedWhileCalling } from '../replaced-identity';
 import { BeforeCall } from './BeforeCall';
 import { CallControls } from './CallControls';
+import { HeldNotice } from './HeldNotice';
 import { RefusedDevicesNotice } from './RefusedDevicesNotice';
 import { WayOut, WaysOut, useCallMessage } from './callButtons';
 import * as css from './call.css';
@@ -90,6 +91,7 @@ export function CallView({ details, direct }: CallViewProps) {
         </Announced>
         {inCall && !failed && <ReplacedWhileCalling roomId={roomId} />}
         {inCall && !failed && <RefusedDevicesNotice control={callEmbed.control} />}
+        {inCall && !failed && <HeldNotice control={callEmbed.control} />}
         {inCall && !failed && <CallControls callEmbed={callEmbed} />}
       </Box>
     </Box>
