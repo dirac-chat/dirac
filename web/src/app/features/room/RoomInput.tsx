@@ -284,23 +284,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const editUnlockRef = useRef<() => void>(undefined);
     const editSavingRef = useRef(false);
     const { save: saveEdit, cancel: cancelEditSave } = useEditSave();
-    // Before the effects that take the edit out of the editor.
-    const {
-      keptText,
-      changed: editChanged,
-      end: endKeptEdit,
-      handOver,
-    } = useKeptEdit({
-      account: ownUserId,
-      draftId,
-      item: editing ? editItem : undefined,
-      editor,
-      isMarkdown,
-    });
-    const cancelEdit = useCallback(() => {
-      endKeptEdit();
-      onEdit?.(undefined);
-    }, [endKeptEdit, onEdit]);
     /** Stops a lookup or an edit that can still be waiting on its local echo. */
     const abortSave = useCallback((): boolean => {
       if (editSavingRef.current) return false;
@@ -314,6 +297,24 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
       return true;
     }, [cancelEditSave]);
+    // Before the effects that take the edit out of the editor.
+    const {
+      keptText,
+      changed: editChanged,
+      end: endKeptEdit,
+      handOver,
+    } = useKeptEdit({
+      account: ownUserId,
+      draftId,
+      item: editing ? editItem : undefined,
+      editor,
+      isMarkdown,
+      onChangedElsewhere: abortSave,
+    });
+    const cancelEdit = useCallback(() => {
+      endKeptEdit();
+      onEdit?.(undefined);
+    }, [endKeptEdit, onEdit]);
     const abortEdit = useCallback(() => {
       if (abortSave()) cancelEdit();
     }, [abortSave, cancelEdit]);

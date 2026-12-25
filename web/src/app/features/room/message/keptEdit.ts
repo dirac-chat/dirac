@@ -14,6 +14,7 @@ import { BlockType, isEmptyEditor } from '../../../components/editor';
 import { isSignInRetired } from '../../../state/signIns';
 import { onUpdateReload } from '../../../state/updateCarry';
 import { pageMayEndUnheard } from '../../../host/ways';
+import { usePushNotice } from '../../../hooks/useNotice';
 import { editedTextOf, getMessageEdit } from './messageEdit';
 
 /** How long after the last key an edit is written down where the page may end unheard. */
@@ -131,6 +132,10 @@ export const wordsToMessageBox = (
   return true;
 };
 
+/** Said before an edit replaces one that was made elsewhere since it began. */
+export const CHANGED_MEANWHILE =
+  'This message changed. Saving will replace the newer version with yours.';
+
 type KeptEditOptions = {
   account: string;
   /** Where the edit is kept: the draft key of the view it was picked in. */
@@ -140,21 +145,37 @@ type KeptEditOptions = {
   /** What the edit is written in. */
   editor: Editor;
   isMarkdown: boolean;
+  /**
+   * The message was changed elsewhere and the user told so. A save that was
+   * asked for before, and is not handed over yet, has to stop for it.
+   */
+  onChangedElsewhere: () => void;
 };
 
 /**
  * Keeps an edit under way like a draft: whoever leaves the view, or the app,
  * finds the message open again with the words written so far. `end` says that
- * the edit is over (canceled or saved), and nothing of it is kept.
+ * the edit is over (canceled or saved), and nothing of it is kept. Tells the
+ * user when the message is changed elsewhere meanwhile.
  */
-export const useKeptEdit = ({ account, draftId, item, editor, isMarkdown }: KeptEditOptions) => {
+export const useKeptEdit = ({
+  account,
+  draftId,
+  item,
+  editor,
+  isMarkdown,
+  onChangedElsewhere,
+}: KeptEditOptions) => {
   const store = useStore();
+  const pushNotice = usePushNotice();
   const editsAtom = roomIdToEditDraftsAtomFamily(draftId);
   const itemId = item?.id;
   const latest = useRef({ item, isMarkdown, before: '' });
   const ended = useRef(false);
   /** The save handed to the backend, which goes on without the editor. */
   const saving = useRef<object>(undefined);
+  /** What was last saved from here: the message showing it is no news. */
+  const sent = useRef<Descendant[]>(undefined);
   const timer = useRef<number>(undefined);
 
   /** The kept words of the message, for the editor that opens on it. */
@@ -223,15 +244,29 @@ export const useKeptEdit = ({ account, draftId, item, editor, isMarkdown }: Kept
     };
   }, [itemId, draftId, held, keep, without]);
 
+  /** Tells of a change that was made elsewhere, once, before a save replaces it. */
+  const compare = useCallback(() => {
+    const { item: edited, isMarkdown: markdown, before } = latest.current;
+    // While a save is under way, the change may be the saved edit itself.
+    if (!edited || edited.body.t === 'redacted' || saving.current) return;
+    const now = editedTextOf(edited);
+    if (now === before) return;
+    latest.current.before = now;
+    if (ended.current || !edited.eventId) return;
+    const says = (text: Descendant[]) => !changesMessage(account, edited, text, markdown);
+    if (says(editor.children) || (sent.current && says(sent.current))) return;
+    pushNotice(CHANGED_MEANWHILE);
+    onChangedElsewhere();
+  }, [account, editor, pushNotice, onChangedElsewhere]);
+
   // After the cleanup above, which is of the message edited until now.
   useLayoutEffect(() => {
     const { item: previous, before } = latest.current;
-    latest.current = {
-      item,
-      isMarkdown,
-      before: item && (previous?.id !== item.id || !before) ? editedTextOf(item) : before,
-    };
-  }, [item, isMarkdown]);
+    const begins = !!item && (previous?.id !== item.id || !before);
+    if (begins) sent.current = undefined;
+    latest.current = { item, isMarkdown, before: begins ? editedTextOf(item) : before };
+    compare();
+  }, [item, isMarkdown, compare]);
 
   /** Writes the edit down as it is now, beside the others of its view. */
   const writeLive = useCallback(() => {
@@ -270,11 +305,19 @@ export const useKeptEdit = ({ account, draftId, item, editor, isMarkdown }: Kept
     const edit = held();
     const { item: edited } = latest.current;
     saving.current = save;
+    sent.current = edit?.text;
     return (failed) => {
-      if (saving.current === save) saving.current = undefined;
-      else if (failed) keep(edit, edited);
+      if (saving.current !== save) {
+        if (failed) keep(edit, edited);
+        return;
+      }
+      saving.current = undefined;
+      if (failed) {
+        sent.current = undefined;
+        compare();
+      } else if (latest.current.item) latest.current.before = editedTextOf(latest.current.item);
     };
-  }, [held, keep]);
+  }, [held, keep, compare]);
 
   return { keptText, changed, end, handOver };
 };
