@@ -5567,7 +5567,7 @@ async fn recovery_reads_this_devices_verification_when_it_decides() {
     let error = answer
         .expect_err("a recovery that verified nothing while the device lost its verification");
     assert!(
-        error.message.contains("could not verify this device"),
+        error.message.contains("this device is still unverified"),
         "{error:?}"
     );
 
@@ -7488,7 +7488,7 @@ async fn refuse_a_code_an_unverified_device_cannot_confirm(
         .await
         .expect_err("an unverified device cannot confirm the code");
     assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
-    assert!(refused.message.contains("not verified yet"), "{refused:?}");
+    assert!(refused.message.contains("isn’t verified yet"), "{refused:?}");
     assert_eq!(scanner.replica(scanner_flow).value["phase"], "ready");
 
     scanner

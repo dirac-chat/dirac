@@ -124,7 +124,7 @@ try {
   await password.fill('keep this password');
   const again = refresh.getByRole('button', { name: 'Look up again' });
   await again.click();
-  await refresh.getByText('Failed to connect.', { exact: false }).waitFor();
+  await refresh.getByText('Couldn’t connect to the homeserver.', { exact: false }).waitFor();
   assert.equal(await password.inputValue(), 'keep this password');
   // The form stays usable for typing, but nothing can be sent.
   assert.equal(

@@ -804,7 +804,7 @@ const fromRoomMenu = async (page, name) => {
 const REFUSALS = [
   {
     refused: 'timeline.redact',
-    says: 'Failed to delete message',
+    says: 'Couldn’t delete the message',
     run: async (page) => {
       await menuOf(page, 'See you at the pier');
       await choose(page, 'Delete');
@@ -822,7 +822,7 @@ const REFUSALS = [
   },
   {
     refused: 'raw.request',
-    says: 'Failed to report message!',
+    says: 'Couldn’t report the message',
     run: async (page) => {
       await menuOf(page, 'High tide is at noon');
       await choose(page, 'Report');

@@ -393,7 +393,7 @@ const run = async () => {
   await openPage(second, 'Devices & Encryption', PATIENCE);
   const another = await backupDetails(second, PATIENCE);
   await another.getByText(made.version, { exact: true }).waitFor(PATIENCE);
-  await another.getByText('This device holds another key').waitFor(PATIENCE);
+  await another.getByText('The key on this device can’t open this backup.').waitFor(PATIENCE);
   assert.equal(await another.getByRole('button', { name: 'Restore to this device' }).count(), 0);
   await second.keyboard.press('Escape');
   await another.waitFor({ state: 'detached', ...PATIENCE });

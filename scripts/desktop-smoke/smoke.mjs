@@ -167,8 +167,8 @@ async function login(details) {
   try {
     await first(locators.username);
   } catch (error) {
-    if (await textPresent('Failed to find homeserver.') ||
-        await textPresent('Failed to connect. Either homeserver is unavailable at this moment or does not exist.')) {
+    if (await textPresent('Couldn’t find the homeserver.') ||
+        await textPresent('Couldn’t connect to the homeserver. Check the address or try again later.')) {
       results.loginEvidence = 'Dirac displayed its homeserver discovery error';
     }
     throw error;
@@ -375,8 +375,8 @@ await runTier(tiers[0], async () => {
     await start();
     await signedOut();
     checkpoint = 'native backend discovery error on the closed loopback port';
-    await eventually(async () => await textPresent('Failed to find homeserver.') ||
-      await textPresent('Failed to connect. Either homeserver is unavailable at this moment or does not exist.'),
+    await eventually(async () => await textPresent('Couldn’t find the homeserver.') ||
+      await textPresent('Couldn’t connect to the homeserver. Check the address or try again later.'),
     { what: 'Dirac discovery error' });
   };
   await probe();

@@ -338,7 +338,7 @@ check(
     await eventually(() => called('plugin:notifier|test'), 1);
     await phone({ permission: 'prompt' });
     await settings.getByRole('button', { name: 'Allow' }).click();
-    await settings.getByText('Notifications wait').waitFor({ state: 'detached' });
+    await settings.getByText('Allow Dirac to send notifications').waitFor({ state: 'detached' });
     await phone({ permission: 'denied' });
     await settings.getByRole('button', { name: 'Open settings' }).click();
     await eventually(() => called('plugin:notifier|open_settings'), 1);
@@ -1140,7 +1140,9 @@ check('Account: without a clear answer nothing is said to be deleted', async (vi
   await window_.getByText('Dirac does not know whether', { exact: false }).waitFor();
   await window_.getByText('couldn’t reach your homeserver to check', { exact: false }).waitFor();
   await press('Check again');
-  await window_.getByText('the account was still there', { exact: false }).waitFor();
+  await window_
+    .getByText('Your account still existed at the last check.', { exact: false })
+    .waitFor();
   // Opened again it goes on from there, and a look that settles it ends it.
   await page.keyboard.press('Escape');
   await window_.waitFor({ state: 'detached' });
@@ -1216,7 +1218,9 @@ check("Account: a provider's page deletes it where the homeserver does not", asy
   await inWorld(page, 'world.provider[value] = { unreachable: true }', MIKA);
   await press('Delete account');
   await confirm();
-  await window_.getByText('could not reach it', { exact: false }).waitFor();
+  await window_
+    .getByText('couldn’t reach it to find the deletion page', { exact: false })
+    .waitFor();
   await inWorld(page, 'world.provider[value] = {}', MIKA);
   await press('Try again');
   await window_.getByText('It didn’t provide a deletion page either.', { exact: false }).waitFor();

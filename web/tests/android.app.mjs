@@ -2177,7 +2177,7 @@ const run = async () => {
       const notice = from.getByTestId('share-refused');
       await notice
         .getByTestId('share-refused-item')
-        .getByText('It is not a file of the app that shared it.')
+        .getByText('The file doesn’t belong to the app that shared it.')
         .waitFor(PATIENCE)
         .catch(async (error) => {
           console.log(`share console: ${shareConsole.join(' | ')}`);
