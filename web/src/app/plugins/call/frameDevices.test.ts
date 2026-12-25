@@ -111,11 +111,11 @@ test('a chosen device that is gone is no answer: the call asks for another itsel
   await assert.rejects(both.mediaDevices.getUserMedia(BOTH), { name: GONE });
   assert.deepEqual([both.asked, both.answers], [['audio+video'], []]);
 
-  // Asked for alone after a refusal of both.
+  // Asked for alone after a refusal of both, of which alone the call then hears.
   const other = frame({ audio: 'NotAllowedError', video: GONE });
   other.follow(true);
   await assert.rejects(other.mediaDevices.getUserMedia(BOTH), { name: 'NotAllowedError' });
-  assert.deepEqual(other.answers, [{ audio: 'blocked' }]);
+  assert.deepEqual(other.answers, [{ audio: 'blocked', video: 'unavailable' }]);
 });
 
 test('a frame without devices is left alone', () => {

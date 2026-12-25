@@ -247,6 +247,16 @@ test('what was dismissed stays so in the next frame until the user asks again', 
   assert.deepEqual(next.refusedDevices, { video: 'blocked' });
 });
 
+test('a device the next frame gets after a dismissal, and then loses, is told of', () => {
+  const call = { send: async () => ({}) };
+  const iframe = { contentDocument: null, contentWindow: null } as unknown as HTMLIFrameElement;
+  const next = new CallControl(new CallControlState(true, true, true), call, iframe, ['video']);
+  next.onCaptureAnswer({ audio: 'given', video: 'given' });
+  assert.deepEqual(next.dismissedDevices(), []);
+  next.onCaptureAnswer({ video: 'unavailable' });
+  assert.deepEqual(next.refusedDevices, { video: 'unavailable' });
+});
+
 test('the next frame asks again for what this one was refused', () => {
   const { control } = setup(true, true);
   control.onCaptureAnswer({ audio: 'blocked', video: 'blocked' });
