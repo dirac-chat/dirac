@@ -149,6 +149,9 @@ export class CallEmbed {
 
   private relayTold = false;
 
+  /** Stops the devices the frame has. */
+  private stopDevices: (() => void) | undefined;
+
   private dressed = false;
 
   static getIntent(dm: boolean, ongoing: boolean, video: boolean): ElementCallIntent {
@@ -209,6 +212,7 @@ export class CallEmbed {
       refused: params.refused,
       dismissed: params.dismissed,
       held: options.held,
+      stopDevices: () => this.stopDevices?.(),
     });
     this.listen();
     this.load(url, media, options.container);
@@ -454,7 +458,7 @@ export class CallEmbed {
     capture.loaded();
     const devices = page.defaultView?.navigator.mediaDevices;
     keepLateScreensOut(devices, () => capture.ended);
-    followFrameDevices(
+    this.stopDevices = followFrameDevices(
       devices,
       (answers) => this.control.onCaptureAnswer(answers),
       shellGivesDevices(),

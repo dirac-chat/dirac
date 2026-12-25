@@ -721,6 +721,98 @@ const withTimers =
     }
   };
 
+/** A running call whose devices can be stopped; `silent` is when the user reads of the hold. */
+const stoppable = (on: Parameters<typeof makeFrame>[0], before: Before = {}) => {
+  const stopDevices = mock.fn();
+  const frame = makeFrame(on, { ...before, stopDevices });
+  return {
+    ...frame,
+    silent: () => frame.control.getSnapshot().silent,
+    stops: () => stopDevices.mock.callCount(),
+  };
+};
+
+test(
+  'the user reads of a hold once Element Call has turned both off',
+  withTimers(async () => {
+    const { control, says, silent, stops } = stoppable({ microphone: true, video: true });
+    says(true, true);
+    control.hold();
+    assert.equal(control.getSnapshot().held, true, 'the buttons are off at once');
+    assert.equal(silent(), false);
+    says(false, true);
+    assert.equal(silent(), false, 'the camera is still on');
+    says(false, false);
+    assert.equal(silent(), true);
+    mock.timers.tick(5_000);
+    assert.equal(stops(), 0, 'nothing is stopped that Element Call turned off');
+    says(true, false);
+    assert.equal(stops(), 1, 'but what then comes on by itself');
+    control.resume();
+    assert.equal(silent(), false);
+  })
+);
+
+test(
+  'an Element Call that does not answer has its devices stopped',
+  withTimers(async () => {
+    const { control, says, silent, stops } = stoppable({ microphone: true });
+    says(true, false);
+    const heard = mock.fn();
+    control.subscribe(heard);
+    control.hold();
+    mock.timers.tick(499);
+    assert.deepEqual([silent(), stops()], [false, 0]);
+    const before = heard.mock.callCount();
+    mock.timers.tick(1);
+    assert.deepEqual([silent(), stops()], [true, 1]);
+    assert.ok(heard.mock.callCount() > before, 'and the page is told');
+
+    // Over before that, nothing is stopped, also not in the next hold's time.
+    control.resume();
+    says(false, false);
+    says(true, false);
+    control.hold();
+    mock.timers.tick(300);
+    control.resume();
+    mock.timers.tick(300);
+    assert.deepEqual([silent(), stops()], [false, 1]);
+
+    // A device on its way may be there though Element Call says that all is off.
+    says(false, false);
+    control.hold();
+    says(false, false);
+    assert.equal(silent(), false);
+    mock.timers.tick(500);
+    assert.deepEqual([silent(), stops()], [true, 2]);
+  })
+);
+
+test(
+  'where nothing can be on, the user reads of a hold at once',
+  withTimers(async () => {
+    const off = stoppable({ microphone: false });
+    off.says(false, false);
+    off.control.hold();
+    assert.deepEqual([off.silent(), off.stops()], [true, 0]);
+
+    const begins = stoppable({ microphone: true }, { held: true });
+    assert.equal(begins.silent(), true, 'a frame that begins held');
+
+    const failed = stoppable({ microphone: true });
+    failed.says(true, false);
+    failed.control.setFailed();
+    failed.control.hold();
+    assert.deepEqual([failed.silent(), failed.stops()], [true, 1], 'between two attempts');
+
+    const fails = stoppable({ microphone: true });
+    fails.says(true, false);
+    fails.control.hold();
+    fails.control.setFailed();
+    assert.deepEqual([fails.silent(), fails.stops()], [true, 1]);
+  })
+);
+
 test(
   'an attempt during a phone call begins held',
   withTimers(async () => {

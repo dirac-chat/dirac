@@ -17,6 +17,9 @@ const FIELD = { microphone: 'audio_enabled', video: 'video_enabled' } as const;
 const CAPTURED = { microphone: 'audio', video: 'video' } as const;
 const DEVICES = ['microphone', 'video'] as const;
 
+/** How long Element Call may take to turn the devices off for a hold. */
+const SILENCE_PATIENCE_MS = 500;
+
 /** Where Element Call leaves its keys alone: in a dialog, and where text is typed. */
 const TYPING = [
   'dialog',
@@ -45,6 +48,8 @@ type Before = {
   refused?: RefusedDevices;
   dismissed?: readonly CapturedDevice[];
   held?: boolean;
+  /** Stops the devices the frame has, without asking Element Call. */
+  stopDevices?: () => void;
 };
 
 /** What the buttons of a call show. */
@@ -60,6 +65,8 @@ export type CallControlSnapshot = {
   refused: RefusedDevices;
   /** A phone call holds the call: nothing is on, whatever the user chose. */
   held: boolean;
+  /** And nothing of the user is sent any more, which they are told then. */
+  silent: boolean;
   /** Whether the user is heard, or seen, but for a hold: then as they chose, until all is back. */
   heard: boolean;
   seen: boolean;
@@ -94,6 +101,19 @@ export class CallControl {
 
   private onHold: boolean;
 
+  /** In a hold: nothing is sent any more. */
+  private silent: boolean;
+
+  /** Element Call's word that all is off is waited for, but not for long. */
+  private waitsForReport = false;
+
+  private silenceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private readonly stopDevices: () => void;
+
+  /** What Element Call last said is on, wanted or not. */
+  private readonly runs: Record<DeviceName, boolean> = { microphone: false, video: false };
+
   /** Element Call has reported its devices once. */
   private reported = false;
 
@@ -107,7 +127,7 @@ export class CallControl {
     begins: CallPreferences,
     call: { send: (action: string, data: Record<string, unknown>) => Promise<unknown> },
     iframe: HTMLIFrameElement,
-    { refused = {}, dismissed = [], held = false }: Before = {}
+    { refused = {}, dismissed = [], held = false, stopDevices = () => undefined }: Before = {}
   ) {
     this.devices = {
       microphone: new CallDevice(begins.microphone, refused.audio, dismissed.includes('audio')),
@@ -115,6 +135,9 @@ export class CallControl {
     };
     this.hears = begins.sound;
     this.onHold = held;
+    // A frame that begins held gets no device.
+    this.silent = held;
+    this.stopDevices = stopDevices;
     if (held) DEVICES.forEach((name) => this.devices[name].rest());
     this.call = call;
     this.iframe = iframe;
@@ -173,9 +196,19 @@ export class CallControl {
   hold(): void {
     if (this.onHold) return;
     this.onHold = true;
+    // Of one that may come on yet Element Call says that it is off, and that means nothing.
+    const coming = DEVICES.some((name) => this.devices[name].expected && !this.runs[name]);
     DEVICES.forEach((name) => this.devices[name].rest());
     // Also a frame that only took too long to connect: it may yet be in the call.
     this.tell({ audio_enabled: false, video_enabled: false });
+    if (this.failed) this.silence();
+    else if (coming || this.sends()) {
+      this.waitsForReport = !coming;
+      this.silenceTimer = setTimeout(() => {
+        this.silence();
+        this.changed();
+      }, SILENCE_PATIENCE_MS);
+    } else this.silent = true;
     this.applySound();
     this.changed();
   }
@@ -184,6 +217,8 @@ export class CallControl {
   resume(): void {
     if (!this.onHold) return;
     this.onHold = false;
+    this.silent = false;
+    clearTimeout(this.silenceTimer);
     if (this.failed || this.leaving) {
       // The next frame begins with it, if one comes: nothing more is asked of this one.
       DEVICES.forEach((name) => this.devices[name].showChoice());
@@ -274,6 +309,14 @@ export class CallControl {
   /** Element Call says what the devices do now. */
   onMediaState(event: CustomEvent<ElementMediaStateDetail>): void {
     const data: ElementMediaStatePayload = event.detail.data ?? {};
+    DEVICES.forEach((name) => {
+      this.runs[name] = data[FIELD[name]] ?? this.runs[name];
+    });
+    if (this.onHold) {
+      // One that comes on by itself is not waited for either.
+      if (this.silent && this.sends()) this.stopDevices();
+      if (!this.silent && this.waitsForReport && !this.sends()) this.fallsSilent();
+    }
     if (!this.reported) {
       // Its first word comes before it has looked for devices, and is about how
       // it begins, not about them: it is told how they shall be.
@@ -350,6 +393,7 @@ export class CallControl {
   setFailed(): void {
     if (!this.failed) {
       this.failed = true;
+      if (this.onHold) this.silence();
       const off: ElementMediaStatePayload = {};
       if (!this.onHold) {
         DEVICES.forEach((name) => {
@@ -388,6 +432,21 @@ export class CallControl {
       }
       button = button.previousElementSibling;
     }
+  }
+
+  private sends(): boolean {
+    return DEVICES.some((name) => this.runs[name]);
+  }
+
+  private fallsSilent() {
+    clearTimeout(this.silenceTimer);
+    this.silent = true;
+  }
+
+  /** Element Call is not waited for. It opens the devices anew when it is asked for them. */
+  private silence() {
+    this.stopDevices();
+    this.fallsSilent();
   }
 
   private find<T extends HTMLElement = HTMLElement>(selector: string): T | null | undefined {
@@ -436,6 +495,7 @@ export class CallControl {
       video: this.video,
       sound: this.sound,
       held: this.onHold,
+      silent: this.silent,
       heard: this.onHold ? microphone.chosen : microphone.counts,
       seen: this.onHold ? video.chosen : video.counts,
     };
