@@ -37,9 +37,7 @@ export const readChild = async (
     return await io.read(spaceId, childId);
   } catch (error) {
     throw new Error(
-      `What ${spaceName} says about it could not be read, so nothing was changed. (${reason(
-        error
-      )})`
+      `Couldn’t check the listing in ${spaceName}. Nothing changed. (${reason(error)})`
     );
   }
 };

@@ -113,7 +113,10 @@ test('a room goes into the new space, then its rule follows, then it leaves the 
 test('a room the new space refuses stays where it was, and nothing else is written', async () => {
   const w = world({ failing: ['!annex/!hall'] });
   const { io, writes } = fake(w);
-  await assert.rejects(moveRoom(io, across), /annex refused to list hall, so nothing was changed/);
+  await assert.rejects(
+    moveRoom(io, across),
+    /^Error: Couldn’t add hall to annex\. The server rejected the change\./
+  );
   assert.deepEqual(writes, []);
   assert.deepEqual(w.rules['!hall'], restricted('!guild'));
 });
@@ -133,7 +136,7 @@ test('a rule that cannot follow the room keeps it listed in the old space', asyn
   const { io, writes } = fake(w);
   await assert.rejects(
     moveRoom(io, across),
-    /hall was added to annex and is still listed in guild\. The change to who may join it, to name annex in place of guild, was refused/
+    /hall was added to annex and is still listed in guild\. The server rejected the change from guild to annex in the room’s access settings\./
   );
   assert.deepEqual(writes, ['!annex/!hall', '!annex/!dock']);
   assert.deepEqual(w.children['!guild']['!hall'], { via, auto_join: true });
@@ -145,11 +148,11 @@ test('a rule the homeserver will not show stops the move before anything is writ
   const { io, writes } = fake(w);
   await assert.rejects(
     moveRoom(io, { ...across, joinRule: undefined }),
-    /could not be read, so it was not moved/
+    /Couldn’t move hall\. Dirac couldn’t check who can join, /
   );
   await assert.rejects(
     moveRoom(io, { ...across, joinRule: 'public' }),
-    /could not be read, so it was not moved/
+    /Couldn’t move hall\. Dirac couldn’t check who can join, /
   );
   assert.deepEqual(writes, []);
 });
@@ -157,7 +160,10 @@ test('a rule the homeserver will not show stops the move before anything is writ
 test('no rule at the homeserver while the room was last seen restricted stops the move', async () => {
   const w = world({ rules: {} });
   const { io, writes } = fake(w);
-  await assert.rejects(moveRoom(io, across), /could not be found/);
+  await assert.rejects(
+    moveRoom(io, across),
+    /Couldn’t move hall\. .* the current access settings are missing/
+  );
   assert.deepEqual(writes, []);
 });
 
@@ -184,10 +190,13 @@ test('allow entries are told apart by type and room', () => {
 
 test('what the homeserver says the account may change decides, before anything is written', async () => {
   const cases = [
-    [{ [`!guild/${CHILD}`]: false }, /may not change what guild lists/],
-    [{ [`!annex/${CHILD}`]: false }, /may not change what annex lists/],
-    [{ [`!hall/${RULES}`]: false }, /may not change who may join it/],
-    [{ [`!hall/${RULES}`]: undefined }, /could not be told/],
+    [{ [`!guild/${CHILD}`]: false }, /don’t have permission to edit the room list in guild/],
+    [{ [`!annex/${CHILD}`]: false }, /don’t have permission to edit the room list in annex/],
+    [{ [`!hall/${RULES}`]: false }, /don’t have permission to change who can join it/],
+    [
+      { [`!hall/${RULES}`]: undefined },
+      /couldn’t confirm you can change which space members can join/,
+    ],
     [{ [`!guild/${CHILD}`]: new Error('timed out') }, /could not be read, so nothing was changed/],
   ] as const;
   await Promise.all(
@@ -222,7 +231,7 @@ test('an old space that refuses to let go, after access changed, says so and wha
   const { io } = fake(w);
   await assert.rejects(
     moveRoom(io, across),
-    /guild refused to let it go\. Who may join it was changed to name annex in place of guild\. Use Remove in its menu in guild/
+    /The server refused to remove it from guild\. The room’s access settings now list annex instead of guild\. Use Remove in its menu in guild/
   );
   assert.deepEqual(w.rules['!hall'], restricted('!annex'));
 });
@@ -344,7 +353,7 @@ test('a room that became open to members of its old space while the move went on
   const { io, writes } = fake(w);
   await assert.rejects(
     moveRoom(io, { ...across, joinRule: 'public' }),
-    /only members of its spaces may join it now, and annex is not among them, so it was left in guild/
+    /still listed in guild\. Members of annex can’t join through that space yet/
   );
   assert.deepEqual(writes, ['!annex/!hall', '!annex/!dock']);
   assert.deepEqual(w.children['!guild']['!hall'], { via, auto_join: true });
@@ -357,9 +366,12 @@ test('for a room the account left, the rule its space shows decides, not the one
   const unjoined = { ...across, joined: false };
   await assert.rejects(
     moveRoom(io, { ...unjoined, joinRule: 'restricted' }),
-    /disagree, so it was not moved/
+    /Couldn’t move hall\. .* disagree about who can join/
   );
-  await assert.rejects(moveRoom(io, { ...unjoined, joinRule: undefined }), /could not be told/);
+  await assert.rejects(
+    moveRoom(io, { ...unjoined, joinRule: undefined }),
+    /couldn’t check who can join/
+  );
   assert.deepEqual(writes, []);
 });
 
@@ -375,7 +387,7 @@ test('a restricted room the account is not in is not moved without changing its 
   const { io, writes } = fake(w);
   await assert.rejects(
     moveRoom(io, { ...across, joined: false }),
-    /could not be told, so it was not moved/
+    /Couldn’t move hall\. Dirac couldn’t confirm you can change/
   );
   assert.deepEqual(writes, []);
 });
@@ -393,7 +405,7 @@ test('an old space that refuses the account does not send it to a Remove it cann
   };
   const { io } = fake(w);
   await assert.rejects(moveRoom(io, across), (error: Error) => {
-    assert.match(error.message, /an admin of guild has to remove it there/);
+    assert.match(error.message, /Ask an admin of guild to remove it/);
     assert.doesNotMatch(error.message, /Use Remove/);
     return true;
   });
@@ -403,11 +415,11 @@ test('a write whose answer was lost says it may have been saved, and nothing mor
   const cases = [
     [
       '!annex/!hall',
-      /Whether annex lists hall now is not known: the answer was lost, so the change may have been saved/,
+      /hall is still in guild\. Dirac couldn’t confirm whether it was also added to annex/,
     ],
-    ['!annex/!dock', /whether the new order in annex was saved in full is not known/],
-    ['rules/!hall', /Whether who may join it now names annex in place of guild is not known/],
-    ['!guild/!hall', /whether it was taken out of guild is not known: the answer was lost/],
+    ['!annex/!dock', /couldn’t confirm whether the full room order was saved in annex/],
+    ['rules/!hall', /couldn’t confirm whether annex replaced guild in the room’s access settings/],
+    ['!guild/!hall', /couldn’t confirm whether it was removed from guild/],
   ] as const;
   await Promise.all(
     cases.map(async ([write, message]) => {

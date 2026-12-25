@@ -132,13 +132,13 @@ export const moveRoom = async (
   // What the account may change is read from the homeserver, not taken from
   // what had synced when the room was dropped.
   const mayChange = (spaceOrRoom: string, type: string, whose: string) =>
-    read(`What you may change in ${whose}`, () => io.mayChange(spaceOrRoom, type));
+    read(`Your permissions in ${whose}`, () => io.mayChange(spaceOrRoom, type));
   if ((await mayChange(to, SPACE_CHILD, toName)) !== true) {
-    throw new Error(`You may not change what ${toName} lists, so nothing was changed.`);
+    throw new Error(`You don’t have permission to edit the room list in ${toName}.`);
   }
 
   if (from === to) {
-    const own = await read(`What ${toName} says about ${room}`, () => io.readChild(to, roomId));
+    const own = await read(`The listing for ${room} in ${toName}`, () => io.readChild(to, roomId));
     if (!isListed(own)) {
       throw new Error(`${toName} no longer lists ${room}, so nothing was changed.`);
     }
@@ -153,9 +153,11 @@ export const moveRoom = async (
   // Everything that decides whether the move may go ahead is checked before
   // the first write.
   if ((await mayChange(from, SPACE_CHILD, fromName)) !== true) {
-    throw new Error(`You may not change what ${fromName} lists, so ${room} was not moved.`);
+    throw new Error(
+      `Couldn’t move ${room}. You don’t have permission to edit the room list in ${fromName}.`
+    );
   }
-  const source = await read(`What ${fromName} says about ${room}`, () =>
+  const source = await read(`The listing for ${room} in ${fromName}`, () =>
     io.readChild(from, roomId)
   );
   if (!isListed(source)) {
@@ -168,19 +170,17 @@ export const moveRoom = async (
       rules = await io.readJoinRules(roomId);
     } catch (error) {
       throw new Error(
-        `Who may join ${room} could not be read, so it was not moved: the move could take away the way members of a space join it. (${reason(
+        `Couldn’t move ${room}. Dirac couldn’t check who can join, and moving it could prevent space members from joining. (${reason(
           error
         )})`
       );
     }
     if (rules && typeof rules.join_rule !== 'string') {
-      throw new Error(
-        `Who may join ${room} could not be told from what the homeserver has, so it was not moved.`
-      );
+      throw new Error(`Couldn’t move ${room}. The server returned invalid access settings.`);
     }
     if (!rules && followsSpaces(joinRule)) {
       throw new Error(
-        `Who may join ${room} could not be found, though it was last seen open to members of its spaces, so it was not moved.`
+        `Couldn’t move ${room}. Space members could join before, but the current access settings are missing.`
       );
     }
     rule = rules?.join_rule;
@@ -191,12 +191,12 @@ export const moveRoom = async (
     const stale = typeof shown?.join_rule === 'string' ? shown.join_rule : undefined;
     if (joinRule === undefined) {
       throw new Error(
-        `Who may join ${room} could not be told, as you are not in it, so it was not moved.`
+        `Couldn’t move ${room}. You haven’t joined it, and Dirac couldn’t check who can join.`
       );
     }
     if (stale !== undefined && stale !== joinRule) {
       throw new Error(
-        `What the homeserver last showed you of who may join ${room} and what its space says now disagree, so it was not moved.`
+        `Couldn’t move ${room}. The space and the last update from your server disagree about who can join.`
       );
     }
     rule = joinRule;
@@ -207,15 +207,15 @@ export const moveRoom = async (
   if (restricted && mayJoinRule !== true) {
     throw new Error(
       mayJoinRule === false
-        ? `Only members of its spaces may join ${room}, and you may not change who may join it, so it was not moved.`
-        : `Only members of its spaces may join ${room}, and whether you may change that could not be told, so it was not moved.`
+        ? `Couldn’t move ${room}. You don’t have permission to change who can join it.`
+        : `Couldn’t move ${room}. Dirac couldn’t confirm you can change which space members can join.`
     );
   }
 
   // 1. Listed in the new space. A space that lists it already keeps what its
   // own event says, and only the order changes.
   const own = orders.find((change) => change.roomId === roomId);
-  const there = await read(`What ${toName} says about ${room}`, () => io.readChild(to, roomId));
+  const there = await read(`The listing for ${room} in ${toName}`, () => io.readChild(to, roomId));
   const content: ChildContent = { ...(isListed(there) ? there : source) };
   delete content.order;
   if (own?.order !== undefined) content.order = own.order;
@@ -224,8 +224,8 @@ export const moveRoom = async (
   } catch (error) {
     throw new Error(
       answered(error)
-        ? `${toName} refused to list ${room}, so nothing was changed. (${reason(error)})`
-        : `Whether ${toName} lists ${room} now is not known: the answer was lost, so the change may have been saved. Nothing else was changed, and ${fromName} still lists it. (${reason(
+        ? `Couldn’t add ${room} to ${toName}. The server rejected the change. (${reason(error)})`
+        : `${room} is still in ${fromName}. Dirac couldn’t confirm whether it was also added to ${toName}. No other changes were made. (${reason(
             error
           )})`
     );
@@ -241,7 +241,7 @@ export const moveRoom = async (
     throw new Error(
       answered(error)
         ? `${stillIn}, but the new order in ${toName} was not saved in full. (${reason(error)})`
-        : `${stillIn}, but whether the new order in ${toName} was saved in full is not known: an answer was lost. (${reason(
+        : `${stillIn}. Dirac couldn’t confirm whether the full room order was saved in ${toName}. (${reason(
             error
           )})`
     );
@@ -257,7 +257,7 @@ export const moveRoom = async (
       now = await io.readJoinRules(roomId);
     } catch (error) {
       throw new Error(
-        `${stillIn}. Who may join it could not be read again, so it was not changed. (${reason(
+        `${stillIn}. Dirac couldn’t recheck who can join, so it left the access settings unchanged. (${reason(
           error
         )})`
       );
@@ -274,10 +274,10 @@ export const moveRoom = async (
         } catch (error) {
           throw new Error(
             answered(error)
-              ? `${stillIn}. The change to who may join it, to name ${toName} in place of ${fromName}, was refused. (${reason(
+              ? `${stillIn}. The server rejected the change from ${fromName} to ${toName} in the room’s access settings. (${reason(
                   error
                 )})`
-              : `${stillIn}. Whether who may join it now names ${toName} in place of ${fromName} is not known: the answer was lost, so the change may have been saved. (${reason(
+              : `${stillIn}. Dirac couldn’t confirm whether ${toName} replaced ${fromName} in the room’s access settings. (${reason(
                   error
                 )})`
           );
@@ -297,28 +297,20 @@ export const moveRoom = async (
       now = await io.readJoinRules(roomId);
       if (now && typeof now.join_rule !== 'string') throw new Error('it has no rule');
     } catch (error) {
-      throw new Error(
-        `${stillIn}: who may join it could not be read again, so it was left in ${fromName}. (${reason(
-          error
-        )})`
-      );
+      throw new Error(`${stillIn}. Dirac couldn’t recheck who can join. (${reason(error)})`);
     }
     const carried =
       Array.isArray(now?.allow) && now.allow.some((entry) => isMembershipOf(entry, to));
     if (followsSpaces(now?.join_rule) && !carried) {
-      throw new Error(
-        `${stillIn}: only members of its spaces may join it now, and ${toName} is not among them, so it was left in ${fromName}.`
-      );
+      throw new Error(`${stillIn}. Members of ${toName} can’t join through that space yet.`);
     }
   }
   const changed = accessChanged
-    ? ` Who may join it was changed to name ${toName} in place of ${fromName}.`
+    ? ` The room’s access settings now list ${toName} instead of ${fromName}.`
     : '';
   const still = await io.readChild(from, roomId).catch((error) => {
     throw new Error(
-      `${stillIn}: what ${fromName} says about it could not be read again, so it was left there.${changed} (${reason(
-        error
-      )})`
+      `${stillIn}. Dirac couldn’t recheck the listing in ${fromName}.${changed} (${reason(error)})`
     );
   });
   if (!isListed(still)) return;
@@ -327,17 +319,19 @@ export const moveRoom = async (
   } catch (error) {
     if (!answered(error)) {
       throw new Error(
-        `${room} was added to ${toName}, but whether it was taken out of ${fromName} is not known: the answer was lost, so the change may have been saved.${changed} (${reason(
+        `${room} was added to ${toName}. Dirac couldn’t confirm whether it was removed from ${fromName}.${changed} (${reason(
           error
         )})`
       );
     }
     // A space that refuses the account cannot be finished from its menu either.
     const next = isForbidden(error)
-      ? `You may no longer change what ${fromName} lists, so an admin of ${fromName} has to remove it there.`
+      ? `Ask an admin of ${fromName} to remove it. You no longer have permission to edit that room list.`
       : `Use Remove in its menu in ${fromName} to finish the move.`;
     throw new Error(
-      `${stillIn}: ${fromName} refused to let it go.${changed} ${next} (${reason(error)})`
+      `${stillIn}. The server refused to remove it from ${fromName}.${changed} ${next} (${reason(
+        error
+      )})`
     );
   }
 };

@@ -257,7 +257,7 @@ const isRefusal = (error: unknown): boolean =>
 /** A page of the answer, or an error when it has another shape. */
 const readPage = (answer: unknown): { rooms: unknown[]; next?: string } => {
   const { rooms, next_batch: next } = (answer ?? {}) as Record<string, unknown>;
-  if (!Array.isArray(rooms)) throw new Error('The homeserver sent an answer that is no list.');
+  if (!Array.isArray(rooms)) throw new Error('The server returned an invalid room list.');
   return { rooms, next: typeof next === 'string' && next !== '' ? next : undefined };
 };
 

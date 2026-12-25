@@ -52,9 +52,9 @@ test('a read that fails writes nothing', async () => {
   const { io, writes } = homeserver({ '!guild/!hall': { via: ['example.org'] } }, true);
   await assert.rejects(
     changeChild(io, '!guild', '!hall', { suggested: true }),
-    /could not be read, so nothing was changed/
+    /Couldn’t check the listing in .*\. Nothing changed\./
   );
-  await assert.rejects(removeChild(io, '!guild', '!hall'), /could not be read/);
+  await assert.rejects(removeChild(io, '!guild', '!hall'), /Couldn’t check the listing/);
   assert.deepEqual(writes, []);
 });
 
