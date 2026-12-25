@@ -200,6 +200,9 @@ macro_rules! streams {
         }
 
         impl Subscribe {
+            /// Every stream there is.
+            pub const NAMES: &'static [&'static str] = &[ $( $name ),* ];
+
             pub fn parse(stream: &str, params: Value) -> Result<Self, ParseError> {
                 match stream {
                     $( $name => Ok(Subscribe::$ty(parse_params(stream, params)?)), )*

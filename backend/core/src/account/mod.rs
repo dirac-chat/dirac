@@ -34,6 +34,8 @@ pub use download::{Budget, MediaDownload, Session, Within};
 pub use notification_text::cut_text;
 #[cfg(test)]
 mod fake;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod first_answers;
 mod gaps;
 mod joined;
 mod kept;

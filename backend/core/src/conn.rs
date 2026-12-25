@@ -360,8 +360,14 @@ impl Emitter {
 }
 
 impl Drop for Emitter {
-    /// The stream it served is gone: it borrows this.
+    /// The stream it served is gone: it borrows this. One that broke says
+    /// so, or whoever opened it would wait for it for good. (In a browser
+    /// the whole worker ends then, `worker.ts`.)
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.end(BackendError::internal("the stream broke"));
+            self.conn.sub_finished(self.sub);
+        }
         self.conn.sub_let_go(self.sub);
     }
 }
@@ -564,6 +570,29 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(5), conn.closed_sub_ended(2));
         ended.await.expect("it lets go");
         assert!(conn.subs.lock().unwrap().ending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_breaks_ends() {
+        let (conn, mut received) = connection();
+        let emitter = Emitter::new(conn.clone(), 1);
+        let task = tokio::spawn(async move {
+            emitter.snap(&1);
+            tokio::task::yield_now().await;
+            panic!("broken on purpose by a test");
+        });
+        conn.add_sub(1, task);
+        assert!(matches!(
+            received.recv().await,
+            Some(Down::Snap { sub: 1, .. })
+        ));
+        assert!(matches!(
+            received.recv().await,
+            Some(Down::End { sub: 1, .. })
+        ));
+        while conn.subs_held() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     #[tokio::test]
