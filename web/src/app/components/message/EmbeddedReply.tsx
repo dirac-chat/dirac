@@ -83,7 +83,7 @@ export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
     let content: ReactNode;
     if (event) {
       content = (
-        <Text size="T300" truncate>
+        <Text size="T300" truncate dir="auto">
           {previewOf(event.body)}
         </Text>
       );

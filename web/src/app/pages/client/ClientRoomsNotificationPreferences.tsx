@@ -4,11 +4,10 @@ import {
   useRoomsNotificationPreferences,
 } from '../../hooks/useRoomsNotificationPreferences';
 
+/** Works out once, for all that is below, how each room of the account notifies. */
 export function ClientRoomsNotificationPreferences({ children }: { children: ReactNode }) {
-  const preferences = useRoomsNotificationPreferences();
-
   return (
-    <RoomsNotificationPreferencesProvider value={preferences}>
+    <RoomsNotificationPreferencesProvider value={useRoomsNotificationPreferences()}>
       {children}
     </RoomsNotificationPreferencesProvider>
   );

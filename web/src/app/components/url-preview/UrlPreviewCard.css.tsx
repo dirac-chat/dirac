@@ -1,64 +1,39 @@
-import { recipe } from '@vanilla-extract/recipes';
 import { globalStyle, style } from '@vanilla-extract/css';
+import { recipe } from '@vanilla-extract/recipes';
 import { DefaultReset, color, toRem } from 'folds';
+import { CARD_WIDTH, UrlPreview } from './UrlPreview.css';
 
-import { UrlPreview } from './UrlPreview.css';
-
-// A lone preview renders as a plain block instead of the horizontal carousel
-// (no scroll, no "next" arrow — that machinery only makes sense for multiple
-// cards). Fill the available message width so the card can shrink below its
-// fixed 400px on narrow/mobile viewports instead of overflowing and triggering
-// the scroll arrows.
-export const SingleUrlPreviewHolder = style({
-  width: '100%',
-  minWidth: 0,
-});
+/** One card alone is no wider than the message. */
+export const SingleUrlPreviewHolder = style({ width: '100%', minWidth: 0 });
 globalStyle(`${SingleUrlPreviewHolder} .${UrlPreview}`, {
-  width: '100%',
-  maxWidth: toRem(400),
+  width: `min(100%, ${CARD_WIDTH})`,
 });
 
+const beside = style([DefaultReset, { position: 'absolute', zIndex: 1 }]);
+
+/** The clear end of a fade. Gray, and not that of `transparent`, which some browsers mix in. */
+const CLEAR = 'rgba(116, 116, 116, 0)';
+const fade = (to: 'left' | 'right') =>
+  `linear-gradient(to ${to}, ${color.Surface.Container}, ${CLEAR})`;
+
+/** Fades out the cards at the end of the strip where there are more. */
 export const UrlPreviewHolderGradient = recipe({
-  base: [
-    DefaultReset,
-    {
-      position: 'absolute',
-      height: '100%',
-      width: toRem(10),
-      zIndex: 1,
-    },
-  ],
+  base: [beside, { width: toRem(10), height: '100%' }],
   variants: {
     position: {
-      Left: {
-        left: 0,
-        background: `linear-gradient(to right,${color.Surface.Container} , rgba(116,116,116,0))`,
-      },
-      Right: {
-        right: 0,
-        background: `linear-gradient(to left,${color.Surface.Container} , rgba(116,116,116,0))`,
-      },
+      Left: { left: 0, background: fade('right') },
+      Right: { right: 0, background: fade('left') },
     },
   },
 });
+
+/** Scrolls the strip on. It reaches a quarter over the end. */
 export const UrlPreviewHolderBtn = recipe({
-  base: [
-    DefaultReset,
-    {
-      position: 'absolute',
-      zIndex: 1,
-    },
-  ],
+  base: beside,
   variants: {
     position: {
-      Left: {
-        left: 0,
-        transform: 'translateX(-25%)',
-      },
-      Right: {
-        right: 0,
-        transform: 'translateX(25%)',
-      },
+      Left: { left: 0, transform: 'translateX(-25%)' },
+      Right: { right: 0, transform: 'translateX(25%)' },
     },
   },
 });

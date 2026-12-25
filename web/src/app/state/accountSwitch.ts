@@ -11,7 +11,16 @@ import {
   getHomeRoomPath,
   joinPathComponent,
 } from '../pages/pathUtils';
-import { HOME_PATH, HOME_ROOM_PATH, SPACE_ROOM_PATH } from '../pages/paths';
+import {
+  EXPLORE_PATH,
+  HOME_INVITES_PATH,
+  HOME_NEW_CHAT_PATH,
+  HOME_NOTIFICATIONS_PATH,
+  HOME_PATH,
+  HOME_ROOM_PATH,
+  HOME_SEARCH_PATH,
+  SPACE_ROOM_PATH,
+} from '../pages/paths';
 import { getOrphanParents } from '../utils/room';
 import { Rooms, aliasOrRoomId, roomIdForAlias, roomToParentsOf } from './rooms';
 
@@ -77,6 +86,15 @@ export type AccountView = {
 const joined = (room: RoomSummary | undefined): room is RoomSummary =>
   !!room && room.membership === 'joined';
 
+/** A part of an address as it reads; as it is written where it was typed wrong. */
+export const safeDecode = (value: string): string => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
 /** The room an address names by ID or alias, among the account's rooms. */
 const roomOfIdOrAlias = (rooms: Rooms, idOrAlias: string): string | undefined =>
   idOrAlias.startsWith('#') ? roomIdForAlias(rooms, idOrAlias) : idOrAlias;
@@ -117,12 +135,21 @@ const lastPathInSpace = (view: AccountView, spaceId: string, spacePath: string) 
   if (!roomIdOrAlias || ['lobby', 'search'].includes(roomIdOrAlias)) {
     return joinPathComponent(saved);
   }
-  const roomId = roomOfIdOrAlias(view.rooms, decodeURIComponent(roomIdOrAlias));
+  const roomId = roomOfIdOrAlias(view.rooms, safeDecode(roomIdOrAlias));
   if (!roomId || !joined(view.rooms.get(roomId))) return undefined;
   // The space itself, as its timeline in developer tools.
   if (roomId !== spaceId && !descendantsOf(view.spaces, spaceId).has(roomId)) return undefined;
   return joinPathComponent(saved);
 };
+
+/** The pages of Home that are no room. */
+const HOME_PAGES = [
+  HOME_SEARCH_PATH,
+  HOME_NOTIFICATIONS_PATH,
+  HOME_INVITES_PATH,
+  HOME_NEW_CHAT_PATH,
+  EXPLORE_PATH,
+];
 
 /**
  * The address Home had last in the account, when what it names is still
@@ -130,12 +157,13 @@ const lastPathInSpace = (view: AccountView, spaceId: string, spacePath: string) 
  */
 const lastPathInHome = (view: AccountView): string | undefined => {
   const saved = view.savedPath('home');
-  if (!saved || !saved.pathname.startsWith(HOME_PATH)) return undefined;
-  const roomIdOrAlias = matchPath(HOME_ROOM_PATH, saved.pathname)?.params.roomIdOrAlias;
-  if (!roomIdOrAlias || ['join', 'search'].includes(roomIdOrAlias)) {
-    return joinPathComponent(saved);
-  }
-  const roomId = roomOfIdOrAlias(view.rooms, decodeURIComponent(roomIdOrAlias));
+  if (!saved) return undefined;
+  const { pathname } = saved;
+  if (HOME_PAGES.some((page) => pathname.startsWith(page))) return joinPathComponent(saved);
+  if (!pathname.startsWith(HOME_PATH)) return undefined;
+  const roomIdOrAlias = matchPath(HOME_ROOM_PATH, pathname)?.params.roomIdOrAlias;
+  if (!roomIdOrAlias) return joinPathComponent(saved);
+  const roomId = roomOfIdOrAlias(view.rooms, safeDecode(roomIdOrAlias));
   return roomId && joined(view.rooms.get(roomId)) ? joinPathComponent(saved) : undefined;
 };
 
@@ -242,14 +270,6 @@ export const endPendingSwitch = (seq: number, shown: boolean): void => {
 /** Drops whatever switch is pending: a newer one takes its place. */
 export const dropPendingSwitch = (): void => {
   if (pendingSwitch) endPendingSwitch(pendingSwitch.seq, false);
-};
-
-export const safeDecode = (value: string): string => {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 };
 
 /** Whether two client addresses are the same, whatever their percent-encoding. */

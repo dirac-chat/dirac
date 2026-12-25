@@ -1,145 +1,131 @@
-import React, { Suspense, useEffect, useLayoutEffect, useMemo } from 'react';
+import React, { ReactNode, useEffect, useLayoutEffect, useState } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { OverlayContainerProvider, PopOutContainerProvider, TooltipContainerProvider } from 'folds';
 import { RouterProvider } from 'react-router-dom';
-import { QueryClientProvider } from '@tanstack/react-query';
-
-const ReactQueryDevtools = import.meta.env.DEV
-  ? React.lazy(() =>
-      import('@tanstack/react-query-devtools').then((m) => ({ default: m.ReactQueryDevtools }))
-    )
-  : null;
-
-import { ClientConfigLoader } from '../components/ClientConfigLoader';
-import { ClientConfig, ClientConfigProvider, clientDisplayName } from '../hooks/useClientConfig';
-import { BackendLoadError, ConfigConfigError, ConfigConfigLoading } from './ConfigConfig';
-import { BridgeStatus } from './client/SyncStatus';
-import { BelowTopBanner } from '../components/TopBanner';
-import { BackendLoader } from '../components/BackendLoader';
-import { AppBackend } from '../state/backend';
-import { FeatureCheck } from './FeatureCheck';
-import { createRouter } from './Router';
-import { ScreenSize, ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
-import { useCompositionEndTracking } from '../hooks/useComposingCheck';
-import { BrowserHttpsQuestion } from '../components/BrowserHttpsQuestion';
-import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
+import { type AppBackend } from '../state/backend';
 import { AppQuestions } from '../components/app-question';
-import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
+import { BackendLoader } from '../components/BackendLoader';
+import { BrowserHttpsQuestion } from '../components/BrowserHttpsQuestion';
+import { ClientConfigLoader } from '../components/ClientConfigLoader';
+import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
+import { FeatureErrorBoundary } from '../components/error-boundary';
 import { PWAInstallRenderer } from '../components/pwa-install';
-import { mobileOrTablet } from '../utils/user-agent';
+import { BelowTopBanner } from '../components/TopBanner';
+import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
+import {
+  type ClientConfig,
+  ClientConfigProvider,
+  clientDisplayName,
+} from '../hooks/useClientConfig';
+import { useCompositionEndTracking } from '../hooks/useComposingCheck';
+import { ScreenSizeProvider, useScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
+import { captureNoticeAtStart } from '../notifications/noticeAtStart';
+import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
+import { forgetGoneAccounts } from '../state/goneAccounts';
 import { linkSettings } from '../state/preferences/link';
 import { queryClient } from '../state/queryClient';
-import { clearRoomInputDrafts } from '../state/room/roomInputDrafts';
+import { BackendLoadError, ConfigConfigError, ConfigConfigLoading } from './ConfigConfig';
+import { FeatureCheck } from './FeatureCheck';
+import { createRouter } from './Router';
+import { captureSsoReturn } from './auth/ssoReturn';
+import { BridgeStatus } from './client/SyncStatus';
 
-function ClientDisplayNameSync({ clientConfig }: { clientConfig: ClientConfig }) {
-  const displayName = clientDisplayName(clientConfig);
-
-  useEffect(() => {
-    document.title = displayName;
-  }, [displayName]);
-
-  return null;
-}
-
-type AppRouterProps = {
-  clientConfig: ClientConfig;
-  screenSize: ScreenSize;
-  backend: AppBackend;
-};
-function AppRouter({ clientConfig, screenSize, backend }: AppRouterProps) {
-  const router = useMemo(
-    () => createRouter(clientConfig, screenSize, backend),
-    [clientConfig, screenSize, backend]
-  );
+/** The pages, once the backend runs. */
+function Pages({ config, backend }: { config: ClientConfig; backend: AppBackend }) {
+  const screenSize = useScreenSizeContext();
+  // Made once: at another width the same pages stay as they are.
+  const [router] = useState(() => {
+    // What the address holds for the start alone is out of it before the
+    // router keeps it.
+    captureSsoReturn(config.hashRouter);
+    captureNoticeAtStart();
+    return createRouter(config, screenSize, backend);
+  });
   useEffect(() => () => router.dispose(), [router]);
-  useEffect(() => {
-    const store = getDefaultStore();
-    const accountIds = () => new Set(backend.accounts.all().map(({ account }) => account));
-    let known = accountIds();
-    return backend.accounts.subscribe(() => {
-      const current = accountIds();
-      known.forEach((account) => {
-        if (!current.has(account)) clearRoomInputDrafts(store, account);
-      });
-      known = current;
-    });
-  }, [backend]);
-  // Before anything is painted: the settings know the accounts from the start.
+
   useLayoutEffect(() => linkSettings(backend), [backend]);
-  return <RouterProvider router={router} />;
-}
-
-function App() {
-  const screenSize = useScreenSize();
-  useCompositionEndTracking();
-
-  const portalContainer = document.getElementById('portalContainer') ?? undefined;
+  useEffect(() => forgetGoneAccounts(backend), [backend]);
 
   return (
-    <TooltipContainerProvider value={portalContainer}>
-      <PopOutContainerProvider value={portalContainer}>
-        <OverlayContainerProvider value={portalContainer}>
-          <ScreenSizeProvider value={screenSize}>
-            {/* The app's updates are asked about whatever else can start. */}
-            <AppQuestions />
-            <FeatureCheck>
-              <ClientConfigLoader
-                fallback={() => <ConfigConfigLoading />}
-                error={(err, retry, ignore) => (
-                  <ConfigConfigError error={err} retry={retry} ignore={ignore} />
-                )}
-              >
-                {(clientConfig) => (
-                  <ClientConfigProvider value={clientConfig}>
-                    <ClientDisplayNameSync clientConfig={clientConfig} />
-                    <QueryClientProvider client={queryClient}>
-                      {/* Explicitly the default store: several non-component
-                          call sites (useTypingStatusUpdater's connection gate,
-                          useImageCompression's cancelUploadFor) reach atoms via
-                          getDefaultStore(), and a store-less Provider would
-                          give components a different, private store. */}
-                      <JotaiProvider store={getDefaultStore()}>
-                        <DesktopExternalLinkManager />
-                        <BrowserHttpsQuestion />
-                        {/* Device-level, not session-level: the network is
-                            metered or not regardless of who is logged in, so
-                            the binder sits above the router with the other
-                            app-wide managers and seeds the atom once. */}
-                        <MeteredConnectionBinder />
-                        <PWAInstallRenderer />
-                        <BridgeStatus />
-                        <BelowTopBanner>
-                          <BackendLoader
-                            fallback={(wait) => <ConfigConfigLoading wait={wait} />}
-                            error={(err, retry) => <BackendLoadError error={err} retry={retry} />}
-                          >
-                            {(backend) => (
-                              <AppRouter
-                                clientConfig={clientConfig}
-                                screenSize={screenSize}
-                                backend={backend}
-                              />
-                            )}
-                          </BackendLoader>
-                        </BelowTopBanner>
-                      </JotaiProvider>
-                      {/* Devtools only load in dev; also hide the floating
-                          panel on phones/tablets where it just covers the UI. */}
-                      {import.meta.env.DEV && ReactQueryDevtools && !mobileOrTablet() && (
-                        <Suspense fallback={null}>
-                          <ReactQueryDevtools initialIsOpen={false} />
-                        </Suspense>
-                      )}
-                    </QueryClientProvider>
-                  </ClientConfigProvider>
-                )}
-              </ClientConfigLoader>
-            </FeatureCheck>
-          </ScreenSizeProvider>
-        </OverlayContainerProvider>
+    <>
+      <FeatureErrorBoundary label="Search">
+        <OldSearchIndex />
+      </FeatureErrorBoundary>
+      <RouterProvider router={router} />
+    </>
+  );
+}
+
+/** What the window does whatever it shows. */
+function WindowFeatures() {
+  useCompositionEndTracking();
+  return (
+    <>
+      <MeteredConnectionBinder />
+      <DesktopExternalLinkManager />
+      <BrowserHttpsQuestion />
+      <PWAInstallRenderer />
+    </>
+  );
+}
+
+/** Where dialogs, menus and tooltips are drawn: beside the page. */
+function Surfaces({ children }: { children: ReactNode }) {
+  const place = document.getElementById('portalContainer') ?? undefined;
+  return (
+    <TooltipContainerProvider value={place}>
+      <PopOutContainerProvider value={place}>
+        <OverlayContainerProvider value={place}>{children}</OverlayContainerProvider>
       </PopOutContainerProvider>
     </TooltipContainerProvider>
   );
 }
 
-export default App;
+function Configured({ config }: { config: ClientConfig }) {
+  const name = clientDisplayName(config);
+  useEffect(() => {
+    document.title = name;
+  }, [name]);
+  return (
+    <ClientConfigProvider value={config}>
+      <FeatureErrorBoundary label="Window">
+        <WindowFeatures />
+      </FeatureErrorBoundary>
+      <BackendLoader
+        fallback={(wait) => <ConfigConfigLoading wait={wait} />}
+        error={(error, retry) => <BackendLoadError error={error} retry={retry} />}
+      >
+        {(backend) => <Pages config={config} backend={backend} />}
+      </BackendLoader>
+    </ClientConfigProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <Surfaces>
+      <ScreenSizeProvider value={useScreenSize()}>
+        {/* The app's updates are asked about whatever else can start. */}
+        <AppQuestions />
+        <QueryClientProvider client={queryClient}>
+          <JotaiProvider store={getDefaultStore()}>
+            <BridgeStatus />
+            <BelowTopBanner>
+              <FeatureCheck>
+                <ClientConfigLoader
+                  fallback={() => <ConfigConfigLoading />}
+                  error={(error, retry, ignore) => (
+                    <ConfigConfigError error={error} retry={retry} ignore={ignore} />
+                  )}
+                >
+                  {(config) => <Configured config={config} />}
+                </ClientConfigLoader>
+              </FeatureCheck>
+            </BelowTopBanner>
+          </JotaiProvider>
+        </QueryClientProvider>
+      </ScreenSizeProvider>
+    </Surfaces>
+  );
+}

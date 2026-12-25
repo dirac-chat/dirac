@@ -163,6 +163,8 @@ type GroupProps = {
   /** The user toggled the group in this session: it slides. */
   animate: boolean;
   onToggle: (account: string) => void;
+  /** It is known where its spaces stand. */
+  known: boolean;
   head: (ref: RefObject<HTMLButtonElement | null>) => ReactNode;
   /** The spaces pinned to stay while collapsed (`useRailPins`). */
   pins: ReadonlySet<string>;
@@ -198,6 +200,7 @@ function AccountGroup({
   collapsed,
   animate,
   onToggle,
+  known,
   head,
   pins,
   kept,
@@ -212,7 +215,9 @@ function AccountGroup({
   // Once on the screen, what changes by itself (a mention that comes or is
   // read) slides as the user's own toggle does; the first render does not.
   const [settled, setSettled] = useState(false);
-  useEffect(() => setSettled(true), []);
+  useEffect(() => {
+    if (known) setSettled(true);
+  }, [known]);
   const sliding = animate || settled;
   const standIns = useStandIns(kept);
   const railGroup = useMemo(
@@ -288,10 +293,11 @@ const useAccountCounts = (account: string) => {
   const rooms = useStreamItems('rooms', {}, account);
   const spaces = useStreamItems('spaces', {}, account);
   const { content, known } = useSpacesArrangement(account);
-  return useMemo(
+  const counts = useMemo(
     () => accountOverview(rooms, spaces, content, known),
     [rooms, spaces, content, known]
   );
+  return { counts, known };
 };
 
 /** Kept while equal, so the group's slots do not change for a new list. */
@@ -309,7 +315,7 @@ const useKeptSpaces = (
 type ListedGroupProps = {
   /** Its own "+" below its spaces; a phone's rail has one for all at its end. */
   withAdd: boolean;
-} & Omit<GroupProps, 'head' | 'children' | 'active' | 'pins' | 'kept' | 'togglePin'> & {
+} & Omit<GroupProps, 'head' | 'children' | 'active' | 'known' | 'pins' | 'kept' | 'togglePin'> & {
     /** Opens the Reorder Accounts sheet; absent with one account. */
     onReorderAccounts?: () => void;
   };
@@ -332,7 +338,7 @@ function PendingSpaceInvite() {
 function OpenAccountGroup({ scrollRef, onReorderAccounts, withAdd, ...props }: OpenGroupProps) {
   const { summary, collapsed } = props;
   const selectedSpace = useSelectedSpace();
-  const counts = useAccountCounts(summary.account);
+  const { counts, known } = useAccountCounts(summary.account);
   const switchTo = useSwitchAccount();
   const { pins, togglePin } = useRailPins(summary.account);
   const kept = useKeptSpaces(counts, pins, selectedSpace);
@@ -342,6 +348,7 @@ function OpenAccountGroup({ scrollRef, onReorderAccounts, withAdd, ...props }: O
       pins={pins}
       kept={kept}
       togglePin={togglePin}
+      known={known}
       active
       head={(ref) => (
         <>
@@ -486,6 +493,7 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
       pins={pins}
       kept={kept}
       togglePin={togglePin}
+      known={known}
       active={false}
       head={(ref) => (
         <>

@@ -398,8 +398,75 @@ await mainViewSuite((check) => {
     await view.sees(view.row('Trail Notes'));
     await view.world('type', TRAIL, [ADA]);
     await view.sees(typing);
+    const told = () => view.row('Trail Notes').getAttribute('aria-description');
+    await eventually(told, 'Someone is typing', 'a screen reader is told');
     await view.world('type', TRAIL, []);
     await typing.waitFor({ state: 'detached' });
+    await eventually(told, null, 'and no longer');
+  });
+
+  check('pinned rooms that are refused say so, and can be tried again', {}, async (view) => {
+    const { page } = view;
+    const { mouse } = page;
+    const tellsAndRetries = async (words) => {
+      await page.getByRole('status').filter({ hasText: words }).waitFor();
+      // The menu stays, to try again there too.
+      await page.keyboard.press('Escape');
+      await view.world('allow', 'account.arrange');
+      const retry = page.getByRole('button', { name: 'Retry' });
+      await retry.click();
+      await retry.waitFor({ state: 'detached' });
+    };
+    const rest = (...people) => ['PEOPLE', ...people, ...HOME.slice(HOME.indexOf('ROOMS'))];
+
+    await view.world('refuse', 'account.arrange', 'Not now');
+    await view.actOn('Dov Ashby', 'Pin Room');
+    await tellsAndRetries('Could not pin the room.');
+    await away(view);
+    await lists(view, [...PAGES, 'PINNED', 'Dov Ashby', ...rest('Ada Quill')]);
+    await view.actOn('Ada Quill', 'Pin Room');
+    await away(view);
+    const ofPinned = async () => (await view.listed()).slice(PAGES.length + 1, PAGES.length + 3);
+    await eventually(ofPinned, ['Dov Ashby', 'Ada Quill'], 'both pinned');
+
+    await view.world('refuse', 'account.arrange', 'Not now');
+    const from = await view.row('Ada Quill').boundingBox();
+    const to = await view.row('Dov Ashby').boundingBox();
+    const x = from.x - 16;
+    await mouse.move(x, from.y + from.height / 2);
+    await mouse.down();
+    await mouse.move(x, from.y + from.height / 2 - 8, { steps: 3 });
+    await page.waitForTimeout(100);
+    await mouse.move(x, to.y + 6, { steps: 6 });
+    await page.waitForTimeout(200);
+    await mouse.up();
+    await page.getByText('Could not move the pinned room.').first().waitFor();
+    await eventually(ofPinned, ['Dov Ashby', 'Ada Quill'], 'the order stays');
+    await tellsAndRetries('Could not move the pinned room.');
+    await away(view);
+    await eventually(ofPinned, ['Ada Quill', 'Dov Ashby'], 'moved after all');
+
+    await view.world('refuse', 'account.arrange', 'Not now');
+    await view.actOn('Dov Ashby', 'Unpin Room');
+    await tellsAndRetries('Could not unpin the room.');
+    await away(view);
+    await lists(view, [...PAGES, 'PINNED', 'Ada Quill', ...rest('Dov Ashby')]);
+  });
+
+  check('a screen reader hears what a row only draws', {}, async (view) => {
+    const { page, over } = view;
+    const list = page.getByTestId('home-room-list');
+    await lists(view, HOME);
+    assert.equal(await list.getByRole('banner').count(), 0, 'no section is the head of the page');
+    assert.equal(await view.row('Attic').getAttribute('aria-description'), null);
+    await view.actOn('Attic', 'Notifications');
+    await over.getByRole('menuitemcheckbox', { name: 'Mute this room' }).click();
+    await page.keyboard.press('Escape');
+    await eventually(
+      () => view.row('Attic').getAttribute('aria-description'),
+      'Notifications: Muted',
+      'muted'
+    );
   });
 
   check('the threads of the open room are listed under the rooms', {}, async (view) => {

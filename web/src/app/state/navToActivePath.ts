@@ -1,104 +1,72 @@
 import { WritableAtom, atom } from 'jotai';
-import { Path, parsePath } from 'react-router-dom';
+import { Path, createPath, parsePath } from 'react-router-dom';
 import { toCurrentAppPath } from '../pages/pathCompat';
 import {
   atomWithLocalStorage,
-  getLocalStorageItem,
+  readStored,
   setLocalStorageItem,
 } from './utils/atomWithLocalStorage';
 
-const NAV_TO_ACTIVE_PATH = 'navToActivePath';
-
-const getStoreKey = (userId: string): string => `${NAV_TO_ACTIVE_PATH}${userId}`;
-
+/** The address last open in each list: Home's under `home`, a space's under its ID. */
 type NavToActivePath = Map<string, Path>;
 
-const isPath = (path: unknown): path is Path =>
-  !!path && typeof (path as Path).pathname === 'string';
-
-const currentPath = (path: Path): Path => {
-  const written = `${path.pathname}${path.search ?? ''}${path.hash ?? ''}`;
-  const current = toCurrentAppPath(written);
-  if (current === written) return path;
-  const { pathname = '/', search = '', hash = '' } = parsePath(current);
-  return { pathname, search, hash };
-};
-
-/**
- * The saved addresses as the app uses them now. Direct Messages and the Inbox
- * are part of Home: their entries lead to Home's places, a Direct entry
- * stands in for Home's when Home has none, and neither is kept apart, so the
- * old Direct tile opens Home as it is now.
- */
-export const currentNavToActivePath = (saved: Record<string, unknown>): NavToActivePath => {
-  const entries = new Map<string, Path>();
-  Object.entries(saved).forEach(([navId, path]) => {
-    if (isPath(path)) entries.set(navId, currentPath(path));
-  });
-  const direct = entries.get('direct');
-  if (direct && !entries.has('home')) entries.set('home', direct);
-  entries.delete('direct');
-  entries.delete('inbox');
-  return entries;
-};
-
-type NavToActivePathAction =
-  | {
-      type: 'PUT';
-      navId: string;
-      path: Path;
-    }
-  | {
-      type: 'DELETE';
-      navId: string;
-    };
+type NavToActivePathAction = { type: 'PUT'; navId: string; path: Path };
 
 export type NavToActivePathAtom = WritableAtom<NavToActivePath, [NavToActivePathAction], undefined>;
 
-export const makeNavToActivePathAtom = (userId: string): NavToActivePathAtom => {
-  const storeKey = getStoreKey(userId);
+const storeKey = (userId: string): string => `navToActivePath${userId}`;
 
-  const baseNavToActivePathAtom = atomWithLocalStorage<NavToActivePath>(
-    storeKey,
-    (key) => {
-      const obj: Record<string, unknown> = getLocalStorageItem(key, {});
-      return currentNavToActivePath(obj ?? {});
-    },
-    (key, value) => {
-      const obj: Record<string, Path> = Object.fromEntries(value);
-      setLocalStorageItem(key, obj);
-    }
-  );
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
 
-  const navToActivePathAtom = atom<NavToActivePath, [NavToActivePathAction], undefined>(
-    (get) => get(baseNavToActivePathAtom),
-    (get, set, action) => {
-      if (action.type === 'DELETE') {
-        const next = new Map(get(baseNavToActivePathAtom));
-        next.delete(action.navId);
-        set(baseNavToActivePathAtom, next);
-        return;
-      }
-      if (action.type === 'PUT') {
-        const next = new Map(get(baseNavToActivePathAtom));
-        next.set(action.navId, action.path);
-        set(baseNavToActivePathAtom, next);
-      }
-    }
-  );
-
-  return navToActivePathAtom;
-};
-
-export const clearNavToActivePathStore = (userId: string) => {
-  localStorage.removeItem(getStoreKey(userId));
+/** An address as it was stored, an old one as the app has it now. */
+const currentPath = (stored: unknown): Path | undefined => {
+  if (!isObject(stored) || typeof stored.pathname !== 'string') return undefined;
+  const { pathname, search, hash } = stored;
+  const path = createPath({
+    pathname,
+    search: typeof search === 'string' ? search : '',
+    hash: typeof hash === 'string' ? hash : '',
+  });
+  return { pathname: '/', search: '', hash: '', ...parsePath(toCurrentAppPath(path)) };
 };
 
 /**
- * The address an account last had open under a space or nav section, read
- * from what its own client stored: for an account that is not the open one.
+ * The stored addresses as the lists there are now have them. Direct and Inbox
+ * are parts of Home: Direct's stands in where Home has none.
  */
-export const readNavToActivePath = (userId: string, navId: string): Path | undefined => {
-  const obj: Record<string, unknown> = getLocalStorageItem(getStoreKey(userId), {});
-  return currentNavToActivePath(obj ?? {}).get(navId);
+export const currentNavToActivePath = (stored: unknown): NavToActivePath => {
+  const paths: NavToActivePath = new Map();
+  if (!isObject(stored)) return paths;
+  Object.entries(stored).forEach(([navId, value]) => {
+    const path = navId === 'direct' || navId === 'inbox' ? undefined : currentPath(value);
+    if (path) paths.set(navId, path);
+  });
+  const fromDirect = currentPath(stored.direct);
+  if (fromDirect && !paths.has('home')) paths.set('home', fromDirect);
+  return paths;
 };
+
+const readPaths = (key: string): NavToActivePath => currentNavToActivePath(readStored(key)?.value);
+
+/** The address of an account that need not be the open one. */
+export const readNavToActivePath = (userId: string, navId: string): Path | undefined =>
+  readPaths(storeKey(userId)).get(navId);
+
+export const makeNavToActivePathAtom = (userId: string): NavToActivePathAtom => {
+  const pathsAtom = atomWithLocalStorage<NavToActivePath>(
+    storeKey(userId),
+    readPaths,
+    (key, paths) => setLocalStorageItem(key, Object.fromEntries(paths))
+  );
+  return atom<NavToActivePath, [NavToActivePathAction], undefined>(
+    (get) => get(pathsAtom),
+    (get, set, { navId, path }) => {
+      const { pathname, search, hash } = path;
+      set(pathsAtom, new Map(get(pathsAtom)).set(navId, { pathname, search, hash }));
+    }
+  );
+};
+
+export const clearNavToActivePathStore = (userId: string): void =>
+  localStorage.removeItem(storeKey(userId));

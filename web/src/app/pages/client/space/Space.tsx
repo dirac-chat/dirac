@@ -1,677 +1,298 @@
-import React, {
-  MouseEventHandler,
-  forwardRef,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import { useAtom, useAtomValue } from 'jotai';
-import {
-  Avatar,
-  Box,
-  Button,
-  Icon,
-  IconButton,
-  Icons,
-  Line,
-  Menu,
-  MenuItem,
-  RectCords,
-  Spinner,
-  Text,
-  color,
-  config,
-  toRem,
-} from 'folds';
-import { useVirtualizer } from '@tanstack/react-virtual';
-import { FocusTrap } from 'focus-trap-react';
-import {
-  drawerAwareAllowOutsideClick,
-  drawerAwareClickOutsideDeactivates,
-} from '../../../components/drawer/focusTrap';
-import { mDirectAtom } from '../../../state/mDirectList';
-import {
-  NavCategory,
-  NavCategoryHeader,
-  NavItem,
-  NavItemContent,
-  NavLink,
-} from '../../../components/nav';
-import { BrowseRoomsIcon } from '../../../features/space-rooms/BrowseRoomsIcon';
-import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
-import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
-import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
-import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
-import {
-  useSpaceLobbySelected,
-  useSpaceSearchSelected,
-} from '../../../hooks/router/useSelectedSpace';
-import { VirtualTile, withHeldRows } from '../../../components/virtualizer';
-import {
-  PinnedRoomsCategory,
-  RoomNavCategoryButton,
-  RoomNavItem,
-  RoomThreadsCategory,
-} from '../../../features/room-nav';
-import { makeNavCategoryId } from '../../../state/closedNavCategories';
-import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
-import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
-import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
-import { allRoomsAtom } from '../../../state/room-list/roomList';
+import React, { useCallback, useMemo, useState } from 'react';
+import { Button, Icon, Icons, Line, Spinner, Text, color, config } from 'folds';
+import { useAtomValue } from 'jotai';
+import { useCommand } from '../../../../backend/hooks';
+import type { RoomSummary } from '../../../../backend/protocol.gen';
 import { FindRoomBar } from '../../../components/find-room-bar/FindRoomBar';
-import { PageNav, PageNavContent, PageNavHeader } from '../../../components/page';
-import { useRecursiveChildScope, useSpaceChildren } from '../../../state/hooks/roomSelectors';
-import { roomToParentsAtom } from '../../../state/room/roomToParents';
-import { useRoomsUnread } from '../../../state/hooks/unread';
-import { UseStateProvider } from '../../../components/UseStateProvider';
 import { LeavePrompt } from '../../../components/leave-prompt';
-import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
-import { stopPropagation } from '../../../utils/keyboard';
+import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
+import { NavCategory, NavMenuButton, NavMenuGroup, NavMenuItem } from '../../../components/nav';
+import { PageNav, PageNavHeader } from '../../../components/page';
+import { InvitePeople } from '../../../features/invite-people';
+import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
+import { ListEntry, RoomList, RoomListSection } from '../../../features/room-nav';
+import { BrowseRoomsIcon } from '../../../features/space-rooms/BrowseRoomsIcon';
+import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { useCopyRoomLink } from '../../../hooks/useCopyRoomLink';
+import { usePinnedRoomIds } from '../../../hooks/usePinnedRooms';
+import { useRememberPlace } from '../../../hooks/useRememberPlace';
+import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
+import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
+import { useRoomList, useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import {
   getRoomNotificationMode,
-  shouldShowRoomWhenSectionCollapsed,
-  shouldHideRoomActivityOutsideRoom,
   useRoomsNotificationPreferencesContext,
 } from '../../../hooks/useRoomsNotificationPreferences';
-import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
-import { ContainerColor } from '../../../styles/ContainerColor.css';
-import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { BreakWord } from '../../../styles/Text.css';
-import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
-import { PopOut } from '../../../components/popout';
-import { useCommand } from '../../../../backend/hooks';
-import { useCopyRoomLink } from '../../../hooks/useCopyRoomLink';
-import { useListOrigins } from '../../../hooks/useListOrigins';
-import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
-import { useOpenSettings } from '../../../features/preferences/useSettingsPlace';
-import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useJoinedSpaceHierarchy, useSpaceId } from '../../../hooks/useSpaceRooms';
-import { aliasOrRoomId } from '../../../state/rooms';
+import { navCategoryId } from '../../../state/closedNavCategories';
+import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
+import { useRecursiveChildScope, useSpaceChildren } from '../../../state/hooks/roomSelectors';
+import { useRoomsUnread } from '../../../state/hooks/unread';
 import { useSetting } from '../../../state/preferences';
-import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
-import { InvitePeople } from '../../../features/invite-people';
+import { allRoomsAtom } from '../../../state/room-list/roomList';
+import { roomToParentsAtom } from '../../../state/room/roomToParents';
+import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
+import { aliasOrRoomId, byActivity, isChatRoom } from '../../../state/rooms';
+import { ContainerColor } from '../../../styles/ContainerColor.css';
+import { BreakWord } from '../../../styles/Text.css';
+import { JoinRule } from '../../../../types/matrix/room';
+import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
+import { Home } from '../home';
 
-type SpaceMenuProps = {
-  spaceId: string;
-  requestClose: () => void;
-};
-const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, requestClose }, ref) => {
+function SpaceMenu({ spaceId, close }: { spaceId: string; close: () => void }) {
   const rooms = useRooms();
-  const roomToParents = useAtomValue(roomToParentsAtom);
-  const [developerTools] = useSetting('developerTools');
-  const permissions = useOwnPermissions(useRoomDetails(spaceId));
-  const canInvite = permissions.action('invite');
   const { navigateRoom } = useRoomNavigate();
-  const [invitePrompt, setInvitePrompt] = useState(false);
-
-  const allChild = useSpaceChildren(
+  const [developerTools] = useSetting('developerTools');
+  const roomIds = useSpaceChildren(
     allRoomsAtom,
     spaceId,
-    useRecursiveChildScope(rooms, roomToParents)
+    useRecursiveChildScope(rooms, useAtomValue(roomToParentsAtom))
   );
-  const unread = useRoomsUnread(allChild, roomToUnreadAtom);
-
-  const openSettings = useOpenSettings();
-  const handleOpenSettings = () => {
-    openSettings({ room: spaceId });
-    requestClose();
-  };
-
+  const unread = useRoomsUnread(roomIds, roomToUnreadAtom);
+  const canInvite = useOwnPermissions(useRoomDetails(spaceId)).action('invite');
   const copyLink = useCopyRoomLink('space');
-  const handleCopyLink = () => {
-    copyLink(spaceId);
-    requestClose();
-  };
-
-  const handleInvite = () => {
-    setInvitePrompt(true);
-  };
-
-  const handleOpenTimeline = () => {
-    navigateRoom(spaceId);
-    requestClose();
-  };
-
-  return (
-    <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
-      <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-        {invitePrompt && (
-          <InvitePeople roomId={spaceId} requestClose={() => setInvitePrompt(false)} />
-        )}
-        <MarkAsReadMenuItem
-          roomIds={allChild}
-          requestClose={requestClose}
-          size="300"
-          radii="300"
-          disabled={!unread}
-        />
-      </Box>
-      <Line variant="Surface" size="300" />
-      <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-        <MenuItem
-          onClick={handleInvite}
-          variant="Primary"
-          fill="None"
-          size="300"
-          after={<Icon size="100" src={Icons.UserPlus} />}
-          radii="300"
-          aria-pressed={invitePrompt}
-          disabled={!canInvite}
-        >
-          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-            Invite
-          </Text>
-        </MenuItem>
-        <MenuItem
-          onClick={handleCopyLink}
-          size="300"
-          after={<Icon size="100" src={Icons.Link} />}
-          radii="300"
-        >
-          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-            Copy Link
-          </Text>
-        </MenuItem>
-        <MenuItem
-          onClick={handleOpenSettings}
-          size="300"
-          after={<Icon size="100" src={Icons.Setting} />}
-          radii="300"
-        >
-          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-            Space Settings
-          </Text>
-        </MenuItem>
-        {developerTools && (
-          <MenuItem
-            onClick={handleOpenTimeline}
-            size="300"
-            after={<Icon size="100" src={Icons.Terminal} />}
-            radii="300"
-          >
-            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Event Timeline
-            </Text>
-          </MenuItem>
-        )}
-      </Box>
-      <Line variant="Surface" size="300" />
-      <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-        <UseStateProvider initial={false}>
-          {(promptLeave, setPromptLeave) => (
-            <>
-              <MenuItem
-                onClick={() => setPromptLeave(true)}
-                variant="Critical"
-                fill="None"
-                size="300"
-                after={<Icon size="100" src={Icons.ArrowGoLeft} />}
-                radii="300"
-                aria-pressed={promptLeave}
-              >
-                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-                  Leave Space
-                </Text>
-              </MenuItem>
-              {promptLeave && (
-                <LeavePrompt
-                  roomId={spaceId}
-                  onDone={requestClose}
-                  onCancel={() => setPromptLeave(false)}
-                />
-              )}
-            </>
-          )}
-        </UseStateProvider>
-      </Box>
-    </Menu>
-  );
-});
-
-function SpaceHeader() {
-  const spaceId = useSpaceId();
-  const space = useRoomSummary(spaceId);
-  const [menu, setMenu] = useState<{ spaceId: string; anchor: RectCords }>();
-  const menuAnchor = menu?.spaceId === spaceId ? menu.anchor : undefined;
-  if (menu && !menuAnchor) setMenu(undefined);
-  const closeMenu = () => setMenu(undefined);
-
-  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    const cords = evt.currentTarget.getBoundingClientRect();
-    setMenu(menuAnchor ? undefined : { spaceId, anchor: cords });
+  const openSettings = useOpenSettings();
+  const [asked, setAsked] = useState<'invite' | 'leave'>();
+  const thenClose = (act: () => void) => () => {
+    act();
+    close();
   };
 
   return (
     <>
-      <PageNavHeader outlined={false}>
-        <Box alignItems="Center" grow="Yes" gap="300">
-          <Box grow="Yes" alignItems="Center" gap="100">
-            <Text size="H4" truncate>
-              {space?.name || spaceId}
-            </Text>
-            {space?.joinRule !== 'public' && <Icon src={Icons.Lock} size="50" />}
-          </Box>
-          <Box shrink="No">
-            <IconButton
-              aria-pressed={!!menuAnchor}
-              aria-label="Space options"
-              variant="Background"
-              onClick={handleOpenMenu}
-            >
-              <Icon src={Icons.VerticalDots} size="200" />
-            </IconButton>
-          </Box>
-        </Box>
-      </PageNavHeader>
-      <FindRoomBar />
-      {menuAnchor && (
-        <PopOut
-          anchor={menuAnchor}
-          position="Bottom"
-          align="End"
-          offset={6}
-          content={
-            <FocusTrap
-              focusTrapOptions={{
-                initialFocus: false,
-                returnFocusOnDeactivate: false,
-                onDeactivate: closeMenu,
-                clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                allowOutsideClick: drawerAwareAllowOutsideClick,
-                isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                escapeDeactivates: stopPropagation,
-              }}
-            >
-              <SpaceMenu spaceId={spaceId} requestClose={closeMenu} />
-            </FocusTrap>
-          }
+      <NavMenuGroup>
+        <MarkAsReadMenuItem
+          roomIds={roomIds}
+          requestClose={close}
+          size="300"
+          radii="300"
+          disabled={!unread}
         />
+      </NavMenuGroup>
+      <Line variant="Surface" size="300" />
+      <NavMenuGroup>
+        <NavMenuItem
+          icon={Icons.UserPlus}
+          variant="Primary"
+          fill="None"
+          aria-pressed={asked === 'invite'}
+          disabled={!canInvite}
+          onClick={() => setAsked('invite')}
+        >
+          Invite
+        </NavMenuItem>
+        <NavMenuItem icon={Icons.Link} onClick={thenClose(() => copyLink(spaceId))}>
+          Copy Link
+        </NavMenuItem>
+        <NavMenuItem
+          icon={Icons.Setting}
+          onClick={thenClose(() => openSettings({ room: spaceId }))}
+        >
+          Space Settings
+        </NavMenuItem>
+        {developerTools && (
+          <NavMenuItem icon={Icons.Terminal} onClick={thenClose(() => navigateRoom(spaceId))}>
+            Event Timeline
+          </NavMenuItem>
+        )}
+      </NavMenuGroup>
+      <Line variant="Surface" size="300" />
+      <NavMenuGroup>
+        <NavMenuItem
+          icon={Icons.ArrowGoLeft}
+          variant="Critical"
+          fill="None"
+          aria-pressed={asked === 'leave'}
+          onClick={() => setAsked('leave')}
+        >
+          Leave Space
+        </NavMenuItem>
+      </NavMenuGroup>
+      {asked === 'invite' && (
+        <InvitePeople roomId={spaceId} requestClose={() => setAsked(undefined)} />
+      )}
+      {asked === 'leave' && (
+        <LeavePrompt roomId={spaceId} onDone={close} onCancel={() => setAsked(undefined)} />
       )}
     </>
   );
 }
 
-type SpaceTombstoneProps = { roomId: string; replacementRoomId: string };
-export function SpaceTombstone({ roomId, replacementRoomId }: SpaceTombstoneProps) {
+/** Tells that another space has taken the place of this one, and leads there. */
+function SpaceUpgraded({ spaceId, successor }: { spaceId: string; successor: string }) {
   const command = useCommand();
   const { navigateSpace } = useRoomNavigate();
-  const replacement = useRoomSummary(replacementRoomId);
-
-  const [joinState, handleJoin] = useAsyncCallback(
+  const known = useRoomSummary(successor);
+  const [state, join] = useAsyncCallback(
     useCallback(async () => {
-      // The servers of the old space are the best guess for reaching the new one.
-      const via = await command('room.via', { roomId }).catch(() => []);
-      return command('room.join', { idOrAlias: replacementRoomId, via });
-    }, [command, roomId, replacementRoomId])
+      // The servers of the old space are the ones that know the new one.
+      const via = await command('room.via', { roomId: spaceId }).catch(() => [] as string[]);
+      return command('room.join', { idOrAlias: successor, via });
+    }, [command, spaceId, successor])
   );
-  const joined = replacement?.membership === 'joined' || joinState.status === AsyncStatus.Success;
+  const joining = state.status === AsyncStatus.Loading;
+  const joined = known?.membership === 'joined' || state.status === AsyncStatus.Success;
 
   return (
-    <Box
-      style={{
-        padding: config.space.S200,
-        borderRadius: config.radii.R400,
-        borderWidth: config.borderWidth.B300,
-      }}
+    <div
       className={ContainerColor({ variant: 'Surface' })}
-      direction="Column"
-      gap="300"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: config.space.S300,
+        padding: config.space.S200,
+        borderWidth: config.borderWidth.B300,
+        borderRadius: config.radii.R400,
+      }}
     >
-      <Box direction="Column" grow="Yes" gap="100">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: config.space.S100 }}>
         <Text size="L400">Space Upgraded</Text>
         <Text size="T200">This space has been replaced and is no longer active.</Text>
-        {joinState.status === AsyncStatus.Error && (
-          <Text className={BreakWord} style={{ color: color.Critical.Main }} size="T200">
-            {(joinState.error as Error | undefined)?.message ?? 'Failed to join replacement space!'}
+        {state.status === AsyncStatus.Error && (
+          <Text size="T200" className={BreakWord} style={{ color: color.Critical.Main }}>
+            {(state.error as Error | undefined)?.message ?? 'Failed to join replacement space!'}
           </Text>
         )}
-      </Box>
-      <Box direction="Column" shrink="No">
-        {joined ? (
-          <Button
-            onClick={() => navigateSpace(replacementRoomId)}
-            size="300"
-            variant="Success"
-            fill="Solid"
-            radii="300"
-          >
-            <Text size="B300">Open New Space</Text>
-          </Button>
-        ) : (
-          <Button
-            onClick={handleJoin}
-            size="300"
-            variant="Primary"
-            fill="Solid"
-            radii="300"
-            before={
-              joinState.status === AsyncStatus.Loading && (
-                <Spinner size="100" variant="Primary" fill="Solid" />
-              )
-            }
-            disabled={joinState.status === AsyncStatus.Loading}
-          >
-            <Text size="B300">Join New Space</Text>
-          </Button>
-        )}
-      </Box>
-    </Box>
+      </div>
+      <Button
+        type="button"
+        size="300"
+        radii="300"
+        variant={joined ? 'Success' : 'Primary'}
+        fill="Solid"
+        disabled={joining}
+        before={joining && <Spinner size="100" variant="Primary" fill="Solid" />}
+        onClick={() => {
+          if (joined) navigateSpace(successor);
+          else join().catch(() => undefined);
+        }}
+      >
+        <Text size="B300">{joined ? 'Open New Space' : 'Join New Space'}</Text>
+      </Button>
+    </div>
   );
 }
 
-export function Space() {
+/**
+ * The rooms of the space and of all spaces in it, those pinned and those muted
+ * taken out into sections of their own. They have the order the space gives
+ * them, or while their section is closed, that of who wrote last.
+ */
+const useSpaceSections = (spaceId: string) => {
   const rooms = useRooms();
-  const spaceId = useSpaceId();
-  const space = useRoomSummary(spaceId);
-  useNavToActivePathMapper(spaceId);
-  const spaceIdOrAlias = aliasOrRoomId(rooms, spaceId);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const mDirects = useAtomValue(mDirectAtom);
-  const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const notificationPreferences = useRoomsNotificationPreferencesContext();
-
-  const selectedRoomId = useSelectedRoom();
-  const selectedThreadId = useSelectedThread();
-  const lobbySelected = useSpaceLobbySelected(spaceIdOrAlias);
-  const searchSelected = useSpaceSearchSelected(spaceIdOrAlias);
-  const pinnedRoomIds = usePinnedRoomIds();
-  const pinnedRooms = usePinnedRooms();
-
-  const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
-
-  const sortByActivity = useCallback(
-    (sId: string) => closedCategories.has(makeNavCategoryId(spaceId, sId)),
-    [closedCategories, spaceId]
-  );
-  const allSpaceHierarchy = useJoinedSpaceHierarchy(
+  // Names and the last messages change in place, and with them the order.
+  const all = useRoomList();
+  const pinned = usePinnedRoomIds();
+  const preferences = useRoomsNotificationPreferencesContext();
+  const closed = useAtomValue(useClosedNavCategoriesAtom());
+  const items = useJoinedSpaceHierarchy(
     spaceId,
     useCallback(() => false, []),
-    sortByActivity
+    useCallback(() => false, [])
   );
-  const visibleHierarchy = useJoinedSpaceHierarchy(
-    spaceId,
-    useCallback(
-      (parentId, roomId) => {
-        const mode = getRoomNotificationMode(notificationPreferences, roomId);
-        if (shouldHideRoomActivityOutsideRoom(mode)) {
-          return true;
-        }
-        if (!closedCategories.has(makeNavCategoryId(spaceId, parentId))) {
-          return false;
-        }
-        const showRoom =
-          shouldShowRoomWhenSectionCollapsed(roomToUnread.get(roomId)) || roomId === selectedRoomId;
-        if (showRoom) return false;
-        return true;
-      },
-      [spaceId, closedCategories, roomToUnread, selectedRoomId, notificationPreferences]
-    ),
-    sortByActivity
-  );
-  const pinnedCategoryId = makeNavCategoryId(spaceId, 'pinned');
-  const spaceRoomIds = useMemo(() => {
-    const roomIds = allSpaceHierarchy.reduce<string[]>((acc, item) => {
-      if (item.space) return acc;
-      acc.push(item.roomId);
-      return acc;
-    }, []);
 
-    return new Set(roomIds);
-  }, [allSpaceHierarchy]);
-  const pinnedSpaceRooms = useMemo(
-    () => pinnedRoomIds.filter((roomId) => spaceRoomIds.has(roomId)),
-    [pinnedRoomIds, spaceRoomIds]
-  );
-  const visiblePinnedRooms = useMemo(() => {
-    if (closedCategories.has(pinnedCategoryId)) {
-      return pinnedSpaceRooms.filter(
-        (roomId) =>
-          roomId === selectedRoomId || shouldShowRoomWhenSectionCollapsed(roomToUnread.get(roomId))
-      );
+  return useMemo(() => {
+    // A room can be in several of the spaces.
+    const inSpace = new Set(items.flatMap(({ roomId, space }) => (space ? [] : [roomId])));
+    const pinnedRooms = all.length > 0 ? pinned.filter((roomId) => inSpace.has(roomId)) : [];
+    const onTop = new Set(pinnedRooms);
+
+    const sections: RoomListSection[] = [];
+    items.forEach(({ roomId, space }) => {
+      if (space) {
+        const name = roomId === spaceId ? 'Rooms' : rooms.get(roomId)?.name ?? roomId;
+        const id = navCategoryId(spaceId, roomId);
+        sections.push({ id, name, roomIds: [], apart: sections.length > 0 });
+      } else if (!onTop.has(roomId)) sections[sections.length - 1]?.roomIds.push(roomId);
+    });
+    sections
+      .filter(({ id }) => closed.has(id))
+      .forEach(({ roomIds }) => roomIds.sort(byActivity(rooms)));
+
+    const isMuted = (roomId: string) => getRoomNotificationMode(preferences, roomId) === 'muted';
+    const muted = new Set(sections.flatMap(({ roomIds }) => roomIds.filter(isMuted)));
+    const heard = sections.map((section) => ({
+      ...section,
+      roomIds: section.roomIds.filter((roomId) => !muted.has(roomId)),
+    }));
+    if (muted.size > 0) {
+      const id = navCategoryId(spaceId, 'muted');
+      heard.push({ id, name: 'Muted', roomIds: [...muted], quiet: true });
     }
-    return pinnedSpaceRooms;
-  }, [closedCategories, pinnedCategoryId, pinnedSpaceRooms, selectedRoomId, roomToUnread]);
-  const visibleUnpinnedHierarchy = useMemo(
-    () => visibleHierarchy.filter((item) => item.space || !pinnedRooms.has(item.roomId)),
-    [visibleHierarchy, pinnedRooms]
-  );
-  const mutedCategoryId = makeNavCategoryId(spaceId, 'muted');
-  const mutedRooms = useMemo(() => {
-    const roomIds = allSpaceHierarchy.reduce<string[]>((acc, item) => {
-      if (item.space) return acc;
-      if (pinnedRooms.has(item.roomId)) return acc;
-      if (
-        shouldHideRoomActivityOutsideRoom(
-          getRoomNotificationMode(notificationPreferences, item.roomId)
-        )
-      ) {
-        acc.push(item.roomId);
-      }
-      return acc;
-    }, []);
+    return { pinned: pinnedRooms, sections: heard };
+  }, [spaceId, rooms, all, pinned, preferences, closed, items]);
+};
 
-    return Array.from(new Set(roomIds));
-  }, [allSpaceHierarchy, notificationPreferences, pinnedRooms]);
-  const visibleMutedRooms = useMemo(() => {
-    if (closedCategories.has(mutedCategoryId)) {
-      return mutedRooms.filter((roomId) => roomId === selectedRoomId);
-    }
-    return mutedRooms;
-  }, [closedCategories, mutedCategoryId, mutedRooms, selectedRoomId]);
-
-  const roomListRef = useRef<HTMLDivElement>(null);
-  const mutedListRef = useRef<HTMLDivElement>(null);
-  const [roomsOrigin, mutedOrigin] = useListOrigins(scrollRef, [roomListRef, mutedListRef]);
-  // By room and section, a room being in several: a row that moves keeps its
-  // focus and its menu, and none gets those of another.
-  const keyAt = (index: number) => {
-    const { parentId, roomId } = visibleUnpinnedHierarchy[index];
-    return `${parentId ?? ''}|${roomId}`;
-  };
-  const mutedKeyAt = (index: number) => visibleMutedRooms[index];
-  const virtualizer = useVirtualizer({
-    count: visibleUnpinnedHierarchy.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => 38,
-    overscan: 10,
-    scrollMargin: roomsOrigin,
-    getItemKey: keyAt,
-    rangeExtractor: withHeldRows(roomListRef, keyAt),
-  });
-  const mutedVirtualizer = useVirtualizer({
-    count: visibleMutedRooms.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => 38,
-    overscan: 10,
-    scrollMargin: mutedOrigin,
-    getItemKey: mutedKeyAt,
-    rangeExtractor: withHeldRows(mutedListRef, mutedKeyAt),
-  });
-  const tileTop = (start: number, origin: number) => ({ top: start - origin });
-
-  useLayoutEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [spaceId]);
-
-  const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
-    closedCategories.has(categoryId)
-  );
-
-  const getToLink = (roomId: string) =>
-    getSpaceRoomPath(spaceIdOrAlias, aliasOrRoomId(rooms, roomId));
-  const { openThread } = useRoomThreadNavigation();
-  const threadCategoryId = makeNavCategoryId(spaceId, 'threads');
-  const selectedRoom = selectedRoomId ? rooms.get(selectedRoomId) : undefined;
-  const threadRoomId = selectedRoom && !selectedRoom.isSpace ? selectedRoom.roomId : undefined;
+function SpaceList({ space }: { space: RoomSummary }) {
+  const { roomId: spaceId } = space;
+  const rooms = useRooms();
+  const { pinned, sections } = useSpaceSections(spaceId);
+  const spaceIdOrAlias = aliasOrRoomId(rooms, spaceId);
+  useRememberPlace(spaceId);
 
   return (
     <PageNav>
-      <SpaceHeader />
-      <PageNavContent scrollRef={scrollRef} data-testid="space-room-list">
-        <Box key={spaceId} direction="Column" gap="300">
-          {space?.tombstoned && space.successor && (
-            <SpaceTombstone roomId={spaceId} replacementRoomId={space.successor} />
-          )}
-          <NavCategory>
-            <NavItem variant="Background" radii="400" aria-selected={lobbySelected}>
-              <NavLink to={getSpaceLobbyPath(spaceIdOrAlias)}>
-                <NavItemContent>
-                  <Box as="span" grow="Yes" alignItems="Center" gap="200">
-                    <Avatar size="200" radii="400">
-                      <Icon src={BrowseRoomsIcon} size="100" filled={lobbySelected} />
-                    </Avatar>
-                    <Box as="span" grow="Yes">
-                      <Text as="span" size="Inherit" truncate>
-                        Browse Rooms
-                      </Text>
-                    </Box>
-                  </Box>
-                </NavItemContent>
-              </NavLink>
-            </NavItem>
-            <NavItem variant="Background" radii="400" aria-selected={searchSelected}>
-              <NavLink to={getSpaceSearchPath(spaceIdOrAlias)}>
-                <NavItemContent>
-                  <Box as="span" grow="Yes" alignItems="Center" gap="200">
-                    <Avatar size="200" radii="400">
-                      <Icon src={Icons.MessageSearch} size="100" filled={searchSelected} />
-                    </Avatar>
-                    <Box as="span" grow="Yes">
-                      <Text as="span" size="Inherit" truncate>
-                        Message Search
-                      </Text>
-                    </Box>
-                  </Box>
-                </NavItemContent>
-              </NavLink>
-            </NavItem>
-          </NavCategory>
-          <PinnedRoomsCategory
-            roomIds={pinnedSpaceRooms}
-            visibleRoomIds={visiblePinnedRooms}
-            selectedRoomId={selectedRoomId ?? undefined}
-            categoryId={pinnedCategoryId}
-            closed={closedCategories.has(pinnedCategoryId)}
-            onCategoryClick={handleCategoryClick}
-            scrollRef={scrollRef}
-            getLinkPath={getToLink}
-            getNotificationMode={(roomId) =>
-              getRoomNotificationMode(notificationPreferences, roomId)
-            }
-            showAvatar={(roomId) => mDirects.has(roomId)}
-            direct={(roomId) => mDirects.has(roomId)}
+      <PageNavHeader outlined={false}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: config.space.S100,
+            flexGrow: 1,
+            minWidth: 0,
+            marginRight: config.space.S300,
+          }}
+        >
+          <Text size="H4" truncate>
+            {space.name || spaceId}
+          </Text>
+          {space.joinRule !== JoinRule.Public && <Icon src={Icons.Lock} size="50" />}
+        </div>
+        <NavMenuButton
+          label="Space options"
+          icon={Icons.VerticalDots}
+          width={160}
+          menu={(close) => <SpaceMenu spaceId={spaceId} close={close} />}
+        />
+      </PageNavHeader>
+      <FindRoomBar />
+      <RoomList
+        data-testid="space-room-list"
+        listId={spaceId}
+        pinnedRoomIds={pinned}
+        sections={sections}
+        linkPathOf={(roomId) => getSpaceRoomPath(spaceIdOrAlias, aliasOrRoomId(rooms, roomId))}
+        hasThreadsOf={(roomId) => isChatRoom(rooms.get(roomId))}
+      >
+        {space.tombstoned && space.successor && (
+          <SpaceUpgraded spaceId={spaceId} successor={space.successor} />
+        )}
+        <NavCategory>
+          <ListEntry
+            to={getSpaceLobbyPath(spaceIdOrAlias)}
+            icon={BrowseRoomsIcon}
+            name="Browse Rooms"
           />
-          <NavCategory
-            ref={roomListRef}
-            style={{
-              height: virtualizer.getTotalSize(),
-              position: 'relative',
-            }}
-          >
-            {virtualizer.getVirtualItems().map((vItem) => {
-              const item = visibleUnpinnedHierarchy[vItem.index];
-              if (!item) return null;
-              const { roomId } = item;
-
-              if (item.space) {
-                const categoryId = makeNavCategoryId(spaceId, roomId);
-
-                return (
-                  <VirtualTile
-                    virtualItem={vItem}
-                    key={vItem.key}
-                    ref={virtualizer.measureElement}
-                    style={tileTop(vItem.start, roomsOrigin)}
-                  >
-                    <div style={{ paddingTop: vItem.index === 0 ? undefined : config.space.S400 }}>
-                      <NavCategoryHeader>
-                        <RoomNavCategoryButton
-                          data-category-id={categoryId}
-                          onClick={handleCategoryClick}
-                          closed={closedCategories.has(categoryId)}
-                        >
-                          {roomId === spaceId ? 'Rooms' : rooms.get(roomId)?.name}
-                        </RoomNavCategoryButton>
-                      </NavCategoryHeader>
-                    </div>
-                  </VirtualTile>
-                );
-              }
-
-              return (
-                <VirtualTile
-                  virtualItem={vItem}
-                  key={vItem.key}
-                  ref={virtualizer.measureElement}
-                  style={tileTop(vItem.start, roomsOrigin)}
-                >
-                  <RoomNavItem
-                    roomId={roomId}
-                    selected={selectedRoomId === roomId}
-                    showAvatar={mDirects.has(roomId)}
-                    direct={mDirects.has(roomId)}
-                    linkPath={getToLink(roomId)}
-                    notificationMode={getRoomNotificationMode(notificationPreferences, roomId)}
-                  />
-                </VirtualTile>
-              );
-            })}
-          </NavCategory>
-          {mutedRooms.length > 0 && (
-            <NavCategory>
-              <NavCategoryHeader>
-                <RoomNavCategoryButton
-                  data-category-id={mutedCategoryId}
-                  onClick={handleCategoryClick}
-                  closed={closedCategories.has(mutedCategoryId)}
-                >
-                  Muted
-                </RoomNavCategoryButton>
-              </NavCategoryHeader>
-              <div
-                ref={mutedListRef}
-                style={{
-                  position: 'relative',
-                  height: mutedVirtualizer.getTotalSize(),
-                }}
-              >
-                {mutedVirtualizer.getVirtualItems().map((vItem) => {
-                  const roomId = visibleMutedRooms[vItem.index];
-
-                  return (
-                    <VirtualTile
-                      virtualItem={vItem}
-                      key={vItem.key}
-                      ref={mutedVirtualizer.measureElement}
-                      style={tileTop(vItem.start, mutedOrigin)}
-                    >
-                      <RoomNavItem
-                        roomId={roomId}
-                        selected={selectedRoomId === roomId}
-                        showAvatar={mDirects.has(roomId)}
-                        direct={mDirects.has(roomId)}
-                        linkPath={getToLink(roomId)}
-                        notificationMode={getRoomNotificationMode(notificationPreferences, roomId)}
-                      />
-                    </VirtualTile>
-                  );
-                })}
-              </div>
-            </NavCategory>
-          )}
-          <RoomThreadsCategory
-            roomId={threadRoomId}
-            selectedThreadId={selectedThreadId}
-            categoryId={threadCategoryId}
-            closed={closedCategories.has(threadCategoryId)}
-            onCategoryClick={handleCategoryClick}
-            onThreadClick={openThread}
+          <ListEntry
+            to={getSpaceSearchPath(spaceIdOrAlias)}
+            icon={Icons.MessageSearch}
+            name="Message Search"
           />
-        </Box>
-      </PageNavContent>
+        </NavCategory>
+      </RoomList>
     </PageNav>
   );
+}
+
+/** The list of the space that is open. Each space's starts at its top. */
+export function Space() {
+  const spaceId = useSpaceId();
+  const space = useRoomSummary(spaceId);
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+
+  // Left just now: the room that is open is on its way to another list. On a
+  // phone, where a page always lies over one, that is Home's until then.
+  if (space?.membership !== 'joined') return phone ? <Home /> : null;
+  return <SpaceList key={spaceId} space={space} />;
 }

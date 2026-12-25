@@ -40,8 +40,12 @@ export const startRealApp = async (
     return fetch(input, init);
   };
   exposeMockBackend(backend);
-  // Its settings follow the account.
-  if (!backend.fixture('settings', {})) keepSettings(backend, [backend.account]);
+  // The settings follow each account.
+  if (!backend.fixture('settings', {})) {
+    const listed = backend.fixture('accounts', {}, null)?.all() ?? [];
+    const ids = listed.map(({ account }) => account);
+    keepSettings(backend, [...new Set([backend.account, ...ids])]);
+  }
   playTransport({ connect: () => backend.connect(), claim });
   document.body.classList.add(configClass, varsClass);
 

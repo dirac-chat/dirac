@@ -70,6 +70,7 @@
       const devices = { microphone: true, camera: !query.get('intent').includes('voice') };
       const heard = [];
       const pressed = [];
+      const answers = [];
       let next = 1;
       const say = (action, data = {}) => {
         app.postMessage(
@@ -135,6 +136,8 @@
       };
 
       window.addEventListener('message', ({ data, source }) => {
+        if (source === app && data?.api === 'fromWidget' && data.response)
+          answers.push({ action: data.action, answer: data.response });
         if (source !== app || data?.api !== 'toWidget' || data.response) return;
         heard.push({ action: data.action, data: data.data });
         app.postMessage({ ...data, response: {} }, window.location.origin);
@@ -159,6 +162,8 @@
         heard,
         /** Which of the call's own buttons the app pressed. */
         pressed,
+        /** What the app answered to what the call said, in order. */
+        answers,
         say,
         report,
         leave,
@@ -178,6 +183,8 @@
 
       person('@ada:example.org');
       say('content_loaded');
+      // Its first word of the devices comes before it has looked for any.
+      say('io.element.device_mute', { audio_enabled: false, video_enabled: false });
       if (plan.joins) {
         if (fails) {
           say('io.element.join');

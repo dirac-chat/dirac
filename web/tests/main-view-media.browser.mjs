@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { crc32 } from 'node:zlib';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import {
   mediaServer,
@@ -220,6 +221,35 @@ await mainViewSuite((check) => {
     assert.match(await rowOf(view, 'long').innerText(), /1:00/, 'it says how long it is');
   });
 
+  check('only a picture on its way turns a spinner', { at }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    const names = Array.from({ length: 30 }, (_, index) => `tide-${index}`);
+    names.forEach((name) => server.has(name, picture(400, 300)));
+    const releases = names.map((name) => server.holds(name));
+    const apart = (name) => message(`of-${name}`, { msgtype: 'm.text', body: `Of ${name}` });
+    // All at once, so that the first of them never come on the screen.
+    await view.world(
+      'push',
+      '!harbor:example.org',
+      ...names.flatMap((name) => [
+        message(name, pictureContent(name, { w: 400, h: 300 })),
+        apart(name),
+      ])
+    );
+    /** Whether something turns in the row. */
+    const turns = (name) =>
+      rowOf(view, name).evaluate((row) =>
+        [...row.querySelectorAll('svg')].some((one) => one.getAnimations().length > 0)
+      );
+    await eventually(() => turns('tide-29'), true);
+    await rowOf(view, 'tide-0').waitFor({ state: 'attached' });
+    assert.doesNotMatch(server.asked.join(), /tide-0\b/, 'far above, it is not asked for');
+    assert.equal(await turns('tide-0'), false);
+    releases.forEach((release) => release());
+    await eventually(() => turns('tide-29'), false);
+  });
+
   check('while a picture loads, and when it does not come', { at, screen: tall }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);
@@ -324,6 +354,208 @@ await mainViewSuite((check) => {
     }
   );
 
+  check(
+    'loading by itself, turned off while the app is open',
+    { at, screen: tall },
+    async (view) => {
+      const { page } = view;
+      const server = await mediaServer(page);
+      await view.message(TIDES).waitFor();
+      const names = ['asked', 'came', 'short'];
+      const button = (name, label) =>
+        rowOf(view, name).getByRole('button', { name: label, exact: true });
+      /** Sets it as another window of the app does. */
+      const loads = (mediaAutoLoad) =>
+        page.evaluate(
+          (next) => {
+            const newValue = JSON.stringify({
+              ...JSON.parse(localStorage.getItem('settings')),
+              ...next,
+            });
+            localStorage.setItem('settings', newValue);
+            window.dispatchEvent(new StorageEvent('storage', { key: 'settings', newValue }));
+          },
+          { mediaAutoLoad }
+        );
+      server.has('asked', picture(400, 300));
+      server.has('came', picture(400, 300));
+      server.has('short', recordedFilm(), 'video/webm');
+      await loads('never');
+      await say(
+        view,
+        message('asked', pictureContent('asked', { w: 400, h: 300 })),
+        message('says', { msgtype: 'm.text', body: 'And' }),
+        message('came', pictureContent('came', { w: 400, h: 300 })),
+        message('short', film('short', { duration: 1000 }))
+      );
+      await button('asked', 'View').click();
+      await showsPictures(view, 'asked.png');
+      const before = await heights(view, names);
+      await loads('always');
+      await showsPictures(view, 'asked.png', 'came.png');
+      await rowOf(view, 'short').locator('video').waitFor();
+      await loads('never');
+      // What was asked for stays; the rest waits again.
+      await button('came', 'View').waitFor();
+      await button('short', 'Watch').waitFor();
+      await showsPictures(view, 'asked.png');
+      assert.deepEqual(await heights(view, names), before);
+    }
+  );
+
+  check('what is too large for the app says so', { at, screen: tall }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    // It says that it has more pixels than there is memory for.
+    const vast = picture(400, 300);
+    vast.writeUInt32BE(20_000, 16);
+    vast.writeUInt32BE(20_000, 20);
+    vast.writeUInt32BE(crc32(vast.subarray(12, 29)), 29);
+    server.has('vast', vast);
+    await say(view, message('vast', pictureContent('vast', { w: 400, h: 300 })));
+    const before = await heights(view, ['vast']);
+    const row = rowOf(view, 'vast');
+    await row.getByText('Too large to preview').waitFor();
+    assert.equal(await row.getByRole('button', { name: 'Retry', exact: true }).count(), 0);
+    assert.deepEqual(await heights(view, ['vast']), before);
+  });
+
+  check('a message that makes no sense stands for itself alone', { at }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    server.has('fine', picture(400, 300));
+    const odd = {
+      address: pictureContent('odd', {}, { url: undefined }),
+      key: pictureContent('odd', {}, { url: undefined, file: 'mxc://example.org/odd' }),
+      type: { ...film('odd'), info: { mimetype: 5 } },
+      sound: { msgtype: 'm.audio', body: ['a'], url: mxc('odd') },
+      file: { msgtype: 'm.file', body: 'odd', filename: 7, url: mxc('odd') },
+      place: { msgtype: 'm.location', body: 'The pier', geo_uri: 'somewhere' },
+      words: { msgtype: 'm.text', body: 5 },
+    };
+    await say(
+      view,
+      ...Object.entries(odd).map(([name, content]) => message(name, content)),
+      message('says', { msgtype: 'm.text', body: 'Seen all the same' }),
+      // What it says of itself may be odd too, and the picture still shows.
+      message('fine', { ...pictureContent('fine'), info: 'large' }),
+      message('and', { msgtype: 'm.text', body: 'And' }),
+      message('unnamed', pictureContent('fine', {}, { body: { a: 1 } }))
+    );
+    await view.message('Seen all the same').waitFor();
+    await showsPictures(view, 'fine.png', 'Image');
+    for (const name of Object.keys(odd))
+      assert.match(await rowOf(view, name).innerText(), /Broken message/, name);
+    assert.deepEqual(
+      server.asked.filter((one) => one.startsWith('odd')),
+      []
+    );
+  });
+
+  check('a small copy that is no picture gives way to the picture', { at }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    const words = Buffer.from('These are only words.');
+    server.has('whole', picture(400, 300), 'image/png', words);
+    await say(view, message('whole', pictureContent('whole', { w: 400, h: 300 })));
+    await showsPictures(view, 'whole.png');
+    assert.deepEqual(server.asked, ['whole 300x400', 'whole'], 'each once');
+  });
+
+  check('a drawing is a file, unless it comes with a picture of it', { at }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    server.has('small', picture(300, 300));
+    const svg = { mimetype: 'image/svg+xml', w: 300, h: 300, size: 2000 };
+    await say(
+      view,
+      message('plan', pictureContent('plan', svg)),
+      message('drawn', pictureContent('drawn', { ...svg, thumbnail_url: mxc('small') }))
+    );
+    await showsPictures(view, 'drawn.png');
+    const offered = rowOf(view, 'plan').getByRole('button', { name: 'Download (2.0 KB)' });
+    assert.equal(await offered.count(), 1);
+    assert.deepEqual(server.asked, ['small']);
+  });
+
+  check('a film or sound of a kind nobody plays is a file', { at }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    const odd = film('odd', { mimetype: 'video/x-matroska' });
+    await say(
+      view,
+      message('film', odd),
+      message('sound', { ...odd, msgtype: 'm.audio', info: { mimetype: 'audio/x-odd' } })
+    );
+    for (const [name, offered] of [
+      ['film', 'Download (20.0 KB)'],
+      ['sound', 'Download'],
+    ]) {
+      const row = rowOf(view, name);
+      await row.getByRole('button', { name: offered, exact: true }).waitFor();
+      assert.equal(await row.getByRole('button', { name: /Watch|Play/ }).count(), 0);
+    }
+    assert.deepEqual(server.asked, []);
+  });
+
+  check('a picture stays while its message comes again or changes', { at }, async (view) => {
+    const { page } = view;
+    const server = await mediaServer(page);
+    await view.message(TIDES).waitFor();
+    server.has('first', picture(400, 300));
+    server.has('second', picture(300, 300, [200, 30, 30]));
+    const content = pictureContent('first', { w: 400, h: 300 });
+    await say(view, message('first', content));
+    await showsPictures(view, 'first.png');
+    const change = (fields) =>
+      view.world('patch', '!harbor:example.org', '$first', message('first', fields));
+    /** The names under which the tile shows a picture, at every frame from now on. */
+    await rowOf(view, 'first').evaluate((row) => {
+      /** @type {string[]} */
+      const titles = [];
+      Object.assign(window, { titles });
+      const look = () => {
+        const title = row.querySelector('img[title]')?.getAttribute('title') ?? 'none';
+        if (titles.at(-1) !== title) titles.push(title);
+        window.requestAnimationFrame(look);
+      };
+      look();
+    });
+    await change({ ...content });
+    await page.waitForTimeout(200);
+    assert.deepEqual(server.asked, ['first 300x400'], 'not loaded again');
+    const release = server.holds('second');
+    await change({ ...content, body: 'second.png', url: mxc('second') });
+    await page.waitForTimeout(200);
+    release();
+    const tile = view.timeline.locator('img[title]');
+    await eventually(() => tile.evaluate((one) => one.naturalWidth), 300);
+    assert.deepEqual(await page.evaluate('window.titles'), ['first.png', 'second.png']);
+  });
+
+  check(
+    'a covered picture shows at the first press, also where media waits',
+    { at, settings: { mediaAutoLoad: 'never' } },
+    async (view) => {
+      const server = await mediaServer(view.page);
+      await view.message(TIDES).waitFor();
+      server.has('secret', picture(400, 300));
+      const spoiler = { 'page.codeberg.everypizza.msc4193.spoiler': true };
+      await say(view, message('secret', pictureContent('secret', { w: 400, h: 300 }, spoiler)));
+      const chip = rowOf(view, 'secret').getByRole('button', { name: 'Spoiler', exact: true });
+      await chip.waitFor();
+      assert.deepEqual(server.asked, []);
+      await chip.press('Enter');
+      await showsPictures(view, 'secret.png');
+      const tile = view.timeline.getByTitle('secret.png');
+      assert.equal(await tile.getAttribute('role'), 'button');
+      await tile.hover();
+      await rowOf(view, 'secret').getByRole('button', { name: 'Re-hide', exact: true }).click();
+      await chip.waitFor();
+      assert.equal(await tile.getAttribute('role'), null, 'it does not open under its cover');
+    }
+  );
+
   check('covered pictures: spoilers and what one hides oneself', { at }, async (view) => {
     const { page } = view;
     const server = await mediaServer(page);
@@ -419,8 +651,9 @@ await mainViewSuite((check) => {
     assert.equal(await over.getByRole('button', { name: 'Copied', exact: true }).count(), 0);
     await view.page.keyboard.press('Escape');
     await over.getByText('Low tide at six.').waitFor({ state: 'detached' });
-    // The focus goes back a moment after the file is closed, and would take the next key along.
-    await eventually(() => open('notes').evaluate((one) => one === document.activeElement), true);
+    // The focus goes back to what opened it, and only then on to the next button.
+    const hasFocus = (button) => button.evaluate((one) => one === document.activeElement);
+    await eventually(() => hasFocus(open('notes')), true);
     // Why nothing opened stands there whatever the pointer does, and a screen reader says it.
     await open('lost').press('Enter');
     const why = rowOf(view, 'lost').getByRole('status').getByText('Failed to load file!');

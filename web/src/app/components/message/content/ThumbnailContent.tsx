@@ -1,105 +1,37 @@
-import React, { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
-import { IThumbnailContent } from '../../../../types/matrix/common';
-import { isAppMediaUrl, receivedImage } from '../../../utils/media/receivedMedia';
-import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
+import React, { ReactNode, useMemo, useState } from 'react';
+import type { IThumbnailContent } from '../../../../types/matrix/common';
 import { useMediaClient } from '../../../hooks/useMediaClient';
-import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
+import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { usePictureTurn } from '../../../hooks/useNearViewport';
-import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
-import { imageDecodes, useObjectUrl } from '../../../utils/media/objectUrls';
+import type { PictureFile } from './pictureFiles';
+import { usePicture, useShownAddress } from './usePicture';
+import * as css from './style.css';
 
-export type ThumbnailContentProps = {
+type ThumbnailContentProps = {
   info: IThumbnailContent;
   renderImage: (src: string) => ReactNode;
-  renderLoading?: () => ReactNode;
 };
-export function ThumbnailContent({ info, renderImage, renderLoading }: ThumbnailContentProps) {
-  const mx = useMediaClient();
-  const shownUrls = useShownMediaUrls(mx);
-  const useAuthentication = useMediaAuthentication();
-  const thumbInfo = info.thumbnail_info;
-  const thumbMxcUrl = info.thumbnail_file?.url ?? info.thumbnail_url;
-  const encInfo = info.thumbnail_file;
-  const mimeType = thumbInfo?.mimetype ?? FALLBACK_MIMETYPE;
-  const encInfoKey = useMemo(() => (encInfo ? JSON.stringify(encInfo) : ''), [encInfo]);
-  const requestKey = `${thumbMxcUrl ?? ''}|${mimeType}|${
-    useAuthentication ? 'auth' : 'anon'
-  }|${encInfoKey}`;
-  // The thumbnail's bytes (the component holds their object URL while it
-  // shows them), or a plain address.
-  const [resolved, setResolved] = useState<{ key: string; src: Blob | string }>();
-  const [sentinel, setSentinel] = useState<HTMLSpanElement | null>(null);
-  const nearViewport = usePictureTurn(sentinel).load;
 
-  const [thumbSrcState, loadThumbSrc] = useAsyncCallback(
-    useCallback(async () => {
-      if (typeof thumbMxcUrl !== 'string') {
-        throw new Error('Failed to load thumbnail');
-      }
+/** The small picture a film came with. Without one, or if it does not come, nothing. */
+export function ThumbnailContent({ info, renderImage }: ThumbnailContentProps) {
+  const media = useShownMediaUrls(useMediaClient());
+  const [place, setPlace] = useState<HTMLDivElement | null>(null);
+  const { thumbnail_file: sealed, thumbnail_url: plain, thumbnail_info: about } = info;
 
-      const mediaUrl = mxcUrlToHttp(shownUrls, thumbMxcUrl, useAuthentication);
-      if (!mediaUrl) throw new Error('Invalid media URL');
-      if (encInfo) {
-        const fileContent = await downloadDecryptedMedia(
-          mediaUrl,
-          mimeType,
-          encInfo,
-          mx.getAccessToken()
-        );
-        const thumbnail = await receivedImage(fileContent);
-        await imageDecodes(thumbnail);
-        return thumbnail;
-      }
+  const files = useMemo((): PictureFile[] => {
+    const mxc: unknown = sealed?.url ?? plain;
+    const src = typeof mxc === 'string' ? media.mxcUrlToHttp(mxc) : null;
+    const mimeType = typeof about?.mimetype === 'string' ? about.mimetype : undefined;
+    return src ? [{ src, encInfo: sealed, mimeType, kind: 'own' }] : [];
+  }, [media, sealed, plain, about]);
 
-      if (useAuthentication || isAppMediaUrl(mediaUrl)) {
-        const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-        const thumbnail = await receivedImage(fileContent);
-        await imageDecodes(thumbnail);
-        return thumbnail;
-      }
-      return mediaUrl as Blob | string;
-    }, [mx, shownUrls, thumbMxcUrl, useAuthentication, mimeType, encInfo])
+  const { load, onScreen } = usePictureTurn(place);
+  const { drawn } = usePicture(files, { wanted: true, load, onScreen });
+  const src = useShownAddress(drawn);
+
+  return (
+    <div ref={setPlace} className={css.Layer}>
+      {src && renderImage(src)}
+    </div>
   );
-
-  useEffect(() => {
-    if (!thumbMxcUrl || !nearViewport) return;
-    if (resolved?.key === requestKey) return;
-    loadThumbSrc().catch(() => undefined);
-  }, [thumbMxcUrl, nearViewport, loadThumbSrc, requestKey, resolved?.key]);
-
-  useEffect(() => {
-    if (thumbSrcState.status !== AsyncStatus.Success) return;
-    setResolved((current) => {
-      if (current?.key === requestKey && current.src === thumbSrcState.data) return current;
-      return {
-        key: requestKey,
-        src: thumbSrcState.data,
-      };
-    });
-  }, [thumbSrcState, requestKey]);
-
-  const objectUrl = useObjectUrl(resolved?.src instanceof Blob ? resolved.src : undefined);
-  const shown = resolved?.src instanceof Blob ? objectUrl : resolved?.src;
-  if (shown && resolved?.key === requestKey) return renderImage(shown);
-
-  if (!nearViewport && thumbMxcUrl) {
-    return (
-      <span
-        ref={setSentinel}
-        aria-hidden
-        style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
-      />
-    );
-  }
-
-  const hasPrevious = !!resolved && resolved.key !== requestKey;
-  const inProgress =
-    thumbSrcState.status === AsyncStatus.Loading || thumbSrcState.status === AsyncStatus.Idle;
-
-  if (inProgress && renderLoading) return renderLoading();
-  if (hasPrevious && shown) return renderImage(shown);
-
-  return null;
 }

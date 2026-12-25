@@ -60,7 +60,7 @@ const measure = (): ViewportMeasure => ({
   width: window.innerWidth,
   height: measureViewport(),
   typing: !!document.activeElement?.matches(
-    'input, textarea, iframe, [contenteditable="true"], [contenteditable=""]'
+    'input:not([type="range"]), textarea, iframe, [contenteditable="true"], [contenteditable=""]'
   ),
 });
 

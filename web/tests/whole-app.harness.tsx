@@ -355,6 +355,12 @@ const api = {
       }
     );
   },
+  /** The message in this place says something else now, as after an edit. */
+  change(index: number, content: Record<string, JsonValue>) {
+    const item = timeline.items()[index];
+    if (item.kind !== 'event' || item.body.t !== 'message') return;
+    timeline.replace(item.id, { ...item, edited: true, body: { ...item.body, content } });
+  },
   /** The room's topic. */
   topic(topic: string) {
     const summary = { ...details.get().summary, topic };

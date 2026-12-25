@@ -44,6 +44,14 @@ test("Home's own saved place wins over a saved Direct one", () => {
   });
 });
 
+test('a place of Home that cannot be read leaves room for a saved Direct one', () => {
+  const direct = path(`/direct/${ROOM}/`);
+  const saved = currentNavToActivePath({ home: { pathname: null }, direct });
+  assert.deepEqual(Object.fromEntries(saved), { home: path(`/home/${ROOM}/`) });
+  assert.equal(currentNavToActivePath({ home: 'home', direct: null }).size, 0);
+  assert.equal(currentNavToActivePath(['home']).size, 0);
+});
+
 test('old addresses saved under Home are read as their Home places', () => {
   const saved = currentNavToActivePath({
     home: path('/inbox/'),

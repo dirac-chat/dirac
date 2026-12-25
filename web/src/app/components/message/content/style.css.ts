@@ -1,6 +1,7 @@
 import { style } from '@vanilla-extract/css';
-import { DefaultReset, config } from 'folds';
+import { DefaultReset, color, config } from 'folds';
 
+/** All of a tile, whatever is laid over it. Named by others: it has a click of its own. */
 export const RelativeBase = style([
   DefaultReset,
   {
@@ -10,54 +11,71 @@ export const RelativeBase = style([
   },
 ]);
 
-export const AbsoluteContainer = style([
+/** One of the layers of a tile, with what it holds in the middle. */
+export const Layer = style([
   DefaultReset,
   {
     position: 'absolute',
-    top: 0,
-    left: 0,
-    width: '100%',
-    height: '100%',
+    inset: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: config.space.S200,
   },
 ]);
 
-export const AbsoluteFooter = style([
+export const Blurred = style({
+  filter: 'blur(44px)',
+});
+
+/** The cover takes a press anywhere on it. */
+export const Cover = style({
+  cursor: 'pointer',
+});
+
+/** What is said in the lower corners, such as the size of a file. */
+export const Foot = style([
   DefaultReset,
   {
     position: 'absolute',
+    inset: `auto ${config.space.S100} ${config.space.S100}`,
+    display: 'flex',
+    gap: config.space.S200,
     pointerEvents: 'none',
-    bottom: config.space.S100,
-    left: config.space.S100,
-    right: config.space.S100,
   },
 ]);
 
-export const DeveloperSize = style([
+export const FootEnd = style({
+  marginLeft: 'auto',
+});
+
+const topCorner = style([
   DefaultReset,
   {
     position: 'absolute',
-    pointerEvents: 'none',
     top: config.space.S100,
     left: config.space.S100,
+    display: 'flex',
   },
 ]);
 
-// Hover-only hide control. Top-left so it never collides with the compacted
-// image group's options button (top-right, zIndex 3); the developer size badge
-// shares this corner but hides itself while hovered.
-export const HideCorner = style([
-  DefaultReset,
-  {
-    position: 'absolute',
-    top: config.space.S100,
-    left: config.space.S100,
-    zIndex: 1,
-  },
-]);
+/** The button that covers a picture again. */
+export const HideButton = style([topCorner, { zIndex: 1 }]);
 
-export const Blur = style([
-  DefaultReset,
-  {
-    filter: 'blur(44px)',
-  },
-]);
+/** What developers are told of the file shown; it makes way for the button. */
+export const FileShown = style([topCorner, { pointerEvents: 'none' }]);
+
+/** Stands in for a picture that moves until that can play, and lets the pointer through. */
+export const StillInFront = style({
+  position: 'absolute',
+  inset: 0,
+  width: '100%',
+  height: '100%',
+  objectFit: 'contain',
+  pointerEvents: 'none',
+});
+
+export const FileError = style({
+  color: color.Critical.Main,
+});

@@ -1,98 +1,162 @@
-import React from 'react';
-import { Box, color, Spinner, Text } from 'folds';
+import React, { useMemo } from 'react';
 import classNames from 'classnames';
-import { LiveChip } from './LiveChip';
-import * as css from './styles.css';
+import { useAtomValue } from 'jotai';
+import { Box, Chip, Icon, Icons, Spinner, Text, color } from 'folds';
 import { Announced } from '../../components/Announced';
-import { CallRoomName } from './CallRoomName';
-import { CallControl } from './CallControl';
-import { ContainerColor } from '../../styles/ContainerColor.css';
+import { RoomIcon } from '../../components/room-avatar';
 import { useRoomCall } from '../../hooks/useCall';
-import { ScreenSize, useScreenSize } from '../../hooks/useScreenSize';
-import { MemberGlance } from './MemberGlance';
+import { useCallError, useCallState } from '../../hooks/useCallEmbed';
+import { memberName, useMembersOf } from '../../hooks/useMembers';
+import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { useRoomSummary } from '../../hooks/useRooms';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import type { CallEmbed } from '../../plugins/call';
+import { useCallSpeakers } from '../../plugins/call/hooks';
+import { mDirectAtom } from '../../state/mDirectList';
+import { roomToParentsAtom } from '../../state/room/roomToParents';
+import { ContainerColor } from '../../styles/ContainerColor.css';
+import { getOrphanParents } from '../../utils/room';
+import { useCallMessage } from '../call/callButtons';
+import { CallControl } from './CallControl';
+import { LiveCount, PeoplePictures } from './CallPeople';
 import { StatusDivider } from './components';
-import { CallEmbed } from '../../plugins/call/CallEmbed';
-import { useCallAttempt, useCallErrorMessage, useCallJoined } from '../../hooks/useCallEmbed';
-import { useCallSpeakers } from '../../hooks/useCallSpeakers';
-import { MemberSpeaking } from './MemberSpeaking';
-import { callEntries, speakingUsers } from './entries';
+import { callEntries, speakingKeys, speakingUsers } from './entries';
+import { speakingText } from './speakingText';
+import * as css from './styles.css';
 
-type CallStatusProps = {
-  callEmbed: CallEmbed;
+/** What a room is called; its ID while nothing is known of it. */
+function RoomName({ roomId, as }: { roomId: string; as: 'b' | 'span' }) {
+  return React.createElement(as, null, useRoomSummary(roomId)?.name ?? roomId);
+}
+
+/** The space a press on the room's name opens it in; a direct chat is in none. */
+const useSpaceOf = (roomId: string): string | undefined => {
+  const parents = useAtomValue(roomToParentsAtom);
+  const direct = useAtomValue(mDirectAtom);
+  return direct.has(roomId) ? undefined : getOrphanParents(parents, roomId)[0];
 };
-export function CallStatus({ callEmbed }: CallStatusProps) {
+
+/** The room of the call; a press leads back to it. */
+function CallRoom({ roomId }: { roomId: string }) {
+  const { roomType, joinRule = 'restricted' } = useRoomSummary(roomId) ?? {};
+  const spaceId = useSpaceOf(roomId);
+  const { navigateRoom } = useRoomNavigate();
+  const icon = <RoomIcon roomType={roomType} joinRule={joinRule} filled size="200" />;
+  return (
+    <Chip
+      as="button"
+      type="button"
+      onClick={() => navigateRoom(roomId)}
+      before={icon}
+      radii="Pill"
+      variant="Background"
+    >
+      <Text truncate size="L400">
+        <RoomName as="span" roomId={roomId} />
+        {spaceId && (
+          <Text priority="300" size="T200" as="span">
+            {' • '}
+            <RoomName as="b" roomId={spaceId} />
+          </Text>
+        )}
+      </Text>
+    </Chip>
+  );
+}
+
+function SpeakingNames({ roomId, users }: { roomId: string; users: string[] }) {
+  const lookup = useMembersOf(roomId, users);
+  const names = users.map((userId) => memberName(lookup(userId), userId));
+  return (
+    <Box alignItems="Center" gap="100">
+      <Icon size="100" src={Icons.Mic} filled />
+      <Text size="T200" truncate>
+        {speakingText(names).map(({ text, who }, index) => {
+          // Two may have the same name: only its place tells one piece from another.
+          const key = `${index}`;
+          return who ? (
+            <b key={key}>{text}</b>
+          ) : (
+            <Text key={key} as="span" size="Inherit" priority="300">
+              {text}
+            </Text>
+          );
+        })}
+      </Text>
+    </Box>
+  );
+}
+
+/** The bar at the foot of the window during a call: who is in it, and its buttons. */
+export function CallStatus({ callEmbed }: { callEmbed: CallEmbed }) {
   const { roomId } = callEmbed;
+  const compact = useScreenSizeContext() === ScreenSize.Mobile;
+  const joined = useCallState(callEmbed, (embed) => embed.joined) ?? false;
+  const error = useCallError(callEmbed);
+  const { message, trying } = useCallMessage(callEmbed);
+  const call = useRoomCall(roomId);
+  const entries = useMemo(() => callEntries(call), [call]);
+  const speakers = useCallSpeakers(callEmbed, joined);
+  const users = Array.from(speakingUsers(entries, speakers));
 
-  const callMembers = callEntries(useRoomCall(roomId));
-  const screenSize = useScreenSize();
-  const callJoined = useCallJoined(callEmbed);
-  const callErrorMessage = useCallErrorMessage(callEmbed);
-  const retrying = useCallAttempt(roomId)?.phase === 'retrying';
-  const speakers = useCallSpeakers(callEmbed);
-  // Said by the same rule as the outlines: one device in the call.
-  const speakingNow = speakingUsers(callMembers, speakers);
-
-  const compact = screenSize === ScreenSize.Mobile;
-
-  const memberVisible = callJoined && !callErrorMessage && callMembers.length > 0;
-
+  const people = joined && !message && entries.length > 0;
+  const waiting = trying || (!message && !people);
+  const room = <CallRoom roomId={roomId} />;
   return (
     <Box
-      className={classNames(css.CallStatus, ContainerColor({ variant: 'Background' }))}
+      className={classNames(ContainerColor({ variant: 'Background' }), css.CallStatus)}
       shrink="No"
-      gap="400"
-      alignItems={compact ? undefined : 'Center'}
       direction={compact ? 'Column' : 'Row'}
+      alignItems={compact ? undefined : 'Center'}
+      gap="400"
     >
       <Box grow="Yes" alignItems="Center" gap="200">
-        {memberVisible && (
+        {people && (
           <Box shrink="No">
-            <LiveChip count={callMembers.length} roomId={roomId} members={callMembers} />
+            <LiveCount roomId={roomId} entries={entries} />
           </Box>
         )}
-        {!memberVisible && (!callErrorMessage || retrying) && (
-          <Spinner variant="Secondary" size="200" />
-        )}
+        {waiting && <Spinner size="200" variant="Secondary" />}
         <Announced>
-          {callErrorMessage && (
+          {message && (
             <Text
               as="span"
-              style={{ color: retrying ? color.Warning.Main : color.Critical.Main }}
               size="L400"
               truncate
+              style={{ color: trying ? color.Warning.Main : color.Critical.Main }}
             >
-              {callErrorMessage}
+              {message}
             </Text>
           )}
         </Announced>
-        <Box grow="Yes" alignItems="Center" gap="Inherit">
-          {!compact && (
+        <Box grow="Yes" alignItems="Center" gap="200">
+          {!compact && room}
+          {!compact && users.length > 0 && (
             <>
-              <CallRoomName roomId={roomId} />
-              {speakingNow.size > 0 && (
-                <>
-                  <StatusDivider />
-                  <span data-spacing-node />
-                  <MemberSpeaking roomId={roomId} speakers={speakingNow} />
-                </>
-              )}
+              <StatusDivider />
+              <span />
+              <SpeakingNames roomId={roomId} users={users} />
             </>
           )}
         </Box>
-        {memberVisible && (
+        {people && (
           <Box shrink="No">
-            <MemberGlance roomId={roomId} members={callMembers} speakers={speakers} />
+            <PeoplePictures
+              roomId={roomId}
+              entries={entries}
+              speaking={speakingKeys(entries, speakers)}
+            />
           </Box>
         )}
       </Box>
-      {memberVisible && !compact && <StatusDivider />}
-      <Box shrink="No" alignItems="Center" gap="Inherit">
-        {compact && (
-          <Box grow="Yes">
-            <CallRoomName roomId={roomId} />
-          </Box>
-        )}
-        <CallControl callJoined={callJoined} compact={compact} callEmbed={callEmbed} />
+      {people && !compact && <StatusDivider />}
+      <Box shrink="No" alignItems="Center" gap="400">
+        {compact && <Box grow="Yes">{room}</Box>}
+        <CallControl
+          callEmbed={callEmbed}
+          compact={compact}
+          running={joined && !trying && error === undefined}
+        />
       </Box>
     </Box>
   );

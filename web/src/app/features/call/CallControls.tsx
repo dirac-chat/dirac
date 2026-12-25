@@ -1,205 +1,115 @@
-import React, { MouseEventHandler, useCallback, useRef, useState } from 'react';
-import {
-  Box,
-  Button,
-  config,
-  Icon,
-  IconButton,
-  Icons,
-  Menu,
-  MenuItem,
-  RectCords,
-  Spinner,
-  Text,
-  toRem,
-} from 'folds';
-import { FocusTrap } from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
+import React from 'react';
+import { Box, Icon, IconButton, Icons, Line, MenuItem, Text } from 'folds';
+import { useAtom } from 'jotai';
 import { SequenceCard } from '../../components/sequence-card';
-import * as css from './styles.css';
-import {
-  ChatButton,
-  ControlDivider,
-  MicrophoneButton,
-  ScreenShareButton,
-  SoundButton,
-  VideoButton,
-} from './Controls';
-import { CallEmbed, useCallControlState } from '../../plugins/call';
-import { useResizeObserver } from '../../hooks/useResizeObserver';
-import { stopPropagation } from '../../utils/keyboard';
-import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { PopOut } from '../../components/popout';
+import type { CallEmbed } from '../../plugins/call';
+import { useCallControlState } from '../../plugins/call/hooks';
+import { callChatAtom } from '../../state/callEmbed';
+import { CallMenu } from './CallMenu';
+import { CallIconButton, EndButton, PictureButtons, SoundButtons } from './callButtons';
+import * as css from './call.css';
 
-type CallControlsProps = {
-  callEmbed: CallEmbed;
-};
-export function CallControls({ callEmbed }: CallControlsProps) {
-  const controlRef = useRef<HTMLDivElement>(null);
-  const [compact, setCompact] = useState(document.body.clientWidth < 500);
-
-  useResizeObserver(
-    useCallback(() => {
-      const element = controlRef.current;
-      if (!element) return;
-      setCompact(element.clientWidth < 500);
-    }, []),
-    useCallback(() => controlRef.current, [])
+/** Opens or closes the messages of the call's room beside the call. */
+export function CallChatButton() {
+  const [open, setOpen] = useAtom(callChatAtom);
+  return (
+    <CallIconButton
+      icon={Icons.Message}
+      label={open ? 'Close Chat' : 'Open Chat'}
+      filled={open}
+      variant={open ? 'Success' : 'Surface'}
+      onClick={() => setOpen(!open)}
+    />
   );
+}
 
-  const { microphone, video, sound, screenshare, spotlight, screenshareAvailable } =
-    useCallControlState(callEmbed.control);
-
-  const [cords, setCords] = useState<RectCords>();
-
-  const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    setCords(evt.currentTarget.getBoundingClientRect());
-  };
-
-  const handleSpotlightClick = () => {
-    callEmbed.control.toggleSpotlight();
-    setCords(undefined);
-  };
-
-  const handleReactionsClick = () => {
-    callEmbed.control.toggleReactions();
-    setCords(undefined);
-  };
-
-  const handleSettingsClick = () => {
-    callEmbed.control.toggleSettings();
-    setCords(undefined);
-  };
-
-  const [hangupState, hangup] = useAsyncCallback(
-    useCallback(() => callEmbed.hangup(), [callEmbed])
-  );
-  const exiting =
-    hangupState.status === AsyncStatus.Loading || hangupState.status === AsyncStatus.Success;
+/** What else Element Call can do. */
+function CallOptions({ callEmbed: { control } }: { callEmbed: CallEmbed }) {
+  // Element Call may change it by itself, also while the menu is open.
+  const { spotlight } = useCallControlState(control);
+  const options: [string, () => void][] = [
+    spotlight
+      ? ['Grid View', () => control.setLayout('grid')]
+      : ['Spotlight View', () => control.setLayout('spotlight')],
+    ['Reactions', () => control.openReactions()],
+    ['Settings', () => control.openSettings()],
+  ];
 
   return (
-    <Box
-      ref={controlRef}
-      className={css.CallControlContainer}
-      justifyContent="Center"
-      alignItems="Center"
+    <CallMenu
+      align="Center"
+      button={(open, press) => (
+        <IconButton
+          type="button"
+          aria-label="Call options"
+          aria-pressed={open}
+          onClick={press}
+          outlined
+          fill="Soft"
+          variant="Surface"
+          size="400"
+          radii="400"
+        >
+          <Icon src={Icons.VerticalDots} size="400" />
+        </IconButton>
+      )}
     >
+      {(close) =>
+        options.map(([name, act], index) => (
+          <MenuItem
+            // The first keeps its place, whichever of its two names it has.
+            key={index === 0 ? 'layout' : name}
+            type="button"
+            size="300"
+            radii="300"
+            variant="Surface"
+            onClick={() => {
+              act();
+              close();
+            }}
+          >
+            <Text truncate size="B300">
+              {name}
+            </Text>
+          </MenuItem>
+        ))
+      }
+    </CallMenu>
+  );
+}
+
+/** Buttons that belong together. */
+const group = (...buttons: React.ReactElement[]) => (
+  <Box shrink="No" gap="200" alignItems="Center">
+    {React.Children.toArray(buttons)}
+  </Box>
+);
+
+const divider = (
+  <Line className={css.WideLine} direction="Vertical" size="300" variant="SurfaceVariant" />
+);
+
+/** The strip of buttons under the screen of a running call. */
+export function CallControls({ callEmbed }: { callEmbed: CallEmbed }) {
+  return (
+    <Box className={css.Foot} alignItems="Center" justifyContent="Center">
       <SequenceCard
-        className={css.ControlCard}
+        className={css.Strip}
         variant="SurfaceVariant"
-        gap="400"
         radii="500"
-        alignItems="Center"
+        gap="400"
         justifyContent="SpaceBetween"
+        alignItems="Center"
       >
-        <Box alignItems="Center" gap="Inherit" grow="Yes" direction={compact ? 'Column' : 'Row'}>
-          <Box shrink="No" alignItems="Inherit" justifyContent="Inherit" gap="200">
-            <MicrophoneButton
-              enabled={microphone}
-              onToggle={() => callEmbed.control.toggleMicrophone()}
-            />
-            <SoundButton enabled={sound} onToggle={() => callEmbed.control.toggleSound()} />
-          </Box>
-          {!compact && <ControlDivider />}
-          <Box shrink="No" alignItems="Inherit" justifyContent="Inherit" gap="200">
-            <VideoButton enabled={video} onToggle={() => callEmbed.control.toggleVideo()} />
-            {screenshareAvailable && (
-              <ScreenShareButton
-                enabled={screenshare}
-                onToggle={() => callEmbed.control.toggleScreenshare()}
-              />
-            )}
-          </Box>
+        <Box className={css.StripHalf} gap="400" alignItems="Center">
+          {group(<SoundButtons callEmbed={callEmbed} />)}
+          {divider}
+          {group(<PictureButtons callEmbed={callEmbed} />)}
         </Box>
-        {!compact && <ControlDivider />}
-        <Box alignItems="Center" gap="Inherit" grow="Yes" direction={compact ? 'Column' : 'Row'}>
-          <Box shrink="No" alignItems="Inherit" justifyContent="Inherit" gap="200">
-            <ChatButton />
-            <PopOut
-              anchor={cords}
-              position="Top"
-              align="Center"
-              content={
-                <FocusTrap
-                  focusTrapOptions={{
-                    initialFocus: false,
-                    onDeactivate: () => setCords(undefined),
-                    clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                    allowOutsideClick: drawerAwareAllowOutsideClick,
-                    isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                    isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                    escapeDeactivates: stopPropagation,
-                  }}
-                >
-                  <Menu>
-                    <Box direction="Column" style={{ padding: config.space.S100 }}>
-                      <MenuItem
-                        size="300"
-                        variant="Surface"
-                        radii="300"
-                        onClick={handleSpotlightClick}
-                      >
-                        <Text size="B300" truncate>
-                          {spotlight ? 'Grid View' : 'Spotlight View'}
-                        </Text>
-                      </MenuItem>
-                      <MenuItem
-                        size="300"
-                        variant="Surface"
-                        radii="300"
-                        onClick={handleReactionsClick}
-                      >
-                        <Text size="B300" truncate>
-                          Reactions
-                        </Text>
-                      </MenuItem>
-                      <MenuItem
-                        size="300"
-                        variant="Surface"
-                        radii="300"
-                        onClick={handleSettingsClick}
-                      >
-                        <Text size="B300" truncate>
-                          Settings
-                        </Text>
-                      </MenuItem>
-                    </Box>
-                  </Menu>
-                </FocusTrap>
-              }
-            >
-              <IconButton
-                variant="Surface"
-                fill="Soft"
-                radii="400"
-                size="400"
-                onClick={handleOpenMenu}
-                outlined
-                aria-pressed={!!cords}
-                aria-label="Call options"
-              >
-                <Icon size="400" src={Icons.VerticalDots} />
-              </IconButton>
-            </PopOut>
-          </Box>
-          <Box shrink="No" direction="Column">
-            <Button
-              style={{ minWidth: toRem(88) }}
-              variant="Critical"
-              fill="Solid"
-              onClick={hangup}
-              before={
-                exiting ? (
-                  <Spinner variant="Critical" fill="Solid" size="200" />
-                ) : (
-                  <Icon src={Icons.PhoneDown} size="200" filled />
-                )
-              }
-              disabled={exiting}
-            >
-              <Text size="B400">End</Text>
-            </Button>
-          </Box>
+        {divider}
+        <Box className={css.StripHalf} gap="400" alignItems="Center">
+          {group(<CallChatButton />, <CallOptions callEmbed={callEmbed} />)}
+          <EndButton callEmbed={callEmbed} />
         </Box>
       </SequenceCard>
     </Box>

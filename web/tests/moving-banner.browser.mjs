@@ -327,6 +327,8 @@ try {
         .click();
       await (await chooser).setFiles({ name: 'moving', mimeType, buffer });
       await box(view).waitFor();
+      // Opened, so that it can be cut.
+      await view.page.getByTestId('banner-stage').locator('> img').waitFor();
     };
     const save = (view) => box(view).getByRole('button', { name: 'Save', exact: true }).click();
     const lastUpload = (view) =>

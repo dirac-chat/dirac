@@ -1,59 +1,45 @@
-import { ComplexStyleRule } from '@vanilla-extract/css';
-import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
-import { color, config, ContainerColor, toRem } from 'folds';
+import { style } from '@vanilla-extract/css';
+import { RecipeVariants, recipe } from '@vanilla-extract/recipes';
+import { ContainerColor, color, config, toRem } from 'folds';
 
-const getVariant = (variant: ContainerColor): ComplexStyleRule => ({
-  outlineColor: color[variant].Container,
-});
+/**
+ * Each picture lies a few pixels over the one before it, set apart by a line
+ * around it, which takes no room of its own.
+ */
+const overlap = (pixels: number, line: keyof typeof config.borderWidth) =>
+  style({
+    outlineWidth: config.borderWidth[line],
+    selectors: { '&:not(:first-child)': { marginLeft: toRem(-pixels) } },
+  });
+
+/** The line has the color of what the pictures lie on. */
+const on = (role: ContainerColor) => style({ outlineColor: color[role].Container });
 
 export const StackedAvatar = recipe({
-  base: {
-    backgroundColor: color.Surface.Container,
+  base: style({
     outlineStyle: 'solid',
-    selectors: {
-      '&:first-child': {
-        marginLeft: 0,
-      },
-      'button&': {
-        cursor: 'pointer',
-      },
-    },
-  },
-
+    backgroundColor: color.Surface.Container,
+    selectors: { 'button&': { cursor: 'pointer' } },
+  }),
   variants: {
     size: {
-      '200': {
-        marginLeft: toRem(-6),
-        outlineWidth: config.borderWidth.B300,
-      },
-      '300': {
-        marginLeft: toRem(-9),
-        outlineWidth: config.borderWidth.B400,
-      },
-      '400': {
-        marginLeft: toRem(-10.5),
-        outlineWidth: config.borderWidth.B500,
-      },
-      '500': {
-        marginLeft: toRem(-13),
-        outlineWidth: config.borderWidth.B600,
-      },
+      '200': overlap(6, 'B300'),
+      '300': overlap(9, 'B400'),
+      '400': overlap(10.5, 'B500'),
+      '500': overlap(13, 'B600'),
     },
     variant: {
-      Background: getVariant('Background'),
-      Surface: getVariant('Surface'),
-      SurfaceVariant: getVariant('SurfaceVariant'),
-      Primary: getVariant('Primary'),
-      Secondary: getVariant('Secondary'),
-      Success: getVariant('Success'),
-      Warning: getVariant('Warning'),
-      Critical: getVariant('Critical'),
+      Background: on('Background'),
+      Surface: on('Surface'),
+      SurfaceVariant: on('SurfaceVariant'),
+      Primary: on('Primary'),
+      Secondary: on('Secondary'),
+      Success: on('Success'),
+      Warning: on('Warning'),
+      Critical: on('Critical'),
     },
   },
-  defaultVariants: {
-    size: '400',
-    variant: 'Surface',
-  },
+  defaultVariants: { size: '400', variant: 'Surface' },
 });
 
 export type StackedAvatarVariants = RecipeVariants<typeof StackedAvatar>;

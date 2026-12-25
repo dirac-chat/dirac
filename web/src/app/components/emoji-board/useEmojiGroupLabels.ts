@@ -1,19 +1,15 @@
-import { useMemo } from 'react';
-import { EmojiGroupId } from '../../plugins/emoji';
+import type { EmojiGroupId } from '../../plugins/emoji';
 
-export type IEmojiGroupLabels = Record<EmojiGroupId, string>;
+const ofKind: Readonly<Record<EmojiGroupId, string>> = {
+  People: 'Smileys & People',
+  Nature: 'Animals & Nature',
+  Food: 'Food & Drinks',
+  Activity: 'Activity',
+  Travel: 'Travel & Places',
+  Object: 'Objects',
+  Symbol: 'Symbols',
+  Flag: 'Flags',
+};
 
-export const useEmojiGroupLabels = (): IEmojiGroupLabels =>
-  useMemo(
-    () => ({
-      [EmojiGroupId.People]: 'Smileys & People',
-      [EmojiGroupId.Nature]: 'Animals & Nature',
-      [EmojiGroupId.Food]: 'Food & Drinks',
-      [EmojiGroupId.Activity]: 'Activity',
-      [EmojiGroupId.Travel]: 'Travel & Places',
-      [EmojiGroupId.Object]: 'Objects',
-      [EmojiGroupId.Symbol]: 'Symbols',
-      [EmojiGroupId.Flag]: 'Flags',
-    }),
-    []
-  );
+/** What each kind of ordinary emoji is called. */
+export const useEmojiGroupLabels = () => ofKind;

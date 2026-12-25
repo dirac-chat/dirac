@@ -329,6 +329,9 @@ export class MockBackend {
   /** What the page answered to the questions it was asked, in order. */
   readonly replies: unknown[] = [];
 
+  /** Whether the page keeps a newer build of the app waiting: see `Transport.hold`. */
+  held = false;
+
   /** Files the page staged, by the reference it got. */
   readonly staged = new Map<string, Blob>();
 
@@ -409,6 +412,9 @@ export class MockBackend {
       onMessage: () => undefined,
       send: (up) => this.receive(up, client),
       stage: async (_account, file) => this.stage(file),
+      hold: (holding) => {
+        this.held = holding;
+      },
     };
     this.subscriptions.set(client, new Map());
     return client;
@@ -560,7 +566,7 @@ export class MockBackend {
   ask<K extends AskKind>(
     req: number,
     kind: K,
-    data: Asks[K]['data'],
+    data: Asks[K]['data']
   ): Promise<Asks[K]['answer'] | null> {
     const id = this.nextAsk;
     this.nextAsk += 1;
@@ -727,6 +733,7 @@ export type MockBackendView = {
   unhandled: () => string[];
   answered: () => number;
   replies: () => unknown[];
+  held: () => boolean;
   /** The bytes of every file the page staged, in order. */
   staged: () => Promise<number[][]>;
 };
@@ -744,6 +751,7 @@ export const exposeMockBackend = (backend: MockBackend): void => {
     unhandled: () => backend.unhandled.slice(),
     answered: () => backend.answered,
     replies: () => JSON.parse(JSON.stringify(backend.replies)),
+    held: () => backend.held,
     staged: () =>
       Promise.all(
         [...backend.staged.values()].map(async (file) =>
