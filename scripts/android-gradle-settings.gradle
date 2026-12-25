@@ -60,8 +60,13 @@ rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
     if (destination.parentFile != generatedRoot || source == destination) {
         throw new GradleException('Invalid local Android plugin path')
     }
-    new groovy.ant.AntBuilder().sync(todir: destination) {
+    // Every file, whatever its date: those of a published crate are all of 2006,
+    // and a newer crate's would stay out as no newer than the copy. What is
+    // changed on the way is read from the source, never from the copy: Gradle
+    // takes what is read here for an input, and the copy is another afterwards.
+    new groovy.ant.AntBuilder().sync(todir: destination, overwrite: true) {
         fileset(dir: source) {
+            exclude(name: 'build.gradle.kts')
             exclude(name: 'build/**')
             exclude(name: '.gradle/**')
             exclude(name: '.kotlin/**')
@@ -72,8 +77,7 @@ rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
             include(name: '.kotlin/**')
         }
     }
-    def buildFile = new File(destination, 'build.gradle.kts')
-    def script = buildFile.getText('UTF-8')
+    def script = new File(source, 'build.gradle.kts').getText('UTF-8')
     script = script.replaceAll(/(?m)^\s*id\("org.jetbrains.kotlin.android"\)\s*\r?\n/, '')
     script = script.replaceAll(/(?s)\s*kotlinOptions\s*\{\s*jvmTarget\s*=\s*"1.8"\s*\}/, '')
     // AGP 9 validates a library's compile SDK against its dependencies too.
@@ -93,11 +97,11 @@ rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
     }
     // These published Tauri crates reference a consumer file omitted from the
     // package. AGP 8 treated it as empty; materialize that empty file locally.
-    def consumerRules = new File(destination, 'consumer-rules.pro')
     if (descriptor.name in ['tauri-plugin-dialog', 'tauri-plugin-opener'] &&
-        script.contains('consumerProguardFiles("consumer-rules.pro")') && !consumerRules.exists()) {
-        consumerRules.setText('# No additional consumer rules in this published Tauri plugin.\n', 'UTF-8')
+        script.contains('consumerProguardFiles("consumer-rules.pro")') &&
+        !new File(source, 'consumer-rules.pro').exists()) {
+        new File(destination, 'consumer-rules.pro').setText('# No additional consumer rules in this published Tauri plugin.\n', 'UTF-8')
     }
-    buildFile.setText(script, 'UTF-8')
+    new File(destination, 'build.gradle.kts').setText(script, 'UTF-8')
     descriptor.projectDir = destination
 }
