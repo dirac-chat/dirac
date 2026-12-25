@@ -1,42 +1,21 @@
-import { Box, Icon, Icons, Text, color, config } from 'folds';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
+import { Box, Icon, Icons, Text } from 'folds';
+import type { LoggedIn } from '../../../../backend/protocol.gen';
+import { useAppBackend } from '../../../components/BackendLoader';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
-import { useAppBackend } from '../../../components/BackendLoader';
-import {
-  alreadySignedInMessage,
-  certificateRefused,
-  EXPIRED_SSO,
-  LoginError,
-  LoginFailure,
-  loginWithToken,
-  notSecure,
-  rateLimitedMessage,
-  unknownFailureMessage,
-  useLoginComplete,
-  redirected,
-  takeSsoAttempt,
-} from './loginUtil';
 import { AuthWaiting } from '../AuthWaiting';
 import { useHandOver } from '../leftLogin';
 import { useSignInUnderWay } from '../signInUnderWay';
-import type { LoggedIn } from '../../../../backend/protocol.gen';
+import * as css from '../styles.css';
+import { LoginFailure, loginWithToken, takeSsoAttempt, useLoginComplete } from './loginUtil';
+import { tokenReason } from './signInReason';
 
+/** Why a sign-in that needed no form failed: the page below it can still be used. */
 export function LoginTokenError({ message }: { message: string }) {
   return (
-    <Box
-      role="alert"
-      style={{
-        backgroundColor: color.Critical.Container,
-        color: color.Critical.OnContainer,
-        padding: config.space.S300,
-        borderRadius: config.radii.R400,
-      }}
-      justifyContent="Start"
-      alignItems="Start"
-      gap="300"
-    >
+    <div className={css.TokenFailure} role="alert">
       <Icon size="300" filled src={Icons.Warning} />
       <Box direction="Column" gap="100">
         <Text size="L400">Token sign-in</Text>
@@ -44,86 +23,50 @@ export function LoginTokenError({ message }: { message: string }) {
           <b>{message}</b>
         </Text>
       </Box>
-    </Box>
+    </div>
   );
 }
 
 type TokenLoginProps = {
   token: string;
+  /** The sign-on that brought it back. */
   ssoAttempt?: string;
-  /** The pending account the sign-on was started on, when its starter knows it. */
+  /** The pending account the sign-on was for; else the one that this tab remembers. */
   slot?: string;
 };
+
+/** Signs in with the token of a single sign-on, at once and once. */
 export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
-  const displayName = useDeviceDisplayName();
   const backend = useAppBackend();
-  const { account, server } = useServerInfo();
-  // The login the sign-on was started for, in this tab: the token logs in
-  // there or nowhere.
-  const [attempt] = useState(() => slot ?? takeSsoAttempt());
-
+  const { server, account } = useServerInfo();
+  const deviceName = useDeviceDisplayName();
   const handOver = useHandOver();
-  const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, []>(
-    useCallback(async () => {
-      const result = await loginWithToken(backend, account, server, token, displayName, attempt);
-      handOver(result);
-      return result;
-    }, [backend, account, server, token, displayName, attempt, handOver])
+  const [login, signIn] = useAsyncCallback<LoggedIn, LoginFailure, [string | undefined]>(
+    useCallback(
+      async (target) => {
+        const result = await loginWithToken(backend, account, server, token, deviceName, target);
+        handOver(result);
+        return result;
+      },
+      [backend, account, server, token, deviceName, handOver]
+    )
   );
-
+  const sent = useRef(false);
   useEffect(() => {
-    // The state carries the error; the rejection has no other consumer.
-    startLogin().catch(() => undefined);
-  }, [startLogin]);
+    if (sent.current) return;
+    sent.current = true;
+    // Remembered for one token only: taking it away is part of sending.
+    signIn(slot ?? takeSsoAttempt());
+  }, [signIn, slot]);
 
-  const switchFailure = useLoginComplete(
-    loginState.status === AsyncStatus.Success ? loginState.data : undefined,
+  const notOpened = useLoginComplete(
+    login.status === AsyncStatus.Success ? login.data : undefined,
     ssoAttempt
   );
-  const pending = loginState.status !== AsyncStatus.Error && !switchFailure;
+  const failure = login.status === AsyncStatus.Error ? tokenReason(login.error) : notOpened;
+  const pending = login.status !== AsyncStatus.Error && !notOpened;
   useSignInUnderWay(pending);
 
-  return (
-    <>
-      {switchFailure && <LoginTokenError message={switchFailure} />}
-      {loginState.status === AsyncStatus.Error && (
-        <>
-          {loginState.error.errcode === LoginError.Forbidden && (
-            <LoginTokenError message="Invalid login token." />
-          )}
-          {loginState.error.errcode === LoginError.UserDeactivated && (
-            <LoginTokenError message="This account has been deactivated." />
-          )}
-          {loginState.error.errcode === LoginError.InvalidRequest && (
-            <LoginTokenError message="Couldn’t sign in. The server rejected part of the request." />
-          )}
-          {loginState.error.errcode === LoginError.RateLimited && (
-            <LoginTokenError message={rateLimitedMessage(loginState.error)} />
-          )}
-          {loginState.error.errcode === LoginError.AlreadySignedIn && (
-            <LoginTokenError message={alreadySignedInMessage(loginState.error.detail)} />
-          )}
-          {loginState.error.errcode === LoginError.UnsupportedServer && (
-            <LoginTokenError message="This homeserver doesn’t support simplified sliding sync, which Dirac needs to sign you in." />
-          )}
-          {loginState.error.errcode === LoginError.UntrustedCertificate && (
-            <LoginTokenError message={certificateRefused} />
-          )}
-          {loginState.error.errcode === LoginError.NotSecure && (
-            <LoginTokenError message={notSecure} />
-          )}
-          {loginState.error.errcode === LoginError.Redirected && (
-            <LoginTokenError message={redirected} />
-          )}
-          {loginState.error.errcode === LoginError.Expired && (
-            <LoginTokenError message={EXPIRED_SSO} />
-          )}
-          {loginState.error.errcode === LoginError.Unknown && (
-            <LoginTokenError message={unknownFailureMessage(loginState.error.detail)} />
-          )}
-        </>
-      )}
-      {pending && <AuthWaiting label="Signing in" />}
-    </>
-  );
+  if (failure) return <LoginTokenError message={failure} />;
+  return pending ? <AuthWaiting label="Signing in" /> : null;
 }

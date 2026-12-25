@@ -5,21 +5,8 @@
 export const ROOT_PATH = '/';
 
 export const LOGIN_PATH = '/login/:server?/';
-export type LoginPathSearchParams = {
-  username?: string;
-  email?: string;
-  loginToken?: string;
-};
 export const REGISTER_PATH = '/register/:server?/';
-export type RegisterPathSearchParams = {
-  username?: string;
-  email?: string;
-  token?: string;
-};
 export const RESET_PASSWORD_PATH = '/reset-password/:server?/';
-export type ResetPasswordPathSearchParams = {
-  email?: string;
-};
 
 /** A room, and a message in it, below Home or a space. */
 export const _ROOM_PATH = ':roomIdOrAlias/:eventId?/';

@@ -1,54 +1,83 @@
+import React from 'react';
 import { Avatar, Box, Button, Spinner, Text, color } from 'folds';
-import React, { useEffect, useRef, useState } from 'react';
-import { useAppBackend } from '../../components/BackendLoader';
-import { useAlive } from '../../hooks/useAlive';
-import { leaveForSignOn } from './addAccountAttempt';
-import { announceSignIn, signInOver } from './pageSignIns';
-import { CanceledSignIn } from './canceledSignIn';
-import { LoginFailure } from './login/loginUtil';
-import { ProviderIcon } from './ProviderIcon';
-import { MAX_PROVIDER_ICONS } from './providerIconFile';
-import { useSignInUnderWay } from './signInUnderWay';
-import { useSentFrom } from './useSentFrom';
 import { homeserverReachedThroughServer } from '../../../backend/serverHost';
+import { useServerPending } from '../../hooks/useAuthServer';
+import { ProviderIcon } from './ProviderIcon';
+import { useSignInUnderWay } from './signInUnderWay';
+import { SignOnAddress, usePageSignOn } from './usePageSignOn';
 
-/** The window single sign-on runs in, where it has one of its own. */
-const SIGN_ON_WINDOW = 'popup,width=520,height=720';
+export type SSOProvider = { id: string; name: string; icon?: string | null };
 
-/** How long the page stays for the answer of a sign-in given up. */
-const ANSWER_PATIENCE_MS = 5_000;
+/** More of them than this are their pictures alone, where that says who they are. */
+const NAMED_AT_MOST = 2;
 
-/** How long the way that was pressed turns once the page goes, should it stay after all. */
-const LEAVING_MS = 10_000;
-
-export type SSOProvider = {
-  id: string;
+type WayProps = {
   name: string;
-  icon?: string | null;
+  icon?: string;
+  busy: boolean;
+  disabled: boolean;
+  onClick: () => void;
 };
 
-type SSOLoginProps = {
-  providers?: SSOProvider[];
-  /**
-   * The address that starts single sign-on, with the provider when one is
-   * named; none when the sign-on may not start any more.
-   */
-  ssoUrl?: (attempt: string, providerId?: string) => Promise<string | undefined>;
-  /** Signs on in a window of its own, the page staying as it is. */
-  popup?: boolean;
-  /**
-   * Starts single sign-on some other way than by leaving the page, such as
-   * in the system's browser. Takes the place of `ssoUrl`.
-   */
-  onStart?: (providerId?: string) => void;
-  /** An address the provider's icon loads from, if it has one. */
-  iconUrl?: (mxc: string) => string | undefined;
-  saveScreenSpace?: boolean;
-};
-/**
- * Said beside single sign-on on a page of a Dirac server: everything else
- * goes through the server, this step does not.
- */
+const turning = <Spinner size="200" variant="Secondary" />;
+
+function NamedWay({ name, icon, busy, disabled, onClick }: WayProps) {
+  let before = icon && (
+    <Avatar size="200" radii="300">
+      <ProviderIcon src={icon} name={name} />
+    </Avatar>
+  );
+  if (busy) before = turning;
+  return (
+    <Button
+      type="button"
+      variant="Secondary"
+      fill="Soft"
+      size="500"
+      outlined
+      style={{ width: '100%' }}
+      // The picture has a name of its own, which would be read out as well.
+      aria-label={`Continue with ${name}`}
+      aria-busy={busy}
+      disabled={disabled}
+      onClick={onClick}
+      before={before}
+    >
+      <Text size="B500" truncate>
+        {`Continue with ${name}`}
+      </Text>
+    </Button>
+  );
+}
+
+function PictureWay({ name, icon, busy, disabled, onClick }: WayProps & { icon: string }) {
+  return (
+    <Avatar
+      as="button"
+      type="button"
+      size="300"
+      radii="300"
+      style={{ cursor: disabled ? undefined : 'pointer' }}
+      aria-label={`Continue with ${name}`}
+      aria-busy={busy}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {busy ? turning : <ProviderIcon src={icon} name={name} title={name} />}
+    </Avatar>
+  );
+}
+
+/** Why the press on a way in came to nothing. */
+function NotStarted({ children, testId }: { children: string; testId?: string }) {
+  return (
+    <Text role="alert" size="T300" style={{ color: color.Critical.Main }} data-testid={testId}>
+      {children}
+    </Text>
+  );
+}
+
+/** On a page of a Dirac server: what single sign-on, which is not done by the server, tells others. */
 export function SsoFromThisDevice() {
   return (
     <Text size="T300" data-testid="sso-from-this-device">
@@ -59,204 +88,71 @@ export function SsoFromThisDevice() {
   );
 }
 
+type SSOLoginProps = {
+  /** None where the homeserver names none: it asks on its own page. */
+  providers?: SSOProvider[];
+  /** Where a sign-on starts, by its ID; nothing if it may not start any more. */
+  ssoUrl?: SignOnAddress;
+  /** In a window beside the page, which stays. */
+  popup?: boolean;
+  /** Takes the place of `ssoUrl` where the backend does the sign-on. */
+  onStart?: (providerId?: string) => void;
+  iconUrl?: (mxc: string) => string | undefined;
+  /** There is a form too, beside which many providers are their pictures alone. */
+  saveScreenSpace?: boolean;
+};
+
+/** A button for each way of single sign-on that the homeserver has. */
 export function SSOLogin({
   providers,
   ssoUrl,
-  popup,
+  popup = false,
   onStart,
   iconUrl,
-  saveScreenSpace,
+  saveScreenSpace = false,
 }: SSOLoginProps) {
-  const backend = useAppBackend();
-  // The sign-on window of this form, closed when the form goes: its sign-on
-  // has nothing to come back to then.
-  const window_ = useRef<Window | null>(null);
-  const [blocked, setBlocked] = useState(false);
-  /** Why the last sign-on could not start. */
-  const [failure, setFailure] = useState<string>();
-  /** The way that was pressed (`''` for the homeserver's own), until the page goes or it could not start. */
-  const [starting, setStarting] = useState<string>();
-  const busy = starting !== undefined;
-  const otherUnderWay = useSignInUnderWay(busy);
-  const held = otherUnderWay || busy;
-  const letGoOfFocus = useSentFrom(busy);
-  const alive = useAlive();
-  useEffect(() => {
-    // Back from the provider's page, to this one as it was left.
-    const onShow = (evt: PageTransitionEvent) => {
-      if (evt.persisted) setStarting(undefined);
-    };
-    window.addEventListener('pageshow', onShow);
-    return () => window.removeEventListener('pageshow', onShow);
-  }, []);
-  useEffect(
-    () => () => {
-      window_.current?.close();
-    },
-    []
-  );
+  const held = useServerPending();
+  const { starting, blocked, failure, start } = usePageSignOn(ssoUrl, popup);
+  const otherUnderWay = useSignInUnderWay(starting !== undefined);
 
-  const open = async (providerId?: string) => {
-    if (onStart) {
-      onStart(providerId);
-      return;
-    }
-    if (!ssoUrl) return;
-    setFailure(undefined);
-    const attempt = crypto.getRandomValues(new Uint32Array(4)).join('-');
-    // Opened by the click itself, or the browser would refuse it, and
-    // pointed at the provider once its address is known.
-    const opened = popup ? window.open('about:blank', 'dirac-sign-on', SIGN_ON_WINDOW) : null;
-    if (popup && !opened) {
-      setBlocked(true);
-      return;
-    }
-    setBlocked(false);
-    if (opened) {
-      // The provider's pages never get a handle on this one.
-      opened.opener = null;
-      window_.current = opened;
-    }
-    letGoOfFocus();
-    setStarting(providerId ?? '');
-    // Sent, as any other of the page: those before it wait for what it comes to.
-    const signIn = popup ? undefined : announceSignIn();
-    let url: string | undefined;
-    try {
-      url = await ssoUrl(attempt, providerId);
-    } catch (error) {
-      // One given up meanwhile says nothing.
-      if (!(error instanceof CanceledSignIn)) {
-        const told = error instanceof LoginFailure ? error.detail : undefined;
-        const why = told ?? (error instanceof Error ? error.message : String(error));
-        setFailure(`The sign-in could not start. ${why}`);
-      }
-    }
-    const going = url !== undefined && alive();
-    if (going && signIn) await leaveForSignOn(backend, signIn, ANSWER_PATIENCE_MS);
-    if (signIn) signInOver(signIn);
-    // Not once the user went to another page meanwhile.
-    if (!url || !going || !alive()) {
-      opened?.close();
-      setStarting(undefined);
-      return;
-    }
-    if (opened) {
-      setStarting(undefined);
-      if (window_.current === opened) opened.location.href = url;
-      return;
-    }
-    window.location.assign(url);
-    window.setTimeout(() => setStarting(undefined), LEAVING_MS);
+  const press = (providerId?: string) => {
+    if (held) return;
+    if (onStart) onStart(providerId);
+    else start(providerId);
   };
-
-  const icons = new Map(
-    (providers ?? []).map((provider, index) => [
-      provider.id,
-      provider.icon && index < MAX_PROVIDER_ICONS ? iconUrl?.(provider.icon) : undefined,
-    ])
-  );
-  const withoutIcon = providers ? providers.some((provider) => !icons.get(provider.id)) : true;
-
-  const renderAsIcons = withoutIcon ? false : saveScreenSpace && providers && providers.length > 2;
+  const ways = (providers ?? [undefined]).map((provider) => ({
+    key: provider?.id ?? '',
+    name: provider?.name ?? 'SSO',
+    icon: (provider?.icon && iconUrl?.(provider.icon)) || undefined,
+    busy: starting !== undefined && starting.providerId === provider?.id,
+    disabled: starting !== undefined || otherUnderWay,
+    onClick: () => press(provider?.id),
+  }));
+  const picturesAlone =
+    saveScreenSpace && ways.length > NAMED_AT_MOST && ways.every(({ icon }) => icon);
 
   return (
     <Box direction="Column" gap="400">
       {homeserverReachedThroughServer() && <SsoFromThisDevice />}
       {blocked && (
-        <Text
-          role="alert"
-          size="T300"
-          style={{ color: color.Critical.Main }}
-          data-testid="sso-window-blocked"
-        >
+        <NotStarted testId="sso-window-blocked">
           The sign-in window could not open. Allow pop-up windows for this site, then try again.
-        </Text>
+        </NotStarted>
       )}
-      {failure && (
-        <Text role="alert" size="T300" style={{ color: color.Critical.Main }}>
-          {failure}
-        </Text>
+      {failure && <NotStarted>{failure}</NotStarted>}
+      {picturesAlone ? (
+        <Box gap="300" wrap="Wrap" justifyContent="Center">
+          {ways.map(
+            ({ key, icon, ...way }) => icon && <PictureWay key={key} icon={icon} {...way} />
+          )}
+        </Box>
+      ) : (
+        <Box direction="Column" gap="300">
+          {ways.map(({ key, ...way }) => (
+            <NamedWay key={key} {...way} />
+          ))}
+        </Box>
       )}
-      <Box justifyContent="Center" gap="300" wrap="Wrap">
-        {providers ? (
-          providers.map((provider) => {
-            const { id, name } = provider;
-            const icon = icons.get(id);
-
-            const buttonTitle = `Continue with ${name}`;
-
-            if (renderAsIcons && icon) {
-              return (
-                <Avatar
-                  style={{ cursor: 'pointer' }}
-                  key={id}
-                  as="button"
-                  disabled={held}
-                  aria-busy={starting === id}
-                  onClick={() => open(id)}
-                  aria-label={buttonTitle}
-                  size="300"
-                  radii="300"
-                >
-                  {starting === id ? (
-                    <Spinner size="200" variant="Secondary" />
-                  ) : (
-                    <ProviderIcon src={icon} name={name} title={buttonTitle} />
-                  )}
-                </Avatar>
-              );
-            }
-
-            return (
-              <Button
-                style={{ width: '100%' }}
-                key={id}
-                disabled={held}
-                aria-busy={starting === id}
-                // Without the picture's own name before it.
-                aria-label={buttonTitle}
-                onClick={() => open(id)}
-                size="500"
-                variant="Secondary"
-                fill="Soft"
-                outlined
-                before={
-                  starting === id ? (
-                    <Spinner size="200" variant="Secondary" />
-                  ) : (
-                    icon && (
-                      <Avatar size="200" radii="300">
-                        <ProviderIcon src={icon} name={name} />
-                      </Avatar>
-                    )
-                  )
-                }
-              >
-                <Text align="Center" size="B500" truncate>
-                  {buttonTitle}
-                </Text>
-              </Button>
-            );
-          })
-        ) : (
-          <Button
-            style={{ width: '100%' }}
-            disabled={held}
-            aria-busy={busy}
-            onClick={() => open()}
-            size="500"
-            variant="Secondary"
-            fill="Soft"
-            outlined
-            before={busy && <Spinner size="200" variant="Secondary" />}
-          >
-            <Text align="Center" size="B500" truncate>
-              Continue with SSO
-            </Text>
-          </Button>
-        )}
-      </Box>
     </Box>
   );
 }

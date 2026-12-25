@@ -1,53 +1,56 @@
-import React, { FormEventHandler, useCallback, useRef, useState } from 'react';
-import { Box, Button, Dialog, Input, Text, color, config } from 'folds';
-import { useNavigate } from 'react-router-dom';
+import React, { FormEvent, useCallback, useRef, useState } from 'react';
+import { Box, Button, Dialog, Text, config } from 'folds';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import type { AskHandler } from '../../../../backend/client';
+import { useAppBackend } from '../../../components/BackendLoader';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
+import { RESET_PASSWORD_STAGES, useUia } from '../../../components/uia';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer, useServerPending } from '../../../hooks/useAuthServer';
-import { useServerInfo } from '../../../hooks/useServerInfo';
-import { useAppBackend } from '../../../components/BackendLoader';
-import { PasswordInput } from '../../../components/password-input';
-import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
-import { FieldError } from '../FiledError';
-import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
-import {
-  RESET_PASSWORD_STAGES,
-  UiaQuestionOverlay,
-  UiaStep,
-  useUia,
-} from '../../../components/uia';
-import { BackendError } from '../../../../backend/client';
-import { AuthWaiting } from '../AuthWaiting';
-import { useAuthFlow } from '../authFlow';
-import { useKeptFields } from '../keptFields';
-import { useLeaveAddress } from '../useLeaveAddress';
-import { useSentFrom } from '../useSentFrom';
+import { useServerInfo } from '../../../hooks/useServerInfo';
 import { DIALOG_START } from '../../../utils/dialogFocus';
+import { useAuthFlow } from '../authFlow';
+import { AuthWaiting } from '../AuthWaiting';
+import { Problem, Submit, TextField, goTo } from '../formParts';
+import { useKeptFields } from '../keptFields';
+import { usablePendingAccount } from '../login/loginUtil';
+import { NewPasswordFields, useNewPassword } from '../newPassword';
+import { StepOverForm } from '../StepOverForm';
+import { useLeaveAddress } from '../useLeaveAddress';
+import { useSending } from '../useSending';
+import { doubtReset, resetIsDoubtful, resetWentThrough } from './doubtfulReset';
+import { ResetAttempt, mayHaveChanged, resetProblem } from './resetProblem';
 
+const FROM_LINK = ['email'];
+const DONE = 'Password reset complete';
+
+/** The new password holds: however this is closed, signing in with it comes next. */
 export function ResetPasswordComplete({ email }: { email?: string }) {
   const server = useAuthServer();
   const flow = useAuthFlow();
-
   const navigate = useNavigate();
-
-  const handleClick = () =>
+  const left = useRef(false);
+  const toSignIn = () =>
+    // On a phone the sheet has an entry of its own in the history, which goes first.
     navigateAfterModalHistory(() => {
+      if (left.current) return;
+      left.current = true;
       navigate(flow.loginPath(server, email ? { email } : undefined));
     });
-
   return (
     <DrawerOrModal
       open
-      desktopContent
+      requestClose={toSignIn}
       scope="password-reset-complete"
-      label="Password reset complete"
-      requestClose={handleClick}
+      label={DONE}
+      desktopContent
     >
-      <Dialog role="dialog" aria-modal aria-label="Password reset complete">
-        <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
+      <Dialog variant="Surface" role="dialog" aria-modal aria-label={DONE}>
+        <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
           <Text>Sign in with your new password.</Text>
-          <Button {...DIALOG_START} variant="Primary" onClick={handleClick}>
-            <Text size="B400" as="span">
+          <Button {...DIALOG_START} type="button" variant="Primary" onClick={toSignIn}>
+            <Text as="span" size="B400">
               Sign In
             </Text>
           </Button>
@@ -57,202 +60,122 @@ export function ResetPasswordComplete({ email }: { email?: string }) {
   );
 }
 
-/** What the homeserver said, as the form shows it. */
-const failureText = (error: unknown, fallback: string): string => {
-  if (error instanceof BackendError && error.errcode) return `${error.errcode}: ${error.message}`;
-  return (error instanceof Error && error.message) || fallback;
-};
+type NewPasswordFor = { email: string; newPassword: string };
 
-/** What a link to the page fills in. */
-const GIVEN = ['email'];
-
-type PasswordResetFormProps = {
-  defaultEmail?: string;
-};
-/**
- * Resets the password through the backend: the homeserver mails a link to
- * the address, and the new password is set once the user has followed it.
- */
-export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
-  const server = useAuthServer();
+/** Sets a new password for the account with an email address, once its owner followed a link. */
+export function PasswordResetForm() {
   const backend = useAppBackend();
-  const { account, server: lookedUpServer } = useServerInfo();
-  const { question, run } = useUia(RESET_PASSWORD_STAGES);
-  const [email, setEmail] = useState<string>();
+  const { server, account } = useServerInfo();
+  const held = useServerPending();
+  const keptFields = useKeptFields();
+  const [search] = useSearchParams();
+  useLeaveAddress(FROM_LINK);
 
-  const [resetState, reset] = useAsyncCallback<boolean, unknown, [string, string]>(
+  const { question, run } = useUia(RESET_PASSWORD_STAGES);
+  const [attempt, setAttempt] = useState<ResetAttempt>({ sent: false, doubted: false });
+  const [reset, send] = useAsyncCallback<string | undefined, unknown, [NewPasswordFor]>(
     useCallback(
-      async (address, newPassword) => {
-        const done = await run(
-          (onAsk) =>
-            backend.client.request(
-              'auth.resetPassword',
-              { server: lookedUpServer, email: address, newPassword },
-              account,
-              { onAsk }
-            ),
+      async (sent) => {
+        const { email, newPassword } = sent;
+        const doubted = resetIsDoubtful(server, email);
+        /** The password is on its way with an answer; the next question says it was not taken. */
+        let passwordSent = false;
+        const resetting = run(
+          async (onAsk) => {
+            const slot = await usablePendingAccount(backend, account, server);
+            const params = { server, ...sent };
+            const asked: AskHandler = async (ask, signal) => {
+              passwordSent = false;
+              const answer = await onAsk(ask, signal);
+              // One that has the email sent goes without the password.
+              passwordSent = answer !== null && !('sendTo' in answer);
+              return answer;
+            };
+            await backend.client.request('auth.resetPassword', params, slot, { onAsk: asked });
+            // All that is needed of it from here on: the password is not kept.
+            return email;
+          },
           {
-            // A homeserver that asks for the password once the link was
-            // followed gets the new one from the form, as before; asked
-            // again, the user answers.
+            // Some homeservers ask for a password after the link, and mean the new one.
             given: (_, stage) =>
               stage === 'm.login.password' ? { stage, password: newPassword } : undefined,
           }
         );
-        // Undefined when the user gave up waiting for the email.
-        return done !== undefined;
+        try {
+          const address = await resetting;
+          if (address !== undefined) resetWentThrough(server, email);
+          else if (passwordSent) doubtReset(server, email);
+          return address;
+        } catch (error) {
+          if (mayHaveChanged(error, passwordSent)) doubtReset(server, email);
+          setAttempt({ sent: passwordSent, doubted });
+          throw error;
+        }
       },
-      [run, backend, lookedUpServer, account]
+      [run, backend, account, server]
     )
   );
-  const resetError = resetState.status === AsyncStatus.Error ? resetState.error : undefined;
-  // Refused before the email went out: the address is what is wrong.
-  const emailRefused =
-    resetError instanceof BackendError &&
-    (resetError.errcode?.startsWith('M_THREEPID') || resetError.errcode === 'M_BAD_JSON');
+  const doneFor = reset.status === AsyncStatus.Success ? reset.data : undefined;
+  const pending = reset.status === AsyncStatus.Loading;
+  const startSending = useSending(pending);
+  const problem =
+    reset.status === AsyncStatus.Error ? resetProblem(reset.error, attempt) : undefined;
+  const problemOf = (field: 'email' | 'password') =>
+    problem?.field === field ? problem.words : undefined;
 
-  const resetPending =
-    resetState.status === AsyncStatus.Loading ||
-    (resetState.status === AsyncStatus.Success && resetState.data);
-  const letGoOfFocus = useSentFrom(!!resetPending);
-  // Synchronous guard for rapid double-taps or keyboard submits before
-  // `useAsyncCallback` commits `AsyncStatus.Loading`.
-  const submittingRef = useRef(false);
-
-  /** The form was sent with two passwords that are not the same. */
-  const [passwordsDiffer, setPasswordsDiffer] = useState(false);
-  // What was typed stays when another homeserver is picked.
-  const keepFields = useKeptFields();
-  useLeaveAddress(GIVEN);
-  // The homeserver shown is not found yet: nothing is sent.
-  const serverPending = useServerPending();
-
-  const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
+  const email = useRef<HTMLInputElement>(null);
+  const newPassword = useNewPassword();
+  const disabled = pending || doneFor !== undefined;
+  const onSubmit = (evt: FormEvent) => {
     evt.preventDefault();
-    if (submittingRef.current || resetPending || serverPending) return;
-    const { emailInput, passwordInput, confirmPasswordInput } = evt.target as HTMLFormElement & {
-      emailInput: HTMLInputElement;
-      passwordInput: HTMLInputElement;
-      confirmPasswordInput: HTMLInputElement;
-    };
-
-    const address = emailInput.value.trim();
-    const password = passwordInput.value;
+    if (held || disabled) return;
+    const address = email.current?.value.trim();
     if (!address) {
-      emailInput.focus();
+      goTo(email.current);
       return;
     }
-    const differs = password !== confirmPasswordInput.value;
-    setPasswordsDiffer(differs);
-    if (differs) {
-      confirmPasswordInput.focus();
-      return;
-    }
-    setEmail(address);
-    letGoOfFocus();
-    submittingRef.current = true;
-    reset(address, password).then(
-      (completed) => {
-        if (!completed) submittingRef.current = false;
-      },
-      () => {
-        submittingRef.current = false;
-      }
-    );
+    const password = newPassword.agreed();
+    if (password === undefined || !startSending()) return;
+    send({ email: address, newPassword: password });
   };
 
   return (
-    <Box as="form" ref={keepFields} onSubmit={handleSubmit} direction="Inherit" gap="400">
-      <Text size="T300" priority="400">
-        Homeserver <strong>{server}</strong> will send you an email to let you reset your password.
-      </Text>
-      <Box direction="Column" gap="100">
-        <Text as="label" htmlFor="auth-emailInput" size="L400">
-          Email
+    <>
+      <Box as="form" ref={keptFields} onSubmit={onSubmit} direction="Column" gap="400">
+        <Text size="T300" priority="400">
+          Homeserver <strong>{server}</strong> will send you an email to let you reset your
+          password.
         </Text>
-        <Input
-          defaultValue={defaultEmail}
-          type="email"
+        <TextField
+          ref={email}
           name="emailInput"
-          id="auth-emailInput"
+          label="Email"
+          type="email"
           autoComplete="email"
-          variant="Background"
-          size="500"
-          disabled={resetPending}
           required
-          outlined
+          disabled={disabled}
+          defaultValue={search.get('email') ?? ''}
+          problem={problemOf('email')}
         />
-        {emailRefused && <FieldError message={failureText(resetError, 'Failed to send email.')} />}
+        <NewPasswordFields
+          fields={newPassword}
+          label="New Password"
+          disabled={disabled}
+          problem={problemOf('password')}
+        />
+        {problem && !problem.field && <Problem>{problem.words}</Problem>}
+        <Submit disabled={disabled || held}>Reset Password</Submit>
+        {pending && !question && <AuthWaiting label="Resetting your password" />}
       </Box>
-      <ConfirmPasswordMatch initialValue>
-        {(match, doMatch, passRef, confPassRef) => (
-          <>
-            <Box direction="Column" gap="100">
-              <Text as="label" htmlFor="auth-passwordInput" size="L400">
-                New Password
-              </Text>
-              <PasswordInput
-                ref={passRef}
-                onChange={doMatch}
-                name="passwordInput"
-                id="auth-passwordInput"
-                autoComplete="new-password"
-                variant="Background"
-                size="500"
-                disabled={resetPending}
-                outlined
-                required
-              />
-            </Box>
-            <Box direction="Column" gap="100">
-              <Text as="label" htmlFor="auth-confirmPasswordInput" size="L400">
-                Confirm Password
-              </Text>
-              <PasswordInput
-                ref={confPassRef}
-                onChange={doMatch}
-                name="confirmPasswordInput"
-                id="auth-confirmPasswordInput"
-                autoComplete="new-password"
-                variant="Background"
-                size="500"
-                style={{ color: match ? undefined : color.Critical.Main }}
-                disabled={resetPending}
-                outlined
-                required
-              />
-              {passwordsDiffer && !match && <FieldError message="The passwords do not match." />}
-            </Box>
-          </>
-        )}
-      </ConfirmPasswordMatch>
-      {resetError !== undefined && !emailRefused && (
-        <FieldError message={failureText(resetError, 'Failed to reset password.')} />
-      )}
-
-      <Button type="submit" variant="Primary" size="500" disabled={resetPending || serverPending}>
-        <Text as="span" size="B500">
-          Reset Password
-        </Text>
-      </Button>
-
-      {resetState.status === AsyncStatus.Success && resetState.data && (
-        <ResetPasswordComplete email={email} />
-      )}
-
       {question && (
-        <UiaQuestionOverlay question={question}>
-          <Dialog data-testid="reset-password-stage">
-            <Box style={{ padding: config.space.S400 }} direction="Column">
-              <UiaStep question={question} action="sets your new password" email={email} />
-            </Box>
-          </Dialog>
-        </UiaQuestionOverlay>
+        <StepOverForm
+          question={question}
+          testId="reset-password-stage"
+          action="sets your new password"
+          email={email.current?.value.trim() || undefined}
+        />
       )}
-
-      {resetState.status === AsyncStatus.Loading && !question && (
-        <AuthWaiting label="Resetting your password" />
-      )}
-    </Box>
+      {doneFor !== undefined && <ResetPasswordComplete email={doneFor} />}
+    </>
   );
 }

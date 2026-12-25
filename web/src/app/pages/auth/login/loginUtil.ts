@@ -2,16 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BackendError } from '../../../../backend/client';
 import { LoggedIn, LoginQrParams, ServerInfo, SsoAction } from '../../../../backend/protocol.gen';
-import { ClientConfig, clientAllowedServer } from '../../../hooks/useClientConfig';
 import { ErrorCode } from '../../../cs-errorcode';
-import {
-  deleteAfterLoginRedirectPath,
-  getAfterLoginRedirectPath,
-} from '../../afterLoginRedirectPath';
-import { getHomePath } from '../../pathUtils';
+import { ClientConfig, clientAllowedServer } from '../../../hooks/useClientConfig';
 import { AppBackend, waitForAccount } from '../../../state/backend';
 import { useAppBackend } from '../../../components/BackendLoader';
-import { tryAgainIn } from '../tryAgainIn';
 import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
@@ -36,10 +30,16 @@ import {
   turnOf,
 } from '../pageSignIns';
 import type { MadeSession } from '../addAccountAttempt';
+import {
+  deleteAfterLoginRedirectPath,
+  getAfterLoginRedirectPath,
+} from '../../afterLoginRedirectPath';
+import { getHomePath } from '../../pathUtils';
 import { pathWithoutAddAccount } from '../addAccountPath';
 import { isWithoutEncryption } from '../withoutEncryption';
 import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerificationState';
+import { EXPIRED_SSO, LoginError, LoginFailure } from './loginFailure';
 import {
   attemptToUse,
   pendingAccount,
@@ -51,96 +51,7 @@ import {
 
 export { rememberSsoAttempt, takeSsoAttempt } from './ssoAttempt';
 export { pendingAccount, pendingAccountUsed };
-
-export enum LoginError {
-  ServerNotAllowed = 'ServerNotAllowed',
-  InvalidServer = 'InvalidServer',
-  /** The homeserver's certificate was refused (`certificateRefused`). */
-  UntrustedCertificate = 'UntrustedCertificate',
-  /** The homeserver would be reached without encryption (`notSecure`). */
-  NotSecure = 'NotSecure',
-  /** The homeserver answered the sign-in with a redirect (`redirected`). */
-  Redirected = 'Redirected',
-  UnsupportedServer = 'UnsupportedServer',
-  Forbidden = 'Forbidden',
-  UserDeactivated = 'UserDeactivated',
-  InvalidRequest = 'InvalidRequest',
-  RateLimited = 'RateLimited',
-  /** This device has the account signed in already. */
-  AlreadySignedIn = 'AlreadySignedIn',
-  /** Single sign-on in the browser was given up, or took too long. */
-  Cancelled = 'Cancelled',
-  /** Another that was sent after it opens instead: nothing to say. */
-  Replaced = 'Replaced',
-  /** The app's sign-in window cannot open on this system; `detail` says why. */
-  InAppUnavailable = 'InAppUnavailable',
-  /**
-   * Single sign-on came back after the sign-in it was started for ended
-   * (the login page's account was used or removed meanwhile).
-   */
-  Expired = 'Expired',
-  Unknown = 'Unknown',
-}
-
-/**
- * What the login screens say when the backend refused the homeserver's
- * certificate (`certificate` errors).
- */
-export const certificateRefused =
-  "The homeserver's certificate was refused: this device does not trust it, or it is out of date or for another address. If the homeserver uses a certificate authority of its own, install that authority on this device, then try again.";
-
-/**
- * What the login screens say when the homeserver would be reached without
- * encryption, which the Android app refuses (`insecure` errors).
- */
-export const notSecure = 'This server does not use a secure connection.';
-
-/**
- * What the login screens say when the homeserver answered a sign-in with a
- * redirect, which the app does not follow with a password or a token
- * (`redirected` errors).
- */
-export const redirected = 'The server redirected the sign-in to another address.';
-
-/** A login that did not go through, with the reason the forms show. */
-export class LoginFailure extends Error {
-  readonly errcode: LoginError;
-
-  /** How long the homeserver wants the next attempt to wait, when it says. */
-  readonly retryAfterMs?: number;
-
-  /** More of what went wrong, for the user. */
-  readonly detail?: string;
-
-  constructor(errcode: LoginError, retryAfterMs?: number, detail?: string) {
-    super(errcode);
-    this.name = 'LoginFailure';
-    this.errcode = errcode;
-    this.retryAfterMs = retryAfterMs;
-    this.detail = detail;
-  }
-}
-
-/** What the forms say when the homeserver limited the attempts. */
-export const rateLimitedMessage = (failure: LoginFailure): string =>
-  `Too many attempts to log in. ${tryAgainIn(failure.retryAfterMs)}`;
-
-/**
- * What the forms say when the account is on this device already and the
- * login cannot switch to it: the backend says why (it is being removed, or
- * signed out).
- */
-export const alreadySignedInMessage = (detail?: string): string =>
-  detail ?? 'This account is already on this device.';
-
-/**
- * What the forms say for a failure the backend explains but the forms have
- * no words of their own for: a sign-in the homeserver accepted that could
- * not start on this device, for one, says why and whether the session it
- * made is still to be ended.
- */
-export const unknownFailureMessage = (detail?: string): string =>
-  detail ? `Couldn’t sign in. ${detail}` : 'Couldn’t sign in.';
+export * from './loginFailure';
 
 const toLoginFailure = (error: unknown): LoginFailure => {
   if (error instanceof LoginFailure) return error;
@@ -156,11 +67,13 @@ const toLoginFailure = (error: unknown): LoginFailure => {
   if (error.code === 'conflict') {
     return new LoginFailure(LoginError.AlreadySignedIn, undefined, error.message);
   }
+
   const status = error.matrix?.status;
   if (status === 400) return new LoginFailure(LoginError.InvalidRequest);
   if (status === 429) {
     return new LoginFailure(LoginError.RateLimited, error.matrix?.retryAfterMs);
   }
+  // Refused as a wrong password is, so it is told apart first.
   if (error.errcode === ErrorCode.M_USER_DEACTIVATED) {
     return new LoginFailure(LoginError.UserDeactivated);
   }
@@ -245,7 +158,7 @@ export const slotToSendOn = async (
  * switched to an account this device had already: then it stays a blank
  * login for the next.
  */
-const loggedIn = (result: LoggedIn): LoggedIn => {
+export const loggedIn = (result: LoggedIn): LoggedIn => {
   if (!result.switched && !result.recovery) {
     pendingAccountUsed();
     // A new session: the texts of an account removed before are kept again.
@@ -278,28 +191,25 @@ const discoverOther = async (
   if (!clientAllowedServer(clientConfig, otherServer)) {
     throw new LoginFailure(LoginError.ServerNotAllowed);
   }
-  let info: ServerInfo;
+  let found: ServerInfo;
   try {
-    info = await backend.client.request(
+    found = await backend.client.request(
       'auth.discover',
       { server: otherServer, withoutQr: true },
       account
     );
   } catch (error) {
-    if (error instanceof BackendError && error.matrix?.status === 429) {
-      throw new LoginFailure(LoginError.RateLimited, error.matrix.retryAfterMs);
+    const told = error instanceof BackendError ? error : undefined;
+    if (told?.matrix?.status === 429) {
+      throw new LoginFailure(LoginError.RateLimited, told.matrix.retryAfterMs);
     }
-    if (error instanceof BackendError && error.code === 'certificate') {
-      throw new LoginFailure(LoginError.UntrustedCertificate);
-    }
-    if (error instanceof BackendError && error.code === 'insecure') {
-      throw new LoginFailure(LoginError.NotSecure);
-    }
+    if (told?.code === 'certificate') throw new LoginFailure(LoginError.UntrustedCertificate);
+    if (told?.code === 'insecure') throw new LoginFailure(LoginError.NotSecure);
     throw new LoginFailure(LoginError.InvalidServer);
   }
-  // One without encryption is signed in to only where it was picked, and the user chose to.
-  if (isWithoutEncryption(info.baseUrl)) throw new LoginFailure(LoginError.NotSecure);
-  if (!info.slidingSync) throw new LoginFailure(LoginError.UnsupportedServer);
+  // Nobody was asked about it, as for a homeserver that is picked.
+  if (isWithoutEncryption(found.baseUrl)) throw new LoginFailure(LoginError.NotSecure);
+  if (!found.slidingSync) throw new LoginFailure(LoginError.UnsupportedServer);
 };
 
 /** Logs in and returns the account's key, its Matrix ID. */
@@ -331,9 +241,6 @@ export const loginWithPassword = async (
     throw toLoginFailure(error);
   }
 };
-
-/** What an expired single sign-on attempt tells the user. */
-export const EXPIRED_SSO = 'This sign-in ended before the homeserver sent you back. Try again.';
 
 /**
  * Logs in with a token single sign-on handed back. With `attempt`, the login
@@ -503,8 +410,8 @@ export const useLoginComplete = (
     Pick<LeftLogin, 'sessionLeft' | 'times'>,
   ssoAttempt?: string
 ): string | undefined => {
-  const navigate = useNavigate();
   const backend = useAppBackend();
+  const navigate = useNavigate();
   const account = done?.account;
   const switched = done?.switched ?? false;
   const recovery = done?.recovery;
@@ -539,16 +446,12 @@ export const useLoginComplete = (
       if (!turn.take()) return;
       pageSignInsOver();
       backend.lastActive = account;
-      // Add Account, asked for while nobody was signed in, is not opened
-      // over the first account's page.
-      const savedPath = getAfterLoginRedirectPath();
-      const afterLoginRedirectUrl = savedPath && pathWithoutAddAccount(savedPath);
-      finishSsoDeparture(ssoAttempt, afterLoginRedirectUrl);
+      const asked = getAfterLoginRedirectPath();
+      const path = asked === undefined ? undefined : pathWithoutAddAccount(asked);
+      finishSsoDeparture(ssoAttempt, path);
       deleteAfterLoginRedirectPath();
-      // The app takes the place of the sign-in pages in the history, so
-      // that Back on its first page leaves it. Going back over them may
-      // unmount this page; the navigation happens all the same.
-      leaveAuthHistory(() => navigate(afterLoginRedirectUrl ?? getHomePath(), { replace: true }));
+      // On its way there the page that waited may go: this goes on all the same.
+      leaveAuthHistory(() => navigate(path ?? getHomePath(), { replace: true }));
       if (switched) tellAlreadySignedIn({ account, sessionLeft });
     };
     /** Whether it is still this page's to go on with the account. */

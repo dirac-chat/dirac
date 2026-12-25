@@ -1,151 +1,93 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
-import { Box, Text, color } from 'folds';
-import { Link, useSearchParams } from 'react-router-dom';
-import { useAuthServer } from '../../../hooks/useAuthServer';
-import { useServerInfo } from '../../../hooks/useServerInfo';
+import React, { useCallback, useEffect } from 'react';
+import { Box, Text } from 'folds';
+import { Link } from 'react-router-dom';
+import type { RegisterFlows } from '../../../../backend/protocol.gen';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { PasswordRegisterForm } from './PasswordRegisterForm';
-
-import { OrDivider } from '../OrDivider';
-import { SSOLogin } from '../SSOLogin';
-import { BrowserSSOLogin } from '../login/BrowserSSOLogin';
-import { providerIconUrl } from '../login/Login';
-import { useAuthFlow } from '../authFlow';
-import { useClientConfig } from '../../../hooks/useClientConfig';
-import { usablePendingAccount } from '../login/loginUtil';
-import { RegisterPathSearchParams } from '../../paths';
-import { REGISTER_STAGES } from '../../../components/uia';
-import { tryAgainIn } from '../tryAgainIn';
+import { useServerInfo } from '../../../hooks/useServerInfo';
 import { AuthLayoutError, AuthLayoutLoading } from '../AuthLayout';
-import { ssoReturn } from '../../../host/ways';
+import { useAuthFlow } from '../authFlow';
+import { InsteadOfForm, NoSlidingSync, Or } from '../formParts';
+import { SsoWays } from '../SsoWays';
 import { TermsNotice } from '../TermsNotice';
+import { tryAgainIn } from '../tryAgainIn';
+import { RegisterForm } from './RegisterForm';
 
-const useRegisterSearchParams = (searchParams: URLSearchParams): RegisterPathSearchParams =>
-  useMemo(
-    () => ({
-      username: searchParams.get('username') ?? undefined,
-      email: searchParams.get('email') ?? undefined,
-      token: searchParams.get('token') ?? undefined,
-    }),
-    [searchParams]
-  );
+type SignUpProps = {
+  options: RegisterFlows;
+  onRetry: () => void;
+};
 
+/** The form, or why there is none. */
+function SignUp({ options, onRetry }: SignUpProps) {
+  const { status, flows, params, retryAfterMs } = options;
+  switch (status) {
+    case 'open':
+      return flows.some((stages) => stages.length > 0) ? (
+        <RegisterForm flows={flows} params={params} />
+      ) : (
+        <InsteadOfForm size="T300">
+          Dirac doesn’t support this homeserver’s sign-up methods.
+        </InsteadOfForm>
+      );
+    case 'limited':
+      return (
+        <AuthLayoutError
+          message={`Too many attempts to register. ${tryAgainIn(retryAfterMs)}`}
+          onRetry={onRetry}
+        />
+      );
+    case 'disabled':
+      return (
+        <InsteadOfForm size="T300">
+          Registration has been disabled on this homeserver.
+        </InsteadOfForm>
+      );
+    default:
+      return (
+        <AuthLayoutError
+          message="The homeserver didn’t provide any sign-up options."
+          onRetry={onRetry}
+        />
+      );
+  }
+}
+
+/** The ways to a new account that the homeserver looked up offers. */
 export function Register() {
-  const server = useAuthServer();
   const backend = useAppBackend();
-  const { info, account, server: lookedUpServer } = useServerInfo();
-  const [searchParams] = useSearchParams();
-  const registerSearchParams = useRegisterSearchParams(searchParams);
-  const authFlow = useAuthFlow();
-  const { hashRouter } = useClientConfig();
-  const { sso } = info;
-
-  const [flowsState, loadFlows] = useAsyncCallback(
+  const { server, info, account } = useServerInfo();
+  const flow = useAuthFlow();
+  const { slidingSync, sso } = info;
+  const [asked, ask] = useAsyncCallback<RegisterFlows, unknown, []>(
     useCallback(
-      () => backend.client.request('auth.registerFlows', { server: lookedUpServer }, account),
-      [backend, lookedUpServer, account]
+      () => backend.client.request('auth.registerFlows', { server }, account),
+      [backend, server, account]
     )
   );
   useEffect(() => {
-    // The state carries the error; the rejection has no other consumer.
-    loadFlows().catch(() => undefined);
-  }, [loadFlows]);
+    if (slidingSync) ask();
+  }, [ask, slidingSync]);
 
-  if (!info.slidingSync) {
-    return (
-      <Box direction="Column" gap="400">
-        <Text style={{ color: color.Critical.Main }}>
-          {`${server} doesn’t support simplified sliding sync, which Dirac needs to sign you in.`}
-        </Text>
-      </Box>
-    );
-  }
-  const askAgain = () => {
-    loadFlows().catch(() => undefined);
-  };
-  if (flowsState.status === AsyncStatus.Error) {
-    return <AuthLayoutError message="Couldn’t load the sign-up options." onRetry={askAgain} />;
-  }
-  if (flowsState.status !== AsyncStatus.Success) {
-    return <AuthLayoutLoading message="Loading sign-up options…" />;
-  }
-  const registration = flowsState.data;
-  const open = registration.status === 'open';
-  // Every flow can be gone through: the stages the app has no form for on
-  // the homeserver's own pages. The flows the app can do itself come first.
-  const supportedFlows = [
-    ...registration.flows.filter((flow) => flow.every((stage) => REGISTER_STAGES.has(stage))),
-    ...registration.flows.filter((flow) => !flow.every((stage) => REGISTER_STAGES.has(stage))),
-  ].filter((flow) => flow.length > 0);
+  if (!slidingSync) return <NoSlidingSync server={server} />;
 
+  const options = asked.status === AsyncStatus.Success ? asked.data : undefined;
+  const open = options?.status === 'open';
+  const form = open && options.flows.some((stages) => stages.length > 0);
   return (
     <Box direction="Column" gap="400">
-      {registration.status === 'disabled' && !sso && (
-        <Text style={{ color: color.Critical.Main }} size="T300">
-          Registration has been disabled on this homeserver.
-        </Text>
+      {(asked.status === AsyncStatus.Idle || asked.status === AsyncStatus.Loading) && (
+        <AuthLayoutLoading message="Loading sign-up options…" />
       )}
-      {registration.status === 'limited' && !sso && (
-        <AuthLayoutError
-          message={`Too many attempts to register. ${tryAgainIn(registration.retryAfterMs)}`}
-          onRetry={askAgain}
-        />
+      {asked.status === AsyncStatus.Error && (
+        <AuthLayoutError message="Couldn’t load the sign-up options." onRetry={ask} />
       )}
-      {registration.status === 'invalid' && !sso && (
-        <AuthLayoutError
-          message="The homeserver didn’t provide any sign-up options."
-          onRetry={askAgain}
-        />
-      )}
-      {open &&
-        (supportedFlows.length === 0 ? (
-          <Text style={{ color: color.Critical.Main }} size="T300">
-            Dirac doesn’t support this homeserver’s sign-up methods.
-          </Text>
-        ) : (
-          <PasswordRegisterForm
-            flows={supportedFlows}
-            params={registration.params}
-            defaultUsername={registerSearchParams.username}
-            defaultEmail={registerSearchParams.email}
-            defaultRegisterToken={registerSearchParams.token}
-          />
-        ))}
-      {open && supportedFlows.length > 0 && sso && <OrDivider />}
-      {sso && ssoReturn(backend.capabilities) === 'backend' && (
-        <BrowserSSOLogin
-          providers={sso.providers.length > 0 ? sso.providers : undefined}
-          action="register"
-          iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
-          saveScreenSpace={open}
-        />
-      )}
-      {/* Single sign-on that comes back to this page. */}
-      {sso && ssoReturn(backend.capabilities) === 'page' && (
-        <SSOLogin
-          providers={sso.providers.length > 0 ? sso.providers : undefined}
-          popup={authFlow.sso.popup}
-          ssoUrl={async (departure, idpId) => {
-            const attempt = await usablePendingAccount(backend, account, lookedUpServer);
-            const { url } = await backend.client.request(
-              'auth.ssoUrl',
-              {
-                server: lookedUpServer,
-                redirectUrl: authFlow.sso.returnUrl(lookedUpServer, departure, hashRouter),
-                idpId,
-                action: 'register',
-              },
-              attempt
-            );
-            return authFlow.sso.depart(departure, attempt, lookedUpServer) ? url : undefined;
-          }}
-          iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
-          saveScreenSpace={open}
-        />
-      )}
+      {/* With single sign-on there is a way all the same: nothing is said then. */}
+      {options && (open || !sso) && <SignUp options={options} onRetry={ask} />}
+      {form && sso && <Or />}
+      {options && sso && <SsoWays sso={sso} besideForm={form} action="register" />}
       <Text size="T300" align="Center">
-        Already have an account? <Link to={authFlow.loginPath(server)}>Sign In</Link>
+        Already have an account? <Link to={flow.loginPath(server)}>Sign In</Link>
       </Text>
       <TermsNotice />
     </Box>

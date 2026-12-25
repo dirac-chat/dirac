@@ -256,7 +256,7 @@ await signInSuite((check) => {
 
   check(
     'a full Matrix ID of the homeserver shown signs in there, however it is written',
-    { start: { servers, others: false } },
+    { start: { servers, others: false, list: ['example.org', 'Other.example'] } },
     async (view) => {
       const at = view.page.getByText(/^Signs in at/);
       await view.username.fill('@robin:Example.ORG');
@@ -266,11 +266,21 @@ await signInSuite((check) => {
       await view.button('Sign In').click();
       await eventually(() => view.alerts(), ['Incorrect username or password.']);
       const [asked] = await view.asked('auth.loginPassword');
-      assert.deepEqual([asked.server, asked.user], ['example.org', '@robin:Example.ORG']);
+      assert.deepEqual([asked.server, asked.user], ['example.org', '@robin:example.org']);
       assert.equal((await view.asked('auth.discover')).length, 1);
       // One of another homeserver of the list goes there.
       await view.username.fill('@robin:Other.Example');
       await eventually(() => at.innerText(), 'Signs in at other.example');
+      await view.button('Sign In').click();
+      await eventually(
+        async () =>
+          (await view.asked('auth.loginPassword')).map(({ server, user }) => [server, user]),
+        [
+          ['example.org', '@robin:example.org'],
+          ['other.example', '@robin:other.example'],
+        ]
+      );
+      await eventually(() => view.alerts(), ['Incorrect username or password.']);
       await view.logIn('@robin:example.org');
       await view.inside();
     }

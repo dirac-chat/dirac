@@ -98,13 +98,19 @@ const run = async (page) => {
   }
 
   // A password reset: the homeserver sends no email here, and the page says
-  // what it said.
+  // so in words, never as the homeserver's code.
   await page.goto(`${base}/#/reset-password/${server}/`);
   await page.locator('input[name="emailInput"]').fill('someone@example.org', PATIENCE);
   await page.locator('input[name="passwordInput"]').fill('a new password of the test');
   await page.locator('input[name="confirmPasswordInput"]').fill('a new password of the test');
   await page.getByRole('button', { name: 'Reset Password', exact: true }).click();
-  await page.getByText(/M_[A-Z_]+: /).waitFor(PATIENCE);
+  await page
+    .getByRole('alert')
+    .getByText(
+      /^(Your password hasn’t changed\.|You can’t reset this account’s password|No account on this homeserver|This homeserver doesn’t allow this email address)/
+    )
+    .waitFor(PATIENCE);
+  assert.equal(await page.getByText(/\bM_[A-Z_]+/).count(), 0);
   assert.equal(await page.getByTestId('reset-password-stage').count(), 0);
   console.log('a password reset the homeserver cannot mail is refused with its reason');
 };

@@ -1,9 +1,12 @@
-/** When to try again after a homeserver limited the attempts, in words. */
-export const tryAgainIn = (retryAfterMs: number | undefined): string => {
-  if (retryAfterMs === undefined) return 'Try again later.';
-  const seconds = Math.ceil(retryAfterMs / 1000);
-  if (seconds <= 1) return 'Try again in a moment.';
-  if (seconds < 60) return `Try again in ${seconds} seconds.`;
+/** How long to wait, in words, to follow "in". */
+export const waitInWords = (ms: number): string => {
+  const seconds = Math.ceil(ms / 1000);
+  if (seconds <= 1) return 'a moment';
+  if (seconds < 60) return `${seconds} seconds`;
   const minutes = Math.ceil(seconds / 60);
-  return minutes === 1 ? 'Try again in a minute.' : `Try again in ${minutes} minutes.`;
+  return minutes === 1 ? 'a minute' : `${minutes} minutes`;
 };
+
+/** When to try again after a homeserver limited the attempts, in words. */
+export const tryAgainIn = (retryAfterMs: number | undefined): string =>
+  retryAfterMs === undefined ? 'Try again later.' : `Try again in ${waitInWords(retryAfterMs)}.`;

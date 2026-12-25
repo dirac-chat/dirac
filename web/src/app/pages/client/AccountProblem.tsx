@@ -11,7 +11,11 @@ import {
   unresolvedDeletion,
 } from '../../features/preferences/account/DeletionNotKnown';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { type ClientConfig, useClientConfig } from '../../hooks/useClientConfig';
+import {
+  type ClientConfig,
+  clientListedServer,
+  useClientConfig,
+} from '../../hooks/useClientConfig';
 import { accountOpening } from '../../state/backend';
 import { useSetting, useTimeZone } from '../../state/preferences';
 import { removeAccount } from '../../utils/accountRemoval';
@@ -84,9 +88,9 @@ function Card({ children, ...rest }: { children: ReactNode; 'data-testid': strin
 const nameOf = ({ userId, account }: AccountSummary): string => userId ?? account;
 
 /** The server to sign in at again: by its name where the app offers it, else as it was reached. */
-const serverOf = ({ userId, homeserver }: AccountSummary, { homeserverList }: ClientConfig) => {
+const serverOf = ({ userId, homeserver }: AccountSummary, config: ClientConfig) => {
   const name = userId && getMxIdServer(userId);
-  return (name && homeserverList?.includes(name) ? name : homeserver) ?? name ?? '';
+  return (name && clientListedServer(config, name) ? name : homeserver) ?? name ?? '';
 };
 
 const sinceOf = ({ attention, phase }: AccountSummary): SessionSince => {

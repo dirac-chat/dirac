@@ -46,6 +46,8 @@ export type Homeserver = {
   linkFollowed?: boolean;
   /** What it says instead of mailing a link. */
   mailRefused?: string;
+  /** It mails no other link for now, and says how long: 0 leaves that out. */
+  mailLimitedMs?: number;
 };
 
 export type SignInStart = {
@@ -96,6 +98,23 @@ const REGISTRATION_TOKEN = 'seedling';
 
 const matrixError = (errcode: string, status: number, message: string, retryAfterMs?: number) =>
   backendError('matrix', message, { errcode, status, retryAfterMs });
+
+/** Why a homeserver does not mail its link to an address; nothing where it does. */
+const mailRefusal = (
+  { mailRefused, mailLimitedMs }: Homeserver,
+  address: string
+): UiaError | undefined => {
+  if (!address.includes('@')) {
+    return { errcode: 'M_INVALID_EMAIL', message: 'Not an email address' };
+  }
+  if (mailRefused) return { errcode: 'M_THREEPID_DENIED', message: mailRefused };
+  if (mailLimitedMs === undefined) return undefined;
+  return {
+    errcode: 'M_LIMIT_EXCEEDED',
+    message: 'Too Many Requests',
+    ...(mailLimitedMs > 0 && { retryAfterMs: mailLimitedMs }),
+  };
+};
 
 /** A homeserver's name, however it was typed. */
 const bareName = (typed: string) => typed.replace(/^https?:\/\//, '').replace(/^matrix\./, '');
@@ -350,9 +369,8 @@ export class SignInWorld {
       };
       const now = this.servers[server];
       if (answer.stage === 'm.login.email.identity' && answer.sendTo !== undefined) {
-        if (!answer.sendTo.includes('@')) refused('M_INVALID_EMAIL', 'Not an email address');
-        else if (now.mailRefused) refused('M_THREEPID_DENIED', now.mailRefused);
-        else emailSentTo = answer.sendTo;
+        error = mailRefusal(now, answer.sendTo);
+        if (!error) emailSentTo = answer.sendTo;
       } else if (answer.stage === 'm.login.email.identity') {
         if (now.linkFollowed) completed.push(answer.stage);
         else refused('M_UNAUTHORIZED', 'The link in the email was not opened yet');
@@ -541,6 +559,8 @@ export class SignInWorld {
       if (answer.stage === 'm.login.password') {
         if (answer.password === from.password) completed.push(answer.stage);
         else error = { errcode: 'M_FORBIDDEN', message: 'Wrong password' };
+      } else if (answer.stage === 'm.login.email.identity' && answer.sendTo !== undefined) {
+        error = mailRefusal(this.servers[from.server], answer.sendTo);
       } else if (this.servers[from.server].linkFollowed) completed.push('m.login.email.identity');
       else
         error = { errcode: 'M_UNAUTHORIZED', message: 'The link in the email was not opened yet' };
