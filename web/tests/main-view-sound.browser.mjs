@@ -212,6 +212,80 @@ await mainViewSuite((check) => {
     await eventually(time, '0:01 / 0:09');
   });
 
+  check('the sliders of a sound, by pointer and by keys', { at, sound: true }, async (view) => {
+    const { page } = view;
+    const server = await mediaServer(page);
+    await view.message(TIDES).waitFor();
+    server.has('tone', sound(9), 'audio/wav');
+    const release = server.holds('tone');
+    await say(view, audio('tone', { duration: 9000 }));
+    const { row, play, pause, position, time } = player(view, 'tone');
+    const volume = row.getByRole('slider', { name: 'Volume' });
+    const now = (slider) => slider.getAttribute('aria-valuenow');
+    /** Presses a slider at a part of its width. */
+    const press = async (slider, part) => {
+      const { x, y, width, height } = await slider.boundingBox();
+      // Half of the thumb reaches over each end.
+      await page.mouse.click(x + 6 + (width - 12) * part, y + height / 2);
+    };
+    // A whole second, a whole tenth.
+    await press(position, 0.52);
+    assert.equal(await time(), '0:05 / 0:09');
+    await press(volume, 0.33);
+    await eventually(() => now(volume), '0.3');
+    for (const [key, value] of [
+      ['ArrowDown', '0.2'],
+      ['ArrowRight', '0.3'],
+      ['PageDown', '0'],
+      ['PageUp', '1'],
+      ['ArrowLeft', '0.9'],
+    ]) {
+      await volume.press(key);
+      await eventually(() => now(volume), value, key);
+    }
+    // Muted, it can be made quieter and stays muted.
+    const mute = row.getByRole('button', { name: 'Mute', exact: true });
+    await mute.click();
+    await volume.press('ArrowLeft');
+    await eventually(() => now(volume), '0.8');
+    assert.equal(await mute.getAttribute('aria-pressed'), 'true');
+
+    await play.click();
+    await eventually(() => play.isDisabled(), true, 'while it is on its way');
+    release();
+    await pause.waitFor();
+    await eventually(time, '0:06 / 0:09');
+    // A slider takes no words: they go where messages are written.
+    await position.focus();
+    await page.keyboard.type('kept');
+    await eventually(() => view.composer.innerText(), 'kept');
+  });
+
+  check(
+    'the keyboard finds the volume where the card cuts it off',
+    { at, phone: true, settings: { messageLayout: 1 } },
+    async (view) => {
+      await view.message(TIDES).waitFor();
+      await say(view, audio('narrow', { duration: 65_000 }));
+      const { row } = player(view, 'narrow');
+      const volume = row.getByRole('slider', { name: 'Volume' });
+      /** How much of the end of the slider, where its thumb is, the card cuts off. */
+      const cut = () =>
+        volume.evaluate((slider) => {
+          let card = slider.parentElement;
+          while (card && window.getComputedStyle(card).overflowX === 'visible')
+            card = card.parentElement;
+          const end = card?.getBoundingClientRect().right ?? 0;
+          return slider.getBoundingClientRect().right - end;
+        });
+      assert.ok((await cut()) > 0);
+      await row.getByRole('button', { name: 'Mute', exact: true }).focus();
+      await view.page.keyboard.press('Tab');
+      await eventually(() => volume.evaluate((one) => one === document.activeElement), true);
+      await eventually(async () => (await cut()) <= 1, true, 'the thumb is in sight');
+    }
+  );
+
   check(
     'one sound or film stops the other, but not a muted one',
     { at, sound: true },

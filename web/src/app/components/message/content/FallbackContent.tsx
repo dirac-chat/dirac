@@ -1,146 +1,102 @@
-import { Box, Icon, Icons, Text, as, color, config } from 'folds';
-import React from 'react';
+import React, { ReactNode } from 'react';
+import { Box, Icon, Icons, IconSrc, Text, color, config } from 'folds';
 
-const warningStyle = { color: color.Warning.Main, opacity: config.opacity.P300 };
-const criticalStyle = { color: color.Critical.Main, opacity: config.opacity.P300 };
-
-const getDecryptionFailureMessage = (
-  reason: string | null | undefined,
-  pending = false
-) => {
-  switch (reason) {
-    case 'MEGOLM_KEY_WITHHELD_FOR_UNVERIFIED_DEVICE':
-      return 'Sender withheld the room key because this device is unverified.';
-    case 'MEGOLM_KEY_WITHHELD':
-      return 'Sender withheld the room key.';
-    case 'HISTORICAL_MESSAGE_NO_KEY_BACKUP':
-      return 'This message predates this login and no server backup is available.';
-    case 'HISTORICAL_MESSAGE_BACKUP_UNCONFIGURED':
-      return 'This message predates this login and backup recovery is not configured on this device.';
-    case 'HISTORICAL_MESSAGE_WORKING_BACKUP':
-      return 'Backup recovery is configured; this message is waiting for the key.';
-    case 'MEGOLM_UNKNOWN_INBOUND_SESSION_ID':
-      return pending
-        ? 'This device does not yet have the room key for this message.'
-        : 'This device does not have the room key for this message.';
-    case 'OLM_UNKNOWN_MESSAGE_INDEX':
-      return 'This device is missing the key material for this message index.';
-    case 'UNSIGNED_SENDER_DEVICE':
-      return 'The sender device is not trusted.';
-    case 'UNKNOWN_SENDER_DEVICE':
-      return 'The sender device is unknown.';
-    case 'SENDER_IDENTITY_PREVIOUSLY_VERIFIED':
-      return 'The sender identity changed after previously being verified.';
-    default:
-      return pending ? 'This message is not decrypted yet' : 'Unable to decrypt message';
-  }
+type NoteProps = {
+  icon?: IconSrc;
+  /** Something is wrong with it, more than that it cannot be read. */
+  fault?: boolean;
+  children: ReactNode;
 };
 
-export const MessageDeletedContent = as<'div', { children?: never; reason?: string }>(
-  ({ reason, ...props }, ref) => (
-    <Box as="span" alignItems="Center" gap="100" style={warningStyle} {...props} ref={ref}>
-      <Icon size="50" src={Icons.Delete} />
-      {reason ? (
-        <i>This message has been deleted. {reason}</i>
-      ) : (
-        <i>This message has been deleted</i>
+/** What stands in the place of a message that has nothing to show, within its line. */
+export function MessageNote({ icon = Icons.Warning, fault, children }: NoteProps) {
+  return (
+    <Box
+      as="span"
+      alignItems="Center"
+      gap="100"
+      style={{
+        color: fault ? color.Critical.Main : color.Warning.Main,
+        opacity: config.opacity.P300,
+      }}
+    >
+      <Icon size="50" src={icon} />
+      <i>{children}</i>
+    </Box>
+  );
+}
+
+export function MessageDeletedContent({ reason }: { reason?: unknown }) {
+  const said = 'This message has been deleted';
+  return (
+    <MessageNote icon={Icons.Delete}>
+      {typeof reason === 'string' && reason ? `${said}. ${reason}` : said}
+    </MessageNote>
+  );
+}
+
+export function MessageUnsupportedContent() {
+  return <MessageNote fault>Unsupported message</MessageNote>;
+}
+
+export function MessageFailedContent() {
+  return <MessageNote fault>Failed to load message</MessageNote>;
+}
+
+export function MessageBrokenContent() {
+  return <MessageNote fault>Broken message</MessageNote>;
+}
+
+/** Why a message cannot be read, by the cause the backend names. */
+const UTD_REASONS = new Map([
+  ['sentBeforeWeJoined', 'This message was sent before you joined the room.'],
+  ['verificationViolation', 'The sender identity changed after previously being verified.'],
+  ['unsignedDevice', 'The sender device is not trusted.'],
+  ['unknownDevice', 'The sender device is unknown.'],
+  [
+    'historicalMessageAndBackupIsDisabled',
+    'This message predates this login and no server backup is available.',
+  ],
+  [
+    'historicalMessageAndDeviceIsUnverified',
+    'This message predates this login. Verify this device to load it from the backup.',
+  ],
+  [
+    'withheldForUnverifiedOrInsecureDevice',
+    'Sender withheld the room key because this device is unverified.',
+  ],
+  ['withheldBySender', 'Sender withheld the room key.'],
+]);
+
+export function UtdContent({ cause }: { cause: string }) {
+  return (
+    <MessageNote icon={Icons.Lock}>
+      {UTD_REASONS.get(cause) ?? 'This device does not yet have the room key for this message.'}
+    </MessageNote>
+  );
+}
+
+type RedactedContentProps = {
+  reason?: unknown;
+  /** The words of the message, where this device kept them and they are asked for. */
+  cachedBody?: string;
+  cachedMsgtype?: string;
+};
+
+export function RedactedContent({ reason, cachedBody, cachedMsgtype }: RedactedContentProps) {
+  const kind = cachedMsgtype?.replace('m.', '');
+  // Anything but words says what it was: "[image] boat.png".
+  const kept = kind && kind !== 'text' ? `[${kind}] ${cachedBody ?? ''}` : cachedBody;
+  return (
+    <Box direction="Column" gap="100">
+      {kept && (
+        <Text style={{ color: '#e53935', opacity: 0.8, textDecoration: 'line-through' }}>
+          {kept}
+        </Text>
       )}
+      <Text>
+        <MessageDeletedContent reason={reason} />
+      </Text>
     </Box>
-  )
-);
-
-export const MessageUnsupportedContent = as<'div', { children?: never }>(({ ...props }, ref) => (
-  <Box as="span" alignItems="Center" gap="100" style={criticalStyle} {...props} ref={ref}>
-    <Icon size="50" src={Icons.Warning} />
-    <i>Unsupported message</i>
-  </Box>
-));
-
-export const MessageFailedContent = as<'div', { children?: never }>(({ ...props }, ref) => (
-  <Box as="span" alignItems="Center" gap="100" style={criticalStyle} {...props} ref={ref}>
-    <Icon size="50" src={Icons.Warning} />
-    <i>Failed to load message</i>
-  </Box>
-));
-
-export const MessageBadEncryptedContent = as<
-  'div',
-  { children?: never; reason?: string | null }
->(({ reason, ...props }, ref) => (
-  <Box as="span" alignItems="Center" gap="100" style={warningStyle} {...props} ref={ref}>
-    <Icon size="50" src={Icons.Lock} />
-    <i>{getDecryptionFailureMessage(reason)}</i>
-  </Box>
-));
-
-export const MessageNotDecryptedContent = as<
-  'div',
-  { children?: never; reason?: string | null }
->(({ reason, ...props }, ref) => (
-  <Box as="span" alignItems="Center" gap="100" style={warningStyle} {...props} ref={ref}>
-    <Icon size="50" src={Icons.Lock} />
-    <i>{getDecryptionFailureMessage(reason, true)}</i>
-  </Box>
-));
-
-/** Why an event could not be decrypted, in the backend's words. */
-const getUtdMessage = (cause: string): string => {
-  switch (cause) {
-    case 'sentBeforeWeJoined':
-      return 'This message was sent before you joined the room.';
-    case 'verificationViolation':
-      return 'The sender identity changed after previously being verified.';
-    case 'unsignedDevice':
-      return 'The sender device is not trusted.';
-    case 'unknownDevice':
-      return 'The sender device is unknown.';
-    case 'historicalMessageAndBackupIsDisabled':
-      return 'This message predates this login and no server backup is available.';
-    case 'historicalMessageAndDeviceIsUnverified':
-      return 'This message predates this login. Verify this device to load it from the backup.';
-    case 'withheldForUnverifiedOrInsecureDevice':
-      return 'Sender withheld the room key because this device is unverified.';
-    case 'withheldBySender':
-      return 'Sender withheld the room key.';
-    default:
-      return 'This device does not yet have the room key for this message.';
-  }
-};
-
-export const UtdContent = as<'div', { children?: never; cause: string }>(
-  ({ cause, ...props }, ref) => (
-    <Box as="span" alignItems="Center" gap="100" style={warningStyle} {...props} ref={ref}>
-      <Icon size="50" src={Icons.Lock} />
-      <i>{getUtdMessage(cause)}</i>
-    </Box>
-  )
-);
-
-export const MessageBrokenContent = as<'div', { children?: never }>(({ ...props }, ref) => (
-  <Box as="span" alignItems="Center" gap="100" style={criticalStyle} {...props} ref={ref}>
-    <Icon size="50" src={Icons.Warning} />
-    <i>Broken message</i>
-  </Box>
-));
-
-export const MessageEmptyContent = as<'div', { children?: never }>(({ ...props }, ref) => (
-  <Box as="span" alignItems="Center" gap="100" style={criticalStyle} {...props} ref={ref}>
-    <Icon size="50" src={Icons.Warning} />
-    <i>Empty message</i>
-  </Box>
-));
-
-export const MessageEditedContent = as<'span', { children?: never }>(({ ...props }, ref) => (
-  <Text
-    data-copy="skip"
-    as="span"
-    size="T200"
-    priority="300"
-    // Whatever direction the words before it are given.
-    style={{ unicodeBidi: 'isolate' }}
-    {...props}
-    ref={ref}
-  >
-    {' (edited)'}
-  </Text>
-));
+  );
+}

@@ -17,7 +17,9 @@ export const targetFromEvent = (evt: Event, selector: string): Element | undefin
     .composedPath()
     .find((target): target is Element => target instanceof Element && target.matches(selector));
 
-const EDITABLE = 'input, textarea, [contenteditable="true"], [role="input"], [role="textarea"]';
+/** A slider takes some keys, but no words. */
+const EDITABLE =
+  'input:not([type="range"]), textarea, [contenteditable="true"], [role="input"], [role="textarea"]';
 
 /** Whether the focus is where keys are typed into. */
 export const editableActiveElement = (): boolean =>

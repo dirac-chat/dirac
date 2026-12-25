@@ -1,37 +1,39 @@
-import { Box, Icon, IconSrc } from 'folds';
 import React, { ReactNode } from 'react';
-import { CompactLayout, ModernLayout } from '..';
+import { Box, Icon, IconSrc } from 'folds';
+import { CompactLayout, ModernLayout } from '../layout';
 import type { SettingValue } from '../../../state/preferences';
 
-export type EventContentProps = {
+type EventContentProps = {
   messageLayout: SettingValue<'messageLayout'>;
   time: ReactNode;
   iconSrc: IconSrc;
   content: ReactNode;
 };
+
+/** A line that tells of something that happened in the room. */
 export function EventContent({ messageLayout, time, iconSrc, content }: EventContentProps) {
-  const beforeJSX = (
-    <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
-      {messageLayout === 'compact' && time}
-      <Box
-        grow={messageLayout === 'compact' ? undefined : 'Yes'}
-        alignItems="Center"
-        justifyContent="Center"
-      >
-        <Icon style={{ opacity: 0.6 }} size="50" src={iconSrc} />
+  const compact = messageLayout === 'compact';
+  const Layout = compact ? CompactLayout : ModernLayout;
+  const icon = <Icon size="50" src={iconSrc} style={{ opacity: 0.6 }} />;
+
+  return (
+    <Layout
+      before={
+        <Box
+          grow="Yes"
+          alignItems="Center"
+          justifyContent={compact ? 'SpaceBetween' : 'Center'}
+          gap="300"
+        >
+          {compact && time}
+          {icon}
+        </Box>
+      }
+    >
+      <Box alignItems="Baseline" justifyContent="SpaceBetween" gap="200">
+        {content}
+        {!compact && time}
       </Box>
-    </Box>
+    </Layout>
   );
-
-  const msgContentJSX = (
-    <Box justifyContent="SpaceBetween" alignItems="Baseline" gap="200">
-      {content}
-      {messageLayout !== 'compact' && time}
-    </Box>
-  );
-
-  if (messageLayout === 'compact') {
-    return <CompactLayout before={beforeJSX}>{msgContentJSX}</CompactLayout>;
-  }
-  return <ModernLayout before={beforeJSX}>{msgContentJSX}</ModernLayout>;
 }

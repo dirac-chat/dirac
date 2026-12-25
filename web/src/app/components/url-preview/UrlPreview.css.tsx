@@ -1,169 +1,44 @@
 import { style } from '@vanilla-extract/css';
 import { DefaultReset, color, config, toRem } from 'folds';
 
+const { SurfaceVariant } = color;
+
+/** A picture of a page is up to 100 high: the card has room for one before it comes. */
+const ROOM_FOR_PICTURE = toRem(102);
+export const CARD_WIDTH = toRem(400);
+
 export const UrlPreview = style([
   DefaultReset,
   {
     position: 'relative',
-    width: toRem(400),
-    minHeight: toRem(102),
-    backgroundColor: color.SurfaceVariant.Container,
-    color: color.SurfaceVariant.OnContainer,
-    border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
-    borderRadius: config.radii.R300,
-    overflow: 'hidden',
-  },
-]);
-
-// Defined after UrlPreview so it wins the min-height tie when both classes apply.
-export const UrlPreviewCollapsed = style({
-  minHeight: 'unset',
-});
-
-export const UrlPreviewCollapsedBar = style([
-  DefaultReset,
-  {
-    padding: `${toRem(4)} ${toRem(8)}`,
-  },
-]);
-
-// Small, subtle collapse (×) button anchored to the top-right corner of a
-// preview card. Deliberately understated — a faint icon with no resting
-// background — so it doesn't compete with the card content. The card content
-// reserves right padding (see UrlPreviewContent) so this never overlaps text.
-export const UrlPreviewClose = style([
-  DefaultReset,
-  {
-    position: 'absolute',
-    top: toRem(4),
-    right: toRem(4),
-    zIndex: 1,
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: toRem(18),
-    height: toRem(18),
-    padding: 0,
-    border: 'none',
-    borderRadius: config.radii.R300,
-    backgroundColor: 'transparent',
-    color: color.SurfaceVariant.OnContainer,
-    opacity: 0.4,
-    cursor: 'pointer',
-    transition: 'opacity 120ms ease, background-color 120ms ease',
-    selectors: {
-      '&:hover': {
-        opacity: 1,
-        backgroundColor: color.SurfaceVariant.ContainerHover,
-      },
-      '&:focus-visible': {
-        opacity: 1,
-        backgroundColor: color.SurfaceVariant.ContainerHover,
-      },
-    },
-  },
-]);
-
-export const ImageEmbedWrap = style([
-  DefaultReset,
-  {
-    position: 'relative',
-    display: 'inline-flex',
-    maxWidth: '100%',
-  },
-]);
-
-// Per-user media filter gate: the whole preview card renders blurred behind a
-// click-to-reveal overlay when the link's sender is filtered. overflow:hidden
-// keeps the blur bleed inside the card's rounded outline.
-export const FilterGate = style([
-  DefaultReset,
-  {
-    position: 'relative',
-    maxWidth: '100%',
-    overflow: 'hidden',
-    borderRadius: config.radii.R400,
-    cursor: 'pointer',
-  },
-]);
-
-export const FilterGateContent = style([
-  DefaultReset,
-  {
-    filter: 'blur(44px)',
-    pointerEvents: 'none',
-  },
-]);
-
-export const FilterGateOverlay = style([
-  DefaultReset,
-  {
-    position: 'absolute',
-    inset: 0,
-  },
-]);
-
-// The × overlay on a directly-embedded image link. Hover-only on devices that
-// can hover (desktop): hidden until the image is hovered or the button focused.
-// Touch/mobile devices can't hover, so it stays always-visible there.
-// Re-hide control sitting left of the × (same look, shifted one slot).
-export const UrlPreviewRehide = style([UrlPreviewClose, { right: toRem(26) }]);
-
-export const ImageEmbedClose = style([
-  DefaultReset,
-  {
-    position: 'absolute',
-    top: toRem(4),
-    right: toRem(4),
-    zIndex: 1,
-    opacity: 1,
-    transition: 'opacity 120ms ease',
-    '@media': {
-      '(hover: hover)': {
-        selectors: {
-          ':where(:root:not([data-pointer=touch])) &': { opacity: 0 },
-        },
-      },
-    },
-    selectors: {
-      [`${ImageEmbedWrap}:hover &`]: { opacity: 1 },
-      '&:hover': { opacity: 1 },
-      '&:focus-visible': { opacity: 1 },
-    },
-  },
-]);
-
-export const UrlPreviewImg = style([
-  DefaultReset,
-  {
-    maxWidth: toRem(100),
-    maxHeight: toRem(100),
-    objectFit: 'contain',
-    objectPosition: 'center',
+    display: 'flex',
     flexShrink: 0,
+    width: CARD_WIDTH,
+    minHeight: ROOM_FOR_PICTURE,
+    border: `${config.borderWidth.B300} solid ${SurfaceVariant.ContainerLine}`,
+    borderRadius: config.radii.R300,
     overflow: 'hidden',
+    color: SurfaceVariant.OnContainer,
+    backgroundColor: SurfaceVariant.Container,
   },
 ]);
 
-export const ClickableUrlPreviewImg = style({
-  cursor: 'pointer',
-});
-
-// Set on the card root while the Re-hide button sits beside the ×, so the
-// content reserves clearance for both corner buttons.
+/** A card with two buttons in its corner. */
 export const UrlPreviewWithRehide = style({});
 
 export const UrlPreviewContent = style([
   DefaultReset,
   {
+    display: 'flex',
+    flexDirection: 'column',
+    flexGrow: 1,
+    minWidth: 0,
+    gap: config.space.S100,
     padding: config.space.S200,
-    // Reserve top-right clearance for the absolute collapse (×) button so it
-    // never overlaps the link text / title (both single-line truncated).
+    // Its lines stay clear of the button in the corner.
     paddingRight: config.space.S600,
     selectors: {
-      [`${UrlPreviewWithRehide} &`]: {
-        paddingRight: toRem(48),
-      },
+      [`${UrlPreviewWithRehide} &`]: { paddingRight: toRem(48) },
     },
   },
 ]);
@@ -172,11 +47,87 @@ export const UrlPreviewDescription = style([
   DefaultReset,
   {
     display: '-webkit-box',
-    WebkitLineClamp: 6,
     WebkitBoxOrient: 'vertical',
-    whiteSpace: 'pre-line',
+    WebkitLineClamp: 6,
     overflow: 'hidden',
+    whiteSpace: 'pre-line',
   },
 ]);
 
-export const ImageEmbedRehide = style([ImageEmbedClose, { right: toRem(40) }]);
+/** Folded away: a line with the address, and what unfolds it. */
+export const UrlPreviewCollapsed = style({ minHeight: 0 });
+export const UrlPreviewCollapsedBar = style([DefaultReset, { padding: `${toRem(4)} ${toRem(8)}` }]);
+
+/** The place of a button in the upper corner, `from` so far from the side. */
+const inCorner = (from: number) =>
+  ({ position: 'absolute', top: toRem(4), right: toRem(from), zIndex: 1 } as const);
+
+/** How the buttons in a corner come and go. */
+const FADE = '120ms ease';
+
+/** Faint, so that it does not take the eye from what the card says. */
+const faintButton = style([
+  DefaultReset,
+  {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: toRem(18),
+    height: toRem(18),
+    borderRadius: config.radii.R300,
+    color: 'inherit',
+    cursor: 'pointer',
+    opacity: 0.4,
+    transition: `opacity ${FADE}, background-color ${FADE}`,
+    selectors: {
+      '&:is(:hover, :focus-visible)': {
+        opacity: 1,
+        backgroundColor: SurfaceVariant.ContainerHover,
+      },
+    },
+  },
+]);
+export const UrlPreviewClose = style([faintButton, inCorner(4)]);
+export const UrlPreviewRehide = style([faintButton, inCorner(26)]);
+
+/** A picture that is all of its preview, with its buttons over it. */
+export const ImageEmbedWrap = style([
+  DefaultReset,
+  { position: 'relative', display: 'inline-flex', maxWidth: '100%' },
+]);
+
+/** Shows with the pointer on the picture, and always where there is only touch. */
+const embedButton = style([
+  DefaultReset,
+  {
+    transition: `opacity ${FADE}`,
+    '@media': {
+      '(hover: hover)': {
+        selectors: {
+          [`:root:not([data-pointer=touch]) ${ImageEmbedWrap}:not(:hover) &:not(:focus-visible)`]: {
+            opacity: 0,
+          },
+        },
+      },
+    },
+  },
+]);
+export const ImageEmbedClose = style([embedButton, inCorner(4)]);
+export const ImageEmbedRehide = style([embedButton, inCorner(40)]);
+
+/** A covered card. Named by others: a press anywhere on it is its own. */
+export const FilterGate = style([
+  DefaultReset,
+  {
+    position: 'relative',
+    maxWidth: '100%',
+    borderRadius: config.radii.R400,
+    overflow: 'hidden',
+    cursor: 'pointer',
+  },
+]);
+export const FilterGateContent = style([
+  DefaultReset,
+  { filter: 'blur(44px)', pointerEvents: 'none' },
+]);
+export const FilterGateOverlay = style([DefaultReset, { position: 'absolute', inset: 0 }]);
