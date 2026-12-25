@@ -56,9 +56,7 @@ const useJoinRule = () => {
       read(space, StateEvent.SpaceChild, room.roomId)
     );
     if (found.length === 0) {
-      throw new Error(
-        `This ${what} is in no space whose members it could let in, so its access was left as it was.`
-      );
+      throw new Error(`No eligible space lists this ${what}. Access settings haven’t changed.`);
     }
     return found;
   };
@@ -80,7 +78,7 @@ const useJoinRule = () => {
     invite: { label: 'Invited people' },
     restricted: { label: members },
     knock_restricted: { label: `${members} and people whose requests to join are approved` },
-    knock: { label: 'Whoever asks', note: 'A moderator lets them in' },
+    knock: { label: 'Anyone can ask to join', note: 'Requests need approval.' },
     public: { label: 'Anyone' },
   };
   const options = RULES.filter(
@@ -115,7 +113,7 @@ function RuleRow({ known }: { known: ReturnType<typeof useJoinRule> }) {
           <Pick
             label="Who can join"
             value={value}
-            shown={value === 'unsupported' ? 'A rule Dirac does not know' : undefined}
+            shown={value === 'unsupported' ? 'Unsupported access rule' : undefined}
             options={options as Option<typeof value>[]}
             disabled={chosen.busy || adding.busy}
             onChange={(next) => next !== value && chosen.choose(next)}
@@ -125,7 +123,7 @@ function RuleRow({ known }: { known: ReturnType<typeof useJoinRule> }) {
       {may && missing.length > 0 && !chosen.busy && value === rule && (
         <Row title={`Members of ${inWords(missing.map(({ name }) => name))} need an invite`}>
           <Act busy={adding.busy} onClick={() => adding.run(() => write(rule as JoinRule, true))}>
-            Let them in
+            Allow members to join
           </Act>
         </Row>
       )}

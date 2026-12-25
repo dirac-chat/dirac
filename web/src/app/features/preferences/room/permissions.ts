@@ -72,7 +72,7 @@ export const ROOM_PERMISSIONS: PermissionGroup[] = [
       { id: 'react', name: 'React', places: [message(MessageEvent.Reaction)] },
       {
         id: 'everyone',
-        name: 'Call everyone with @room',
+        name: 'Notify the room with @room',
         places: [{ notification: true, key: 'room' }],
       },
       { id: 'pin', name: 'Pin messages', places: [state(StateEvent.RoomPinnedEvents)] },
@@ -118,7 +118,7 @@ export const SPACE_PERMISSIONS: PermissionGroup[] = [
   {
     title: 'Rooms',
     permissions: [
-      { id: 'children', name: 'Add and take out rooms', places: [state(StateEvent.SpaceChild)] },
+      { id: 'children', name: 'Add and remove rooms', places: [state(StateEvent.SpaceChild)] },
       { id: 'events', name: 'Send messages to the space', places: [{}] },
     ],
   },

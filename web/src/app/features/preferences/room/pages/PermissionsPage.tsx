@@ -54,7 +54,7 @@ function Roles() {
   const others = room.joinedCount - counts.reduce((sum, [, { count }]) => sum + count, 0);
   const everyone = role(usual);
   return (
-    <Section title="Roles" note="Each can do what the ones below it can.">
+    <Section title="Roles" note="Each role includes the permissions of all lower roles.">
       {counts.map(([name, { color, count }]) => (
         <Row key={name} before={<RoleDot of={color} />} title={name}>
           <PlainValue>{people(count)}</PlainValue>

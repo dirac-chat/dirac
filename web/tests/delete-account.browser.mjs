@@ -874,7 +874,7 @@ const runProvider = async (page, context) => {
   assert.equal(where.searchParams.get('action'), expected, where.href);
   console.log(`provider page: ${where.origin}${where.pathname}?action=${expected}`);
   await dialog
-    .getByText('It cannot confirm a deletion made there.', { exact: false })
+    .getByText('Dirac can’t confirm deletion on that site', { exact: false })
     .waitFor(PATIENCE);
   await shoot(page, 'provider-page-opened');
   // Not before the provider closed it.

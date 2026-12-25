@@ -349,7 +349,7 @@ export function PersonCard({
         title={
           resign
             ? `Become ${nameInWords(choice.tag.name)}?`
-            : `Make ${nameInWords(name)} your equal?`
+            : `Give ${nameInWords(name)} the same permissions as you?`
         }
         act={`${resign ? 'Become' : 'Make'} ${choice.tag.name}`}
         tone={resign ? 'Critical' : 'Primary'}

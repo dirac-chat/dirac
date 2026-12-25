@@ -8,9 +8,9 @@ export function MineRailPage() {
   const { room, who } = useRoomHere();
   const { pins, togglePin } = useRailPins(who.account);
   return (
-    <Section title="When the account is folded">
+    <Section title="When this account is collapsed">
       <Toggle
-        title="Keep this space on the rail"
+        title="Keep this space in the sidebar"
         value={pins.has(room.roomId)}
         onChange={() => togglePin(room.roomId)}
       />

@@ -379,7 +379,7 @@ check('Access: who can join, by what the room and its spaces are', async (view) 
     'Invited people',
     'Members of Night Sky',
     'Members of Night Sky and people whose requests to join are approved',
-    'Whoever asks',
+    'Anyone can ask to join',
     'Anyone',
   ]);
   // What other apps let in stays.
@@ -417,7 +417,7 @@ check('Access: a space that lists the room no more lets nobody in', async (view)
   await pick(at_, 'Who can join', /^Members of Night Sky$/);
   await settings
     .getByRole('alert')
-    .getByText('This room is in no space whose members it could let in', { exact: false })
+    .getByText('No eligible space lists this room.', { exact: false })
     .waitFor();
   await settings.getByRole('button', { name: 'Who can join: Invited people' }).waitFor();
   assert.equal((await setBy(page, RULES)).length, writes, 'nothing is written');
@@ -447,7 +447,7 @@ check('Access: another space of the room is let in by a press', async (view) => 
     [ASTRO, HARBOR]
   );
   await settings.getByText('Members of Harbor need an invite').waitFor();
-  await settings.getByRole('button', { name: 'Let them in' }).click();
+  await settings.getByRole('button', { name: 'Allow members to join' }).click();
   await eventually(() => state(page, ASTRO, RULES), {
     join_rule: 'restricted',
     allow: [member(SKY), TICKET, member(HARBOR)],
@@ -467,12 +467,10 @@ check('Access: an old room offers what its version knows', async (view) => {
      world.rooms.set(value, 'm.room.join_rules', { join_rule: 'org.example.riddle' });`,
     ASTRO
   );
-  await settings
-    .getByRole('button', { name: 'Who can join: A rule Dirac does not know' })
-    .waitFor();
+  await settings.getByRole('button', { name: 'Who can join: Unsupported access rule' }).waitFor();
   assert.deepEqual(await offered(at_, 'Who can join'), [
     'Invited people',
-    'Whoever asks',
+    'Anyone can ask to join',
     'Anyone',
   ]);
   await done();
@@ -524,11 +522,13 @@ check('Access: older messages', async (view) => {
     `world.rooms.set(value, 'm.room.history_visibility', { history_visibility: 'invited', x: 1 })`,
     ASTRO
   );
-  await settings.getByRole('button', { name: `${OLDER}: Members since their invite` }).waitFor();
-  await pick(at_, OLDER, 'Members since they joined');
+  await settings
+    .getByRole('button', { name: `${OLDER}: Members, from the time they were invited` })
+    .waitFor();
+  await pick(at_, OLDER, 'Members, from the time they joined');
   await eventually(() => state(page, ASTRO, TYPE), { history_visibility: 'joined', x: 1 });
   // The same once more is nothing new.
-  await pick(at_, OLDER, 'Members since they joined');
+  await pick(at_, OLDER, 'Members, from the time they joined');
   assert.equal((await setBy(page, TYPE)).length, 1);
   await done();
 });
@@ -794,7 +794,7 @@ check('Members: a long list grows as one goes down it, and more are said to come
   }, 353);
   assert.equal(await rows.first().getAttribute('data-same'), 'yes');
   await inWorld(page, `world.rooms.pending('!film:harbor.example')`);
-  await settings.getByText('The rest of the list is on its way').waitFor();
+  await settings.getByText('Loading more members…').waitFor();
   assert.equal(await rows.count(), 353);
   await done();
 });
@@ -1005,7 +1005,7 @@ check('Roles: names, colors and icons, and nothing else of the event', async (vi
   // What is in use has to stay; the new one can go again.
   assert.equal(await settings.getByRole('button', { name: /^Delete / }).count(), 1);
   await settings.getByRole('button', { name: 'Delete Bots' }).click();
-  await settings.getByText('Level 30, goes when you save').waitFor();
+  await settings.getByText('Level 30, marked for removal').waitFor();
   await settings.getByRole('button', { name: 'Keep Bots' }).click();
   await bar(settings).waitFor({ state: 'detached' });
   await settings.getByRole('button', { name: 'Delete Bots' }).click();
@@ -1101,17 +1101,17 @@ check('Advanced: an upgrade says what it does, and names the founders', async (v
   const at_ = await open(view, { at: at(SKY, 'advanced') });
   const { page, settings, done } = at_;
   await settings.getByRole('button', { name: 'Upgrade this space' }).click();
-  await question(page).getByText('This cannot be undone.', { exact: false }).waitFor();
+  await question(page).getByText('You can’t undo this.', { exact: false }).waitFor();
   assert.equal(await question(page).getByText('Founders').count(), 0);
   await question(page).getByRole('button', { name: 'Version: 11' }).click();
   const versions = page.getByRole('menuitemradio');
   assert.deepEqual(
     await versions.evaluateAll((all) => all.map((one) => one.innerText.split('\n').join(': '))),
     [
-      '11: What your homeserver prefers',
+      '11: Version recommended by your homeserver',
       'org.example.next: Not finished yet',
       '12',
-      '10: The version this space has',
+      '10: Current space version',
       '9',
     ]
   );
@@ -1446,7 +1446,7 @@ check('Media & Search of a room: hidden media, fetching ahead, the index', async
 
 check('On Your Rail: a space stays there while its account is folded', async (view) => {
   const { page, settings, done } = await open(view, { at: at(SKY, 'mine-rail') });
-  const stays = settings.getByRole('switch', { name: 'Keep this space on the rail' });
+  const stays = settings.getByRole('switch', { name: 'Keep this space in the sidebar' });
   await stays.click();
   await eventually(() => stays.getAttribute('aria-checked'), 'true');
   await eventually(

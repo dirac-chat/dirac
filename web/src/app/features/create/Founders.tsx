@@ -85,7 +85,8 @@ export function Founders({
         Founders
       </Text>
       <Text id={`${id}note`} size="T200" priority="300">
-        As powerful as you, and nobody can take it from them. Only possible now.
+        Founders have the same permissions as you. You can only add founders during setup. No one
+        can revoke their role.
       </Text>
       {value.length > 0 && (
         <div className={css.Chosen}>

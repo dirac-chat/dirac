@@ -155,7 +155,7 @@ export function MembersPage() {
       {(loading || found.length === 0) && (
         <Section title={loading ? 'Everyone else' : filter.name}>
           <Row
-            title={loading ? 'The rest of the list is on its way' : 'Nobody'}
+            title={loading ? 'Loading more members…' : 'Nobody'}
             note={!loading && query.trim() ? 'Nobody is called that.' : undefined}
           >
             {loading && <Spinner size="200" variant="Secondary" />}

@@ -125,9 +125,9 @@ export function Upgrade({ onClose, onDone }: { onClose: () => void; onDone: () =
   );
   const now = details?.version ?? '1';
   const noteOf = (one: string): string | undefined => {
-    if (one === now) return `The version this ${what} has`;
+    if (one === now) return `Current ${what} version`;
     if (versions.unfinished.includes(one)) return 'Not finished yet';
-    return one === versions.preferred ? 'What your homeserver prefers' : undefined;
+    return one === versions.preferred ? 'Version recommended by your homeserver' : undefined;
   };
   const upgrade = () =>
     doing.run(async () => {
@@ -147,7 +147,7 @@ export function Upgrade({ onClose, onDone }: { onClose: () => void; onDone: () =
     >
       <Box direction="Column" gap="400">
         <Text size="T300">
-          {`Nobody can write here any more, and everyone has to join the new ${what}. This cannot be undone.`}
+          {`Everyone will need to join the new ${what}. Members won’t be able to post here. You can’t undo this.`}
         </Text>
         <Box alignItems="Center" justifyContent="SpaceBetween" gap="300">
           <Text size="T300">Version of the new {what}</Text>

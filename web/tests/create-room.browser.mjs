@@ -401,7 +401,9 @@ check('founders are found by name or written out, and can be taken off', async (
   await at.name.fill('Trip');
   await more(at);
   await box
-    .getByText('As powerful as you, and nobody can take it from them. Only possible now.')
+    .getByText(
+      'Founders have the same permissions as you. You can only add founders during setup. No one can revoke their role.'
+    )
     .waitFor();
   const field = box.getByRole('combobox', { name: 'Founders' });
   await field.fill('i');

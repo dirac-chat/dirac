@@ -12,8 +12,8 @@ import { useChangeState, useChosenValue, useRoomHere, useStateContent } from '..
 type History = 'shared' | 'invited' | 'joined' | 'world_readable';
 const HISTORY: Option<History>[] = [
   { value: 'shared', label: 'All members' },
-  { value: 'invited', label: 'Members since their invite' },
-  { value: 'joined', label: 'Members since they joined' },
+  { value: 'invited', label: 'Members, from the time they were invited' },
+  { value: 'joined', label: 'Members, from the time they joined' },
   { value: 'world_readable', label: 'Anyone', note: 'Without joining' },
 ];
 
@@ -33,7 +33,7 @@ function HistoryRow() {
     <EditableProvider value={can.stateEvent(StateEvent.RoomHistoryVisibility)}>
       <Row
         title="Who can read older messages"
-        note="A change counts from now on."
+        note="Changes apply only to messages sent from now on."
         under={problem && <Problem>{problem}</Problem>}
         below
       >
@@ -41,7 +41,7 @@ function HistoryRow() {
           <Pick
             label="Who can read older messages"
             value={value}
-            shown={known ? undefined : 'A choice Dirac does not know'}
+            shown={known ? undefined : 'Unsupported history setting'}
             options={HISTORY as Option[]}
             disabled={busy}
             onChange={(next) => next !== value && choose(next)}

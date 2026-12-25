@@ -1239,7 +1239,7 @@ check("Account: a provider's page deletes it where the homeserver does not", asy
      })`
   );
   await press('Continue on accounts.harbor.example');
-  await window_.getByText('It cannot confirm a deletion made there.', { exact: false }).waitFor();
+  await window_.getByText('Dirac can’t confirm deletion on that site', { exact: false }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.opened), ['closed', url]);
   assert.deepEqual((await asked(page, 'account.notePageDeletion')).at(-1), {
     signIn: 'sign-in-0',

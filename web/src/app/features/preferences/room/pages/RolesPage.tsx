@@ -198,7 +198,7 @@ function RoleRow({
   const [open, setOpen] = useState(!role.name);
   const name = role.name.trim() || 'New role';
   let note = `Level ${level}`;
-  if (going) note += ', goes when you save';
+  if (going) note += ', marked for removal';
   else if (used) note += ', in use';
   return (
     <Row
