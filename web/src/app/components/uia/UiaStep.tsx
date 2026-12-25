@@ -1,15 +1,13 @@
 import React, {
-  ComponentProps,
-  FormEventHandler,
-  Suspense,
+  FormEvent,
+  ReactNode,
   useEffect,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
-  useId,
 } from 'react';
 import { Box, Button, Input, Spinner, Text, color } from 'folds';
-import type ReCAPTCHAComponent from 'react-google-recaptcha';
-import { PasswordInput } from '../password-input';
 import {
   inAppUnavailable,
   openExternalUrl,
@@ -17,15 +15,13 @@ import {
   pagesOpenInSystemBrowser,
 } from '../../utils/desktop';
 import { useLaunchProxy } from '../../hooks/useLaunchProxy';
+import { homeserverWords } from '../../pages/auth/homeserverWords';
+import { tryAgainIn, waitInWords } from '../../pages/auth/tryAgainIn';
+import { PasswordInput } from '../password-input';
 import { ProxyChoice } from '../ProxyChoice';
 import type { UiaQuestion } from './useUia';
 import { TERMS_UNAVAILABLE, termsPolicies } from './terms';
 import { homeserverReachedThroughServer } from '../../../backend/serverHost';
-import { LazyPartBoundary, lazyPart } from '../lazy-part';
-
-const ReCAPTCHA = lazyPart<ComponentProps<typeof ReCAPTCHAComponent>>(() =>
-  import('react-google-recaptcha').then((module) => module.default)
-);
 
 const STAGE_NAMES: Record<string, string> = {
   'm.login.sso': 'single sign-on',
@@ -41,9 +37,10 @@ const failureOf = (question: UiaQuestion): string | undefined => {
   const { error } = question.ask;
   if (!error) return undefined;
   if (question.stage?.stage === 'm.login.password' && error.errcode === 'M_FORBIDDEN') {
-    return 'That is not your password.';
+    // Nobody typed the one a form tried by itself.
+    return question.answeredForUser ? undefined : 'That is not your password.';
   }
-  return error.message || error.errcode;
+  return homeserverWords(error) ?? 'This verification step failed. Try again.';
 };
 
 /** Whether nothing has the focus: what had it went, or cannot be used any more. */
@@ -63,24 +60,30 @@ function Failure({ text }: { text: string | undefined }) {
 function BusyButton({
   question,
   label,
+  variant = 'Primary',
   onClick,
   whileBusy,
   submit,
+  disabled = false,
 }: {
   question: UiaQuestion;
   label: string;
+  variant?: 'Primary' | 'Critical';
   onClick?: () => void;
   /** Pressed while the homeserver answers already. */
   whileBusy?: () => void;
   submit?: boolean;
+  /** It would send nothing for now. */
+  disabled?: boolean;
 }) {
+  const press = question.busy ? whileBusy : onClick;
   return (
     <Button
       type={submit ? 'submit' : 'button'}
-      variant="Primary"
-      aria-disabled={question.busy}
-      onClick={question.busy ? whileBusy : onClick}
-      before={question.busy && <Spinner size="200" variant="Primary" fill="Solid" />}
+      variant={variant}
+      aria-disabled={question.busy || disabled}
+      onClick={disabled ? undefined : press}
+      before={question.busy && <Spinner size="200" variant={variant} fill="Solid" />}
     >
       <Text size="B400">{label}</Text>
     </Button>
@@ -298,6 +301,36 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
   );
 }
 
+/** A field of a step, with what the homeserver said of the last answer. */
+function StepField({
+  label,
+  failure,
+  children,
+}: {
+  label: string;
+  failure: string | undefined;
+  /** The field, with the ID its label names. */
+  children: (id: string) => ReactNode;
+}) {
+  // The form behind the step may have a field of the same kind.
+  const id = useId();
+  return (
+    <Box direction="Column" gap="100">
+      <Text as="label" size="L400" htmlFor={id}>
+        {label}
+      </Text>
+      {children(id)}
+      <Failure text={failure} />
+    </Box>
+  );
+}
+
+/** Sends a step's form, unless the homeserver has yet to answer the last one. */
+const sending = (question: UiaQuestion, send: () => void) => (evt: FormEvent) => {
+  evt.preventDefault();
+  if (!question.busy) send();
+};
+
 function PasswordStep({
   question,
   action,
@@ -307,79 +340,66 @@ function PasswordStep({
   action: string;
   submit: string;
 }) {
-  const id = useId();
-  const { busy } = question;
-  const handlePassword: FormEventHandler<HTMLFormElement> = (evt) => {
-    evt.preventDefault();
-    if (busy) return;
-    const input = (evt.target as HTMLFormElement).passwordInput as HTMLInputElement | undefined;
+  const field = useRef<HTMLInputElement>(null);
+  const send = () => {
+    const input = field.current;
     if (!input?.value) return;
-    question.answer({ stage: 'm.login.password', password: input.value });
-    // Once sent, the password stays in no field: not while the homeserver
-    // answers, nor when it asks again.
+    const password = input.value;
+    // It stands nowhere while the homeserver answers, or asks again.
     input.value = '';
+    question.answer({ stage: 'm.login.password', password });
   };
   return (
-    <Box as="form" onSubmit={handlePassword} direction="Column" gap="400">
+    <Box as="form" onSubmit={sending(question, send)} direction="Column" gap="400">
       <Text size="T300">{`Your homeserver asks for your password before it ${action}.`}</Text>
-      <Box direction="Column" gap="100">
-        <Text id={`${id}password`} size="L400">
-          Password
-        </Text>
-        <PasswordInput
-          aria-labelledby={`${id}password`}
-          name="passwordInput"
-          autoComplete="current-password"
-          size="400"
-          autoFocus
-          required
-          readOnly={busy}
-        />
-        <Failure text={failureOf(question)} />
-      </Box>
-      <Button
-        type="submit"
-        variant="Critical"
-        aria-disabled={busy}
-        before={busy && <Spinner size="200" variant="Critical" fill="Solid" />}
-      >
-        <Text size="B400">{submit}</Text>
-      </Button>
+      <StepField label="Password" failure={failureOf(question)}>
+        {(id) => (
+          <PasswordInput
+            ref={field}
+            id={id}
+            name="passwordInput"
+            variant="Background"
+            size="400"
+            autoComplete="current-password"
+            autoFocus
+            required
+            readOnly={question.busy}
+          />
+        )}
+      </StepField>
+      <BusyButton question={question} label={submit} variant="Critical" submit />
     </Box>
   );
 }
 
 function TokenStep({ question }: { question: UiaQuestion }) {
-  const id = useId();
-  const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
-    evt.preventDefault();
-    if (question.busy) return;
-    const input = (evt.target as HTMLFormElement).retryTokenInput as HTMLInputElement;
-    const token = input.value.trim();
+  const field = useRef<HTMLInputElement>(null);
+  const send = () => {
+    const token = field.current?.value.trim();
     if (token) question.answer({ stage: 'm.login.registration_token', token });
   };
   return (
-    <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
+    <Box as="form" onSubmit={sending(question, send)} direction="Column" gap="400">
       <Text size="T300">Enter the registration token from your homeserver administrator.</Text>
-      <Box direction="Column" gap="100">
-        <Text as="label" id={`${id}token`} size="L400">
-          Registration Token
-        </Text>
-        <Input
-          name="retryTokenInput"
-          aria-labelledby={`${id}token`}
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          variant="Background"
-          size="500"
-          outlined
-          autoFocus
-          required
-          readOnly={question.busy}
-        />
-        <Failure text={failureOf(question)} />
-      </Box>
+      <StepField label="Registration Token" failure={failureOf(question)}>
+        {(id) => (
+          <Input
+            ref={field}
+            id={id}
+            name="retryTokenInput"
+            variant="Background"
+            size="500"
+            outlined
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            autoFocus
+            required
+            readOnly={question.busy}
+          />
+        )}
+      </StepField>
       <BusyButton question={question} label="Continue" submit />
     </Box>
   );
@@ -429,86 +449,142 @@ function TermsStep({ question }: { question: UiaQuestion }) {
   );
 }
 
-function RecaptchaStep({ question }: { question: UiaQuestion }) {
-  const publicKey = question.ask.params['m.login.recaptcha']?.public_key;
-  if (typeof publicKey !== 'string') {
-    return (
-      <Box direction="Column" gap="400">
-        <Text size="T300">Couldn’t load reCAPTCHA.</Text>
-        <Button variant="Critical" fill="None" outlined onClick={() => question.answer(null)}>
-          <Text size="B400">Cancel</Text>
-        </Button>
-      </Box>
-    );
-  }
-  return (
-    <Box direction="Column" gap="400">
-      <Text size="T300">Complete the check below to continue.</Text>
-      <Failure text={failureOf(question)} />
-      <LazyPartBoundary label="The CAPTCHA" show="message">
-        <Suspense fallback={<Spinner size="200" variant="Secondary" />}>
-          <ReCAPTCHA
-            sitekey={publicKey}
-            onChange={(response) => {
-              if (response) question.answer({ stage: 'm.login.recaptcha', response });
-            }}
-          />
-        </Suspense>
-      </LazyPartBoundary>
-      {question.busy && <Spinner size="200" variant="Secondary" />}
-    </Box>
-  );
-}
+/** The longest a timer of the browser waits. */
+const LONGEST_MS = 2 ** 31 - 1;
 
-function EmailStep({ question, email }: { question: UiaQuestion; email?: string }) {
-  const id = useId();
-  const sentTo = question.ask.emailSentTo;
-  const handleSend: FormEventHandler<HTMLFormElement> = (evt) => {
-    evt.preventDefault();
-    if (question.busy) return;
-    const input = (evt.target as HTMLFormElement).retryEmailInput as HTMLInputElement;
-    if (input.value.trim()) {
-      question.answer({ stage: 'm.login.email.identity', sendTo: input.value });
-    }
+/**
+ * Until when the homeserver wants the next mail to wait, which it said in its
+ * answer to the last one, whatever was asked since; 0 once it may go.
+ */
+const useMailPause = ({ ask, round }: UiaQuestion): number => {
+  const pause = ask.error?.retryAfterMs;
+  const [until, setUntil] = useState(0);
+  useLayoutEffect(() => {
+    if (pause) setUntil(Date.now() + Math.min(pause, LONGEST_MS));
+  }, [pause, round]);
+  useEffect(() => {
+    if (until === 0) return undefined;
+    const timer = window.setTimeout(() => setUntil(0), until - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [until]);
+  return until;
+};
+
+const mailLimited = ({ ask }: UiaQuestion): boolean => ask.error?.errcode === 'M_LIMIT_EXCEEDED';
+
+/** `failureOf` for a mail: a limit says how long it holds, and only for as long. */
+const mailFailureOf = (question: UiaQuestion, paused: boolean): string | undefined => {
+  const { error } = question.ask;
+  if (!mailLimited(question)) return failureOf(question);
+  if (error?.retryAfterMs && !paused) return undefined;
+  return `Too many requests for a verification email. ${tryAgainIn(error?.retryAfterMs)}`;
+};
+
+const EMAIL = 'm.login.email.identity';
+
+function MailLinkStep({ question, email }: { question: UiaQuestion; email?: string }) {
+  const field = useRef<HTMLInputElement>(null);
+  const paused = useMailPause(question) !== 0;
+  const send = () => {
+    const sendTo = field.current?.value.trim();
+    if (sendTo && !paused) question.answer({ stage: EMAIL, sendTo });
   };
-  if (!sentTo) {
-    return (
-      <Box as="form" onSubmit={handleSend} direction="Column" gap="400">
-        <Box direction="Column" gap="100">
-          <Text as="label" id={`${id}email`} size="L400">
-            Email
-          </Text>
+  return (
+    <Box as="form" onSubmit={sending(question, send)} direction="Column" gap="400">
+      <StepField label="Email" failure={mailFailureOf(question, paused)}>
+        {(id) => (
           <Input
+            ref={field}
+            id={id}
             name="retryEmailInput"
-            aria-labelledby={`${id}email`}
-            autoComplete="email"
             type="email"
             variant="Background"
             size="500"
             outlined
+            autoComplete="email"
             defaultValue={email}
             autoFocus
             required
             readOnly={question.busy}
           />
-          <Failure text={failureOf(question)} />
-        </Box>
-        <BusyButton question={question} label="Send Verification Email" submit />
-      </Box>
-    );
-  }
+        )}
+      </StepField>
+      <BusyButton question={question} label="Send Verification Email" disabled={paused} submit />
+    </Box>
+  );
+}
+
+/** Beside a button that waits for the homeserver's pause to be over. */
+function ResendWait({ id, until }: { id: string; until: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <Text id={id} size="T200" priority="300">
+      {`You can resend the email in ${waitInWords(until - now)}.`}
+    </Text>
+  );
+}
+
+function MailedStep({ question, address }: { question: UiaQuestion; address: string }) {
+  const { round, busy } = question;
+  /** The question at which the link was asked for once more. */
+  const [again, setAgain] = useState<number>();
+  const pausedUntil = useMailPause(question);
+  const paused = pausedUntil !== 0;
+  const waitId = useId();
+  // The answer to the mail says how long itself, for as long as it is the last.
+  const waitShown = paused && !mailLimited(question);
+  const asking = busy && again === round;
+  const mailed = !busy && again !== undefined && round > again && !question.ask.error;
   return (
     <Box direction="Column" gap="400" data-testid="uia-email-sent">
       <Text size="H4">Verification Request Sent</Text>
-      <Text size="T300">{`Follow the instructions sent to ${sentTo}, then select Continue.`}</Text>
-      <Failure text={failureOf(question)} />
+      <Text size="T300">{`Follow the instructions sent to ${address}, then select Continue.`}</Text>
+      <Failure text={mailFailureOf(question, paused)} />
       <BusyButton
-        question={question}
+        question={{ ...question, busy: busy && !asking }}
         label="Continue"
-        onClick={() => question.answer({ stage: 'm.login.email.identity' })}
+        disabled={asking}
+        onClick={() => {
+          setAgain(undefined);
+          question.answer({ stage: EMAIL });
+        }}
       />
+      <Button
+        type="button"
+        variant="Secondary"
+        fill="Soft"
+        aria-disabled={busy || paused}
+        aria-describedby={waitShown ? waitId : undefined}
+        onClick={() => {
+          if (busy || paused) return;
+          setAgain(round);
+          question.answer({ stage: EMAIL, sendTo: address });
+        }}
+        before={asking && <Spinner size="200" variant="Secondary" />}
+      >
+        <Text size="B400">Resend Email</Text>
+      </Button>
+      {waitShown && <ResendWait id={waitId} until={pausedUntil} />}
+      {/* There before its words are, or they would not be read out. */}
+      <div role="status" style={{ display: 'contents' }}>
+        {mailed && <Text size="T300">Dirac requested another verification email.</Text>}
+      </div>
     </Box>
   );
+}
+
+/**
+ * The link the homeserver mails: asked for first, then followed by the user,
+ * who may have it mailed once more.
+ */
+function EmailStep({ question, email }: { question: UiaQuestion; email?: string }) {
+  const { emailSentTo } = question.ask;
+  if (emailSentTo === undefined) return <MailLinkStep question={question} email={email} />;
+  return <MailedStep question={question} address={emailSentTo} />;
 }
 
 type UiaStepProps = {
@@ -557,10 +633,6 @@ function Stage({ question, action, submit = 'Continue', email }: UiaStepProps) {
       return <TokenStep question={question} />;
     case 'm.login.terms':
       return <TermsStep question={question} />;
-    case 'm.login.recaptcha':
-      // A new widget for each question: one the homeserver refused cannot
-      // be ticked again.
-      return <RecaptchaStep key={question.round} question={question} />;
     case 'm.login.dummy':
       return <DummyStep question={question} action={action} />;
     case 'm.login.email.identity':

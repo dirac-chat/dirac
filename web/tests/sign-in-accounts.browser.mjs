@@ -699,6 +699,30 @@ await signInSuite((check) => {
   );
 
   check(
+    'signing in again keeps the name where the list writes its homeserver in capitals',
+    {
+      at: HARBOR,
+      start: {
+        servers,
+        others: false,
+        list: ['other.example', 'Example.org'],
+        signedIn: [ROBIN],
+        ended: { [ROBIN]: 'loggedOut' },
+      },
+    },
+    async (view) => {
+      await view.button('Sign In Again').click();
+      await dialog(view).waitFor();
+      await eventually(() => view.server.inputValue(), 'example.org');
+      assert.equal(await view.username.inputValue(), 'robin');
+      await view.password.fill(PASSWORD);
+      await view.button('Sign In').click();
+      await closed(view);
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+    }
+  );
+
+  check(
     'an account at a homeserver without encryption signs in again without being asked',
     {
       at: HARBOR,

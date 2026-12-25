@@ -202,6 +202,93 @@ await signInSuite((check) => {
   );
 
   check(
+    'an address the homeserver does not take can be corrected in its step',
+    { at, start: asks([[EMAIL]], { mailRefused: 'Not from this provider.' }) },
+    async (view) => {
+      await fill(view, { Email: 'fern@example.org' });
+      await register(view);
+      await asksFor(view, 'Not from this provider.', 'Step 1/1');
+      const again = step(view).getByRole('textbox');
+      await eventually(() => view.focused(), 'Email');
+      assert.equal(await again.inputValue(), 'fern@example.org');
+      await view.play('offer', 'example.org', { mailRefused: undefined, linkFollowed: true });
+      await again.fill('fern@elsewhere.example');
+      await again.press('Enter');
+      await step(view)
+        .getByText('Follow the instructions sent to fern@elsewhere.example, then select Continue.')
+        .waitFor();
+      await view.button('Continue').click();
+      await view.inside();
+    }
+  );
+
+  check(
+    'a step that cannot be done here says so, and the form stays',
+    { at, start: asks([['org.example.oddity']]) },
+    async (view) => {
+      await fill(view);
+      const before = await formHolds(view);
+      await register(view);
+      await step(view)
+        .getByText(
+          'Your homeserver requires a verification step Dirac doesn’t support (org.example.oddity) before it creates your account. Nothing changed.'
+        )
+        .waitFor();
+      await view.button('Close').click();
+      await step(view).waitFor({ state: 'detached' });
+      assert.deepEqual(await formHolds(view), before);
+      assert.deepEqual(await view.alerts(), []);
+      await eventually(() => view.button('Register').isEnabled(), true);
+    }
+  );
+
+  check(
+    'on a phone Back gives up the step, and not the form',
+    { at, phone: true, start: asks([[TOKEN]]) },
+    async (view) => {
+      await fill(view, { 'Registration Token': 'weed' });
+      const before = await formHolds(view);
+      await view.button('Register').tap();
+      await step(view).waitFor();
+      await view.page.waitForTimeout(500);
+      await view.page.goBack();
+      await step(view).waitFor({ state: 'detached' });
+      assert.equal(await view.at(), at);
+      assert.deepEqual(await formHolds(view), before);
+    }
+  );
+
+  check(
+    'terms that lead nowhere safe cannot be accepted',
+    {
+      at,
+      start: asks([[TERMS]], {
+        params: {
+          [TERMS]: {
+            policies: {
+              ...terms[TERMS].policies,
+              privacy: { version: '1', en: { name: 'Privacy', url: 'javascript:alert(1)' } },
+            },
+          },
+        },
+      }),
+    },
+    async (view) => {
+      const said =
+        'Your homeserver did not provide a valid link for every required policy. Contact your homeserver administrator.';
+      await fill(view);
+      await eventually(() => view.alerts(), [said]);
+      const links = view.page.locator('main form').getByRole('link');
+      assert.deepEqual(await links.allInnerTexts(), ['Rules']);
+      assert.equal(await view.page.getByRole('checkbox').count(), 0);
+      await register(view);
+      await step(view).getByText(said).waitFor();
+      assert.deepEqual(await step(view).getByRole('link').allInnerTexts(), ['Rules']);
+      assert.equal(await step(view).getByRole('button').count(), 0);
+    }
+  );
+
+  check(
     'a CAPTCHA and a phone number are done on the homeserver’s pages',
     { at, start: asks([[CAPTCHA, PHONE]]) },
     async (view) => {
@@ -379,9 +466,11 @@ await signInSuite((check) => {
       start: asks([], { registration: 'disabled', sso: [{ id: 'one', name: 'Lantern' }] }),
     },
     async (view) => {
+      assert.equal(await view.username.count(), 0);
       await view.button('Continue with Lantern').click();
       await view.page.getByRole('heading', { name: 'Provider' }).waitFor();
       assert.match(view.page.url(), /id\.example\.org/);
+      assert.equal(new URL(view.page.url()).searchParams.get('action'), 'register');
       await view.page.getByRole('link', { name: 'Continue as Robin' }).click();
       await view.inside();
     }
@@ -576,25 +665,393 @@ await signInSuite((check) => {
     await view.inside();
   });
 
-  check('what a reset is refused for is said', { at: reset }, async (view) => {
-    await fillReset(view, 'nobody@example.org');
-    await send(view);
-    await eventually(() => view.alerts(), ['M_THREEPID_NOT_FOUND: Email not found']);
-    assert.deepEqual(await formHolds(view), ['nobody@example.org', SECRET, SECRET]);
-    await view.play(
-      'refuse',
-      'auth.resetPassword',
-      refusal('M_WEAK_PASSWORD', 400, 'Add a digit.')
+  check(
+    'a reset is sent once, and may ask for the password too',
+    {
+      at: reset,
+      start: { servers: { 'example.org': { flows: [[EMAIL, 'm.login.password']] } } },
+    },
+    async (view) => {
+      const { page } = view;
+      await view.play('hold', 'auth.resetPassword');
+      await fillReset(view);
+      await view.confirm.press('Enter');
+      await page.getByRole('status', { name: 'Resetting your password' }).waitFor();
+      await page.keyboard.press('Enter');
+      await view.button('Reset Password').click({ force: true });
+      assert.equal(await view.email.isEnabled(), false);
+      await view.play('release', 'auth.resetPassword');
+      await mailed(view).waitFor();
+      assert.equal((await view.asked('auth.resetPassword')).length, 1);
+      await view.play('offer', 'example.org', { linkFollowed: true });
+      await view.button('Continue').click();
+      await view.over
+        .getByText('Your homeserver asks for your password before it sets your new password.')
+        .waitFor();
+      await eventually(() => view.focused(), 'Password');
+      await page.keyboard.type(PASSWORD);
+      await page.keyboard.press('Enter');
+      const done = page.getByRole('dialog', { name: 'Password reset complete' });
+      await done.waitFor();
+      await eventually(() => view.focused(), 'Sign In');
+      // However it is closed, the login is next.
+      await page.keyboard.press('Escape');
+      await done.waitFor({ state: 'detached' });
+      await eventually(() => view.at(), '/login/example.org');
+      await eventually(() => view.username.inputValue(), 'robin@example.org');
+      await view.password.fill(SECRET);
+      await view.button('Sign In').click();
+      await view.inside();
+    }
+  );
+
+  check(
+    'a password the homeserver asks for after the link is only wrong once someone typed it',
+    {
+      at: reset,
+      start: { servers: { 'example.org': { flows: [[EMAIL, 'm.login.password']] } } },
+    },
+    async (view) => {
+      const wrong = view.over.getByText('That is not your password.');
+      await fillReset(view);
+      await send(view);
+      await mailed(view).waitFor();
+      await view.play('offer', 'example.org', { linkFollowed: true });
+      await view.button('Continue').click();
+      await view.over.getByText('Your homeserver asks for your password before').waitFor();
+      await view.page.waitForTimeout(200);
+      assert.deepEqual(await view.alerts(), []);
+      await eventually(() => view.focused(), 'Password');
+      await view.page.keyboard.type('not this one');
+      await view.page.keyboard.press('Enter');
+      await wrong.waitFor();
+      assert.equal(
+        (await view.page.evaluate(() => window.mockBackend.replies())).filter(
+          (reply) => reply?.stage === 'm.login.password'
+        ).length,
+        2
+      );
+      await view.page.keyboard.type(PASSWORD);
+      await view.page.keyboard.press('Enter');
+      await view.page.getByRole('dialog', { name: 'Password reset complete' }).waitFor();
+    }
+  );
+
+  const said = 'Dirac requested another verification email.';
+  const resend = (view) => view.over.getByRole('button', { name: 'Resend Email', exact: true });
+  /** The addresses the homeserver was told to mail to by an answer. */
+  const mailsAsked = async (view) =>
+    (await view.page.evaluate(() => window.mockBackend.replies()))
+      .map((reply) => reply?.sendTo)
+      .filter(Boolean);
+  const steps = {
+    'a reset': {
+      at: reset,
+      start: { servers: { 'example.org': {} } },
+      begin: async (view) => {
+        await fillReset(view);
+        await send(view);
+      },
+      // The first mail goes with the command.
+      first: [],
+      to: 'robin@example.org',
+      end: (view) => view.page.getByRole('dialog', { name: 'Password reset complete' }).waitFor(),
+    },
+    'a registration': {
+      at,
+      start: asks([[EMAIL]]),
+      begin: async (view) => {
+        await fill(view, { Email: 'fern@example.org' });
+        await register(view);
+      },
+      first: ['fern@example.org'],
+      to: 'fern@example.org',
+      end: (view) => view.inside(),
+    },
+  };
+  for (const [what, { at: where, start, begin, first, to, end }] of Object.entries(steps)) {
+    check(`the email of ${what} is sent again`, { at: where, start }, async (view) => {
+      await begin(view);
+      await mailed(view).waitFor();
+      assert.deepEqual(await mailsAsked(view), first);
+      await view.play('hold', 'answer');
+      await resend(view).click();
+      await eventually(() => resend(view).isEnabled(), false);
+      // Nothing more goes while the homeserver answers.
+      await resend(view).click({ force: true });
+      await view.button('Continue').click({ force: true });
+      await view.play('release', 'answer');
+      await view.over.getByRole('status').getByText(said).waitFor();
+      assert.deepEqual(await mailsAsked(view), [...first, to]);
+      await view.play('offer', 'example.org', { linkFollowed: true });
+      await view.button('Continue').click();
+      await end(view);
+      assert.deepEqual(await mailsAsked(view), [...first, to]);
+    });
+
+    check(
+      `the email of ${what} is not sent again before the homeserver allows it`,
+      { at: where, start },
+      async (view) => {
+        await begin(view);
+        await mailed(view).waitFor();
+        await view.play('offer', 'example.org', { mailLimitedMs: 6_000 });
+        await resend(view).click();
+        await eventually(
+          () => view.alerts(),
+          ['Too many requests for a verification email. Try again in 6 seconds.']
+        );
+        assert.equal(await view.focused(), 'Resend Email');
+        await resend(view).click({ force: true });
+        await view.page.waitForTimeout(100);
+        assert.deepEqual(await mailsAsked(view), [...first, to]);
+        assert.equal(await view.over.getByText(said).count(), 0);
+        // The link of the mail before still counts meanwhile.
+        assert.equal(await view.button('Continue').isEnabled(), true);
+        await view.play('offer', 'example.org', { mailLimitedMs: undefined });
+        await view.button('Continue').click();
+        await eventually(() => view.alerts(), ['The link in the email was not opened yet']);
+        // The button that waits still says so.
+        const wait = view.over.getByText(/^You can resend the email in (\d seconds|a moment)\.$/);
+        await wait.waitFor();
+        assert.match(
+          await resend(view).evaluate(
+            (button) =>
+              document.getElementById(button.getAttribute('aria-describedby'))?.innerText ?? ''
+          ),
+          /^You can resend the email in /
+        );
+        await eventually(() => resend(view).isEnabled(), true);
+        assert.equal(await wait.count(), 0);
+        await resend(view).click();
+        await view.over.getByText(said).waitFor();
+        assert.deepEqual(await mailsAsked(view), [...first, to, to]);
+        // Without a time, it may be tried at once.
+        await view.play('offer', 'example.org', { mailLimitedMs: 0 });
+        await resend(view).click();
+        await eventually(
+          () => view.alerts(),
+          ['Too many requests for a verification email. Try again later.']
+        );
+        assert.equal(await resend(view).isEnabled(), true);
+        await view.play('offer', 'example.org', { linkFollowed: true });
+        await view.button('Continue').click();
+        await end(view);
+      }
     );
-    await send(view);
-    await eventually(() => view.alerts(), ['M_WEAK_PASSWORD: Add a digit.']);
+  }
+
+  check('what a reset is refused for is said in words', { at: reset }, async (view) => {
+    const refuse = (...given) => view.play('refuse', 'auth.resetPassword', refusal(...given));
+    const says = async (...words) => {
+      await send(view);
+      await eventually(() => view.alerts(), words);
+    };
+    await fillReset(view, 'nobody@example.org');
+    await says('No account on this homeserver uses this email address.');
+    assert.deepEqual(await formHolds(view), ['nobody@example.org', SECRET, SECRET]);
+    await refuse('M_WEAK_PASSWORD', 400, 'Add a digit.');
+    await says('Add a digit.');
+    await refuse('M_LIMIT_EXCEEDED', 429, 'Too Many Requests', { retryAfterMs: 90_000 });
+    await says('Too many password reset attempts. Try again in 2 minutes.');
+    await refuse('M_LIMIT_EXCEEDED', 429, 'Too Many Requests');
+    await says('Too many password reset attempts. Try again later.');
+    await refuse('M_THREEPID_DENIED', 403, 'M_THREEPID_DENIED');
+    await says('This homeserver doesn’t allow this email address.');
+    await refuse('M_UNKNOWN', 400, 'M_UNKNOWN');
+    await says('Your password hasn’t changed. Try again.');
+    await refuse('M_THREEPID_AUTH_FAILED', 401, 'No validated 3pid session');
+    await says(
+      'Couldn’t verify your email address. Open the link in the latest verification email or request a new link.'
+    );
+    await refuse('M_BAD_JSON', 400, 'Missing param');
+    await says(
+      'Your homeserver couldn’t read the request. Check your email address and try again.'
+    );
     await view.play('refuse', 'auth.resetPassword', { code: 'network', message: 'No answer.' });
-    await send(view);
-    await eventually(() => view.alerts(), ['No answer.']);
+    await says('No answer.');
     await view.play('allow', 'auth.resetPassword');
     await view.confirm.fill('another');
-    await send(view);
-    await eventually(() => view.alerts(), ['The passwords do not match.', 'No answer.']);
-    assert.deepEqual((await view.asked('auth.resetPassword')).length, 3);
+    await says('The passwords do not match.', 'No answer.');
+    assert.equal((await view.asked('auth.resetPassword')).length, 9);
+    // It goes with the field that differed.
+    await view.confirm.fill('');
+    await eventually(() => view.alerts(), ['No answer.']);
   });
+
+  const GATEWAY = refusal('M_UNKNOWN', 504, 'the server returned an error: [504] <non-json bytes>');
+  const UNSURE =
+    'Dirac couldn’t confirm whether your password changed. Try signing in with your new password or reset it again.';
+  const off = refusal('M_UNKNOWN', 400, 'Email resets are off.');
+  /** Sends the form, and has the homeserver fail before it mailed anything. */
+  const failsAtOnce = async (view, error, words) => {
+    await view.play('refuse', 'auth.resetPassword', error);
+    await send(view);
+    await eventually(() => view.alerts(), [words]);
+    await view.play('allow', 'auth.resetPassword');
+  };
+  /** The same, once the user went on after the email, which sends the new password. */
+  const failsAtTheEnd = async (view, error, words) => {
+    await view.play('refuse', 'answer', error);
+    await send(view);
+    await view.button('Continue').click();
+    await eventually(() => view.alerts(), [words]);
+    await view.play('allow', 'answer');
+  };
+  const goesThrough = async (view) => {
+    await view.play('offer', 'example.org', { linkFollowed: true });
+    await send(view);
+    await view.button('Continue').click();
+    const done = view.page.getByRole('dialog', { name: 'Password reset complete' });
+    await done.getByRole('button', { name: 'Sign In', exact: true }).click();
+    await view.username.waitFor();
+    await view.play('offer', 'example.org', { linkFollowed: false });
+    await view.open(reset);
+    await newPassword(view).waitFor();
+  };
+
+  check(
+    'a reset that nobody knows the end of is doubted for its own address alone',
+    { at: reset },
+    async (view) => {
+      const unchanged = 'Your password hasn’t changed. Email resets are off.';
+      const earlier = 'An earlier attempt may have changed your password. Email resets are off.';
+      const wren = 'wren@example.org';
+      await fillReset(view);
+      await failsAtTheEnd(view, GATEWAY, UNSURE);
+      await failsAtOnce(view, off, earlier);
+      await failsAtTheEnd(view, off, earlier);
+      // However the address is written, and in the form that one comes back to.
+      await view.open('/login/example.org');
+      await view.username.waitFor();
+      await view.open(reset);
+      await newPassword(view).waitFor();
+      await fillReset(view, 'Robin@Example.org');
+      await failsAtOnce(view, off, earlier);
+      // Another account knows nothing of it, and does not take it away.
+      await fillReset(view, wren);
+      await failsAtOnce(view, off, unchanged);
+      await goesThrough(view);
+      await fillReset(view);
+      await failsAtOnce(view, off, earlier);
+      await goesThrough(view);
+      await fillReset(view);
+      await failsAtOnce(view, off, unchanged);
+    }
+  );
+
+  check(
+    'before the new password went out nothing changed, whatever the homeserver answers',
+    { at: reset },
+    async (view) => {
+      await fillReset(view);
+      await failsAtOnce(
+        view,
+        refusal('M_UNKNOWN', 500, 'An error was encountered when sending the email'),
+        'Your password hasn’t changed. An error was encountered when sending the email'
+      );
+      await failsAtOnce(view, GATEWAY, 'Your password hasn’t changed. Try again.');
+      await failsAtOnce(view, { code: 'network', message: 'No answer.' }, 'No answer.');
+      await failsAtOnce(view, off, 'Your password hasn’t changed. Email resets are off.');
+      // An answer that was not taken did not change it either.
+      await send(view);
+      await view.button('Continue').click();
+      await view.over.getByText('was not opened yet').waitFor();
+      await giveUp(view);
+      await mailed(view).waitFor({ state: 'detached' });
+      await failsAtOnce(view, off, 'Your password hasn’t changed. Email resets are off.');
+    }
+  );
+
+  check(
+    'what the backend ends by itself is said, and what the user gives up is not',
+    { at, start: asks([[EMAIL]]) },
+    async (view) => {
+      const ended = { code: 'cancelled', message: 'the account was shut down' };
+      await fill(view, { Email: 'fern@example.org' });
+      await view.play('refuse', 'auth.register', ended);
+      await register(view);
+      await eventually(() => view.alerts(), ['Couldn’t create your account.']);
+      await view.open(reset);
+      await newPassword(view).waitFor();
+      await fillReset(view);
+      await send(view);
+      await mailed(view).waitFor();
+      await giveUp(view);
+      await mailed(view).waitFor({ state: 'detached' });
+      assert.deepEqual(await view.alerts(), []);
+      await failsAtOnce(view, ended, 'Your password hasn’t changed. Try again.');
+      await failsAtTheEnd(view, ended, UNSURE);
+    }
+  );
+
+  /** The address is as the page leaves it: one opened before that may be undone. */
+  const arrived = (view, address) => eventually(() => view.at(), address);
+  check(
+    'a link without a homeserver fills in the form all the same',
+    { at: '/login?username=fern' },
+    async (view) => {
+      await arrived(view, '/login/example.org');
+      await eventually(() => view.username.inputValue(), 'fern');
+      await view.open('/register?username=moss&email=moss@example.org&token=weed');
+      await arrived(view, at);
+      await view.confirm.waitFor();
+      await eventually(() => view.username.inputValue(), 'moss');
+      await view.open('/reset-password?email=robin@example.org');
+      await arrived(view, reset);
+      await newPassword(view).waitFor();
+      await eventually(() => view.email.inputValue(), 'robin@example.org');
+    }
+  );
+
+  const listed = { ...asks([[TOKEN, EMAIL]]), others: false, list: ['example.org'] };
+  check(
+    'a link for a homeserver that is not taken fills in nothing at another',
+    {
+      at: '/register/blocked.example?username=moss&email=moss@example.org&token=weed',
+      start: listed,
+    },
+    async (view) => {
+      const empty = ['', '', '', '', ''];
+      await arrived(view, at);
+      await view.confirm.waitFor();
+      assert.deepEqual(await formHolds(view), empty);
+      await view.open('/login/blocked.example?username=moss');
+      await arrived(view, '/login/example.org');
+      await view.button('Sign In').waitFor();
+      assert.equal(await view.username.inputValue(), '');
+      // Also where the homeserver shown is known already.
+      await view.open('/register/blocked.example?username=moss&token=weed');
+      await arrived(view, at);
+      await view.confirm.waitFor();
+      assert.deepEqual(await formHolds(view), empty);
+      await view.open('/reset-password/blocked.example?email=robin@example.org');
+      await arrived(view, reset);
+      await newPassword(view).waitFor();
+      assert.equal(await view.email.inputValue(), '');
+      // The same homeserver in other letters is the one meant.
+      await view.open('/register/https%3A%2F%2FExample.org?username=moss&token=weed');
+      await arrived(view, at);
+      await view.page.getByLabel('Registration Token', { exact: true }).waitFor();
+      await eventually(() => formHolds(view), ['moss', '', '', 'weed', '']);
+    }
+  );
+
+  check(
+    'nor does it in Add Account',
+    {
+      at: '/home/!harbor:example.org?addAccount=register&addAccountServer=blocked.example&username=moss&token=weed',
+      start: { ...listed, signedIn: ['@robin:example.org'] },
+    },
+    async (view) => {
+      const inputs = () =>
+        view.page
+          .getByTestId('add-account')
+          .locator('form input')
+          .evaluateAll((all) => all.map((one) => one.value));
+      await view.confirm.waitFor();
+      assert.deepEqual(await inputs(), ['', '', '', '', '']);
+      assert.equal((await view.at()).includes('weed'), false);
+    }
+  );
 });

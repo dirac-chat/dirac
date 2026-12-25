@@ -38,6 +38,80 @@ const FORM = [
 /** What a field holds. */
 const typed = async (view) => [await view.username.inputValue(), await view.password.inputValue()];
 
+/** A picture of a provider, as a homeserver serves it. */
+const PICTURE = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC',
+  'base64'
+);
+/** Has the homeservers serve the providers' pictures, but none whose ID begins with `bad`. */
+const servePictures = async (view) => {
+  const asked = [];
+  await view.context.route('https://matrix.*/_matrix/media/**', (route) => {
+    const url = new URL(route.request().url());
+    asked.push(`${url.host}${url.pathname}`);
+    const headers = { 'access-control-allow-origin': '*' };
+    if (url.pathname.includes('/bad')) return route.fulfill({ status: 404, headers, body: '' });
+    return route.fulfill({ contentType: 'image/png', headers, body: PICTURE });
+  });
+  return asked;
+};
+
+/** The page is one that a Dirac server serves. */
+const servedByDirac = () => {
+  const mark = document.createElement('meta');
+  mark.name = 'dirac-host';
+  mark.content = 'server';
+  const put = () => document.head?.append(mark);
+  if (document.head) put();
+  else {
+    new MutationObserver((_, seen) => {
+      if (!document.head) return;
+      seen.disconnect();
+      put();
+    }).observe(document, { childList: true, subtree: true });
+  }
+};
+
+/**
+ * The page is the desktop app's window, started with a proxy: `window.proxiedShell`
+ * has what was opened, each in the browser or in the app's own window.
+ */
+const behindProxy = () => {
+  const settings = {
+    closeToTrayEnabled: false,
+    traySupported: false,
+    proxyUrl: 'socks5://127.0.0.1:9050',
+    activeProxyUrl: 'socks5://127.0.0.1:9050',
+    proxySupported: true,
+    proxyRestartRequired: false,
+    callsDisabled: false,
+  };
+  const shell = { opened: [], noWindow: false };
+  window.proxiedShell = shell;
+  let listeners = 0;
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+    transformCallback: () => {
+      listeners += 1;
+      return listeners;
+    },
+    unregisterCallback: () => undefined,
+    convertFileSrc: (path) => path,
+    invoke: async (command, args = {}) => {
+      if (command === 'get_desktop_settings') return settings;
+      if (command === 'sso_in_app') {
+        shell.opened.push(args);
+        if (shell.noWindow) throw 'unavailable: no proxy on this system';
+        return 'token-robin';
+      }
+      return null;
+    },
+  };
+  Object.assign(window, {
+    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => undefined },
+  });
+};
+
 const noStorage = () => {
   for (const name of ['localStorage', 'sessionStorage']) {
     Object.defineProperty(window, name, {
@@ -179,6 +253,38 @@ await signInSuite((check) => {
     await view.logIn('@robin:example.org');
     await view.inside();
   });
+
+  check(
+    'a full Matrix ID of the homeserver shown signs in there, however it is written',
+    { start: { servers, others: false, list: ['example.org', 'Other.example'] } },
+    async (view) => {
+      const at = view.page.getByText(/^Signs in at/);
+      await view.username.fill('@robin:Example.ORG');
+      await view.password.fill('horse');
+      await view.page.waitForTimeout(100);
+      assert.equal(await at.count(), 0);
+      await view.button('Sign In').click();
+      await eventually(() => view.alerts(), ['Incorrect username or password.']);
+      const [asked] = await view.asked('auth.loginPassword');
+      assert.deepEqual([asked.server, asked.user], ['example.org', '@robin:example.org']);
+      assert.equal((await view.asked('auth.discover')).length, 1);
+      // One of another homeserver of the list goes there.
+      await view.username.fill('@robin:Other.Example');
+      await eventually(() => at.innerText(), 'Signs in at other.example');
+      await view.button('Sign In').click();
+      await eventually(
+        async () =>
+          (await view.asked('auth.loginPassword')).map(({ server, user }) => [server, user]),
+        [
+          ['example.org', '@robin:example.org'],
+          ['other.example', '@robin:other.example'],
+        ]
+      );
+      await eventually(() => view.alerts(), ['Incorrect username or password.']);
+      await view.logIn('@robin:example.org');
+      await view.inside();
+    }
+  );
 
   check('the focus comes back to where it was when a login is refused', {}, async (view) => {
     const { keyboard } = view.page;
@@ -463,6 +569,137 @@ await signInSuite((check) => {
         ['This version of Dirac doesn’t allow sign-in with a custom homeserver.']
       );
       assert.deepEqual(await view.asked('auth.loginPassword'), []);
+    }
+  );
+
+  check(
+    'providers beside a password are their pictures alone, where each has one',
+    {
+      start: {
+        servers: Object.fromEntries(
+          /** @type {[string, (string | undefined)[], boolean][]} */ ([
+            ['three.example', ['a', 'b', 'c'], true],
+            ['two.example', ['a', 'b'], true],
+            ['alone.example', ['a', 'b', 'c'], false],
+            ['broken.example', ['a', 'b', 'bad'], true],
+            ['bare.example', ['a', 'b', undefined], true],
+          ]).map(([server, pictures, password]) => [
+            server,
+            {
+              password,
+              sso: pictures.map((picture, index) => ({
+                id: `way-${index}`,
+                name: ['Lantern', 'Beacon', 'Ember'][index],
+                ...(picture && { icon: `mxc://media.example/${picture}` }),
+              })),
+            },
+          ])
+        ),
+      },
+      at: '/login/three.example',
+    },
+    async (view) => {
+      const pictures = await servePictures(view);
+      await view.page.reload();
+      /** Each way: its name, the words seen on it, and whether it has a picture. */
+      const buttons = () =>
+        view.page
+          .getByRole('button', { name: /^Continue with \w+$/ })
+          .evaluateAll((all) =>
+            all.map((one) => [one.ariaLabel, one.innerText.trim(), !!one.querySelector('img')])
+          );
+      const names = ['Lantern', 'Beacon', 'Ember'].map((name) => `Continue with ${name}`);
+      const cases = {
+        'three.example': names.map((name) => [name, '', true]),
+        'two.example': names.slice(0, 2).map((name) => [name, name, true]),
+        'alone.example': names.map((name) => [name, name, true]),
+        // One that does not load is the first letter of its name.
+        'broken.example': names.map((name, at) => [name, at === 2 ? 'E' : '', at !== 2]),
+        // One without a picture has all of them named.
+        'bare.example': names.map((name, at) => [name, name, at !== 2]),
+      };
+      for (const [server, expected] of Object.entries(cases)) {
+        await view.server.fill(server);
+        await view.server.press('Enter');
+        await eventually(buttons, expected, server);
+      }
+      // From the homeserver that offers them, and nowhere else.
+      assert.ok(
+        pictures.includes('matrix.three.example/_matrix/media/v3/thumbnail/media.example/a')
+      );
+      assert.ok(
+        pictures.every((one) => /^matrix\.\w+\.example\//.test(one)),
+        pictures.join()
+      );
+    }
+  );
+
+  check(
+    'on a phone the list of homeservers is a sheet, and Back closes it first',
+    { phone: true, start: { servers } },
+    async (view) => {
+      const { page } = view;
+      const list = page.getByText('Homeserver List');
+      await view.username.fill('robin');
+      await view.password.fill('horse');
+      await view.button('Choose homeserver').tap();
+      await list.waitFor();
+      await page.waitForTimeout(500);
+      await page.goBack();
+      await list.waitFor({ state: 'detached' });
+      assert.equal(await view.at(), '/login/example.org');
+      await page.waitForTimeout(500);
+      await view.button('Choose homeserver').tap();
+      await page.getByRole('button', { name: 'other.example', exact: true }).tap();
+      await eventually(() => view.at(), '/login/other.example');
+      await list.waitFor({ state: 'detached' });
+      assert.deepEqual(await typed(view), ['robin', 'horse']);
+      // Refused, no keyboard comes up over what is said.
+      await eventually(() => view.button('Sign In').isEnabled(), true);
+      await view.button('Sign In').tap();
+      await eventually(() => view.alerts(), ['Incorrect username or password.']);
+      await page.waitForTimeout(100);
+      assert.notEqual(await view.focused(), 'Password');
+      assert.notEqual(await view.focused(), 'Username');
+      // Nothing of the sheet is left in the history.
+      await view.password.fill(PASSWORD);
+      await view.button('Sign In').tap();
+      await view.inside();
+      await eventually(() => view.at(), '/home/');
+      await page.goBack();
+      await eventually(() => page.url(), BEFORE);
+    }
+  );
+
+  check('a key of an input method looks no homeserver up', { start: { servers } }, async (view) => {
+    await view.username.waitFor();
+    await view.server.evaluate((field) => {
+      field.focus();
+      for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+        field.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...composing })
+        );
+      }
+    });
+    await view.page.waitForTimeout(200);
+    assert.equal((await view.asked('auth.discover')).length, 1);
+    await view.server.press('Enter');
+    await eventually(async () => (await view.asked('auth.discover')).length, 2);
+  });
+
+  check(
+    'on a page of a Dirac server it says what single sign-on does not hide',
+    { start: { servers }, at: '/login/both.example', before: servedByDirac },
+    async (view) => {
+      const said = view.page.getByTestId('sso-from-this-device');
+      await said.waitFor();
+      assert.match(await said.innerText(), /see this device's IP address while you sign in/);
+      await view.link('Register').click();
+      await view.confirm.waitFor();
+      await said.waitFor();
+      await view.open('/login/example.org');
+      await eventually(() => view.button('Continue with Lantern').count(), 0);
+      assert.equal(await said.count(), 0);
     }
   );
 
@@ -912,4 +1149,44 @@ await signInSuite((check) => {
       }
     );
   }
+
+  check(
+    'behind the desktop app’s proxy nobody is sent to a browser that does not use it unasked',
+    {
+      start: { servers, capabilities: ['ssoLoopback'] },
+      before: behindProxy,
+      at: '/login/both.example',
+    },
+    async (view) => {
+      await view.button('Continue with Lantern').click();
+      await view.text('Single Sign-On and Your Proxy').waitFor();
+      assert.deepEqual(await view.asked('auth.loginSso'), []);
+      await view.button('Cancel').click();
+      await view.text('Single Sign-On and Your Proxy').waitFor({ state: 'detached' });
+      assert.deepEqual(await view.asked('auth.loginSso'), []);
+
+      // The app's own window cannot open: said, and still no browser.
+      await view.page.evaluate(() => {
+        window.proxiedShell.noWindow = true;
+      });
+      await view.button('Continue with Lantern').click();
+      await view.button('Sign In Inside Dirac').click();
+      await eventually(
+        () => view.alerts(),
+        ['Token sign-in\n\nThe sign-in window cannot open: no proxy on this system.']
+      );
+      assert.deepEqual(await view.asked('auth.loginSso'), []);
+
+      await view.page.evaluate(() => {
+        window.proxiedShell.noWindow = false;
+      });
+      await view.button('Continue with Lantern').click();
+      await view.button('Sign In Inside Dirac').click();
+      await view.inside();
+      const [, { url, back }] = await view.page.evaluate(() => window.proxiedShell.opened);
+      assert.match(back, /^http:\/\/127\.0\.0\.1\/dirac-sso\/[0-9a-f-]{36}$/);
+      assert.equal(new URL(url).searchParams.get('redirectUrl'), back);
+      assert.deepEqual(await view.asked('auth.loginSso'), []);
+    }
+  );
 });

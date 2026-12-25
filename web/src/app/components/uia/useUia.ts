@@ -38,6 +38,12 @@ export type UiaQuestion = {
   answer: (answer: UiaAnswer | null) => void;
   /** Answered, and waiting for the homeserver. */
   busy: boolean;
+  /**
+   * The last answer was given for the user (`UiaRunOptions.given`), who may
+   * not know of it: what the homeserver says of it is not about something
+   * they typed in this step.
+   */
+  answeredForUser?: boolean;
 };
 
 export type UiaRunOptions = {
@@ -101,6 +107,8 @@ export const useUia = (native: ReadonlySet<string> = ACCOUNT_STAGES): Uia => {
   const options = useRef<UiaRunOptions>({});
   /** The questions of this command answered without asking the user. */
   const answeredForUser = useRef(new Set<string>());
+  /** Whether the last answer sent was one of those. */
+  const lastForUser = useRef(false);
   const round = useRef(0);
   /** Gives up the question on screen; called when the component goes. */
   const open = useRef<(() => void) | undefined>(undefined);
@@ -132,6 +140,8 @@ export const useUia = (native: ReadonlySet<string> = ACCOUNT_STAGES): Uia => {
             ? { stage: 'm.login.dummy' }
             : stage && options.current.given?.(ask.data, stage.stage);
         const automatic = answerForUser(ask.data, stage?.stage, candidate, answeredForUser.current);
+        const lastAnsweredForUser = lastForUser.current;
+        lastForUser.current = !!automatic;
         if (automatic) {
           setQuestion((current) => current && { ...current, busy: true });
           resolve(automatic);
@@ -159,7 +169,14 @@ export const useUia = (native: ReadonlySet<string> = ACCOUNT_STAGES): Uia => {
         giveUp = () => answer(null);
         signal.addEventListener('abort', withdrawn, { once: true });
         open.current = giveUp;
-        setQuestion({ ask: ask.data, round: round.current, stage, answer, busy: false });
+        setQuestion({
+          ask: ask.data,
+          round: round.current,
+          stage,
+          answer,
+          busy: false,
+          answeredForUser: lastAnsweredForUser,
+        });
       }),
     [native]
   );
@@ -172,6 +189,7 @@ export const useUia = (native: ReadonlySet<string> = ACCOUNT_STAGES): Uia => {
       gaveUp.current = false;
       options.current = runOptions;
       answeredForUser.current = new Set();
+      lastForUser.current = false;
       try {
         return await command(onAsk);
       } catch (error) {

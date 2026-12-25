@@ -41,10 +41,9 @@ export const clientDisplayName = (clientConfig: ClientConfig): string =>
 export const clientDefaultServer = (clientConfig: ClientConfig): string =>
   clientConfig.homeserverList?.[clientConfig.defaultHomeserver ?? 0] ?? 'matrix.org';
 
-export const clientAllowedServer = (clientConfig: ClientConfig, server: string): boolean => {
-  const { homeserverList, allowCustomHomeservers } = clientConfig;
+/** Whether the app offers the server by its name, however either is written: capitals tell none apart. */
+export const clientListedServer = ({ homeserverList }: ClientConfig, server: string): boolean =>
+  homeserverList?.some((listed) => listed.toLowerCase() === server.toLowerCase()) === true;
 
-  if (allowCustomHomeservers) return true;
-
-  return homeserverList?.includes(server) === true;
-};
+export const clientAllowedServer = (clientConfig: ClientConfig, server: string): boolean =>
+  clientConfig.allowCustomHomeservers === true || clientListedServer(clientConfig, server);

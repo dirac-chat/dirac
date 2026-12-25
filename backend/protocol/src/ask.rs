@@ -95,6 +95,11 @@ pub struct UiaAsk {
 pub struct UiaError {
     pub errcode: String,
     pub message: String,
+    /// How long the homeserver asks to wait before the next attempt, when it
+    /// said so: it limits how often it sends its email.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub retry_after_ms: Option<u32>,
 }
 
 /// One step through the homeserver's questions. `Debug` leaves the secrets

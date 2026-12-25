@@ -2,73 +2,58 @@ import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { Box, Button, Scroll, Spinner, Text, color } from 'folds';
 import {
   Outlet,
-  generatePath,
   matchPath,
   useLocation,
   useNavigate,
   useNavigationType,
   useParams,
 } from 'react-router-dom';
-import { useAuthKeyboard } from './useAuthKeyboard';
-
-import { AuthFooter } from './AuthFooter';
-import * as css from './styles.css';
-
-import {
-  clientAllowedServer,
-  clientDisplayName,
-  clientDefaultServer,
-  useClientConfig,
-} from '../../hooks/useClientConfig';
-import { LOGIN_PATH, REGISTER_PATH, RESET_PASSWORD_PATH } from '../paths';
-import { ServerPicker } from './ServerPicker';
-import {
-  AuthServerProvider,
-  ServerPendingProvider,
-  ServerLookupProvider,
-} from '../../hooks/useAuthServer';
-import { tryDecodeURIComponent } from '../../utils/dom';
-import { AuthProxySetting } from './AuthProxySetting';
 import { useAppBackend } from '../../components/BackendLoader';
 import { DiracMark } from '../../components/dirac-mark';
+import {
+  AuthServerProvider,
+  ServerLookupProvider,
+  ServerPendingProvider,
+} from '../../hooks/useAuthServer';
+import { clientDisplayName, useClientConfig } from '../../hooks/useClientConfig';
+import { getLoginPath, getRegisterPath, getResetPasswordPath } from '../pathUtils';
+import { REGISTER_PATH, RESET_PASSWORD_PATH } from '../paths';
 import { pageSignInsOver, settleClaims } from './addAccountAttempt';
 import { leaveAuthFlow, markAuthEntry } from './authHistory';
+import { AuthProxySetting } from './AuthProxySetting';
+import { Problem } from './formParts';
 import { KeptFieldsScope } from './keptFields';
 import { LeftLogin, onLeftLogin } from './leftLogin';
 import { useLoginComplete } from './login/loginUtil';
+import { serverOfAddress } from './serverAddress';
+import { ServerPicker } from './ServerPicker';
+import * as css from './styles.css';
+import { useAuthKeyboard } from './useAuthKeyboard';
 
-const currentAuthPath = (pathname: string): string => {
-  if (matchPath(LOGIN_PATH, pathname)) {
-    return LOGIN_PATH;
-  }
-  if (matchPath(RESET_PASSWORD_PATH, pathname)) {
-    return RESET_PASSWORD_PATH;
-  }
-  if (matchPath(REGISTER_PATH, pathname)) {
-    return REGISTER_PATH;
-  }
-  return LOGIN_PATH;
-};
-
+/** Shown in the place of a page until it is known what the homeserver offers. */
 export function AuthLayoutLoading({ message }: { message: string }) {
   return (
-    <Box role="status" justifyContent="Center" alignItems="Center" gap="200">
+    <Box role="status" alignItems="Center" justifyContent="Center" gap="200">
       <Spinner size="100" variant="Secondary" />
-      <Text align="Center" size="T300">
-        {message}
-      </Text>
+      <Text size="T300">{message}</Text>
     </Box>
   );
 }
 
-export function AuthLayoutError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+type AuthLayoutErrorProps = {
+  message: string;
+  onRetry?: () => void;
+};
+
+/** Why there is no page, and a way to try again where that may help. */
+export function AuthLayoutError({ message, onRetry }: AuthLayoutErrorProps) {
   return (
-    <Box direction="Column" justifyContent="Center" alignItems="Center" gap="400">
-      <Text role="alert" align="Center" style={{ color: color.Critical.OnContainer }} size="T300">
+    <Box direction="Column" alignItems="Center" gap="400">
+      <Text role="alert" size="T300" align="Center" style={{ color: color.Critical.OnContainer }}>
         {message}
       </Text>
       {onRetry && (
-        <Button variant="Secondary" fill="Soft" size="400" onClick={onRetry}>
+        <Button type="button" variant="Secondary" fill="Soft" onClick={onRetry}>
           <Text as="span" size="B400">
             Try Again
           </Text>
@@ -78,121 +63,150 @@ export function AuthLayoutError({ message, onRetry }: { message: string; onRetry
   );
 }
 
+type AuthPage = {
+  name: string;
+  title: string;
+  /** Its address for a homeserver. */
+  address: (server: string) => string;
+  /** It has more fields than signing in. */
+  tall: boolean;
+};
+
+const SIGN_IN: AuthPage = { name: 'login', title: 'Sign in', address: getLoginPath, tall: false };
+const REGISTER: AuthPage = {
+  name: 'register',
+  title: 'Create an account',
+  address: getRegisterPath,
+  tall: true,
+};
+const RESET: AuthPage = {
+  name: 'reset',
+  title: 'Reset your password',
+  address: getResetPasswordPath,
+  tall: true,
+};
+
+const pageAt = (pathname: string): AuthPage => {
+  if (matchPath(REGISTER_PATH, pathname)) return REGISTER;
+  if (matchPath(RESET_PASSWORD_PATH, pathname)) return RESET;
+  return SIGN_IN;
+};
+
+/** The page of the address, its homeserver, and picking another. */
+const useAddressedServer = (page: AuthPage) => {
+  const config = useClientConfig();
+  const navigate = useNavigate();
+  const { server: asked = '' } = useParams();
+
+  const { server, refused } = serverOfAddress(config, asked);
+  const { search } = useLocation();
+  // The rest of a link stays, which the form is filled in from, unless it was
+  // for a homeserver that is not the one shown.
+  const rest = refused ? '' : search;
+  useEffect(() => {
+    if (asked !== server) navigate(`${page.address(server)}${rest}`, { replace: true });
+  }, [asked, server, rest, page, navigate]);
+
+  /** Counts how often the homeserver shown was picked once more. */
+  const [lookup, setLookup] = useState(0);
+  const pick = useCallback(
+    (picked: string) => {
+      if (picked === server) setLookup((times) => times + 1);
+      else navigate(page.address(picked));
+    },
+    [server, page, navigate]
+  );
+  return { server, pick, lookup, corrected: rest === search };
+};
+
+/** Keeps the history and the sign-ins that were sent in order for as long as the pages show. */
+const useSignInPages = () => {
+  const backend = useAppBackend();
+  const location = useLocation();
+  const type = useNavigationType();
+  // Signing in takes all of these entries out of the history again.
+  useLayoutEffect(() => markAuthEntry(type), [location, type]);
+  useEffect(() => leaveAuthFlow, []);
+  useEffect(() => {
+    const settle = () => settleClaims(backend);
+    settle();
+    return backend.accounts.subscribe(settle);
+  }, [backend]);
+  useEffect(() => pageSignInsOver, []);
+};
+
+/** Opens an account whose form went before it was answered; says why where it cannot. */
+const useLeftLogin = (): string | undefined => {
+  const [login, setLogin] = useState<LeftLogin>();
+  useEffect(() => onLeftLogin(setLogin), []);
+  return useLoginComplete(login);
+};
+
+function Brand() {
+  const name = clientDisplayName(useClientConfig());
+  return (
+    <div className={css.Brand}>
+      <span className={css.Mark}>
+        <DiracMark size={88} label={`${name} Logo`} />
+      </span>
+      <Text size="H1">{name}</Text>
+    </div>
+  );
+}
+
+function Footer() {
+  return (
+    <div className={css.Footer}>
+      <Text size="T200" priority="400">{`v${__APP_VERSION__}`}</Text>
+      <Text as="a" size="T200" href="https://matrix.org" target="_blank" rel="noreferrer">
+        Powered by Matrix
+      </Text>
+    </div>
+  );
+}
+
 /**
- * The frame of the login, registration and password reset pages: the logo,
- * the homeserver picker and the proxy setting. Each page looks the picked
- * server up itself, below this.
+ * Around the pages of whoever is not signed in: signing in, registering and
+ * resetting a password, each for the homeserver in its address.
  */
 export function AuthLayout() {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const navigationType = useNavigationType();
-  const { server: urlEncodedServer } = useParams();
-
-  // Each sign-in page's history entry is marked, so that signing in can
-  // take them all out of the history (`authHistory.ts`).
-  useLayoutEffect(() => {
-    markAuthEntry(navigationType);
-  }, [location.key, navigationType]);
-  useEffect(() => leaveAuthFlow, []);
-
-  const clientConfig = useClientConfig();
-  const displayName = clientDisplayName(clientConfig);
-
-  const maxHeight = useAuthKeyboard();
-  const defaultServer = clientDefaultServer(clientConfig);
-  let server: string = urlEncodedServer ? tryDecodeURIComponent(urlEncodedServer) : defaultServer;
-
-  if (!clientAllowedServer(clientConfig, server)) {
-    server = defaultServer;
-  }
-
-  // Picking the server that is already picked looks it up again.
-  const [attempt, setAttempt] = useState(0);
-  // The homeserver field shows another address than `server`.
+  const config = useClientConfig();
+  const page = pageAt(useLocation().pathname);
+  const { server, pick, lookup, corrected } = useAddressedServer(page);
   const [edited, setEdited] = useState(false);
-
-  // if server is mismatches with path server, update path
-  useEffect(() => {
-    if (!urlEncodedServer || tryDecodeURIComponent(urlEncodedServer) !== server) {
-      navigate(
-        generatePath(currentAuthPath(location.pathname), {
-          server,
-        }),
-        { replace: true }
-      );
-    }
-  }, [urlEncodedServer, navigate, location, server]);
-
-  const selectServer = useCallback(
-    (newServer: string) => {
-      if (newServer === server) {
-        setAttempt((n) => n + 1);
-        return;
-      }
-      navigate(generatePath(currentAuthPath(location.pathname), { server: newServer }));
-    },
-    [navigate, location, server]
-  );
-
-  // A sign-in given up is ended, also one another page of the app gave up.
-  const backend = useAppBackend();
-  useEffect(() => {
-    settleClaims(backend);
-    const stop = backend.accounts.subscribe(() => settleClaims(backend));
-    return () => {
-      stop();
-      pageSignInsOver();
-    };
-  }, [backend]);
-
-  // A login whose form went before its answer came opens the app all the same,
-  // unless another was sent since.
-  const [left, setLeft] = useState<LeftLogin>();
-  useEffect(() => onLeftLogin(setLeft), []);
-  const leftFailure = useLoginComplete(left);
-
-  const path = currentAuthPath(location.pathname);
-  let title = 'Sign in';
-  if (path === REGISTER_PATH) title = 'Create an account';
-  if (path === RESET_PASSWORD_PATH) title = 'Reset your password';
+  useSignInPages();
+  const leftFailure = useLeftLogin();
+  const maxHeight = useAuthKeyboard();
 
   return (
-    <Scroll style={{ maxHeight }} variant="Surface" visibility="Hover" size="300" hideTrack>
-      <main className={css.AuthLayout}>
-        <div className={css.AuthBrand}>
-          <DiracMark size={88} label={`${displayName} Logo`} />
-          <Text size="H1">{displayName}</Text>
-        </div>
-        <Box
-          data-extended={path !== LOGIN_PATH || undefined}
-          className={css.AuthContent}
-          direction="Column"
-          gap="400"
-        >
+    <Scroll className={css.Window} variant="Background" size="300" hideTrack style={{ maxHeight }}>
+      <main className={css.Frame}>
+        <Brand />
+        <div className={css.Page} data-tall={page.tall || undefined}>
           <Text as="h1" size="H2">
-            {title}
+            {page.title}
           </Text>
           <ServerPicker
             server={server}
-            serverList={clientConfig.homeserverList ?? []}
-            allowCustomServer={clientConfig.allowCustomHomeservers}
-            onServerChange={selectServer}
+            serverList={config.homeserverList ?? []}
+            allowCustomServer={config.allowCustomHomeservers}
+            onServerChange={pick}
             onEditedChange={setEdited}
           />
-          {leftFailure && <AuthLayoutError message={leftFailure} />}
+          {leftFailure && <Problem>{leftFailure}</Problem>}
           <AuthServerProvider value={server}>
-            <ServerLookupProvider value={attempt}>
+            <ServerLookupProvider value={lookup}>
               <ServerPendingProvider value={edited}>
-                <KeptFieldsScope key={path}>
-                  <Outlet key={path} />
+                <KeptFieldsScope key={page.name}>
+                  {/* No form reads an address that is not for its homeserver. */}
+                  {corrected && <Outlet key={page.name} />}
                 </KeptFieldsScope>
               </ServerPendingProvider>
             </ServerLookupProvider>
           </AuthServerProvider>
           <AuthProxySetting />
-        </Box>
-        <AuthFooter />
+        </div>
+        <Footer />
       </main>
     </Scroll>
   );

@@ -1,49 +1,48 @@
-import React, { ComponentProps, forwardRef } from 'react';
-import { Icon, IconButton, Input, config, Icons } from 'folds';
-import { UseStateProvider } from '../UseStateProvider';
+import React, { ComponentProps, useState } from 'react';
+import { Icon, IconButton, Icons, Input, config } from 'folds';
 
 type PasswordInputProps = Omit<ComponentProps<typeof Input>, 'type' | 'size'> & {
   size: '400' | '500';
 };
-export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
-  ({ variant = 'Background', size, style, after, ...props }, ref) => {
-    const paddingRight: string = size === '500' ? config.space.S300 : config.space.S200;
 
-    return (
-      <UseStateProvider initial={false}>
-        {(visible, setVisible) => (
-          <Input
-            // While it is shown, it is a field of text like others.
-            autoCapitalize="none"
-            spellCheck={false}
-            {...props}
-            ref={ref}
-            style={{ paddingRight, ...style }}
-            type={visible ? 'text' : 'password'}
-            size={size}
-            variant={variant}
-            after={
-              <>
-                {after}
-                <IconButton
-                  aria-label={visible ? 'Hide password' : 'Show password'}
-                  onClick={() => setVisible(!visible)}
-                  type="button"
-                  variant={visible ? 'Warning' : variant}
-                  size="300"
-                  radii="300"
-                >
-                  <Icon
-                    style={{ opacity: config.opacity.P300 }}
-                    size="100"
-                    src={visible ? Icons.Eye : Icons.EyeBlind}
-                  />
-                </IconButton>
-              </>
-            }
-          />
-        )}
-      </UseStateProvider>
-    );
-  }
-);
+/** Beside the button, which has room of its own around its icon. */
+const ROOM_AT_THE_END = { '400': config.space.S200, '500': config.space.S300 };
+
+/**
+ * A field for a password, whose button shows what was typed. Shown, it is a
+ * field for text like others, but nothing corrects a password in it.
+ */
+export function PasswordInput({ variant, size, after, style, ...props }: PasswordInputProps) {
+  const [shown, setShown] = useState(false);
+  return (
+    <Input
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellCheck={false}
+      {...props}
+      type={shown ? 'text' : 'password'}
+      size={size}
+      variant={variant}
+      style={{ paddingRight: ROOM_AT_THE_END[size], ...style }}
+      after={
+        <>
+          {after}
+          <IconButton
+            type="button"
+            size="300"
+            radii="300"
+            variant={shown ? 'Warning' : variant}
+            aria-label={shown ? 'Hide password' : 'Show password'}
+            onClick={() => setShown(!shown)}
+          >
+            <Icon
+              size="100"
+              src={shown ? Icons.Eye : Icons.EyeBlind}
+              style={{ opacity: config.opacity.P300 }}
+            />
+          </IconButton>
+        </>
+      }
+    />
+  );
+}

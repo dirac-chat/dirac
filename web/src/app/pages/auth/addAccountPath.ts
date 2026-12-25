@@ -5,8 +5,9 @@ import type { Location } from 'react-router-dom';
  * Add Account is a dialog over the signed-in page the user is on, named in
  * that page's query: `addAccount` says which of its pages shows, and
  * `addAccountServer` the homeserver picked in it. Everything the sign-in
- * pages read from their own query (`username`, `email`, and `loginToken`
- * with `ssoAttempt` on the way back from single sign-on) goes beside them.
+ * pages read from their own query (`username`, `email`, `token`, and
+ * `loginToken` with `ssoAttempt` on the way back from single sign-on) goes
+ * beside them.
  * Closing the dialog takes all of them out again.
  */
 export const ADD_ACCOUNT_PARAM = 'addAccount';
@@ -16,8 +17,11 @@ const RECOVERY_SIGN_IN = 'recoverySignIn';
 
 export type AddAccountView = 'login' | 'register' | 'reset';
 
+/** What a link fills in the forms of the sign-in pages with. */
+const FILL_INS = ['username', 'email', 'token'];
+
 /** What the sign-in pages read from the query, which the dialog owns too. */
-const SIGN_IN_PARAMS = ['username', 'email', 'loginToken', 'ssoAttempt'];
+const SIGN_IN_PARAMS = [...FILL_INS, 'loginToken', 'ssoAttempt'];
 
 type PathParts = Pick<Location, 'pathname' | 'search' | 'hash'>;
 
@@ -87,6 +91,19 @@ export const withAddAccountServer = (location: PathParts, server: string): strin
   const params = new URLSearchParams(location.search);
   params.set(ADD_ACCOUNT_SERVER_PARAM, server);
   return join(location, params);
+};
+
+/** The same where the query names a homeserver that is not taken: what it fills in was for that one. */
+export const withOtherAddAccountServer = (location: PathParts, server: string): string => {
+  const params = new URLSearchParams(location.search);
+  FILL_INS.forEach((name) => params.delete(name));
+  return withAddAccountServer({ ...location, search: params.toString() }, server);
+};
+
+/** Whether the query fills in a form of the dialog. */
+export const fillsIn = (search: string): boolean => {
+  const params = new URLSearchParams(search);
+  return FILL_INS.some((name) => params.has(name));
 };
 
 /** The client page under the dialog, without anything of the dialog. */

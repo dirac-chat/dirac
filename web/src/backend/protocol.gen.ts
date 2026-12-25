@@ -3713,7 +3713,12 @@ emailSentTo?: string,
  */
 session?: string, };
 
-export type UiaError = { errcode: string, message: string, };
+export type UiaError = { errcode: string, message: string,
+/**
+ * How long the homeserver asks to wait before the next attempt, when it
+ * said so: it limits how often it sends its email.
+ */
+retryAfterMs?: number, };
 
 /**
  * What is unread in a room. The backend counts from the events it holds,

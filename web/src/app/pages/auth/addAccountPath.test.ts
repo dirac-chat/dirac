@@ -9,6 +9,7 @@ import {
   searchWithoutAddAccount,
   withAddAccountServer,
   withMoreSearchParams,
+  withOtherAddAccountServer,
   withoutAddAccount,
 } from './addAccountPath';
 
@@ -47,6 +48,18 @@ test('changing the server keeps what the page has, a login token included', () =
   assert.equal(params.get('loginToken'), 'tok');
   assert.equal(params.get('ssoAttempt'), '1-2');
   assert.equal(params.get('addAccountServer'), 'example.org');
+});
+
+test('what was filled in for a homeserver goes to no other', () => {
+  const opened = at(
+    '/home/',
+    '?thread=t1&addAccount=register&addAccountServer=blocked.example&username=ann&email=a%40b.c&token=weed'
+  );
+  const corrected = '/home/?thread=t1&addAccount=register&addAccountServer=example.org';
+  assert.equal(withOtherAddAccountServer(opened, 'example.org'), corrected);
+  // Nor to one that is picked, or to another page of the dialog.
+  assert.equal(getAddAccountViewPath(opened, 'register', 'example.org'), corrected);
+  assert.equal(withoutAddAccount(opened), '/home/?thread=t1');
 });
 
 test('closing the dialog leaves the page under it as it was', () => {

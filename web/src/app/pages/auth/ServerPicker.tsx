@@ -1,14 +1,6 @@
-import React, {
-  ChangeEventHandler,
-  KeyboardEventHandler,
-  MouseEventHandler,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
+import React, { KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { FocusTrap } from 'focus-trap-react';
 import {
-  Box,
   Header,
   Icon,
   IconButton,
@@ -20,197 +12,191 @@ import {
   Text,
   config,
 } from 'folds';
-import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
-
-import { belongsToComposing, stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../../components/popout';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+import { belongsToComposing, stopPropagation } from '../../utils/keyboard';
+import { AS_TYPED, Field, fieldId } from './formParts';
 import { serverFromInput } from './serverAddress';
 
-/** How long typing in the field waits before the address it shows is looked up. */
-const TYPING_WAIT_MS = 700;
+/** How long the typing rests before a name is taken for a homeserver's. */
+const TYPING_RESTS_MS = 700;
 
+type ServerListProps = {
+  servers: string[];
+  picked: string;
+  onPick: (server: string) => void;
+  onClose: () => void;
+};
+
+function ServerList({ servers, picked, onPick, onClose }: ServerListProps) {
+  return (
+    <FocusTrap
+      focusTrapOptions={{
+        // The button keeps it until a key goes into the list.
+        initialFocus: false,
+        onDeactivate: onClose,
+        clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+        allowOutsideClick: drawerAwareAllowOutsideClick,
+        escapeDeactivates: stopPropagation,
+        isKeyForward: ({ key }: { key: string }) => key === 'ArrowDown',
+        isKeyBackward: ({ key }: { key: string }) => key === 'ArrowUp',
+      }}
+    >
+      <Menu variant="Surface">
+        <Header size="300" style={{ padding: `0 ${config.space.S200}` }}>
+          <Text size="L400">Homeserver List</Text>
+        </Header>
+        <div style={{ padding: config.space.S100, paddingTop: 0 }}>
+          {servers.map((name) => (
+            <MenuItem
+              key={name}
+              type="button"
+              variant="Surface"
+              radii="300"
+              aria-pressed={name === picked}
+              data-server={name}
+              onClick={() => onPick(name)}
+            >
+              <Text as="span" truncate>
+                {name}
+              </Text>
+            </MenuItem>
+          ))}
+        </div>
+      </Menu>
+    </FocusTrap>
+  );
+}
+
+type ServerPickerProps = {
+  /** The homeserver that is picked. */
+  server: string;
+  /** Those that the app offers. */
+  serverList: string[];
+  /** Whether another than those may be typed. */
+  allowCustomServer?: boolean;
+  /** Also called with `server` itself, which is to be looked up again then. */
+  onServerChange: (server: string) => void;
+  /** Whether the field shows another homeserver than `server`. */
+  onEditedChange?: (edited: boolean) => void;
+};
+
+/** The field for the homeserver, with a list of those the app offers. */
 export function ServerPicker({
   server,
   serverList,
-  allowCustomServer,
+  allowCustomServer = false,
   onServerChange,
   onEditedChange,
-}: {
-  server: string;
-  serverList: string[];
-  allowCustomServer?: boolean;
-  onServerChange: (server: string) => void;
-  /**
-   * Told whether the field shows another address than `server`, from the
-   * first keystroke that makes it differ until the page is on the address
-   * it shows (`ServerPendingProvider`).
-   */
-  onEditedChange?: (edited: boolean) => void;
-}) {
-  const [serverMenuAnchor, setServerMenuAnchor] = useState<RectCords>();
-  const serverInputRef = useRef<HTMLInputElement>(null);
+}: ServerPickerProps) {
+  const [typed, setTyped] = useState(server);
+  const [anchor, setAnchor] = useState<RectCords>();
+  const field = useRef<HTMLInputElement>(null);
 
-  const serverRef = useRef(server);
-  serverRef.current = server;
-  const onEditedRef = useRef(onEditedChange);
-  onEditedRef.current = onEditedChange;
-  const onServerChangeRef = useRef(onServerChange);
-  onServerChangeRef.current = onServerChange;
+  const change = useRef(onServerChange);
+  change.current = onServerChange;
+  const wait = useRef<number | undefined>(undefined);
+  const stopWaiting = () => window.clearTimeout(wait.current);
+  useEffect(() => stopWaiting, []);
 
-  const reportEdited = useCallback(() => {
-    const shown = serverInputRef.current?.value ?? serverRef.current;
-    onEditedRef.current?.(serverFromInput(shown) !== serverFromInput(serverRef.current));
-  }, []);
-
-  useEffect(() => {
-    // sync input with it outside server changes
-    if (serverInputRef.current && serverInputRef.current.value !== server) {
-      serverInputRef.current.value = server;
-    }
-    reportEdited();
-  }, [server, reportEdited]);
-
-  // The lookup typing has scheduled, if any. Picking a server by other means
-  // drops it, so that it cannot move the page away afterward; so does leaving.
-  const typingTimer = useRef<number>(undefined);
-  const cancelTyping = useCallback(() => {
-    if (typingTimer.current !== undefined) {
-      window.clearTimeout(typingTimer.current);
-      typingTimer.current = undefined;
-    }
-  }, []);
-  useEffect(() => cancelTyping, [cancelTyping]);
-
-  const pick = (picked: string) => {
-    cancelTyping();
-    if (serverInputRef.current) serverInputRef.current.value = picked;
-    reportEdited();
-    onServerChange(picked);
+  /** What the field was left at as its homeserver was asked for. */
+  const taken = useRef<string | undefined>(undefined);
+  const take = (name: string) => {
+    stopWaiting();
+    taken.current = name;
+    change.current(name);
   };
 
-  const handleServerChange: ChangeEventHandler<HTMLInputElement> = (evt) => {
-    cancelTyping();
-    reportEdited();
-    const inputServer = serverFromInput(evt.target.value);
-    if (!inputServer) return;
-    typingTimer.current = window.setTimeout(() => {
-      typingTimer.current = undefined;
-      onServerChangeRef.current(inputServer);
-    }, TYPING_WAIT_MS);
+  // The homeserver changed: the field shows it, unless the user typed on
+  // since the name they had typed was taken.
+  const latestTyped = useRef(typed);
+  latestTyped.current = typed;
+  useLayoutEffect(() => {
+    const own = taken.current === server;
+    taken.current = undefined;
+    if (own && serverFromInput(latestTyped.current) !== server) return;
+    window.clearTimeout(wait.current);
+    setTyped(server);
+  }, [server]);
+
+  const edited = serverFromInput(typed) !== serverFromInput(server);
+  const tellEdited = useRef(onEditedChange);
+  tellEdited.current = onEditedChange;
+  // Before anything else can be pressed: it would go to the other homeserver.
+  useLayoutEffect(() => tellEdited.current?.(edited), [edited, typed, server]);
+
+  const onType = (text: string) => {
+    setTyped(text);
+    stopWaiting();
+    const name = serverFromInput(text);
+    if (name) wait.current = window.setTimeout(() => take(name), TYPING_RESTS_MS);
+  };
+  const onKeyDown = (evt: KeyboardEvent<HTMLInputElement>) => {
+    if (evt.key !== 'Enter' || belongsToComposing(evt.nativeEvent)) return;
+    evt.preventDefault();
+    const name = serverFromInput(typed);
+    if (!name) return;
+    setTyped(name);
+    take(name);
   };
 
-  const handleKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
-    if (belongsToComposing(evt.nativeEvent)) return;
-    if (evt.key === 'ArrowDown') {
-      evt.preventDefault();
-      setServerMenuAnchor(undefined);
-    }
-    if (evt.key === 'Enter') {
-      evt.preventDefault();
-      const inputServer = serverFromInput(evt.currentTarget.value);
-      if (inputServer) pick(inputServer);
-    }
-  };
-
-  const handleServerSelect: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    const selectedServer = evt.currentTarget.getAttribute('data-server');
-    if (!selectedServer) {
-      setServerMenuAnchor(undefined);
-      return;
-    }
-    // Where the menu has an entry of its own in the history, it goes
-    // first: the homeserver's page pushed on top of it would leave it
-    // behind, for Back to land on even after signing in.
-    cancelTyping();
+  const openList = () => setAnchor(field.current?.parentElement?.getBoundingClientRect());
+  const closeList = () => setAnchor(undefined);
+  const pick = (name: string) =>
+    // On a phone the list is a sheet with an entry in the history, which goes
+    // before the new address comes.
     navigateAfterModalHistory(() => {
-      setServerMenuAnchor(undefined);
-      pick(selectedServer);
+      closeList();
+      setTyped(name);
+      take(name);
     });
-  };
-
-  const handleOpenServerMenu: MouseEventHandler<HTMLElement> = (evt) => {
-    const target = evt.currentTarget.parentElement ?? evt.currentTarget;
-    setServerMenuAnchor(target.getBoundingClientRect());
-  };
+  const offersList = serverList.length > (allowCustomServer ? 0 : 1);
 
   return (
-    <Box direction="Column" gap="100">
-      <Text as="label" htmlFor="auth-server" size="L400">
-        Homeserver
-      </Text>
-      <Input
-        id="auth-server"
-        autoCapitalize="none"
-        spellCheck={false}
-        ref={serverInputRef}
-        style={{ paddingRight: config.space.S200 }}
-        variant={allowCustomServer ? 'Background' : 'Surface'}
-        outlined
-        defaultValue={server}
-        onChange={handleServerChange}
-        onKeyDown={handleKeyDown}
-        size="500"
-        readOnly={!allowCustomServer}
-        onClick={allowCustomServer ? undefined : handleOpenServerMenu}
-        after={
-          serverList.length === 0 || (serverList.length === 1 && !allowCustomServer) ? undefined : (
-            <PopOut
-              anchor={serverMenuAnchor}
-              position="Bottom"
-              align="End"
-              offset={4}
-              content={
-                <FocusTrap
-                  focusTrapOptions={{
-                    initialFocus: false,
-                    onDeactivate: () => setServerMenuAnchor(undefined),
-                    clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                    allowOutsideClick: drawerAwareAllowOutsideClick,
-                    isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-                    isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-                    escapeDeactivates: stopPropagation,
-                  }}
-                >
-                  <Menu>
-                    <Header size="300" style={{ padding: `0 ${config.space.S200}` }}>
-                      <Text size="L400">Homeserver List</Text>
-                    </Header>
-                    <div style={{ padding: config.space.S100, paddingTop: 0 }}>
-                      {serverList?.map((serverName) => (
-                        <MenuItem
-                          key={serverName}
-                          radii="300"
-                          aria-pressed={serverName === server}
-                          data-server={serverName}
-                          onClick={handleServerSelect}
-                        >
-                          <Text>{serverName}</Text>
-                        </MenuItem>
-                      ))}
-                    </div>
-                  </Menu>
-                </FocusTrap>
-              }
-            >
+    <Field name="server" label="Homeserver">
+      <PopOut
+        anchor={anchor}
+        position="Bottom"
+        align="End"
+        offset={4}
+        content={
+          <ServerList servers={serverList} picked={server} onPick={pick} onClose={closeList} />
+        }
+      >
+        <Input
+          {...AS_TYPED}
+          ref={field}
+          id={fieldId('server')}
+          variant="Background"
+          size="500"
+          outlined
+          style={{ paddingRight: config.space.S200 }}
+          value={typed}
+          readOnly={!allowCustomServer}
+          onChange={(evt: React.ChangeEvent<HTMLInputElement>) => onType(evt.target.value)}
+          onKeyDown={onKeyDown}
+          onClick={!allowCustomServer && offersList ? openList : undefined}
+          after={
+            offersList && (
               <IconButton
-                aria-label="Choose homeserver"
-                onClick={handleOpenServerMenu}
-                variant={allowCustomServer ? 'Background' : 'Surface'}
+                type="button"
+                variant="Background"
                 size="300"
-                aria-pressed={!!serverMenuAnchor}
                 radii="300"
+                aria-label="Choose homeserver"
+                aria-pressed={!!anchor}
+                onClick={openList}
               >
                 <Icon src={Icons.ChevronBottom} />
               </IconButton>
-            </PopOut>
-          )
-        }
-      />
-    </Box>
+            )
+          }
+        />
+      </PopOut>
+    </Field>
   );
 }

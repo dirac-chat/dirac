@@ -19,11 +19,7 @@ import { OverlayCenter } from '../../components/OverlayCenter';
 import { DialogTrap } from '../../components/DialogTrap';
 import { useAppBackend } from '../../components/BackendLoader';
 import { FullScreenView } from '../../components/FullScreenView';
-import {
-  clientAllowedServer,
-  clientDefaultServer,
-  useClientConfig,
-} from '../../hooks/useClientConfig';
+import { useClientConfig } from '../../hooks/useClientConfig';
 import { AuthServerProvider, ServerPendingProvider } from '../../hooks/useAuthServer';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -37,9 +33,11 @@ import {
   addAccountServer,
   addAccountRecovery,
   addAccountView,
+  fillsIn,
   getAddAccountPath,
   getAddAccountViewPath,
   withAddAccountServer,
+  withOtherAddAccountServer,
   withoutAddAccount,
 } from './addAccountPath';
 import { AddAccountAttempt, settleClaims, wasVoided } from './addAccountAttempt';
@@ -51,7 +49,7 @@ import { Register } from './register';
 import { ResetPassword } from './reset-password';
 import { ServerInfoLoader } from './ServerInfoLoader';
 import { ServerPicker } from './ServerPicker';
-import { serverFromInput } from './serverAddress';
+import { serverFromInput, serverOfAddress } from './serverAddress';
 import { KeptFieldsScope } from './keptFields';
 import { setOverlayBackHandler } from '../client/androidBack';
 import * as css from './styles.css';
@@ -248,14 +246,13 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   }, [view, renew, underWay]);
 
   const maxHeight = useAuthKeyboard();
-  const defaultServer = clientDefaultServer(clientConfig);
   const asked = addAccountServer(location.search);
-  let server = asked !== undefined ? serverFromInput(asked) : defaultServer;
-  if (!server || !clientAllowedServer(clientConfig, server)) server = defaultServer;
+  const { server, refused } = serverOfAddress(clientConfig, asked);
   useEffect(() => {
-    if (stale) return;
-    if (asked !== server) navigate(withAddAccountServer(location, server), { replace: true });
-  }, [asked, server, location, navigate, stale]);
+    if (stale || asked === server) return;
+    const corrected = refused ? withOtherAddAccountServer : withAddAccountServer;
+    navigate(corrected(location, server), { replace: true });
+  }, [asked, server, refused, location, navigate, stale]);
 
   // Picking the server that is already picked looks it up again.
   const [lookup, setLookup] = useState(0);
@@ -490,7 +487,8 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
                     slot={ssoToken.slot}
                   />
                 )}
-                {page}
+                {/* No form reads a query that is not for its homeserver. */}
+                {!(refused && fillsIn(location.search)) && page}
               </ServerInfoLoader>
             </KeptFieldsScope>
           </ServerPendingProvider>
