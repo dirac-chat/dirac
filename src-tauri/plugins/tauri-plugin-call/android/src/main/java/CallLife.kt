@@ -5,12 +5,19 @@ package chat.dirac.calls
  * by Android ([Android], [Service]). The service is there exactly while the
  * page has a call and Android lets it run. Main thread only.
  *
- * Android lets a service use the microphone in the background only when it
- * was started while the app was in front, with the permission given. A call
- * whose user has not given it yet (one that starts muted) has none, and it is
- * tried again whenever the app comes to the front.
+ * Android lets a service use the microphone or the camera in the background
+ * only when it was started while the app was in front, with the permission
+ * given, and refuses one that names a device without it. So it names what the
+ * user has allowed, and the other device once that is allowed too. A call
+ * with neither has no service, and it is tried again with every change of the
+ * call and whenever the app comes to the front.
  */
 internal class CallLife(private val android: Android) {
+  /** What a service may use in the background. */
+  data class Devices(val microphone: Boolean, val camera: Boolean) {
+    val any get() = microphone || camera
+  }
+
   interface Android {
     fun microphoneAllowed(): Boolean
     fun cameraAllowed(): Boolean
@@ -21,8 +28,8 @@ internal class CallLife(private val android: Android) {
   }
 
   interface Service {
-    /** Runs in the foreground with the microphone, and the camera if [camera]; whether it does. */
-    fun foreground(call: OngoingCall, camera: Boolean): Boolean
+    /** Runs in the foreground with [devices], one at least; whether it does. */
+    fun foreground(call: OngoingCall, devices: Devices): Boolean
 
     /** Shows and follows the call as it is now. */
     fun show(call: OngoingCall)
@@ -31,7 +38,7 @@ internal class CallLife(private val android: Android) {
   var call: OngoingCall? = null
     private set
   private var service: Service? = null
-  private var camera = false
+  private var devices = Devices(microphone = false, camera = false)
   private var launching = false
 
   /** Whether the call goes on when the app leaves the screen. */
@@ -45,10 +52,14 @@ internal class CallLife(private val android: Android) {
       launch()
       return
     }
-    val camera = wantsCamera(next)
-    // Android may refuse the camera to a service that did not have it as the
+    val wanted = devicesOf(next)
+    if (!wanted.any) {
+      leave()
+      return
+    }
+    // Android may refuse a device to a service that did not have it as the
     // app was in front. The call goes on as it was.
-    if (camera != this.camera && service.foreground(next, camera)) this.camera = camera
+    if (wanted != devices && service.foreground(next, wanted)) devices = wanted
     service.show(next)
   }
 
@@ -56,8 +67,7 @@ internal class CallLife(private val android: Android) {
   fun end(id: String? = null) {
     if (id != null && id != call?.id) return
     call = null
-    if (service != null || launching) android.stop()
-    launching = false
+    leave()
   }
 
   /** The app is in front: a service Android did not let run before may now. */
@@ -70,12 +80,12 @@ internal class CallLife(private val android: Android) {
     launching = false
     val call = call ?: return false
     if (this.service === service) return true
-    val camera = wantsCamera(call)
+    val all = devicesOf(call)
     // Without the camera rather than not at all.
-    val runs = service.foreground(call, camera)
-    if (!runs && !(camera && service.foreground(call, false))) return false
+    val runs = listOf(all, all.copy(camera = false)).distinct()
+      .firstOrNull { it.any && service.foreground(call, it) } ?: return false
     this.service = service
-    this.camera = runs && camera
+    devices = runs
     service.show(call)
     return true
   }
@@ -84,12 +94,20 @@ internal class CallLife(private val android: Android) {
   fun gone(service: Service) {
     if (this.service !== service) return
     this.service = null
-    camera = false
   }
 
-  private fun wantsCamera(call: OngoingCall) = call.camera && android.cameraAllowed()
+  private fun devicesOf(call: OngoingCall) =
+    Devices(android.microphoneAllowed(), call.camera && android.cameraAllowed())
 
   private fun launch() {
-    if (!launching && android.microphoneAllowed()) launching = android.launch()
+    val call = call ?: return
+    if (!launching && devicesOf(call).any) launching = android.launch()
+  }
+
+  /** Without the service, which Android ends; the next one is another. */
+  private fun leave() {
+    if (service != null || launching) android.stop()
+    service = null
+    launching = false
   }
 }

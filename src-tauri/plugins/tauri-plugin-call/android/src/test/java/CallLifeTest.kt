@@ -24,12 +24,15 @@ class CallLifeTest {
     }
   }
 
-  private class FakeService(var refuses: (Boolean) -> Boolean = { false }) : CallLife.Service {
+  private class FakeService(var refuses: (CallLife.Devices) -> Boolean = { false }) : CallLife.Service {
     val did = mutableListOf<String>()
 
-    override fun foreground(call: OngoingCall, camera: Boolean): Boolean {
-      did.add(if (camera) "microphone+camera" else "microphone")
-      return !refuses(camera)
+    override fun foreground(call: OngoingCall, devices: CallLife.Devices): Boolean {
+      did.add(
+        listOfNotNull("microphone".takeIf { devices.microphone }, "camera".takeIf { devices.camera })
+          .joinToString("+")
+      )
+      return !refuses(devices)
     }
     override fun show(call: OngoingCall) {
       did.add("show ${call.name}${if (call.muted) " muted" else ""}")
@@ -100,7 +103,7 @@ class CallLifeTest {
 
   @Test
   fun withoutTheCameraRatherThanNotAtAll() {
-    val service = FakeService { camera -> camera }
+    val service = FakeService { it.camera }
     life.set(call.copy(camera = true))
     assertTrue(life.started(service))
     assertEquals(listOf("microphone+camera", "microphone", "show Ada"), service.did)
@@ -111,6 +114,31 @@ class CallLifeTest {
     second.set(call.copy(camera = true))
     second.started(other)
     assertEquals(listOf("microphone", "show Ada"), other.did)
+  }
+
+  @Test
+  fun itNamesOnlyWhatTheUserAllowed() {
+    android.microphone = false
+    val service = FakeService()
+    life.set(call.copy(camera = true))
+    assertTrue(life.started(service))
+    // The microphone allowed later in the call.
+    android.microphone = true
+    life.set(call.copy(camera = true, muted = true))
+    assertEquals(
+      listOf("camera", "show Ada", "microphone+camera", "show Ada muted"),
+      service.did,
+    )
+    // The camera off again without the microphone: nothing is left to name.
+    android.microphone = false
+    life.set(call)
+    assertFalse(life.running)
+    assertEquals(listOf("launch", "stop"), android.did)
+    life.gone(service)
+    android.microphone = true
+    life.set(call)
+    assertTrue(life.started(FakeService()))
+    assertEquals(listOf("launch", "stop", "launch"), android.did)
   }
 
   @Test

@@ -32,14 +32,14 @@ internal class CallService : Service(), CallLife.Service {
     return START_NOT_STICKY
   }
 
-  override fun foreground(call: OngoingCall, camera: Boolean): Boolean = try {
+  override fun foreground(call: OngoingCall, devices: CallLife.Devices): Boolean = try {
     val notification = notification(call)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      val microphone = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
       startForeground(
         DiracNotifications.ID_CALL,
         notification,
-        if (camera) microphone or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else microphone,
+        (if (devices.microphone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+          (if (devices.camera) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0),
       )
     } else {
       startForeground(DiracNotifications.ID_CALL, notification)
