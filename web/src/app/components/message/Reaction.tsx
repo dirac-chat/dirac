@@ -5,6 +5,7 @@ import { PackMedia } from '../PackMedia';
 import * as css from './Reaction.css';
 import { getHexcodeForEmoji, getShortcodeFor } from '../../plugins/emoji';
 import { useLongPress } from '../../hooks/useLongPress';
+import { othersCount } from '../../utils/othersCount';
 import { NO_TEXT, reactionKind } from './reactionText';
 
 export const Reaction = as<
@@ -125,7 +126,7 @@ export function ReactionTooltipMsg({ reaction, shortcode: sent, names }: Reactio
           <Text as="span" size="Inherit" priority="300">
             {' and '}
           </Text>
-          <b>{names.length - 3} others</b>
+          <b>{othersCount(names.length - 3)}</b>
         </>
       )}
       <Text as="span" size="Inherit" priority="300">
