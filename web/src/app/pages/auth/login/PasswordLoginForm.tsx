@@ -323,6 +323,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
             {loginState.error.errcode === LoginError.UnsupportedServer && (
               <FieldError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />
             )}
+            {loginState.error.errcode === LoginError.Expired && (
+              <FieldError message={loginState.error.detail ?? unknownFailureMessage(undefined)} />
+            )}
             {loginState.error.errcode === LoginError.Unknown && (
               <FieldError message={unknownFailureMessage(loginState.error.detail)} />
             )}

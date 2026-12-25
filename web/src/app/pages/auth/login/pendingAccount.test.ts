@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import type { AppBackend } from '../../../state/backend';
-import { attemptToUse, pendingAccount, ssoAttemptExpired } from './pendingAccount';
+import { attemptToUse, pendingAccount, ssoAttemptExpired, untilListed } from './pendingAccount';
 
 test('a login never runs on a slot that is signed in or still being cleaned up', async () => {
   const accounts = new Map<string, AccountSummary>();
@@ -26,7 +26,11 @@ test('a login never runs on a slot that is signed in or still being cleaned up',
   } as unknown as AppBackend;
 
   // A failed sign-in's slot, still being cleaned up, is passed over.
-  put({ account: 'pending:old', phase: 'pending', cleaning: { removing: false, running: true, deleted: false } });
+  put({
+    account: 'pending:old',
+    phase: 'pending',
+    cleaning: { removing: false, running: true, deleted: false },
+  });
   assert.equal(await pendingAccount(backend), 'pending:new1');
   assert.equal(await pendingAccount(backend), 'pending:new1', 'kept while blank');
 
@@ -68,4 +72,42 @@ test('a single sign-on that comes back after its login ended logs in nowhere', (
   assert.equal(ssoAttemptExpired(backend, 'pending:a'), false);
   assert.equal(attemptToUse(backend, 'pending:a'), undefined);
   assert.equal(ssoAttemptExpired(backend, undefined), false, 'none named');
+});
+
+test('a login just begun is waited for until the account list names it', async () => {
+  const listeners = new Set<() => void>();
+  let listed: Partial<AccountSummary>[] = [{ account: 'pending:other', slot: 'other' }];
+  const backend = {
+    accounts: {
+      all: () => listed,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  } as unknown as AppBackend;
+  const tell = (...summaries: Partial<AccountSummary>[]) => {
+    listed = [...listed, ...summaries];
+    listeners.forEach((listener) => listener());
+  };
+
+  let waited = false;
+  const waiting = untilListed(backend, 'pending:a').then(() => {
+    waited = true;
+  });
+  tell({ account: 'pending:b', slot: 'b' });
+  await new Promise((resolve) => {
+    setTimeout(resolve, 5);
+  });
+  assert.equal(waited, false, 'another one says nothing of it');
+  tell({ account: 'pending:a', slot: 'a', phase: 'pending' });
+  await waiting;
+  assert.equal(listeners.size, 0);
+
+  // Listed under who signed in on it: nothing to wait for.
+  tell({ account: '@me:example.org', slot: 'c' });
+  await untilListed(backend, 'pending:c');
+  // One that never comes ends the wait.
+  await untilListed(backend, 'pending:gone', 5);
+  assert.equal(listeners.size, 0);
 });
