@@ -4,6 +4,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- `/disinvite` now cancels only pending invitations. It used to remove people who had already joined the room. Dirac now tells you who has already joined or has no pending invitation.
+- Settings, warnings and error messages are clearer throughout Dirac, especially when you change your Recovery Key or delete an account.
+
 ## [v2.0.0-alpha.23] - 2026-12-24
 
 ### Desktop and web
