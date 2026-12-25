@@ -502,6 +502,63 @@ await textEditorSuite((check) => {
     assert.equal(await editor.page.evaluate(() => Reflect.get(window, 'left')), 0);
   });
 
+  for (const view of ['room', 'edit']) {
+    check(`a quick Tab takes what the whole word asks for: ${view}`, { view }, async (editor) => {
+      const { keyboard } = editor.page;
+      const { field } = editor;
+      await field.click();
+      await editor.press('Control+End');
+      await editor.type(' ');
+      for (const [sign, heading, letters, name] of [
+        ['@', 'Mentions', 'bram', '@Bram Tenfold'],
+        ['#', 'Rooms', 'ga', '#Garden Club'],
+      ]) {
+        await editor.type(sign);
+        await editor.offers(heading);
+        // Each key goes down before the one before it is let go.
+        for (const letter of letters) await keyboard.down(letter);
+        await keyboard.down('Tab');
+        for (const key of [...letters, 'Tab']) await keyboard.up(key);
+        await editor.offersNothing();
+        await field.getByText(name, { exact: true }).waitFor();
+        // No letter is left behind it.
+        await editor.type('.');
+        await eventually(
+          async () =>
+            (await field.innerText()).replace(/[\s\u00a0\ufeff]+/g, ' ').includes(`${name} .`),
+          true,
+          `${name} stands alone`
+        );
+        await editor.type(' ');
+        assert.ok(await editor.hasFocus());
+      }
+    });
+  }
+
+  check('a text the app puts in opens no list, a key in it does', {}, async (editor) => {
+    await editor.page.evaluate(() => {
+      const key = '"@robin:example.org" ["!hall:example.org",null,null]';
+      const text = [{ type: 'paragraph', children: [{ text: 'Hi @bra' }] }];
+      localStorage.setItem(`dirac.draft.text:${key}`, JSON.stringify(text));
+    });
+    await editor.page.reload();
+    await editor.has([['p', 'Hi @bra']]);
+    await editor.drawn();
+    await editor.offersNothing();
+    await editor.call('focus');
+    await editor.focused();
+    await editor.type('m');
+    await editor.offers('Mentions');
+    // Closed, it stays so until something changes.
+    await editor.press('Escape');
+    await editor.offersNothing();
+    await editor.press('Shift');
+    await editor.drawn();
+    await editor.offersNothing();
+    await editor.press('Backspace');
+    await editor.offers('Mentions');
+  });
+
   check('taking a suggestion can be undone', {}, async (editor) => {
     await write(editor, 'Hi @bra', 'Mentions');
     await editor.press('Tab');
