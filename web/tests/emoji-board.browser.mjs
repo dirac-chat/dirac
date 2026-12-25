@@ -100,7 +100,7 @@ class Board {
   /** The shortcodes of what a search found; none while nothing is searched. */
   async found() {
     const [[name, ...shortcodes]] = await this.groups(1000);
-    if (name === 'No Results found') return [];
+    if (name === 'No results found') return [];
     return name === 'Search Results' ? shortcodes : undefined;
   }
 
@@ -273,15 +273,18 @@ check(
   { query: '?packs=none', open: false },
   async (board, page) => {
     await page.evaluate(() => window.emojiBoard.show({ tab: 'Sticker' }));
-    await page.getByText('No Sticker Packs!', { exact: true }).waitFor();
+    await page.getByText('No sticker packs', { exact: true }).waitFor();
     await page
-      .getByText('Add stickers from user, room or space settings.', { exact: true })
+      .getByText(
+        'Add stickers to your own pack in Settings or to a pack in room or space settings.',
+        { exact: true }
+      )
       .waitFor();
     assert.deepEqual(await board.sidebar(), []);
     // The emoji tab needs no such words: it has the emoji of the writing systems.
     await page.evaluate(() => window.emojiBoard.props({ tab: 'Emoji' }));
     await eventually(() => board.sidebar(), ['Recent', ...WRITING_GROUPS]);
-    assert.equal(await page.getByText('No Sticker Packs!').count(), 0);
+    assert.equal(await page.getByText('No sticker packs').count(), 0);
   }
 );
 
@@ -390,7 +393,7 @@ check('a search finds emoji by their names', {}, async (board) => {
   await board.finds('slight_smile');
   await board.search.fill('no such emoji');
   await board.finds();
-  await board.group('No Results found').waitFor();
+  await board.group('No results found').waitFor();
   await board.search.fill('');
   await eventually(() => board.found(), undefined, 'no search any more');
   // A word that starts the name comes before one inside it; a hundred at most.
@@ -508,7 +511,7 @@ check(
     await eventually(async () => (await board.sidebar())[0], 'Recent');
     await board.quiet();
     assert.deepEqual(await page.evaluate(() => window.emojiBoard.heads()), [
-      'No Results found 0',
+      'No results found 0',
       'Recent 0',
     ]);
   }

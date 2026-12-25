@@ -319,7 +319,7 @@ function Contents({
     const all: BoardGroup[] = [];
     if (result) {
       const items = result.items.slice(0, RESULT_LIMIT);
-      const name = items.length > 0 ? 'Search Results' : 'No Results found';
+      const name = items.length > 0 ? 'Search Results' : 'No results found';
       all.push({ id: SEARCH_GROUP, name, items, keys: itemKeys(items), first: true });
     }
     if (sticker) return all.concat(packs);

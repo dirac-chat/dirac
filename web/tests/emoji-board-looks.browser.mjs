@@ -326,14 +326,16 @@ const none = async () => {
   await page.goto(`${base}/tests/emoji-board.html?packs=none`);
   await page.waitForFunction(() => window.emojiBoard);
   await page.evaluate(() => window.emojiBoard.show({ tab: 'Sticker' }));
-  const words = page.getByText('No Sticker Packs!', { exact: true });
+  const words = page.getByText('No sticker packs', { exact: true });
   await words.waitFor();
   await assertStyles('the words', words, {
     fontSize: '15px',
     lineHeight: '22px',
     textAlign: 'center',
   });
-  const where = page.getByText('Add stickers from user, room or space settings.');
+  const where = page.getByText(
+    'Add stickers to your own pack in Settings or to a pack in room or space settings.'
+  );
   await assertStyles('where to add them', where, {
     fontSize: '12px',
     lineHeight: '18px',
