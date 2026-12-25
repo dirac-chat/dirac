@@ -174,7 +174,7 @@ export const shellCall = async (shell, pkg) => {
  * app that may not hear: undefined, 'heard' or 'silenced'.
  */
 export const recording = async (shell, pkg) => {
-  const uid = /userId=(\d+)/.exec(await shell(`dumpsys package ${pkg}`))?.[1];
+  const uid = /uid:(\d+)/.exec(await shell(`pm list packages -U ${pkg}`))?.[1];
   // Its log of recordings, the latest last.
   const last = (await shell('dumpsys audio'))
     .split('\n')

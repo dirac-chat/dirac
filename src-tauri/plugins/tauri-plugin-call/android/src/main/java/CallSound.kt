@@ -13,11 +13,11 @@ import androidx.annotation.RequiresApi
 
 /**
  * The sound of a call: other apps' music stops for it and comes back, and it
- * goes where [SoundRoute] says. The webview puts the phone into call mode
- * itself while it has the microphone open, and then picks a place of its own
- * (a headset, else the speaker), now and whenever it opens the microphone
- * again: what it picks is put right here when Android says it changed, and
- * nothing else of its sound is touched.
+ * goes where [SoundRoute] says. The phone is in call mode for as long. On some
+ * phones the webview does that too, only while it has the microphone open, and
+ * on others never; and it picks a place of its own (a headset, else the
+ * speaker) whenever it opens the microphone. Both are put right here when
+ * Android says they changed, and nothing else of its sound is touched.
  */
 internal class CallSound(context: Context, private val changed: () -> Unit) {
   private val audio = context.getSystemService(AudioManager::class.java)
@@ -54,6 +54,13 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
       null
     }
 
+  private val modes: Any? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      AudioManager.OnModeChangedListener { callMode() }
+    } else {
+      null
+    }
+
   val outputs: List<Output> get() = route.outputs
 
   /** Where the sound goes now. */
@@ -68,16 +75,19 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
   fun start(call: OngoingCall) {
     this.call = call
     audio.requestAudioFocus(focus)
+    callMode()
     route.available(available(), initial = true)
     audio.registerAudioDeviceCallback(devices, handler)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       audio.addOnCommunicationDeviceChangedListener({ handler.post(it) }, listener())
+      audio.addOnModeChangedListener({ handler.post(it) }, modeListener())
     }
     apply()
   }
 
   fun follow(call: OngoingCall) {
     this.call = call
+    callMode()
     apply()
   }
 
@@ -97,11 +107,20 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
     audio.unregisterAudioDeviceCallback(devices)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       audio.removeOnCommunicationDeviceChangedListener(listener())
+      audio.removeOnModeChangedListener(modeListener())
       audio.clearCommunicationDevice()
     } else {
       before12(null)
     }
+    audio.mode = AudioManager.MODE_NORMAL
     audio.abandonAudioFocusRequest(focus)
+  }
+
+  /** Call mode, unless a phone call or another app's call has the phone. */
+  private fun callMode() {
+    if (call != null && audio.mode == AudioManager.MODE_NORMAL) {
+      audio.mode = AudioManager.MODE_IN_COMMUNICATION
+    }
   }
 
   private fun look() {
@@ -181,4 +200,7 @@ internal class CallSound(context: Context, private val changed: () -> Unit) {
 
   @RequiresApi(Build.VERSION_CODES.S)
   private fun listener() = moved as AudioManager.OnCommunicationDeviceChangedListener
+
+  @RequiresApi(Build.VERSION_CODES.S)
+  private fun modeListener() = modes as AudioManager.OnModeChangedListener
 }
