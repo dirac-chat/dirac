@@ -31,7 +31,6 @@ import {
   Toolbar,
   createCommandElement,
   createEmoticonElement,
-  createLinkElement,
   createMentionElement,
   startEditorWith,
   useEditor,
@@ -164,6 +163,16 @@ backend.keyed('roomState', { roomId, type: 'im.ponies.room_emotes' }, [
       images: { hallwave: { url: 'mxc://example.org/hallwave' } },
     },
   },
+  ...['first', 'second'].map((stateKey) => ({
+    stateKey,
+    sender: '@ada:example.org',
+    ts: 1,
+    eventId: `$${stateKey}`,
+    content: {
+      pack: { display_name: stateKey, usage: ['emoticon'] },
+      images: { twinleaf: { url: 'mxc://example.org/twinleaf' } },
+    },
+  })),
 ]);
 backend.keyed('roomState', { roomId, type: 'in.cinny.room.power_level_tags' }, []);
 backend.handle('room.prepareToEncrypt', async () => false);
@@ -294,6 +303,20 @@ const textEditor = {
   setRecency: (users: UserRecency[]) => recency.set(users),
   addMember: (userId: string, displayName: string, membership: Member['membership'] = 'joined') =>
     members.upsert(member({ userId, displayName, membership })),
+  /** A room one is in, of which nothing is known yet. */
+  addUnknownRoom(roomId: string) {
+    const store = getDefaultStore();
+    store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: [...store.get(allRoomsAtom), roomId] });
+  },
+  /** Fills the room with many people, and somebody called Guy after them. */
+  addCrowd: () =>
+    members.reset([
+      ...people,
+      ...Array.from({ length: 40_000 }, (_, index) =>
+        member({ userId: `@crowd${index}:example.org`, displayName: `Gull ${index}` })
+      ),
+      member({ userId: '@guy:example.org', displayName: 'Guy' }),
+    ]),
   /** Whether the account may start polls here. */
   allowPolls: (allowed: boolean) =>
     room.set(
@@ -463,8 +486,6 @@ const PIECES: Descendant[] = [
       createEmoticonElement('🌱', 'seedling'),
       { text: ' ' },
       createEmoticonElement('mxc://example.org/hallwave', 'hallwave'),
-      { text: ' ' },
-      createLinkElement('https://example.org', 'a link'),
       { text: '' },
     ],
   },

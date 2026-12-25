@@ -242,8 +242,6 @@ await textEditorSuite((check) => {
         const { width, height } = await box(emoji);
         assert.ok(Math.abs(width - 20) < 0.1 && Math.abs(height - 20) < 0.1, `${width}x${height}`);
       }
-      const link = field.getByRole('link', { name: 'a link' });
-      assert.equal(await link.getAttribute('href'), 'https://example.org');
 
       // The blocks.
       for (const [level, fontSize, lineHeight, tag] of /** @type {const} */ ([
@@ -486,6 +484,13 @@ await textEditorSuite((check) => {
         await editor.offers('Commands');
         const command = editor.menu.getByRole('button').first();
         assert.equal((await box(command)).height, 64);
+        // A long description ends in an ellipsis: all rows are as high.
+        const heights = await editor.menu
+          .getByRole('button')
+          .evaluateAll((rows) => rows.map((one) => one.getBoundingClientRect().height));
+        assert.deepEqual([...new Set(heights)], [64]);
+        const commandName = await box(command.getByText('/me', { exact: true }));
+        assert.equal(commandName.left - (await box(command)).left, 16);
         const says = command.getByText('Send action message', { exact: true });
         await assertStyles('what it does', says, {
           fontSize: '12px',

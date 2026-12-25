@@ -1,14 +1,12 @@
 // An editor for unit tests: the document of the message box without a page.
-// Mentions, emoji, commands and links stand within a line, and all but links
-// are one piece, as in the message box.
+// Mentions, emoji and commands stand within a line and are one piece each, as in
+// the message box.
 
 import { Descendant, Editor, Node, Transforms, createEditor } from 'slate';
 import { withHistory } from 'slate-history';
+import { isPiece, withPieces } from '../../src/app/components/editor/pieces';
 import { BlockType } from '../../src/app/components/editor/types';
 import type { FormattedText } from '../../src/app/components/editor/slate';
-
-const PIECES = [BlockType.Mention, BlockType.Emoticon, BlockType.Command];
-const WITHIN_A_LINE = [...PIECES, BlockType.Link];
 
 type Inline = Extract<Descendant, { type: BlockType.Paragraph }>['children'][number];
 
@@ -20,9 +18,7 @@ export const line = (...content: (string | FormattedText | Inline)[]): Descendan
 
 /** An editor that holds these lines, with the caret at its end. */
 export const editorWith = (...children: Descendant[]): Editor => {
-  const editor = withHistory(createEditor()) as Editor;
-  editor.isInline = (element) => WITHIN_A_LINE.includes(element.type);
-  editor.isVoid = (element) => PIECES.includes(element.type);
+  const editor = withPieces(withHistory(createEditor()) as Editor);
   editor.children = children.length > 0 ? children : [line('')];
   Editor.normalize(editor, { force: true });
   Transforms.select(editor, Editor.end(editor, []));
@@ -42,7 +38,7 @@ export const outline = (editor: Editor): string[] => {
     const level = node.type === BlockType.Heading ? ` ${node.level}` : '';
     const name = `${node.type}${level}`;
     const [first] = node.children;
-    if (first && 'type' in first && !WITHIN_A_LINE.includes(first.type)) {
+    if (first && 'type' in first && !isPiece(first)) {
       node.children.forEach((child) => read(child, ` in ${name}`));
     } else {
       lines.push(`${name}${within}: ${Node.string(node)}`);

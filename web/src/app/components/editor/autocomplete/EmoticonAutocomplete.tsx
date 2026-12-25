@@ -1,127 +1,108 @@
-import React, { KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo } from 'react';
-import { Editor } from 'slate';
-import { Box, MenuItem, Text, toRem } from 'folds';
-import { PackMedia } from '../../PackMedia';
-
-import { AutocompleteQuery } from './autocompleteQuery';
-import { AutocompleteMenu } from './AutocompleteMenu';
-import { UseAsyncSearchOptions, useAsyncSearch } from '../../../hooks/useAsyncSearch';
-import { onTabPress } from '../../../utils/keyboard';
-import { createEmoticonElement, moveCursor, replaceWithElement } from '../utils';
+import React, { useMemo } from 'react';
+import { Box, toRem } from 'folds';
+import { UseAsyncSearchOptions } from '../../../hooks/useAsyncSearch';
 import { useRelevantPacks } from '../../../hooks/usePacks';
-import { IEmoji } from '../../../plugins/emoji';
-import { emojis } from '../../../plugins/emoji-catalog';
-import { useKeyDown } from '../../../hooks/useKeyDown';
-import { ImageUsage, PackImageReader } from '../../../plugins/custom-emoji';
-import { getEmoticonSearchStr } from '../../../plugins/utils';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
+import { ImageUsage, PackImageReader } from '../../../plugins/custom-emoji';
+import type { IEmoji } from '../../../plugins/emoji';
+import { emojis } from '../../../plugins/emoji-catalog';
+import { getEmoticonSearchStr } from '../../../plugins/utils';
+import { PackMedia } from '../../PackMedia';
+import { createEmoticonElement } from '../utils';
+import {
+  MOST_OFFERED,
+  Suggestion,
+  SuggestionList,
+  SuggestionsProps,
+  useSuggested,
+  useTake,
+} from './suggestions';
 
-type EmoticonCompleteHandler = (key: string, shortcode: string) => void;
+export type EmoticonAutocompleteProps = Omit<SuggestionsProps, 'roomId'> & { roomId?: string };
 
-type EmoticonSearchItem = PackImageReader | IEmoji;
+type Emoticon = IEmoji | PackImageReader;
 
-export type EmoticonAutocompleteProps = {
-  /** The room whose packs, and whose spaces' packs, are offered. */
-  roomId?: string;
-  editor: Editor;
-  query: AutocompleteQuery<string>;
-  requestClose: () => void;
+const SEARCH: UseAsyncSearchOptions = { matchOptions: { contain: true } };
+
+const PICTURE = { width: toRem(24), height: toRem(24), objectFit: 'contain' } as const;
+
+const keyOf = (emoticon: Emoticon): string =>
+  emoticon instanceof PackImageReader ? emoticon.url : emoticon.unicode;
+
+/** Names each row for React. Two packs can have the same picture under the same name. */
+const rowKeys = (offered: Emoticon[]): string[] => {
+  const seen = new Map<string, number>();
+  return offered.map((emoticon) => {
+    const id = `${emoticon.shortcode} ${keyOf(emoticon)}`;
+    const before = seen.get(id) ?? 0;
+    seen.set(id, before + 1);
+    return `${id} ${before}`;
+  });
 };
 
-const SEARCH_OPTIONS: UseAsyncSearchOptions = {
-  matchOptions: {
-    contain: true,
-  },
-};
-
-export function EmoticonAutocomplete({
-  roomId,
-  editor,
-  query,
-  requestClose,
-}: EmoticonAutocompleteProps) {
-  const imagePacks = useRelevantPacks(ImageUsage.Emoticon, roomId);
-  const recentEmoji = useRecentEmoji(20, 'message', true);
-
-  const searchList = useMemo(() => {
-    const list: Array<EmoticonSearchItem> = [];
-    return list.concat(
-      imagePacks.flatMap((pack) => pack.getImages(ImageUsage.Emoticon)),
-      emojis
+function EmoticonPicture({ emoticon }: { emoticon: Emoticon }) {
+  if (emoticon instanceof PackImageReader) {
+    return (
+      <PackMedia
+        asked
+        interactive={false}
+        mxc={emoticon.url}
+        info={emoticon.info}
+        size={32}
+        alt={emoticon.shortcode}
+        style={PICTURE}
+      />
     );
-  }, [imagePacks]);
-
-  const [result, search, resetSearch] = useAsyncSearch(
-    searchList,
-    getEmoticonSearchStr,
-    SEARCH_OPTIONS
+  }
+  return (
+    <Box as="span" shrink="No" style={{ fontSize: toRem(24), lineHeight: toRem(24) }}>
+      {emoticon.unicode}
+    </Box>
   );
-  const autoCompleteEmoticon = result ? result.items.slice(0, 20) : recentEmoji;
+}
 
-  useEffect(() => {
-    if (query.text) search(query.text);
-    else resetSearch();
-  }, [query.text, search, resetSearch]);
+/**
+ * The emoji that `:` and what follows it may mean. It brings the whole
+ * catalog with it, so only `LazyEmoticonAutocomplete` imports it.
+ */
+export function EmoticonAutocomplete(props: EmoticonAutocompleteProps) {
+  const {
+    roomId,
+    query: { text },
+    requestClose,
+  } = props;
+  const packs = useRelevantPacks(ImageUsage.Emoticon, roomId);
+  const mostUsed = useRecentEmoji(MOST_OFFERED, 'message', true);
+  const take = useTake(props);
 
-  const handleAutocomplete: EmoticonCompleteHandler = (key, shortcode) => {
-    const emoticonEl = createEmoticonElement(key, shortcode);
-    replaceWithElement(editor, query.range, emoticonEl);
-    moveCursor(editor, true);
-    requestClose();
+  const all = useMemo<Emoticon[]>(
+    () => [...packs.flatMap((pack) => pack.getImages(ImageUsage.Emoticon)), ...emojis],
+    [packs]
+  );
+  const { found, findNow } = useSuggested(all, getEmoticonSearchStr, text, SEARCH);
+  const offered = (found ?? mostUsed).slice(0, MOST_OFFERED);
+
+  const keys = rowKeys(offered);
+
+  const takeEmoticon = (emoticon: Emoticon) =>
+    take(createEmoticonElement(keyOf(emoticon), emoticon.shortcode));
+
+  const takeFirst = () => {
+    const [first] = findNow() ?? mostUsed;
+    if (first) takeEmoticon(first);
   };
 
-  useKeyDown(window, (evt: KeyboardEvent) => {
-    onTabPress(evt, () => {
-      if (autoCompleteEmoticon.length === 0) return;
-      const emoticon = autoCompleteEmoticon[0];
-      const key = 'url' in emoticon ? emoticon.url : emoticon.unicode;
-      handleAutocomplete(key, emoticon.shortcode);
-    });
-  });
-
-  return autoCompleteEmoticon.length === 0 ? null : (
-    <AutocompleteMenu headerContent={<Text size="L400">Emojis</Text>} requestClose={requestClose}>
-      {autoCompleteEmoticon.map((emoticon) => {
-        const isCustomEmoji = 'url' in emoticon;
-        const key = isCustomEmoji ? emoticon.url : emoticon.unicode;
-
-        return (
-          <MenuItem
-            key={emoticon.shortcode + key}
-            as="button"
-            radii="300"
-            onKeyDown={(evt: ReactKeyboardEvent<HTMLButtonElement>) =>
-              onTabPress(evt, () => handleAutocomplete(key, emoticon.shortcode))
-            }
-            onClick={() => handleAutocomplete(key, emoticon.shortcode)}
-            before={
-              isCustomEmoji ? (
-                <PackMedia
-                  asked
-                  interactive={false}
-                  mxc={key}
-                  size={32}
-                  alt={emoticon.shortcode}
-                  style={{ width: toRem(24), height: toRem(24), objectFit: 'contain' }}
-                />
-              ) : (
-                <Box
-                  shrink="No"
-                  as="span"
-                  display="InlineFlex"
-                  style={{ fontSize: toRem(24), lineHeight: toRem(24) }}
-                >
-                  {key}
-                </Box>
-              )
-            }
-          >
-            <Text style={{ flexGrow: 1 }} size="B400" truncate>
-              :{emoticon.shortcode}:
-            </Text>
-          </MenuItem>
-        );
-      })}
-    </AutocompleteMenu>
+  return (
+    <SuggestionList heading="Emojis" requestClose={requestClose} onTab={takeFirst}>
+      {offered.map((emoticon, index) => (
+        <Suggestion
+          key={keys[index]}
+          onTake={() => takeEmoticon(emoticon)}
+          before={<EmoticonPicture emoticon={emoticon} />}
+        >
+          :{emoticon.shortcode}:
+        </Suggestion>
+      ))}
+    </SuggestionList>
   );
 }

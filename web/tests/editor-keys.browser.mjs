@@ -32,6 +32,34 @@ const paste = (editor, data) =>
     );
   }, data);
 
+/** Copies what is selected as a browser does, and gives what lies on the clipboard, by its type. */
+const copy = (editor) =>
+  editor.field.evaluate((field) => {
+    const clipboardData = new DataTransfer();
+    const event = new ClipboardEvent('copy', { bubbles: true, cancelable: true });
+    // Firefox gives an event it did not make itself data that nothing can be put in.
+    Object.defineProperty(event, 'clipboardData', { value: clipboardData });
+    field.dispatchEvent(event);
+    return Object.fromEntries(clipboardData.types.map((t) => [t, clipboardData.getData(t)]));
+  });
+
+/** Where the box keeps the unsent words of the room, and what waits there. */
+const DRAFT = 'dirac.draft.text:"@robin:example.org" ["!hall:example.org",null,null]';
+const openDraft = async (editor, nodes) => {
+  // Put there as the page starts: the one that goes writes its own words down last.
+  await editor.page.evaluate(
+    (value) => sessionStorage.setItem('draft', value),
+    JSON.stringify(nodes)
+  );
+  await editor.page.addInitScript((key) => {
+    const value = sessionStorage.getItem('draft');
+    if (value !== null) localStorage.setItem(key, value);
+    sessionStorage.removeItem('draft');
+  }, DRAFT);
+  await editor.page.reload();
+  await editor.field.waitFor();
+};
+
 const THREE = ['one', 'two', 'three'];
 
 await textEditorSuite((check) => {
@@ -61,6 +89,27 @@ await textEditorSuite((check) => {
     await editor.press('Enter');
     await editor.page.waitForTimeout(150);
     await editor.sent(2);
+  });
+
+  check('sending keeps the line of the caret, as a phone’s keyboard needs', {}, async (editor) => {
+    await editor.fill([
+      ['p', 'one'],
+      ['p', 'two'],
+    ]);
+    const line = await editor.field.locator('[data-slate-node="element"]').last().elementHandle();
+    await editor.press('Enter');
+    await editor.sent(1);
+    await editor.has([['p', '']]);
+    await editor.drawn();
+    const [isShown, count] = await line.evaluate((element) => [
+      element.isConnected,
+      element.parentElement?.children.length,
+    ]);
+    assert.deepEqual([isShown, count], [true, 1]);
+    await editor.focused();
+    await editor.type('three');
+    await editor.has([['p', 'three']]);
+    assert.equal(await line.evaluate((element) => element.textContent), 'three');
   });
 
   check('a held Enter sends once', {}, async (editor) => {
@@ -485,6 +534,16 @@ await textEditorSuite((check) => {
       await editor.type('d');
       await editor.has([['p', 'adb']]);
       await editor.focused();
+    }
+  });
+
+  check('the word keys go on from an emoji', {}, async (editor) => {
+    for (const line of ['ab[emoji 🌱]cd', 'ab [emoji 🌱] cd']) {
+      await editor.fill([['p', line]], [0, 1, 0], 0);
+      await editor.press('Control+ArrowRight');
+      // Right behind it, or a word further: that is the browser's to say.
+      const { anchor } = await editor.call('selection');
+      assert.deepEqual(anchor.path, [0, 2], line);
     }
   });
 
@@ -1072,11 +1131,7 @@ await textEditorSuite((check) => {
       { type: 'paragraph', children: [word('')] },
       { type: 'paragraph', children: [word('The end')] },
     ];
-    await editor.page.evaluate((value) => {
-      const key = '"@robin:example.org" ["!hall:example.org",null,null]';
-      localStorage.setItem(`dirac.draft.text:${key}`, JSON.stringify(value));
-    }, draft);
-    await editor.page.reload();
+    await openDraft(editor, draft);
     await eventually(() => editor.call('children'), draft, 'the box holds the draft');
     // It is written down as it was found when the page goes.
     const stored = await editor.page.evaluate(() => {
@@ -1103,28 +1158,112 @@ await textEditorSuite((check) => {
     assert.deepEqual(message['m.mentions'], { user_ids: ['@ada:example.org'] });
   });
 
+  check('a copy has a line for each line in plain text, and says its emoji', {}, async (editor) => {
+    const ends = ([first, last]) => [
+      { path: first, offset: 0 },
+      { path: last, offset: 3 },
+    ];
+    for (const [blocks, from, to, text] of [
+      [[['ul', ...THREE]], [0, 0, 0], [0, 1, 0], 'one\ntwo\n'],
+      [[['ol', 'one', 'two']], [0, 0, 0], [0, 1, 0], 'one\ntwo\n'],
+      [[['quote', 'one', 'two']], [0, 0, 0], [0, 1, 0], 'one\ntwo\n'],
+      [
+        [
+          ['p', 'So:'],
+          ['ul', 'one', 'two'],
+          ['p', 'end'],
+        ],
+        [0, 0],
+        [2, 0],
+        'So:\none\ntwo\n\nend\n',
+      ],
+      // A part of a line goes into the line it is pasted in.
+      [[['ul', 'one', 'two']], [0, 1, 0], [0, 1, 0], 'two'],
+      [
+        [['p', 'a [emoji 🌱] [emoji mxc://example.org/hallwave] [mention @ada:example.org] end']],
+        [0, 0],
+        [0, 6],
+        'a 🌱 :emoji: @ada:example.org en',
+      ],
+    ]) {
+      await editor.fill(blocks);
+      await editor.call('select', ...ends([from, to]));
+      await editor.drawn();
+      assert.equal((await copy(editor))['text/plain'], text);
+    }
+  });
+
+  check('format keys go by their place where a layout has other letters', {}, async (editor) => {
+    const press = (key, code) => dispatch(editor, 'keydown', { key, code, ctrlKey: true });
+    await editor.fill([['p', 'one']]);
+    for (const [key, code, mark] of [
+      ['и', 'KeyB', 'bold'],
+      ['β', 'KeyB', 'bold'],
+      ['х', 'BracketLeft', 'code'],
+      ['р', 'KeyH', 'spoiler'],
+    ]) {
+      assert.equal(await press(key, code), false, `${key} is kept from the browser`);
+      assert.deepEqual(await editor.call('marks'), [mark]);
+      await press(key, code);
+      assert.deepEqual(await editor.call('marks'), []);
+    }
+    for (const [key, code, kind] of [
+      ['è', 'Digit7', 'ol'],
+      ['_', 'Digit8', 'ul'],
+      ['ä', 'Quote', 'quote'],
+      ['ж', 'Semicolon', 'code'],
+    ]) {
+      await press(key, code);
+      await editor.has([[kind, 'one']]);
+    }
+    // A Latin letter is that letter, wherever its key is: this one cuts.
+    await editor.fill([['p', 'one']]);
+    assert.equal(await press('x', 'KeyB'), true);
+    assert.deepEqual(await editor.call('marks'), []);
+  });
+
+  check('an old draft with nodes that lack something never blanks the box', {}, async (editor) => {
+    const none = [{ text: '' }];
+    const line = (...children) => ({ type: 'paragraph', children });
+    for (const [node, shown] of [
+      [{ type: 'emoticon', children: none }, ''],
+      [{ type: 'emoticon', shortcode: 'wave', children: none }, ':wave:'],
+      [{ type: 'mention', children: none }, ''],
+      [{ type: 'mention', id: '@ada:example.org', children: none }, '@ada:example.org'],
+      [{ type: 'command', children: none }, ''],
+      [{ type: 'strange', children: [{ text: 'odd' }] }, 'odd'],
+    ]) {
+      await openDraft(editor, [line({ text: 'before ' }, node, { text: ' after' })]);
+      const seen = async () =>
+        (await editor.field.innerText()).replace(/[\u200b\ufeff\n]/g, '').replace(/\s+/g, ' ');
+      await eventually(seen, `before ${shown} after`.replace(/\s+/g, ' '), JSON.stringify(node));
+      await editor.field.click();
+      await editor.press('End');
+      await editor.type('!');
+      await eventually(seen, `before ${shown} after!`.replace(/\s+/g, ' '));
+    }
+    for (const node of [
+      { type: 'strange', children: [{ text: 'odd' }] },
+      { type: 'strange', children: [{ type: 'stranger', children: [{ text: 'odd' }] }] },
+      { type: 'heading', level: 9, children: [{ text: 'odd' }] },
+      { type: 'heading', children: [{ text: 'odd' }] },
+      { children: [{ text: 'odd' }] },
+    ]) {
+      await openDraft(editor, [node, line({ text: 'after' })]);
+      await editor.field.getByText('odd', { exact: true }).waitFor();
+      await editor.field.getByText('after', { exact: true }).waitFor();
+    }
+  });
+
   check('a mention copied from the box is pasted as a mention', {}, async (editor) => {
     await editor.field.click();
     await editor.type('@bram');
     await editor.offers('Mentions');
     await editor.press('Tab');
     await editor.has([['p', '[mention @bram:example.org] ']]);
-    const data = await editor.page.evaluate(() => {
-      const field = document.querySelector('[data-slate-editor]');
-      const clipboardData = new DataTransfer();
-      window.getSelection().selectAllChildren(field);
-      return new Promise((resolve) => {
-        setTimeout(() => {
-          const copy = new ClipboardEvent('copy', { bubbles: true, cancelable: true });
-          // Firefox gives an event it did not make itself data that nothing can be put in.
-          Object.defineProperty(copy, 'clipboardData', { value: clipboardData });
-          field.dispatchEvent(copy);
-          resolve(
-            Object.fromEntries(clipboardData.types.map((t) => [t, clipboardData.getData(t)]))
-          );
-        }, 200);
-      });
-    });
+    await editor.field.evaluate((field) => getSelection().selectAllChildren(field));
+    await editor.page.waitForTimeout(200);
+    const data = await copy(editor);
     assert.match(data['text/plain'], /@Bram Tenfold/);
     await editor.press('ArrowRight');
     await paste(editor, data);

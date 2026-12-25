@@ -48,9 +48,8 @@ test('each format is read from its tags', () => {
   assert.deepEqual(htmlToEditorInput('<b>a<i>b</i></b>c'), [
     line({ text: 'a', bold: true }, { text: 'b', bold: true, italic: true }, 'c'),
   ]);
-  // Code holds words only, whatever stands in it.
   assert.deepEqual(htmlToEditorInput('<code>a<b>b</b></code>'), [
-    line({ text: 'a', code: true }, { text: 'b', code: true }),
+    line({ text: 'a', code: true }, { text: 'b', code: true, bold: true }),
   ]);
   assert.deepEqual(htmlToEditorInput('<sup>a</sup>'), [line('a')]);
 });
@@ -142,9 +141,9 @@ test('a heading below the third level is one of the third', () => {
   });
 });
 
-test('code keeps the indentation of its first line and drops the empty lines around it', () => {
-  assert.deepEqual(htmlToEditorInput('<pre><code>\n  \n  one\n    two\n\n</code></pre>'), [
-    block(BlockType.CodeBlock, BlockType.CodeLine, '  one', '    two'),
+test('code keeps its indentation and the empty lines around it', () => {
+  assert.deepEqual(htmlToEditorInput('<pre><code>\n  one\n    two\n\n</code></pre>'), [
+    block(BlockType.CodeBlock, BlockType.CodeLine, '', '  one', '    two', ''),
   ]);
 });
 
@@ -196,6 +195,79 @@ test('any other link is written out in brackets', () => {
   assert.deepEqual(typed('<a href="https://example.org/a">here</a>'), [
     '[here](https://example.org/a)',
   ]);
+});
+
+test('a link that was typed stays one, and a link Markdown has no sign for is words', () => {
+  assert.deepEqual(typed('<a data-md href="https://matrix.to/#/@ada:example.org">Ada</a>'), [
+    '[Ada](https://matrix.to/#/@ada:example.org)',
+  ]);
+  assert.deepEqual(typed('<a href="mailto:a_b@example.org">mail</a>'), [
+    '[mail](mailto:a\\_b@example.org)',
+  ]);
+});
+
+test('a mention keeps the name it was written with, also the blanks in it', () => {
+  const nameOf = (words: string) => {
+    const [first] = htmlToEditorInput(
+      `<a href="https://matrix.to/#/!hall:example.org">${words}</a>`
+    );
+    assert.ok('type' in first);
+    const [mention] = first.children;
+    return 'type' in mention && mention.type === BlockType.Mention && mention.name;
+  };
+  assert.equal(nameOf('@room '), '@room ');
+  assert.equal(nameOf('@room'), '@room');
+  assert.equal(nameOf('The\n  hall'), 'The hall');
+  assert.equal(nameOf(' '), '!hall:example.org');
+});
+
+test('a link without an address leaves its words', () => {
+  assert.deepEqual(typed('<a>here</a> and <a href="javascript:go()">there</a>'), [
+    'here and there',
+  ]);
+});
+
+test('a mention within code is its words, and a picture that is no emoji nothing', () => {
+  const link = '<a href="https://matrix.to/#/@ada:example.org">Ada</a>';
+  assert.deepEqual(htmlToEditorInput(`<code>${link}</code>`), [line({ text: 'Ada', code: true })]);
+  assert.deepEqual(typed('a<img src="mxc://example.org/abc" alt="cat"/>b'), ['ab']);
+});
+
+test('code keeps the spoiler it stands in', () => {
+  assert.deepEqual(htmlToEditorInput('<span data-mx-spoiler><code>a</code></span>'), [
+    line({ text: 'a', spoiler: true, code: true }),
+  ]);
+});
+
+test('a block with nothing in it has one empty line, and a rule none', () => {
+  const empty: [string, Descendant[]][] = [
+    ['<ul></ul>', [block(BlockType.UnorderedList, BlockType.ListItem, '')]],
+    ['<ul><li></li></ul>', [block(BlockType.UnorderedList, BlockType.ListItem, '')]],
+    ['<blockquote></blockquote>', [block(BlockType.BlockQuote, BlockType.QuoteLine, '')]],
+    ['<pre></pre>', [block(BlockType.CodeBlock, BlockType.CodeLine, '')]],
+    ['<h1></h1>', [{ type: BlockType.Heading, level: 1, children: [{ text: '' }] }]],
+    ['<p></p>', [line('')]],
+    ['<hr/>', []],
+  ];
+  empty.forEach(([html, nodes]) => assert.deepEqual(htmlToEditorInput(html), nodes, html));
+  assert.deepEqual(typed('<blockquote data-md="&gt;"></blockquote>'), ['> ']);
+  // The last line of a message is sent without a break, so one there is followed by another line.
+  assert.deepEqual(typed('one<br>'), ['one', '']);
+  assert.deepEqual(typed('one<br><br>'), ['one', '', '']);
+  assert.deepEqual(typed('<p>one<br></p>'), ['one']);
+});
+
+test('signs that no format is typed with leave the format', () => {
+  assert.deepEqual(htmlToEditorInput('<strong data-md="<img>">a</strong>'), [
+    line({ text: 'a', bold: true }),
+  ]);
+  assert.deepEqual(htmlToEditorInput('<ol data-md="x) "><li>a</li></ol>'), [
+    block(BlockType.OrderedList, BlockType.ListItem, 'a'),
+  ]);
+});
+
+test('typed code that begins a line stays code', () => {
+  assert.deepEqual(typed('<code data-md="```">npm test</code>'), ['```npm test```']);
 });
 
 test('an emoji’s picture is an emoji, one without a name too', () => {

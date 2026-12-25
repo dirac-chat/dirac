@@ -1,71 +1,63 @@
-import { style } from '@vanilla-extract/css';
-import { color, config, DefaultReset, toRem } from 'folds';
+import { globalStyle, style } from '@vanilla-extract/css';
+import { DefaultReset, color, config, toRem } from 'folds';
 
+/** The edge of the text beside another control, and beside nothing. */
+const TEXT_EDGE = toRem(1);
+const TEXT_ROOM = toRem(13);
+
+/** The message box. The snow lies on its upper edge, which it finds by this class. */
 export const Editor = style([
   DefaultReset,
   {
+    overflow: 'hidden',
+    borderRadius: config.radii.R400,
     backgroundColor: color.SurfaceVariant.Container,
     color: color.SurfaceVariant.OnContainer,
-    borderRadius: config.radii.R400,
-    overflow: 'hidden',
   },
 ]);
 
-export const EditorOptions = style([
-  DefaultReset,
-  {
-    padding: config.space.S200,
-  },
-]);
+/** What stands beside the text, at its first line. */
+export const Beside = style([DefaultReset, { padding: config.space.S200 }]);
 
-export const EditorTextareaScroll = style({});
-
-export const EditorTextarea = style([
-  DefaultReset,
-  {
-    flexGrow: 1,
-    height: '100%',
-    padding: `${toRem(13)} ${toRem(1)}`,
-    selectors: {
-      [`${EditorTextareaScroll}:first-child &`]: {
-        paddingLeft: toRem(13),
-      },
-      [`${EditorTextareaScroll}:last-child &`]: {
-        paddingRight: toRem(13),
-      },
-      '&:focus': {
-        outline: 'none',
-      },
-    },
-  },
-]);
-
-export const EditorPlaceholderContainer = style([
-  DefaultReset,
-  {
-    opacity: config.opacity.Placeholder,
-    pointerEvents: 'none',
-    userSelect: 'none',
-  },
-]);
-
-export const EditorPlaceholderTextVisual = style([
-  DefaultReset,
-  {
-    display: 'block',
-    paddingTop: toRem(13),
-    paddingLeft: toRem(1),
-  },
-]);
-
-export const EditorToolbarBase = style({
-  padding: `0 ${config.borderWidth.B300}`,
+/** Where the text is written. */
+export const Field = style({
+  paddingBlock: TEXT_ROOM,
+  paddingInline: TEXT_EDGE,
+  // The caret says that it has the focus.
+  outline: 'none',
 });
+export const AtStart = style({ paddingInlineStart: TEXT_ROOM });
+export const AtEnd = style({ paddingInlineEnd: TEXT_ROOM });
 
-export const EditorToolbar = style({
+export const Placeholder = style([
+  DefaultReset,
+  {
+    // Part of it, for Slate makes the field at least as high as this is.
+    paddingBlockStart: TEXT_ROOM,
+    paddingInline: TEXT_EDGE,
+    insetInline: TEXT_EDGE,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+]);
+globalStyle(`${AtStart} ${Placeholder}`, { insetInlineStart: TEXT_ROOM });
+globalStyle(`${AtEnd} ${Placeholder}`, { insetInlineEnd: TEXT_ROOM });
+
+/** Where the formatting toolbar scrolls. */
+export const ToolbarFrame = style({ paddingInline: toRem(1) });
+/** The formatting toolbar. */
+export const Toolbar = style({
+  // In a narrow window the buttons are wider than it and scroll under the
+  // finger: this then ends within them.
   padding: config.space.S100,
 });
-
-export const MarkdownBtnBox = style({
-  paddingRight: config.space.S100,
+export const Separator = style({ flexShrink: 0, height: toRem(12) });
+export const MarkdownButton = style({
+  marginInlineStart: 'auto',
+  paddingInlineEnd: config.space.S100,
 });
+
+/** The name of a button and its keys, over it. */
+export const ButtonTip = style({ padding: config.space.S300 });
+export const HeadingMenu = style({ padding: config.space.S100 });

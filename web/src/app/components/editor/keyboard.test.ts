@@ -3,17 +3,21 @@ import assert from 'node:assert/strict';
 import type { KeyboardEvent } from 'react';
 import { Descendant, Editor } from 'slate';
 import { caretAt, editorWith, line, outline } from '../../../../tests/support/slateEditor';
-import { BLOCK_HOTKEYS, INLINE_HOTKEYS, toggleKeyboardShortcut } from './keyboard';
+import { toggleKeyboardShortcut } from './keyboard';
 import { BlockType, MarkType } from './types';
-import { createEmoticonElement, isMarkActive, toggleBlock, toggleMark } from './utils';
+import { createEmoticonElement } from './utils';
 
-/** A press such as `Ctrl+Shift+b`; says whether it was kept from the browser too. */
-const press = (editor: Editor, keys: string) => {
+/**
+ * A press such as `Ctrl+Shift+b`, of the key at the place `code` where that
+ * matters; says whether it was kept from the browser too.
+ */
+const press = (editor: Editor, keys: string, code?: string) => {
   const parts = keys.split('+');
   const key = parts.pop() ?? '';
   let prevented = false;
   const event = {
     key,
+    code,
     ctrlKey: parts.includes('Ctrl'),
     shiftKey: parts.includes('Shift'),
     altKey: parts.includes('Alt'),
@@ -27,7 +31,7 @@ const press = (editor: Editor, keys: string) => {
 };
 
 const marksOf = (editor: Editor) =>
-  Object.values(MarkType).filter((mark) => isMarkActive(editor, mark));
+  Object.values(MarkType).filter((mark) => Editor.marks(editor)?.[mark]);
 
 const block = (
   type: BlockType.BlockQuote | BlockType.CodeBlock | BlockType.UnorderedList,
@@ -44,6 +48,13 @@ const block = (
   } as Descendant;
 };
 
+const BLOCKS = {
+  '7': 'list-item in ordered-list: words',
+  '8': 'list-item in unordered-list: words',
+  "'": 'quote-line in block-quote: words',
+  ';': 'code-line in code-block: words',
+};
+
 test('the keys of the formats', () => {
   const keys: Record<string, MarkType> = {
     b: MarkType.Bold,
@@ -53,10 +64,6 @@ test('the keys of the formats', () => {
     '[': MarkType.Code,
     h: MarkType.Spoiler,
   };
-  assert.deepEqual(
-    INLINE_HOTKEYS,
-    Object.fromEntries(Object.entries(keys).map(([key, mark]) => [`mod+${key}`, mark]))
-  );
   Object.entries(keys).forEach(([key, mark]) => {
     const editor = editorWith(line('Hello'));
     assert.deepEqual(press(editor, `Ctrl+${key}`), { taken: true, prevented: true });
@@ -67,17 +74,7 @@ test('the keys of the formats', () => {
 });
 
 test('the keys of the blocks', () => {
-  const keys: Record<string, [BlockType, string]> = {
-    '7': [BlockType.OrderedList, 'list-item in ordered-list: words'],
-    '8': [BlockType.UnorderedList, 'list-item in unordered-list: words'],
-    "'": [BlockType.BlockQuote, 'quote-line in block-quote: words'],
-    ';': [BlockType.CodeBlock, 'code-line in code-block: words'],
-  };
-  assert.deepEqual(
-    BLOCK_HOTKEYS,
-    Object.fromEntries(Object.entries(keys).map(([key, [format]]) => [`mod+${key}`, format]))
-  );
-  Object.entries(keys).forEach(([key, [, shown]]) => {
+  Object.entries(BLOCKS).forEach(([key, shown]) => {
     const editor = editorWith(line('words'));
     assert.deepEqual(press(editor, `Ctrl+${key}`), { taken: true, prevented: true });
     assert.deepEqual(outline(editor), [shown]);
@@ -91,6 +88,115 @@ test('the keys of the blocks', () => {
     press(editor, `Ctrl+${level}`);
     assert.deepEqual(outline(editor), ['paragraph: words']);
   });
+});
+
+test('one kind of block is taken straight to another', () => {
+  const editor = editorWith(line('words'));
+  ['7', '8', ';', "'"].forEach((key) => {
+    press(editor, `Ctrl+${key}`);
+    assert.deepEqual(outline(editor), [BLOCKS[key as keyof typeof BLOCKS]]);
+    press(editor, 'Ctrl+2');
+    assert.deepEqual(outline(editor), ['heading 2: words']);
+  });
+  // Another level ends a heading too.
+  press(editor, 'Ctrl+3');
+  assert.deepEqual(outline(editor), ['paragraph: words']);
+  assert.deepEqual(editor.children, [line('words')]);
+});
+
+test('only the line that a selection ends in changes, and the caret goes to its end', () => {
+  const [start, end] = [
+    { path: [0, 0], offset: 1 },
+    { path: [2, 0], offset: 4 },
+  ];
+  // Whichever way it was selected.
+  [
+    [start, end],
+    [end, start],
+  ].forEach(([anchor, focus]) => {
+    const editor = editorWith(line('one'), line('two'), line('three'));
+    editor.selection = { anchor, focus };
+    press(editor, "Ctrl+'");
+    assert.deepEqual(outline(editor), [
+      'paragraph: one',
+      'paragraph: two',
+      'quote-line in block-quote: three',
+    ]);
+    const caret = { path: [2, 0, 0], offset: 4 };
+    assert.deepEqual(editor.selection, { anchor: caret, focus: caret });
+  });
+});
+
+test('a line taken out of the middle of a block leaves a block on each side', () => {
+  const editor = editorWith(block(BlockType.UnorderedList, 'one', 'two', 'three'));
+  caretAt(editor, [0, 1, 0], 1);
+  press(editor, 'Ctrl+8');
+  assert.deepEqual(outline(editor), [
+    'list-item in unordered-list: one',
+    'paragraph: two',
+    'list-item in unordered-list: three',
+  ]);
+  assert.equal(editor.children.length, 3);
+});
+
+test('the formats of selected words go together, also where the first word has none', () => {
+  const words = () => line('a', { text: 'b', bold: true }, { text: 'c', italic: true, code: true });
+  const editor = editorWith(words());
+  editor.selection = { anchor: { path: [0, 1], offset: 0 }, focus: Editor.end(editor, []) };
+  assert.equal(press(editor, 'Ctrl+e').taken, true);
+  assert.deepEqual(editor.children, [line('abc')]);
+  editor.undo();
+  assert.deepEqual(editor.children, [words()]);
+});
+
+test('where a layout has no such letter or sign, the place of the key counts', () => {
+  const formats: [string, string, MarkType][] = [
+    ['и', 'KeyB', MarkType.Bold],
+    ['ш', 'KeyI', MarkType.Italic],
+    ['υ', 'KeyU', MarkType.Underline],
+    ['ы', 'KeyS', MarkType.StrikeThrough],
+    ['х', 'BracketLeft', MarkType.Code],
+    ['ü', 'BracketLeft', MarkType.Code],
+    ['Dead', 'BracketLeft', MarkType.Code],
+    ['р', 'KeyH', MarkType.Spoiler],
+  ];
+  formats.forEach(([key, code, mark]) => {
+    const editor = editorWith(line('Hello'));
+    assert.deepEqual(press(editor, `Ctrl+${key}`, code), { taken: true, prevented: true }, key);
+    assert.deepEqual(marksOf(editor), [mark]);
+    assert.equal(press(editor, 'Ctrl+у', 'KeyE').taken, true);
+    assert.deepEqual(marksOf(editor), []);
+  });
+  const blocks: [string, string, string][] = [
+    ['è', 'Digit7', BLOCKS['7']],
+    ['_', 'Digit8', BLOCKS['8']],
+    ['ä', 'Quote', BLOCKS["'"]],
+    ['ж', 'Semicolon', BLOCKS[';']],
+    ['"', 'Digit3', 'heading 3: words'],
+  ];
+  blocks.forEach(([key, code, shown]) => {
+    const editor = editorWith(line('words'));
+    assert.equal(press(editor, `Ctrl+${key}`, code).taken, true, key);
+    assert.deepEqual(outline(editor), [shown]);
+  });
+});
+
+test('a Latin letter counts wherever it is, and what else means something stays so', () => {
+  const editor = editorWith(line('Hello'));
+  // On Dvorak: copy, cut and the smaller page are where B, I and the quote are elsewhere.
+  [
+    ['x', 'KeyB'],
+    ['c', 'KeyI'],
+    ['-', 'Quote'],
+    ['m', 'Semicolon'],
+    ['9', 'Digit7'],
+  ].forEach(([key, code]) => {
+    assert.deepEqual(press(editor, `Ctrl+${key}`, code), { taken: false, prevented: false }, key);
+  });
+  assert.equal(press(editor, 'Ctrl+b', 'KeyN').taken, true);
+  assert.deepEqual(marksOf(editor), [MarkType.Bold]);
+  // Without Ctrl, the place is nothing.
+  assert.equal(press(editor, 'и', 'KeyB').taken, false);
 });
 
 test('a key without Ctrl, or with one modifier more, is left alone', () => {
@@ -109,8 +215,8 @@ test('a key without Ctrl, or with one modifier more, is left alone', () => {
 
 test('in a code block the keys of the formats do nothing', () => {
   const editor = editorWith(block(BlockType.CodeBlock, 'let a'));
-  Object.keys(INLINE_HOTKEYS).forEach((keys) => {
-    assert.deepEqual(press(editor, keys.replace('mod', 'Ctrl')), {
+  ['b', 'i', 'u', 's', '[', 'h'].forEach((key) => {
+    assert.deepEqual(press(editor, `Ctrl+${key}`), {
       taken: false,
       prevented: false,
     });
@@ -123,8 +229,8 @@ test('in a code block the keys of the formats do nothing', () => {
 test('Escape and Ctrl+E take the formats off first, then leave the block', () => {
   ['Escape', 'Ctrl+e'].forEach((keys) => {
     const editor = editorWith(block(BlockType.BlockQuote, 'words'));
-    toggleMark(editor, MarkType.Bold);
-    toggleMark(editor, MarkType.Spoiler);
+    press(editor, 'Ctrl+b');
+    press(editor, 'Ctrl+h');
     assert.equal(press(editor, keys).taken, true);
     assert.deepEqual(marksOf(editor), []);
     assert.deepEqual(outline(editor), ['quote-line in block-quote: words']);
@@ -212,10 +318,10 @@ test('Backspace right after a piece in a line deletes what is before the caret',
   assert.equal(press(editor, 'Backspace').taken, true);
   assert.deepEqual(editor.children, [line('Hi ')]);
   // The line stays the kind it is, also when the piece is all there is in it.
-  [BlockType.Heading, BlockType.BlockQuote, BlockType.UnorderedList].forEach((format) => {
+  ['1', "'", '8'].forEach((key) => {
     ['Hi ', ''].forEach((before) => {
       const other = editorWith(line(before, smile()));
-      toggleBlock(other, format);
+      press(other, `Ctrl+${key}`);
       const [kind] = outline(other);
       assert.equal(press(other, 'Backspace').taken, true);
       assert.deepEqual(outline(other), [kind]);

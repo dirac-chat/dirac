@@ -1,31 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Editor, Node, Transforms } from 'slate';
+import { Descendant, Editor, Node, Transforms } from 'slate';
 import { caretAt, editorWith, line, outline } from '../../../../tests/support/slateEditor';
 import { BlockType, MarkType } from './types';
 import {
   createCommandElement,
   createEmoticonElement,
-  createLinkElement,
   createMentionElement,
   getBeginCommand,
-  getPointUntilChar,
   getPrevWorldRange,
-  headingLevel,
-  isAnyMarkActive,
-  isBlockActive,
   isEmptyEditor,
-  isMarkActive,
   moveCursor,
-  removeAllMark,
   replaceWithElement,
   resetEditor,
   resetEditorHistory,
-  toggleBlock,
-  toggleMark,
 } from './utils';
-
-const MARKS = Object.values(MarkType);
 
 const selectAll = (editor: Editor) =>
   Transforms.select(editor, { anchor: Editor.start(editor, []), focus: Editor.end(editor, []) });
@@ -35,138 +24,6 @@ const wordBefore = (editor: Editor) => {
   const range = getPrevWorldRange(editor);
   return range && Editor.string(editor, range);
 };
-
-test('a format is put on what is typed next, and taken off again', () => {
-  MARKS.forEach((mark) => {
-    const editor = editorWith(line('Hello'));
-    assert.equal(isMarkActive(editor, mark), false);
-    toggleMark(editor, mark);
-    assert.equal(isMarkActive(editor, mark), true);
-    editor.insertText('!');
-    assert.deepEqual(editor.children, [line('Hello', { text: '!', [mark]: true })]);
-    toggleMark(editor, mark);
-    assert.equal(isMarkActive(editor, mark), false);
-    editor.insertText('?');
-    assert.deepEqual(editor.children, [line('Hello', { text: '!', [mark]: true }, '?')]);
-  });
-});
-
-test('a format is put on the selected words only', () => {
-  const editor = editorWith(line('one two'));
-  Transforms.select(editor, {
-    anchor: { path: [0, 0], offset: 4 },
-    focus: { path: [0, 0], offset: 7 },
-  });
-  toggleMark(editor, MarkType.Bold);
-  toggleMark(editor, MarkType.Italic);
-  assert.deepEqual(editor.children, [line('one ', { text: 'two', bold: true, italic: true })]);
-  toggleMark(editor, MarkType.Bold);
-  assert.deepEqual(editor.children, [line('one ', { text: 'two', italic: true })]);
-});
-
-test('whether any format is on, and taking all of them off', () => {
-  const editor = editorWith(line('Hello'));
-  assert.ok(!isAnyMarkActive(editor));
-  MARKS.forEach((mark) => toggleMark(editor, mark));
-  assert.ok(isAnyMarkActive(editor));
-  removeAllMark(editor);
-  assert.ok(!isAnyMarkActive(editor));
-  MARKS.forEach((mark) => assert.equal(isMarkActive(editor, mark), false));
-
-  const formatted = editorWith(line({ text: 'Hello', bold: true, spoiler: true }));
-  selectAll(formatted);
-  removeAllMark(formatted);
-  assert.deepEqual(formatted.children, [line('Hello')]);
-});
-
-test('without a selection no format and no block is on', () => {
-  const editor = editorWith(line({ text: 'Hello', bold: true }));
-  editor.selection = null;
-  assert.equal(isMarkActive(editor, MarkType.Bold), false);
-  assert.ok(!isAnyMarkActive(editor));
-  assert.equal(isBlockActive(editor, BlockType.Paragraph), false);
-  assert.equal(headingLevel(editor), undefined);
-});
-
-test('a line becomes a list, a quote, a code block or a heading, and a line again', () => {
-  const kinds: [BlockType, string][] = [
-    [BlockType.OrderedList, 'list-item in ordered-list: words'],
-    [BlockType.UnorderedList, 'list-item in unordered-list: words'],
-    [BlockType.BlockQuote, 'quote-line in block-quote: words'],
-    [BlockType.CodeBlock, 'code-line in code-block: words'],
-    [BlockType.Heading, 'heading 1: words'],
-  ];
-  kinds.forEach(([format, shown]) => {
-    const editor = editorWith(line('words'));
-    assert.equal(isBlockActive(editor, format), false);
-    assert.equal(isBlockActive(editor, BlockType.Paragraph), true);
-    toggleBlock(editor, format);
-    assert.deepEqual(outline(editor), [shown]);
-    assert.equal(isBlockActive(editor, format), true);
-    assert.equal(isBlockActive(editor, BlockType.Paragraph), false);
-    toggleBlock(editor, format);
-    assert.deepEqual(outline(editor), ['paragraph: words']);
-  });
-});
-
-test('one kind of block is taken straight to another', () => {
-  const editor = editorWith(line('words'));
-  toggleBlock(editor, BlockType.OrderedList);
-  toggleBlock(editor, BlockType.UnorderedList);
-  assert.deepEqual(outline(editor), ['list-item in unordered-list: words']);
-  toggleBlock(editor, BlockType.CodeBlock);
-  assert.deepEqual(outline(editor), ['code-line in code-block: words']);
-  toggleBlock(editor, BlockType.Heading, { level: 2 });
-  assert.deepEqual(outline(editor), ['heading 2: words']);
-  toggleBlock(editor, BlockType.BlockQuote);
-  assert.deepEqual(outline(editor), ['quote-line in block-quote: words']);
-  toggleBlock(editor, BlockType.Paragraph);
-  assert.deepEqual(outline(editor), ['paragraph: words']);
-});
-
-test('a heading knows its level, and asking for a heading again ends it whatever the level', () => {
-  ([1, 2, 3] as const).forEach((level) => {
-    const editor = editorWith(line('words'));
-    assert.equal(headingLevel(editor), undefined);
-    toggleBlock(editor, BlockType.Heading, { level });
-    assert.equal(headingLevel(editor), level);
-  });
-  const editor = editorWith(line('words'));
-  toggleBlock(editor, BlockType.Heading, { level: 1 });
-  toggleBlock(editor, BlockType.Heading, { level: 3 });
-  assert.deepEqual(outline(editor), ['paragraph: words']);
-});
-
-test('only the line that a selection ends in changes, and the caret goes to its end', () => {
-  const editor = editorWith(line('one'), line('two'), line('three'));
-  selectAll(editor);
-  toggleBlock(editor, BlockType.BlockQuote);
-  assert.deepEqual(outline(editor), [
-    'paragraph: one',
-    'paragraph: two',
-    'quote-line in block-quote: three',
-  ]);
-  const end = { path: [2, 0, 0], offset: 5 };
-  assert.deepEqual(editor.selection, { anchor: end, focus: end });
-});
-
-test('a line taken out of the middle of a list leaves a list on each side', () => {
-  const editor = editorWith({
-    type: BlockType.UnorderedList,
-    children: ['one', 'two', 'three'].map((text) => ({
-      type: BlockType.ListItem,
-      children: [{ text }],
-    })),
-  });
-  caretAt(editor, [0, 1, 0], 1);
-  toggleBlock(editor, BlockType.UnorderedList);
-  assert.deepEqual(outline(editor), [
-    'list-item in unordered-list: one',
-    'paragraph: two',
-    'list-item in unordered-list: three',
-  ]);
-  assert.equal(editor.children.length, 3);
-});
 
 test('emptying the editor leaves one plain empty line, whatever it held', () => {
   const holding = [
@@ -183,9 +40,67 @@ test('emptying the editor leaves one plain empty line, whatever it held', () => 
     resetEditor(editor);
     assert.deepEqual(outline(editor), ['paragraph: ']);
     assert.ok(isEmptyEditor(editor));
-    assert.ok(!isAnyMarkActive(editor));
+    assert.deepEqual(Editor.marks(editor), {});
     const start = { path: [0, 0], offset: 0 };
     assert.deepEqual(editor.selection, { anchor: start, focus: start });
+  });
+});
+
+test('emptying an editor that is empty changes nothing, so nobody sees a change', () => {
+  const editor = editorWith();
+  editor.addMark(MarkType.Bold, true);
+  const { children } = editor;
+  resetEditor(editor);
+  assert.equal(editor.children, children);
+  assert.deepEqual(Editor.marks(editor), {});
+  assert.deepEqual(editor.history.undos, []);
+  // An empty heading, or a format that waits in the empty line, is something.
+  const others: Descendant[] = [
+    { type: BlockType.Heading, level: 2, children: [{ text: '' }] },
+    line({ text: '', bold: true }),
+  ];
+  others.forEach((node) => {
+    const other = editorWith(node);
+    resetEditor(other);
+    assert.deepEqual(other.children, [line('')]);
+  });
+});
+
+test('emptying the editor keeps the line the caret is in, wherever it is', () => {
+  const list: Descendant = {
+    type: BlockType.UnorderedList,
+    children: ['a', 'b', 'c'].map((text) => ({ type: BlockType.ListItem, children: [{ text }] })),
+  };
+  const mention = createMentionElement('@ada:example.org', '@Ada', false);
+  const places: [Descendant[], number[]][] = [
+    [
+      [line('one'), line('two'), line('three')],
+      [1, 0],
+    ],
+    [
+      [line('one'), list, line('two')],
+      [1, 1, 0],
+    ],
+    [
+      [line('a ', { text: 'b', bold: true }, ' c'), line('two')],
+      [0, 1],
+    ],
+    [
+      [line('a ', mention, ' c'), line('two')],
+      [0, 1, 0],
+    ],
+    [[{ type: BlockType.Heading, level: 2, children: [{ text: 'Title' }] }], [0, 0]],
+  ];
+  places.forEach(([nodes, caret]) => {
+    const editor = editorWith(...nodes);
+    Transforms.select(editor, { path: caret, offset: 0 });
+    const before = editor.children;
+    const kept = Editor.pathRef(editor, caret.slice(0, nodes[caret[0]] === list ? 2 : 1));
+    resetEditor(editor);
+    assert.deepEqual(kept.unref(), [0]);
+    assert.deepEqual(editor.children, [line('')]);
+    editor.undo();
+    assert.deepEqual(editor.children, before);
   });
 });
 
@@ -202,7 +117,7 @@ test('emptying the editor can be undone until its history is dropped', () => {
   assert.deepEqual(editor.history, { undos: [], redos: [] });
 });
 
-test('what a mention, an emoji, a link and a command are made of', () => {
+test('what a mention, an emoji and a command are made of', () => {
   assert.deepEqual(createMentionElement('@ada:example.org', '@Ada', true), {
     type: 'mention',
     id: '@ada:example.org',
@@ -227,13 +142,6 @@ test('what a mention, an emoji, a link and a command are made of', () => {
     command: 'me',
     children: [{ text: '' }],
   });
-  assert.deepEqual(createLinkElement('https://example.org', 'here'), {
-    type: 'link',
-    href: 'https://example.org',
-    children: [{ text: 'here' }],
-  });
-  const bold = [{ text: 'here', bold: true }];
-  assert.deepEqual(createLinkElement('https://example.org', bold).children, bold);
   // Each is a piece of its own: an editor takes no node that another holds.
   assert.notEqual(createEmoticonElement('🙂', 'smile'), createEmoticonElement('🙂', 'smile'));
 });
@@ -250,6 +158,28 @@ test('a completed word gives way to its mention, followed by a space', () => {
   assert.deepEqual(editor.selection, { anchor: after, focus: after });
   editor.insertText('look');
   assert.deepEqual(editor.children, [line('Hi ', mention, ' look')]);
+});
+
+test('what is written on a piece stands beside it, in the format switched on there', () => {
+  const emoji = createEmoticonElement('🙂', 'smile');
+  const command = createCommandElement('me');
+  const written: [ReturnType<typeof line>, ReturnType<typeof line>][] = [
+    [line('a', emoji, 'b'), line('a', { text: 'so', bold: true }, emoji, 'b')],
+    [line('', command, ' b'), line('', command, { text: 'so', bold: true }, ' b')],
+  ];
+  written.forEach(([before, after]) => {
+    const editor = editorWith(before);
+    Transforms.select(editor, { path: [0, 1, 0], offset: 0 });
+    editor.addMark(MarkType.Bold, true);
+    editor.insertText('so');
+    assert.deepEqual(editor.children, [after]);
+    // A place given by code is taken as it is, and the caret stays on the piece.
+    const other = editorWith(before);
+    Transforms.select(other, { path: [0, 1, 0], offset: 0 });
+    other.insertText('x', { at: { path: [0, 2], offset: 0 } });
+    assert.equal(Editor.string(other, [0, 2])[0], 'x');
+    assert.deepEqual(other.selection?.anchor, { path: [0, 1, 0], offset: 0 });
+  });
 });
 
 test('the caret steps over a piece without a space when none is asked for', () => {
@@ -309,6 +239,25 @@ test('the word before the caret starts behind a piece that stands right before i
   });
 });
 
+test('the word before the caret is the same one through many formats, and none on a piece', () => {
+  const bold = { text: '', bold: true };
+  assert.equal(
+    wordBefore(editorWith(line('Hi ', { ...bold, text: '@' }, 'a', { ...bold, text: 'da' }))),
+    '@ada'
+  );
+  assert.equal(wordBefore(editorWith(line('Hi @a', { ...bold, text: 'da ' }))), undefined);
+  assert.equal(wordBefore(editorWith(line('Hi ', { ...bold, text: 'b @a' }, 'da'))), '@ada');
+  // The caret at the seam of two formats, on either side of it.
+  const seam = editorWith(line('Hi @a', { ...bold, text: 'da' }));
+  caretAt(seam, [0, 1], 0);
+  assert.equal(wordBefore(seam), '@a');
+  caretAt(seam, [0, 0], 3);
+  assert.equal(wordBefore(seam), undefined);
+  const piece = editorWith(line('Hi', createEmoticonElement('🙂', 'smile'), 'x'));
+  caretAt(piece, [0, 1, 0], 0);
+  assert.equal(getPrevWorldRange(piece), undefined);
+});
+
 test('with words selected, or no caret, there is no word before the caret', () => {
   const editor = editorWith(line('Hello'));
   selectAll(editor);
@@ -322,30 +271,21 @@ test('with words selected, or no caret, there is no word before the caret', () =
   assert.equal(getPrevWorldRange(editor), undefined);
 });
 
-test('looking back for a character stops after it, or where the line starts', () => {
-  const editor = editorWith(line('one'), line('ab,cd'));
-  const caret = Editor.end(editor, []);
-  const back = (match: string) =>
-    getPointUntilChar(editor, caret, { reverse: true, match: (char) => char === match });
-  assert.deepEqual(back(','), { path: [1, 0], offset: 3 });
-  assert.deepEqual(back('x'), { path: [1, 0], offset: 0 });
-  assert.equal(back('d'), undefined);
-});
-
 test('the editor is empty with one line that holds nothing', () => {
   assert.equal(isEmptyEditor(editorWith()), true);
   assert.equal(isEmptyEditor(editorWith(line(' '))), false);
   assert.equal(isEmptyEditor(editorWith(line(''), line(''))), false);
   assert.equal(isEmptyEditor(editorWith(line(createEmoticonElement('🙂', 'smile')))), false);
   // An empty heading counts as empty, an empty list or quote does not.
-  const heading = editorWith(line(''));
-  toggleBlock(heading, BlockType.Heading);
+  const empty = [{ text: '' }];
+  const heading = editorWith({ type: BlockType.Heading, level: 1, children: empty });
   assert.equal(isEmptyEditor(heading), true);
-  [BlockType.UnorderedList, BlockType.BlockQuote, BlockType.CodeBlock].forEach((format) => {
-    const editor = editorWith(line(''));
-    toggleBlock(editor, format);
-    assert.equal(isEmptyEditor(editor), false, format);
-  });
+  const blocks: Descendant[] = [
+    { type: BlockType.UnorderedList, children: [{ type: BlockType.ListItem, children: empty }] },
+    { type: BlockType.BlockQuote, children: [{ type: BlockType.QuoteLine, children: empty }] },
+    { type: BlockType.CodeBlock, children: [{ type: BlockType.CodeLine, children: empty }] },
+  ];
+  blocks.forEach((block) => assert.equal(isEmptyEditor(editorWith(block)), false));
   const none = editorWith();
   none.children = [];
   assert.equal(isEmptyEditor(none), false);
@@ -364,7 +304,10 @@ test('a message runs a command only when it starts with it', () => {
   const emoji = createEmoticonElement('🙂', 'smile');
   assert.equal(getBeginCommand(editorWith(line(emoji, me))), undefined);
   // Nor does one in a heading, a list or a quote run.
-  const heading = editorWith(line(me, ' waves'));
-  toggleBlock(heading, BlockType.Heading);
+  const heading = editorWith({
+    type: BlockType.Heading,
+    level: 1,
+    children: [{ text: '' }, me, { text: ' waves' }],
+  });
   assert.equal(getBeginCommand(heading), undefined);
 });

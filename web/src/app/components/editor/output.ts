@@ -1,252 +1,263 @@
-import { Descendant, Editor, Text } from 'slate';
+import { Descendant, Editor } from 'slate';
+import { findAndReplace } from '../../utils/findAndReplace';
+import { isUserId } from '../../utils/matrix';
+import { sanitizeForRegex } from '../../utils/regex';
 import { sanitizeText } from '../../utils/sanitize';
-import { BlockType } from './types';
-import { CustomElement } from './slate';
 import {
   parseBlockMD,
   parseInlineMD,
+  plainInlineMD,
   unescapeMarkdownBlockSequences,
   unescapeMarkdownInlineSequences,
 } from '../../plugins/markdown';
-import { findAndReplace } from '../../utils/findAndReplace';
-import { sanitizeForRegex } from '../../utils/regex';
-import { isUserId } from '../../utils/matrix';
+import type { CustomElement, FormattedText } from './slate';
+import { BlockType, MarkType } from './types';
 
-const MXC_IMAGE = /^mxc:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\/[A-Za-z0-9_-]+$/;
-
+/** What the document may become; what is left out is off. */
 export type OutputOptions = {
   allowTextFormatting?: boolean;
   allowInlineMarkdown?: boolean;
   allowBlockMarkdown?: boolean;
 };
 
-type TextOutputOptions = OutputOptions & {
-  /** Whether formatted words have backslashes before their signs, though they are not read as Markdown. */
-  unescapeFormatted?: boolean;
+/** The tag of each format, from the innermost to the outermost. */
+const TAGS: [MarkType, string][] = [
+  [MarkType.Bold, 'strong'],
+  [MarkType.Italic, 'i'],
+  [MarkType.Underline, 'u'],
+  [MarkType.StrikeThrough, 's'],
+  [MarkType.Code, 'code'],
+  [MarkType.Spoiler, 'span'],
+];
+
+/** The address of a picture: a server, which may be an IPv6 address, its port, and a media ID. */
+const PICTURE = /^mxc:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?\/[\w-]+$/;
+
+const hasFormat = (leaf: FormattedText): boolean => TAGS.some(([mark]) => leaf[mark]);
+
+/** Half of a character in two parts cannot stand in an address. */
+const encoded = (text: string): string => encodeURI(text.replace(/\p{Surrogate}/gu, '\uFFFD'));
+
+const spoilerTag = (reason: string | undefined): string =>
+  reason ? `<span data-mx-spoiler="${sanitizeText(reason)}">` : '<span data-mx-spoiler>';
+
+const wordsToHtml = (leaf: FormattedText, opts: OutputOptions): string => {
+  if (!leaf.text) return '';
+  if (!opts.allowTextFormatting || !hasFormat(leaf)) return sanitizeText(leaf.text);
+  // Markdown is not read here, so nothing has to be kept from it.
+  const keepsSigns = opts.allowInlineMarkdown && !leaf.code;
+  const words = keepsSigns ? unescapeMarkdownInlineSequences(leaf.text) : leaf.text;
+  return TAGS.reduce((html, [mark, tag]) => {
+    if (!leaf[mark]) return html;
+    const begin = mark === MarkType.Spoiler ? spoilerTag(leaf.spoilerReason) : `<${tag}>`;
+    return `${begin}${html}</${tag}>`;
+  }, sanitizeText(words));
 };
 
-const textToCustomHtml = (node: Text, opts: TextOutputOptions): string => {
-  let string = sanitizeText(node.text);
-  if (opts.allowTextFormatting) {
-    const formatted =
-      node.bold || node.italic || node.underline || node.strikeThrough || node.spoiler;
-    if (formatted && !node.code && (opts.unescapeFormatted || opts.allowInlineMarkdown)) {
-      string = unescapeMarkdownInlineSequences(string);
-    }
-    if (node.bold) string = `<strong>${string}</strong>`;
-    if (node.italic) string = `<i>${string}</i>`;
-    if (node.underline) string = `<u>${string}</u>`;
-    if (node.strikeThrough) string = `<s>${string}</s>`;
-    if (node.code) string = `<code>${string}</code>`;
-    if (node.spoiler) {
-      const reason = node.spoilerReason ? `="${sanitizeText(node.spoilerReason)}"` : '';
-      string = `<span data-mx-spoiler${reason}>${string}</span>`;
-    }
-  }
+type Piece = Extract<
+  CustomElement,
+  { type: BlockType.Mention | BlockType.Emoticon | BlockType.Command }
+>;
 
-  if (opts.allowInlineMarkdown && string === sanitizeText(node.text)) {
-    string = parseInlineMD(string);
+// A kept draft may be from a time when a piece could lack a field.
+const pieceToHtml = (piece: Piece): string => {
+  if (piece.type === BlockType.Command) return `/${sanitizeText(piece.command ?? '')}`;
+  if (piece.type === BlockType.Emoticon) {
+    const { key = '', shortcode = '' } = piece;
+    if (!PICTURE.test(key)) return sanitizeText(key);
+    const name = sanitizeText(shortcode);
+    return `<img data-mx-emoticon src="${key}" alt="${name}" title="${name}" height="32" />`;
   }
-
-  return string;
+  const { id = '', name, eventId, viaServers } = piece;
+  const event = eventId ? `/${encoded(eventId)}` : '';
+  const via = (viaServers ?? []).map((server) => `via=${encoded(server)}`).join('&');
+  const address = `https://matrix.to/#/${encoded(id)}${event}${via && `?${via}`}`;
+  return `<a href="${address}">${sanitizeText(name ?? id)}</a>`;
 };
 
-const elementToCustomHtml = (node: CustomElement, children: string): string => {
+const pieceToPlainText = (piece: Piece): string => {
+  if (piece.type === BlockType.Command) return `/${piece.command ?? ''}`;
+  if (piece.type === BlockType.Mention) return piece.id ?? '';
+  const { key = '', shortcode = '' } = piece;
+  return key.startsWith('mxc://') ? `:${shortcode}:` : key;
+};
+
+const isPiece = (node: Descendant): node is Piece =>
+  'type' in node &&
+  (node.type === BlockType.Mention ||
+    node.type === BlockType.Emoticon ||
+    node.type === BlockType.Command);
+
+/**
+ * The HTML of a line whose words may still be read as Markdown: `read` gets
+ * them, and what a format or a piece has already made is left as it is. All
+ * that a person wrote is escaped, so that every tag in it is one of ours.
+ */
+const readAroundTags = (html: string, read: (words: string) => string): string => {
+  let depth = 0;
+  return findAndReplace(
+    html,
+    /<(\/?)[a-z]+[^>]*?(\/?)>/g,
+    ([tag, ends, alone]) => {
+      if (ends) depth -= 1;
+      else if (!alone) depth += 1;
+      return tag;
+    },
+    (words) => (depth > 0 ? words : read(words))
+  ).join('');
+};
+
+/** What stands within a line. */
+const lineToHtml = (nodes: Descendant[], opts: OutputOptions, isMarkdownRead: boolean): string =>
+  nodes
+    .map((node) => {
+      if (isPiece(node)) return pieceToHtml(node);
+      if ('type' in node) return lineToHtml(node.children ?? [], opts, isMarkdownRead);
+      const html = wordsToHtml(node, opts);
+      const isPlain = !opts.allowTextFormatting || !hasFormat(node);
+      return isMarkdownRead && isPlain ? parseInlineMD(html) : html;
+    })
+    .join('');
+
+/** Code is what was written, whatever stands in it. */
+const codeText = (nodes: Descendant[]): string =>
+  nodes.map((node) => ('type' in node ? codeText(node.children) : node.text)).join('');
+
+/** Paragraphs that follow each other, read as one text in Markdown. */
+const paragraphsToHtml = (paragraphs: Descendant[][], opts: OutputOptions): string => {
+  const lines = paragraphs.map((nodes) =>
+    // The one sign that begins a block and is escaped in HTML.
+    lineToHtml(nodes, opts, false).replace(/^(\\*)&gt;/, '$1>')
+  );
+  const readInline = (html: string) =>
+    opts.allowInlineMarkdown ? readAroundTags(html, parseInlineMD) : html;
+  // With an empty line at the end the last one gets its break, unless it is in a block.
+  return parseBlockMD([...lines, ''].join('\n'), readInline);
+};
+
+const blockToHtml = (node: Descendant, opts: OutputOptions): string => {
+  const line = (nodes: Descendant[]) => lineToHtml(nodes, opts, !!opts.allowInlineMarkdown);
+  if (!('type' in node) || isPiece(node)) return line([node]);
+  const children: Descendant[] = node.children ?? [];
+  const within = () => children.map((one) => blockToHtml(one, opts)).join('');
   switch (node.type) {
     case BlockType.Paragraph:
-      return `${children}<br/>`;
-    case BlockType.Heading:
-      return `<h${node.level}>${children}</h${node.level}>`;
-    case BlockType.CodeLine:
-      return `${children}\n`;
-    case BlockType.CodeBlock:
-      return `<pre><code>${children}</code></pre>`;
     case BlockType.QuoteLine:
-      return `${children}<br/>`;
-    case BlockType.BlockQuote:
-      return `<blockquote>${children}</blockquote>`;
-    case BlockType.ListItem:
-      return `<li><p>${children}</p></li>`;
-    case BlockType.OrderedList:
-      return `<ol>${children}</ol>`;
-    case BlockType.UnorderedList:
-      return `<ul>${children}</ul>`;
-
-    case BlockType.Mention: {
-      let fragment = node.id;
-
-      if (node.eventId) {
-        fragment += `/${node.eventId}`;
-      }
-      if (node.viaServers && node.viaServers.length > 0) {
-        fragment += `?${node.viaServers.map((server) => `via=${server}`).join('&')}`;
-      }
-
-      const matrixTo = `https://matrix.to/#/${fragment}`;
-      return `<a href="${encodeURI(matrixTo)}">${sanitizeText(node.name)}</a>`;
+      return `${line(children)}<br/>`;
+    case BlockType.Heading: {
+      const tag = `h${[1, 2, 3].includes(node.level) ? node.level : 3}`;
+      return `<${tag}>${line(children)}</${tag}>`;
     }
-    case BlockType.Emoticon:
-      return MXC_IMAGE.test(node.key)
-        ? `<img data-mx-emoticon src="${sanitizeText(node.key)}" alt="${sanitizeText(
-            node.shortcode
-          )}" title="${sanitizeText(node.shortcode)}" height="32" />`
-        : sanitizeText(node.key);
-    case BlockType.Link:
-      return `<a href="${encodeURI(node.href)}">${node.children}</a>`;
-    case BlockType.Command:
-      return `/${sanitizeText(node.command)}`;
+    case BlockType.ListItem:
+      return `<li><p>${line(children)}</p></li>`;
+    case BlockType.CodeLine:
+      return `${sanitizeText(codeText(children))}\n`;
+    case BlockType.BlockQuote:
+      return `<blockquote>${within()}</blockquote>`;
+    case BlockType.OrderedList:
+      return `<ol>${within()}</ol>`;
+    case BlockType.UnorderedList:
+      return `<ul>${within()}</ul>`;
+    case BlockType.CodeBlock:
+      return `<pre><code>${within()}</code></pre>`;
     default:
-      return children;
+      return line(children);
   }
 };
 
-const HTML_TAG_REG_G = /<([\w-]+)(?: [^>]*)?(?:(?:\/>)|(?:>.*?<\/\1>))/g;
-const ignoreHTMLParseInlineMD = (text: string): string =>
-  findAndReplace(
-    text,
-    HTML_TAG_REG_G,
-    (match) => match[0],
-    (txt) => parseInlineMD(txt)
-  ).join('');
-
+/** The document as the HTML of a message. */
 export const toMatrixCustomHTML = (
   node: Descendant | Descendant[],
-  opts: TextOutputOptions
+  opts: OutputOptions
 ): string => {
-  let markdownLines = '';
-  const parseNode = (n: Descendant, index: number, targetNodes: Descendant[]) => {
-    if (opts.allowBlockMarkdown && 'type' in n && n.type === BlockType.Paragraph) {
-      const line = toMatrixCustomHTML(n, {
-        ...opts,
-        allowInlineMarkdown: false,
-        allowBlockMarkdown: false,
-        unescapeFormatted: true,
-      })
-        .replace(/<br\/>$/, '\n')
-        .replace(/^(\\*)&gt;/, '$1>');
-
-      markdownLines += line;
-      if (index === targetNodes.length - 1) {
-        return parseBlockMD(markdownLines, ignoreHTMLParseInlineMD);
-      }
-      return '';
-    }
-
-    const parsedMarkdown = parseBlockMD(markdownLines, ignoreHTMLParseInlineMD);
-    markdownLines = '';
-    const isCodeLine = 'type' in n && n.type === BlockType.CodeLine;
-    if (isCodeLine) return `${parsedMarkdown}${toMatrixCustomHTML(n, {})}`;
-
-    return `${parsedMarkdown}${toMatrixCustomHTML(n, { ...opts, allowBlockMarkdown: false })}`;
+  const nodes = Array.isArray(node) ? node : [node];
+  const parts: string[] = [];
+  let run: Descendant[][] = [];
+  const endRun = () => {
+    if (run.length > 0) parts.push(paragraphsToHtml(run, opts));
+    run = [];
   };
-  if (Array.isArray(node)) return node.map(parseNode).join('');
-  if (Text.isText(node)) return textToCustomHtml(node, opts);
-
-  const children = node.children.map(parseNode).join('');
-  return elementToCustomHtml(node, children);
+  nodes.forEach((one) => {
+    if (opts.allowBlockMarkdown && 'type' in one && one.type === BlockType.Paragraph) {
+      run.push(one.children);
+      return;
+    }
+    endRun();
+    parts.push(blockToHtml(one, opts));
+  });
+  endRun();
+  return parts.join('');
 };
 
-const elementToPlainText = (node: CustomElement, children: string): string => {
-  switch (node.type) {
-    case BlockType.Paragraph:
-      return `${children}\n`;
-    case BlockType.Heading:
-      return `${children}\n`;
-    case BlockType.CodeLine:
-      return `${children}\n`;
-    case BlockType.CodeBlock:
-      return `${children}\n`;
-    case BlockType.QuoteLine:
-      return `| ${children}\n`;
-    case BlockType.BlockQuote:
-      return `${children}\n`;
-    case BlockType.ListItem:
-      return `- ${children}\n`;
-    case BlockType.OrderedList:
-      return `${children}\n`;
-    case BlockType.UnorderedList:
-      return `${children}\n`;
-    case BlockType.Mention:
-      return node.id;
-    case BlockType.Emoticon:
-      return node.key.startsWith('mxc://') ? `:${node.shortcode}:` : node.key;
-    case BlockType.Link:
-      return `[${node.children}](${node.href})`;
-    case BlockType.Command:
-      return `/${node.command}`;
-    default:
-      return children;
-  }
-};
-
+/** The document as plain text. With Markdown, a sign kept from being one stands there alone. */
 export const toPlainText = (node: Descendant | Descendant[], isMarkdown: boolean): string => {
-  if (Array.isArray(node)) return node.map((n) => toPlainText(n, isMarkdown)).join('');
-  if (Text.isText(node))
-    return isMarkdown && !node.code
-      ? unescapeMarkdownBlockSequences(node.text, unescapeMarkdownInlineSequences)
-      : node.text;
-
-  const children = node.children.map((n) => toPlainText(n, isMarkdown)).join('');
-  return elementToPlainText(node, children);
+  const words = (one: Descendant): string => {
+    if (isPiece(one)) return pieceToPlainText(one);
+    if ('type' in one) return (one.children as Descendant[]).map(words).join('');
+    if (!isMarkdown || one.code) return one.text;
+    // Markdown is not read in words with a format, only their backslashes go.
+    return hasFormat(one) ? unescapeMarkdownInlineSequences(one.text) : plainInlineMD(one.text);
+  };
+  const paragraph = ([first, ...others]: Descendant[]): string => {
+    if (!first) return '';
+    const isPlain = isMarkdown && !('type' in first) && !hasFormat(first);
+    const start = isPlain
+      ? unescapeMarkdownBlockSequences(first.text, plainInlineMD)
+      : words(first);
+    return `${start}${others.map(words).join('')}`;
+  };
+  const read = (one: Descendant): string => {
+    if (!('type' in one) || isPiece(one)) return words(one);
+    const children: Descendant[] = one.children ?? [];
+    switch (one.type) {
+      case BlockType.Paragraph:
+        return `${paragraph(children)}\n`;
+      case BlockType.QuoteLine:
+        return `| ${children.map(words).join('')}\n`;
+      case BlockType.ListItem:
+        return `- ${children.map(words).join('')}\n`;
+      case BlockType.CodeLine:
+        return `${codeText(children)}\n`;
+      case BlockType.Heading:
+        return `${children.map(words).join('')}\n`;
+      default:
+        return `${children.map(read).join('')}\n`;
+    }
+  };
+  return (Array.isArray(node) ? node : [node]).map(read).join('');
 };
 
-/**
- * Check if customHtml is equals to plainText
- * by replacing `<br/>` with `/n` in customHtml
- * and sanitizing plainText before comparison
- * because text are sanitized in customHtml
- * @param customHtml string
- * @param plain string
- * @returns boolean
- */
+/** Whether the HTML says no more than the plain text, so that it need not be sent. */
 export const customHtmlEqualsPlainText = (customHtml: string, plain: string): boolean =>
-  customHtml.replace(/<br\/>/g, '\n') === sanitizeText(plain);
+  customHtml === sanitizeText(plain).replace(/\n/g, '<br/>');
 
-export const trimCustomHtml = (customHtml: string) => customHtml.replace(/<br\/>$/g, '').trim();
+/** The HTML without its last break and the white space around it. */
+export const trimCustomHtml = (customHtml: string): string =>
+  customHtml.replace(/<br\/>$/, '').trim();
 
-export const trimCommand = (cmdName: string, str: string) => {
-  const cmdRegX = new RegExp(`^(\\s+)?(\\/${sanitizeForRegex(cmdName)})([^\\S\n]+)?`);
+/** The text after a command's name, or the text as it is when that does not begin it. */
+export const trimCommand = (name: string, text: string): string =>
+  text.replace(new RegExp(`^\\s*/${sanitizeForRegex(name)}[^\\S\\n]*`), '');
 
-  const match = str.match(cmdRegX);
-  if (!match) return str;
-  return str.slice(match[0].length);
-};
+type MentionsData = { room: boolean; users: Set<string> };
 
-export type MentionsData = {
-  room: boolean;
-  users: Set<string>;
-};
-/**
- * The users and the room a draft mentions, the author left out.
- */
+/** Whom the document mentions but oneself, and whether it mentions the whole room. */
 export const collectMentions = (
   ownUserId: string | null,
   editor: Pick<Editor, 'children'>
 ): MentionsData => {
-  const mentionData: MentionsData = {
-    room: false,
-    users: new Set(),
-  };
-
-  const parseMentions = (node: Descendant): void => {
-    if (Text.isText(node)) return;
-    if (node.type === BlockType.CodeBlock) return;
-
-    if (node.type === BlockType.Mention) {
-      if (isUserId(node.id)) {
-        if (node.id !== ownUserId) mentionData.users.add(node.id);
-      } else if (node.name === '@room') {
-        // Of a person it is only their name.
-        mentionData.room = true;
-      }
-
+  const mentions: MentionsData = { room: false, users: new Set() };
+  const look = (node: Descendant) => {
+    if (!('type' in node) || node.type === BlockType.CodeBlock) return;
+    if (node.type !== BlockType.Mention) {
+      node.children?.forEach(look);
       return;
     }
-
-    node.children.forEach(parseMentions);
+    // Somebody may be named "room".
+    if (isUserId(node.id ?? '')) {
+      if (node.id !== ownUserId) mentions.users.add(node.id);
+    } else if (node.name === '@room') mentions.room = true;
   };
-
-  editor.children.forEach(parseMentions);
-
-  return mentionData;
+  editor.children.forEach(look);
+  return mentions;
 };

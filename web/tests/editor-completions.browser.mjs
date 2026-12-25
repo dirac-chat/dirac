@@ -85,6 +85,22 @@ await textEditorSuite((check) => {
     await only(editor, ['Bram Tenfold', 'Robin Vale']);
   });
 
+  check('a name that looks like a user ID is found as well', {}, async (editor) => {
+    await editor.call('addMember', '@casshern:example.org', 'Re:Animator');
+    await editor.call('addMember', '@dee:example.org', '@dot');
+    for (const [text, name, id] of [
+      ['@re:an', 'Re:Animator', '@casshern:example.org'],
+      ['@casshern:ex', 'Re:Animator', '@casshern:example.org'],
+      ['@@do', '@dot', '@dee:example.org'],
+      ['@@dee', '@dot', '@dee:example.org'],
+    ]) {
+      await write(editor, text, 'Mentions');
+      await only(editor, [name]);
+      await editor.press('Tab');
+      await editor.has([['p', `[mention ${id}] `]]);
+    }
+  });
+
   check(
     'who asked to join is offered, and stays one person whatever the name',
     {},
@@ -164,6 +180,16 @@ await textEditorSuite((check) => {
     await editor.offers('Mentions');
     await editor.press('Tab');
     await editor.has([['p', '[mention @bram:example.org] a tail']]);
+  });
+
+  check('Tab never takes what was found for a shorter text', {}, async (editor) => {
+    await editor.call('addCrowd');
+    await write(editor, '@gu', 'Mentions');
+    await eventually(async () => (await editor.names())[0]?.startsWith('Gu'), true);
+    // The search through so many is still under way at the first Tab.
+    await editor.type('y');
+    await editor.press('Tab');
+    await editor.has([['p', '[mention @guy:example.org] ']]);
   });
 
   check('one’s own mention and the whole room’s are marked', {}, async (editor) => {
@@ -248,6 +274,16 @@ await textEditorSuite((check) => {
     }
   });
 
+  check('a room of which nothing is known yet is linked by its ID', {}, async (editor) => {
+    await editor.call('addUnknownRoom', '!cellar:example.org');
+    await write(editor, '#unknown', 'Rooms');
+    await only(editor, ['Unknown Room']);
+    await editor.press('Tab');
+    await editor.has([['p', '[mention !cellar:example.org] ']]);
+    const [{ children }] = await editor.call('children');
+    assert.equal(children[1].name, '!cellar:example.org');
+  });
+
   check('a room without an address is linked with its servers', {}, async (editor) => {
     const servers = async () => (await editor.call('children'))[0].children[1]?.viaServers;
     const asked = () =>
@@ -304,6 +340,9 @@ await textEditorSuite((check) => {
       message.formatted_body,
       /^<img data-mx-emoticon src="mxc:\/\/example.org\/hallwave"/
     );
+    // Two packs with the same one offer it twice.
+    await write(editor, ':twinl', 'Emojis');
+    await only(editor, [':twinleaf:', ':twinleaf:']);
     // Never more than 20.
     await write(editor, ':a', 'Emojis');
     await eventually(async () => (await editor.names()).length, 20);

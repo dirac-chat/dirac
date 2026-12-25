@@ -84,7 +84,7 @@ const type = async (name, rest = '') => {
   if (rest) await page.keyboard.type(rest);
 };
 /**
- * Sends what is typed: the box is empty then, or a notice says at once why
+ * Sends what is typed: the box is empty or gone then, or a notice says at once why
  * the command failed, and what was typed is back.
  */
 const send = async () => {
@@ -96,9 +96,9 @@ const send = async () => {
     const before = notices();
     seen.sent = 'no';
     new MutationObserver((_, observer) => {
-      // A command that opens another room takes the box along with this one.
-      const waits = box.isConnected && !box.querySelector('[data-slate-placeholder]');
-      if (waits && notices() <= before) return;
+      // A command that opens another room takes the box with it.
+      const isEmpty = !box.isConnected || box.querySelector('[data-slate-placeholder]');
+      if (!isEmpty && notices() <= before) return;
       seen.sent = 'yes';
       observer.disconnect();
     }).observe(document.body, { childList: true, subtree: true });
@@ -421,6 +421,23 @@ await check('/myroomavatar alone goes back to the picture of the account', async
   await said(/^Couldn't update your room avatar: .*Not here/);
 });
 
+await check('/myroomavatar keeps the picture when that of the account cannot be read', async () => {
+  const mine = { membership: 'join', displayname: 'Me', avatar_url: 'mxc://example.org/old' };
+  await app('state', 'm.room.member', ME, mine);
+  const profile = `/profile/${encodeURIComponent(ME)}`;
+  await app('answerRequest', profile, { error: { code: 'network', message: 'No connection' } });
+  let from = await run('myroomavatar', '');
+  await said("Couldn't update your room avatar: No connection");
+  assert.deepEqual(await calls('room.setState', from), []);
+  // One that has none takes it away.
+  await app('answerRequest', profile, { result: {} });
+  from = await run('myroomavatar', '');
+  assert.deepEqual((await made(from, 'room.setState'))[0].content, {
+    membership: 'join',
+    displayname: 'Me',
+  });
+});
+
 await check('a command that needs the own membership says when it is not there', async () => {
   for (const [name, rest] of [
     ['myroomnick', 'Harbor Master'],
@@ -480,12 +497,12 @@ await check('/acl adds to the rules there are and takes away from them', async (
     allow_ip_literals: false,
     deny: ['old.example', 'spam.example'],
   });
-  const from = await run('acl', '-a good.example -d bad.example -rd old.example');
+  const from = await run('acl', '-a good.example  -d bad.example   worse.example -rd old.example');
   const [change] = await made(from, 'room.setState');
   assert.deepEqual(change.content, {
     allow: ['*', 'good.example'],
     allow_ip_literals: false,
-    deny: ['spam.example', 'bad.example'],
+    deny: ['spam.example', 'bad.example', 'worse.example'],
   });
 });
 
@@ -634,6 +651,41 @@ await check('/ban names those it failed for', async () => {
   await app('answer', 'room.ban', { error: { code: 'forbidden', message: 'They are an admin' } });
   await run('ban', `${ALICE} ${BOB}`);
   await said('/ban failed: They are an admin (@alice:example.org, @bob:example.org)');
+});
+
+for (const [name, one, other, method, reason] of [
+  ['invite', ALICE, BOB, 'room.invite', ' -r for the plan'],
+  ['unban', ALICE, BOB, 'room.unban', ''],
+  ['join', '#lighthouse:example.org', '!far:example.org', 'room.join', ''],
+  ['leave', '!near:example.org', '!far:example.org', 'room.leave', ''],
+]) {
+  // eslint-disable-next-line no-await-in-loop
+  await check(`/${name} names those it failed for and brings back only them`, async () => {
+    // The first is refused and the second is not.
+    await app('answerOnce', method, { error: { code: 'forbidden', message: 'Not allowed' } });
+    const from = await run(name, `${one} ${other}  ${other}${reason}`);
+    await said(`/${name} failed: Not allowed (${one})`);
+    // A name given twice counts once.
+    const asked = await made(from, method, 2);
+    assert.deepEqual(
+      asked.map(({ userId, idOrAlias, roomId }) => userId ?? idOrAlias ?? roomId),
+      [one, other]
+    );
+    await holds(`/${name} ${one}${reason}`);
+    const again = await send();
+    await made(again, method);
+    await holds('');
+  });
+}
+
+await check('what a command cannot take comes back without what it did', async () => {
+  await run('invite', `bob ${ALICE}`);
+  await said('/invite failed: not a user ID: bob');
+  await holds('/invite bob');
+  await app('answer', 'room.unban', { error: { code: 'forbidden', message: 'Not allowed' } });
+  await run('unban', `${ALICE} ${BOB}`);
+  await said(`/unban failed: Not allowed (${ALICE}, ${BOB})`);
+  await holds(`/unban ${ALICE} ${BOB}`);
 });
 
 for (const [name, rest, method] of [

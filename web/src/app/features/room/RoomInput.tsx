@@ -34,6 +34,7 @@ import { OverlayCenter } from '../../components/OverlayCenter';
 import { PackImageReader } from '../../plugins/custom-emoji';
 
 import {
+  BlockType,
   CustomEditor,
   Toolbar,
   toggleKeyboardShortcut,
@@ -44,6 +45,7 @@ import {
   RoomMentionAutocomplete,
   UserMentionAutocomplete,
   EmoticonAutocomplete,
+  createCommandElement,
   createEmoticonElement,
   moveCursor,
   resetEditorHistory,
@@ -1220,13 +1222,31 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
         const typed = editor.children;
-        const words = `/${commandName} ${plainText}`.trim();
-        commandContent.exe(plainText).then((failure) => {
+        // What the command could not do, when it did the rest.
+        let left: string | undefined;
+        const keepLeft = (words: string) => {
+          left = words;
+        };
+        commandContent.exe(plainText, keepLeft).then((failure) => {
           if (!failure) return;
+          const words = `/${commandName} ${left ?? plainText}`.trim();
+          const again: Descendant[] =
+            left === undefined
+              ? typed
+              : [
+                  {
+                    type: BlockType.Paragraph,
+                    children: [
+                      { text: '' },
+                      createCommandElement(commandName),
+                      { text: ` ${left}` },
+                    ],
+                  },
+                ];
           // Back to be corrected, unless the user wrote on: then the notice
           // is all that is left of the words, and stays.
           const back =
-            boxFreeRef.current(draftId) && jotaiStore.set(restoreDraftWordsAtom, draftId, typed);
+            boxFreeRef.current(draftId) && jotaiStore.set(restoreDraftWordsAtom, draftId, again);
           if (back) pushNotice(failure, 'error');
           else pushNotice(`${failure}. You typed: ${words}`, 'error', { stays: true });
         });

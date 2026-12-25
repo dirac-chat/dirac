@@ -74,6 +74,20 @@ export const getMessageEditInitialValue = (item: EventItem, isMarkdown: boolean)
     : plainToEditorInput(typeof body === 'string' ? body : '', isMarkdown);
 };
 
+type SentText = { plainText: string; customHtml: string };
+
+/** What a document is sent as. */
+const sentText = (document: Descendant[], isMarkdown: boolean): SentText => ({
+  plainText: toPlainText(document, isMarkdown).trim(),
+  customHtml: trimCustomHtml(
+    toMatrixCustomHTML(document, {
+      allowTextFormatting: true,
+      allowBlockMarkdown: isMarkdown,
+      allowInlineMarkdown: isMarkdown,
+    })
+  ),
+});
+
 /** What an edit of the message starts from: it tells whether the message was changed since. */
 export const editedTextOf = (item: EventItem): string =>
   JSON.stringify(getEditableText(messageContent(item) ?? {}));
@@ -84,11 +98,6 @@ export type MessageEdit = {
   mentions: Mentions;
 };
 
-/**
- * Builds the new content of an edited message from the current editor state.
- * Returns `undefined` when the message is empty or unchanged, in which case
- * no edit should be sent.
- */
 /**
  * Who the message being edited answers. A replied-to message that is not
  * loaded is asked for (`fetchEvent`, the raw event), so that the reply's
@@ -108,6 +117,11 @@ export const replySenderOf = async (
   return sender;
 };
 
+/**
+ * Builds the new content of an edited message from the current editor state.
+ * Returns `undefined` when the message is empty or unchanged, in which case
+ * no edit should be sent.
+ */
 export const getMessageEdit = (
   ownUserId: string,
   item: EventItem,
@@ -117,14 +131,7 @@ export const getMessageEdit = (
   /** Who the message answers, when the reply's target is not loaded. */
   knownReplySender?: string
 ): MessageEdit | undefined => {
-  const plainText = toPlainText(editor.children, isMarkdown).trim();
-  const customHtml = trimCustomHtml(
-    toMatrixCustomHTML(editor.children, {
-      allowTextFormatting: true,
-      allowBlockMarkdown: isMarkdown,
-      allowInlineMarkdown: isMarkdown,
-    })
-  );
+  const { plainText, customHtml } = sentText(editor.children, isMarkdown);
 
   const latestContent = messageContent(item) ?? {};
   const isMedia = isMediaMsgType(latestContent.msgtype);
@@ -145,6 +152,9 @@ export const getMessageEdit = (
     ) {
       return undefined;
     }
+    // Another app may have written the same in another way than it is sent here.
+    const opened = sentText(getMessageEditInitialValue(item, isMarkdown), isMarkdown);
+    if (opened.plainText === plainText && opened.customHtml === customHtml) return undefined;
   } else if (plainText === '') {
     // Bare media with an empty editor — nothing to change.
     return undefined;
