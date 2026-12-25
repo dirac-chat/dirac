@@ -234,6 +234,8 @@ function RoomRow({
   };
   const handlePress = (evt: MouseEvent) => {
     if (phone || !pressRef.current) return;
+    // A double click means the one thing it is made on: its first press opens the room.
+    if (evt.detail > 1) return;
     evt.preventDefault();
     pressRef.current();
   };
