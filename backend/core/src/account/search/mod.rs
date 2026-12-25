@@ -3257,7 +3257,9 @@ async fn walk_page(
     if next.is_some() && next == walk.from {
         return Err(Some(FetchFailure {
             refused: true,
-            ..FetchFailure::from("Your homeserver returned the same page of messages twice.".to_owned())
+            ..FetchFailure::from(
+                "Your homeserver returned the same page of messages twice.".to_owned(),
+            )
         }));
     }
     active
