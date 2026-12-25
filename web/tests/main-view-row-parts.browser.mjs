@@ -390,6 +390,16 @@ await mainViewSuite((check) => {
     assert.deepEqual(await view.message(PIER).boundingBox(), place);
   });
 
+  check('a line of who types that cannot be put away says so', { at }, async (view) => {
+    const { page } = view;
+    await view.message(PIER).waitFor();
+    await view.world('type', HARBOR, [CLEO]);
+    await view.world('refuse', 'room.dropTyping', 'Not now');
+    await view.button('Dismiss typing indicator').click();
+    await page.getByText('Couldn’t dismiss the typing indicator. Try again.').first().waitFor();
+    assert.equal(await page.getByTestId('room-view-typing').count(), 1);
+  });
+
   check(
     'without activity nobody types and nobody has read',
     { at, settings: { hideActivity: true } },
@@ -506,7 +516,18 @@ await mainViewSuite((check) => {
       1
     );
     await view.world('allow', 'room.join');
-    await place.getByRole('button', { name: 'Join New Room' }).click();
+    // With the keyboard: the button has the focus until the room can be opened, and joins once.
+    await view.world('hold', 'room.join');
+    const join = place.getByRole('button', { name: 'Join New Room' });
+    await join.focus();
+    await page.keyboard.press('Enter');
+    await eventually(() => join.getAttribute('aria-disabled'), 'true');
+    await page.keyboard.press('Enter');
+    assert.ok(await join.evaluate((one) => one === document.activeElement));
+    await view.world('release', 'room.join');
+    const open = place.getByRole('button', { name: 'Open New Room' });
+    await open.waitFor();
+    assert.ok(await open.evaluate((one) => one === document.activeElement));
     await place.getByRole('button', { name: 'Open New Room' }).click();
     await eventually(() => view.title.innerText(), 'Garden Club');
     const joined = { idOrAlias: GARDEN, via: ['example.org'] };

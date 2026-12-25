@@ -1,54 +1,36 @@
-import { keyframes } from '@vanilla-extract/css';
-import { recipe } from '@vanilla-extract/recipes';
-import { DefaultReset, toRem } from 'folds';
+import { keyframes, style, styleVariants } from '@vanilla-extract/css';
+import { toRem } from 'folds';
 
-const TypingDotAnime = keyframes({
-  to: {
-    opacity: '0.4',
-    transform: 'translateY(-15%)',
-  },
+const hop = keyframes({
+  to: { transform: 'translateY(-15%)', opacity: 0.4 },
 });
 
-export const TypingDot = recipe({
-  base: [
-    DefaultReset,
-    {
-      display: 'inline-block',
-      backgroundColor: 'currentColor',
-      borderRadius: '50%',
-      transform: 'translateY(15%)',
-    },
-  ],
-  variants: {
-    animated: {
-      true: {
-        animation: `${TypingDotAnime} 0.6s infinite alternate`,
-      },
-    },
-    size: {
-      '300': {
-        width: toRem(4),
-        height: toRem(4),
-      },
-      '400': {
-        width: toRem(8),
-        height: toRem(8),
-      },
-    },
-    index: {
-      '0': {
-        animationDelay: '0s',
-      },
-      '1': {
-        animationDelay: '0.2s',
-      },
-      '2': {
-        animationDelay: '0.4s',
-      },
-    },
-  },
-  defaultVariants: {
-    size: '400',
-    animated: true,
-  },
+/** The way up; the way back takes as long. */
+const HOP_MS = 600;
+
+export const Dots = styleVariants({
+  '300': { gap: toRem(1), vars: { '--dot': toRem(4) } },
+  '400': { gap: toRem(2), vars: { '--dot': toRem(8) } },
 });
+
+export const Row = style({
+  display: 'inline-flex',
+  flexShrink: 0,
+  alignItems: 'center',
+});
+
+/** In the color of the text it stands in. */
+export const Dot = style({
+  width: 'var(--dot)',
+  height: 'var(--dot)',
+  borderRadius: '50%',
+  backgroundColor: 'currentColor',
+  transform: 'translateY(15%)',
+});
+
+/** One after the other. */
+export const Moving = [0, 1, 2].map((turn) =>
+  style({
+    animation: `${hop} ${HOP_MS}ms ease ${turn * 200}ms infinite alternate`,
+  })
+);

@@ -154,6 +154,7 @@ export const SCREENS = [
   { name: 'room-fails', path: GENERAL, with: ['timelineFails'] },
   { name: 'room-empty', path: '/home/!empty:example.org/' },
   { name: 'room-typing', path: '/home/!heron:example.org/', with: ['typing'] },
+  { name: 'room-replaced', path: '/home/!replaced:example.org/' },
   { name: 'room-encrypted', path: '/home/!encrypted:example.org/' },
   { name: 'room-voice', path: '/!field-notes:example.org/!voice:example.org/' },
   {
