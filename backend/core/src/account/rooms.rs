@@ -57,6 +57,26 @@ fn listed(room: &Room) -> bool {
         && room.cached_display_name().is_some()
 }
 
+/// How many rooms are read from the stores at the same time for the stream.
+/// More gained little when measured, in the browsers and with the two
+/// connections a store has on Android.
+const ROOMS_AT_ONCE: usize = 16;
+
+/// What `read` makes of each room, in the rooms' order. A room's summary
+/// asks the stores a few small things. One room after the other, a browser
+/// answers them one per turn of its database, which takes seconds with a few
+/// hundred rooms, and the list is sent only once every room is read.
+async fn read_rooms<R, T, F>(rooms: impl IntoIterator<Item = R>, read: impl Fn(R) -> F) -> Vec<T>
+where
+    F: Future<Output = T>,
+{
+    stream::iter(rooms)
+        .map(read)
+        .buffered(ROOMS_AT_ONCE)
+        .collect()
+        .await
+}
+
 /// What an event shows, from its raw JSON. Used where no timeline is open:
 /// the latest event of a room.
 pub(crate) fn body_from_raw(event: &Value) -> EventBody {
@@ -433,15 +453,22 @@ impl Active {
     ) -> Vec<RoomSummary> {
         sent.clear();
         let rules = self.rules();
-        let mut summaries = Vec::new();
-        for room in self.client.rooms() {
-            if listed(&room) {
-                let summary = summarize(&room, &rules, &self.book, &self.members_told).await;
-                sent.insert(room.room_id().to_owned(), summary.clone());
-                summaries.push(summary);
+        let rules = &rules;
+        let read = read_rooms(self.client.rooms(), |room| async move {
+            if !listed(&room) {
+                return None;
             }
-        }
-        summaries
+            let summary = summarize(&room, rules, &self.book, &self.members_told).await;
+            Some((room.room_id().to_owned(), summary))
+        })
+        .await;
+        read.into_iter()
+            .flatten()
+            .map(|(room_id, summary)| {
+                sent.insert(room_id, summary.clone());
+                summary
+            })
+            .collect()
     }
 
     pub(super) async fn rooms_stream(&self, emitter: &Emitter) -> Result<()> {
@@ -516,13 +543,21 @@ impl Active {
                 continue;
             }
 
-            let rules = self.rules();
+            let rules = &self.rules();
             let mut ops = Vec::with_capacity(touched.len());
-            for room_id in touched {
-                match self.client.get_room(&room_id).filter(listed) {
+            let read = read_rooms(touched, |room_id| async move {
+                let summary = match self.client.get_room(&room_id).filter(listed) {
                     Some(room) => {
-                        let summary =
-                            summarize(&room, &rules, &self.book, &self.members_told).await;
+                        Some(summarize(&room, rules, &self.book, &self.members_told).await)
+                    }
+                    None => None,
+                };
+                (room_id, summary)
+            })
+            .await;
+            for (room_id, summary) in read {
+                match summary {
+                    Some(summary) => {
                         if sent.get(&room_id) != Some(&summary) {
                             sent.insert(room_id, summary.clone());
                             ops.push(KeyedOp::Upsert { value: summary });
@@ -552,6 +587,38 @@ mod tests {
 
     fn latest(room: &matrix_sdk::Room) -> Option<super::EventSummary> {
         super::latest_of(room, &room.latest_event())
+    }
+
+    /// The rooms are read side by side, so that a slow store is waited for
+    /// once and not once a room, and come out in their order whichever is
+    /// read first. Never more than `ROOMS_AT_ONCE` are.
+    #[tokio::test]
+    async fn rooms_are_read_side_by_side_and_keep_their_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::{ROOMS_AT_ONCE, read_rooms};
+
+        let all_there = tokio::sync::Barrier::new(ROOMS_AT_ONCE);
+        let (open, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let rooms = 0..3 * ROOMS_AT_ONCE;
+        let read = read_rooms(rooms.clone(), |room| {
+            let (all_there, open, most) = (&all_there, &open, &most);
+            async move {
+                most.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                all_there.wait().await;
+                // The later ones of those read together are done first.
+                for _ in 0..ROOMS_AT_ONCE - room % ROOMS_AT_ONCE {
+                    tokio::task::yield_now().await;
+                }
+                open.fetch_sub(1, Ordering::SeqCst);
+                room
+            }
+        });
+        let read = tokio::time::timeout(super::Duration::from_secs(10), read)
+            .await
+            .expect("each waits for the others: they are read side by side");
+        assert_eq!(read, rooms.collect::<Vec<_>>());
+        assert_eq!(most.load(Ordering::SeqCst), ROOMS_AT_ONCE);
     }
 
     /// An invite carries no time: the one it was seen at is shown with it, and
