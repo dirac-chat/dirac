@@ -11,6 +11,8 @@ const at = `/home/${HARBOR}`;
 const PIER = 'See you at the pier';
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
+/** 28 May 2031, 15:45. */
+const LATE = Date.UTC(2031, 4, 28, 15, 45);
 const rows = { showHidden: false, hideMembership: false, hideProfile: true };
 
 /** The room began on 20 November 2029 at 09:41. */
@@ -280,6 +282,17 @@ await mainViewSuite((check) => {
     await says(view, '15:00', '9 Mar 2031');
   });
 
+  const twice = { ...pacific, now: Date.UTC(2031, 10, 2, 9, 30, 0) };
+  check('a minute stays in its hour where the clock shows that twice', twice, async (view) => {
+    await open(view);
+    await says(view, '01:30', '2 Nov 2031');
+    await opener(view, 'Time').click();
+    await pick(view, 'Minutes', '10');
+    await says(view, '01:10', '2 Nov 2031');
+    await closePicker(view, 'Hour');
+    await goes(view, Date.UTC(2031, 10, 2, 9, 10));
+  });
+
   check('it is worked with the keyboard', old, async (view) => {
     const { page } = view;
     const focused = () => page.evaluate(() => document.activeElement?.textContent ?? '');
@@ -307,6 +320,53 @@ await mainViewSuite((check) => {
     await page.getByText('Open Timeline').waitFor();
     await page.keyboard.press('Escape');
     await page.getByText('Open Timeline').waitFor({ state: 'detached' });
+  });
+
+  check('a picker opens with what is chosen in sight', { ...old, now: LATE }, async (view) => {
+    const inSight = (name, value) =>
+      choice(view, name, value).evaluate((one) => {
+        const box = one.parentElement.parentElement.getBoundingClientRect();
+        const { top, bottom } = one.getBoundingClientRect();
+        return top >= box.top && bottom <= box.bottom;
+      });
+    await open(view);
+    await opener(view, 'Time').click();
+    assert.deepEqual([await inSight('Hour', 15), await inSight('Minutes', 45)], [true, true]);
+    assert.equal(await inSight('Hour', '00'), false, 'the others are where they were');
+    await closePicker(view, 'Hour');
+    await opener(view, 'Date').click();
+    assert.equal(await inSight('Day', 28), true);
+  });
+
+  check('Left and Right go to the column beside', old, async (view) => {
+    const { page } = view;
+    const focused = () => page.evaluate(() => document.activeElement?.textContent ?? '');
+    await open(view);
+    await opener(view, 'Date').focus();
+    await page.keyboard.press('Enter');
+    await column(view, 'Day').waitFor();
+    await page.keyboard.press('ArrowRight');
+    await eventually(focused, '1', 'into the first column');
+    for (const [key, there] of [
+      ['ArrowRight', 'May'],
+      ['ArrowRight', '2031'],
+      ['ArrowRight', '14'],
+      ['ArrowLeft', '2031'],
+      ['ArrowLeft', 'May'],
+      ['ArrowUp', 'Apr'],
+    ]) {
+      await page.keyboard.press(key);
+      await eventually(focused, there, key);
+    }
+  });
+
+  check('a failure goes when another time is chosen', old, async (view) => {
+    await open(view);
+    await goes(view, NOW);
+    const words = view.page.getByText('Nothing was found');
+    await words.waitFor();
+    await choose(view, 'Yesterday');
+    await words.waitFor({ state: 'detached' });
   });
 
   check('a second press asks nothing again', old, async (view) => {

@@ -1,299 +1,263 @@
-import React, { MouseEventHandler, useCallback, useEffect, useState, useId } from 'react';
-import { FocusTrap } from 'focus-trap-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
-  Header,
-  config,
   Box,
-  Text,
-  IconButton,
-  Icon,
-  Icons,
-  color,
   Button,
-  Spinner,
   Chip,
+  Dialog,
+  Header,
+  Icon,
+  IconButton,
+  Icons,
   RectCords,
+  Spinner,
+  Text,
+  color,
+  config,
 } from 'folds';
+import { useCommand } from '../../../../backend/hooks';
+import { StateEvent } from '../../../../types/matrix/room';
 import { Announced } from '../../../components/Announced';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
-import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { stopPropagation } from '../../../utils/keyboard';
-import { useAlive } from '../../../hooks/useAlive';
-import { useCommand } from '../../../../backend/hooks';
-import { BackendError } from '../../../../backend/client';
-import { getToday, getYesterday, timeDayMonYear, timeHourMinute } from '../../../utils/time';
-import { DatePicker, TimePicker } from '../../../components/time-date';
-import { useSetting, useTimeZone } from '../../../state/preferences';
 import { PopOut } from '../../../components/popout';
-import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
+import { useAlive } from '../../../hooks/useAlive';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
+import { useSetting, useTimeZone } from '../../../state/preferences';
 import { DIALOG_START } from '../../../utils/dialogFocus';
+import { getToday, getYesterday, timeDayMonYear, timeHourMinute } from '../../../utils/time';
+import { mobileOrTablet } from '../../../utils/user-agent';
+import { useAct } from '../../preferences/useAct';
+import { MomentPicker } from './MomentPicker';
+import { Column, dateColumns, startOf, timeColumns, within } from './pickMoment';
+import * as css from './jumpToTime.css';
+
+/**
+ * When the room was created, once that is known. Whoever made the room wrote
+ * it, on a homeserver of their own: it counts as a time from 1970 to now.
+ */
+const useBeginning = (roomId: string, now: number): number => {
+  const command = useCommand();
+  const [created, setCreated] = useState(0);
+  useEffect(() => {
+    let gone = false;
+    command('room.getState', { roomId, type: StateEvent.RoomCreate, stateKey: '' })
+      .then(([event]) => {
+        const ts = (event as { origin_server_ts?: unknown } | undefined)?.origin_server_ts;
+        if (!gone && typeof ts === 'number') setCreated(ts);
+      })
+      // The room can be looked through all the same.
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [command, roomId]);
+  return within(created, { min: 0, max: now });
+};
+
+/** A part of the moment, with the picker that changes it. */
+function PickButton({
+  name,
+  shown,
+  columns,
+  onPick,
+}: {
+  name: string;
+  shown: string;
+  columns: () => Column[];
+  onPick: (moment: number) => void;
+}) {
+  const [anchor, setAnchor] = useState<RectCords>();
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400" priority="400">
+        {name}
+      </Text>
+      <PopOut
+        anchor={anchor}
+        offset={5}
+        position="Bottom"
+        align="Center"
+        content={
+          <MomentPicker
+            columns={anchor ? columns() : []}
+            onPick={onPick}
+            onClose={() => setAnchor(undefined)}
+          />
+        }
+      >
+        <Chip
+          type="button"
+          size="500"
+          variant="Surface"
+          fill="None"
+          outlined
+          radii="300"
+          aria-label={`${name} ${shown}`}
+          aria-pressed={!!anchor}
+          after={<Icon size="50" src={Icons.ChevronBottom} />}
+          onClick={(evt) => setAnchor(evt.currentTarget.getBoundingClientRect())}
+        >
+          <Text size="B300">{shown}</Text>
+        </Chip>
+      </PopOut>
+    </Box>
+  );
+}
 
 type JumpToTimeProps = {
   roomId: string;
   onCancel: () => void;
+  /** Given the first message from the chosen time on. */
   onSubmit: (eventId: string) => void;
 };
-export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
-  const id = useId();
+
+function JumpToTimeForm({
+  roomId,
+  onCancel,
+  onSubmit,
+  titleId,
+}: JumpToTimeProps & { titleId: string }) {
   const command = useCommand();
   const alive = useAlive();
-
-  // Days, and the times picked, are the chosen zone's.
-  const timeZone = useTimeZone();
-  const todayTs = getToday(timeZone);
-  const yesterdayTs = getYesterday(timeZone);
-  // The room began when it was created.
-  const [createTs, setCreateTs] = useState(0);
-  useEffect(() => {
-    command('room.getState', { roomId, type: 'm.room.create', stateKey: '' })
-      .then(([create]) => {
-        const sent = (create as { origin_server_ts?: unknown } | undefined)?.origin_server_ts;
-        // Whoever made the room wrote it: a time no clock has had is none.
-        if (!alive() || typeof sent !== 'number' || !Number.isFinite(sent)) return;
-        setCreateTs(Math.min(Math.max(0, sent), Date.now()));
-      })
-      .catch(() => undefined);
-  }, [command, roomId, alive]);
-  const [ts, setTs] = useState(() => Date.now());
-
+  const looking = useAct();
+  const presetsId = useId();
   const [hour24Clock] = useSetting('clock24');
-  // In the date format chosen in Settings > Appearance, as every date in the app.
-  const [dateFormatString] = useSetting('dateFormat');
-  // The event found is one the timeline shows a row for, by these settings.
+  const [dateFormat] = useSetting('dateFormat');
   const [showHidden] = useSetting('showHiddenEvents');
-  const hideMembership = !useSetting('showMembership')[0];
-  const hideProfile = !useSetting('showProfileChanges')[0];
+  const [showMembership] = useSetting('showMembership');
+  const [showProfile] = useSetting('showProfileChanges');
+  const zone = useTimeZone();
 
-  const [timePickerCords, setTimePickerCords] = useState<RectCords>();
-  const [datePickerCords, setDatePickerCords] = useState<RectCords>();
+  const [openedAt] = useState(Date.now);
+  const beginning = useBeginning(roomId, openedAt);
+  const range = { min: beginning, max: Math.max(Date.now(), openedAt) };
+  const [picked, setPicked] = useState(openedAt);
+  const chosen = within(picked, range);
 
-  const handleTimePicker: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    setTimePickerCords(evt.currentTarget.getBoundingClientRect());
-  };
-  const handleDatePicker: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    setDatePickerCords(evt.currentTarget.getBoundingClientRect());
-  };
-
-  const handleToday = () => {
-    setTs(todayTs < createTs ? createTs : todayTs);
-  };
-  const handleYesterday = () => {
-    setTs(yesterdayTs < createTs ? createTs : yesterdayTs);
-  };
-  const handleBeginning = () => setTs(createTs);
-
-  const [timestampState, timestampToEvent] = useAsyncCallback<string, BackendError, [number]>(
-    useCallback(
-      async (newTs) => {
-        const result = await command('room.eventAt', {
-          roomId,
-          ts: newTs,
-          rows: { showHidden, hideMembership, hideProfile },
-        });
-        return result.eventId;
-      },
-      [command, roomId, showHidden, hideMembership, hideProfile]
-    )
-  );
-
-  const handleSubmit = () => {
-    if (timestampState.status === AsyncStatus.Loading) return;
-    // The dialog shows the time to the minute: it means the minute's start.
-    timestampToEvent(Math.max(createTs, ts - (ts % 60_000)))
-      .then((eventId) => {
-        if (alive()) {
-          onSubmit(eventId);
-        }
-      })
-      // The dialog says what went wrong.
-      .catch(() => undefined);
+  const latest = useRef(chosen);
+  latest.current = chosen;
+  const pick = (moment: number) => {
+    setPicked(moment);
+    looking.clear();
   };
 
-  const content = (
+  const presets = [
+    { name: 'Today', moment: getToday(zone) },
+    { name: 'Yesterday', moment: getYesterday(zone) },
+  ].filter(({ moment }) => beginning < moment);
+  presets.push({ name: 'Beginning', moment: beginning });
+
+  const jump = async () => {
+    const asked = chosen;
+    const done = await looking.run(async () => {
+      const { eventId } = await command('room.eventAt', {
+        roomId,
+        ts: startOf(asked, range),
+        rows: { showHidden, hideMembership: !showMembership, hideProfile: !showProfile },
+      });
+      if (alive()) onSubmit(eventId);
+    });
+    // Another time was chosen meanwhile: it has not failed.
+    if (!done && alive() && latest.current !== asked) looking.clear();
+  };
+
+  return (
     <>
-      <Header
-        style={{
-          padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
-          borderBottomWidth: config.borderWidth.B300,
-        }}
-        variant="Surface"
-        size="500"
-      >
+      <Header className={css.Head} variant="Surface" size="500">
         <Box grow="Yes">
-          <Text size="H4">Jump to Time</Text>
+          <Text as="h2" id={titleId} size="H4">
+            Jump to Time
+          </Text>
         </Box>
-        <IconButton size="300" onClick={onCancel} radii="300" aria-label="Close">
+        <IconButton type="button" size="300" radii="300" aria-label="Close" onClick={onCancel}>
           <Icon src={Icons.Cross} />
         </IconButton>
       </Header>
-      <Box style={{ padding: config.space.S400 }} direction="Column" gap="500">
-        <Box direction="Row" gap="300">
-          <Box direction="Column" gap="100">
-            <Text id={`${id}time`} size="L400" priority="400">
-              Time
-            </Text>
-            <Box gap="100" alignItems="Center">
-              <Chip
-                size="500"
-                variant="Surface"
-                fill="None"
-                outlined
-                radii="300"
-                id={`${id}timeButton`}
-                aria-labelledby={`${id}time ${id}timeButton`}
-                aria-pressed={!!timePickerCords}
-                after={<Icon size="50" src={Icons.ChevronBottom} />}
-                onClick={handleTimePicker}
-              >
-                <Text size="B300">{timeHourMinute(ts, hour24Clock, timeZone)}</Text>
-              </Chip>
-              <PopOut
-                anchor={timePickerCords}
-                offset={5}
-                position="Bottom"
-                align="Center"
-                content={
-                  <FocusTrap
-                    focusTrapOptions={{
-                      initialFocus: false,
-                      onDeactivate: () => setTimePickerCords(undefined),
-                      clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                      allowOutsideClick: drawerAwareAllowOutsideClick,
-                      isKeyForward: (evt: KeyboardEvent) =>
-                        evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
-                      isKeyBackward: (evt: KeyboardEvent) =>
-                        evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
-                      escapeDeactivates: stopPropagation,
-                    }}
-                  >
-                    <TimePicker min={createTs} max={Date.now()} value={ts} onChange={setTs} />
-                  </FocusTrap>
-                }
-              />
-            </Box>
-          </Box>
-          <Box direction="Column" gap="100">
-            <Text id={`${id}date`} size="L400" priority="400">
-              Date
-            </Text>
-            <Box gap="100" alignItems="Center">
-              <Chip
-                size="500"
-                variant="Surface"
-                fill="None"
-                outlined
-                radii="300"
-                id={`${id}dateButton`}
-                aria-labelledby={`${id}date ${id}dateButton`}
-                aria-pressed={!!datePickerCords}
-                after={<Icon size="50" src={Icons.ChevronBottom} />}
-                onClick={handleDatePicker}
-              >
-                <Text size="B300">{timeDayMonYear(ts, dateFormatString, timeZone)}</Text>
-              </Chip>
-              <PopOut
-                anchor={datePickerCords}
-                offset={5}
-                position="Bottom"
-                align="Center"
-                content={
-                  <FocusTrap
-                    focusTrapOptions={{
-                      initialFocus: false,
-                      onDeactivate: () => setDatePickerCords(undefined),
-                      clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-                      allowOutsideClick: drawerAwareAllowOutsideClick,
-                      isKeyForward: (evt: KeyboardEvent) =>
-                        evt.key === 'ArrowDown' || evt.key === 'ArrowRight',
-                      isKeyBackward: (evt: KeyboardEvent) =>
-                        evt.key === 'ArrowUp' || evt.key === 'ArrowLeft',
-                      escapeDeactivates: stopPropagation,
-                    }}
-                  >
-                    <DatePicker min={createTs} max={Date.now()} value={ts} onChange={setTs} />
-                  </FocusTrap>
-                }
-              />
-            </Box>
-          </Box>
+      <Box direction="Column" gap="500" style={{ padding: config.space.S400 }}>
+        <Box gap="300">
+          <PickButton
+            name="Time"
+            shown={timeHourMinute(chosen, hour24Clock, zone)}
+            columns={() => timeColumns(chosen, range, zone, hour24Clock)}
+            onPick={pick}
+          />
+          <PickButton
+            name="Date"
+            shown={timeDayMonYear(chosen, dateFormat, zone)}
+            columns={() => dateColumns(chosen, range, zone)}
+            onPick={pick}
+          />
         </Box>
-        <Box direction="Column" gap="100">
-          <Text size="L400">Preset</Text>
+        <Box direction="Column" gap="100" role="group" aria-labelledby={presetsId}>
+          <Text id={presetsId} size="L400">
+            Preset
+          </Text>
           <Box gap="200">
-            {createTs < todayTs && (
+            {presets.map(({ name, moment }) => (
               <Chip
-                variant={ts === todayTs ? 'Success' : 'SurfaceVariant'}
+                key={name}
+                type="button"
+                variant={chosen === moment ? 'Success' : 'SurfaceVariant'}
                 radii="Pill"
-                aria-pressed={ts === todayTs}
-                onClick={handleToday}
+                aria-pressed={chosen === moment}
+                onClick={() => pick(moment)}
               >
-                <Text size="B300">Today</Text>
+                <Text size="B300">{name}</Text>
               </Chip>
-            )}
-            {createTs < yesterdayTs && (
-              <Chip
-                variant={ts === yesterdayTs ? 'Success' : 'SurfaceVariant'}
-                radii="Pill"
-                aria-pressed={ts === yesterdayTs}
-                onClick={handleYesterday}
-              >
-                <Text size="B300">Yesterday</Text>
-              </Chip>
-            )}
-            <Chip
-              variant={ts === createTs ? 'Success' : 'SurfaceVariant'}
-              radii="Pill"
-              aria-pressed={ts === createTs}
-              onClick={handleBeginning}
-            >
-              <Text size="B300">Beginning</Text>
-            </Chip>
+            ))}
           </Box>
         </Box>
         <Announced>
-          {timestampState.status === AsyncStatus.Error && (
-            <Text style={{ color: color.Critical.Main }} size="T300">
-              {timestampState.error.message}
+          {looking.problem && (
+            <Text size="T300" style={{ color: color.Critical.Main }}>
+              {looking.problem}
             </Text>
           )}
         </Announced>
         <Button
-          {...DIALOG_START}
-          type="submit"
+          type="button"
           variant="Primary"
-          before={
-            timestampState.status === AsyncStatus.Loading ? (
-              <Spinner fill="Solid" variant="Primary" size="200" />
-            ) : undefined
-          }
-          aria-disabled={
-            timestampState.status === AsyncStatus.Loading ||
-            timestampState.status === AsyncStatus.Success
-          }
-          onClick={handleSubmit}
+          // It keeps the focus while it looks.
+          aria-disabled={looking.busy || undefined}
+          before={looking.busy ? <Spinner size="200" variant="Primary" fill="Solid" /> : undefined}
+          onClick={jump}
+          {...DIALOG_START}
         >
           <Text size="B400">Open Timeline</Text>
         </Button>
       </Box>
     </>
   );
+}
 
+/** Asks for a day and a time, and finds the first message from then on. */
+export function JumpToTime(props: JumpToTimeProps) {
+  const { onCancel } = props;
+  const titleId = useId();
+  const sheet = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
+  const form = <JumpToTimeForm {...props} titleId={titleId} />;
   return (
     <DrawerOrModal
       open
-      requestClose={onCancel}
+      desktopContent
       scope="jump-to-time"
       label="Jump to Time"
-      dialog
+      requestClose={onCancel}
       focusTrapOptions={{
         clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
         allowOutsideClick: drawerAwareAllowOutsideClick,
       }}
     >
-      {content}
+      {sheet ? (
+        form
+      ) : (
+        <Dialog variant="Surface" role="dialog" aria-modal aria-labelledby={titleId}>
+          {form}
+        </Dialog>
+      )}
     </DrawerOrModal>
   );
 }
