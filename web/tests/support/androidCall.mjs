@@ -15,6 +15,24 @@ export const openRoom = (page, room) =>
     window.location.hash = `#/home/${encodeURIComponent(id)}/`;
   }, room);
 
+/** Makes `homeserver` the one the app offers: the packed configuration names others. */
+export const offerHomeserver = async (page, homeserver) => {
+  await page.addInitScript((address) => {
+    const fetchResource = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : String(input),
+        window.location.href
+      );
+      const response = await fetchResource(input, init);
+      if (url.origin !== window.location.origin || url.pathname !== '/config.json') return response;
+      const config = await response.json();
+      return Response.json({ ...config, defaultHomeserver: 0, homeserverList: [address] });
+    };
+  }, homeserver);
+  await page.reload();
+};
+
 /** Signs `account` in at `homeserver` in the app or a browser, and opens `room`. */
 export const signIn = async (page, homeserver, account, room) => {
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
@@ -38,10 +56,10 @@ export const signIn = async (page, homeserver, account, room) => {
 
 /** The microphone and the camera a call starts with. */
 export const startsWith = (page, userId, microphone, video) =>
-  page.evaluate(([key, value]) => window.localStorage.setItem(key, value), [
-    `callPreferences${userId}`,
-    JSON.stringify({ microphone, video, sound: true }),
-  ]);
+  page.evaluate(
+    ([key, value]) => window.localStorage.setItem(key, value),
+    [`callPreferences${userId}`, JSON.stringify({ microphone, video, sound: true })]
+  );
 
 export const callFrame = (page) =>
   page.frames().find((frame) => frame.url().includes('/element-call/'));
@@ -62,8 +80,7 @@ const question = async (shell) => {
   return {
     device: /record audio/i.test(message) ? 'audio' : 'video',
     allow: button('permission_allow_foreground_only_button'),
-    refuse:
-      button('permission_deny_button') ?? button('permission_deny_and_dont_ask_again_button'),
+    refuse: button('permission_deny_button') ?? button('permission_deny_and_dont_ask_again_button'),
   };
 };
 
