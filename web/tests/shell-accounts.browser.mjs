@@ -32,9 +32,9 @@ const address = (page) => decodeURIComponent(new URL(page.url()).hash.slice(1)).
 const signIn = async (page) => {
   await page.locator('input[name="usernameInput"]').fill('robin');
   await page.locator('input[name="passwordInput"]').fill('a password');
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
-const signInPage = (page) => page.getByRole('button', { name: 'Login', exact: true });
+const signInPage = (page) => page.getByRole('button', { name: 'Sign In', exact: true });
 
 await mainViewSuite((check) => {
   const opened = (view, name) => eventually(() => view.title.innerText(), name, 'the open room');

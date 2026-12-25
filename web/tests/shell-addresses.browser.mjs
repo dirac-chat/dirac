@@ -19,7 +19,7 @@ const follow = (page, path) =>
 const signIn = async (page) => {
   await page.locator('input[name="usernameInput"]').fill('robin');
   await page.locator('input[name="passwordInput"]').fill('a password');
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
 
 const FILE = { file: 'shell' };
@@ -186,7 +186,7 @@ await mainViewSuite((check) => {
       { ...FILE, query: '?signedOut', at: path },
       async (view) => {
         const { page } = view;
-        await view.sees(page.getByRole('button', { name: 'Login', exact: true }));
+        await view.sees(page.getByRole('button', { name: 'Sign In', exact: true }));
         assert.equal(address(page), '/login/example.org');
         assert.equal(await page.title(), 'Dirac');
         await signIn(page);
