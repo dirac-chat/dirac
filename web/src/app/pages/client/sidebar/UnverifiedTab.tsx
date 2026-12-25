@@ -227,10 +227,10 @@ export function AccountShieldMark({
   onClick: () => void;
 }) {
   if (accountOpening(summary) === 'sessionEnded') {
-    let label = 'Session ended. Log in again';
-    if (summary.attention === 'softLogout') label = 'Session expired. Log in again';
+    let label = 'Session ended. Sign in again';
+    if (summary.attention === 'softLogout') label = 'Session expired. Sign in again';
     else if (summary.phase === 'failed' || summary.attention === 'startFailed')
-      label = 'Could not start. Log in again';
+      label = 'Couldn’t open this account. Sign in again';
     return (
       <button
         type="button"

@@ -97,9 +97,9 @@ const sinceOf = ({ attention, phase }: AccountSummary): SessionSince => {
 
 /** What happened to a session, as the first line of its card. */
 const ENDED: Record<Exclude<SessionSince, 'working'>, (who: string) => string> = {
-  ended: (who) => `The session of ${who} has ended.`,
-  expired: (who) => `The session of ${who} has expired.`,
-  startFailed: (who) => `Dirac could not start ${who} on this device.`,
+  ended: (who) => `You’ve been signed out of ${who} on this device.`,
+  expired: (who) => `Your session for ${who} has expired.`,
+  startFailed: (who) => `Dirac couldn’t open the data for ${who} on this device.`,
 };
 
 function Reason({ summary }: { summary: AccountSummary }) {
@@ -149,18 +149,14 @@ function SessionEnded({ summary, signIn }: ProblemProps) {
         <DeletionNotKnown who={who} page={deletion === 'onProviderPage'} since={since} />
       ) : (
         <>
-          <Text>{`${ENDED[since as 'ended'](who)} Log in again to continue.`}</Text>
+          <Text>{`${ENDED[since as 'ended'](who)} Sign in again to continue.`}</Text>
           <Reason summary={summary} />
         </>
       )}
       {removal.problem && (
-        <Failure>
-          {`Couldn't ${unresolved ? 'remove it from' : 'sign it out of'} this device: ${
-            removal.problem
-          }`}
-        </Failure>
+        <Failure>{`Couldn’t remove the account from this device. ${removal.problem}`}</Failure>
       )}
-      <CardButton onClick={signInAgain}>{unresolved ? 'Sign In Again' : 'Log in again'}</CardButton>
+      <CardButton onClick={signInAgain}>Sign In Again</CardButton>
       <CardButton
         variant={unresolved ? 'Critical' : 'Secondary'}
         fill="Soft"
@@ -194,11 +190,11 @@ function SigningOut({ summary, signIn }: ProblemProps) {
       <Text>
         {running
           ? `Signing out ${who}…`
-          : `Couldn't finish signing out ${who}: data is still on this device.`}
+          : `Couldn’t finish signing out ${who}. Some data is still on this device.`}
       </Text>
       {finish.problem && !running && <Failure>{finish.problem}</Failure>}
       <CardButton busy={running || finish.busy} onClick={finish.start}>
-        Finish signing out
+        Finish Signing Out
       </CardButton>
     </Card>
   );
@@ -237,7 +233,7 @@ function Deleted({ summary, signIn }: ProblemProps) {
       ) : (
         <Box gap="300" alignItems="Center" role="status">
           <Spinner variant="Secondary" size="200" />
-          <Text>{`Your homeserver deleted ${who}. Removing it from this device…`}</Text>
+          <Text>{`Your homeserver deleted ${who}. Removing its data from this device…`}</Text>
         </Box>
       )}
     </Card>
@@ -257,9 +253,9 @@ function ClearUnfinished({ summary, signIn }: ProblemProps) {
   return (
     <Card data-testid="clear-unfinished">
       <Text>
-        {`Clearing the cache of ${nameOf(
+        {`Dirac couldn’t finish clearing the cache for ${nameOf(
           summary
-        )} did not finish. Its session, keys and unsent messages are kept. Try again to finish it.`}
+        )}. Your session, keys and unsent messages are still on this device.`}
       </Text>
       {again.problem && <Failure>{`Could not clear the cache: ${again.problem}`}</Failure>}
       <CardButton busy={again.busy} onClick={again.start}>

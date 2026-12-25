@@ -1052,15 +1052,17 @@ const run = async () => {
   await eventually(async () => (await keptTexts()).includes('meet at the north gate'));
   await me.post('/logout/all', {});
   const waiting = page.getByTestId('session-ended');
-  await waiting.getByText(/ has ended\. Log in again to continue\.$/).waitFor(PATIENCE);
+  await waiting
+    .getByText(/^You’ve been signed out of .+ on this device\. Sign in again to continue\.$/)
+    .waitFor(PATIENCE);
   await page.waitForTimeout(2000);
   assert.ok((await keptTexts()).includes('meet at the north gate'), 'deleted without a press');
-  // "Log in again" keeps the account's data; removing it deletes the text.
+  // "Sign In Again" keeps the account's data; removing it deletes the text.
   await waiting.getByRole('button', { name: 'Remove from This Device' }).click();
   const ended = page.getByTestId('session-left-notice');
   await ended.getByText('Signed Out', { exact: true }).waitFor(PATIENCE);
   await ended
-    .getByText('was ended on its homeserver, so it was signed out of this device.')
+    .getByText('from this device after the homeserver ended your session.')
     .waitFor(PATIENCE);
   await eventually(async () => !(await keptTexts()).includes('meet at the north gate'));
   done.sessionEnded = true;

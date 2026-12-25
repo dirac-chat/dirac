@@ -41,7 +41,7 @@ try {
     running,
     screen.getByText('Signing out @someone:example.org…', { exact: true }).waitFor(PATIENCE)
   );
-  assert.ok(await screen.getByRole('button', { name: 'Finish signing out' }).isDisabled());
+  assert.ok(await screen.getByRole('button', { name: 'Finish Signing Out' }).isDisabled());
   assert.equal(await running.getByText('The old chat.').count(), 0);
   assert.equal(await running.getByText(/Removing/).count(), 0);
 
@@ -49,11 +49,14 @@ try {
   const stopped = await open('stopped');
   const left = stopped.getByTestId('teardown-unfinished');
   await left
-    .getByText("Couldn't finish signing out @someone:example.org: data is still on this device.", {
-      exact: true,
-    })
+    .getByText(
+      'Couldn’t finish signing out @someone:example.org. Some data is still on this device.',
+      {
+        exact: true,
+      }
+    )
     .waitFor(PATIENCE);
-  const finish = left.getByRole('button', { name: 'Finish signing out' });
+  const finish = left.getByRole('button', { name: 'Finish Signing Out' });
   assert.ok(await finish.isEnabled());
   await finish.click();
   await stopped.waitForFunction(() =>
@@ -94,7 +97,7 @@ try {
     await capture('desktop-dark', '', { width: 1280, height: 800 });
     await capture('phone-light', '&theme=light&screen=phone', { width: 390, height: 844 });
   }
-  await warned.getByRole('button', { name: 'Finish signing out' }).click();
+  await warned.getByRole('button', { name: 'Finish Signing Out' }).click();
   await notKnown.waitForFunction(() =>
     window.mockBackend.calls().some((call) => call.method === 'accounts.remove')
   );
@@ -117,7 +120,7 @@ try {
     loading,
     loading
       .getByTestId('sign-out-failed')
-      .getByText('Still signed in: signing out failed. the account registry did not answer', {
+      .getByText('Couldn’t finish signing out. the account registry did not answer', {
         exact: true,
       })
       .waitFor(PATIENCE)
@@ -132,9 +135,12 @@ try {
   await shown(
     ended,
     endedScreen
-      .getByText('The session of @someone:example.org has ended. Log in again to continue.', {
-        exact: true,
-      })
+      .getByText(
+        'You’ve been signed out of @someone:example.org on this device. Sign in again to continue.',
+        {
+          exact: true,
+        }
+      )
       .waitFor(PATIENCE)
   );
   await ended.waitForTimeout(150);
@@ -148,17 +154,23 @@ try {
   await shown(
     ended,
     endedScreen
-      .getByText("Couldn't sign it out of this device: the account registry did not answer", {
-        exact: true,
-      })
+      .getByText(
+        'Couldn’t remove the account from this device. the account registry did not answer',
+        {
+          exact: true,
+        }
+      )
       .waitFor(PATIENCE)
   );
   assert.equal(await removals(), 1);
   // Still the same account, still waiting for the user.
   await endedScreen
-    .getByText('The session of @someone:example.org has ended. Log in again to continue.', {
-      exact: true,
-    })
+    .getByText(
+      'You’ve been signed out of @someone:example.org on this device. Sign in again to continue.',
+      {
+        exact: true,
+      }
+    )
     .waitFor(PATIENCE);
   await removeHere.click();
   await ended.waitForFunction(
@@ -166,10 +178,10 @@ try {
       window.mockBackend.calls().filter((call) => call.method === 'accounts.remove').length === 2
   );
 
-  // "Log in again" keeps the account's data on this device: it signs
+  // "Sign In Again" keeps the account's data on this device: it signs
   // nothing out.
   const relogin = await open('ended');
-  await relogin.getByTestId('session-ended').getByRole('button', { name: 'Log in again' }).click();
+  await relogin.getByTestId('session-ended').getByRole('button', { name: 'Sign In Again' }).click();
   await relogin.waitForTimeout(150);
   assert.equal(
     (await relogin.evaluate(() => window.mockBackend.calls())).filter(
@@ -184,7 +196,7 @@ try {
   await shown(
     expired,
     expired
-      .getByText('The session of @someone:example.org has expired. Log in again to continue.', {
+      .getByText('Your session for @someone:example.org has expired. Sign in again to continue.', {
         exact: true,
       })
       .waitFor(PATIENCE)

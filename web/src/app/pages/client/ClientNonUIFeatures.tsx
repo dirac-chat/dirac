@@ -40,7 +40,7 @@ const FEATURES: [label: string, Feature: ComponentType][] = [
   ['Sending', DroppedSendNotice],
   ['Notifications', NativeNotifier],
   ['Notifications', RoomInFront],
-  ['Presence', OwnPresence],
+  ['Online status updates', OwnPresence],
   ['Calls', AnsweredRing],
   ['Search', SearchModalRenderer],
   ['Profile', PersonCardRenderer],
@@ -50,7 +50,7 @@ const FEATURES: [label: string, Feature: ComponentType][] = [
   ['Verification', SignInVerification],
   ['Media', MediaAutoLoadPrompt],
   ['Sync', SyncJoinPrompt],
-  ['Performance', PerfSession],
+  ['Performance monitoring', PerfSession],
 ];
 
 /**

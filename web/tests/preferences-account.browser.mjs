@@ -1110,7 +1110,7 @@ check('Account: it is deleted once the homeserver knows who asks', async (view) 
   await window_.getByText('That is not your password.').waitFor();
   await confirm();
   await window_
-    .getByText('Your homeserver deleted @mika:harbor.example. Removing it from this device…')
+    .getByText('Your homeserver deleted @mika:harbor.example. Removing its data from this device…')
     .waitFor();
   // Nothing is left to choose: it cannot be closed any more.
   await page.keyboard.press('Escape');
@@ -1190,7 +1190,7 @@ check('Account: a deletion this device could not note is finished from here', as
     .waitFor();
   await answers(page, { t: 'closed', recorded: true, removed: true });
   await press('Try again');
-  await window_.getByText('Removing it from this device…', { exact: false }).waitFor();
+  await window_.getByText('Removing its data from this device…', { exact: false }).waitFor();
   await done();
 });
 
