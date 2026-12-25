@@ -217,6 +217,9 @@ export const inShade = async (phone, then) => {
     await phone.tap(what, { timeout: 60_000 });
     await settled();
   };
+  const version = Number(await phone.shell('getprop ro.build.version.sdk'));
+  const [, width] = /(\d+)x\d+\s*$/.exec((await phone.shell('wm size')).toString());
+  const arrow = [31, 32].includes(version) && Math.round(Number(width) * 0.906);
   await phone.shell('cmd statusbar expand-notifications');
   await settled();
   try {
@@ -230,19 +233,21 @@ export const inShade = async (phone, then) => {
             () => true,
             () => false
           );
-        // Below another notification, as Android 12's own of an unfinished setup, it shows no
-        // buttons until its arrow is touched. A pull does it too, where a busy device does not
-        // take it for a scroll.
+        // Below another notification, as Android's own of an unfinished setup, it shows no buttons
+        // until it is pulled open, which a busy device may take for a scroll. Android 12 has its
+        // arrow beside the text; elsewhere a touch there would open the call.
         let open = await shown(15_000);
-        for (let tries = 0; !open && tries < 4; tries += 1) {
+        for (let tries = 0; !open && tries < 6; tries += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await phone.shell('cmd statusbar expand-notifications');
+          // eslint-disable-next-line no-await-in-loop
+          await phone.wait(CALL, { timeout: 60_000 });
           // eslint-disable-next-line no-await-in-loop
           const { x, y, height } = (await phone.info(CALL)).bounds;
           // eslint-disable-next-line no-await-in-loop
-          const width = Number(/(\d+)x\d+\s*$/.exec((await phone.shell('wm size')).toString())[1]);
-          // eslint-disable-next-line no-await-in-loop
           await phone.shell(
-            tries % 2 === 0
-              ? `input tap ${Math.round(width * 0.906)} ${y}`
+            arrow && tries % 2 === 0
+              ? `input tap ${arrow} ${y}`
               : `input swipe ${x + 5} ${y} ${x + 5} ${y + 10 * height} 400`
           );
           // eslint-disable-next-line no-await-in-loop
