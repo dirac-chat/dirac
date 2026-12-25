@@ -45,6 +45,7 @@ import {
   pendingAccount,
   pendingAccountUsed,
   ssoAttemptExpired,
+  untilListed,
   usableForLogin,
 } from './pendingAccount';
 
@@ -197,13 +198,16 @@ export const usablePendingAccount = async (
     const free = usableForLogin(backend, account) && !isClaimed(account) && !isCanceled(account);
     return free ? account : freshPendingAccount(backend, server);
   }
+  // Asked before the wait, in which the claim of a slot that is gone may go.
+  const claimed = isClaimed(account);
+  if (claimed && !isCanceled(account)) await untilListed(backend, account);
   // A canceled Add Account attempt signs in nowhere, also once its slot
   // is gone (a token the desktop's sign-in window brings back late).
   if (isCanceled(account)) throw new CanceledSignIn();
   if (usableForLogin(backend, account)) return account;
   // An Add Account attempt signs in on its own pending account or not at
   // all: never on another, which may be another tab's.
-  if (isClaimed(account)) throw new LoginFailure(LoginError.Expired, undefined, ENDED);
+  if (claimed) throw new LoginFailure(LoginError.Expired, undefined, ENDED);
   return freshPendingAccount(backend, server);
 };
 

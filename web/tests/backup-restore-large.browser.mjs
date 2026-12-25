@@ -224,8 +224,14 @@ const run = async () => {
     const row = page
       .locator(`[data-room-id="${rooms[index]}"]:not([data-testid])`)
       .getByText(ROOMS[index], { exact: true });
-    if (await row.isVisible()) await row.click();
-    else {
+    // While the list fills, a row just seen can move out of what is drawn.
+    const pressed =
+      (await row.isVisible()) &&
+      (await row.click({ timeout: 5_000 }).then(
+        () => true,
+        () => false
+      ));
+    if (!pressed) {
       await page.evaluate((roomId) => {
         window.location.hash = `#/home/${encodeURIComponent(roomId)}/`;
       }, rooms[index]);

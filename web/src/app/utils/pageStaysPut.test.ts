@@ -25,6 +25,7 @@ const fakeWindow = () => {
     listeners[from + name] = (listeners[from + name] ?? []).filter((one) => one !== act);
   };
   const style = new Map<string, string>();
+  const marks = new Set<string>();
   const viewport = { content: 'width=device-width, interactive-widget=resizes-content' };
   const view = {
     height: 1000,
@@ -50,6 +51,9 @@ const fakeWindow = () => {
           setProperty: (name: string, value: string) => style.set(name, value),
           removeProperty: (name: string) => style.delete(name),
         },
+        toggleAttribute: (name: string, set: boolean) =>
+          set ? marks.add(name) : marks.delete(name),
+        removeAttribute: (name: string) => marks.delete(name),
       },
     },
     scrollTo: (x: number, y: number) => {
@@ -71,7 +75,7 @@ const fakeWindow = () => {
   };
   win.document.activeElement = field;
   const say = (event: string) => [...(listeners[event] ?? [])].forEach((act) => act());
-  return { win, view, field, style, viewport, say, listeners };
+  return { win, view, field, style, marks, viewport, say, listeners };
 };
 
 test('the page makes room for the keyboard and stays in its place', () => {
@@ -149,4 +153,22 @@ test('the bar of an attached keyboard moves the message field alone', () => {
   say('view resize');
   assert.equal(style.get('--keyboard-cover'), '0px');
   assert.equal(style.get('--bar-cover'), '0px');
+});
+
+test('what is left above the keyboard of a phone on its side is marked as short', () => {
+  const { win, view, marks, say } = fakeWindow();
+  const stop = keepPageInPlace(win as unknown as Window);
+  view.height = 500;
+  say('view resize');
+  assert.deepEqual([...marks], []);
+  view.height = 142;
+  say('view resize');
+  assert.deepEqual([...marks], ['data-short']);
+  view.height = 1000;
+  say('view resize');
+  assert.deepEqual([...marks], []);
+  view.height = 142;
+  say('view resize');
+  stop();
+  assert.deepEqual([...marks], []);
 });

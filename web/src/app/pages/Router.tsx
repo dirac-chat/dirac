@@ -53,7 +53,7 @@ import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CallEmbedProvider, CallFrame } from '../components/CallEmbedProvider';
 import { CallStatusRenderer } from './CallStatusRenderer';
-import { IncomingCalls } from '../features/call/IncomingCalls';
+import { AnsweredRing } from '../features/call/IncomingCalls';
 import { SettingsLayer } from '../features/preferences/SettingsLayer';
 import { PersonCardRenderer } from '../features/person-card';
 import { OutboxManager } from '../features/outbox';
@@ -283,7 +283,7 @@ export const createRouter = (
                           <CallStatusRenderer />
                         </FeatureErrorBoundary>
                         <FeatureErrorBoundary label="Incoming calls">
-                          <IncomingCalls />
+                          <AnsweredRing />
                         </FeatureErrorBoundary>
                       </CallEmbedProvider>
                       {/* Each client feature gets its own boundary, so one that

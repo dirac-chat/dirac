@@ -1,6 +1,7 @@
 import React from 'react';
 import { Icon, IconButton, Icons, Text, Box, Line, config } from 'folds';
 import { OwnDirection } from '../../styles/Text.css';
+import { ThreadHeader } from './ThreadRootHeader.css';
 
 type ThreadRootHeaderProps = {
   /** The room the thread is in. */
@@ -15,6 +16,7 @@ export function ThreadRootHeader({ roomName, onBack }: ThreadRootHeaderProps) {
   return (
     <>
       <Box
+        className={ThreadHeader}
         shrink="No"
         alignItems="Center"
         gap="200"

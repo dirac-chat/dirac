@@ -1083,6 +1083,14 @@ export type IncomingCall = { roomId: string,
  */
 sender: string,
 /**
+ * Their name in the room, as a notification's `senderName`.
+ */
+senderName?: string,
+/**
+ * The address of their picture there.
+ */
+senderAvatarUrl?: string,
+/**
  * The caller's device, whose call rings.
  */
 callerDevice: string,

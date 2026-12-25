@@ -2823,6 +2823,90 @@ fn a_call_that_rings_is_shown_when_the_page_asks_and_goes_with_its_ring() {
 }
 
 #[test]
+fn a_call_is_told_while_the_app_is_away_and_shown_by_the_page_in_front() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let recorder = Arc::new(Recorder::default());
+    recorder.in_front.store(true, SeqCst);
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    let rings = |count: u64| -> Value {
+        let ring = |n: u64| {
+            json!({
+                "roomId": format!("!{n}"),
+                "sender": BO,
+                "senderName": "Bo B",
+                "callerDevice": "PHONE",
+                "generation": n,
+                "notification": format!("${n}"),
+                "expiresTs": now_ms() + 60_000,
+            })
+        };
+        (1..=count).map(ring).collect()
+    };
+    let titles = || -> Vec<(String, Option<String>, String)> {
+        let shown = recorder.shown.lock().unwrap();
+        let told = |one: &Shown| match one {
+            Shown::Call {
+                title,
+                account_label,
+                ring,
+                ..
+            } => Some((title.clone(), account_label.clone(), ring.room_id.clone())),
+            _ => None,
+        };
+        shown.iter().filter_map(told).collect()
+    };
+    let closes = || {
+        let closed = recorder.closed.lock().unwrap();
+        let of = |close: &&Close| matches!(close, Close::Call { .. });
+        closed.iter().filter(of).count()
+    };
+    let bo = |room: &str| {
+        // The two accounts have the same name: the ID tells them apart.
+        ("Bo B".to_owned(), Some(ANA.to_owned()), room.to_owned())
+    };
+    tauri::async_runtime::block_on(async {
+        let accounts = vec![account(ANA, "ready"), account(BO, "ready")];
+        following(&notifier, accounts, json!([])).await;
+        notifier.set_enabled(true).await;
+        let calls = sub_of(&notifier, "incomingCalls", ANA);
+        notifier.take_in(snap(calls, rings(1))).await;
+        assert_eq!(titles(), [], "the page shows it");
+
+        // Dirac leaves the screen while it rings.
+        recorder.in_front.store(false, SeqCst);
+        notifier.app_moved(false).await;
+        assert_eq!(titles(), [bo("!1")]);
+        // Told again as it is: once is enough.
+        notifier.take_in(snap(calls, rings(1))).await;
+        assert_eq!(titles().len(), 1);
+        // Another starts meanwhile.
+        notifier.take_in(snap(calls, rings(2))).await;
+        assert_eq!(titles()[1..], [bo("!2")]);
+        assert_eq!(closes(), 0);
+
+        // Back in front, the cards take over, also while Android does not yet
+        // count the app as in front.
+        assert!(!notifier.app_moved(true).await, "to be asked again");
+        assert_eq!(closes(), 2);
+        recorder.in_front.store(true, SeqCst);
+        assert!(notifier.app_moved(true).await);
+        assert_eq!(closes(), 2);
+
+        // Away again, and it ends.
+        recorder.in_front.store(false, SeqCst);
+        notifier.app_moved(false).await;
+        assert_eq!(titles().len(), 4);
+        notifier.take_in(snap(calls, json!([]))).await;
+        assert_eq!(closes(), 4);
+
+        // With notifications off nothing is told.
+        notifier.set_enabled(false).await;
+        notifier.take_in(snap(calls, rings(1))).await;
+        assert_eq!(titles().len(), 4);
+    });
+}
+
+#[test]
 fn a_name_in_a_sentence_runs_its_own_way_and_ends_where_it_ends() {
     assert_eq!(name_in_words("Ana 🎉"), "Ana 🎉");
     assert_eq!(name_in_words("דוד"), "\u{2068}דוד\u{2069}");

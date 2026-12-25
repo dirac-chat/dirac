@@ -1,5 +1,5 @@
 import type { AppBackend } from '../../../state/backend';
-import { isCanceled, isClaimed, pageSlot } from '../addAccountAttempt';
+import { LISTING_PATIENCE_MS, isCanceled, isClaimed, pageSlot } from '../addAccountAttempt';
 
 let pending: Promise<string> | undefined;
 /** The account `pending` resolved to, once it did. */
@@ -55,6 +55,38 @@ export const pendingAccountUsed = () => {
 /** The slot of a blank login's account key (`pending:<slot>`). */
 const pendingSlot = (account: string): string | undefined =>
   account.startsWith('pending:') ? account.slice('pending:'.length) : undefined;
+
+/**
+ * Waits until the account list names the slot of the blank login `account`,
+ * as itself or as who signed in there. The list tells of a login just begun
+ * a moment after the backend answered with it, which a password manager can
+ * be faster than.
+ */
+export const untilListed = (
+  backend: AppBackend,
+  account: string,
+  ms = LISTING_PATIENCE_MS
+): Promise<void> =>
+  new Promise((resolve) => {
+    const slot = pendingSlot(account);
+    const listed = () =>
+      backend.accounts.all().some((one) => one.account === account || one.slot === slot);
+    if (listed()) {
+      resolve();
+      return;
+    }
+    let over: ReturnType<typeof setTimeout> | undefined;
+    let stop = (): void => undefined;
+    const done = () => {
+      clearTimeout(over);
+      stop();
+      resolve();
+    };
+    over = setTimeout(done, ms);
+    stop = backend.accounts.subscribe(() => {
+      if (listed()) done();
+    });
+  });
 
 /**
  * Whether a single sign-on that came back was started for a login that

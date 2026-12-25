@@ -323,6 +323,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
             {loginState.error.errcode === LoginError.UnsupportedServer && (
               <FieldError message="This homeserver doesn’t support simplified sliding sync, which Dirac needs to sign you in." />
             )}
+            {loginState.error.errcode === LoginError.Expired && (
+              <FieldError message={loginState.error.detail ?? unknownFailureMessage(undefined)} />
+            )}
             {loginState.error.errcode === LoginError.Unknown && (
               <FieldError message={unknownFailureMessage(loginState.error.detail)} />
             )}

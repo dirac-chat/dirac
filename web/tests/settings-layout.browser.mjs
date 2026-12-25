@@ -2,6 +2,7 @@
 // mock backend: at the widths where the layout is another one, the rail, the
 // list and the page keep their place, their content and how far they were
 // scrolled while the settings stand over them, and every way out leads back.
+// In a window with little height every entry of their menu can be reached.
 //
 // SETTINGS_LAYOUT_SHOTS is a directory to leave pictures in.
 import assert from 'node:assert/strict';
@@ -230,6 +231,35 @@ await mainViewSuite((check) => {
         await view.sees(view.title, `${way}: the room is in front`);
       }
     })
+  );
+
+  // Phones on their side: in layers, and wide enough for the columns.
+  [667, 844].forEach((width) =>
+    check(
+      `all of the menu in a low window, ${width} px`,
+      { at: '/home/', ...sized(width, 375) },
+      async (view) => {
+        const { page } = view;
+        const settings = page.getByTestId('settings');
+        await view.row('Harbor Plans').waitFor({ state: 'attached' });
+        await view.button('Settings').click();
+        const menu = settings.getByRole('navigation', { name: 'Settings' });
+        await menu.waitFor();
+        await page.waitForTimeout(400);
+        const last = menu.getByRole('button').last();
+        // Whether a finger or the pointer meets the last entry where it stands.
+        const met = () =>
+          last.evaluate((entry) => {
+            const { x, y, width: across, height } = entry.getBoundingClientRect();
+            return entry.contains(document.elementFromPoint(x + across / 2, y + height / 2));
+          });
+        assert.equal(await met(), false, 'the menu is higher than the window');
+        await menu.hover({ position: { x: 60, y: 100 } });
+        await page.mouse.wheel(0, 2_000);
+        await eventually(met, true, 'its last entry is in reach');
+        await picture(view, `${width}-low-menu`);
+      }
+    )
   );
 
   check('kept open while the window changes its width', { at, ...sized(1280) }, async (view) => {

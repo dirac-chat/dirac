@@ -116,6 +116,7 @@ const NATIVE_STREAMS: &[&str] = &[
     "notifications",
     "verification",
     "session",
+    "incomingCalls",
     "readElsewhere",
 ];
 
@@ -157,6 +158,16 @@ impl Key {
             | Key::Invites { account }
             | Key::SignIn { account }
             | Key::Call { account, .. } => account,
+        }
+    }
+
+    /// The room its tap opens, when it stands for one.
+    pub fn room(&self) -> Option<&str> {
+        match self {
+            Key::Room { room_id, .. } => Some(room_id),
+            // As `call_of` writes it: the caller's ID starts with an `@`.
+            Key::Call { call, .. } => call.split_once("|@").map(|(room, _)| room),
+            Key::Invites { .. } | Key::SignIn { .. } => None,
         }
     }
 }
@@ -294,9 +305,12 @@ pub enum Shown {
     /// A call rings the account.
     Call {
         account: String,
+        account_label: Option<String>,
         ring: RingRef,
         /// Who calls, and where, as the page names them.
         title: String,
+        /// When it stops ringing, in milliseconds since the epoch.
+        expires_at: u64,
     },
     /// The notification Settings shows when asked to test.
     Test,
@@ -622,8 +636,7 @@ struct AccountKnown {
     sign_in_shown: Option<String>,
     /// The last one that ended, whose notification was taken down.
     sign_in_ended: Option<String>,
-    /// The calls that ring the account, as the backend said last (the
-    /// desktop app).
+    /// The calls that ring the account, as the backend said last.
     rings: Vec<IncomingCall>,
     /// The rings shown in this run that have not gone.
     rings_shown: Vec<RingRef>,
@@ -1127,12 +1140,13 @@ pub fn name_in_words(name: &str) -> String {
 
 /// The name of who sent the message, or the local part of their ID.
 pub fn sender_name(notification: &Notification) -> String {
-    notification
-        .sender_name
-        .as_deref()
-        .filter(|name| !name.trim().is_empty())
+    name_or_id(notification.sender_name.as_deref(), &notification.sender)
+}
+
+fn name_or_id(name: Option<&str>, user_id: &str) -> String {
+    name.filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| {
-            let id = notification.sender.trim_start_matches('@');
+            let id = user_id.trim_start_matches('@');
             id.split(':').next().unwrap_or_default()
         })
         .to_owned()
@@ -2219,8 +2233,8 @@ impl Notifier {
     }
 
     /// The calls that ring the account changed: the notification of one that
-    /// rings no more goes.
-    async fn incoming_calls(&self, account: &str, data: Option<Value>) {
+    /// rings no more goes, and a new one is told (Android).
+    async fn incoming_calls(self: &Arc<Self>, account: &str, data: Option<Value>) {
         let Some(Ok(rings)) = data.map(serde_json::from_value::<Vec<IncomingCall>>) else {
             return;
         };
@@ -2242,6 +2256,70 @@ impl Notifier {
             known.rings_shown.iter().filter(rings).cloned().collect()
         };
         self.rings_over(account, over).await;
+        if self.trigger == Trigger::Native {
+            self.tell_rings(account).await;
+        }
+    }
+
+    /// Shows the calls that ring `account`, unless the app is in front: the
+    /// page shows them there. Each once, however often it is told of. Called
+    /// in the notifier's turn.
+    async fn tell_rings(self: &Arc<Self>, account: &str) {
+        if self.output.in_front() || self.may_show(account).is_err() {
+            return;
+        }
+        let now = now_ms();
+        let new: Vec<IncomingCall> = {
+            let state = self.state.lock().unwrap();
+            let Some(known) = state.accounts.get(account) else {
+                return;
+            };
+            let told = |ring: &IncomingCall| known.rings_shown.iter().any(|one| is_ring(ring, one));
+            known
+                .rings
+                .iter()
+                .filter(|ring| ring.expires_ts > now && !told(ring))
+                .cloned()
+                .collect()
+        };
+        for ring in new {
+            let title = name_or_id(ring.sender_name.as_deref(), &ring.sender);
+            let ends = ring.expires_ts;
+            let named = RingRef {
+                room_id: ring.room_id,
+                caller: ring.sender,
+                caller_device: ring.caller_device,
+                generation: ring.generation,
+                notification: ring.notification,
+            };
+            if let Err(error) = self.show_ring(account, &named, &title, ends).await {
+                tracing::warn!("a call was not told: {error}");
+            }
+        }
+    }
+
+    /// The app came on screen, where the page shows what rings, or left it
+    /// (Android). Whether the system counts it as in front, which follows a
+    /// little later: until then this is to be asked again, as what rings
+    /// meanwhile goes by that.
+    pub async fn app_moved(self: &Arc<Self>, on_screen: bool) -> bool {
+        let _turn = self.turn.lock().await;
+        let in_front = self.output.in_front();
+        let shown: Vec<(String, Vec<RingRef>)> = {
+            let state = self.state.lock().unwrap();
+            let accounts = state.accounts.iter();
+            accounts
+                .map(|(account, known)| (account.clone(), known.rings_shown.clone()))
+                .collect()
+        };
+        for (account, rings) in shown {
+            if on_screen {
+                self.rings_over(&account, rings).await;
+            } else {
+                self.tell_rings(&account).await;
+            }
+        }
+        in_front
     }
 
     /// Takes down the notifications of `over`. Called in the notifier's
@@ -2288,15 +2366,27 @@ impl Notifier {
             .ok_or_else(none)?;
         let _turn = self.turn.lock().await;
         self.may_show(account)?;
-        let settings = self.settings();
         // Looked up again in its turn: it may have ended meanwhile.
         let ends = ends().ok_or_else(none)?;
+        self.show_ring(account, ring, title, ends).await
+    }
+
+    /// Shows a ring until `ends`. Called in the notifier's turn.
+    async fn show_ring(
+        self: &Arc<Self>,
+        account: &str,
+        ring: &RingRef,
+        title: &str,
+        ends: u64,
+    ) -> Result<(), String> {
         let shown = Shown::Call {
             account: account.to_owned(),
+            account_label: account_label(&self.state.lock().unwrap(), account),
             ring: ring.clone(),
             title: title.to_owned(),
+            expires_at: ends,
         };
-        self.output.show(&shown, settings).await?;
+        self.output.show(&shown, self.settings()).await?;
         if let Some(known) = self.state.lock().unwrap().accounts.get_mut(account) {
             // A newer ring of the call has taken its place.
             known

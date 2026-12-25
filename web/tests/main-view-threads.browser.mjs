@@ -110,6 +110,33 @@ await mainViewSuite((check) => {
     assert.equal(await view.message('Pine then').count(), 0, 'the answer is not in the room');
   });
 
+  check(
+    'where little is left above a keyboard, a thread needs no room header',
+    { at },
+    async (view) => {
+      const { page } = view;
+      await withThreads(view);
+      await thread(view, '$order').getByRole('button').first().click();
+      await header(view).waitFor();
+      // As `utils/pageStaysPut.ts` says it on an iPhone on its side.
+      const short = (on) =>
+        page.evaluate((mark) => document.documentElement.toggleAttribute('data-short', mark), on);
+      await short(true);
+      await view.title.waitFor({ state: 'hidden' });
+      assert.equal(await header(view).isVisible(), true, 'the header with the way back stays');
+      await short(false);
+      await view.title.waitFor();
+      // What brought the keyboard may be the search field in the room's header.
+      const search = page.getByLabel('Search messages', { exact: true });
+      await search.click();
+      await short(true);
+      await page.waitForTimeout(100);
+      assert.equal(await search.isVisible(), true, 'the search field stays');
+      await page.keyboard.type('oak');
+      assert.equal(await search.inputValue(), 'oak', 'and is typed into');
+    }
+  );
+
   check('Back leads from a thread to where one was', { at }, async (view) => {
     const { page } = view;
     await withThreads(view);

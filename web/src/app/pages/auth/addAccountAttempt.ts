@@ -58,7 +58,7 @@ type Claims = Record<string, Claim>;
 /** How long a canceled attempt's blank slot is left before it is removed: past every wait for a sign-in (a sign-on in the system's browser waits five minutes). */
 const CANCELED_PATIENCE_MS = 6 * 60_000;
 /** How long the account list may take to name a login that was just begun. */
-const LISTING_PATIENCE_MS = 10_000;
+export const LISTING_PATIENCE_MS = 10_000;
 /** How long an open attempt's claim is kept when its tab went away without a word. */
 const OPEN_PATIENCE_MS = 24 * 60 * 60_000;
 
@@ -421,7 +421,9 @@ export const settleClaims = (backend: AppBackend): void => {
     const slot = key.slice('pending:'.length);
     const summary = backend.accounts.all().find((each) => each.slot === slot);
     if (!summary) {
-      if (!claim.page || now - claim.at > LISTING_PATIENCE_MS) writeClaim(key, undefined);
+      // One just begun may not be listed yet.
+      const mayCome = claim.page || claim.state === 'open';
+      if (!mayCome || now - claim.at > LISTING_PATIENCE_MS) writeClaim(key, undefined);
       return;
     }
     if (claim.state === 'blank') {

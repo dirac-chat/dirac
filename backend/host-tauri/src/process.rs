@@ -148,6 +148,19 @@ pub(crate) fn set_on_screen(on: bool) {
             } else {
                 process.went_away();
             }
+            tauri::async_runtime::spawn(async move {
+                let Some(notifier) = crate::notifier::get() else {
+                    return;
+                };
+                // Android counts the app as in front a moment later than it
+                // is, and for a moment more once it left or while something
+                // lies over it (a permission prompt): until it agrees, or
+                // the app moved again.
+                while on_screen() == on && notifier.app_moved(on).await != on {
+                    let pause = if on { 200 } else { 1_000 };
+                    tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+                }
+            });
         }
         None => dirac_core::set_in_background(!on),
     }

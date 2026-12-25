@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Close, Forget, Settings, Shown, sender_name};
+use super::{Close, Forget, Settings, Shown, call_of, sender_name};
 
 // The helper's channels (`DiracNotifications.CHANNEL_*`).
 pub const CHANNEL_DIRECT: &str = "messages_direct";
@@ -12,6 +12,7 @@ pub const CHANNEL_ROOMS: &str = "messages_rooms";
 pub const CHANNEL_SILENT: &str = "messages_silent";
 pub const CHANNEL_INVITATIONS: &str = "invitations";
 pub const CHANNEL_SIGN_INS: &str = "sign_ins";
+pub const CHANNEL_CALLS: &str = "calls";
 
 /// The channel a notification goes to: its sound and how it interrupts are
 /// the channel's, which the user tunes in the system's settings.
@@ -37,7 +38,10 @@ pub fn channel(shown: &Shown, settings: Settings) -> &'static str {
         Shown::Invites { .. } if settings.sound => CHANNEL_INVITATIONS,
         Shown::Invites { .. } => CHANNEL_SILENT,
         Shown::SignIn { .. } if settings.sound => CHANNEL_SIGN_INS,
-        Shown::SignIn { .. } | Shown::Call { .. } => CHANNEL_SILENT,
+        Shown::SignIn { .. } => CHANNEL_SILENT,
+        // The channel for calls rings; without sounds a call is only shown.
+        Shown::Call { .. } if settings.sound => CHANNEL_CALLS,
+        Shown::Call { .. } => CHANNEL_SILENT,
         Shown::Test if settings.sound => CHANNEL_DIRECT,
         Shown::Test => CHANNEL_SILENT,
     }
@@ -117,8 +121,23 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
             }
             json
         }
-        // Only the desktop app shows these.
-        Shown::Call { title, .. } => json!({ "kind": "call", "title": title, "channel": channel }),
+        Shown::Call {
+            account,
+            account_label,
+            ring,
+            title,
+            expires_at,
+        } => json!({
+            "kind": "call",
+            "account": account,
+            "accountLabel": account_label,
+            "roomId": ring.room_id,
+            "call": call_of(ring),
+            "title": title,
+            "text": "Incoming call",
+            "expiresAt": expires_at,
+            "channel": channel,
+        }),
         Shown::Test => json!({ "kind": "test", "channel": channel }),
     }
 }
