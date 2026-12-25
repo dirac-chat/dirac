@@ -640,7 +640,7 @@ const run = async (context, page) => {
       await homeB.click(PATIENCE);
       await recovery
         .getByTestId('clear-unfinished')
-        .getByText(/did not finish/)
+        .getByText(/couldn’t finish clearing the cache/)
         .waitFor(PATIENCE);
       await dismiss();
     } finally {
