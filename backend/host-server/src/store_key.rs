@@ -145,8 +145,8 @@ pub fn upgrade(data_dir: &Path, root: &Path, key: &StoreKey) -> Result<(), Strin
             Ok(())
         }
         Err(why) => Err(format!(
-            "could not bring the data in {} to this version's encryption: {why}. Nothing was \
-             lost, and the next start tries again",
+            "Couldn’t upgrade encryption for the data in {} ({why}). Nothing was lost. The \
+             server will try again the next time it starts.",
             data_dir.display()
         )),
     }

@@ -70,7 +70,7 @@ function AddServer({ onAdd, onCancel }: { onAdd: (server: string) => void; onCan
         />
       </label>
       <Act submit tone="Primary">
-        <span aria-live="polite">{refused ? 'Not a name' : 'Add'}</span>
+        <span aria-live="polite">{refused ? 'Invalid name' : 'Add'}</span>
       </Act>
       <Act onClick={onCancel}>Cancel</Act>
     </form>

@@ -83,7 +83,7 @@ impl Discovered {
 
 /// Said of a homeserver Dirac cannot sync with.
 pub(super) const NO_SLIDING_SYNC: &str =
-    "this homeserver does not offer simplified sliding sync, which Dirac requires";
+    "This homeserver doesn’t support simplified sliding sync, which Dirac needs to sign you in.";
 
 /// A session as it is stored between runs.
 #[derive(Clone, Serialize, Deserialize)]
@@ -247,8 +247,8 @@ fn unended_key(slot: &str) -> String {
 }
 
 /// Said to the user when a session a login made could not be signed out.
-const SESSION_LEFT: &str = "Dirac could not yet sign out the extra session this sign-in made on \
-     your homeserver; it tries again each time it starts.";
+const SESSION_LEFT: &str = "Dirac couldn’t sign out the extra session created by this sign-in. It \
+     may still appear in your device list.";
 
 /// Said to the user when what a failed login stored could not all be
 /// deleted: the slot shows the cleanup unfinished, with a way to finish it.
@@ -5979,7 +5979,10 @@ pub(super) mod tests {
             (first, second) => panic!("expected one login: {first:?} {second:?}"),
         };
         assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
-        assert!(refused.message.contains("Try signing in again"), "{refused:?}");
+        assert!(
+            refused.message.contains("Try signing in again"),
+            "{refused:?}"
+        );
         assert_eq!(logins.load(Ordering::SeqCst), 1);
         assert_eq!(logouts.load(Ordering::SeqCst), 0);
         assert_eq!(

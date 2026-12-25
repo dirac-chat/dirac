@@ -141,7 +141,7 @@ function DirectoryRow({ rule }: { rule?: Rule }) {
     return (
       <Row
         title={title}
-        note={visibility.error ? 'Your homeserver did not say whether it is.' : undefined}
+        note={visibility.error ? `Couldn’t check whether this ${what} is listed.` : undefined}
       >
         {!!visibility.error && (
           <Act

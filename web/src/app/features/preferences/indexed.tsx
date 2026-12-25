@@ -60,7 +60,7 @@ export const indexProblem = (unavailable: IndexUnavailable | undefined): string 
     case 'failed':
       return `Dirac couldn’t open the index. It’s still saved. ${again} Dirac to try again.`;
     case 'unreadable':
-      return `The index could not be read. ${again} Dirac to try again, or delete it.`;
+      return `Dirac couldn’t read the index. ${again} Dirac to try again. If this keeps happening, delete and rebuild the index in Settings → Storage.`;
     case 'newer':
       return 'A newer version of Dirac made this index. Update Dirac, or delete the index.';
     default:

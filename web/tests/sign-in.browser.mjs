@@ -93,7 +93,7 @@ await signInSuite((check) => {
       }
       await view
         .text(
-          'The homeserver "old.example" does not offer simplified sliding sync, which this app requires.'
+          'old.example doesn’t support simplified sliding sync, which Dirac needs to sign you in.'
         )
         .waitFor();
       await view.open('/login/none.example');

@@ -237,7 +237,7 @@ const CHECKS = {
     await add.click();
     await name.fill('not_a_name');
     await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: 'Not a name', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Invalid name', exact: true }).waitFor();
     await name.press('End');
     await name.pressSequentially('x');
     await at.main.getByRole('button', { name: 'Add', exact: true }).waitFor();

@@ -170,8 +170,8 @@ pub(crate) fn prepare(
     if root.join(ASIDE_RECORD).exists() {
         move_aside(root, &mut |_| Ok(())).map_err(|why| {
             Refusal::KeyLost(format!(
-                "Dirac couldn’t move the unreadable data to a separate folder. {why}. Your data is \
-                 in {}.",
+                "Dirac couldn’t finish moving the unreadable data to a separate folder ({why}). \
+                 Dirac’s data folder is {}.",
                 root.display()
             ))
         })?;
@@ -204,15 +204,17 @@ pub(crate) fn prepare(
                     .partition(|kept| kept.lasting.is_ok());
                 let found = lasting.into_iter().chain(passing).next();
                 let Some(Kept { key, lasting }) = found else {
-                    return Err(lost(format!(
-                        "{store} holds {} than the one the data on this device is encrypted \
-                         with",
-                        if entries > 1 {
-                            "other keys"
-                        } else {
-                            "another key"
-                        }
-                    )));
+                    return Err(lost(if entries > 1 {
+                        format!(
+                            "None of the keys in {store} match the one used to encrypt this \
+                             device’s data."
+                        )
+                    } else {
+                        format!(
+                            "The key in {store} doesn’t match the one used to encrypt this \
+                             device’s data."
+                        )
+                    }));
                 };
                 if let Err(why) = lasting {
                     keep_lasting(secrets, &key, &why);

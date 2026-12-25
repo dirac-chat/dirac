@@ -214,9 +214,7 @@ const run = async () => {
   await first.getByTestId('home-message-search').click();
   await first.locator('input[name="searchInput"]').waitFor(PATIENCE);
   const available = await first
-    .getByText(
-      /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
-    )
+    .getByText(/Dirac can’t store the search index for encrypted rooms in this window/)
     .waitFor({ timeout: 10_000 })
     .then(
       () => false,
@@ -485,7 +483,7 @@ const run = async () => {
   });
   await second
     .getByText(
-      'Encrypted search is unavailable in this window right now: Dirac could not start the search index. Your index is kept. Reload Dirac to try again.',
+      'Dirac couldn’t open the search index for encrypted rooms. It’s still saved. Reload Dirac to try again.',
       { exact: true }
     )
     .waitFor(PATIENCE);
@@ -538,12 +536,12 @@ const run = async () => {
       /^Dirac couldn’t read the search index for encrypted rooms\. Reload Dirac to try again\. If this keeps happening, delete and rebuild the index in Settings → Storage\./
     )
     .waitFor(PATIENCE);
-  assert.equal(await second.getByText(/Your index is kept/).count(), 0);
+  assert.equal(await second.getByText(/It’s still saved/).count(), 0);
   // It stays so: longer than a worker may go without a word.
   await second.waitForTimeout(13_000);
   await second.getByText(/^Dirac couldn’t read the search index for encrypted rooms\./).waitFor();
   await second.getByRole('button', { name: 'Open Storage Settings', exact: true }).click();
-  const unreadable = settingRow(second, 'index').getByText('The index could not be read.', {
+  const unreadable = settingRow(second, 'index').getByText('Dirac couldn’t read the index.', {
     exact: false,
   });
   await unreadable.waitFor(PATIENCE);

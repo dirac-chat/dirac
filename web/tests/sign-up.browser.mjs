@@ -308,7 +308,10 @@ await signInSuite((check) => {
         'Too many attempts to register. Try again in 2 minutes.',
       ],
       [refusal('M_FORBIDDEN', 403, 'No'), 'This homeserver doesn’t allow new accounts.'],
-      [refusal('M_UNKNOWN', 400, 'What'), 'Failed to register. Invalid request.'],
+      [
+        refusal('M_UNKNOWN', 400, 'What'),
+        'Couldn’t create your account. The homeserver rejected the sign-up request.',
+      ],
       [{ code: 'network', message: 'No answer.' }, 'No answer.'],
     ];
     await fill(view);

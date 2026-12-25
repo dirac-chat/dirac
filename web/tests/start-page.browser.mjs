@@ -77,7 +77,7 @@ await mainViewSuite((check) => {
           'Garden Club | Bram Tenfold: Rain is due tonight | 08:30 AM | 2',
         ],
         [
-          'Lately',
+          'Recent',
           'Harbor Plans | You: See you at the pier | 11:00 AM | -',
           'Ada Quill | Hello Robin | Yesterday | -',
           'Trail Notes | Bram Tenfold: Trail note 260 | Yesterday | -',

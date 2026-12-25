@@ -290,7 +290,7 @@ export function DeviceList() {
       </Spot>
       {!!pages.error && (
         <Row
-          title="Couldn’t find out how to sign devices out on this homeserver."
+          title="Couldn’t find out how to sign devices out on this homeserver"
           note={reasonOf(pages.error)}
         >
           <Act icon={Icons.Reload} busy={pages.refreshing} onClick={() => pages.refetch()}>

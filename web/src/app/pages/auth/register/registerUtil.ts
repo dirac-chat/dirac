@@ -68,7 +68,7 @@ export const registerFailureMessage = (failure: RegisterFailure): string | undef
     case RegisterError.Forbidden:
       return 'This homeserver doesn’t allow new accounts.';
     case RegisterError.InvalidRequest:
-      return 'Failed to register. Invalid request.';
+      return 'Couldn’t create your account. The homeserver rejected the sign-up request.';
     case RegisterError.AlreadySignedIn:
       return alreadySignedInMessage(
         failure.message !== RegisterError.AlreadySignedIn ? failure.message : undefined

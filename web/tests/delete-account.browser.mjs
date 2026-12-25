@@ -904,8 +904,8 @@ const runProvider = async (page, context) => {
   const endedText = await ended.innerText();
   [
     `Dirac does not know whether ${deletedId} was deleted.`,
-    "You opened your account provider's page to delete it",
-    'Dirac cannot confirm a deletion made there.',
+    'You opened your provider’s website to delete this account',
+    'Dirac can’t confirm deletions made there.',
     'you may lose encrypted messages whose keys are only here',
   ].forEach((words) => assert.ok(endedText.includes(words), endedText));
   await shoot(page, 'provider-session-ended');

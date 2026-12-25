@@ -22,7 +22,15 @@ function LoadingSettings() {
   const prefetches = state?.settings.enabled ? 'On' : 'Off';
   return (
     <Section title="Loading" mark={<Mark kind="device" />}>
-      <Row s="autoLoad" below>
+      <Row
+        s="autoLoad"
+        note={
+          tellsWifi
+            ? '“On Wi-Fi” uses your phone’s data settings. If a hotspot counts toward your data limit, tap to load each picture or video.'
+            : undefined
+        }
+        below
+      >
         <Segments
           label="Load pictures and videos automatically"
           value={!tellsWifi && load === 'unmetered' ? 'always' : load}

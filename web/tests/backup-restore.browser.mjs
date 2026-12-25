@@ -305,9 +305,7 @@ const run = async () => {
   await second.getByTestId('home-message-search').click();
   await second.locator('input[name="searchInput"]').waitFor(PATIENCE);
   const available = await second
-    .getByText(
-      /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
-    )
+    .getByText(/Dirac can’t store the search index for encrypted rooms in this window/)
     .waitFor({ timeout: 10_000 })
     .then(
       () => false,

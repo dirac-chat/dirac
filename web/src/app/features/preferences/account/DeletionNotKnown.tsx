@@ -33,7 +33,7 @@ export function DeletionNotKnown({
       <Text size="H5">{`Dirac does not know whether ${who} was deleted.`}</Text>
       <Text size="T300">
         {page
-          ? `You opened your account provider's page to delete it, and ${SINCE[since]}. Dirac cannot confirm a deletion made there.`
+          ? `You opened your provider’s website to delete this account, and ${SINCE[since]}. Dirac can’t confirm deletions made there.`
           : `Dirac didn’t receive confirmation, and ${SINCE[since]}.`}
       </Text>
       <Text size="T300">

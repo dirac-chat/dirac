@@ -978,9 +978,12 @@ const run = async () => {
   await searchInput.fill('gauge');
   // A browser window without the private storage that the index of
   // encrypted rooms needs (Playwright's WebKit) says so instead of finding it.
-  const noEncryptedSearch = page.getByText('Encrypted search is unavailable in this window', {
-    exact: false,
-  });
+  const noEncryptedSearch = page.getByText(
+    'Dirac can’t store the search index for encrypted rooms',
+    {
+      exact: false,
+    }
+  );
   await eventually(async () => {
     await searchInput.press('Enter');
     return (await shows(listedIn(page, gauge))) || shows(noEncryptedSearch);

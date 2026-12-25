@@ -61,10 +61,9 @@ export function MediaAutoLoadPrompt() {
           <Text size="H4">When should pictures and videos load automatically?</Text>
         </Box>
         <Text size="T300" priority="300">
-          Images and videos in your chats download as soon as they scroll into view. On mobile data
-          — or a Wi-Fi hotspot your phone counts as mobile data — that can get through a lot of your
-          allowance. Pick Wi-Fi only to hold them back there and load each one with a tap instead.
-          You can change this anytime in Settings → Media.
+          Pictures and videos load as you scroll. Choose “Wi-Fi only” to save data. On connections
+          your phone counts toward a data limit, usually mobile data and some Wi-Fi hotspots, tap
+          each item to load it. You can change this in Settings → Media.
         </Text>
         <Box gap="200" justifyContent="End">
           <Button variant="Secondary" fill="Soft" radii="300" onClick={() => choose('always')}>

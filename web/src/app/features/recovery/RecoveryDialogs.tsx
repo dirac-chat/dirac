@@ -411,7 +411,7 @@ export function VerifyWithRecovery({
             <Text size="T300">
               {backupOff === undefined && (
                 <>
-                  Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
+                  Enter your <b>Recovery Key</b> or passphrase to verify this device.
                 </>
               )}
               {backupOff === true && (
@@ -614,7 +614,7 @@ function RecoveryKeyDisplay({
       )}
       <Text size="T300">
         Store the Recovery Key in a safe place.{' '}
-        {backupOff === undefined && 'You will need it to verify a new device.'}
+        {backupOff === undefined && 'You’ll need it to verify new devices.'}
         {backupOff === true &&
           'You’ll need it to verify new devices. Message backup is off, so the key alone may not restore older messages.'}
         {backupOff === false &&

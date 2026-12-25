@@ -78,7 +78,7 @@ export function Login() {
     return (
       <Box direction="Column" gap="400">
         <Text style={{ color: color.Critical.Main }}>
-          {`The homeserver "${server}" does not offer simplified sliding sync, which this app requires.`}
+          {`${server} doesn’t support simplified sliding sync, which Dirac needs to sign you in.`}
         </Text>
       </Box>
     );

@@ -106,7 +106,7 @@ function Rooms({ rooms }: { rooms: readonly RoomSummary[] }) {
           </div>
         )}
       </Group>
-      <Group name="Lately" rooms={lately} lineOf={lineOf} />
+      <Group name="Recent" rooms={lately} lineOf={lineOf} />
     </>
   );
 }

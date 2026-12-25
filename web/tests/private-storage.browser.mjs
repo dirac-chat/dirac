@@ -55,9 +55,7 @@ try {
   await openRoom();
   await page.getByTestId('home-message-search').click();
   await page
-    .getByText(
-      /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
-    )
+    .getByText(/Dirac can’t store the search index for encrypted rooms in this window/)
     .waitFor(patience);
   await logOut(page);
   await page.waitForURL(/#\/login\//, patience);

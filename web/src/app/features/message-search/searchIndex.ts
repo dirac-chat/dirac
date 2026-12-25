@@ -17,7 +17,7 @@ import type {
 } from '../../../backend/protocol.gen';
 
 export const ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON =
-  'Encrypted search is unavailable in this window because Dirac cannot access the private storage it needs to keep the search index. Try a regular browser window if you are browsing privately.';
+  'Dirac can’t store the search index for encrypted rooms in this window. If you’re browsing privately, try a regular window.';
 
 /**
  * The index could not be started here (`failed`): what is stored was not
@@ -26,7 +26,7 @@ export const ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON =
  * delete an index that the next try opens, so nothing here suggests one.
  */
 export const encryptedSearchFailedReason = (app: boolean): string =>
-  `Encrypted search is unavailable in this window right now: Dirac could not start the search index. Your index is kept. ${
+  `Dirac couldn’t open the search index for encrypted rooms. It’s still saved. ${
     app ? 'Restart' : 'Reload'
   } Dirac to try again.`;
 
@@ -41,7 +41,7 @@ export const encryptedSearchUnreadableReason = (app: boolean): string =>
   } Dirac to try again. If this keeps happening, delete and rebuild the index in Settings → Storage. You’ll need to choose which rooms to index again.`;
 
 export const ENCRYPTED_SEARCH_NEWER_REASON =
-  'The search index on this device was made by a newer version of Dirac, which this one cannot read. Update Dirac, or delete the index and make it again in Settings → Storage.';
+  'A newer version of Dirac created this search index. Update Dirac to keep it. If you delete and rebuild it in Settings → Storage, you’ll need to choose which rooms to index again.';
 
 /**
  * Why the index cannot be used, in words, for the states that last;
