@@ -306,7 +306,7 @@ export function QrSignInDialog({
       </>
     );
   } else if (mode === undefined) {
-    body = <Text size="T300">This device has no camera to scan a code with.</Text>;
+    body = <Text size="T300">No camera available to scan the code.</Text>;
   } else {
     body = (
       <>

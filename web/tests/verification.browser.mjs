@@ -284,7 +284,7 @@ const run = async () => {
 
   // The first device says who asks, and accepts. Both show the same seven
   // emoji.
-  await dialogOf(first).getByText('asks to be verified').waitFor(PATIENCE);
+  await dialogOf(first).getByText('is requesting verification').waitFor(PATIENCE);
   // Beside the account: a new sign-in to verify, and nothing about this one.
   await first.getByTestId('sign-in-request').waitFor({ state: 'attached', ...PATIENCE });
   assert.equal(await first.getByTestId('unverified-devices-tab').count(), 0);
@@ -465,7 +465,7 @@ const run = async () => {
     browserName === 'firefox' || browserName === 'webkit' ? 'null' : new URL(base).origin;
   assert.deepEqual(askers, [{ origin: site, referer: undefined, cookie: undefined }]);
   await second.goto(reopenAt);
-  await inPhase(second, 'requested').getByText('asks to be verified').waitFor(PATIENCE);
+  await inPhase(second, 'requested').getByText('is requesting verification').waitFor(PATIENCE);
   await assertFullPage(second);
   const told = () =>
     second.evaluate(() =>
@@ -684,7 +684,7 @@ const run = async () => {
     await letGo(2);
     await cameraMode('fail');
     await scan.click();
-    await dialogOf(fifth).getByText('may not use the camera').waitFor(PATIENCE);
+    await dialogOf(fifth).getByText('Camera access is blocked').waitFor(PATIENCE);
     await letGo(3);
     await cameraMode('pass');
     await closeScanner();

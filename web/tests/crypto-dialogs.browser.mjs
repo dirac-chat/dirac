@@ -831,7 +831,7 @@ try {
   await pendingRole.evaluate(() =>
     window.cryptoDialogs.session({ verified: true, verificationError: false })
   );
-  await pendingRole.getByText('asks to be verified.', { exact: false }).waitFor(PATIENCE);
+  await pendingRole.getByText('is requesting verification.', { exact: false }).waitFor(PATIENCE);
   assert.ok(await pendingRole.getByRole('button', { name: 'Accept', exact: true }).isEnabled());
   await closeChecked(pendingRole);
 

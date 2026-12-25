@@ -31,8 +31,8 @@ export const stillDue = (action: Action, phase: Verification['phase']): boolean 
  */
 export const deviceOnlyAdvice = (reason: DeviceOnly | undefined): string =>
   reason === 'noUserSigningKey'
-    ? 'This device has to be verified first, with another of your devices or your Recovery Key, before it can vouch for other users. Then verify them again.'
-    : "Your account's signature on their identity could not be found afterwards. Their identity may have changed during the verification: verify them again.";
+    ? 'Verify this device with another verified device or your Recovery Key. Then try verifying the person again.'
+    : 'Dirac couldn’t find your account’s signature on their identity. Their identity may have changed during verification. Verify them again.';
 
 /**
  * What a verification with another user verified when the account does not
@@ -41,8 +41,8 @@ export const deviceOnlyAdvice = (reason: DeviceOnly | undefined): string =>
  */
 export const notVouchedSummary = (other: string, deviceVerified: boolean | undefined): string =>
   deviceVerified
-    ? `The device of ${other} is verified, but your account does not vouch for ${other}.`
-    : `${other} is not verified: your account does not vouch for ${other}.`;
+    ? `You verified ${other}’s device. Their identity is still unverified.`
+    : `Dirac couldn’t verify ${other}’s identity.`;
 
 /** The backend refused the code because this device is not verified itself. */
 export const scannerUnverified = (error: unknown): boolean =>
@@ -53,7 +53,7 @@ export const scanFailureText = (error: unknown): string => {
   // The backend's words say what to do instead.
   if (error instanceof BackendError && scannerUnverified(error)) return error.message;
   return error instanceof BackendError && error.code === 'bad_request'
-    ? 'That is not the code of this verification.'
+    ? 'That code belongs to a different verification request.'
     : 'The code could not be used. Try again, or compare emoji instead.';
 };
 

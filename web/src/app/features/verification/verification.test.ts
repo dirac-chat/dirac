@@ -12,7 +12,7 @@ test('a scan refused because this device is unverified says so in the words of t
 test('any other failed scan can be tried again', () => {
   const other = new BackendError({ code: 'bad_request', message: 'keys' });
   assert.equal(scannerUnverified(other), false);
-  assert.equal(scanFailureText(other), 'That is not the code of this verification.');
+  assert.equal(scanFailureText(other), 'That code belongs to a different verification request.');
   [new BackendError({ code: 'internal', message: 'store' }), new Error('x')].forEach((error) => {
     assert.equal(scannerUnverified(error), false);
     assert.match(scanFailureText(error), /Try again/);

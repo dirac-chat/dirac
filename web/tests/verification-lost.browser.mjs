@@ -191,7 +191,7 @@ const run = async () => {
     await Promise.all(
       [first, other].map((page) =>
         inPhase(page, 'cancelled')
-          .getByText('The homeserver did not take a message of this verification.')
+          .getByText('Your homeserver didn’t accept a verification message.')
           .waitFor({ timeout: 30_000 })
       )
     );

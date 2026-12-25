@@ -712,7 +712,7 @@ impl Active {
         let unchecked = || {
             BackendError::new(
                 ErrorCode::NotFound,
-                "This Recovery Key opened recovery, but this device's verification could not be checked. Try again.",
+                "The Recovery Key worked, but Dirac couldn’t check whether this device is verified. Try again.",
             )
         };
         if self.ask_own_keys().await.is_none() {
@@ -730,7 +730,7 @@ impl Active {
             Some(false) if signed => {
                 return Err(BackendError::new(
                     ErrorCode::NotFound,
-                    "This Recovery Key opened recovery, but it could not verify this device. Use another device to verify it.",
+                    "The Recovery Key worked, but this device is still unverified. Verify it from another device.",
                 ));
             }
             Some(false)
@@ -741,13 +741,13 @@ impl Active {
             {
                 return Err(BackendError::new(
                     ErrorCode::NotFound,
-                    "This Recovery Key opened recovery, but this device could not be signed with it. Try again.",
+                    "The Recovery Key worked, but Dirac couldn’t sign this device’s keys. Try again.",
                 ));
             }
             Some(false) => {
                 return Err(BackendError::new(
                     ErrorCode::NotFound,
-                    "This Recovery Key opened recovery, but it could not verify this device. Use another device to verify it.",
+                    "The Recovery Key worked, but this device is still unverified. Verify it from another device.",
                 ));
             }
             None => return Err(unchecked()),

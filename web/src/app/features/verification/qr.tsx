@@ -168,7 +168,9 @@ export function QrScanner({ onScan, instead }: QrScannerProps) {
       <Text size="T200" style={{ color: color.Critical.Main }}>
         <b>
           {failure === 'refused'
-            ? `Dirac may not use the camera. Allow it${instead ? `, or ${instead} instead` : ''}.`
+            ? `Camera access is blocked. Allow access ${
+                instead ? `or ${instead}` : 'to scan the code'
+              }.`
             : `The camera could not be opened.${instead ? ` You can ${instead} instead.` : ''}`}
         </b>
       </Text>

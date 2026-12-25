@@ -2341,7 +2341,7 @@ fn cancel_reason(code: &CancelCode) -> Option<&'static str> {
     Some(match code {
         CancelCode::Timeout => "It took too long.",
         CancelCode::MismatchedSas => "The emoji or numbers did not match.",
-        CancelCode::UnknownMethod => "The two devices have no way of verifying in common.",
+        CancelCode::UnknownMethod => "These devices have no verification method in common.",
         CancelCode::UserMismatch => "The verification came from someone other than expected.",
         CancelCode::InvalidMessage
         | CancelCode::UnexpectedMessage
@@ -2349,11 +2349,11 @@ fn cancel_reason(code: &CancelCode) -> Option<&'static str> {
             "One device did not understand what the other sent. Try again."
         }
         CancelCode::MismatchedCommitment => {
-            "What one device sent did not match what it announced. Try again, and if it \
-             happens again, do not trust that device."
+            "The verification data didn’t match what was expected. Try again. If it happens \
+             again, don’t trust the other device."
         }
         code if code.as_str() == NOT_TAKEN => {
-            "The homeserver did not take a message of this verification."
+            "Your homeserver didn’t accept a verification message."
         }
         // The SDK's code for a result one side could not save.
         code if code.as_str() == "chat.dirac.store_failed" => {
@@ -2735,9 +2735,9 @@ impl Active {
                 {
                     return Err(BackendError::new(
                         ErrorCode::Conflict,
-                        "This device cannot use that code, because it is not verified yet \
-                         itself. Compare emoji instead. If this device is still not verified \
-                         after that, enter your Recovery Key on it.",
+                        "This device isn’t verified yet, so it can’t use this code. Compare \
+                         emoji instead. If that doesn’t verify this device, enter your Recovery \
+                         Key here.",
                     ));
                 }
                 Err(matrix_sdk::Error::QrCodeScanError(error)) => {
@@ -4181,7 +4181,7 @@ mod tests {
             sleep(Duration::from_millis(500)).await;
         }
         assert!(ended());
-        let said = "The homeserver did not take a message of this verification.";
+        let said = "Your homeserver didn’t accept a verification message.";
         for side in [&a, &b] {
             assert_eq!(side.shown().cancel_reason.as_deref(), Some(said));
         }
@@ -4262,7 +4262,7 @@ mod tests {
                     .all(|side| side.shown().phase == VerificationPhase::Cancelled)
             })
             .await;
-        let said = "The homeserver did not take a message of this verification.";
+        let said = "Your homeserver didn’t accept a verification message.";
         assert_eq!(a.shown().cancel_reason.as_deref(), Some(said));
         assert!(!b.shown().cancelled_here);
     }

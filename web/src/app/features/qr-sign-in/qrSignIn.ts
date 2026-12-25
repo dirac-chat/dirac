@@ -32,7 +32,7 @@ const FAILURES: Record<
   Exclude<QrLoginFailure, 'cancelled' | 'other'>,
   string | Record<QrSide, string>
 > = {
-  expired: 'This was not finished in time. Start again.',
+  expired: 'Sign-in timed out. Start again.',
   stopped: 'This took too long, or the other device ended it. Start again.',
   declined: 'The new device was not approved.',
   wrongCheckCode: 'That is not the number your other device shows. Start again.',

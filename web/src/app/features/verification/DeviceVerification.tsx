@@ -488,8 +488,8 @@ export function AccountVerification({ named }: { named: boolean }) {
               (checkingRole && verificationCheckDescription(session?.verificationError)) ||
               (verifiedHere && (
                 <>
-                  <b>{other}</b> asks to be verified. Accept only if it is you who is logging in
-                  there right now.
+                  <b>{other}</b> is requesting verification. Accept only if you’re signing in on
+                  that device now.
                 </>
               )) || (
                 <>
@@ -513,14 +513,14 @@ export function AccountVerification({ named }: { named: boolean }) {
           <Text size="T300">
             {otherUser ? (
               <>
-                <b>{other}</b> is asked in your direct chat with them, and can accept in Dirac or
-                another Matrix app.
+                <b>{other}</b> can accept your request in your direct chat, in Dirac or another
+                Matrix app.
               </>
             ) : (
               (checkingRole && verificationCheckDescription(session?.verificationError)) ||
               (verifiedHere &&
                 'Accept the request on your other device, in Dirac or another Matrix app.') ||
-              'Open Dirac, or another Matrix app, on a device of yours that is verified, and accept the request there.'
+              'Accept the request in Dirac or another Matrix app on a verified device of yours.'
             )}
           </Text>
           {waiting(otherUser ? `Waiting for ${other}...` : 'Waiting for your other device...')}
@@ -726,8 +726,9 @@ export function AccountVerification({ named }: { named: boolean }) {
               : 'The keys of the other device did not match the ones in the code, so the verification was stopped.'}
           </Text>
           <Text size="T300">
-            Someone may be standing between you. Do not trust{' '}
-            {otherUser ? 'this user' : 'that device'} until you know why, and try again in person.
+            Someone may be intercepting the verification. Don’t trust{' '}
+            {otherUser ? 'this user' : 'that device'} until you know why the keys differ. Try again
+            in person.
           </Text>
           <Actions>
             <Button variant="Secondary" fill="Soft" onClick={dismiss}>
@@ -768,8 +769,8 @@ export function AccountVerification({ named }: { named: boolean }) {
           <Text size="T300" data-testid="verification-expired">
             <b>{other}</b>{' '}
             {verifiedHere
-              ? 'asked to be verified, but the request ran out before you answered. If that was you, verify it now.'
-              : 'asked to verify this device, but the request ran out before you answered.'}
+              ? 'asked to be verified, but the request expired before you answered. If that was you, verify it now.'
+              : 'asked to verify this device, but the request expired before you answered.'}
           </Text>
           <Actions>
             <Button
