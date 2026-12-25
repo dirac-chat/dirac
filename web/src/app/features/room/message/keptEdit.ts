@@ -15,7 +15,7 @@ import { isSignInRetired } from '../../../state/signIns';
 import { onUpdateReload } from '../../../state/updateCarry';
 import { pageMayEndUnheard } from '../../../host/ways';
 import { usePushNotice } from '../../../hooks/useNotice';
-import { editedTextOf, getMessageEdit } from './messageEdit';
+import { editedTextOf, getMessageEdit, getMessageEditInitialValue } from './messageEdit';
 
 /** How long after the last key an edit is written down where the page may end unheard. */
 const LIVE_EDIT_MS = 100;
@@ -253,7 +253,10 @@ export const useKeptEdit = ({
     if (now === before) return;
     latest.current.before = now;
     if (ended.current || !edited.eventId) return;
-    const says = (text: Descendant[]) => !changesMessage(account, edited, text, markdown);
+    // No words change no message, but they say the same only as one without any.
+    const wordless = !getMessageEditInitialValue(edited, markdown).some(saysSomething);
+    const says = (text: Descendant[]) =>
+      !changesMessage(account, edited, text, markdown) && (wordless || text.some(saysSomething));
     if (says(editor.children) || (sent.current && says(sent.current))) return;
     pushNotice(CHANGED_MEANWHILE);
     onChangedElsewhere();
@@ -312,10 +315,9 @@ export const useKeptEdit = ({
         return;
       }
       saving.current = undefined;
-      if (failed) {
-        sent.current = undefined;
-        compare();
-      } else if (latest.current.item) latest.current.before = editedTextOf(latest.current.item);
+      // One that failed may have been taken all the same, its answer lost: `sent` stays.
+      if (failed) compare();
+      else if (latest.current.item) latest.current.before = editedTextOf(latest.current.item);
     };
   }, [held, keep, compare]);
 

@@ -473,15 +473,33 @@ mainViewSuite((check) => {
     await eventually(async () => (await view.asked('event.raw')).length, 1);
     await changeElsewhere(view, 'See you at the lighthouse', mentions);
     await told(view).waitFor();
+    // One can write on at once, though the answer is still to come.
+    await editorOf(view).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' sharp');
+    await editing(view, `${PIER} at two sharp`);
     await view.world('release', 'event.raw');
     await page.waitForTimeout(400);
     assert.deepEqual(await edits(view), []);
-    await editing(view, `${PIER} at two`);
+    await editing(view, `${PIER} at two sharp`);
     assert.equal(await page.getByText('Failed to save edit').count(), 0);
     // Pressed again, knowing of it, it is saved.
     await editorOf(view).click();
     await page.keyboard.press('Enter');
-    await eventually(() => edits(view), [['$pier', `${PIER} at two`]]);
+    await eventually(() => edits(view), [['$pier', `${PIER} at two sharp`]]);
+  });
+
+  check('and where the box was emptied to write it anew', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+    await eventually(() => wordsIn(editorOf(view)), '');
+    await changeElsewhere(view, 'See you at the lighthouse');
+    await told(view).waitFor();
+    await page.keyboard.type('Meet me at two');
+    await editing(view, 'Meet me at two');
   });
 
   check('on a phone it is told of in the same words', { at, phone: true }, async (view) => {
