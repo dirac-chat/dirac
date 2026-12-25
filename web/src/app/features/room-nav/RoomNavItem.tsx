@@ -423,6 +423,8 @@ function RoomNavRow({
   // there the list lies over the open room, and its row is the way back to it.
   const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
     if (screenSize === ScreenSize.Mobile) return;
+    // A double click means the one thing it is made on: its first press opens the room.
+    if (evt.detail > 1) return;
     // Falls through to plain navigation; the call view then says why there
     // is no call instead of silently doing nothing.
     if (callsDisabled || webrtcMissing()) return;

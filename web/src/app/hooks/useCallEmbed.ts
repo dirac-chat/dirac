@@ -1,212 +1,99 @@
-import {
-  createContext,
-  RefObject,
-  useCallback,
-  useContext,
-  useEffect,
-  useSyncExternalStore,
-} from 'react';
+import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 import { useAtomValue } from 'jotai';
-import { CallEmbed, CallIdentity, ElementCallThemeKind } from '../plugins/call';
-import { ThemeKind, useTheme } from './useTheme';
-import { callAttemptAtom } from '../state/callEmbed';
-import { useResizeObserver } from './useResizeObserver';
-import { CallControlState } from '../plugins/call/CallControlState';
-import type { CallErrorReason } from '../plugins/call/CallTeardown';
-import { CallAttempt, CallRetry, getCallAttemptMessage } from '../plugins/call/CallRetry';
-import { CallPreferences } from '../state/callPreferences';
-import { reconnectParams, startParams } from '../plugins/call/startParams';
-import { areCallsDisabled } from '../utils/desktop';
-import type { BackendClient } from '../../backend/client';
 import type { RingRef } from '../../backend/protocol.gen';
+import { useAccount, useStreamLookup } from '../../backend/hooks';
+import { ReadFailuresContext } from '../features/room/NoticeToasts';
+import type { CallEmbed } from '../plugins/call/CallEmbed';
+import type { CallAttempt, CallRetry } from '../plugins/call/CallRetry';
+import type { CallErrorReason } from '../plugins/call/CallTeardown';
+import { startParams } from '../plugins/call/startParams';
+import { callAttemptAtom, callEmbedAtom } from '../state/callEmbed';
+import type { CallPreferences } from '../state/callPreferences';
+import { nameInWords } from '../utils/nameInWords';
 
-const CallEmbedContext = createContext<CallEmbed | undefined>(undefined);
-
-export const CallEmbedContextProvider = CallEmbedContext.Provider;
-
-export const useCallEmbed = (): CallEmbed | undefined => {
-  const callEmbed = useContext(CallEmbedContext);
-
-  return callEmbed;
-};
-
-const CallEmbedRefContext = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined);
-export const CallEmbedRefContextProvider = CallEmbedRefContext.Provider;
-export const useCallEmbedRef = (): RefObject<HTMLDivElement | null> => {
-  const ref = useContext(CallEmbedRefContext);
-  if (!ref) {
-    throw new Error('CallEmbedRef is not provided!');
-  }
-  return ref;
-};
-
+/** A call the user asked for, with all it takes to ask for it again. */
 export type CallStartParams = {
   room: { roomId: string };
+  /** In a direct chat a call that is started rings the other person. */
   dm: boolean;
-  /** Whether the room has a call going on already: the call joins it then. */
+  /** Others are in it already: it is joined rather than started. */
   ongoing: boolean;
+  /** How it begins; without it as the account last left the choice. */
   pref?: CallPreferences;
-  /**
-   * The ring the call answers, if it answers one: every attempt names it, so
-   * the backend refuses one once that call is over instead of joining
-   * whatever call the room has then.
-   */
+  /** The ring it answers, and the press of Answer it comes from. */
   answering?: RingRef;
-  /**
-   * The press of Answer this call comes from: its retries and reconnects
-   * carry it, and the backend lets only those start the call again after
-   * the ring stopped.
-   */
   launch?: string;
 };
 
 const CallRetryContext = createContext<CallRetry<CallStartParams> | undefined>(undefined);
 export const CallRetryContextProvider = CallRetryContext.Provider;
+
+/** Every call starts here, and is tried again here. */
 export const useCallRetry = (): CallRetry<CallStartParams> => {
-  const callRetry = useContext(CallRetryContext);
-  if (!callRetry) {
-    throw new Error('CallRetry is not provided!');
-  }
-  return callRetry;
+  const retry = useContext(CallRetryContext);
+  if (!retry) throw new Error('no calls above this component');
+  return retry;
 };
 
-/** Retry state of the call in `roomId` (or of any call without one). */
-export const useCallAttempt = (roomId?: string): CallAttempt | undefined => {
+/** The call of this window, in whichever room it is. */
+export const useCallEmbed = (): CallEmbed | undefined => useAtomValue(callEmbedAtom);
+
+/** How the tries to get into a room's call go, while that is the call of this window. */
+export const useCallAttempt = (roomId: string | undefined): CallAttempt | undefined => {
   const attempt = useAtomValue(callAttemptAtom);
-  return roomId === undefined || attempt?.roomId === roomId ? attempt : undefined;
+  return attempt && attempt.roomId === roomId ? attempt : undefined;
 };
 
-export const createCallEmbed = (
-  client: BackendClient,
-  identity: CallIdentity,
-  { room, dm, ongoing, pref, answering, launch }: CallStartParams,
-  themeKind: ElementCallThemeKind,
-  container: HTMLElement
-): CallEmbed => {
-  // Hard stop, not just hidden UI: with calls disabled the Element Call widget
-  // must never load, since its WebRTC traffic can reveal the real IP no matter
-  // what proxy is configured. Fail-closed: this also fires while the desktop
-  // settings are still loading, but the call UI gates on the same check, so
-  // reaching it then means something bypassed the UI.
-  if (areCallsDisabled()) {
-    throw new Error('Calls are turned off in Settings, under Desktop App.');
-  }
-
-  const controlState = pref && new CallControlState(pref.microphone, pref.video, pref.sound);
-  // Without preferences the embed starts with the camera off (CallEmbed's default state).
-  const intent = CallEmbed.getIntent(dm, ongoing, controlState?.video ?? false);
-
-  return new CallEmbed({
-    client,
-    identity,
-    roomId: room.roomId,
-    intent,
-    theme: themeKind,
-    container,
-    initialControlState: controlState,
-    answering,
-    launch,
-  });
-};
-
-export { reconnectParams };
-
-/** Starts a call in a room, or joins the one going on there. */
-export const useCallStart = (dm = false) => {
-  const callRetry = useCallRetry();
-
-  const startCall = useCallback(
-    (roomId: string, ongoing: boolean, pref?: CallPreferences, answering?: RingRef) => {
-      // The embed itself is created (and re-created on retries) by CallEmbedProvider.
-      callRetry.start(startParams(roomId, dm, ongoing, pref, answering));
-    },
-    [callRetry, dm]
-  );
-
-  return startCall;
-};
-
-const useCallEmbedState = <T>(embed: CallEmbed | undefined, read: (e: CallEmbed) => T, empty: T) =>
+/** Reads something of a call's frame that changes while it runs. */
+export const useCallState = <T extends string | boolean | undefined>(
+  embed: CallEmbed | undefined,
+  read: (embed: CallEmbed) => T
+): T | undefined =>
   useSyncExternalStore(
     useCallback(
-      (onChange: () => void) => embed?.onStateChange(onChange) ?? (() => undefined),
+      (listener: () => void) => embed?.onStateChange(listener) ?? (() => undefined),
       [embed]
     ),
-    () => (embed ? read(embed) : empty)
+    () => embed && read(embed)
   );
 
+export const useCallError = (embed: CallEmbed | undefined): CallErrorReason | undefined =>
+  useCallState(embed, ({ error }) => error);
+
+const TROUBLE = 'call';
+
 /**
- * Whether the call in this embed is joined, as the embed took the widget's
- * joins: a join it ignored after Hang Up, or passed on as a Reconnect, never
- * counts, and a replacement embed starts unjoined.
+ * Says at the foot of any page what became of a room's call, as `the call in
+ * Harbor Plans …`; without words it takes back what it said last.
  */
-export const useCallJoined = (embed?: CallEmbed): boolean =>
-  useCallEmbedState(embed, (e) => e.joined, false);
-
-/** Whether the user has left the call and EC is still leaving it before being torn down. */
-export const useCallLeaving = (embed?: CallEmbed): boolean =>
-  useCallEmbedState(embed, (e) => e.leaving, false);
-
-/** Whether EC connected (sent its MatrixRTC membership). */
-export const useCallConnected = (embed?: CallEmbed): boolean =>
-  useCallEmbedState(embed, (e) => e.connected, false);
-
-/** Why EC failed (it is then showing its own error page), if it did. */
-export const useCallError = (embed?: CallEmbed): CallErrorReason | undefined =>
-  useCallEmbedState(embed, (e) => e.error, undefined);
-
-/** What to tell the user when EC failed or is being retried, or undefined otherwise. */
-export const useCallErrorMessage = (embed?: CallEmbed): string | undefined => {
-  const error = useCallError(embed);
-  const attemptMessage = getCallAttemptMessage(useCallAttempt(embed?.roomId ?? ''));
-  if (attemptMessage) return attemptMessage;
-  if (error === 'timeout') return "Call couldn't connect";
-  if (error === 'failed' || error === 'permission') return embed?.errorTitle ?? 'Call failed';
-  return undefined;
+export const useCallTrouble = () => {
+  const report = useContext(ReadFailuresContext);
+  const roomOf = useStreamLookup('rooms', {}, useAccount());
+  return useCallback(
+    (roomId?: string, what?: string) => {
+      const name = roomId && roomOf(roomId)?.name;
+      report(
+        TROUBLE,
+        what ? { message: `The call${name ? ` in ${nameInWords(name)}` : ''} ${what}` } : undefined
+      );
+    },
+    [report, roomOf]
+  );
 };
+export const COULD_NOT_START = 'could not start. Try again in a moment.';
 
-export const useCallTeardown = (embed: CallEmbed, callback: () => void) => {
-  useEffect(() => embed.onTeardown(callback), [embed, callback]);
-};
-
-export const useCallThemeSync = (embed: CallEmbed) => {
-  const theme = useTheme();
-
-  useEffect(() => {
-    const name: ElementCallThemeKind = theme.kind === ThemeKind.Dark ? 'dark' : 'light';
-
-    embed.setTheme(name);
-  }, [theme.kind, embed]);
-};
-
-export const useCallEmbedPlacementSync = (
-  containerViewRef: RefObject<HTMLDivElement | null>
-): void => {
-  const callEmbedRef = useCallEmbedRef();
-
-  const syncCallEmbedPlacement = useCallback(() => {
-    const embedEl = callEmbedRef.current;
-    const container = containerViewRef.current;
-    if (!embedEl || !container) return;
-
-    // Where the container is in what the frame is placed in, past what lies
-    // between them.
-    let top = 0;
-    let left = 0;
-    let at: Element | null = container;
-    while (at instanceof HTMLElement && at !== embedEl.offsetParent) {
-      top += at.offsetTop;
-      left += at.offsetLeft;
-      at = at.offsetParent;
-    }
-    embedEl.style.top = `${top}px`;
-    embedEl.style.left = `${left}px`;
-    embedEl.style.width = `${container.clientWidth}px`;
-    embedEl.style.height = `${container.clientHeight}px`;
-  }, [callEmbedRef, containerViewRef]);
-
-  useResizeObserver(
-    syncCallEmbedPlacement,
-    useCallback(() => containerViewRef.current, [containerViewRef])
+/** Starts or joins the call of a room, for a direct chat (`dm`) as one that rings. */
+export const useCallStart = (dm = false) => {
+  const retry = useCallRetry();
+  const trouble = useCallTrouble();
+  return useCallback(
+    (roomId: string, ongoing: boolean, pref?: CallPreferences, answering?: RingRef) => {
+      try {
+        retry.start(startParams(roomId, dm, ongoing, pref, answering));
+      } catch {
+        trouble(roomId, COULD_NOT_START);
+      }
+    },
+    [retry, trouble, dm]
   );
 };

@@ -150,14 +150,14 @@ export class CallWorld {
   }
 
   /**
-   * Who is in a room's call, a device each: `@ada:example.org` or
-   * `@ada:example.org|PHONE`; `mine` when this very device is, from another
-   * window.
+   * Who is in a room's call, a device each: `@ada:example.org`,
+   * `@ada:example.org|PHONE`, or `@ada:example.org|PHONE|voice` for one that
+   * joined a voice call; `mine` when this very device is, from another window.
    */
   inCall(roomId: string, devices: string[], mine = false) {
     const members: CallMember[] = devices.map((device) => {
-      const [userId, deviceId = 'LAPTOP'] = device.split('|');
-      return { userId, deviceId, audioOnly: false };
+      const [userId, deviceId = 'LAPTOP', kind] = device.split('|');
+      return { userId, deviceId, audioOnly: kind === 'voice' };
     });
     const call = {
       participants: Array.from(new Set(members.map(({ userId }) => userId))),
