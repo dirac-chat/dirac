@@ -163,7 +163,7 @@ const run = async (context, page) => {
   // Find Rooms, from the bar over the room list or with Ctrl+K, finds rooms, spaces and
   // direct chats by name, narrows to one kind with a prefix, and opens what
   // is picked: a room of a space inside its space.
-  const finder = page.getByPlaceholder('Search in Room, DM, and Space names');
+  const finder = page.getByPlaceholder('Search rooms, direct chats and spaces by name');
   const found = (roomId) => page.locator(`[data-focus-index][data-room-id="${roomId}"]`);
   // A room in two spaces is listed under, and opens in, the one that shares
   // its people (this account made both), not the one first by name: the

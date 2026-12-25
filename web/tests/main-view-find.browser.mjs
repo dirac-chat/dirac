@@ -26,7 +26,7 @@ class Finder {
   constructor(view) {
     this.view = view;
     this.page = view.page;
-    this.box = view.page.getByPlaceholder('Search in Room, DM, and Space names');
+    this.box = view.page.getByPlaceholder('Search rooms, direct chats and spaces by name');
     this.rows = view.page.locator('button[data-room-id]');
   }
 
@@ -415,12 +415,12 @@ await mainViewSuite((define) => {
   check('the shortcut opens nothing over another dialog', {}, async (find, view) => {
     const { page, over } = view;
     await view.button('Add a room').click();
-    await over.getByRole('button', { name: 'Join with Address' }).waitFor();
+    await over.getByRole('button', { name: 'Join with an address' }).waitFor();
     await page.keyboard.press('Control+k');
     await page.waitForTimeout(100);
     assert.equal(await find.box.count(), 0);
     await page.keyboard.press('Escape');
-    await over.getByRole('button', { name: 'Join with Address' }).waitFor({ state: 'detached' });
+    await over.getByRole('button', { name: 'Join with an address' }).waitFor({ state: 'detached' });
     await find.open();
   });
 

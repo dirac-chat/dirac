@@ -334,7 +334,7 @@ export function SearchContent({
   requestClose,
   onSelectRoom,
   header,
-  placeholder = 'Search in Room, DM, and Space names',
+  placeholder = 'Search rooms, direct chats and spaces by name',
 }: SearchContentProps) {
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const { navigateRoom, navigateSpace } = useRoomNavigate();

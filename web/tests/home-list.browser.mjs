@@ -149,7 +149,7 @@ try {
   await reveal(unreadChat);
   await row(unreadChat).and(page.locator('[data-highlight="true"]')).waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Home options' }).click();
-  await page.getByRole('button', { name: 'Mark People as Read' }).click();
+  await page.getByRole('button', { name: 'Mark Direct Chats as Read' }).click();
   await row(unreadChat).and(page.locator('[data-highlight="false"]')).waitFor(PATIENCE);
   await page.waitForTimeout(2000);
   await reveal(unreadRoom);

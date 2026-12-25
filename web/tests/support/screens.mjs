@@ -401,7 +401,7 @@ export const SCREENS = [
     },
   },
   { name: 'new-room-dialog', path: HOME, open: fromAddRoom('Create Room') },
-  { name: 'join-with-address', path: HOME, open: fromAddRoom('Join with Address') },
+  { name: 'join-with-address', path: HOME, open: fromAddRoom('Join with an address') },
   { name: 'new-space', path: '/create/' },
   {
     name: 'new-space-dialog',

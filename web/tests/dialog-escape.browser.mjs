@@ -131,7 +131,7 @@ try {
     },
     'Join with Address': async () => {
       await page.getByTestId('create-tab').first().click();
-      await page.getByText('Join with Address', { exact: true }).last().click();
+      await page.getByText('Join with an address', { exact: true }).last().click();
     },
     'Add Account': async () => page.getByTestId('add-account-tab').click(),
     'Space Settings': async () => {

@@ -151,7 +151,7 @@ function SpaceUpgraded({ spaceId, successor }: { spaceId: string; successor: str
         <Text size="T200">This space has been replaced and is no longer active.</Text>
         {state.status === AsyncStatus.Error && (
           <Text size="T200" className={BreakWord} style={{ color: color.Critical.Main }}>
-            {(state.error as Error | undefined)?.message ?? 'Failed to join replacement space!'}
+            {(state.error as Error | undefined)?.message ?? 'Couldn’t join the new space.'}
           </Text>
         )}
       </div>

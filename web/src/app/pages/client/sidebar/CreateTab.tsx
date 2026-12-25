@@ -172,7 +172,7 @@ export function CreateTab({ account, choices }: CreateTabProps) {
       <Entry icon={Icons.Space} name="Create Space" inCard={inCard} onClick={then(createSpace)} />
       <Entry
         icon={Icons.Link}
-        name="Join with Address"
+        name="Join with an address"
         inCard={inCard}
         onClick={then(() => setJoining(adding))}
       />

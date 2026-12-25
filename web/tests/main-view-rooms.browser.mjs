@@ -204,7 +204,7 @@ await mainViewSuite((check) => {
     await view.button('Home options').click();
     await over.getByRole('button', { name: 'Mark Rooms as Read' }).waitFor();
     assert.ok(await over.getByRole('button', { name: 'Mark Rooms as Read' }).isDisabled());
-    await view.choose('Mark People as Read');
+    await view.choose('Mark Direct Chats as Read');
     await view.askedFor(
       'rooms.markRead',
       { roomIds: rooms, private: false },
@@ -365,14 +365,14 @@ await mainViewSuite((check) => {
     await view.button('Direct Message').click();
     await page.getByRole('heading', { name: 'New chat', exact: true }).waitFor();
     await view.button('Add a room').click();
-    assert.deepEqual(await view.offered(), ['Create Room', 'Join with Address']);
+    assert.deepEqual(await view.offered(), ['Create Room', 'Join with an address']);
     await view.choose('Create Room');
     const box = page.getByRole('dialog', { name: 'Create a room' });
     await box.waitFor();
     await page.keyboard.press('Escape');
     await box.waitFor({ state: 'detached' });
     await view.button('Add a room').click();
-    await view.choose('Join with Address');
+    await view.choose('Join with an address');
     await over.getByPlaceholder('#community:server').waitFor();
   });
 
@@ -596,7 +596,7 @@ await mainViewSuite((check) => {
     await view.sees(view.row('Harbor Plans'));
     const ids = ['ada', 'attic', 'dov', 'garden', 'harbor', 'ledger', 'notices', 'trail'];
     await Promise.all(ids.map((id) => view.world('forget', `!${id}:example.org`)));
-    await lists(view, [...PAGES, 'Direct Message', 'Create Room', 'Join with Address']);
+    await lists(view, [...PAGES, 'Direct Message', 'Create Room', 'Join with an address']);
     // Out of the rooms of its spaces too, the page beside the list has the ways to start.
     await Promise.all(['kilns', 'looms'].map((id) => view.world('forget', `!${id}:example.org`)));
     await page.getByText('No rooms yet', { exact: true }).waitFor();

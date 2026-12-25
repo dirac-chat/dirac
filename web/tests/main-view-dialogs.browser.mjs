@@ -248,7 +248,7 @@ await mainViewSuite((check) => {
       'Find a room': {
         open: () => view.page.keyboard.press('Control+k'),
         shows: 'Harbor Plans',
-        start: 'field: Search in Room, DM, and Space names',
+        start: 'field: Search rooms, direct chats and spaces by name',
         search: true,
       },
     });
@@ -331,7 +331,7 @@ await mainViewSuite((check) => {
     await worked(view, 'Join with Address', {
       open: async () => {
         await view.button('Add a room').click();
-        await view.choose('Join with Address');
+        await view.choose('Join with an address');
       },
       shows: 'Join with Address',
       start: 'field: Address',
@@ -701,7 +701,7 @@ await mainViewSuite((check) => {
       await page.keyboard.type(DRAFT);
       await page.keyboard.press('ControlOrMeta+k');
       await over.getByRole('textbox').waitFor();
-      await eventually(() => focused(view), 'field: Search in Room, DM, and Space names');
+      await eventually(() => focused(view), 'field: Search rooms, direct chats and spaces by name');
       await page.keyboard.type('Attic');
       await eventually(async () => (await view.offered())[0]?.startsWith('Attic'), true);
       await page.keyboard.press('Enter');

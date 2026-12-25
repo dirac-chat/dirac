@@ -77,7 +77,7 @@ export function AddRoomButton() {
               Create Room
             </NavMenuItem>
             <NavMenuItem iconFirst icon={Icons.Link} onClick={insteadOf(close, join)}>
-              Join with Address
+              Join with an address
             </NavMenuItem>
           </NavMenuGroup>
         )}

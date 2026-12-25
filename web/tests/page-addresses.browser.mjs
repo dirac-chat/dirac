@@ -336,7 +336,7 @@ const checkJoin = async (view) => {
   const why = (what) => `${view.name}, a space to join, ${what}`;
   const { page, done } = await open(view, '/home/');
   await press(page, view, page.getByTestId('create-tab'));
-  await press(page, view, page.getByText('Join with Address', { exact: true }));
+  await press(page, view, page.getByText('Join with an address', { exact: true }));
   const address = page.locator('input[name="addressInput"]');
   await pressable(address, why('the address field'));
   await address.fill('!elsewhere:example.org');

@@ -289,7 +289,7 @@ try {
   desktop.on('pageerror', (error) => errors.push(error.message));
   await desktop.goto(`${base}/tests/mobile-surfaces.html?mobile=false`);
   await desktop.getByRole('button', { name: 'search', exact: true }).click();
-  await desktop.getByPlaceholder('Search in Room, DM, and Space names').waitFor();
+  await desktop.getByPlaceholder('Search rooms, direct chats and spaces by name').waitFor();
   assert.equal(await desktop.locator('[data-vaul-drawer]').count(), 0);
   assert.equal(await desktop.evaluate(() => document.activeElement?.tagName), 'INPUT');
   await desktop.keyboard.press('Escape');

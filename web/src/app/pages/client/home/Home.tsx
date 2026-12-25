@@ -118,7 +118,7 @@ function NoRooms() {
       <div className={EmptyWays}>
         {way('Direct Message', () => navigate(getHomeNewChatPath()))}
         {way('Create Room', () => create({ kind: 'room' }))}
-        {way('Join with Address', join, 'Soft')}
+        {way('Join with an address', join, 'Soft')}
       </div>
       {joinPrompt}
     </div>
@@ -199,7 +199,7 @@ export function Home() {
           width={220}
           menu={(close) => (
             <NavMenuGroup>
-              <MarkRead label="Mark People as Read" roomIds={people} close={close} />
+              <MarkRead label="Mark Direct Chats as Read" roomIds={people} close={close} />
               <MarkRead label="Mark Rooms as Read" roomIds={others} close={close} />
             </NavMenuGroup>
           )}

@@ -180,7 +180,7 @@ try {
   assert.match(await findBar.innerText(), /^Find a room$/);
   assert.equal(await findBar.locator('kbd').isVisible(), false);
   await findBar.click();
-  const finder = page.getByPlaceholder('Search in Room, DM, and Space names');
+  const finder = page.getByPlaceholder('Search rooms, direct chats and spaces by name');
   await eventuallyOnScreen(finder);
   await back(home);
   await eventuallyOnScreen(finder, false);

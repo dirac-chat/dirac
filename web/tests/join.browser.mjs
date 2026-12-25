@@ -143,7 +143,7 @@ const run = async (page) => {
   const viaQuery = new URLSearchParams(via.map((server) => ['via', server])).toString();
   // Rooms' "+" in Home creates a room or joins one by its address.
   await page.getByRole('button', { name: 'Add a room' }).click();
-  await page.getByRole('button', { name: 'Join with Address' }).click();
+  await page.getByRole('button', { name: 'Join with an address' }).click();
   await page
     .locator('input[name="addressInput"]')
     .fill(`https://matrix.to/#/${openHouse}?${viaQuery}`);

@@ -283,7 +283,7 @@ const run = async () => {
       await openHarbor();
 
       await it.click('button[aria-label="Add a room"]');
-      await it.clickText('button, [role="menuitem"]', 'Join with Address');
+      await it.clickText('button, [role="menuitem"]', 'Join with an address');
       await it.waitFor('[role="dialog"] input, form input[name="addressInput"]', 'the dialog');
       await sleep(600);
       await tap('[role="dialog"] input, form input[name="addressInput"]');
