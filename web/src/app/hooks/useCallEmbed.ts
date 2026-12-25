@@ -15,8 +15,9 @@ import { CallControlState } from '../plugins/call/CallControlState';
 import type { CallErrorReason } from '../plugins/call/CallTeardown';
 import { CallAttempt, CallRetry, getCallAttemptMessage } from '../plugins/call/CallRetry';
 import { CallPreferences } from '../state/callPreferences';
+import type { RefusedDevices } from '../plugins/call/CallControl';
 import type { CapturedDevice } from '../plugins/call/frameDevices';
-import { reconnectParams, startParams } from '../plugins/call/startParams';
+import { askAgain, reconnectParams, startParams } from '../plugins/call/startParams';
 import { areCallsDisabled } from '../utils/desktop';
 import type { BackendClient } from '../../backend/client';
 import type { RingRef } from '../../backend/protocol.gen';
@@ -50,6 +51,11 @@ export type CallStartParams = {
   /** The devices whose refusal the user dismissed in an earlier frame of this call. */
   dismissed?: CapturedDevice[];
   /**
+   * What the attempt before was refused, when this one follows it by itself: off in `pref`,
+   * and not asked for until the user switches it on.
+   */
+  refused?: RefusedDevices;
+  /**
    * The ring the call answers, if it answers one: every attempt names it, so
    * the backend refuses one once that call is over instead of joining
    * whatever call the room has then.
@@ -82,7 +88,7 @@ export const useCallAttempt = (roomId?: string): CallAttempt | undefined => {
 export const createCallEmbed = (
   client: BackendClient,
   identity: CallIdentity,
-  { room, dm, ongoing, pref, dismissed, answering, launch }: CallStartParams,
+  { room, dm, ongoing, pref, dismissed, refused, answering, launch }: CallStartParams,
   themeKind: ElementCallThemeKind,
   container: HTMLElement
 ): CallEmbed => {
@@ -108,12 +114,13 @@ export const createCallEmbed = (
     container,
     initialControlState: controlState,
     dismissed,
+    refused,
     answering,
     launch,
   });
 };
 
-export { reconnectParams };
+export { askAgain, reconnectParams };
 
 /** Starts a call in a room, or joins the one going on there. */
 export const useCallStart = (dm = false) => {

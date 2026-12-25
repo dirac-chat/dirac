@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { CapturedDevice } from './frameDevices';
-import { reconnectParams, startParams, startRefusal } from './startParams';
+import {
+  askAgain,
+  nextAttemptParams,
+  reconnectParams,
+  startParams,
+  startRefusal,
+} from './startParams';
 
 const ring = {
   roomId: '!room:example.org',
@@ -38,6 +44,31 @@ test('a call started again joins the one going on only once it had connected', (
   // One that joined a call others are in joins it again either way.
   const joined = startParams('!room:example.org', true, true);
   assert.equal(reconnectParams(embed(false))(joined).ongoing, true);
+});
+
+test('an attempt that follows by itself does not ask for what was refused; a press does', () => {
+  const pref = { microphone: true, video: true, sound: true };
+  const refused = { video: 'blocked' } as const;
+  const embed = {
+    connected: false,
+    mediaChoices: () => pref,
+    dismissedDevices: (): CapturedDevice[] => [],
+    refusals: () => refused,
+  };
+  const started = startParams('!room:example.org', false, false, pref);
+  const next = nextAttemptParams(embed)(started);
+  assert.deepEqual(next.pref, { ...pref, video: false });
+  assert.deepEqual(next.refused, refused);
+
+  // Retry with the frame there and without it, from the call bar.
+  const pressed = [reconnectParams(embed)(next), reconnectParams(undefined)(next), askAgain(next)];
+  pressed.forEach((params) => {
+    assert.deepEqual(params.pref, pref);
+    assert.equal(params.refused, undefined);
+  });
+  // One the user had off stays off.
+  const muted = askAgain({ ...next, pref: { ...pref, microphone: false, video: false } });
+  assert.deepEqual(muted.pref, { ...pref, microphone: false });
 });
 
 test('a call that answers no ring names no press of Answer', () => {

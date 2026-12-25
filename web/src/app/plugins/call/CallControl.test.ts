@@ -234,12 +234,9 @@ test('what was dismissed stays so in the next frame until the user asks again', 
 
   const call = { send: async () => ({}) };
   const iframe = { contentDocument: null, contentWindow: null } as unknown as HTMLIFrameElement;
-  const next = new CallControl(
-    new CallControlState(true, true, true),
-    call,
-    iframe,
-    control.dismissedDevices()
-  );
+  const next = new CallControl(new CallControlState(true, true, true), call, iframe, {
+    dismissed: control.dismissedDevices(),
+  });
   next.onCaptureAnswer({ audio: 'given', video: 'blocked' });
   assert.deepEqual(next.refusedDevices, {});
   next.toggleVideo();
@@ -250,7 +247,9 @@ test('what was dismissed stays so in the next frame until the user asks again', 
 test('a device the next frame gets after a dismissal, and then loses, is told of', () => {
   const call = { send: async () => ({}) };
   const iframe = { contentDocument: null, contentWindow: null } as unknown as HTMLIFrameElement;
-  const next = new CallControl(new CallControlState(true, true, true), call, iframe, ['video']);
+  const next = new CallControl(new CallControlState(true, true, true), call, iframe, {
+    dismissed: ['video'],
+  });
   next.onCaptureAnswer({ audio: 'given', video: 'given' });
   assert.deepEqual(next.dismissedDevices(), []);
   next.onCaptureAnswer({ video: 'unavailable' });
@@ -283,6 +282,36 @@ test('a refused device is withheld from the frame until the user asks for it aga
   // Or with EC's own shortcut.
   press('v');
   assert.equal(control.withholds('video'), false);
+});
+
+test('an attempt that follows by itself keeps the refusal until the user asks again', () => {
+  const { control } = setup(true, true);
+  control.onCaptureAnswer({ audio: 'given', video: 'unavailable' });
+  const call = { send: async () => ({}) };
+  const iframe = { contentDocument: null, contentWindow: null } as unknown as HTMLIFrameElement;
+  const next = new CallControl(new CallControlState(true, false, true), call, iframe, {
+    refused: control.refusals(),
+  });
+  assert.deepEqual([next.withholds('audio'), next.withholds('video')], [false, true]);
+  assert.deepEqual(next.refusedDevices, { video: 'unavailable' });
+  // The frame asks all the same: it stays off, and is told as before.
+  next.onCaptureAnswer({ audio: 'given', video: 'blocked' });
+  assert.deepEqual([next.microphone, next.video], [true, false]);
+  assert.deepEqual(next.refusedDevices, { video: 'unavailable' });
+  // The user still wants it, for a start they press for, and the attempt after knows as much.
+  assert.equal(next.mediaChoices().video, true);
+  assert.deepEqual(next.refusals(), { video: 'unavailable' });
+
+  next.toggleVideo();
+  assert.equal(next.withholds('video'), false);
+  assert.deepEqual(next.refusals(), {});
+
+  const read = new CallControl(new CallControlState(true, false, true), call, iframe, {
+    refused: control.refusals(),
+    dismissed: ['video'],
+  });
+  assert.deepEqual(read.refusedDevices, {});
+  assert.equal(read.withholds('video'), true);
 });
 
 test('a refusal of what the user has off changes nothing', () => {

@@ -6,6 +6,7 @@ import { CallEmbed, useCallControlState } from '../../plugins/call';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { callEmbedAtom } from '../../state/callEmbed';
 import {
+  askAgain,
   useCallAttempt,
   useCallError,
   useCallLeaving,
@@ -239,7 +240,7 @@ export function CallControl({
           fill="Soft"
           before={<Icon size="50" src={Icons.Reload} />}
           outlined
-          onClick={() => callRetry.retry()}
+          onClick={() => callRetry.retry(askAgain)}
           aria-label={compact ? 'Retry' : undefined}
         >
           {!compact && (

@@ -26,7 +26,7 @@ import { callAttemptAtom, callChatAtom, callEmbedAtom, callRefusedAtom } from '.
 import { CallEmbed, forgetCallLogs } from '../plugins/call';
 import { CallRetry } from '../plugins/call/CallRetry';
 import { useAccount, useBackend, useStreamItem } from '../../backend/hooks';
-import { mediaParams, startRefusal } from '../plugins/call/startParams';
+import { nextAttemptParams, startRefusal } from '../plugins/call/startParams';
 import { ThemeKind, useTheme } from '../hooks/useTheme';
 import { useRoomSummary } from '../hooks/useRooms';
 import { ReadFailuresContext } from '../features/room/NoticeToasts';
@@ -174,7 +174,7 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     if (!callEmbed || !callError) return;
     const title = callEmbed.errorTitle ?? (callError === 'timeout' ? 'Timed out' : undefined);
     // The next attempt starts as the user left this one, above all muted.
-    callRetry.failed(callEmbed.roomId, callEmbed.connected, title, mediaParams(callEmbed));
+    callRetry.failed(callEmbed.roomId, callEmbed.connected, title, nextAttemptParams(callEmbed));
   }, [callEmbed, callError, callRetry]);
 
   const selectedRoom = useSelectedRoom();

@@ -10,7 +10,7 @@ export enum CallControlEvent {
 
 type MediaDevice = CapturedDevice;
 
-/** The devices the call does not get, and why, for as long as the user is told. */
+/** Devices the call does not get, and why. */
 export type RefusedDevices = Partial<Record<CapturedDevice, Exclude<CaptureAnswer, 'given'>>>;
 
 // How long after an EC mute shortcut key a device change still counts as the user's doing.
@@ -40,7 +40,7 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   // Devices the user wants on that the frame was refused: shown as off, since nobody gets
   // anything of them, and asked for again only when the user switches them on.
-  private refused: Record<MediaDevice, boolean> = { audio: false, video: false };
+  private refused: RefusedDevices = {};
 
   // What the user is told of it, and for which devices they dismissed that.
   private told: RefusedDevices = {};
@@ -137,13 +137,18 @@ export class CallControl extends EventEmitter implements CallControlState {
     state: CallControlState,
     call: Pick<CallBridge, 'send'>,
     iframe: HTMLIFrameElement,
-    dismissed: readonly MediaDevice[] = []
+    { dismissed, refused }: { dismissed?: readonly MediaDevice[]; refused?: RefusedDevices } = {}
   ) {
     super();
 
-    dismissed.forEach((device) => {
+    dismissed?.forEach((device) => {
       this.dismissed[device] = true;
     });
+    // Refused in the attempt before, which this one follows by itself.
+    this.refused = { ...refused };
+    this.told = Object.fromEntries(
+      Object.entries(this.refused).filter(([device]) => !this.dismissed[device as MediaDevice])
+    );
 
     this.state = state;
     this.desiredMedia = { audio: state.microphone, video: state.video };
@@ -179,10 +184,15 @@ export class CallControl extends EventEmitter implements CallControlState {
    */
   public mediaChoices(): { microphone: boolean; video: boolean; sound: boolean } {
     return {
-      microphone: this.refused.audio || (this.microphone && this.desiredMedia.audio),
-      video: this.refused.video || (this.video && this.desiredMedia.video),
+      microphone: this.refused.audio !== undefined || (this.microphone && this.desiredMedia.audio),
+      video: this.refused.video !== undefined || (this.video && this.desiredMedia.video),
       sound: this.sound,
     };
+  }
+
+  /** What the frame was refused and the user has not asked for again since. */
+  public refusals(): RefusedDevices {
+    return { ...this.refused };
   }
 
   /** The devices whose refusal the user dismissed, for a new frame of the call to start with. */
@@ -326,7 +336,7 @@ export class CallControl extends EventEmitter implements CallControlState {
       const answer = answers[device];
       if (!answer) return false;
       if (answer === 'given') {
-        this.refused[device] = false;
+        delete this.refused[device];
         this.dismissed[device] = false;
         this.tell(device, undefined);
         return false;
@@ -334,7 +344,7 @@ export class CallControl extends EventEmitter implements CallControlState {
       // After EC's own shortcut the user wants it before EC says so: EC reports a device on
       // only once it has it.
       if (!this.desiredMedia[device] && !this.justPressed(device)) return false;
-      this.refused[device] = true;
+      this.refused[device] = answer;
       this.tell(device, answer);
       // A report that it is on, which the user's key press announced, is no longer true.
       this.userInputAt[device] = 0;
@@ -368,7 +378,7 @@ export class CallControl extends EventEmitter implements CallControlState {
    * it again since. Where the system asks the user (Android), it is not asked a second time.
    */
   public withholds(device: MediaDevice): boolean {
-    return this.refused[device] && !this.justPressed(device);
+    return this.refused[device] !== undefined && !this.justPressed(device);
   }
 
   /** The refused devices the user is told of; another object whenever that changes. */
@@ -400,7 +410,7 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   /** The user asks for a device, or does without: what they dismissed about it is over. */
   private onUserChoice(device: MediaDevice) {
-    this.refused[device] = false;
+    delete this.refused[device];
     this.dismissed[device] = false;
   }
 

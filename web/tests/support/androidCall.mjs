@@ -64,17 +64,24 @@ export const startsWith = (page, userId, microphone, video) =>
 export const callFrame = (page) =>
   page.frames().find((frame) => frame.url().includes('/element-call/'));
 
+/** What is on the phone's screen: the parts of `uiautomator`'s dump. */
+const onScreen = async (shell) => {
+  await shell('uiautomator dump /sdcard/dirac-ui.xml >/dev/null 2>&1');
+  return (await shell('cat /sdcard/dirac-ui.xml')).split('<node ');
+};
+
+/** Where to tap a part of the screen. */
+const middle = (node) => {
+  const bounds = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node ?? '');
+  if (!bounds) return undefined;
+  const [left, top, right, bottom] = bounds.slice(1).map(Number);
+  return `${Math.round((left + right) / 2)} ${Math.round((top + bottom) / 2)}`;
+};
+
 /** Android's question on the screen: which device it is for, and where its buttons are. */
 const question = async (shell) => {
-  await shell('uiautomator dump /sdcard/dirac-ui.xml >/dev/null 2>&1');
-  const nodes = (await shell('cat /sdcard/dirac-ui.xml')).split('<node ');
-  const button = (id) => {
-    const node = nodes.find((one) => one.includes(`:id/${id}"`));
-    const bounds = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node ?? '');
-    if (!bounds) return undefined;
-    const [left, top, right, bottom] = bounds.slice(1).map(Number);
-    return `${Math.round((left + right) / 2)} ${Math.round((top + bottom) / 2)}`;
-  };
+  const nodes = await onScreen(shell);
+  const button = (id) => middle(nodes.find((one) => one.includes(`:id/${id}"`)));
   const message = nodes.find((one) => one.includes(':id/permission_message"'));
   if (!message) return undefined;
   return {
@@ -84,8 +91,10 @@ const question = async (shell) => {
   };
 };
 
+const OPEN_SETTINGS = /text="Open Settings"/i;
+
 /**
- * Answers Android's questions with `answers` (`allow` or `refuse` for `audio` and `video`), one
+ * Answers Android's questions with `answers` (`allow`, `refuse` or `back`, which closes it, for `audio` and `video`), one
  * for each device named, and fails when it asks for another or for one twice.
  */
 export const answerAndroid = async (shell, answers) => {
@@ -96,7 +105,7 @@ export const answerAndroid = async (shell, answers) => {
     const answer = left.get(asked.device);
     if (!answer) throw new Error(`Android asked for ${asked.device}, which nobody was to answer`);
     // eslint-disable-next-line no-await-in-loop
-    await shell(`input tap ${asked[answer]}`);
+    await shell(answer === 'back' ? 'input keyevent KEYCODE_BACK' : `input tap ${asked[answer]}`);
     left.delete(asked.device);
     // eslint-disable-next-line no-await-in-loop
     await eventually(async () => (await question(shell))?.device !== asked.device, {
@@ -107,7 +116,24 @@ export const answerAndroid = async (shell, answers) => {
 };
 
 /** Whether Android shows one of its questions, or the app its way to Android's settings. */
-export const asksNow = async (shell) => (await question(shell)) !== undefined;
+export const asksNow = async (shell) =>
+  (await onScreen(shell)).some(
+    (node) => node.includes(':id/permission_message"') || OPEN_SETTINGS.test(node)
+  );
+
+/** Waits until the app shows its way to Android's settings, and cancels it. */
+export const declineSettings = async (shell) => {
+  await eventually(async () => (await onScreen(shell)).some((node) => OPEN_SETTINGS.test(node)), {
+    timeout: 20_000,
+    every: 300,
+  });
+  const cancel = (await onScreen(shell)).find((node) => /text="Cancel"/i.test(node));
+  await shell(`input tap ${middle(cancel)}`);
+  await eventually(async () => !(await onScreen(shell)).some((node) => OPEN_SETTINGS.test(node)), {
+    timeout: 15_000,
+    every: 300,
+  });
+};
 
 /** Keeps the connections of the frame of a call, for what comes in on them. */
 const keepPeers = () => {
