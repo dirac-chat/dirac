@@ -85,7 +85,7 @@ impl Move {
 }
 
 /// The account data event a list is in.
-fn type_of(list: ArrangedList) -> &'static str {
+pub(super) fn type_of(list: ArrangedList) -> &'static str {
     match list {
         ArrangedList::Spaces => "in.cinny.spaces",
         ArrangedList::PinnedRooms => "chat.dirac.pinned_rooms",
@@ -484,6 +484,7 @@ impl Active {
             };
             if last.as_ref() != Some(&shown) {
                 emitter.snap(&shown);
+                self.first_screen.arranged(list, &shown);
                 last = Some(shown);
             }
             if changed.changed().await.is_err() {

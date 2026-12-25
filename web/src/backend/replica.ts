@@ -83,6 +83,9 @@ const KEPT_WHILE_READ: Partial<Record<StreamName, (held: never, incoming: never)
   devices: keepDeviceTrust,
 };
 
+/** How long a store shown from an earlier run waits for a first user. */
+const SHOWN_FOR_MS = 60_000;
+
 /** Delays between attempts to reopen a stream the backend ended. */
 const RETRY_DELAYS = [500, 1000, 2000, 5000, 10000, 30000];
 
@@ -156,6 +159,9 @@ export abstract class StreamStore {
    * comes: asking again does not take that back.
    */
   overdue = false;
+
+  /** A snapshot came, applied or about to be. */
+  heardFirst = false;
 
   /** How many times it ended while waiting, and the last error. */
   ends = 0;
@@ -647,6 +653,30 @@ export class Replica {
     return store as StoreFor<S>;
   }
 
+  /**
+   * Has a store nothing came for yet show `data`, as it was at an earlier run
+   * (`keptStart.ts`): a snapshot that proves nothing (`refreshing`), until the
+   * stream's own takes its place. One that nothing uses for `SHOWN_FOR_MS` is
+   * let go. False if the store holds something already.
+   */
+  show<S extends StreamName>(
+    stream: S,
+    params: Streams[S]['params'],
+    account: string | undefined,
+    signIn: string | undefined,
+    data: Streams[S]['snapshot']
+  ): boolean {
+    const store: StreamStore = this.store(stream, params, account, signIn);
+    if (this.closed || store.status !== 'loading' || store.heardFirst) return false;
+    store.enqueue(() => {
+      store.applySnapshot({ data, partial: true });
+      store.status = 'refreshing';
+    });
+    store.flush();
+    if (store.refs === 0) this.letGoLater(store, SHOWN_FOR_MS);
+    return true;
+  }
+
   /** Opens the store's stream if it is not open, and keeps it open. */
   retain(store: StreamStore): void {
     store.retain();
@@ -663,6 +693,10 @@ export class Replica {
     if (!store.release()) return;
     // Nothing on screen waits for it any more, lingering or not.
     if (store.overdue) this.lookForSilence();
+    this.letGoLater(store, linger);
+  }
+
+  private letGoLater(store: StreamStore, linger: number): void {
     const close = () => {
       if (store.refs > 0) return;
       store.dispose();
@@ -847,6 +881,8 @@ export class Replica {
         // Applied with the store's other changes of the frame, so what it
         // held is replaced in one step, never emptied first.
         snapshot: (data, partial) => {
+          // eslint-disable-next-line no-param-reassign
+          store.heardFirst = true;
           // Heard at once, not at the next frame: a later wait would ask again.
           if (store.waitingSince !== undefined) {
             store.heard();

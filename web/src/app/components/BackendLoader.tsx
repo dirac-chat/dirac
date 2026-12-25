@@ -44,12 +44,14 @@ export const useHostCapability = (capability: Capability): boolean =>
 type BackendLoaderProps = {
   /** Shown while the backend starts, with why it waits if it does. */
   fallback: (wait: StartWait | undefined) => ReactNode;
+  /** Shown beside the app when that wait comes while a kept start is on the screen. */
+  waiting: (wait: StartWait) => ReactNode;
   error: (error: BackendStartError | Error, retry: () => void) => ReactNode;
   children: (backend: AppBackend) => ReactNode;
 };
 
 /** Starts the backend and renders the app once it answers. */
-export function BackendLoader({ fallback, error, children }: BackendLoaderProps) {
+export function BackendLoader({ fallback, waiting, error, children }: BackendLoaderProps) {
   const [state, setState] = useState<
     | { status: 'loading' }
     | { status: 'ready'; backend: AppBackend }
@@ -84,6 +86,7 @@ export function BackendLoader({ fallback, error, children }: BackendLoaderProps)
     <AppBackendContext.Provider value={state.backend}>
       <BackendProvider replica={state.backend.replica}>
         {children(state.backend)}
+        {wait && waiting(wait)}
         <SessionLeftNotice />
         <AlreadySignedInNotice />
         <BackendFrozenNotice client={state.backend.client} />

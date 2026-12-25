@@ -177,11 +177,16 @@ const DELETE_PATIENCE_MS = 10_000;
 // database waits behind it.
 const unsettled = new Set();
 
-// Resolves once every deletion this worker asked for has finished, or
-// failed, in the browser.
+// The first screens being written (`firstScreenWrite`), by the write: their
+// databases' names. A write goes on in the browser when the account's worker no
+// longer waits for it, and a database that is still being made is not listed.
+const beingWritten = new Map();
+
+// Resolves once every deletion this worker asked for, and every first screen
+// it was writing, has finished, or failed, in the browser.
 export async function deletesSettled() {
-  while (unsettled.size > 0) {
-    await Promise.allSettled([...unsettled]);
+  while (unsettled.size > 0 || beingWritten.size > 0) {
+    await Promise.allSettled([...unsettled, ...beingWritten.keys()]);
   }
 }
 
@@ -195,17 +200,18 @@ export async function deletesSettled() {
 // connection closes, and calling this again waits for that.
 export async function deleteDatabases(base, keep, only) {
   const at = (name, location) => name === location || name.startsWith(`${location}::`);
-  const databases = await indexedDB.databases();
+  const listed = await indexedDB.databases();
+  const names = new Set([...listed.map(({ name }) => name), ...beingWritten.values()]);
   await Promise.all(
-    databases
+    [...names]
       .filter(
-        (database) =>
-          database.name &&
-          (at(database.name, base) || (!only && database.name.startsWith(`${base}:`))) &&
-          !keep.some((kept) => at(database.name, kept))
+        (name) =>
+          name &&
+          (at(name, base) || (!only && name.startsWith(`${base}:`))) &&
+          !keep.some((kept) => at(name, kept))
       )
       .map(
-        (database) =>
+        (name) =>
           new Promise((resolve, reject) => {
             let timer;
             let settle;
@@ -218,25 +224,83 @@ export async function deleteDatabases(base, keep, only) {
               unsettled.delete(settled);
               settle();
             };
-            const request = indexedDB.deleteDatabase(database.name);
+            const request = indexedDB.deleteDatabase(name);
             request.onsuccess = () => {
               finish();
               resolve();
             };
             request.onerror = () => {
               finish();
-              reject(request.error ?? new Error(`could not delete ${database.name}`));
+              reject(request.error ?? new Error(`could not delete ${name}`));
             };
             request.onblocked = () => {
               if (timer !== undefined) return;
               timer = setTimeout(
-                () => reject(new Error(`${database.name} is still open elsewhere`)),
+                () => reject(new Error(`${name} is still open elsewhere`)),
                 DELETE_PATIENCE_MS
               );
             };
           })
       )
   );
+}
+
+// What a page shows first of an account at its next start, before any worker
+// runs (`account/first_screen.rs`): a database of its own beside the login's
+// stores, which goes with them. `keptStart.ts` reads it, by these names.
+const FIRST_SCREEN_HEAD = 'head';
+const FIRST_SCREEN_ROOMS = 'rooms';
+
+export function firstScreenName(location) {
+  return `${location}::first-screen`;
+}
+
+// Writes `head` and the rows of `rooms` (`[roomId, row]`, null for one that
+// went) in one transaction: all of it, or nothing. With `anew`, no row written
+// before stays. A page that reads meanwhile has the state before or after.
+export async function firstScreenWrite(location, anew, head, rooms) {
+  const name = firstScreenName(location);
+  const write = writeFirstScreen(name, anew, head, rooms);
+  beingWritten.set(write, name);
+  try {
+    await write;
+  } finally {
+    beingWritten.delete(write);
+  }
+}
+
+async function writeFirstScreen(name, anew, head, rooms) {
+  const database = await new Promise((resolve, reject) => {
+    const request = indexedDB.open(name, 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(FIRST_SCREEN_HEAD);
+      request.result.createObjectStore(FIRST_SCREEN_ROOMS);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = database.transaction(
+        [FIRST_SCREEN_HEAD, FIRST_SCREEN_ROOMS],
+        'readwrite',
+        { durability: 'relaxed' }
+      );
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
+      const rows = transaction.objectStore(FIRST_SCREEN_ROOMS);
+      if (anew) rows.clear();
+      rooms.forEach(([roomId, row]) => {
+        if (row === null) rows.delete(roomId);
+        else rows.put(row, roomId);
+      });
+      transaction.objectStore(FIRST_SCREEN_HEAD).put(head, FIRST_SCREEN_HEAD);
+    });
+  } finally {
+    database.close();
+  }
 }
 
 // Media sessions, in the store the service worker reads them from. The names

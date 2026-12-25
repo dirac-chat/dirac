@@ -245,7 +245,7 @@ impl Active {
         )
     }
 
-    fn session(&self, trust: SessionTrust, verification_checking: bool) -> Session {
+    pub(super) fn session(&self, trust: SessionTrust, verification_checking: bool) -> Session {
         let SessionTrust {
             verified,
             error: verification_error,
@@ -605,6 +605,25 @@ struct StoredProfile {
 }
 
 impl Active {
+    /// Shows the account's name and picture as the last run stored them: before
+    /// the account says that it is ready, or a page that shows them already
+    /// (another backend's account, or a list kept of it) would lose them for a
+    /// moment.
+    pub(super) async fn show_stored_profile(&self, inner: &Inner) {
+        let store = self.client.state_store();
+        let saved = store.get_custom_value(PROFILE_KEY).await.ok().flatten();
+        let saved =
+            saved.and_then(|bytes| crate::util::from_json_slice::<StoredProfile>(&bytes).ok());
+        if let Some(saved) = saved {
+            inner.update_summary(|s| {
+                s.display_name = saved.display_name;
+                s.avatar_url = saved.avatar_url;
+            });
+        } else if let Ok(Some(url)) = self.client.account().get_cached_avatar_url().await {
+            inner.update_summary(|s| s.avatar_url = Some(url.to_string()));
+        }
+    }
+
     pub(super) async fn keep_profile(&self, inner: &Inner) {
         let _turn = self.profile_asks.storing.lock().await;
         let summary = inner.summary.get();
@@ -703,7 +722,7 @@ impl ProfileRefresh {
 pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
     // The profile comes from the server at the start of each run, and again
     // whenever the syncs say it changed; the stored copy from the last run is
-    // shown until then.
+    // shown until then (`show_stored_profile`).
     let profile_inner = inner.clone();
     let profile_client = active.client.clone();
     let profile_active = active.clone();
@@ -734,26 +753,6 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                 std::future::ready(())
             });
         let _guard = profile_client.event_handler_drop_guard(handle);
-        let revision = asks.revision();
-        let saved = profile_client
-            .state_store()
-            .get_custom_value(PROFILE_KEY)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|bytes| crate::util::from_json_slice::<StoredProfile>(&bytes).ok());
-        if let Some(saved) = saved {
-            if asks.revision() == revision {
-                profile_inner.update_summary(|s| {
-                    s.display_name = saved.display_name;
-                    s.avatar_url = saved.avatar_url;
-                });
-            }
-        } else if let Ok(Some(url)) = profile_client.account().get_cached_avatar_url().await
-            && asks.revision() == revision
-        {
-            profile_inner.update_summary(|s| s.avatar_url = Some(url.to_string()));
-        }
         let show = async |display_name: Option<String>, avatar_url: Option<OwnedMxcUri>| {
             profile_inner.update_summary(|s| {
                 s.display_name = display_name;

@@ -294,12 +294,15 @@ export function Room({ scope }: { scope: 'home' | 'space' }) {
   const account = useAccount();
   const spaces = useStreamItems('spaces', {}, account);
   const spacesStatus = useStreamStatus('spaces', {}, account);
+  const roomsStatus = useStreamStatus('rooms', {}, account);
   const parents = useMemo(() => roomToParentsOf(spaces), [spaces]);
   const [developerTools] = useSetting('developerTools');
 
   if (!room || room.membership !== 'joined') {
     // A room the account is not in: its public summary, and a way in.
     if (!roomIdOrAlias) return null;
+    // Rooms kept from an earlier run do not say that the account is not in it.
+    if (roomsStatus === 'refreshing') return null;
     return (
       <JoinBeforeNavigate
         key={roomIdOrAlias}

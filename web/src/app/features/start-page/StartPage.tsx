@@ -143,7 +143,9 @@ export function StartPage() {
   const rooms = useRoomList();
   const status = useStreamStatus('rooms', {}, account);
   const session = useStreamValue('session', {}, account);
-  const inRooms = rooms.some(listed);
+  // Rooms kept from an earlier run tell nothing of their messages, and put in
+  // order by them the page would stand so for as long as it is open.
+  const inRooms = status !== 'refreshing' && rooms.some(listed);
   const counted = useCounted(rooms);
   const told = status === 'ready' && session?.roomListLoaded === true;
   // An account known to be new stays so while its list is read again, and

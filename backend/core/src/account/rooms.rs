@@ -447,7 +447,7 @@ enum Change {
 }
 
 impl Active {
-    async fn rooms_snapshot(
+    pub(super) async fn rooms_snapshot(
         &self,
         sent: &mut HashMap<OwnedRoomId, RoomSummary>,
     ) -> Vec<RoomSummary> {
@@ -462,13 +462,16 @@ impl Active {
             Some((room.room_id().to_owned(), summary))
         })
         .await;
-        read.into_iter()
+        let rooms = read
+            .into_iter()
             .flatten()
             .map(|(room_id, summary)| {
                 sent.insert(room_id, summary.clone());
                 summary
             })
-            .collect()
+            .collect();
+        self.first_screen.all_rooms(sent);
+        rooms
     }
 
     pub(super) async fn rooms_stream(&self, emitter: &Emitter) -> Result<()> {
@@ -559,12 +562,14 @@ impl Active {
                 match summary {
                     Some(summary) => {
                         if sent.get(&room_id) != Some(&summary) {
+                            self.first_screen.room(&room_id, Some(&summary));
                             sent.insert(room_id, summary.clone());
                             ops.push(KeyedOp::Upsert { value: summary });
                         }
                     }
                     None => {
                         if sent.remove(&room_id).is_some() {
+                            self.first_screen.room(&room_id, None);
                             ops.push(KeyedOp::Remove {
                                 key: room_id.to_string(),
                             });

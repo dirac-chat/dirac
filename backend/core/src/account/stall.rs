@@ -513,6 +513,9 @@ impl Drop for InView<'_> {
         let mut windows = self.0.in_view.lock().unwrap();
         *windows -= 1;
         self.0.client.set_sync_in_view(*windows > 0);
+        if *windows == 0 {
+            self.0.first_screen.hidden();
+        }
     }
 }
 

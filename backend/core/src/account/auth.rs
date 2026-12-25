@@ -3977,6 +3977,7 @@ impl Inner {
             background_now: self.background.subscribe(),
             briefly: Arc::new(super::brief::Briefly::new(*self.background.borrow())),
             in_view: Default::default(),
+            first_screen: super::first_screen::FirstScreen::new(self.host.as_ref()),
             foreground: Default::default(),
             media_waiting: tokio::sync::watch::channel(Default::default()).0,
             #[cfg(not(target_family = "wasm"))]
@@ -4031,6 +4032,7 @@ impl Inner {
             s.why_ended = None;
         });
 
+        active.show_stored_profile(self).await;
         self.publish_media_session(&sign_in, &client).await;
         // The rooms show what they showed when the account last ran, as
         // their records come in, with what the user did then that the
@@ -4324,6 +4326,12 @@ impl Inner {
             active.clone(),
         )));
         active.keep(spawn(super::reconcile::reconcile_task(active.clone())));
+        active.keep(spawn(super::first_screen::keep_task(
+            self.clone(),
+            active.clone(),
+            self.host
+                .store_location(&self.slot, Stores::named(active.stores.as_deref())),
+        )));
         active.keep(spawn(super::reconcile::doubt_task(active.clone())));
         active.keep(spawn(retired_expiry_task(
             self.host.clone(),
@@ -4895,6 +4903,15 @@ impl Inner {
             };
             if self.host.save(&self.session_key(), &json).await.is_err() {
                 break Err((client, "could not store the session: nothing was cleared"));
+            }
+            // What a page would show first is of the rooms that go. Before the
+            // mark: a clear past it is finished by a start, which a page may
+            // come before.
+            let location = self
+                .host
+                .store_location(&self.slot, Stores::named(stored.stores.as_deref()));
+            if self.host.drop_first_screen(&location).await.is_err() {
+                break Err((client, "could not start the clear: nothing was cleared"));
             }
             // The point of no return.
             if !marked {
@@ -5857,6 +5874,39 @@ pub(super) mod tests {
             panic!("the account did not start again");
         };
         (account, active)
+    }
+
+    /// A page may show the account's name and picture already when the account
+    /// starts: it is never ready without the ones stored.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_ready_account_has_its_name_and_picture() {
+        const PICTURE: &str = "mxc://example.org/picture";
+        let (account, active, dir, _log) = signed_in(|_| None).await;
+        account.inner.update_summary(|summary| {
+            summary.display_name = Some("Kim".to_owned());
+            summary.avatar_url = Some(PICTURE.to_owned());
+        });
+        active.keep_profile(&account.inner).await;
+        drop(active);
+        account.shutdown().await;
+        drop(account);
+
+        let host = Arc::new(DirHost::new(&dir, "Dirac test"));
+        let account = AccountBackend::new_with(host, "slot", Arc::new(Recorded::default()), false);
+        let mut summary = account.summary();
+        // What it says as it becomes ready, and whatever it said before.
+        let first = tokio::time::timeout(WAIT, async {
+            let mut now = summary.next_now();
+            while now.phase != AccountPhase::Ready {
+                now = summary.next().await.expect("the account is there");
+            }
+            now
+        })
+        .await
+        .expect("the account started again in time");
+        assert_eq!(first.display_name.as_deref(), Some("Kim"));
+        assert_eq!(first.avatar_url.as_deref(), Some(PICTURE));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Only a backend that runs its account alone keeps the rooms' unread

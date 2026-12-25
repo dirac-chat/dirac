@@ -7,6 +7,7 @@ import {
   SessionLeft as SessionLeftNote,
 } from '../../backend/protocol.gen';
 import { KeyedStore, Replica } from '../../backend/replica';
+import { KeptStart, readKeptStart, showKeptStart } from '../../backend/keptStart';
 import { WebTransport, claimBackend } from '../../backend/webTransport';
 import { TauriTransport } from '../../backend/tauriTransport';
 import { ServerTransport } from '../../backend/serverTransport';
@@ -179,14 +180,19 @@ export const sessionsLeftTeller = (
   };
 };
 
-export const waitForStore = (replica: Replica, store: KeyedStore<AccountSummary>): Promise<void> =>
+/** `patient`: asked when the store is silent for long, whether to wait on. */
+export const waitForStore = (
+  replica: Replica,
+  store: KeyedStore<AccountSummary>,
+  patient: () => boolean = () => false
+): Promise<void> =>
   new Promise((resolve, reject) => {
     let stop = () => {};
     let stopSilent = () => {};
     const check = () => {
       if (store.status === 'ready') resolve();
       else if (store.status === 'ended') reject(store.error);
-      else if (replica.silent().includes(store)) {
+      else if (!patient() && replica.silent().includes(store)) {
         reject(new BackendStartError('failed', 'Dirac did not receive the account list in time.'));
       } else return;
       stop();
@@ -219,6 +225,10 @@ const start = async (
   const pageStorage = pageStorageStartProblem(pageStorageProblem());
   if (pageStorage) throw new BackendStartError(pageStorage.reason, pageStorage.message);
   const server = runs === 'server';
+  // What the page shows until the backend answers. A native backend answers
+  // as soon as its stores are open, and a server's is running already.
+  const reading: Promise<KeptStart | undefined> =
+    native || server ? Promise.resolve(undefined) : readKeptStart().catch(() => undefined);
   const claim = native || server ? 'mine' : await claimBackend();
   if (claim === 'taken') {
     throw new BackendStartError('otherTab', 'Dirac is already open in another tab.');
@@ -235,6 +245,8 @@ const start = async (
   const lostListeners = new Set<(error: BackendStartError) => void>();
   let lost: BackendStartError | undefined;
   let running = false;
+  /** The page shows what was kept of an earlier run, and the backend has not answered yet. */
+  let showing = false;
   let transport: Transport | undefined;
   let replica: Replica | undefined;
   let closed = false;
@@ -261,7 +273,7 @@ const start = async (
   // Before the app shows anything, the start fails; after, what it shows
   // stays, and it says beside it that the tab needs a reload (`onFrozen`).
   const updated = () => {
-    if (running && freeze) {
+    if ((running || showing) && freeze) {
       freeze('Dirac was updated in another tab. Reload this tab to go on.');
       return;
     }
@@ -321,102 +333,141 @@ const start = async (
   });
   replica = new Replica(client);
 
-  const hello = await Promise.race([
-    client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).catch((error) => {
-      // A backend of another version of the app.
-      if (error?.code === 'unsupported') {
-        if (!native) noteWebReloadRequired();
-        throw new BackendStartError(
-          'updated',
-          `This tab and the backend are different versions of Dirac: ${error.message}`
-        );
+  const theReplica = replica;
+  const accounts = theReplica.store('accounts', {}, undefined, undefined);
+  // With a kept start on the screen, a backend that takes long is waited for:
+  // the page says beside it that something has not loaded (`SyncStatus`).
+  const insist = async <T>(ask: () => Promise<T>): Promise<T> => {
+    for (;;) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        return await ask();
+      } catch (error) {
+        const late = (error as { code?: string } | undefined)?.code === 'timeout';
+        if (!late || !showing || closed) throw error;
       }
-      throw error;
-    }),
-    failed,
-  ]);
-  const accounts = replica.store('accounts', {}, undefined, undefined);
-  replica.retain(accounts);
-  const [state] = await Promise.race([
-    Promise.all([client.request('app.state', {}), waitForStore(replica, accounts)]),
-    failed,
-  ]);
-  running = true;
-  setStartWait(undefined);
-  // What a login's searches found goes with it, whichever tab removed it.
-  dropSearchesOfLoginsGone(
-    queryClient,
-    () => accounts.all(),
-    (listener) => accounts.subscribe(listener)
-  );
-  // The emoji usage v1.9.3 kept in this browser, some of which it may never
-  // have written to the account's data.
-  importEmojiUsageOfAccounts(
-    () => window.localStorage,
-    (entries, account) => client.request('emoji.importUsage', { entries }, account),
-    () => accounts.all(),
-    (listener) => accounts.subscribe(listener)
-  );
-  // What this view keeps of a sign-in that ended goes with it, whichever
-  // view ended it: a new sign-in of the same user starts afresh.
-  const signIns = replica;
-  onSignInsChanged(({ ended }) =>
-    ended.forEach(({ account, signIn }) => {
-      signIns.forgetSignIn(account, signIn);
-      // And what its queries fetched (events, notifications, profiles).
-      dropAccountQueries(queryClient, account);
-    })
-  );
-  watchSignIns(
-    () => accounts.all(),
-    (listener) => accounts.subscribe(listener)
-  );
-  // Each account's sync state, as it changes, for Copy Diagnostics.
-  watchSyncDiagnostics(
-    () => accounts.all(),
-    (listener) => accounts.subscribe(listener)
-  );
-  // How often a homeserver that is away is asked whether it is back.
-  if (globalThis.document) tellInView(replica, accounts, document);
-  // Back online, or on another network: the connections made before are dead,
-  // which can take the sync half a minute to find out.
-  globalThis.window?.addEventListener('online', () =>
-    loggedInAccounts(accounts.all()).forEach(({ account }) => {
-      client.request('session.networkChanged', {}, account).catch(() => undefined);
-    })
-  );
-  // Removals the backend noted to tell (finished at its start, whose session
-  // may remain, or of an account its homeserver deleted, whichever process
-  // or tab removed it): told at the start and whenever an account leaves the
-  // list, each once here, and forgotten once it was shown.
-  const tell = sessionsLeftTeller(accounts, (told) =>
-    client.request('app.dismissSessionsLeft', { told }).then(() => undefined)
-  );
-  tell(state.sessionsLeft);
-  let listedAccounts = new Set(accounts.all().map((summary) => summary.account));
-  let looking = Promise.resolve();
-  accounts.subscribe(() => {
-    const now = new Set(accounts.all().map((summary) => summary.account));
-    const left = [...listedAccounts].some((account) => !now.has(account));
-    listedAccounts = now;
-    if (!left) return;
-    looking = looking
-      .then(() => client.request('app.state', {}))
-      .then((later) => tell(later.sessionsLeft))
+    }
+  };
+  // What has to come from the backend itself, and what goes by its answer:
+  // nothing is removed, told or counted on the say of a kept start.
+  const answers = async () => {
+    const hello = await Promise.race([
+      insist(() => client.request('app.hello', { protocolVersion: PROTOCOL_VERSION })).catch(
+        (error) => {
+          // A backend of another version of the app.
+          if (error?.code === 'unsupported') {
+            if (!native) noteWebReloadRequired();
+            throw new BackendStartError(
+              'updated',
+              `This tab and the backend are different versions of Dirac: ${error.message}`
+            );
+          }
+          throw error;
+        }
+      ),
+      failed,
+    ]);
+    theReplica.retain(accounts);
+    const [state] = await Promise.race([
+      Promise.all([
+        insist(() => client.request('app.state', {})),
+        waitForStore(theReplica, accounts, () => showing),
+      ]),
+      failed,
+    ]);
+    running = true;
+    showing = false;
+    setStartWait(undefined);
+    // What a login's searches found goes with it, whichever tab removed it.
+    dropSearchesOfLoginsGone(
+      queryClient,
+      () => accounts.all(),
+      (listener) => accounts.subscribe(listener)
+    );
+    // The emoji usage v1.9.3 kept in this browser, some of which it may never
+    // have written to the account's data.
+    importEmojiUsageOfAccounts(
+      () => window.localStorage,
+      (entries, account) => client.request('emoji.importUsage', { entries }, account),
+      () => accounts.all(),
+      (listener) => accounts.subscribe(listener)
+    );
+    // What this view keeps of a sign-in that ended goes with it, whichever
+    // view ended it: a new sign-in of the same user starts afresh.
+    const signIns = theReplica;
+    onSignInsChanged(({ ended }) =>
+      ended.forEach(({ account, signIn }) => {
+        signIns.forgetSignIn(account, signIn);
+        // And what its queries fetched (events, notifications, profiles).
+        dropAccountQueries(queryClient, account);
+      })
+    );
+    watchSignIns(
+      () => accounts.all(),
+      (listener) => accounts.subscribe(listener)
+    );
+    // Each account's sync state, as it changes, for Copy Diagnostics.
+    watchSyncDiagnostics(
+      () => accounts.all(),
+      (listener) => accounts.subscribe(listener)
+    );
+    // How often a homeserver that is away is asked whether it is back.
+    if (globalThis.document) tellInView(theReplica, accounts, document);
+    // Back online, or on another network: the connections made before are dead,
+    // which can take the sync half a minute to find out.
+    globalThis.window?.addEventListener('online', () =>
+      loggedInAccounts(accounts.all()).forEach(({ account }) => {
+        client.request('session.networkChanged', {}, account).catch(() => undefined);
+      })
+    );
+    // Removals the backend noted to tell (finished at its start, whose session
+    // may remain, or of an account its homeserver deleted, whichever process
+    // or tab removed it): told at the start and whenever an account leaves the
+    // list, each once here, and forgotten once it was shown.
+    const tell = sessionsLeftTeller(accounts, (told) =>
+      client.request('app.dismissSessionsLeft', { told }).then(() => undefined)
+    );
+    tell(state.sessionsLeft);
+    let listedAccounts = new Set(accounts.all().map((summary) => summary.account));
+    let looking = Promise.resolve();
+    accounts.subscribe(() => {
+      const now = new Set(accounts.all().map((summary) => summary.account));
+      const left = [...listedAccounts].some((account) => !now.has(account));
+      listedAccounts = now;
+      if (!left) return;
+      looking = looking
+        .then(() => client.request('app.state', {}))
+        .then((later) => tell(later.sessionsLeft))
+        .catch(() => undefined);
+    });
+    // What the page kept of sign-ins the backend removed, whichever process
+    // or tab removed them, goes from the moment the backend answers, whatever
+    // screen opens.
+    import('../utils/accountRemoval')
+      .then(({ watchRetired }) => watchRetired({ client, accounts }))
       .catch(() => undefined);
-  });
-  // What the page kept of sign-ins the backend removed, whichever process
-  // or tab removed them, goes from the moment the backend answers, whatever
-  // screen opens.
-  import('../utils/accountRemoval')
-    .then(({ watchRetired }) => watchRetired({ client, accounts }))
-    .catch(() => undefined);
+    return { capabilities: hello.capabilities, lastActive: state.lastActive };
+  };
+  const answered = answers();
+  const kept = await Promise.race([reading, answered.then(() => undefined)]);
+  let shown: Pick<AppBackend, 'capabilities' | 'lastActive'>;
+  if (kept && !lost && showKeptStart(theReplica, kept)) {
+    shown = { capabilities: kept.capabilities, lastActive: kept.lastActive };
+    // The page runs from here on: a start that fails now is a backend lost.
+    showing = true;
+    answered.catch((error) => {
+      if (client.isFrozen() || (lost && lost.reason !== 'blocked')) return;
+      if (!(error instanceof BackendStartError)) {
+        stop(new BackendStartError('failed', error instanceof Error ? error.message : `${error}`));
+      } else if (error.reason === 'updated') updated();
+      else stop(error);
+    });
+  } else shown = await answered;
   return {
     client,
     replica,
     accounts,
-    lastActive: state.lastActive,
-    capabilities: hello.capabilities,
+    ...shown,
     onLost: (listener) => {
       // Lost before anyone listened: told at once.
       if (lost && lost.reason !== 'blocked') {

@@ -1,5 +1,6 @@
 import React, { ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
+import { useAccount, useStreamStatus } from '../../../../backend/hooks';
 import { JoinBeforeNavigate } from '../../../features/join-before-navigate';
 import { useSearchParamsViaServers } from '../../../hooks/router/useSearchParamsViaServers';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
@@ -16,12 +17,15 @@ export function RouteSpaceProvider({ children }: { children: ReactNode }) {
   const spaceId = useSelectedSpace();
   const joinedSpaceId = useJoinedSelectedSpace();
   const room = useRoomSummary(useSelectedRoom() ?? '');
+  const roomsStatus = useStreamStatus('rooms', {}, useAccount());
 
   // A room that is open outlives its space: its page finds the list that has
   // the room now, and goes there with what was being written.
   const named = spaceId ?? spaceIdOrAlias;
   const roomStays = isChatRoom(room) && room?.membership === 'joined';
   if (joinedSpaceId === undefined && !roomStays) {
+    // Rooms kept from an earlier run do not say that the account is not in it.
+    if (roomsStatus === 'refreshing') return null;
     return (
       <PageOverHome>
         <JoinBeforeNavigate key={named} roomIdOrAlias={named} viaServers={viaServers} />

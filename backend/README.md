@@ -69,6 +69,16 @@ Without a store key, whoever can read the data directory can read every account'
 
 How to run it, in Docker, with TLS and a store key: `host-server/README.md`. `host-server/Dockerfile` builds an image of the server and the web client from the repository root; `host-server/compose.yaml` runs it behind Caddy (`host-server/Caddyfile`), with a certificate of Caddy's own. `dirac-server health` asks the server its environment describes whether it is up, for a container's health check. The live tests (`cargo test -p dirac-host-server --features live-tests --test live`, with the variables of "Live tests") drive the server over its socket and HTTP; the `server` browser suite runs the web client against it.
 
+## The room list at a start of the web client
+
+In a browser each account's backend keeps the room list and the spaces as the page last had them, in the IndexedDB database `<the login's stores>::first-screen` (`core/src/account/first_screen.rs`). A page that starts reads it by itself, before any worker runs, and shows it until the backend's own list takes its place (`web/src/backend/keptStart.ts`). The other hosts keep none.
+
+- It holds what the list shows: names, pictures, counts, times, the order. No message, no topic, no text of an invitation, no token. A field added to `RoomSummary` or `Session` that the list does not show is left out in `shown` or `first_screen_head`.
+- Only a whole list of an account that is ready is kept, at most every 30 seconds while it changes, and at once when a room comes or goes, when the user pins a room or moves a space, and when the last window is hidden. One that cannot be written is deleted.
+- It is of one version of the protocol; a page of another does not read it. So a change to what the page reads of it needs a new `PROTOCOL_VERSION`.
+- Its rows are `refreshing` in the page's replica: they show, and nothing is decided, told or removed by them.
+- It goes with the login's stores, and first of all when the cache is cleared. The page also reads the registry, and shows nothing of an account that is being signed out, replaced or cleared.
+
 ## Search index
 
 Each account keeps an index of the messages it can read, for searching encrypted rooms, which the homeserver cannot read, and the rooms the user picks. It is one SQLite database with an FTS5 table, in the account's stores: `search.sqlite3` in its data directory on native hosts, and on the web a pool of files of its own in the origin's private file system (`.dirac-search/<slot>`, through `sqlite-wasm-vfs`'s `sahpool`). SQLite opens such files only through handles that a dedicated worker may hold, and the backend runs in shared workers, so on the web the index is a module of its own (`index-web`): one tab, chosen by the Web Lock `dirac-index-<slot>`, runs it in a dedicated worker and hands the account's worker a port to it; when that tab closes, the next one takes the lock and the account's worker sends again what was not answered. Natively it runs on a thread of its own. Both get the same `dirac_index::model::Op`s. It is deleted with the account's stores, and has their protection: none of its own.

@@ -29,6 +29,8 @@
 //!   pictures none could be made of; its settings and rooms' choices stay;
 //! - where both sliding sync connections stand (the room list's and the
 //!   encryption's), so that the next sync starts over;
+//! - the room list a browser's page shows before the backend runs
+//!   (`first_screen`), before anything else and before the mark;
 //! - what the running client holds in memory, since it is replaced.
 //!
 //! Kept:
@@ -583,10 +585,17 @@ mod tests {
             }
         }
         assert_eq!(cached(&client, &hall).await, (true, true));
+        // What a page would show first of these rooms.
+        let first_screen = account.inner.host.store_location(
+            &account.inner.slot,
+            crate::host::Stores::named(active.stores.as_deref()),
+        );
+        crate::host::first_screens::change(&first_screen, |kept| kept.head = "{}".into());
         drop(client);
         drop(active);
 
         account.inner.clear_cache().await.expect("cleared");
+        assert!(crate::host::first_screens::of(&first_screen).is_none());
 
         let client = active_of(&account).client.clone();
         assert_eq!(client.device_id(), Some(&*device), "another device");

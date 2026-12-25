@@ -1,4 +1,4 @@
-import { Box, Button, Dialog, Icon, Icons, Spinner, Text, color, config } from 'folds';
+import { Box, Button, Dialog, Icon, Icons, Spinner, Text, color, config, toRem } from 'folds';
 import React, { useCallback, useEffect, useState } from 'react';
 import { SplashLoading, SplashScreen } from '../components/splash-screen';
 import { BackendStartError, StartWait } from '../state/backend';
@@ -40,6 +40,47 @@ export function ConfigConfigLoading({ wait }: ConfigConfigLoadingProps) {
         </Button>
       )}
     </SplashLoading>
+  );
+}
+
+/** The same above the rooms kept from an earlier run (`keptStart.ts`), which stay. */
+export function StartWaitNotice({ wait }: { wait: StartWait }) {
+  return (
+    <Box
+      role="status"
+      data-testid="backend-start-wait"
+      alignItems="Center"
+      gap="300"
+      style={{
+        position: 'fixed',
+        top: `calc(var(--safe-area-top) + ${config.space.S200})`,
+        left: '50%',
+        transform: 'translateX(-50%)',
+        zIndex: 1000,
+        width: `min(calc(100vw - ${toRem(32)}), ${toRem(560)})`,
+        padding: `${config.space.S200} ${config.space.S400}`,
+        borderRadius: config.radii.R400,
+        backgroundColor: color.Warning.Container,
+        color: color.Warning.OnContainer,
+        border: `${config.borderWidth.B300} solid ${color.Warning.ContainerLine}`,
+        boxShadow: config.shadow.E200,
+      }}
+    >
+      <Box grow="Yes">
+        <Text size="T300">{WAITING[wait]}</Text>
+      </Box>
+      {wait === 'olderVersion' && (
+        <Button
+          size="300"
+          variant="Warning"
+          fill="Solid"
+          radii="300"
+          onClick={askOtherTabsToUpdate}
+        >
+          <Text size="B300">Update the Other Tab</Text>
+        </Button>
+      )}
+    </Box>
   );
 }
 

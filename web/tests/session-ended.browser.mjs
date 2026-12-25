@@ -116,7 +116,11 @@ const kept = (page, userId, knownSlot) =>
         slot,
         session: session[1],
         registry,
-        stores: names.filter((name) => name.startsWith(`dirac-${slot}`)).sort(),
+        // Without the copy of the room list for the next start, which comes and
+        // goes by itself (`first_screen.rs`) and holds nothing of its own.
+        stores: names
+          .filter((name) => name.startsWith(`dirac-${slot}`) && !name.endsWith('::first-screen'))
+          .sort(),
       };
     },
     [userId, knownSlot]

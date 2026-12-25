@@ -89,6 +89,17 @@ pub type Change = Box<dyn FnOnce(Option<String>) -> Update + Send>;
 #[cfg(target_family = "wasm")]
 pub type Change = Box<dyn FnOnce(Option<String>) -> Update>;
 
+/// A write of an account's first screen ([`Host::write_first_screen`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct FirstScreenWrite {
+    /// Nothing written before stays.
+    pub anew: bool,
+    /// What stands beside the rooms, as JSON.
+    pub head: String,
+    /// The rows that changed, by room ID, as JSON; none for one that went.
+    pub rooms: Vec<(String, Option<String>)>,
+}
+
 /// The turn every change of this process to one key takes in
 /// [`Host::update`]'s own way of making it.
 fn update_turn(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
@@ -157,6 +168,33 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         } else {
             self.delete_sign_in_stores(slot, stores).await
         }
+    }
+
+    /// Whether a page can show the account's list before the backend runs,
+    /// from what is kept of it here (`account::first_screen`). Its deletion
+    /// goes with that of the login's stores.
+    fn keeps_first_screens(&self) -> bool {
+        false
+    }
+
+    /// Whether a first screen is kept at the stores' `location`, by any build.
+    async fn holds_first_screen(&self, _location: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// Writes what changed of the first screen at `location`, all of it or
+    /// nothing.
+    async fn write_first_screen(
+        &self,
+        _location: &str,
+        _write: FirstScreenWrite,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Deletes the first screen at `location`, if there is one.
+    async fn drop_first_screen(&self, _location: &str) -> Result<(), String> {
+        Ok(())
     }
 
     /// Whether the crypto store of one login of `slot` is there. A replaced
@@ -813,6 +851,31 @@ pub mod native {
                 })
             })
             .await
+        }
+
+        #[cfg(test)]
+        fn keeps_first_screens(&self) -> bool {
+            true
+        }
+
+        #[cfg(test)]
+        async fn holds_first_screen(&self, location: &str) -> Result<bool, String> {
+            Ok(crate::host::first_screens::of(location).is_some())
+        }
+
+        #[cfg(test)]
+        async fn write_first_screen(
+            &self,
+            location: &str,
+            write: super::FirstScreenWrite,
+        ) -> Result<(), String> {
+            crate::host::first_screens::write(location, write)
+        }
+
+        #[cfg(test)]
+        async fn drop_first_screen(&self, location: &str) -> Result<(), String> {
+            crate::host::first_screens::drop(location);
+            Ok(())
         }
 
         async fn load(&self, key: &str) -> Result<Option<String>, String> {
@@ -1527,6 +1590,65 @@ pub mod native {
             assert_eq!(host.take_file("unused").await, None);
             assert!(host.fill_file("unused", b"keys".to_vec()).await.is_err());
         }
+    }
+}
+
+/// The first screens the hosts of the unit tests keep, by location.
+#[cfg(test)]
+pub(crate) mod first_screens {
+    use std::{
+        collections::{BTreeMap, HashMap},
+        sync::{LazyLock, Mutex},
+    };
+
+    use super::FirstScreenWrite;
+
+    #[derive(Clone, Debug, Default)]
+    pub(crate) struct Kept {
+        pub head: String,
+        pub rooms: BTreeMap<String, String>,
+        pub writes: usize,
+        /// The next writes fail, as on a full disk.
+        pub full: bool,
+    }
+
+    static KEPT: LazyLock<Mutex<HashMap<String, Kept>>> = LazyLock::new(Default::default);
+
+    pub(crate) fn change<T>(location: &str, change: impl FnOnce(&mut Kept) -> T) -> T {
+        change(KEPT.lock().unwrap().entry(location.to_owned()).or_default())
+    }
+
+    /// The record at `location`, if there is one.
+    pub(crate) fn of(location: &str) -> Option<Kept> {
+        let kept = KEPT.lock().unwrap().get(location).cloned()?;
+        (!kept.head.is_empty()).then_some(kept)
+    }
+
+    pub(super) fn write(location: &str, write: FirstScreenWrite) -> Result<(), String> {
+        change(location, |kept| {
+            if kept.full {
+                return Err("no space left".to_owned());
+            }
+            if write.anew {
+                kept.rooms.clear();
+            }
+            for (room_id, row) in write.rooms {
+                match row {
+                    Some(row) => _ = kept.rooms.insert(room_id, row),
+                    None => _ = kept.rooms.remove(&room_id),
+                }
+            }
+            kept.head = write.head;
+            kept.writes += 1;
+            Ok(())
+        })
+    }
+
+    pub(super) fn drop(location: &str) {
+        change(location, |kept| {
+            kept.head.clear();
+            kept.rooms.clear();
+        });
     }
 }
 

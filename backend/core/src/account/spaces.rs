@@ -124,6 +124,7 @@ impl Active {
         let mut differ = KeyedDiffer::new();
         differ.reset(keyed(&nodes));
         emitter.snap(&nodes.values().collect::<Vec<_>>());
+        self.first_screen.spaces(nodes.values());
 
         loop {
             // A sync response names the rooms it changed; only those are
@@ -179,6 +180,7 @@ impl Active {
             }
             if changed {
                 emitter.diff(&differ.update(keyed(&nodes)));
+                self.first_screen.spaces(nodes.values());
             }
         }
     }

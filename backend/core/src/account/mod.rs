@@ -36,6 +36,7 @@ pub use notification_text::cut_text;
 mod fake;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod first_answers;
+mod first_screen;
 mod gaps;
 mod joined;
 mod kept;
@@ -486,6 +487,8 @@ pub(crate) struct Active {
     /// How many windows of the app can be seen, see
     /// `Active::in_view_stream`.
     pub in_view: Mutex<usize>,
+    /// What a page shows first at the next start.
+    first_screen: first_screen::FirstScreen,
     /// The rooms opening now, see `Active::note_opening`.
     pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
     /// The fetches of rooms' whole member lists, see `Active::fetch_members`.

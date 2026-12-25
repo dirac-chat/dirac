@@ -21,7 +21,7 @@ use dirac_core::{
     account::{Claim, Claims, Cleanup, CleanupOp, DeletionChange, erase, located},
     app::pending_key,
     conn::{Beat, watched},
-    host::{Change, IndexFailure, Stores, Update},
+    host::{Change, FirstScreenWrite, IndexFailure, Stores, Update},
 };
 use dirac_index::model::{Op, Reply};
 use dirac_protocol::{
@@ -53,6 +53,15 @@ extern "C" {
     async fn kv_update(key: &str, change: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = deleteDatabases, catch)]
     async fn delete_databases(base: &str, keep: Vec<String>, only: bool) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = firstScreenWrite, catch)]
+    async fn first_screen_write(
+        location: &str,
+        anew: bool,
+        head: &str,
+        rooms: js_sys::Array,
+    ) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = firstScreenName)]
+    fn first_screen_name(location: &str) -> String;
     #[wasm_bindgen(js_name = mediaSessionSet, catch)]
     async fn media_session_set(
         slot: &str,
@@ -404,6 +413,40 @@ impl Host for WebHost {
             .await
             .map(|held| held.as_bool() == Some(true))
             .map_err(js_error)
+    }
+
+    fn keeps_first_screens(&self) -> bool {
+        true
+    }
+
+    async fn holds_first_screen(&self, location: &str) -> Result<bool, String> {
+        database_exists(&first_screen_name(location))
+            .await
+            .map(|held| held.as_bool() == Some(true))
+            .map_err(js_error)
+    }
+
+    async fn write_first_screen(
+        &self,
+        location: &str,
+        write: FirstScreenWrite,
+    ) -> Result<(), String> {
+        let rooms = js_sys::Array::new();
+        for (room_id, row) in write.rooms {
+            let row = row.map_or(JsValue::NULL, JsValue::from);
+            rooms.push(&js_sys::Array::of2(&JsValue::from(room_id), &row));
+        }
+        self.write(first_screen_write(location, write.anew, &write.head, rooms))
+            .await
+    }
+
+    async fn drop_first_screen(&self, location: &str) -> Result<(), String> {
+        self.write(delete_databases(
+            &first_screen_name(location),
+            Vec::new(),
+            true,
+        ))
+        .await
     }
 
     fn runs_slots_alone(&self) -> bool {

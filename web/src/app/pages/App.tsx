@@ -25,7 +25,12 @@ import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
 import { forgetGoneAccounts } from '../state/goneAccounts';
 import { linkSettings } from '../state/preferences/link';
 import { queryClient } from '../state/queryClient';
-import { BackendLoadError, ConfigConfigError, ConfigConfigLoading } from './ConfigConfig';
+import {
+  BackendLoadError,
+  ConfigConfigError,
+  ConfigConfigLoading,
+  StartWaitNotice,
+} from './ConfigConfig';
 import { FeatureCheck } from './FeatureCheck';
 import { createRouter } from './Router';
 import { captureSsoReturn } from './auth/ssoReturn';
@@ -94,6 +99,7 @@ function Configured({ config }: { config: ClientConfig }) {
       </FeatureErrorBoundary>
       <BackendLoader
         fallback={(wait) => <ConfigConfigLoading wait={wait} />}
+        waiting={(wait) => <StartWaitNotice wait={wait} />}
         error={(error, retry) => <BackendLoadError error={error} retry={retry} />}
       >
         {(backend) => <Pages config={config} backend={backend} />}
