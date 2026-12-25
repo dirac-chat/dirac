@@ -233,6 +233,7 @@ impl<'a> Uia<'a> {
         let mut error = info.auth_error.as_ref().map(|error| UiaError {
             errcode: error.kind.errcode().to_string(),
             message: error.message.clone(),
+            retry_after_ms: None,
         });
         loop {
             let ask = self.question(info, error.take());
@@ -245,16 +246,22 @@ impl<'a> Uia<'a> {
                         error = Some(UiaError {
                             errcode: "M_UNRECOGNIZED".to_owned(),
                             message: format!("the homeserver is not asking for {EMAIL_STAGE} now"),
+                            retry_after_ms: None,
                         });
                         continue;
                     }
                     if let Err(failure) = self.send_email(&address).await {
+                        let retry_after_ms = failure
+                            .matrix
+                            .as_ref()
+                            .and_then(|matrix| matrix.retry_after_ms);
                         error = Some(UiaError {
                             errcode: failure
                                 .matrix
                                 .map(|matrix| matrix.errcode)
                                 .unwrap_or_else(|| "M_UNKNOWN".to_owned()),
                             message: failure.message,
+                            retry_after_ms,
                         });
                     }
                 }
@@ -324,6 +331,7 @@ impl<'a> Uia<'a> {
         let unable = |message: &str| UiaError {
             errcode: "M_UNRECOGNIZED".to_owned(),
             message: message.to_owned(),
+            retry_after_ms: None,
         };
         if let Some(stage) = stage_of(&answer)
             && !outstanding(info, stage)
@@ -719,6 +727,41 @@ mod tests {
         let matrix = error.matrix.expect("the homeserver's error");
         assert_eq!(matrix.errcode, "M_LIMIT_EXCEEDED");
         assert_eq!(matrix.retry_after_ms, Some(60_000));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mail_the_homeserver_limits_says_how_long_to_wait() {
+        let homeserver = limiting_homeserver().await;
+        let client = Client::builder()
+            .homeserver_url(homeserver.as_str())
+            .build()
+            .await
+            .unwrap();
+        let (conn, mut received) = ui();
+        let asker = Asker::new(conn.clone(), 1);
+        let run = Uia::new(&asker, homeserver)
+            .email(client, EmailPurpose::Register)
+            .run_after(questions(&[EMAIL_STAGE], &[], Some("s"), false), |_| {
+                ready(Ok(()))
+            });
+        let answering = async {
+            let (id, data) = next_question(&mut received).await;
+            assert!(data["error"].is_null(), "{data}");
+            conn.answer(
+                id,
+                json!({ "stage": EMAIL_STAGE, "sendTo": "someone@example.org" }),
+            );
+            let (id, data) = next_question(&mut received).await;
+            assert_eq!(data["error"]["errcode"], "M_LIMIT_EXCEEDED", "{data}");
+            assert_eq!(data["error"]["retryAfterMs"], 60_000, "{data}");
+            conn.answer(id, Value::Null);
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(run, answering)
+        })
+        .await
+        .expect("the request waited out the limit");
+        assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
