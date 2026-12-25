@@ -1,80 +1,88 @@
-import React, { useState } from 'react';
-import { Avatar, Box, Icon, IconSrc, Icons, Text } from 'folds';
-import { useNavigate } from 'react-router-dom';
-import { NavButton, NavItem, NavItemContent } from '../../components/nav';
+import React, { ReactNode, useState } from 'react';
+import { Icons } from 'folds';
+import { useMatch, useNavigate } from 'react-router-dom';
 import { JoinAddressPrompt } from '../../components/join-address-prompt';
-import { encodeSearchParamValueArray, withSearchParam } from '../../pages/pathUtils';
-import { _RoomSearchParams } from '../../pages/paths';
+import { NavIconButton, NavMenuButton, NavMenuGroup, NavMenuItem } from '../../components/nav';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+import {
+  encodeSearchParamValueArray,
+  getHomeNewChatPath,
+  getHomeRoomPath,
+  withSearchParam,
+} from '../../pages/pathUtils';
+import type { _RoomSearchParams } from '../../pages/paths';
+import { useOpenCreateBox } from '../../state/createBox';
 
-type ActionNavItemProps = {
-  label: string;
-  icon: IconSrc;
-  selected?: boolean;
-  onClick: () => void;
+/** A room's address in the app, naming the servers that know the room where they are given. */
+const pathVia = (path: string, viaServers: string[] | undefined): string => {
+  if (!viaServers) return path;
+  const params: _RoomSearchParams = { viaServers: encodeSearchParamValueArray(viaServers) };
+  return withSearchParam(path, params);
 };
-/** A row at the top of a room list that does something instead of opening a room. */
-export function ActionNavItem({ label, icon, selected, onClick }: ActionNavItemProps) {
+
+/** Asks for a room's address, and opens the room at the path `pathOf` gives it. */
+export const useJoinAddressPrompt = (
+  pathOf: (roomIdOrAlias: string, eventId?: string) => string
+): [ask: () => void, prompt: ReactNode] => {
+  const navigate = useNavigate();
+  const [asked, setAsked] = useState(false);
+  const goTo = (room: string, viaServers?: string[], eventId?: string) => {
+    setAsked(false);
+    navigate(pathVia(pathOf(room, eventId), viaServers));
+  };
+  const ask = () => setAsked(true);
+  return [ask, asked && <JoinAddressPrompt onOpen={goTo} onCancel={() => setAsked(false)} />];
+};
+
+/** Starts a direct message, from the heading of People. */
+export function NewChatButton() {
+  const navigate = useNavigate();
+  const path = getHomeNewChatPath();
+  const open = useMatch({ path, end: false }) !== null;
   return (
-    <NavItem variant="Background" radii="400" aria-selected={selected}>
-      <NavButton onClick={onClick}>
-        <NavItemContent>
-          <Box as="span" grow="Yes" alignItems="Center" gap="200">
-            <Avatar size="200" radii="400">
-              <Icon src={icon} size="100" />
-            </Avatar>
-            <Box as="span" grow="Yes">
-              <Text as="span" size="Inherit" truncate>
-                {label}
-              </Text>
-            </Box>
-          </Box>
-        </NavItemContent>
-      </NavButton>
-    </NavItem>
+    <NavIconButton
+      small
+      label="Direct Message"
+      icon={Icons.Plus}
+      pressed={open}
+      onClick={() => navigate(path)}
+    />
   );
 }
 
-/**
- * Asks for the address of a room and opens it. `getPath` says where a room
- * opens from this list; a room the account is not in shows its Join button
- * there.
- */
-export const useJoinAddressPrompt = (
-  getPath: (roomIdOrAlias: string, eventId?: string) => string
-): [() => void, React.ReactNode] => {
-  const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
-
-  const prompt = open ? (
-    <JoinAddressPrompt
-      onCancel={() => setOpen(false)}
-      onOpen={(roomIdOrAlias, viaServers, eventId) => {
-        setOpen(false);
-        const path = getPath(roomIdOrAlias, eventId);
-        navigate(
-          viaServers
-            ? withSearchParam<_RoomSearchParams>(path, {
-                viaServers: encodeSearchParamValueArray(viaServers),
-              })
-            : path
-        );
-      }}
-    />
-  ) : null;
-
-  return [() => setOpen(true), prompt];
-};
-
-type JoinAddressNavItemProps = {
-  getPath: (roomIdOrAlias: string, eventId?: string) => string;
-};
-export function JoinAddressNavItem({ getPath }: JoinAddressNavItemProps) {
-  const [openPrompt, prompt] = useJoinAddressPrompt(getPath);
+/** The ways to another room, from the heading of Rooms. */
+export function AddRoomButton() {
+  const create = useOpenCreateBox();
+  const [join, joinPrompt] = useJoinAddressPrompt(getHomeRoomPath);
+  // What opens next is not to lie on top of the menu's sheet: Back would lead to it again.
+  const insteadOf = (close: () => void, open: () => void) => () =>
+    navigateAfterModalHistory(() => {
+      close();
+      open();
+    });
 
   return (
     <>
-      <ActionNavItem label="Join with Address" icon={Icons.Link} onClick={openPrompt} />
-      {prompt}
+      <NavMenuButton
+        small
+        label="Add a room"
+        icon={Icons.Plus}
+        menu={(close) => (
+          <NavMenuGroup>
+            <NavMenuItem
+              iconFirst
+              icon={Icons.Plus}
+              onClick={insteadOf(close, () => create({ kind: 'room' }))}
+            >
+              Create Room
+            </NavMenuItem>
+            <NavMenuItem iconFirst icon={Icons.Link} onClick={insteadOf(close, join)}>
+              Join with Address
+            </NavMenuItem>
+          </NavMenuGroup>
+        )}
+      />
+      {joinPrompt}
     </>
   );
 }
