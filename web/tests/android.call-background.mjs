@@ -381,7 +381,7 @@ const parts = [
         await eventually(async () => (await person.receivedIn(3_000)).packets === 0, PATIENCE);
       };
       await begin();
-      await microphone('Turn Off').waitFor(PATIENCE);
+      await microphone('Mute').waitFor(PATIENCE);
       try {
         gsm('call');
         await bothWaysFor(10_000, 'the phone rings');
@@ -391,7 +391,7 @@ const parts = [
         assert.match(await notice.innerText(), /It resumes automatically/);
         assert.equal(await page.getByRole('button', { name: 'Resume now' }).count(), 0);
         assert.equal((await callOf()).notification.text, 'Call on hold');
-        assert.ok(await microphone('Turn On').isDisabled(), 'nothing can be switched');
+        assert.ok(await microphone('Unmute').isDisabled(), 'nothing can be switched');
         const output = page.getByTestId('call-output');
         if ((await output.count()) > 0) assert.ok(await output.isDisabled(), 'nor the output');
         // Another one that rings, also while the first is on hold, is not the end of it.
@@ -413,16 +413,16 @@ const parts = [
         assert.equal((await callOf()).notification.text, 'Ongoing call');
         await bothWaysFor(10_000, 'after the phone call');
         // Who was muted stays muted.
-        await microphone('Turn Off').click();
-        await microphone('Turn On').waitFor(PATIENCE);
+        await microphone('Mute').click();
+        await microphone('Unmute').waitFor(PATIENCE);
         await holds();
         gsm('cancel');
         await notice.waitFor({ state: 'detached', timeout: 15_000 });
         await pause(3_000);
         assert.equal((await person.receivedIn(3_000)).packets, 0, 'muted still');
-        assert.ok(await microphone('Turn On').isEnabled());
+        assert.ok(await microphone('Unmute').isEnabled());
         // The camera comes back as well, and off the screen.
-        await microphone('Turn On').click();
+        await microphone('Unmute').click();
         await page.locator('button[aria-label="Turn On Camera"]').first().click(PATIENCE);
         await eventually(async () => (await person.receivedIn(2_000)).frames > 0, PATIENCE);
         await shell('input keyevent KEYCODE_HOME');
@@ -458,7 +458,7 @@ const parts = [
         gsm('accept');
         await person.join(direct);
         await notice.waitFor(PATIENCE);
-        await microphone('Turn On').waitFor(PATIENCE);
+        await microphone('Unmute').waitFor(PATIENCE);
         await pause(3_000);
         await silent('a phone call taken between two attempts');
         gsm('cancel');
@@ -470,7 +470,7 @@ const parts = [
         await failsTwice();
         gsm('cancel');
         await person.join(direct);
-        await microphone('Turn Off').waitFor(PATIENCE);
+        await microphone('Mute').waitFor(PATIENCE);
         await eventually(async () => heard(await person.receivedIn(3_000), 3), PATIENCE);
         assert.equal(await notice.count(), 0, 'a phone call over between two attempts');
       } finally {
