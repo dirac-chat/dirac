@@ -85,6 +85,39 @@ await textEditorSuite((check) => {
     await only(editor, ['Bram Tenfold', 'Robin Vale']);
   });
 
+  check('a name that looks like a user ID is found as well', {}, async (editor) => {
+    await editor.call('addMember', '@casshern:example.org', 'Re:Animator');
+    await editor.call('addMember', '@dee:example.org', '@dot');
+    for (const [text, name, id] of [
+      ['@re:an', 'Re:Animator', '@casshern:example.org'],
+      ['@casshern:ex', 'Re:Animator', '@casshern:example.org'],
+      ['@@do', '@dot', '@dee:example.org'],
+      ['@@dee', '@dot', '@dee:example.org'],
+    ]) {
+      await write(editor, text, 'Mentions');
+      await only(editor, [name]);
+      await editor.press('Tab');
+      await editor.has([['p', `[mention ${id}] `]]);
+    }
+  });
+
+  check(
+    'who asked to join is offered, and stays one person whatever the name',
+    {},
+    async (editor) => {
+      await editor.call('addMember', '@knock:example.org', 'room', 'knocked');
+      await editor.field.click();
+      await editor.type('@knock');
+      await editor.offers('Mentions');
+      await eventually(() => editor.names(), ['room']);
+      await editor.press('Tab', 'Enter');
+      const [message] = await editor.sent(1);
+      // Not everyone in the room, though it reads the same.
+      assert.match(message.formatted_body, />@room<\/a>$/);
+      assert.deepEqual(message['m.mentions'], { user_ids: ['@knock:example.org'] });
+    }
+  );
+
   check('who spoke last comes first, and stays put while the list is open', {}, async (editor) => {
     await editor.call('setRecency', [
       { userId: '@guest7:example.org', spoke: 50 },
@@ -147,6 +180,16 @@ await textEditorSuite((check) => {
     await editor.offers('Mentions');
     await editor.press('Tab');
     await editor.has([['p', '[mention @bram:example.org] a tail']]);
+  });
+
+  check('Tab never takes what was found for a shorter text', {}, async (editor) => {
+    await editor.call('addCrowd');
+    await write(editor, '@gu', 'Mentions');
+    await eventually(async () => (await editor.names())[0]?.startsWith('Gu'), true);
+    // The search through so many is still under way at the first Tab.
+    await editor.type('y');
+    await editor.press('Tab');
+    await editor.has([['p', '[mention @guy:example.org] ']]);
   });
 
   check('one’s own mention and the whole room’s are marked', {}, async (editor) => {
@@ -231,6 +274,16 @@ await textEditorSuite((check) => {
     }
   });
 
+  check('a room of which nothing is known yet is linked by its ID', {}, async (editor) => {
+    await editor.call('addUnknownRoom', '!cellar:example.org');
+    await write(editor, '#unknown', 'Rooms');
+    await only(editor, ['Unknown Room']);
+    await editor.press('Tab');
+    await editor.has([['p', '[mention !cellar:example.org] ']]);
+    const [{ children }] = await editor.call('children');
+    assert.equal(children[1].name, '!cellar:example.org');
+  });
+
   check('a room without an address is linked with its servers', {}, async (editor) => {
     const servers = async () => (await editor.call('children'))[0].children[1]?.viaServers;
     const asked = () =>
@@ -287,6 +340,9 @@ await textEditorSuite((check) => {
       message.formatted_body,
       /^<img data-mx-emoticon src="mxc:\/\/example.org\/hallwave"/
     );
+    // Two packs with the same one offer it twice.
+    await write(editor, ':twinl', 'Emojis');
+    await only(editor, [':twinleaf:', ':twinleaf:']);
     // Never more than 20.
     await write(editor, ':a', 'Emojis');
     await eventually(async () => (await editor.names()).length, 20);
@@ -436,6 +492,41 @@ await textEditorSuite((check) => {
     }
   );
 
+  check('an input method keeps Tab and the arrows under an open list', {}, async (editor) => {
+    await editor.field.click();
+    for (const [sign, heading] of [
+      ['@ad', 'Mentions'],
+      ['#ga', 'Rooms'],
+      [':wa', 'Emojis'],
+      ['/no', 'Commands'],
+    ]) {
+      await editor.fill([['p', '']]);
+      await editor.type(sign);
+      await editor.offers(heading);
+      for (const key of ['Tab', 'ArrowDown', 'ArrowUp', 'Escape']) {
+        // Safari says so by the key's code alone.
+        for (const isComposing of [true, false]) {
+          await editor.field.evaluate(
+            (element, fields) =>
+              element.dispatchEvent(
+                new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...fields })
+              ),
+            { key, code: key, keyCode: 229, isComposing }
+          );
+          await editor.drawn();
+          assert.ok(await editor.hasFocus(), `${key} leaves the box`);
+          await editor.has([['p', sign]], `${key} takes a suggestion`);
+          await editor.offers(heading);
+        }
+      }
+      // The key itself still does what it did.
+      await editor.press('ArrowDown');
+      assert.equal(await editor.hasFocus(), false);
+      await editor.press('Escape');
+      await editor.focused();
+    }
+  });
+
   check('pressing a suggestion never takes the focus from the box', {}, async (editor) => {
     await write(editor, '@guest', 'Mentions');
     await editor.field.evaluate((element) => {
@@ -448,6 +539,63 @@ await textEditorSuite((check) => {
     await editor.offersNothing();
     await editor.focused();
     assert.equal(await editor.page.evaluate(() => Reflect.get(window, 'left')), 0);
+  });
+
+  for (const view of ['room', 'edit']) {
+    check(`a quick Tab takes what the whole word asks for: ${view}`, { view }, async (editor) => {
+      const { keyboard } = editor.page;
+      const { field } = editor;
+      await field.click();
+      await editor.press('Control+End');
+      await editor.type(' ');
+      for (const [sign, heading, letters, name] of [
+        ['@', 'Mentions', 'bram', '@Bram Tenfold'],
+        ['#', 'Rooms', 'ga', '#Garden Club'],
+      ]) {
+        await editor.type(sign);
+        await editor.offers(heading);
+        // Each key goes down before the one before it is let go.
+        for (const letter of letters) await keyboard.down(letter);
+        await keyboard.down('Tab');
+        for (const key of [...letters, 'Tab']) await keyboard.up(key);
+        await editor.offersNothing();
+        await field.getByText(name, { exact: true }).waitFor();
+        // No letter is left behind it.
+        await editor.type('.');
+        await eventually(
+          async () =>
+            (await field.innerText()).replace(/[\s\u00a0\ufeff]+/g, ' ').includes(`${name} .`),
+          true,
+          `${name} stands alone`
+        );
+        await editor.type(' ');
+        assert.ok(await editor.hasFocus());
+      }
+    });
+  }
+
+  check('a text the app puts in opens no list, a key in it does', {}, async (editor) => {
+    await editor.page.evaluate(() => {
+      const key = '"@robin:example.org" ["!hall:example.org",null,null]';
+      const text = [{ type: 'paragraph', children: [{ text: 'Hi @bra' }] }];
+      localStorage.setItem(`dirac.draft.text:${key}`, JSON.stringify(text));
+    });
+    await editor.page.reload();
+    await editor.has([['p', 'Hi @bra']]);
+    await editor.drawn();
+    await editor.offersNothing();
+    await editor.call('focus');
+    await editor.focused();
+    await editor.type('m');
+    await editor.offers('Mentions');
+    // Closed, it stays so until something changes.
+    await editor.press('Escape');
+    await editor.offersNothing();
+    await editor.press('Shift');
+    await editor.drawn();
+    await editor.offersNothing();
+    await editor.press('Backspace');
+    await editor.offers('Mentions');
   });
 
   check('taking a suggestion can be undone', {}, async (editor) => {

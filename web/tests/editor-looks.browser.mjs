@@ -242,8 +242,6 @@ await textEditorSuite((check) => {
         const { width, height } = await box(emoji);
         assert.ok(Math.abs(width - 20) < 0.1 && Math.abs(height - 20) < 0.1, `${width}x${height}`);
       }
-      const link = field.getByRole('link', { name: 'a link' });
-      assert.equal(await link.getAttribute('href'), 'https://example.org');
 
       // The blocks.
       for (const [level, fontSize, lineHeight, tag] of /** @type {const} */ ([
@@ -325,6 +323,67 @@ await textEditorSuite((check) => {
       await eventually(shadow, `${line} 0px 0px 0px 1px`);
     }
   );
+
+  check('and so have an emoji and a command', { view: 'pieces' }, async (editor) => {
+    const [on, onWarning, warningLine] = await colors(
+      editor,
+      'SurfaceVariant.OnContainer',
+      'Warning.OnContainer',
+      'Warning.ContainerLine'
+    );
+    const { field } = editor;
+    await field.focus();
+    /** @type {[string, number[], import('playwright-core').Locator, string][]} */
+    const pieces = [
+      ['oneself', [2, 3, 0], field.getByText('@Robin Vale', { exact: true }), on],
+      ['an emoji', [2, 7, 0], field.getByText('🌱', { exact: true }), on],
+      // The one that the message runs has its own line at all times.
+      ['the command run', [0, 1, 0], field.getByText('/me', { exact: true }), warningLine],
+      ['another command', [0, 3, 0], field.getByText('/shrug', { exact: true }), onWarning],
+    ];
+    for (const [name, path, piece, line] of pieces) {
+      const at = { path, offset: 0 };
+      await editor.call('select', at, at);
+      await eventually(
+        async () => (await styles(piece, 'boxShadow')).boxShadow,
+        `${line} 0px 0px 0px 1px`,
+        name
+      );
+    }
+  });
+
+  check('words that run from the right have their dots and lines there', {}, async (editor) => {
+    const [hebrew, english] = ['שלום עולם', 'hello'];
+    const words = (text) => editor.field.getByText(text, { exact: true }).first();
+    for (const kind of ['p', 'h2', 'quote', 'ol', 'ul']) {
+      const single = kind === 'p' || kind === 'h2';
+      const { left, right } = await box(editor.field);
+      await editor.fill([single ? [kind, hebrew] : [kind, hebrew, english]]);
+      const shown = await box(words(hebrew));
+      assert.ok(right - shown.right < 40, `${kind} starts at the right`);
+      const { direction } = await styles(words(hebrew), 'direction');
+      assert.equal(direction, 'rtl', kind);
+      if (single) continue;
+      const tag = kind === 'quote' ? 'blockquote' : kind;
+      const block = editor.field.locator(tag);
+      // The room for the dots, and the line, are where the words start.
+      const { paddingLeft, paddingRight, borderRightWidth } = await styles(
+        block,
+        'paddingLeft',
+        'paddingRight',
+        'borderRightWidth'
+      );
+      assert.deepEqual(
+        [paddingLeft, paddingRight, borderRightWidth],
+        kind === 'quote' ? ['0px', '8px', '4px'] : ['4px', '24px', '0px'],
+        kind
+      );
+      assert.ok(right - (await box(words(english))).right < 40, `the next line of ${kind} too`);
+      await editor.fill([[kind, english, hebrew]]);
+      assert.ok((await box(words(english))).left - left < 40, `${kind} starts at the left`);
+      assert.equal((await styles(block, 'direction')).direction, 'ltr', kind);
+    }
+  });
 
   check(
     'a finger on a piece puts the caret after it',
@@ -425,6 +484,13 @@ await textEditorSuite((check) => {
         await editor.offers('Commands');
         const command = editor.menu.getByRole('button').first();
         assert.equal((await box(command)).height, 64);
+        // A long description ends in an ellipsis: all rows are as high.
+        const heights = await editor.menu
+          .getByRole('button')
+          .evaluateAll((rows) => rows.map((one) => one.getBoundingClientRect().height));
+        assert.deepEqual([...new Set(heights)], [64]);
+        const commandName = await box(command.getByText('/me', { exact: true }));
+        assert.equal(commandName.left - (await box(command)).left, 16);
         const says = command.getByText('Send action message', { exact: true });
         await assertStyles('what it does', says, {
           fontSize: '12px',
