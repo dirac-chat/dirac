@@ -631,7 +631,7 @@ const makeWindow = (pref = { microphone: true, video: false, sound: true }) => {
   );
   const tell = (answers?: number) => {
     const goes = frame && goesOn(error, retry.attempt?.phase);
-    const { heard: isHeard, seen } = frame?.control.getSnapshot() ?? {};
+    const { heard: isHeard, seen, silent } = frame?.control.getSnapshot() ?? {};
     ongoing.tell(
       goes
         ? {
@@ -641,6 +641,7 @@ const makeWindow = (pref = { microphone: true, video: false, sound: true }) => {
             direct: false,
             muted: !isHeard,
             camera: seen === true,
+            held: silent === true,
             connected: frame?.connected === true,
           }
         : undefined,
@@ -690,6 +691,11 @@ const makeWindow = (pref = { microphone: true, video: false, sound: true }) => {
       mock.timers.tick(CALL_RETRY_DELAYS_MS[tries]);
       await update();
     },
+    /** Something of the call changed. */
+    tells: async () => {
+      await update();
+      for (let i = 0; i < 20; i += 1) await Promise.resolve(); // eslint-disable-line no-await-in-loop
+    },
     reconnect: async () => {
       retry.retry(reconnectParams(leftBy(now())));
       await update();
@@ -706,6 +712,8 @@ const makeWindow = (pref = { microphone: true, video: false, sound: true }) => {
       return heard.splice(0);
     },
     muted: () => last?.muted,
+    /** Whether the notification says that the call is on hold. */
+    saysHeld: () => last?.held,
   };
 };
 
@@ -720,6 +728,26 @@ const withTimers =
       mock.timers.reset();
     }
   };
+
+test(
+  'the shell hears of a hold as done only once nothing is sent',
+  withTimers(async () => {
+    const call = makeWindow();
+    await call.start();
+    call.connects();
+    call.now().says(true, false);
+    await call.shellHeard();
+    await call.phone(true);
+    await call.shellHeard();
+    assert.equal(call.saysHeld(), false, 'the microphone is still on');
+    call.now().says(false, false);
+    await call.tells();
+    assert.equal(call.saysHeld(), true);
+    await call.phone(false);
+    await call.shellHeard();
+    assert.equal(call.saysHeld(), false);
+  })
+);
 
 /** A running call whose devices can be stopped; `silent` is when the user reads of the hold. */
 const stoppable = (on: Parameters<typeof makeFrame>[0], before: Before = {}) => {
@@ -1090,6 +1118,7 @@ test('the shell hears of no call before it is listened to', async () => {
     direct: false,
     muted: false,
     camera: false,
+    held: false,
     connected: false,
   });
   const settled = () =>

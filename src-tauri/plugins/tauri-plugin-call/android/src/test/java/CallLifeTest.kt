@@ -41,7 +41,7 @@ class CallLifeTest {
 
   private val android = FakeAndroid()
   private val life = CallLife(android)
-  private val call = OngoingCall("1", "@a:x", "!r:x", "Ada", direct = true, muted = false, camera = false, since = null)
+  private val call = OngoingCall("1", "@a:x", "!r:x", "Ada", direct = true, muted = false, camera = false, held = false, since = null)
 
   @Test
   fun aCallHasItsServiceUntilItEnds() {

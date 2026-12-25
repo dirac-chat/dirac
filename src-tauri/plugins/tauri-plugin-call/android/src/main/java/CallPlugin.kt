@@ -23,6 +23,7 @@ internal class CallArgs {
   var direct: Boolean = false
   var muted: Boolean = false
   var camera: Boolean = false
+  var held: Boolean = false
   var since: Long? = null
 }
 
@@ -75,7 +76,8 @@ internal class CallPlugin(private val activity: Activity) : Plugin(activity), Ca
     val args = invoke.parseArgs(SetCallArgs::class.java)
     val told = args.call
     val call = OngoingCall(
-      told.id, told.account, told.roomId, told.name, told.direct, told.muted, told.camera, told.since,
+      told.id, told.account, told.roomId, told.name, told.direct, told.muted, told.camera, told.held,
+      told.since,
     )
     handler.post {
       Calls.life.set(call)

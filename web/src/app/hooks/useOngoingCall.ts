@@ -39,6 +39,7 @@ export const useOngoingCall = (): void => {
           direct: summary?.isDirect === true,
           muted: !media.heard,
           camera: media.seen,
+          held: media.silent,
           connected,
         }
       : undefined;
@@ -61,8 +62,8 @@ export const useOngoingCall = (): void => {
       await doAsked(what, asked.control);
       const running = store.get(callEmbedAtom);
       if (!running || call !== ongoing.id || !latest.current) return;
-      const { heard, seen } = running.control.getSnapshot();
-      ongoing.tell({ ...latest.current, muted: !heard, camera: seen }, request);
+      const { heard, seen, silent } = running.control.getSnapshot();
+      ongoing.tell({ ...latest.current, muted: !heard, camera: seen, held: silent }, request);
     });
     ongoing.waitFor(ready);
     return stop;

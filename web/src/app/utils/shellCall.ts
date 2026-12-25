@@ -16,6 +16,8 @@ export type ShellCall = {
   direct: boolean;
   muted: boolean;
   camera: boolean;
+  /** A phone call holds it, and nothing of the user is sent any more. */
+  held: boolean;
   /** When it connected, in milliseconds since the epoch. */
   since?: number;
 };

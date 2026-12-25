@@ -14,5 +14,7 @@ internal data class OngoingCall(
   val direct: Boolean,
   val muted: Boolean,
   val camera: Boolean,
+  /** A phone call holds it, and nothing of the user is sent any more. */
+  val held: Boolean,
   val since: Long?,
 )

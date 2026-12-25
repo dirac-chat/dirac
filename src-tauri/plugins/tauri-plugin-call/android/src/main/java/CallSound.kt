@@ -23,15 +23,11 @@ import androidx.annotation.RequiresApi
 internal class CallSound(
   context: Context,
   private val changed: () -> Unit,
-  private val heldChanged: () -> Unit,
 ) {
   private val audio = context.getSystemService(AudioManager::class.java)
   private val handler = Handler(Looper.getMainLooper())
   private val route = SoundRoute()
-  private val hold = PhoneHold {
-    Calls.ask(it)
-    heldChanged()
-  }
+  private val hold = PhoneHold(Calls::ask)
   private var call: OngoingCall? = null
 
   /** The choice Android did not take, until something else changes. */

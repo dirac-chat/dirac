@@ -9,6 +9,7 @@ const call: CallNow = {
   direct: false,
   muted: false,
   camera: false,
+  held: false,
   connected: false,
 };
 

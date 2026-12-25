@@ -96,7 +96,7 @@ internal class CallService : Service(), CallLife.Service {
         setReferenceCounted(false)
       }
     }
-    sound = CallSound(this, ::soundChanged) { shown?.let(::notify) }.also {
+    sound = CallSound(this, ::soundChanged).also {
       Calls.sound = it
       it.start(call)
     }
@@ -116,7 +116,8 @@ internal class CallService : Service(), CallLife.Service {
 
   private fun notification(call: OngoingCall) = DiracNotifications.callNotification(
     this, call.account, call.roomId, call.name, call.muted, call.since,
-    held = Calls.sound?.held == true,
+    // Not when Android tells of the phone call: the page needs a moment to turn the devices off.
+    held = call.held,
     hangUp = button(Calls.Ask.END),
     microphone = button(if (call.muted) Calls.Ask.UNMUTE else Calls.Ask.MUTE),
   )
