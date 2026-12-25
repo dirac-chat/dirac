@@ -1365,8 +1365,7 @@ impl Active {
         if self.default_recovery_key().await?.as_deref() == Some(params.change.as_str()) {
             return Err(BackendError::new(
                 ErrorCode::Conflict,
-                "This Recovery Key was saved in another window, and is the one in use now: keep \
-                 the copy you saved.",
+                "You already saved this Recovery Key in another window. Keep that copy.",
             ));
         }
         let reset = self.reset_waiting_for(&params.change).await?;
@@ -1804,7 +1803,7 @@ fn restore_error(error: RestoreError) -> BackendError {
     match error {
         RestoreError::NoBackup => BackendError::bad_request("the homeserver has no key backup"),
         RestoreError::NoKey => BackendError::bad_request(
-            "this device holds no key for the key backup; verify it with your recovery key first",
+            "verify this device with your Recovery Key before restoring the backup",
         ),
         RestoreError::WrongKey => BackendError::bad_request(
             "the key this device holds does not open the current key backup",
@@ -1816,7 +1815,7 @@ fn restore_error(error: RestoreError) -> BackendError {
             "the key backup changed while it was being restored; try again",
         ),
         RestoreError::Incomplete { read, listed } => BackendError::internal(format!(
-            "the homeserver sent {read} of the {listed} keys of the backup; try again"
+            "your homeserver returned only {read} of {listed} backed-up keys. Try again"
         )),
         RestoreError::Malformed(error) => {
             BackendError::internal(format!("fetching keys from the backup: {error}"))

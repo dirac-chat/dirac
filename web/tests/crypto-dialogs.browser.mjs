@@ -262,8 +262,7 @@ try {
   await waitingFor(finish, 'crypto.dropRecoveryKey');
   await answer(finish, 'crypto.dropRecoveryKey', null, {
     code: 'conflict',
-    message:
-      'This Recovery Key was saved in another window, and is the one in use now: keep the copy you saved.',
+    message: 'You already saved this Recovery Key in another window. Keep that copy.',
   });
   await finish.getByTestId('recovery-key-kept-elsewhere').waitFor(PATIENCE);
   assert.equal(await finish.getByTestId('recovery-key-replaced').count(), 0);
@@ -302,7 +301,7 @@ try {
   await answer(reread, 'crypto.deleteBackup', null, NETWORK);
   await waitingFor(reread, 'crypto.backupDeletionPlan');
   await answer(reread, 'crypto.backupDeletionPlan', null, NETWORK);
-  await reread.getByText('Read failed, try again.').waitFor(PATIENCE);
+  await reread.getByText('Couldn’t load the backup details. Try again.').waitFor(PATIENCE);
   assert.equal(await reread.getByRole('button', { name: 'Delete Backup' }).count(), 0);
   assert.deepEqual(await callsOf(reread, 'crypto.deleteBackup'), [
     { version: '4', publicKey: 'backup-public-key' },

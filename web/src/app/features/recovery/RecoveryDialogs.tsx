@@ -416,16 +416,15 @@ export function VerifyWithRecovery({
               )}
               {backupOff === true && (
                 <>
-                  Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
-                  Your account is set not to use a key backup, so this device may need the keys of
-                  your other devices to read encrypted messages from before this login: one of them
-                  can share its keys, or you import the keys you exported on one.
+                  Enter your <b>Recovery Key</b> or passphrase to verify this device. Message backup
+                  is off. To read older messages, you may need another device to share its keys or a
+                  key file you exported earlier.
                 </>
               )}
               {backupOff === false && (
                 <>
-                  Enter the <b>Recovery Key</b> or passphrase of your account to verify this device
-                  and read on it the encrypted messages whose keys are in your key backup.
+                  Enter your <b>Recovery Key</b> or passphrase to verify this device and read
+                  messages covered by your backup.
                 </>
               )}
             </Text>
@@ -465,9 +464,7 @@ export function VerifyWithRecovery({
         </Submit>
         {!onlyKeys && !checking && (
           <>
-            <Text size="T300">
-              Or compare a few emoji with a device of yours that is verified already.
-            </Text>
+            <Text size="T300">Or compare emoji with one of your verified devices.</Text>
             <UseAnotherDevice onAsked={onClose} disabled={loading} />
           </>
         )}
@@ -619,12 +616,12 @@ function RecoveryKeyDisplay({
         Store the Recovery Key in a safe place.{' '}
         {backupOff === undefined && 'You will need it to verify a new device.'}
         {backupOff === true &&
-          'You will need it to verify a new device. Your account is set not to use a key backup, so the key may not bring back encrypted messages there.'}
+          'You’ll need it to verify new devices. Message backup is off, so the key alone may not restore older messages.'}
         {backupOff === false &&
-          'You will need it to verify a new device and to read there the encrypted messages whose keys are in your key backup.'}{' '}
+          'You’ll need it to verify new devices and read messages covered by your backup.'}{' '}
         {onLater
-          ? 'Until you save it, Settings shows it again while Dirac stays open.'
-          : 'It is not shown again.'}
+          ? 'You can view this key again in Settings until you save it or close Dirac.'
+          : 'You won’t be able to view this key again.'}
       </Text>
       <Box direction="Column" gap="100">
         <Text size="L400">Recovery Key</Text>
@@ -816,9 +813,9 @@ function NewKeyDialog({
       >
         <Box className={pageFill} direction="Column" gap="400">
           <Text size="T300">
-            Discard the new <b>Recovery Key</b>? Your old Recovery Key then keeps working for your
-            old key backup only: it no longer verifies devices, as your identity was reset. Settings
-            offers to finish setting up recovery with a new key later.
+            Discard the new <b>Recovery Key</b>? Since you reset your identity, your old key can
+            only unlock your old message backup. It can’t verify devices. You can finish setting up
+            recovery later in Settings.
           </Text>
           <Actions>
             <Button
@@ -942,7 +939,7 @@ export function SetUpRecovery({ onClose, afterReset = false }: SetUpRecoveryProp
     const notVerified = need === 'verify' || need === 'unverified';
     let text = 'Recovery is already set up for your account.';
     if (notVerified) {
-      text = 'This device is not verified, so it cannot set up recovery. Verify this device first.';
+      text = 'Verify this device before setting up recovery.';
     } else if (need === 'damaged') text = DAMAGED_IDENTITY_NOTICE;
     return (
       <RecoveryDialog title="Set Up Recovery" onClose={onClose} testId="setup-not-needed">
@@ -970,25 +967,23 @@ export function SetUpRecovery({ onClose, afterReset = false }: SetUpRecoveryProp
         <Text size="T300">
           {backupOff === undefined && (
             <>
-              Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
-              this one.
+              Generate a <b>Recovery Key</b> to verify new devices, even if you lose this one.
             </>
           )}
           {backupOff === true && (
             <>
-              Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
-              this one. Your account is set not to use a key backup, so a new device may need the
-              keys of your other devices to read encrypted messages from before its login: one of
-              them can share its keys, or you import the keys you exported on one.
+              Generate a <b>Recovery Key</b> to verify new devices. Message backup is off. To read
+              older messages on a new device, you may need another device to share its keys or a key
+              file you exported earlier.
             </>
           )}
           {backupOff === false && (
             <>
-              Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
-              this one, and to read there the encrypted messages whose keys are in your key backup.
+              Generate a <b>Recovery Key</b> to verify new devices and read messages covered by your
+              backup.
             </>
           )}{' '}
-          Additionally, set a passphrase as a memorable alternative.
+          You can also set a passphrase to use instead of the key.
         </Text>
         <Box direction="Column" gap="100">
           <Text id={`${id}passphrase`} size="L400">
@@ -1184,8 +1179,8 @@ export function ResetProgressNotice({
       {progress === 'unconfirmed' && (
         <Box direction="Column" gap="200">
           <Text size="T300">
-            Dirac could not confirm which identity this reset made, and your homeserver has not
-            served it. Try again, or cancel the reset.
+            Your homeserver hasn’t returned the new identity, so Dirac couldn’t confirm the reset.
+            Try again or cancel the reset.
           </Text>
           <Box gap="200" wrap="Wrap">
             <Button
@@ -1220,9 +1215,7 @@ export function ResetProgressNotice({
       )}
       {progress === 'refused' && (
         <Box gap="200" alignItems="Center" wrap="Wrap">
-          <Text size="T300">
-            Your homeserver did not take the new identity, so your identity was not changed.
-          </Text>
+          <Text size="T300">Your homeserver rejected the reset. Your identity hasn’t changed.</Text>
           {dismiss('Dismiss')}
         </Box>
       )}
@@ -1282,8 +1275,8 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
       <Box as="form" className={pageFill} onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
           Generate a new <b>Recovery Key</b>. Once you have saved it, your old Recovery Key and
-          passphrase stop working; your encrypted messages and your devices stay as they are.
-          Additionally, set a passphrase as a memorable alternative.
+          passphrase stop working; your encrypted messages and your devices stay as they are. You
+          can also set a passphrase to use instead of the key.
         </Text>
         <Box direction="Column" gap="100">
           <Text id={`${id}passphrase`} size="L400">
@@ -1393,7 +1386,7 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
         {!deleted && phase === 'read-failed' && (
           <>
             <Text size="T300" style={{ color: color.Critical.Main }}>
-              <b>Read failed, try again.</b>
+              <b>Couldn’t load the backup details. Try again.</b>
             </Text>
             <Button
               variant="Secondary"
@@ -1407,16 +1400,15 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
         {!deleted && phase === 'reading' && <Spinner size="400" variant="Secondary" />}
         {!deleted && phase === 'none' && (
           <Text size="T300">
-            {changed && 'The message backup changed since you confirmed, and nothing was deleted. '}
+            {changed && 'Your backup changed after you confirmed. Nothing was deleted. '}
             No message backup to delete.
           </Text>
         )}
         {!deleted && plan?.kind === 'unreadable' && phase === 'unreadable' && (
           <Text size="T300" data-testid="backup-unreadable">
-            {changed && 'The message backup changed since you confirmed, and nothing was deleted. '}
-            The message backup (version <b>{plan.version}</b>) has a key Dirac cannot read, so it
-            cannot make sure it deletes this backup and no other. Nothing was deleted. Delete it in
-            another Matrix app, or leave it.
+            {changed && 'Your backup changed after you confirmed. '}
+            Dirac can’t read the key for backup <b>{plan.version}</b> to confirm it’s the one you
+            selected. Nothing was deleted. You can delete the backup in another Matrix app.
           </Text>
         )}
         {state.status === AsyncStatus.Error && (
@@ -1429,17 +1421,16 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
             {changed && (
               <Text size="T300" style={{ color: color.Warning.Main }}>
                 <b>
-                  The message backup changed since you confirmed, and nothing was deleted. This is
-                  the one there is now.
+                  Your backup changed after you confirmed. Nothing was deleted. Review the current
+                  backup below.
                 </b>
               </Text>
             )}
             <Text size="T300">
-              Delete this message backup (version <b>{confirmed.version}</b>)? A new device may lose
-              access to messages whose keys exist only in this backup: your <b>Recovery Key</b>{' '}
-              keeps unlocking your identity, but not the keys this backup held. If someone else may
-              have your Recovery Key, reset your identity. A device may create another backup
-              automatically. Closing this dialog lets deletion continue.
+              Delete message backup <b>{confirmed.version}</b>? New devices may lose access to
+              messages whose keys are only in this backup. Your <b>Recovery Key</b> will still
+              verify your identity. If someone else may have it, reset your identity. A device may
+              create another backup automatically. Closing this dialog won’t stop deletion.
             </Text>
             <Actions>
               <Button
@@ -1495,8 +1486,8 @@ export function SetUpMessageBackup({ onClose }: SetUpMessageBackupProps) {
     <RecoveryDialog title="Set Up Message Backup" onClose={onClose} testId="set-up-message-backup">
       <Box as="form" className={pageFill} onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
-          Back up the keys of your encrypted messages on the server again. Enter your{' '}
-          <b>Recovery Key</b> or passphrase: the new backup&apos;s key is kept with your recovery.
+          Enter your <b>Recovery Key</b> or passphrase to start backing up message keys on your
+          homeserver again. Dirac saves the new backup key with your recovery information.
         </Text>
         <SecretInput
           name="keyInput"
@@ -1674,9 +1665,8 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
           <Text size="H1">✋🧑‍🚒🤚</Text>
           <Text size="T300">Resetting device verification is permanent.</Text>
           <Text size="T300">
-            Anyone you have verified with will see security alerts, and your message backup is
-            replaced by a new one. You almost certainly do not want to do this, unless you have lost{' '}
-            <b>Recovery Key</b> or <b>Recovery Passphrase</b> and every device you can verify from.
+            If you can still use your <b>Recovery Key</b>, passphrase or a verified device, try that
+            first. Resetting alerts people who verified you and replaces your message backup.
           </Text>
           <Text size="T300">{RESET_KEY_NOTICE}</Text>
           <Text size="T300">
@@ -1715,8 +1705,8 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
     <RecoveryDialog title={title} onClose={close} testId="reset-dialog" phase="setup">
       <Box as="form" className={pageFill} onSubmit={handleSetup} direction="Column" gap="400">
         <Text size="T300">
-          Generate a new <b>Recovery Key</b> for verifying identity if you do not have access to
-          other devices. Additionally, setup a passphrase as a memorable alternative.
+          Generate a new <b>Recovery Key</b> so you can verify a device without using another one.
+          You can also set a passphrase to use instead of the key.
         </Text>
         <Box direction="Column" gap="100">
           <Text id={`${id}passphrase`} size="L400">
@@ -1878,8 +1868,8 @@ export function UnverifiedNotice({ onClose, atSignIn = false, onSetUp }: Unverif
         Encrypted messages from before this login cannot be read here.
       </Text>
       <Text size="T300">
-        Verify it with a device of yours that is verified already: both show a few emoji, and you
-        say whether they are the same.
+        Compare the emoji here with those on a verified device of yours. Confirm only if they match
+        in order.
       </Text>
       <Actions>
         <UseAnotherDevice onAsked={onClose} />

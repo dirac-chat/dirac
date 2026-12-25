@@ -53,7 +53,7 @@ fn refused(error: &BackendError) -> bool {
 fn unverified_recovery() -> BackendError {
     BackendError::new(
         ErrorCode::BadRequest,
-        "This device is not verified, so it cannot set up recovery. Verify this device first.",
+        "Verify this device before setting up recovery.",
     )
 }
 
@@ -98,8 +98,8 @@ pub(super) fn key_change_error(error: RecoveryError) -> BackendError {
         // Another change of key, in another window, or a restart, settled
         // this one first.
         RecoveryError::NoKeyChange => gone(
-            "A change of key made in another window replaced it. Discard any copy you saved, \
-             and finish that change or change the key again.",
+            "This key change is no longer active. Discard any copies of the key shown here. If you \
+             started a change in another window, finish it there. Otherwise, change your key again.",
         ),
         // Both drop the change before they are returned.
         RecoveryError::StagedKeyIncomplete => gone(
@@ -107,13 +107,12 @@ pub(super) fn key_change_error(error: RecoveryError) -> BackendError {
              Discard any copies of the new key and try changing it again.",
         ),
         RecoveryError::BackupChangedElsewhere => gone(
-            "Your key backup changed on another device meanwhile, so the old Recovery Key stays \
-             in use. Discard any copy you saved, and verify this device again before you change \
-             the key.",
+            "Your backup changed on another device. Keep your old Recovery Key and discard any \
+             copies of the new one. Verify this device again before changing your key.",
         ),
         RecoveryError::KeyChangeSuperseded => gone(
-            "Your Recovery Key was changed on another device meanwhile, and the key set there \
-             stays in use. Discard any copy you saved of this one.",
+            "Your Recovery Key changed on another device. Keep the key from that device. Discard \
+             any copies of the key shown here.",
         ),
         other => recovery_error(other),
     }
@@ -699,9 +698,8 @@ impl Active {
                     ..
                 }) => BackendError::new(
                     ErrorCode::NotFound,
-                    "This Recovery Key is from before your identity was reset. It brings back \
-                     messages from the key backup it holds, but cannot verify this device: use \
-                     the new Recovery Key for that.",
+                    "This key can recover messages from your old backup. To verify this device, use \
+                     the new Recovery Key you created after resetting your identity.",
                 ),
                 other => recovery_error(other),
             })?;

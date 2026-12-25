@@ -329,7 +329,7 @@ const CHECKS = {
     await run('session', { recovery: 'disabled' });
     await ui.openRecoverySetup();
     await ui.makeKey('   ');
-    await ui.says('A passphrase cannot be only spaces.');
+    await ui.says('A passphrase can’t contain only spaces.');
     await nothing('a passphrase of spaces is not sent');
     await ui.makeKey(' two words ');
     assert.deepEqual(await sent(), [['crypto.enableRecovery', { passphrase: ' two words ' }]]);

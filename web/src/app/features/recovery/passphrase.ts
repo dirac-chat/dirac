@@ -6,7 +6,9 @@
 export function chosenPassphrase(typed: string | undefined): string | undefined {
   if (!typed) return undefined;
   if (!typed.trim()) {
-    throw new Error('A passphrase cannot be only spaces. Leave it empty, or type a real one.');
+    throw new Error(
+      'A passphrase can’t contain only spaces. Leave it blank or add another character.'
+    );
   }
   return typed;
 }
