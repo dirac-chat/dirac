@@ -2,7 +2,9 @@
 // say, shows that message at once, however long the homeserver takes to say
 // what is around it; the others then come in around it, and it keeps its
 // place on the screen. If the homeserver does not answer, the message stays,
-// and the rest is asked for again.
+// and the rest is asked for again. After an update's reload the message that was
+// being read comes back alone in the same way: it goes to the place it had once
+// the others are there, but not if the user has scrolled or followed a link to it.
 import assert from 'node:assert/strict';
 import { faultProxy } from './support/faultProxy.mjs';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
@@ -139,6 +141,71 @@ try {
   await row(71).waitFor(patience);
   assert.equal((await seen()).gone, 0, 'and once the homeserver answers');
   console.log('Without an answer it stays, and the rest comes once the homeserver is back.');
+
+  /** Reloads as an update does, with the message that was being read and how far down it was. */
+  const reloadReading = async (n, top) => {
+    await reload();
+    proxy.faults = { delayMs: [SLOW_MS, SLOW_MS], paths: CONTEXT };
+    await page.evaluate(
+      ({ hash, position }) => {
+        window.sessionStorage.setItem(
+          'dirac.updateCarry',
+          JSON.stringify({ at: Date.now(), drafts: [], positions: [position] })
+        );
+        window.history.replaceState(null, '', hash);
+      },
+      {
+        hash: `#/home/${encodeURIComponent(room)}`,
+        position: { account: outside.userId, roomId: room, eventId: sent[n], top },
+      }
+    );
+    await page.reload();
+    await row(n).waitFor(SOON);
+    assert.equal(await page.locator('[data-message-id]').count(), 1, 'it is there alone');
+  };
+  const topOf = (n) =>
+    page.evaluate((id) => {
+      const timeline = document.querySelector('[data-testid="timeline"]');
+      const shown = timeline.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+      return shown.getBoundingClientRect().top - timeline.getBoundingClientRect().top;
+    }, sent[n]);
+  const othersCame = async (n) => {
+    await row(n - 1).waitFor({ timeout: SLOW_MS + 20_000 });
+    await row(n + 1).waitFor(SOON);
+    await page.waitForTimeout(500);
+  };
+  const PLACE = 60;
+
+  await reloadReading(50, PLACE);
+  assert.ok((await topOf(50)) > PLACE + 100, 'alone it is at the foot of the view');
+  await othersCame(50);
+  const back = await topOf(50);
+  assert.ok(Math.abs(back - PLACE) <= 4, `it is where it was being read: at ${back}`);
+  console.log('After an update the message being read goes to its place with the others.');
+
+  await reloadReading(90, PLACE);
+  await page.getByTestId('timeline').hover();
+  await page.mouse.wheel(0, 40);
+  await page.waitForTimeout(200);
+  await page.evaluate((id) => {
+    const view = /** @type {any} */ (window);
+    view.diracLit = false;
+    const look = () => {
+      const shown = document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+      const lit = shown?.getAnimations({ subtree: true }) ?? [];
+      if (lit.some((each) => /highlight/i.test(/** @type {any} */ (each).animationName ?? '')))
+        view.diracLit = true;
+      view.diracWatch = requestAnimationFrame(look);
+    };
+    look();
+  }, sent[90]);
+  await openAt(90);
+  await page.waitForFunction(() => /** @type {any} */ (window).diracLit, null, SOON);
+  assert.equal(await page.locator('[data-message-id]').count(), 1, 'the others are still to come');
+  await othersCame(90);
+  const linked = await topOf(90);
+  assert.ok(Math.abs(linked - PLACE) > 4, `not where it was being read: at ${linked}`);
+  console.log('Once the user has scrolled, a link to it leads there as any link does.');
 } finally {
   await browser.close();
   await proxy.close?.();
