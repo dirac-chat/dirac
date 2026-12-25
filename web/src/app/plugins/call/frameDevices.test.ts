@@ -21,7 +21,7 @@ const frame = (failing: Partial<Record<CapturedDevice, string>>, takes = 5) => {
       time += takes;
       const name = wanted.map((device) => failing[device]).find(Boolean);
       if (name) throw failure(name);
-      return wanted.join('+') as unknown as MediaStream;
+      return { id: wanted.join('+'), getTracks: () => [] as unknown[] } as MediaStream;
     },
   };
   const follow = (
@@ -42,7 +42,7 @@ const BOTH = { audio: { echoCancellation: true }, video: true };
 test('what is given is told', async () => {
   const { mediaDevices, asked, answers, follow } = frame({});
   follow();
-  assert.equal(await mediaDevices.getUserMedia(BOTH), 'audio+video');
+  assert.equal((await mediaDevices.getUserMedia(BOTH)).id, 'audio+video');
   await mediaDevices.getUserMedia({ audio: true });
   assert.deepEqual(answers, [{ audio: 'given', video: 'given' }, { audio: 'given' }]);
   assert.deepEqual(asked, ['audio+video', 'audio']);
@@ -51,7 +51,7 @@ test('what is given is told', async () => {
 test('a refused camera does not take the microphone along', async () => {
   const { mediaDevices, asked, answers, follow } = frame({ video: 'NotAllowedError' });
   follow(true);
-  assert.equal(await mediaDevices.getUserMedia(BOTH), 'audio');
+  assert.equal((await mediaDevices.getUserMedia(BOTH)).id, 'audio');
   assert.deepEqual(asked, ['audio+video', 'audio']);
   assert.deepEqual(answers, [{ audio: 'given', video: 'blocked' }]);
 });
@@ -59,7 +59,7 @@ test('a refused camera does not take the microphone along', async () => {
 test('nor a refused microphone the camera', async () => {
   const { mediaDevices, asked, answers, follow } = frame({ audio: 'NotAllowedError' });
   follow(true);
-  assert.equal(await mediaDevices.getUserMedia(BOTH), 'video');
+  assert.equal((await mediaDevices.getUserMedia(BOTH)).id, 'video');
   assert.deepEqual(asked, ['audio+video', 'audio', 'video']);
   assert.deepEqual(answers, [{ audio: 'blocked', video: 'given' }]);
 });
@@ -84,21 +84,21 @@ test('a browser asks the user no second question for what they refused', async (
   // Refused at once: decided before, and nobody was asked.
   const decided = frame({ video: 'NotAllowedError' });
   decided.follow();
-  assert.equal(await decided.mediaDevices.getUserMedia(BOTH), 'audio');
+  assert.equal((await decided.mediaDevices.getUserMedia(BOTH)).id, 'audio');
   assert.deepEqual(decided.answers, [{ audio: 'given', video: 'blocked' }]);
 });
 
 test('a device another program holds does not take the other along', async () => {
   const { mediaDevices, answers, follow } = frame({ video: 'NotReadableError' }, 2_000);
   follow();
-  assert.equal(await mediaDevices.getUserMedia(BOTH), 'audio');
+  assert.equal((await mediaDevices.getUserMedia(BOTH)).id, 'audio');
   assert.deepEqual(answers, [{ audio: 'given', video: 'unavailable' }]);
 });
 
 test('a device that is not there is no refusal', async () => {
   const { mediaDevices, answers, follow } = frame({ video: 'NotFoundError' });
   follow();
-  assert.equal(await mediaDevices.getUserMedia(BOTH), 'audio');
+  assert.equal((await mediaDevices.getUserMedia(BOTH)).id, 'audio');
   await assert.rejects(mediaDevices.getUserMedia({ video: true }), { name: 'NotFoundError' });
   assert.deepEqual(answers, [{ audio: 'given' }, {}]);
 });
@@ -134,7 +134,7 @@ test('what the system does not allow is not asked for, and the other device alon
     wanted.push(devices.join('+'));
     return devices.filter((device) => device === 'audio');
   });
-  assert.equal(await mediaDevices.getUserMedia(BOTH), 'audio');
+  assert.equal((await mediaDevices.getUserMedia(BOTH)).id, 'audio');
   await assert.rejects(mediaDevices.getUserMedia({ video: true }), { name: 'NotAllowedError' });
   assert.deepEqual(wanted, ['audio+video', 'video']);
   assert.deepEqual(asked, ['audio']);
@@ -146,4 +146,43 @@ test('an allowed device that another program holds is told as such beside a refu
   follow(true, async () => ['audio']);
   await assert.rejects(mediaDevices.getUserMedia(BOTH), { name: 'NotReadableError' });
   assert.deepEqual(answers, [{ audio: 'unavailable', video: 'blocked' }]);
+});
+
+test('what the frame has is stopped at once, and the copies it made', async () => {
+  const track = () => {
+    const one = {
+      kind: 'audio',
+      readyState: 'live',
+      stop: () => {
+        one.readyState = 'ended';
+      },
+      clone: () => track(),
+    };
+    return one;
+  };
+  const given: ReturnType<typeof track>[] = [];
+  const mediaDevices = {
+    getUserMedia: async () => {
+      const one = track();
+      given.push(one);
+      return { getTracks: () => [one] } as unknown as MediaStream;
+    },
+  };
+  const devices = followFrameDevices(mediaDevices, () => undefined, true);
+  await mediaDevices.getUserMedia();
+  const copy = given[0].clone();
+  const second = copy.clone();
+  given[0].stop();
+  assert.deepEqual([devices.has('audio'), devices.has('video')], [true, false]);
+  assert.deepEqual(devices.stop(), ['audio']);
+  assert.equal(devices.has('audio'), false);
+  assert.deepEqual(devices.stop(), []);
+  assert.deepEqual(
+    [given[0], copy, second].map(({ readyState }) => readyState),
+    ['ended', 'ended', 'ended']
+  );
+  await mediaDevices.getUserMedia();
+  assert.equal(given[1].readyState, 'live', 'one asked for later is the next to be stopped');
+  devices.stop();
+  assert.equal(given[1].readyState, 'ended');
 });

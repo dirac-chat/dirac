@@ -183,6 +183,7 @@ const SUITES = {
     prefix: 'UIA',
     html: ['tests/uia-fallback.html', 'tests/uia-fallback-page.html'],
   },
+  'call-held': { prefix: 'CALL_HELD', html: ['tests/call-share.html'] },
   'call-share': { prefix: 'CALL_SHARE', html: ['tests/call-share.html'] },
   'emoji-usage': { prefix: 'EMOJI', html: ['tests/emoji-usage.html'] },
   'linked-picture': { prefix: 'LINKED_PICTURE', html: ['tests/linked-picture.html'] },

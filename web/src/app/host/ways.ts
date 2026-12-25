@@ -215,6 +215,13 @@ export const notifiesNatively = (): boolean => ['android', 'ios'].includes(notif
 export const keepsCalls = (): boolean => isTauriApp() && isAndroid();
 
 /**
+ * Whether the user can go on with a call that a phone call holds, which puts
+ * the phone call on hold instead (`utils/shellCall.ts`). Android lets no app
+ * do that: there the call waits for the end of the phone call.
+ */
+export const resumesHeldCalls = (): boolean => !isAndroid();
+
+/**
  * Whether this page is the one that has its accounts' notifications shown
  * (and the one that rings for a call no window is looking at): every page
  * but a browser tab of the desktop app, whose window does it for all of the

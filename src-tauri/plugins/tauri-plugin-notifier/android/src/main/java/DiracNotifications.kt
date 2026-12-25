@@ -98,6 +98,8 @@ object DiracNotifications {
   /** The ID of a call's notifications: each that rings has a tag, the one that goes on (its foreground service's) none. */
   const val ID_CALL = 7
 
+  private const val HELD = "Call on hold"
+
   /** How many messages a room's notification keeps. */
   private const val KEEP_MESSAGES = 6
 
@@ -538,9 +540,10 @@ object DiracNotifications {
    * The notification of the call the user is in (`startForeground(ID_CALL,
    * ...)`, `tauri-plugin-call`), in Android's own style for a call: the room
    * or person `name`, how long since `since` (null until it connected),
-   * `hangUp`, and `microphone`, which turns the microphone on or off. A tap
-   * returns to the call. It makes no sound: the channel's is for a call that
-   * comes in. A lock screen that hides what is private names the app only.
+   * whether a phone call holds it (`held`), `hangUp`, and `microphone`, which
+   * turns the microphone on or off. A tap returns to the call. It makes no
+   * sound: the channel's is for a call that comes in. A lock screen that hides
+   * what is private names the app only.
    */
   @JvmStatic
   fun callNotification(
@@ -550,6 +553,7 @@ object DiracNotifications {
     name: String,
     muted: Boolean,
     since: Long?,
+    held: Boolean,
     hangUp: PendingIntent,
     microphone: PendingIntent,
   ): Notification {
@@ -568,6 +572,10 @@ object DiracNotifications {
             hangUp,
           )
         )
+        // Otherwise Android's own words for a call that goes on.
+        .setContentText(if (held) HELD else null)
+        // Before Android 12 the call style takes its text from here alone.
+        .apply { if (held) addExtras(Bundle().apply { putCharSequence(NotificationCompat.EXTRA_TEXT, HELD) }) }
         .addAction(0, if (muted) "Unmute mic" else "Mute mic", microphone)
         .setCategory(NotificationCompat.CATEGORY_CALL)
         .setPriority(NotificationCompat.PRIORITY_HIGH)

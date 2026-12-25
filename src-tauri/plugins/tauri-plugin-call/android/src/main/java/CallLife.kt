@@ -10,7 +10,9 @@ package chat.dirac.calls
  * given, and refuses one that names a device without it. So it names what the
  * user has allowed, and the other device once that is allowed too. A call
  * with neither has no service, and it is tried again with every change of the
- * call and whenever the app comes to the front.
+ * call and whenever the app comes to the front. Away from there it gives none
+ * up: the page says that the camera is off also while it is on its way back
+ * (after a phone call), and Android would not give it back.
  */
 internal class CallLife(private val android: Android) {
   /** What a service may use in the background. */
@@ -40,6 +42,7 @@ internal class CallLife(private val android: Android) {
   private var service: Service? = null
   private var devices = Devices(microphone = false, camera = false)
   private var launching = false
+  private var inFront = true
 
   /** Whether the call goes on when the app leaves the screen. */
   val running: Boolean get() = service != null
@@ -52,13 +55,7 @@ internal class CallLife(private val android: Android) {
       launch()
       return
     }
-    val wanted = devicesOf(next)
-    if (!wanted.any) {
-      leave()
-      return
-    }
-    name(service, next, wanted)
-    service.show(next)
+    if (name(service, next)) service.show(next)
   }
 
   /** The call is over; with an [id], only if it is that one. */
@@ -73,9 +70,14 @@ internal class CallLife(private val android: Android) {
    * that it refused while the app was off the screen.
    */
   fun cameToFront() {
+    inFront = true
     val call = call ?: return
     val service = service
-    if (service == null) launch() else name(service, call, devicesOf(call))
+    if (service == null) launch() else name(service, call)
+  }
+
+  fun leftFront() {
+    inFront = false
   }
 
   /** The service is there. Whether it stays: not without a call. */
@@ -99,10 +101,24 @@ internal class CallLife(private val android: Android) {
     this.service = null
   }
 
-  // Android may refuse a device to a service that did not have it as the app
-  // was in front. The call goes on as it was.
-  private fun name(service: Service, call: OngoingCall, wanted: Devices) {
-    if (wanted.any && wanted != devices && service.foreground(call, wanted)) devices = wanted
+  /** Has the service name what the call uses now; whether it stays: not with nothing to name. */
+  private fun name(service: Service, call: OngoingCall): Boolean {
+    val wanted = wantedOf(call)
+    if (!wanted.any) {
+      leave()
+      return false
+    }
+    // Android may refuse a device to a service that did not have it as the
+    // app was in front. The call goes on as it was.
+    if (wanted != devices && service.foreground(call, wanted)) devices = wanted
+    return true
+  }
+
+  /** What a service that is there names from now on: off the screen it keeps the camera it has. */
+  private fun wantedOf(call: OngoingCall): Devices {
+    val uses = devicesOf(call)
+    if (inFront) return uses
+    return uses.copy(camera = uses.camera || (devices.camera && android.cameraAllowed()))
   }
 
   private fun devicesOf(call: OngoingCall) =

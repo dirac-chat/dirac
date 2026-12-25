@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CallNow, changesMicrophone, goesOn, OngoingCall } from './ongoingCall';
+import { CallNow, goesOn, OngoingCall } from './ongoingCall';
 
 const call: CallNow = {
   account: '@ada:example.org',
@@ -9,6 +9,7 @@ const call: CallNow = {
   direct: false,
   muted: false,
   camera: false,
+  held: false,
   connected: false,
 };
 
@@ -104,12 +105,4 @@ test('a failed call goes on only while it is tried again', () => {
   assert.equal(goesOn('failed', 'failed'), false);
   assert.equal(goesOn('failed', 'connected'), false);
   assert.equal(goesOn('failed', undefined), false);
-});
-
-test('muting a muted microphone changes nothing', () => {
-  assert.equal(changesMicrophone('mute', true), true);
-  assert.equal(changesMicrophone('mute', false), false);
-  assert.equal(changesMicrophone('unmute', false), true);
-  assert.equal(changesMicrophone('unmute', true), false);
-  assert.equal(changesMicrophone('end', true), false);
 });

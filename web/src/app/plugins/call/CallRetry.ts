@@ -40,6 +40,9 @@ type CallStartParams = { room: { roomId: string } };
 export class CallRetry<P extends CallStartParams> {
   private params: P | undefined;
 
+  /** What the user changed since the last attempt failed, asked as the next one starts. */
+  private update: ((params: P) => P) | undefined;
+
   private current: CallAttempt | undefined;
 
   // Whether the embed for `current.attempt` is running (as opposed to waiting to retry).
@@ -73,6 +76,7 @@ export class CallRetry<P extends CallStartParams> {
     this.inProgress = false;
     this.launch(params);
     this.params = params;
+    this.update = undefined;
     this.inProgress = true;
     this.set({
       roomId: params.room.roomId,
@@ -87,7 +91,8 @@ export class CallRetry<P extends CallStartParams> {
    * embed, with the parameters `update` gives (the user's media choices by then).
    */
   public retry(update: (params: P) => P = (params) => params): void {
-    if (this.params) this.start(update(this.params));
+    const params = this.paramsNow();
+    if (params) this.start(update(params));
   }
 
   public connected(roomId: string): void {
@@ -98,7 +103,8 @@ export class CallRetry<P extends CallStartParams> {
 
   /**
    * The running attempt failed; `connected` tells whether it had connected first. The next
-   * attempts, the user's own retry included, start with the parameters `update` gives.
+   * attempts, the user's own retry included, start with the parameters `update` gives by then:
+   * the call can be muted, or held, while no attempt runs.
    */
   public failed(
     roomId: string,
@@ -109,7 +115,7 @@ export class CallRetry<P extends CallStartParams> {
     const { current } = this;
     if (!current || current.roomId !== roomId || !this.inProgress || connected) return;
     this.inProgress = false;
-    if (this.params) this.params = update(this.params);
+    this.update = update;
 
     if (current.attempt >= current.maxAttempts) {
       this.set({ ...current, phase: 'failed', lastErrorTitle: errorTitle });
@@ -131,12 +137,14 @@ export class CallRetry<P extends CallStartParams> {
     this.clearTimer();
     this.inProgress = false;
     this.params = undefined;
+    this.update = undefined;
     this.set(undefined);
   }
 
   private next(): void {
     this.timer = undefined;
-    const { params, current } = this;
+    const { current } = this;
+    const params = this.paramsNow();
     if (!params || !current) return;
     this.set({ ...current, attempt: current.attempt + 1 });
     try {
@@ -150,6 +158,12 @@ export class CallRetry<P extends CallStartParams> {
         lastErrorTitle: e instanceof Error ? e.message : current.lastErrorTitle,
       });
     }
+  }
+
+  private paramsNow(): P | undefined {
+    if (this.params && this.update) this.params = this.update(this.params);
+    this.update = undefined;
+    return this.params;
   }
 
   private set(attempt: CallAttempt | undefined): void {
