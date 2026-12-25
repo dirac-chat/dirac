@@ -285,11 +285,9 @@ const changedElsewhere = (
 type UserPowerChange = { userId: string; from: number; to: number };
 type SettingPowerChange = { label: string; from: number; to: number };
 
-const numberOr = (value: unknown, fallback: number): number =>
-  typeof value === 'number' ? value : fallback;
-
-const getUserPower = (content: IPowerLevelsContent, userId: string): number =>
-  numberOr(content.users?.[userId], numberOr(content.users_default, 0));
+/** What somebody needs to notify people with a word such as `@room`. */
+const notificationPower = (level: unknown): number =>
+  readPowerLevel.notification({ notifications: { room: level as number } }, 'room');
 
 const getUserPowerChanges = (
   content: IPowerLevelsContent,
@@ -301,8 +299,8 @@ const getUserPowerChanges = (
   ]);
 
   return Array.from(userIds).reduce<UserPowerChange[]>((changes, userId) => {
-    const to = getUserPower(content, userId);
-    const from = getUserPower(prevContent, userId);
+    const to = readPowerLevel.user(content, userId);
+    const from = readPowerLevel.user(prevContent, userId);
     if (to !== from) changes.push({ userId, from, to });
     return changes;
   }, []);
@@ -336,8 +334,8 @@ const getSettingPowerChanges = (
     // The specification names a default for `room` alone; others are taken alike.
     add(
       key === 'room' ? 'Ping @room' : `Notify ${key}`,
-      numberOr(prevNotifications[key], 50),
-      numberOr(notifications[key], 50)
+      notificationPower(prevNotifications[key]),
+      notificationPower(notifications[key])
     )
   );
 
@@ -500,7 +498,7 @@ export const makeStateEventParser = (context: StateEventParserContext): StateEve
               {' set up the room permissions'}
             </>
           ),
-          details: `Everyone joins as ${powerName(numberOr(content.users_default, 0))}`,
+          details: `Everyone joins as ${powerName(readPowerLevel.user(content, undefined))}`,
         };
       }
 

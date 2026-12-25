@@ -44,11 +44,10 @@ export const getUsedPowers = (powerLevels: IPowerLevels): Set<number> => {
       readPowerLevel.action(powerLevels, action)
     ),
     readPowerLevel.notification(powerLevels, 'room'),
-  ]
-    // The room's event may hold a level as text.
-    .map(Number)
-    .filter(Number.isFinite)
-    .forEach((power) => powers.add(power));
+    // Those that old rooms write as text.
+    ...Object.keys(powerLevels.users ?? {}).map((id) => readPowerLevel.user(powerLevels, id)),
+    ...Object.keys(powerLevels.events ?? {}).map((type) => readPowerLevel.state(powerLevels, type)),
+  ].forEach((power) => powers.add(power));
 
   return powers;
 };

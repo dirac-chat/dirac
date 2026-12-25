@@ -1,4 +1,5 @@
 import { RoomDetails } from '../../backend/protocol.gen';
+import { IPowerLevels, readPowerLevel } from '../hooks/usePowerLevels';
 
 type PeopleOf = Pick<RoomDetails, 'creators' | 'powerLevels'>;
 
@@ -8,14 +9,10 @@ type PeopleOf = Pick<RoomDetails, 'creators' | 'powerLevels'>;
  */
 const prominent = (details: PeopleOf | undefined): Set<string> => {
   const people = new Set<string>(details?.creators ?? []);
-  const levels = details?.powerLevels as
-    | { users?: Record<string, unknown>; users_default?: unknown }
-    | undefined;
-  const usersDefault = typeof levels?.users_default === 'number' ? levels.users_default : 0;
-  Object.entries(levels?.users ?? {}).forEach(([userId, level]) => {
-    // Rooms from older servers may carry a level as a string ("50"), which
-    // counts as the number it spells.
-    if (Number(level) > usersDefault) people.add(userId);
+  const levels = (details?.powerLevels ?? {}) as IPowerLevels;
+  const usersDefault = readPowerLevel.user(levels, undefined);
+  Object.keys(levels.users ?? {}).forEach((userId) => {
+    if (readPowerLevel.user(levels, userId) > usersDefault) people.add(userId);
   });
   return people;
 };
