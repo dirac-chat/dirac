@@ -378,12 +378,16 @@ check('Access: who can join, by what the room and its spaces are', async (view) 
   assert.deepEqual(await offered(at_, 'Who can join'), [
     'Invited people',
     'Members of Night Sky',
-    'Members of Night Sky, or whoever asks',
+    'Members of Night Sky and people whose requests to join are approved',
     'Whoever asks',
     'Anyone',
   ]);
   // What other apps let in stays.
-  await pick(at_, 'Who can join', /^Members of Night Sky, or whoever asks/);
+  await pick(
+    at_,
+    'Who can join',
+    /^Members of Night Sky and people whose requests to join are approved/
+  );
   await eventually(() => state(page, ASTRO, RULES), {
     join_rule: 'knock_restricted',
     allow: [member(SKY), TICKET],

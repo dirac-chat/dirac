@@ -79,7 +79,7 @@ const useJoinRule = () => {
   const words: Record<JoinRule, Omit<Option, 'value'>> = {
     invite: { label: 'Invited people' },
     restricted: { label: members },
-    knock_restricted: { label: `${members}, or whoever asks` },
+    knock_restricted: { label: `${members} and people whose requests to join are approved` },
     knock: { label: 'Whoever asks', note: 'A moderator lets them in' },
     public: { label: 'Anyone' },
   };
