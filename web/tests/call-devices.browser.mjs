@@ -234,8 +234,39 @@ const inCall = async (refused, act) => {
           [...listeners].forEach((listener) => listener.call(track, new Event('ended')));
         })
     );
+  const notice = page.getByTestId('refused-devices');
+  /** The user is told `text`, or nothing. */
+  const tells = async (text) => {
+    if (!text) await notice.waitFor({ state: 'detached', timeout: 10_000 });
+    else await notice.getByText(text).waitFor({ timeout: 10_000 });
+    assert.ok((await notice.count()) <= 1, 'told once');
+  };
+  const place = () => page.getByRole('button', { name: 'End' }).first().boundingBox();
+  /** The notice goes, for good, and the call's buttons stay where they are. */
+  const dismiss = async () => {
+    const before = await place();
+    await notice.getByRole('button', { name: 'Dismiss' }).click();
+    await tells(undefined);
+    assert.deepEqual(await place(), before, 'the buttons stay where they are');
+  };
+  /** The notice at a phone's width. */
+  const onPhone = async () => {
+    await page.setViewportSize({ width: 390, height: 780 });
+    const box = await notice.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= 390, 'the notice fits a phone');
+    const end = await place();
+    assert.ok(end && end.y + end.height <= 780 && end.y >= box.y + box.height, 'above the buttons');
+    if (shots) await page.screenshot({ path: `${shots}/call-devices-phone.png` });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // Beside the room list the call's page has no way back to it.
+    await page
+      .getByRole('button', { name: 'Back', exact: true })
+      .waitFor({ state: 'detached', ...PATIENCE });
+    await page.waitForTimeout(500);
+    if (shots) await page.screenshot({ path: `${shots}/call-devices-wide.png` });
+  };
   try {
-    await act({ is, press, refuse, takeAway });
+    await act({ is, press, refuse, takeAway, tells, dismiss, onPhone });
   } catch (error) {
     if (shots)
       await page.screenshot({
@@ -274,14 +305,20 @@ await check('nothing refused: both are sent', {}, async (call) => {
 
 await check('the camera refused: the microphone is sent', { video: NO }, async (call) => {
   await call.is(true, false, 'the microphone alone');
+  await call.tells('Camera blocked.');
+  await call.onPhone();
+  await call.dismiss();
   await call.press('Turn Off Microphone');
   await call.press('Turn On Microphone');
   await call.is(true, false, 'the microphone off and on');
+  await call.tells(undefined);
   await call.press('Start Camera');
+  await call.tells('Camera blocked.');
   await call.is(true, false, 'refused again');
   await call.refuse({});
   await call.press('Start Camera');
   await call.is(true, true, 'allowed now');
+  await call.tells(undefined);
 });
 
 await check('the microphone refused: it shows as off', { audio: NO }, async (call) => {
@@ -295,6 +332,7 @@ await check('the microphone refused: it shows as off', { audio: NO }, async (cal
 
 await check('both refused: neither shows as on', { audio: NO, video: NO }, async (call) => {
   await call.is(false, false, 'nothing');
+  await call.tells('Microphone and camera blocked.');
   await call.refuse({});
   await call.press('Turn On Microphone');
   await call.is(true, false, 'the microphone allowed now');
@@ -302,6 +340,7 @@ await check('both refused: neither shows as on', { audio: NO, video: NO }, async
 
 await check('the camera held by another program', { video: HELD }, async (call) => {
   await call.is(true, false, 'the microphone alone');
+  await call.tells('Dirac can’t use the camera.');
 });
 
 await check('taken away in the call: both go off', {}, async (call) => {

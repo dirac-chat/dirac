@@ -2,6 +2,7 @@ import React from 'react';
 import { useAtomValue } from 'jotai';
 import { useCallEmbed } from '../hooks/useCallEmbed';
 import { callChatAtom } from '../state/callEmbed';
+import { RefusedDevicesNotice } from '../features/call/RefusedDevicesNotice';
 import { CallStatus } from '../features/call-status';
 import { ReplacedWhileCalling } from '../features/replaced-identity';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
@@ -28,6 +29,7 @@ export function CallStatusRenderer() {
   return (
     <>
       {!own && <ReplacedWhileCalling roomId={callEmbed.roomId} />}
+      {!own && <RefusedDevicesNotice control={callEmbed.control} />}
       <CallStatus callEmbed={callEmbed} />
     </>
   );

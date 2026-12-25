@@ -28,6 +28,7 @@ import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { ownerCallMode } from '../../../backend/serverHost';
 import { RelayUnreachableMessage } from './CallEndedNotice';
+import { RefusedDevicesNotice } from './RefusedDevicesNotice';
 import { ReplacedWhileCalling } from '../replaced-identity';
 
 // Warning, not a block: joining stays the user's choice, but the proxy setting
@@ -333,6 +334,7 @@ function CallJoined({ joined, containerRef, errorMessage, canRetry }: CallJoined
         {errorMessage && <CallErrorBar message={errorMessage} canRetry={canRetry} />}
       </Announced>
       {callEmbed && joined && !errorMessage && <ReplacedWhileCalling roomId={callEmbed.roomId} />}
+      {callEmbed && joined && !errorMessage && <RefusedDevicesNotice control={callEmbed.control} />}
       {callEmbed && joined && !errorMessage && <CallControls callEmbed={callEmbed} />}
     </Box>
   );
