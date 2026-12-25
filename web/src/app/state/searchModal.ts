@@ -1,3 +1,4 @@
 import { atom } from 'jotai';
 
-export const searchModalAtom = atom<boolean>(false);
+/** Whether Find Rooms is open. Every page starts with it closed. */
+export const searchModalAtom = atom(false);

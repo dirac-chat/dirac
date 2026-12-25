@@ -1,48 +1,31 @@
-import React, { CSSProperties } from 'react';
+import React from 'react';
 import { Badge, Box, Text } from 'folds';
 import { EmojiBoardTab } from '../types';
 
-const styles: CSSProperties = {
-  cursor: 'pointer',
-};
+const TABS = [EmojiBoardTab.Sticker, EmojiBoardTab.Emoji];
 
-export function EmojiBoardTabs({
-  tab,
-  onTabChange,
-}: {
-  tab: EmojiBoardTab;
-  onTabChange: (tab: EmojiBoardTab) => void;
-}) {
+type EmojiBoardTabsProps = { tab: EmojiBoardTab; onTabChange: (tab: EmojiBoardTab) => void };
+export function EmojiBoardTabs({ tab, onTabChange }: EmojiBoardTabsProps) {
   return (
     <Box gap="100">
-      <Badge
-        style={styles}
-        as="button"
-        type="button"
-        aria-pressed={tab === EmojiBoardTab.Sticker}
-        variant="Secondary"
-        fill={tab === EmojiBoardTab.Sticker ? 'Solid' : 'None'}
-        size="500"
-        onClick={() => onTabChange(EmojiBoardTab.Sticker)}
-      >
-        <Text as="span" size="L400">
-          Sticker
-        </Text>
-      </Badge>
-      <Badge
-        style={styles}
-        as="button"
-        type="button"
-        aria-pressed={tab === EmojiBoardTab.Emoji}
-        variant="Secondary"
-        fill={tab === EmojiBoardTab.Emoji ? 'Solid' : 'None'}
-        size="500"
-        onClick={() => onTabChange(EmojiBoardTab.Emoji)}
-      >
-        <Text as="span" size="L400">
-          Emoji
-        </Text>
-      </Badge>
+      {TABS.map((one) => (
+        <Badge
+          key={one}
+          as="button"
+          type="button"
+          style={{ cursor: 'pointer' }}
+          variant="Secondary"
+          fill={one === tab ? 'Solid' : 'None'}
+          size="500"
+          radii="300"
+          aria-pressed={one === tab}
+          onClick={() => onTabChange(one)}
+        >
+          <Text as="span" size="L400">
+            {one}
+          </Text>
+        </Badge>
+      ))}
     </Box>
   );
 }

@@ -231,6 +231,65 @@ await mainViewSuite((define) => {
     await eventually(() => page.url().endsWith('/home/!ada%3Aexample.org'), true, 'the chat');
   });
 
+  check('Return waits for the search of what was typed', {}, async (find, { page }) => {
+    /** Types this, presses the keys while the search for it still runs, and types on. */
+    const typeAndPress = (typed, keys, typedOn) =>
+      find.box.evaluate(
+        (/** @type {HTMLInputElement} */ box, [text, pressed, next]) => {
+          const now = performance.now.bind(performance);
+          let late = 0;
+          // Every look at the clock finds the search's turn over: the rest comes later.
+          performance.now = () => {
+            late += 100;
+            return now() + late;
+          };
+          try {
+            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            const type = (/** @type {string} */ value) => {
+              set.call(box, value);
+              box.dispatchEvent(new Event('input', { bubbles: true }));
+            };
+            type(text);
+            const rows = document.querySelectorAll('button[data-room-id]').length;
+            pressed.forEach((key) =>
+              box.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+            );
+            if (next) type(next);
+            return rows;
+          } finally {
+            delete performance.now;
+          }
+        },
+        [typed, keys, typedOn]
+      );
+    const before = page.url();
+    const stays = async (what) => {
+      await page.waitForTimeout(300);
+      assert.equal(page.url(), before, what);
+      assert.equal(await find.box.count(), 1, what);
+    };
+    await find.open();
+    assert.equal(await typeAndPress('nowhere', ['Enter']), 0, 'the search still runs');
+    await find.offers([]);
+    await stays('nothing found opens nothing');
+    // Typed on, the Return before is not for the new words.
+    await typeAndPress('ad', ['Enter'], 'trail');
+    await find.offers(['Trail Notes']);
+    await stays('typed on');
+    await typeAndPress('harbor', ['Enter', 'ArrowDown']);
+    await find.offers(['Harbor Plans']);
+    await stays('the selection was moved');
+    // Closed, it opens nothing any more.
+    await typeAndPress('ada', ['Enter', 'Escape']);
+    await find.closed();
+    await page.waitForTimeout(300);
+    assert.equal(page.url(), before, 'closed');
+    await find.open();
+    assert.equal(await typeAndPress('ada', ['Enter']), 0, 'the search still runs');
+    await find.closed();
+    await eventually(() => page.url().endsWith('/home/!ada%3Aexample.org'), true, 'the chat');
+  });
+
   check(
     'a pick opens the room within its space, and a space on its lobby',
     {},
@@ -323,6 +382,16 @@ await mainViewSuite((define) => {
     await find.open();
   });
 
+  check('the shortcut works over the settings', {}, async (find, view) => {
+    await view.button('Settings').first().click();
+    const about = view.page.getByRole('button', { name: 'About', exact: true });
+    await about.waitFor();
+    await find.open();
+    await view.page.keyboard.press('Escape');
+    await find.closed();
+    assert.equal(await about.count(), 1, 'the settings stay');
+  });
+
   check(
     'the shortcut works while a message is written',
     { at: `/home/${encodeURIComponent(TRAIL)}` },
@@ -364,6 +433,50 @@ await mainViewSuite((define) => {
       await eventually(async () => (await find.offered())[0], 'Attic');
     }
   );
+
+  check('of thousands of rooms those near are drawn', {}, async (find, view) => {
+    const { page } = view;
+    await find.open();
+    const shelves = Array.from({ length: 3000 }, (_, index) => {
+      const number = String(index).padStart(4, '0');
+      return { roomId: `!shelf${number}:example.org`, name: `Shelf ${number}` };
+    });
+    await view.world('addRooms', shelves);
+    await find.box.fill('shelf');
+    await eventually(async () => (await find.offered())[0], 'Shelf 0000');
+    const drawn = () => find.rows.count();
+    assert.ok((await drawn()) < 80, `${await drawn()} drawn at the top`);
+    // The arrows lead to the last of them, the middle, and back to the first.
+    await page.keyboard.press('ArrowUp');
+    await find.rows.filter({ hasText: 'Shelf 2999' }).waitFor();
+    const mark = () => page.locator('button[data-room-id][aria-pressed="true"]').innerText();
+    assert.equal(await mark(), 'Shelf 2999');
+    assert.ok((await drawn()) < 80, `${await drawn()} drawn at the end`);
+    await page.keyboard.press('ArrowDown');
+    await eventually(async () => (await find.offered())[0], 'Shelf 0000');
+    // Another query starts at the top again.
+    await page.keyboard.press('ArrowUp');
+    await find.box.fill('shelf 12');
+    await eventually(async () => (await find.offered())[0], 'Shelf 1200');
+    await eventually(mark, 'Shelf 1200');
+  });
+
+  check('the mark stays in the list when its rooms go', {}, async (find, view) => {
+    await find.open();
+    await find.offers(LATEST);
+    await view.page.keyboard.press('ArrowUp');
+    await eventually(() => find.marked(), [LATEST.length - 1]);
+    await view.world('forget', '!notices:example.org');
+    await view.world('forget', '!attic:example.org');
+    await find.offers(LATEST.slice(0, -2));
+    await eventually(() => find.marked(), [LATEST.length - 3], 'the last one that is left');
+    await view.page.keyboard.press('ArrowUp');
+    await eventually(() => find.marked(), [LATEST.length - 4]);
+    await view.page.keyboard.press('ArrowDown');
+    await view.page.keyboard.press('Enter');
+    await find.closed();
+    await eventually(() => view.page.url().endsWith('/home/!dov%3Aexample.org'), true, 'Dov');
+  });
 
   check('an account without rooms is told so', {}, async (find, view) => {
     const ids = await view.page.evaluate(() => [
