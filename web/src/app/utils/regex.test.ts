@@ -24,6 +24,10 @@ test('one to ten emoji and shortcodes alone are shown large', () => {
     ':wave: 😀 :party_parrot:',
     ':two words:',
     '😀'.repeat(10),
+    // Signs that are pictures only when asked to be count, too, and those asked to be text.
+    '©',
+    '↔ ✔',
+    '😐\uFE0E',
   ].forEach((text) => assert.equal(JUMBO_EMOJI_REG.test(text), true, text));
   [
     '',
@@ -46,11 +50,48 @@ test('addresses are found without the punctuation after them', () => {
     'http://www.example.org',
   ]);
   assert.equal('https://...'.match(URL_REG), null);
+  // Not every sign ends one, a bracket that closes does, and the scheme is written small.
+  assert.deepEqual("https://example.org/a' https://example.org/b_(c)d".match(URL_REG), [
+    "https://example.org/a'",
+    'https://example.org/b_(c',
+  ]);
+  assert.deepEqual('https://example.org/ HTTPS://example.org'.match(URL_REG), [
+    'https://example.org',
+  ]);
+});
+
+test('an emoji is found whole, whatever it is made of', () => {
+  [
+    '👋🏽',
+    '1️⃣',
+    '#⃣',
+    '🇩🇪',
+    '🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}',
+    '👨‍👩‍👧‍👦',
+    '👩🏻‍❤️‍💋‍👨🏿',
+    '🧑🏿‍🤝‍🧑🏻',
+    '🫱🏻‍🫲🏿',
+    '👩🏽‍🚀',
+    '🧑‍🦼‍➡️',
+    '🏃🏾‍♀️‍➡️',
+    '🏋️‍♀️',
+    '🏳️‍🌈',
+    '🐻‍❄️',
+    '🙂‍↕️',
+    '©',
+    '™',
+    '☺️',
+    '🫨',
+  ].forEach((emoji) => assert.deepEqual(emojiOf(`a${emoji}b`), [emoji], emoji));
+  // Two that make no third stay two, and so do letters that name no country.
+  assert.deepEqual(emojiOf('🚋‍🦦'), ['🚋', '🦦']);
+  assert.deepEqual(emojiOf('🇦🇦 1 # a'), []);
 });
 
 test('emoji are found, but not inside an address', () => {
   assert.deepEqual(emojiOf('a😀b ❤️'), ['😀', '❤️']);
   assert.deepEqual(emojiOf('👋 https://example.org/😀/a 🎉'), ['👋', '🎉']);
+  assert.deepEqual(emojiOf('ftp://example.org/😀 mailto://😀 magnet://😀'), []);
   assert.deepEqual(emojiOf('mailto:😀'), ['😀']);
 });
 

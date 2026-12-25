@@ -1,95 +1,90 @@
-const MATRIX_TO_BASE = 'https://matrix.to';
+import { tryDecodeURIComponent } from '../utils/dom';
 
-export const getMatrixToUser = (userId: string): string => `${MATRIX_TO_BASE}/#/${userId}`;
+const START = 'https://matrix.to/#/';
 
-const withQueryParams = (
-  fragment: string,
-  params: {
-    viaServers?: string[];
-    threadRootId?: string;
-  }
-): string => {
-  const searchParams = new URLSearchParams();
-  params.viaServers?.forEach((server) => searchParams.append('via', server));
-  if (params.threadRootId) {
-    searchParams.set('thread', params.threadRootId);
-  }
-
-  const search = searchParams.toString();
-  return search ? `${fragment}?${search}` : fragment;
+/** Where a link to a room or to a message in it leads. */
+export type MatrixToRoom = {
+  roomIdOrAlias: string;
+  /** Servers that can find the room. */
+  viaServers?: string[];
+};
+export type MatrixToRoomEvent = MatrixToRoom & {
+  eventId: string;
+  /** The first message of the thread to open it in. */
+  threadRootId?: string;
 };
 
-export const getMatrixToRoom = (roomIdOrAlias: string, viaServers?: string[]): string => {
-  return `${MATRIX_TO_BASE}/#/${withQueryParams(roomIdOrAlias, { viaServers })}`;
+const linkTo = (path: string, viaServers?: string[], threadRoot?: string): string => {
+  const params = new URLSearchParams(viaServers?.map((server) => ['via', server]));
+  if (threadRoot) params.set('thread', threadRoot);
+  const query = params.toString();
+  return `${START}${path}${query && `?${query}`}`;
 };
+
+export const getMatrixToUser = (userId: string): string => linkTo(userId);
+
+export const getMatrixToRoom = (roomIdOrAlias: string, viaServers?: string[]): string =>
+  linkTo(roomIdOrAlias, viaServers);
 
 export const getMatrixToRoomEvent = (
   roomId: string,
   eventId: string,
   viaServers?: string[],
-  threadRootId?: string
-): string => {
-  return `${MATRIX_TO_BASE}/#/${withQueryParams(`${roomId}/${eventId}`, {
-    viaServers,
-    threadRootId,
-  })}`;
-};
+  threadRoot?: string
+): string => linkTo(`${roomId}/${eventId}`, viaServers, threadRoot);
 
-export type MatrixToRoom = {
-  roomIdOrAlias: string;
-  viaServers?: string[];
-};
+// These read links whose percent signs have been decoded.
 
-export type MatrixToRoomEvent = MatrixToRoom & {
-  eventId: string;
-  threadRootId?: string;
-};
+export const testMatrixTo = (href: string): boolean => /^https?:\/\/matrix\.to\S*$/.test(href);
 
-const MATRIX_TO = /^https?:\/\/matrix\.to\S*$/;
-export const testMatrixTo = (href: string): boolean => MATRIX_TO.test(href);
-
-const MATRIX_TO_USER = /^https?:\/\/matrix\.to\/#\/(@[^:\s]+:[^?/\s]+)\/?$/;
-const MATRIX_TO_ROOM = /^https?:\/\/matrix\.to\/#\/([#!][^?/\s]+)\/?(\?[\S]*)?$/;
-const MATRIX_TO_ROOM_EVENT =
-  /^https?:\/\/matrix\.to\/#\/([#!][^?/\s]+)\/(\$[^?/\s]+)\/?(\?[\S]*)?$/;
+/** What a link names: all behind its start. */
+const namedBy = (href: string): string | undefined =>
+  /^https?:\/\/matrix\.to\/#\/(\S+)$/.exec(href)?.[1];
 
 export const parseMatrixToUser = (href: string): string | undefined => {
-  const match = href.match(MATRIX_TO_USER);
-  if (!match) return undefined;
-  const userId = match[1];
-  return userId;
+  const named = namedBy(href)?.replace(/\/?(?:\?via=.*)?$/, '');
+  return named && /^@[^:]+:[^/?]+$/.test(named) ? named : undefined;
+};
+
+type RoomTarget = MatrixToRoom & { eventId?: string; threadRootId?: string };
+const roomTarget = (href: string): RoomTarget | undefined => {
+  const [, roomIdOrAlias, eventId, query] =
+    /^([#!][^/?]+)(?:\/(\$[^/?]+))?\/?(?:\?(.*))?$/.exec(namedBy(href) ?? '') ?? [];
+  if (!roomIdOrAlias) return undefined;
+  const params = new URLSearchParams(query);
+  const viaServers = params.has('via') ? params.getAll('via') : undefined;
+  return { roomIdOrAlias, viaServers, eventId, threadRootId: params.get('thread') ?? undefined };
 };
 
 export const parseMatrixToRoom = (href: string): MatrixToRoom | undefined => {
-  const match = href.match(MATRIX_TO_ROOM);
-  if (!match) return undefined;
-
-  const roomIdOrAlias = match[1];
-  const viaSearchStr = match[2];
-  const searchParams = new URLSearchParams(viaSearchStr);
-  const viaServers = searchParams.getAll('via');
-
-  return {
-    roomIdOrAlias,
-    viaServers: viaServers.length === 0 ? undefined : viaServers,
-  };
+  const { eventId, roomIdOrAlias, viaServers } = roomTarget(href) ?? {};
+  return roomIdOrAlias && !eventId ? { roomIdOrAlias, viaServers } : undefined;
 };
 
 export const parseMatrixToRoomEvent = (href: string): MatrixToRoomEvent | undefined => {
-  const match = href.match(MATRIX_TO_ROOM_EVENT);
-  if (!match) return undefined;
+  const target = roomTarget(href);
+  return target?.eventId ? { ...target, eventId: target.eventId } : undefined;
+};
 
-  const roomIdOrAlias = match[1];
-  const eventId = match[2];
-  const viaSearchStr = match[3];
-  const searchParams = new URLSearchParams(viaSearchStr);
-  const viaServers = searchParams.getAll('via');
-  const threadRootId = searchParams.get('thread') ?? undefined;
+/** The kinds of a `matrix:` link, with the sign that begins their IDs. */
+const SIGILS = new Map([
+  ['u', '@'],
+  ['user', '@'],
+  ['r', '#'],
+  ['room', '#'],
+  ['roomid', '!'],
+]);
 
-  return {
-    roomIdOrAlias,
-    eventId,
-    threadRootId,
-    viaServers: viaServers.length === 0 ? undefined : viaServers,
-  };
+/** The same link as a `matrix:` one leads to; undefined when it leads nowhere. */
+export const fromMatrixUri = (uri: string): string | undefined => {
+  const [, kind, id, , event, query] =
+    /^matrix:([a-z]+)\/([^/?#]+)(\/(?:e|event)\/([^?#]+))?(?:\?([^#]*))?$/i.exec(uri) ?? [];
+  const sigil = kind && SIGILS.get(kind.toLowerCase());
+  if (!sigil) return undefined;
+  const path = `${encodeURIComponent(sigil)}${id}${event ? `/%24${event}` : ''}`;
+  const href = linkTo(path, new URLSearchParams(query).getAll('via'));
+  const decoded = tryDecodeURIComponent(href);
+  return parseMatrixToUser(decoded) || parseMatrixToRoom(decoded) || parseMatrixToRoomEvent(decoded)
+    ? href
+    : undefined;
 };

@@ -240,6 +240,19 @@ await check('the toolbar formats what is selected', async () => {
   }
 });
 
+await check('the lines in the message box follow each other without any room', async () => {
+  await composer.click();
+  await write('one\ntwo\nthree');
+  const boxes = await composer.locator('p').evaluateAll((all) =>
+    all.map((line) => {
+      const { top, bottom } = line.getBoundingClientRect();
+      return [top, bottom];
+    })
+  );
+  assert.equal(boxes.length, 3);
+  boxes.slice(1).forEach(([top], index) => assert.equal(top, boxes[index][1]));
+});
+
 await check('what is sent shows without its marks, line by line', async () => {
   const contents = [];
   for (const [text] of SHOWN) {

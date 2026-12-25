@@ -399,6 +399,59 @@ await check('a screen reader hears who, when and the words in their order', asyn
   );
 });
 
+await check('formatted text in another format than HTML is left out', async () => {
+  const written = (format) =>
+    said({ body: 'one *two*', formatted_body: 'one <b>three</b>', ...(format && { format }) });
+  const [other, unnamed] = await show(written('org.example.markup'), written(undefined));
+  assert.deepEqual(await words(other), ['one *two*']);
+  assert.deepEqual(await words(unnamed), ['one three']);
+});
+
+await check('a rule is as wide as a message can be, whatever stands around it', async () => {
+  const [short, long, quoted] = await show(
+    html('a<hr>b'),
+    html(`${'many words '.repeat(60)}<hr>b`),
+    html('<blockquote>a<hr>b</blockquote>')
+  );
+  const widthOf = async (row) => (await row.locator('hr').boundingBox()).width;
+  assert.equal(await widthOf(short), await widthOf(long));
+  assert.ok((await widthOf(short)) > 300);
+  assert.ok((await widthOf(quoted)) > (await widthOf(short)) - 40);
+});
+
+await check('the line above a reply runs the way its own words do', async () => {
+  const HELLO = '\u05E9\u05DC\u05D5\u05DD';
+  const answering = (content) => text('indeed', { answers: { content } });
+  const [plain, spoiled, left] = await show(
+    answering({ msgtype: 'm.text', body: `${HELLO}, world.` }),
+    answering({
+      msgtype: 'm.text',
+      body: `${HELLO}.`,
+      format: 'org.matrix.custom.html',
+      formatted_body: `${HELLO}, world <span data-mx-spoiler>x</span>.`,
+    }),
+    answering({ msgtype: 'm.text', body: 'hello.' })
+  );
+  /** Whether the first letter of the line stands left of its full stop. */
+  const runsRight = (row, line) =>
+    row.getByText(line).evaluate((e) => {
+      const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      const at = (node, index) => {
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        return range.getBoundingClientRect().left;
+      };
+      const end = nodes.at(-1);
+      return at(nodes[0], 0) < at(end, end.textContent.length - 1);
+    });
+  assert.equal(await runsRight(plain, /world/), false);
+  assert.equal(await runsRight(spoiled, /world/), false);
+  assert.equal(await runsRight(left, 'hello.'), true);
+});
+
 const HUGE = `<table>${`<tr>${'<td>cell</td>'.repeat(20)}</tr>`.repeat(250)}</table>`;
 await check('a huge table, and thousands of formatted words, show at once', async () => {
   const started = Date.now();
@@ -764,6 +817,133 @@ await check('the line above a reply keeps a spoiler closed', async () => {
     assert.match(heard, /Spoiler: the film/);
     assert.ok(await isFlat(row.locator('[data-mx-spoiler]')));
   }
+});
+
+await check('formatted text that cannot be shown keeps its spoiler closed', async () => {
+  const [spoiled, plain] = await show(
+    html('<script>x</script><!-- <span data-mx-spoiler>he leaves</span> -->', 'he leaves'),
+    html('<script>x</script>', 'he stays')
+  );
+  await plain.getByText('he stays').waitFor();
+  assert.doesNotMatch(await spoiled.innerText(), /leaves/);
+  assert.doesNotMatch(await spoiled.ariaSnapshot(), /leaves/);
+  await spoiled.getByRole('button', { name: 'Spoiler' }).click();
+  assert.match(await spoiled.innerText(), /he leaves/);
+});
+
+await check('media has a caption only where its words are not the name of its file', async () => {
+  const media = (kind, mimetype, more) =>
+    said({
+      msgtype: kind,
+      url: 'mxc://example.org/file',
+      info: { mimetype, size: 9, w: 40, h: 20 },
+      ...more,
+    });
+  const [captioned, named, alone, formatted] = await show(
+    media('m.image', 'image/png', { body: 'high *tide*', filename: 'a.png' }),
+    media('m.image', 'image/png', { body: 'a.png', filename: 'a.png' }),
+    media('m.image', 'image/png', { body: 'high tide' }),
+    media('m.file', 'text/plain', {
+      body: 'x',
+      filename: 'a.txt',
+      format: 'org.matrix.custom.html',
+      formatted_body: 'low <b>tide</b>',
+    })
+  );
+  await captioned.getByText('high *tide*').waitFor();
+  assert.doesNotMatch(await named.innerText(), /a\.png/);
+  assert.doesNotMatch(await alone.innerText(), /high tide/);
+  assert.equal(await formatted.getByText('tide', { exact: true }).evaluate((e) => e.tagName), 'B');
+  await formatted.getByText('a.txt').waitFor();
+});
+
+await check('only a video of less than 16 seconds starts by itself', async () => {
+  const video = (duration) =>
+    said({
+      msgtype: 'm.video',
+      body: 'a.mp4',
+      url: 'mxc://example.org/file',
+      info: { mimetype: 'video/mp4', size: 9, w: 40, h: 20, duration },
+    });
+  const [short, long, unknown] = await show(video(15_999), video(16_000), video(undefined));
+  const watch = (row) => row.getByRole('button', { name: 'Watch' });
+  await watch(long).waitFor();
+  await watch(unknown).waitFor();
+  assert.equal(await watch(short).count(), 0);
+});
+
+await check('a copied message is without the previews of its links', async () => {
+  await app('answerRequest', 'preview_url', { result: { 'og:title': 'Tides of today' } });
+  const [linked, other] = await show(text('see https://example.org/tides'), text('oh'));
+  await linked.getByTestId('url-previews').getByText('Tides of today').waitFor();
+  const log = await copyOf(linked, await other.elementHandle());
+  assert.match(log, /see https:\/\/example.org\/tides/);
+  assert.match(log, /oh/);
+  assert.doesNotMatch(log, /Tides of/);
+});
+
+await check(
+  'a mention is all that a press on it follows, and the keyboard follows it',
+  async () => {
+    const [row] = await show(
+      html(
+        '<details><summary>by <a href="https://matrix.to/#/@bob:example.org">x</a></summary>more</details>'
+      )
+    );
+    const mention = row.getByRole('link', { name: '@Bob' });
+    const card = page.getByText('@bob:example.org', { exact: true });
+    for (const act of [
+      () => mention.click(),
+      () => mention.press('Enter'),
+      () => mention.press('Space'),
+    ]) {
+      await act();
+      await card.waitFor();
+      assert.equal(await row.locator('details[open]').count(), 0);
+      await page.keyboard.press('Escape');
+      await card.waitFor({ state: 'detached' });
+    }
+    await row.getByText('by').click();
+    await row.getByText('more').waitFor();
+  }
+);
+
+await check('names that come late and an edit change a message in its place', async () => {
+  const link = (to) => `<a href="https://matrix.to/#/${to}"></a>`;
+  const code = Array.from({ length: 20 }, (_, line) => `line ${line}`).join('\n');
+  const body = (words) =>
+    `<p>${words} ${link('@late:example.org')} ${link('!late:example.org')}</p>` +
+    `<span data-mx-spoiler>${words} he leaves</span><pre><code>${code}</code></pre>`;
+  const [row] = await show(html(body('first')));
+  await row.getByRole('button', { name: 'Spoiler' }).click();
+  await row.getByRole('button', { name: 'Show all lines' }).click();
+  await row.evaluate((e) =>
+    e.querySelectorAll('p a, pre, [data-mx-spoiler]').forEach((one) => {
+      one.wasHere = true;
+    })
+  );
+  const opened = async () => {
+    assert.match(await row.innerText(), /he leaves/);
+    const button = row.getByRole('button', { name: 'Show all lines' });
+    assert.equal(await button.getAttribute('aria-expanded'), 'true');
+    const all = await row
+      .locator('p a, pre, [data-mx-spoiler]')
+      .evaluateAll((parts) => parts.map((one) => one.wasHere));
+    assert.deepEqual(all, [true, true, true, true]);
+  };
+  await row.getByRole('link', { name: '@late', exact: true }).waitFor();
+  await app('member', { userId: '@late:example.org', displayName: 'Dora' });
+  await row.getByRole('link', { name: '@Dora', exact: true }).waitFor();
+  await opened();
+  await row.getByRole('link', { name: '!late:example.org' }).waitFor();
+  await app('joined', '!late:example.org', 'Pier');
+  await app('change', 1, html(body('second')).content);
+  await row.getByRole('link', { name: '#Pier', exact: true }).waitFor();
+  await row
+    .getByText(/^second/)
+    .first()
+    .waitFor();
+  await opened();
 });
 
 await check('a mention of a room says which room it is', async () => {
