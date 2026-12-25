@@ -40,7 +40,8 @@ await mainViewSuite((check) => {
     await lists(view, HOME);
     // The account's own button sums them up.
     const home = page.getByRole('button', { name: 'Robin Vale: Home' });
-    await eventually(() => home.innerText(), 'R\n\n6');
+    const homeSays = async () => (await home.innerText()).split(/\n+/);
+    await eventually(homeSays, ['R', '6']);
 
     // People go by who wrote last, rooms by their names.
     await view.world('push', '!dov:example.org', { id: '$oil', sender: DOV, text: 'Out of oil' });
@@ -60,7 +61,7 @@ await mainViewSuite((check) => {
       'Notices',
       'Trail Notes 12',
     ]);
-    await eventually(() => home.innerText(), 'R\n\n19');
+    await eventually(homeSays, ['R', '19']);
 
     // Read, renamed, joined and left on another device.
     await view.world('unread', LEDGER, {});
