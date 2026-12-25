@@ -131,7 +131,7 @@ export function MessageViewerRenderer() {
 
   if (viewer.kind === 'selectText') {
     return (
-      <DrawerOrModal open requestClose={close} scope="message-select-text">
+      <DrawerOrModal open requestClose={close} scope="message-select-text" label="Select Text">
         {/* data-vaul-no-drag: a touch-drag inside the text box is the user
             selecting a snippet, not dragging the sheet. Without it vaul would
             hijack the gesture to drag/dismiss the drawer. Drag-to-close still
@@ -149,7 +149,13 @@ export function MessageViewerRenderer() {
 
   if (viewer.kind === 'delete') {
     return (
-      <DrawerOrModal open requestClose={close} scope="message-delete" modalFlexHeight>
+      <DrawerOrModal
+        open
+        requestClose={close}
+        scope="message-delete"
+        label="Delete Message"
+        modalFlexHeight
+      >
         <MessageDeleteViewer
           roomId={viewer.roomId}
           focus={viewer.focus}
@@ -162,7 +168,7 @@ export function MessageViewerRenderer() {
   }
 
   return (
-    <DrawerOrModal open requestClose={close} scope="message-read-receipts">
+    <DrawerOrModal open requestClose={close} scope="message-read-receipts" label="Seen by">
       <EventReaders
         roomId={viewer.roomId}
         focus={viewer.focus}
