@@ -301,10 +301,16 @@ try {
 
   await check('an edit, a reaction and a message from someone else move nothing', async () => {
     await open(quiet);
-    // Up to the user's own message, by the wheel.
+    // Up to the user's own message, by the wheel, until all of it is in view
+    // with room for its buttons: pointing at it would scroll it there.
+    const wholeInView = () =>
+      written('Quiet mine').evaluate((row) => {
+        const frame = row.closest('[data-testid="timeline"]').getBoundingClientRect();
+        return row.getBoundingClientRect().top - frame.top > 60;
+      });
     await timeline.hover();
     await eventually(async () => {
-      if (await inView('Quiet mine').catch(() => false)) return true;
+      if (await wholeInView().catch(() => false)) return true;
       await page.mouse.wheel(0, -300);
       return false;
     }, PATIENCE);

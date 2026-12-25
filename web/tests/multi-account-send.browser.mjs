@@ -25,6 +25,13 @@ const receipts = new Set();
 const open = new Set();
 let gated = false;
 let peak = 0;
+// A poll that makes way for another is given up first. Firefox closes its
+// connection a moment later, which is no connection kept.
+const LASTS = 500;
+const counting = setInterval(() => {
+  const lasting = Array.from(polls.values()).filter(({ since }) => Date.now() - since >= LASTS);
+  peak = Math.max(peak, lasting.length);
+}, 50);
 
 const proxy = http.createServer((incoming, outgoing) => {
   const url = new URL(incoming.url, homeserver);
@@ -53,8 +60,7 @@ const proxy = http.createServer((incoming, outgoing) => {
         seen.get(user).add(connection);
       }
       if (!outgoing.destroyed) {
-        polls.set(outgoing, { user, connection });
-        peak = Math.max(peak, polls.size);
+        polls.set(outgoing, { user, connection, since: Date.now() });
       }
     });
   }
@@ -240,6 +246,7 @@ try {
   console.log('ok: six sync streams shared four connections, with timely sends and receipts');
   console.log('ok: the newly focused account received both the message and its key');
 } finally {
+  clearInterval(counting);
   gated = false;
   held.forEach((forward) => forward());
   await browser.close();
