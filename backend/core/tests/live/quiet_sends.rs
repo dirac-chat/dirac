@@ -44,6 +44,10 @@ const LOSES: u8 = 8;
 const KEEPS_SYNCS: u8 = 9;
 
 const HELD: Duration = Duration::from_secs(5);
+/// The same, with every message answered after [`HELD_LONG`].
+const KEEPS_SYNCS_LONG: u8 = 10;
+
+const HELD_LONG: Duration = Duration::from_secs(25);
 
 const ASKED: Duration = Duration::from_secs(25);
 
@@ -89,7 +93,7 @@ async fn opened(name: &str) -> Option<Opened> {
                 // One asked for before is lost as well.
                 let how = how.clone();
                 return Verdict::Edit(Box::new(move |status, body| {
-                    if matches!(how.load(SeqCst), LOSES | KEEPS_SYNCS) {
+                    if matches!(how.load(SeqCst), LOSES | KEEPS_SYNCS | KEEPS_SYNCS_LONG) {
                         lost()
                     } else {
                         (status, body)
@@ -124,6 +128,7 @@ async fn opened(name: &str) -> Option<Opened> {
                 ASKS_FOR_LONG if check => asks(Duration::from_secs(200)),
                 SLOW if send => Verdict::Hold(SLOW_BY),
                 KEEPS_SYNCS if send => Verdict::Hold(HELD),
+                KEEPS_SYNCS_LONG if send => Verdict::Hold(HELD_LONG),
                 BREAKS if send => Verdict::Answer(
                     500,
                     json!({ "errcode": "M_UNKNOWN", "error": "Internal server error" }),
@@ -665,7 +670,8 @@ async fn a_refused_edit_says_so_on_its_message() {
 
 /// A reaction arrives, its answer is lost, and it is sent again before a sync
 /// brings it, which some homeservers call a duplicate. It stays, for everybody;
-/// one that is taken back while it is sent again is gone for everybody.
+/// one that is taken back while it is sent again is gone for everybody, also if
+/// a sync brings it before the answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reaction_whose_answer_was_lost_stays_unless_it_is_taken_back() {
     let Some(mut open) = opened("reaction").await else {
@@ -673,9 +679,10 @@ async fn a_reaction_whose_answer_was_lost_stays_unless_it_is_taken_back() {
     };
     let account = open.account.clone();
     let timeline = open.timeline;
-    for (body, next, taken_back) in [
-        ("a good one", "after it", false),
-        ("a bad one", "after that", true),
+    for (body, next, taken_back, comes_first) in [
+        ("a good one", "after it", false, false),
+        ("a bad one", "after that", true, false),
+        ("a worse one", "after them all", true, true),
     ] {
         open.send(body).await;
         open.follow(body, |_| {}, |_| false).await;
@@ -701,6 +708,7 @@ async fn a_reaction_whose_answer_was_lost_stays_unless_it_is_taken_back() {
             more.expect("the reaction is sent");
         };
 
+        let redacted_before = open.redactions.lock().unwrap().len();
         let before = tries.lock().unwrap().len();
         open.how.store(LOSES, SeqCst);
         open.ui
@@ -711,14 +719,37 @@ async fn a_reaction_whose_answer_was_lost_stays_unless_it_is_taken_back() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(open.reaction_to(&message).await);
         let lost = tries.lock().unwrap().len();
-        open.how.store(KEEPS_SYNCS, SeqCst);
+        let (how, held) = match comes_first {
+            true => (KEEPS_SYNCS_LONG, HELD_LONG),
+            false => (KEEPS_SYNCS, HELD),
+        };
+        open.how.store(how, SeqCst);
         tried(lost).await;
+        let answered = tokio::time::Instant::now() + held + Duration::from_secs(1);
         if taken_back {
             open.ui
                 .request::<p::TimelineReact>(Some(&account), react)
                 .await;
         }
-        tokio::time::sleep(HELD + Duration::from_secs(1)).await;
+        if comes_first {
+            let reactions = |ui: &Ui| {
+                let item = row(&ui.replica(timeline).list, body)?.clone();
+                Some(item["reactions"].as_array().map_or(0, Vec::len))
+            };
+            open.ui
+                .until_within(HELD, "the reaction to be gone", |ui| {
+                    (reactions(ui)? == 0).then_some(())
+                })
+                .await;
+            open.how.store(PASSES, SeqCst);
+            open.ui
+                .until_within(HELD_LONG, "the sync to bring it", |ui| {
+                    (reactions(ui)? == 1).then_some(())
+                })
+                .await;
+            assert!(tokio::time::Instant::now() < answered);
+        }
+        tokio::time::sleep_until(answered).await;
         open.how.store(PASSES, SeqCst);
 
         // It comes after the reaction in the sync.
@@ -730,7 +761,7 @@ async fn a_reaction_whose_answer_was_lost_stays_unless_it_is_taken_back() {
         let reactions = &row(list, body).unwrap()["reactions"];
         let shown = reactions.as_array().map_or(0, Vec::len);
         assert_eq!(shown, usize::from(!taken_back), "{reactions:#?}");
-        let redacted = open.redactions.lock().unwrap().len();
+        let redacted = open.redactions.lock().unwrap().len() - redacted_before;
         assert_eq!(redacted, usize::from(taken_back));
     }
     open.close().await;
