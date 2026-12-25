@@ -183,6 +183,9 @@ try {
   }
   const [page] = tabs;
   await page.bringToFront();
+  // A browser gives the tab that shows next the focus as another is closed, by
+  // which the app knows its account to be the one in front. Playwright's Firefox does not.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   const row = page.locator(`[data-room-id="${room}"]`);
   await row.waitFor(patience);
   await eventually(() => signedIn.every(({ userId }) => seen.get(userId)?.size === 2), patience);
