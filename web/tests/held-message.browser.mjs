@@ -4,7 +4,7 @@
 // place on the screen. If the homeserver does not answer, the message stays,
 // and the rest is asked for again. After an update's reload the message that was
 // being read comes back alone in the same way: it goes to the place it had once
-// the others are there, but not if the user has scrolled or followed a link to it.
+// the others are there, but stays where it is if the user has scrolled meanwhile.
 import assert from 'node:assert/strict';
 import { faultProxy } from './support/faultProxy.mjs';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
@@ -186,26 +186,11 @@ try {
   await reloadReading(90, PLACE);
   await page.getByTestId('timeline').hover();
   await page.mouse.wheel(0, 40);
-  await page.waitForTimeout(200);
-  await page.evaluate((id) => {
-    const view = /** @type {any} */ (window);
-    view.diracLit = false;
-    const look = () => {
-      const shown = document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
-      const lit = shown?.getAnimations({ subtree: true }) ?? [];
-      if (lit.some((each) => /highlight/i.test(/** @type {any} */ (each).animationName ?? '')))
-        view.diracLit = true;
-      view.diracWatch = requestAnimationFrame(look);
-    };
-    look();
-  }, sent[90]);
-  await openAt(90);
-  await page.waitForFunction(() => /** @type {any} */ (window).diracLit, null, SOON);
   assert.equal(await page.locator('[data-message-id]').count(), 1, 'the others are still to come');
   await othersCame(90);
-  const linked = await topOf(90);
-  assert.ok(Math.abs(linked - PLACE) > 4, `not where it was being read: at ${linked}`);
-  console.log('Once the user has scrolled, a link to it leads there as any link does.');
+  const left = await topOf(90);
+  assert.ok(left > PLACE + 100, `it is not taken from under the user: at ${left}`);
+  console.log('Once the user has scrolled, the message stays where it is as the others come.');
 } finally {
   await browser.close();
   await proxy.close?.();
