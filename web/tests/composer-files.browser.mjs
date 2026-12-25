@@ -198,7 +198,9 @@ composerSuite((check) => {
     writeFileSync(beams, 'oak');
     writeFileSync(nails, 'iron');
     const refused = (names) =>
-      page.getByText(`Not attached, as it is a folder or cannot be read: ${names}`);
+      page.getByText(
+        `Couldn’t attach these items. They’re folders or Dirac couldn’t read them. ${names}`
+      );
     await composer.dropFromDisk([beams, plans]);
     await composer.has('beams.txt');
     await refused('plans').waitFor();

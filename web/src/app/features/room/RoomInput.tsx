@@ -513,7 +513,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         const sayRefused = (names: string[]) => {
           if (names.length === 0) return;
           pushNotice(
-            `Not attached, as it is a folder or cannot be read: ${names.join(', ')}`,
+            `Couldn’t attach these items. They’re folders or Dirac couldn’t read them. ${names.join(
+              ', '
+            )}`,
             'error'
           );
         };
@@ -1765,7 +1767,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 <Text size="H4" align="Center">
                   {`Drop Files in "${nameInWords(roomName || 'Room')}"`}
                 </Text>
-                <Text align="Center">Drag and drop files here or click for selection dialog</Text>
+                <Text align="Center">Drop files here or select files from your device.</Text>
               </Box>
             </Dialog>
           </OverlayCenter>
