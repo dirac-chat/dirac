@@ -183,7 +183,7 @@ const run = async () => {
     await tab.goto(`${base}/#/login/${encodeURIComponent(server)}/`);
     await tab.locator('input[name="usernameInput"]').fill(accounts[0].user);
     await tab.locator('input[name="passwordInput"]').fill(accounts[0].password);
-    await tab.getByRole('button', { name: 'Login', exact: true }).click();
+    await tab.getByRole('button', { name: 'Sign In', exact: true }).click();
     return tab;
   };
   page = await signIn();

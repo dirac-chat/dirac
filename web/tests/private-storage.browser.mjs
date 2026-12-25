@@ -34,7 +34,7 @@ try {
   await page.locator('input[name="passwordInput"]').fill(account.password);
   // WebKit does not report SharedWorker fetches as page responses.
   // Opening the room below proves this account reached a ready session.
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 
   const openRoom = async () => {
     await page

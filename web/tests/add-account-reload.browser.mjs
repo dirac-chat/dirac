@@ -90,7 +90,7 @@ const firstLogin = async (page, account, who) => {
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForURL(/#\/home\//, PATIENCE);
   const made = (await deviceIds(who)).filter((id) => !before.includes(id));
   assert.equal(made.length, 1, `the first sign-in made ${made.length} devices`);
@@ -126,7 +126,7 @@ const pickGate = async (page, dialog) => {
 const signIn = async (dialog, { user, password }) => {
   await dialog.locator('input[name="usernameInput"]').fill(user);
   await dialog.locator('input[name="passwordInput"]').fill(password);
-  await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
 
 const cancel = async (page) => {

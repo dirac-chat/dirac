@@ -765,7 +765,7 @@ const checkCompatibility = async () => {
   );
   await username.fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await clearPrompts(page);
   await page.locator(`[data-room-id="${room}"]`).waitFor({ timeout: PATIENCE });
   await page.locator(`[data-room-id="${notificationRoom}"]`).waitFor({ timeout: PATIENCE });

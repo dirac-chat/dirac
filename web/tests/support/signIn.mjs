@@ -129,7 +129,7 @@ export class SignInView {
   async logIn(user = 'robin', password = PASSWORD) {
     await this.username.fill(user);
     await this.password.fill(password);
-    await this.button('Login').click();
+    await this.button('Sign In').click();
   }
 
   /** The client is open, at Home by default. */

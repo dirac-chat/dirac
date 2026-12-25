@@ -123,7 +123,7 @@ const run = async () => {
   await p.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await p.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await p.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await p.getByRole('button', { name: 'Login', exact: true }).click();
+  await p.getByRole('button', { name: 'Sign In', exact: true }).click();
   await p.getByTestId('account-tab').waitFor(PATIENCE);
   await p
     .getByTestId('verify-later')

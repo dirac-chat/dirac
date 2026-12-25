@@ -135,7 +135,7 @@ const run = async (page) => {
   await page.goto(`${base}/#/login/${encodeURIComponent(gate.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.locator(`[data-room-id="${rooms[rooms.length - 1]}"]`).waitFor(PATIENCE);
   // The verification prompt of a new sign-in is left for later.
   const later = page.getByRole('button', { name: 'Continue for now' });
@@ -287,7 +287,7 @@ const run = async (page) => {
     const dialog = page.getByTestId('add-account');
     await dialog.locator('input[name="usernameInput"]').fill(account.user);
     await dialog.locator('input[name="passwordInput"]').fill(account.password);
-    await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Sign In', exact: true }).click();
     await dialog.waitFor({ state: 'detached', ...PATIENCE });
     await page.waitForFunction(
       (name) => document.documentElement.dataset.account?.startsWith(`@${name}:`),

@@ -67,7 +67,7 @@ const open = async (address, { user, password }, config) => {
   await page.goto(`${address}/#/login/${encodeURIComponent(server)}/`);
   await page.locator('input[name="usernameInput"]').fill(user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   return page;
 };
 
@@ -77,7 +77,7 @@ const addAccount = async (page, { user, password }) => {
   const dialog = page.getByTestId('add-account');
   await dialog.locator('input[name="usernameInput"]').fill(user, PATIENCE);
   await dialog.locator('input[name="passwordInput"]').fill(password, PATIENCE);
-  await dialog.getByRole('button', { name: 'Login', exact: true }).click(PATIENCE);
+  await dialog.getByRole('button', { name: 'Sign In', exact: true }).click(PATIENCE);
   await dialog.waitFor({ state: 'detached', ...PATIENCE });
   await page.waitForFunction(
     (localpart) => document.documentElement.dataset.account?.startsWith(`@${localpart}:`),

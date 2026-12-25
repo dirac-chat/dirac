@@ -145,7 +145,7 @@ export function Register() {
         />
       )}
       <Text size="T300" align="Center">
-        Already have an account? <Link to={authFlow.loginPath(server)}>Login</Link>
+        Already have an account? <Link to={authFlow.loginPath(server)}>Sign In</Link>
       </Text>
       <TermsNotice />
     </Box>

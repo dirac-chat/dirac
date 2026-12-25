@@ -32,7 +32,7 @@ const FORM = [
   'Forgot password?',
   '[Password]',
   'Show password',
-  'Login',
+  'Sign In',
 ];
 
 /** What a field holds. */
@@ -138,7 +138,7 @@ await signInSuite((check) => {
     ];
     for (const [refused, said] of cases) {
       await view.play('refuse', 'auth.loginPassword', refused);
-      await view.button('Login').click();
+      await view.button('Sign In').click();
       await eventually(() => view.alerts(), [said]);
       assert.deepEqual(await typed(view), ['robin', 'horse'], String(said));
     }
@@ -187,10 +187,10 @@ await signInSuite((check) => {
     await keyboard.press('Enter');
     await eventually(() => view.alerts(), ['Incorrect username or password.']);
     await eventually(() => view.focused(), 'Password');
-    await view.button('Login').focus();
+    await view.button('Sign In').focus();
     await keyboard.press('Enter');
     await eventually(async () => (await view.asked('auth.loginPassword')).length, 2);
-    await eventually(() => view.focused(), 'Login');
+    await eventually(() => view.focused(), 'Sign In');
     await view.password.fill(PASSWORD);
     await keyboard.press('Enter');
     await view.inside();
@@ -245,7 +245,7 @@ await signInSuite((check) => {
       await over.getByRole('button', { name: 'example.org', exact: true }).click();
       await eventually(() => view.at(), '/login/example.org');
       assert.deepEqual(await typed(view), ['robin', PASSWORD]);
-      await view.button('Login').click();
+      await view.button('Sign In').click();
       await view.inside();
     }
   );
@@ -262,7 +262,7 @@ await signInSuite((check) => {
       for (const wait of [0, 900]) {
         await view.page.waitForTimeout(wait);
         await view.password.press('Enter');
-        await view.button('Login').click({ force: true });
+        await view.button('Sign In').click({ force: true });
         await view.link('Register').click({ force: true });
       }
       await view.page.getByRole('status', { name: 'Looking for the homeserver…' }).waitFor();
@@ -274,12 +274,12 @@ await signInSuite((check) => {
       await view.server.fill('other.example');
       await view.server.press('Enter');
       await eventually(() => view.at(), '/login/other.example');
-      await eventually(() => view.button('Login').isEnabled(), true);
+      await eventually(() => view.button('Sign In').isEnabled(), true);
       await view.play('release', 'auth.discover both.example');
       await view.page.waitForTimeout(200);
       assert.equal(await view.button('Continue with Lantern').count(), 0);
       assert.deepEqual(await typed(view), ['robin2', PASSWORD]);
-      await view.button('Login').click();
+      await view.button('Sign In').click();
       await eventually(
         async () => (await view.asked('auth.loginPassword')).map(({ server }) => server),
         ['other.example']
@@ -310,7 +310,7 @@ await signInSuite((check) => {
       // One on this device itself is as any other.
       await pick('here.example');
       await eventually(() => view.at(), '/login/here.example');
-      await eventually(() => view.button('Login').isEnabled(), true);
+      await eventually(() => view.button('Sign In').isEnabled(), true);
       assert.equal(await notice.count(), 0);
       await pick('plain.example');
       await notice.waitFor();
@@ -370,7 +370,7 @@ await signInSuite((check) => {
       // Asked once for it, however it is named, and never without `http://`.
       for (const server of ['both.example', 'other.example', 'http://other.example']) {
         await pick(server);
-        await eventually(() => view.button('Login').isEnabled(), true);
+        await eventually(() => view.button('Sign In').isEnabled(), true);
         assert.equal(await notice.count(), 0, server);
       }
       // Asked again where a name leads to another homeserver than before.
@@ -379,7 +379,7 @@ await signInSuite((check) => {
         ['other.example', 'http://third.example', 'Sign In Without Encryption'],
       ]) {
         await pick(server);
-        await eventually(() => view.button('Login').isEnabled(), true);
+        await eventually(() => view.button('Sign In').isEnabled(), true);
         await view.play('offer', 'other.example', { baseUrl });
         await view.server.press('Enter');
         await notice.waitFor();
@@ -387,7 +387,7 @@ await signInSuite((check) => {
         await view.button(goOn).click();
         assert.deepEqual(await typed(view), ['robin', PASSWORD]);
       }
-      await view.button('Login').click();
+      await view.button('Sign In').click();
       await view.inside();
     }
   );
@@ -473,10 +473,10 @@ await signInSuite((check) => {
     await view.password.fill(PASSWORD);
     await view.password.press('Enter');
     await page.getByRole('status', { name: 'Signing in' }).waitFor();
-    assert.equal(await view.button('Login').isEnabled(), false);
+    assert.equal(await view.button('Sign In').isEnabled(), false);
     // However often it is pressed, it is sent once.
     await page.keyboard.press('Enter');
-    await view.button('Login').click({ force: true });
+    await view.button('Sign In').click({ force: true });
     await page.waitForTimeout(100);
     assert.equal((await view.asked('auth.loginPassword')).length, 1);
     await view.play('release', 'auth.loginPassword');
@@ -549,8 +549,8 @@ await signInSuite((check) => {
       const { page } = view;
       const ended = async () => (await view.asked('accounts.remove')).map(({ reason }) => reason);
       await view.confirm.waitFor();
-      await view.link('Login').click();
-      await view.button('Login').waitFor();
+      await view.link('Sign In').click();
+      await view.button('Sign In').waitFor();
       // The first is not answered yet, and the account of the second still starts.
       await view.play('hold', 'auth.loginPassword example.org');
       await view.logIn('robin');
@@ -558,7 +558,7 @@ await signInSuite((check) => {
       await view.server.fill('other.example');
       await view.server.press('Enter');
       await eventually(() => view.at(), '/login/other.example');
-      await eventually(() => view.button('Login').isEnabled(), true);
+      await eventually(() => view.button('Sign In').isEnabled(), true);
       await view.play('hold', 'started');
       await view.logIn('wren');
       await eventually(async () => (await view.asked('auth.loginPassword')).length, 2);
@@ -607,7 +607,7 @@ await signInSuite((check) => {
         await view.server.fill('other.example');
         await view.server.press('Enter');
         await eventually(() => view.at(), '/login/other.example');
-        await eventually(() => view.button('Login').isEnabled(), true);
+        await eventually(() => view.button('Sign In').isEnabled(), true);
         await view.logIn('wren', 'horse');
         await eventually(async () => (await view.asked('auth.loginPassword')).length, 2);
         await view.play('release', order[0]);
@@ -642,7 +642,7 @@ await signInSuite((check) => {
       await view.page.getByRole('status', { name: 'Signing in' }).waitFor();
       await view.server.fill('other.example');
       await view.server.press('Enter');
-      await eventually(() => view.button('Login').isEnabled(), true);
+      await eventually(() => view.button('Sign In').isEnabled(), true);
       await view.logIn('wren');
       await eventually(async () => (await view.asked('auth.loginPassword')).length, 2);
       await view.play('release', 'auth.loginPassword example.org');
@@ -666,8 +666,8 @@ await signInSuite((check) => {
       await view.username.waitFor();
       await view.link('Register').click();
       await view.confirm.waitFor();
-      await view.link('Login').click();
-      await view.button('Login').waitFor();
+      await view.link('Sign In').click();
+      await view.button('Sign In').waitFor();
       await view.link('Forgot password?').click();
       await view.button('Reset Password').waitFor();
       await page.goBack();
@@ -766,7 +766,7 @@ await signInSuite((check) => {
       'Forgot password?',
       'Password',
       'Show password',
-      'Login',
+      'Sign In',
       'Register',
     ]);
     // The hint opens and goes, and the focus is where it was.

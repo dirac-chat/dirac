@@ -105,7 +105,7 @@ const run = async () => {
   await p.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await p.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await p.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await p.getByRole('button', { name: 'Login', exact: true }).click();
+  await p.getByRole('button', { name: 'Sign In', exact: true }).click();
   await p.locator(`[data-id="${space}"]`).first().waitFor(PATIENCE);
   await p
     .getByTestId('verify-later')
@@ -726,13 +726,9 @@ const run = async () => {
   const menu = p.getByTestId('header-search-filters');
   await menu.waitFor(PATIENCE);
   await Promise.all(
-    [
-      ...FILTER_NAMES,
-      'Newest',
-      'Oldest',
-      'Relevance',
-      'All filters…',
-    ].map((name) => menu.getByText(name, { exact: true }).waitFor(PATIENCE))
+    [...FILTER_NAMES, 'Newest', 'Oldest', 'Relevance', 'All filters…'].map((name) =>
+      menu.getByText(name, { exact: true }).waitFor(PATIENCE)
+    )
   );
   assert.equal(await menu.getByText(/encrypted rooms only/).count(), 0);
   // The menu gets its people ready a moment after it opens, sooner than a
@@ -769,37 +765,44 @@ const run = async () => {
     domains: 'example.org',
   });
   await column.waitFor(PATIENCE);
-  await p.getByTestId('header-search-bar').getByText(/^\+\d+$/).waitFor(PATIENCE);
+  await p
+    .getByTestId('header-search-bar')
+    .getByText(/^\+\d+$/)
+    .waitFor(PATIENCE);
   await bar().click();
   await bar().fill('beacon lantern harbor signal');
-  const measureBar = () => bar().evaluate((field) => {
-    const barElement = field.closest('[data-testid="header-search-bar"]');
-    const barBox = barElement.getBoundingClientRect();
-    const fieldBox = field.getBoundingClientRect();
-    const clear = barElement.querySelector('button[aria-label="Clear"]').getBoundingClientRect();
-    return {
-      field: Math.round(fieldBox.width),
-      barInWindow: barBox.right <= window.innerWidth + 0.5,
-      fieldInBar: fieldBox.right <= barBox.right + 0.5,
-      clearInBar: clear.right <= barBox.right + 0.5,
-      overflowX: document.documentElement.scrollWidth > window.innerWidth,
-      // A chip is whole, its label readable (at least eight characters or
-      // all of it), or not shown at all.
-      chips: [...barElement.querySelectorAll('[data-search-chip]')].map((chip) => {
-        const box = chip.getBoundingClientRect();
-        const holder = chip.parentElement.getBoundingClientRect();
-        const label = chip.querySelector('p, span') ?? chip;
-        return {
-          whole: box.left >= holder.left - 0.5 && box.right <= holder.right + 0.5,
-          label: Math.round(label.clientWidth),
-          needs: Math.min(label.scrollWidth, 56),
-        };
-      }),
-    };
-  });
+  const measureBar = () =>
+    bar().evaluate((field) => {
+      const barElement = field.closest('[data-testid="header-search-bar"]');
+      const barBox = barElement.getBoundingClientRect();
+      const fieldBox = field.getBoundingClientRect();
+      const clear = barElement.querySelector('button[aria-label="Clear"]').getBoundingClientRect();
+      return {
+        field: Math.round(fieldBox.width),
+        barInWindow: barBox.right <= window.innerWidth + 0.5,
+        fieldInBar: fieldBox.right <= barBox.right + 0.5,
+        clearInBar: clear.right <= barBox.right + 0.5,
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        // A chip is whole, its label readable (at least eight characters or
+        // all of it), or not shown at all.
+        chips: [...barElement.querySelectorAll('[data-search-chip]')].map((chip) => {
+          const box = chip.getBoundingClientRect();
+          const holder = chip.parentElement.getBoundingClientRect();
+          const label = chip.querySelector('p, span') ?? chip;
+          return {
+            whole: box.left >= holder.left - 0.5 && box.right <= holder.right + 0.5,
+            label: Math.round(label.clientWidth),
+            needs: Math.min(label.scrollWidth, 56),
+          };
+        }),
+      };
+    });
   const assertFits = (fit) => {
     assert.ok(fit.field >= 96, `typed text has ${fit.field}px`);
-    assert.ok(fit.barInWindow && fit.fieldInBar && fit.clearInBar && !fit.overflowX, JSON.stringify(fit));
+    assert.ok(
+      fit.barInWindow && fit.fieldInBar && fit.clearInBar && !fit.overflowX,
+      JSON.stringify(fit)
+    );
     assert.ok(
       fit.chips.every((chip) => chip.whole && chip.label >= chip.needs),
       `chips cut: ${JSON.stringify(fit.chips)}`
@@ -810,14 +813,17 @@ const run = async () => {
   // A small laptop: fewer chips, never stubs.
   const wide = p.viewportSize();
   await p.setViewportSize({ width: 1024, height: 600 });
-  await eventually(async () => {
-    try {
-      assertFits(await measureBar());
-      return true;
-    } catch {
-      return false;
-    }
-  }, { timeout: 5_000 }).catch(async () => assertFits(await measureBar()));
+  await eventually(
+    async () => {
+      try {
+        assertFits(await measureBar());
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    { timeout: 5_000 }
+  ).catch(async () => assertFits(await measureBar()));
   const small = await measureBar();
   await p.setViewportSize(wide);
   await bar().press('Escape');
@@ -855,7 +861,9 @@ const run = async () => {
   await p.keyboard.press('ArrowDown');
   await eventually(async () => (await focusedText()).startsWith('This room'), { timeout: 5_000 });
   await p.keyboard.press('ArrowDown');
-  await eventually(async () => (await focusedText()).startsWith('All of Harbor'), { timeout: 5_000 });
+  await eventually(async () => (await focusedText()).startsWith('All of Harbor'), {
+    timeout: 5_000,
+  });
   await p.keyboard.press('ArrowUp');
   await p.keyboard.press('ArrowUp');
   await eventually(async () => (await focusedText()) === 'All filters…', { timeout: 5_000 });
@@ -867,14 +875,24 @@ const run = async () => {
   }
   assert.equal(await focusedText(), 'Mentions you');
   await p.keyboard.press('Enter');
-  await eventually(async () => new URLSearchParams(p.url().split('?')[1] ?? '').get('mentionedUser') === 'true', {
-    timeout: 10_000,
-  });
-  await p.getByTestId('header-search-bar').getByText('mentions you', { exact: false }).first().waitFor(PATIENCE);
+  await eventually(
+    async () => new URLSearchParams(p.url().split('?')[1] ?? '').get('mentionedUser') === 'true',
+    {
+      timeout: 10_000,
+    }
+  );
+  await p
+    .getByTestId('header-search-bar')
+    .getByText('mentions you', { exact: false })
+    .first()
+    .waitFor(PATIENCE);
   // Escape: the menu closes, the focus is back in the field, the column stays.
   await p.keyboard.press('Escape');
   await keyMenu.waitFor({ state: 'detached', ...PATIENCE });
-  assert.equal(await p.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Search messages');
+  assert.equal(
+    await p.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+    'Search messages'
+  );
   assert.equal(await column.isVisible(), true);
   // Escape again: the column closes and the composer has the focus.
   await p.keyboard.press('Escape');
@@ -927,7 +945,10 @@ const run = async () => {
     });
   const placeholderFits = (shown) => {
     assert.ok(shown.drawn && shown.text.includes(longName), `drawn: ${JSON.stringify(shown)}`);
-    assert.ok(shown.cut && shown.overflow === 'ellipsis', `ends in an ellipsis: ${JSON.stringify(shown)}`);
+    assert.ok(
+      shown.cut && shown.overflow === 'ellipsis',
+      `ends in an ellipsis: ${JSON.stringify(shown)}`
+    );
     assert.ok(shown.inField && shown.inBar, `stays in its field: ${JSON.stringify(shown)}`);
     assert.ok(shown.ownHidden, `one placeholder: ${JSON.stringify(shown)}`);
   };
@@ -1021,7 +1042,7 @@ const run = async () => {
   await q.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await q.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await q.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await q.getByRole('button', { name: 'Login', exact: true }).click();
+  await q.getByRole('button', { name: 'Sign In', exact: true }).click();
   await q.locator(`[data-id="${space}"]`).first().waitFor(PATIENCE);
   await q
     .getByTestId('verify-later')

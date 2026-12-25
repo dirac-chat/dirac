@@ -58,7 +58,7 @@ const openSide = async (name, account, proxy, roomId) => {
   await page.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.account, undefined, PATIENCE);
   await page.goto(`${base}/#/direct/${encodeURIComponent(roomId)}/`);
   await page.locator('[data-editable-name="RoomInput"]').waitFor(PATIENCE);

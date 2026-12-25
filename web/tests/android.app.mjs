@@ -1374,7 +1374,7 @@ const run = async () => {
   );
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 
   const row = page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
   if (pushWithoutNotifier || pushOnly) {
@@ -3378,7 +3378,7 @@ const run = async () => {
         await peer.goto(`${webUrl}/#/login/${encodeURIComponent(appHomeserver)}/`);
         await peer.locator('input[name="usernameInput"]').fill(accounts[1].user);
         await peer.locator('input[name="passwordInput"]').fill(accounts[1].password);
-        await peer.getByRole('button', { name: 'Login', exact: true }).click();
+        await peer.getByRole('button', { name: 'Sign In', exact: true }).click();
         await peer.locator(`[data-room-id="${talk}"]`).getByText('Talk').click(PATIENCE);
         const peerButton = peer.getByTestId('room-call');
         await eventually(
@@ -3519,7 +3519,7 @@ const run = async () => {
     const signInThere = async ({ user, password }) => {
       await addAccount.locator('input[name="usernameInput"]').fill(user);
       await addAccount.locator('input[name="passwordInput"]').fill(password);
-      await addAccount.getByRole('button', { name: 'Login', exact: true }).click();
+      await addAccount.getByRole('button', { name: 'Sign In', exact: true }).click();
     };
     await openAddAccount();
     await shot('4-add-account');

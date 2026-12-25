@@ -125,7 +125,7 @@ const signIn = async (world, viewport = LANDSCAPE) => {
   await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.locator(`[data-room-id="${world.harbor}"]`).first().waitFor(PATIENCE);
   await page
     .getByTestId('verify-later')

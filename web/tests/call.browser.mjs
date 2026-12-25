@@ -187,7 +187,7 @@ const signIn = async (account, userId, index) => {
   await page.goto(loginUrl(index));
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   return { context, page, lines };
 };
 
@@ -970,7 +970,7 @@ const run = async (sessions) => {
   // left went with the session, embed and all.
   await one.page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await one.page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await one.page.getByRole('button', { name: 'Login', exact: true }).click();
+  await one.page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await one.page.waitForURL((url) => !url.hash.startsWith('#/login'), PATIENCE);
   await one.page.getByText('Call corner').first().waitFor(PATIENCE);
   assert.equal(await one.page.locator('iframe[title="Call Embed"]').count(), 0);

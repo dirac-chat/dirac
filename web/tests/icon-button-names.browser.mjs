@@ -614,7 +614,10 @@ const app = [
   },
   { url: VOICE_PAGE, press: ['Chat'], names: ['Close chat', 'Send'] },
   { url: 'client-pages.html?banner#/home/!lounge:example.org', names: ['Start Call'] },
-  { url: 'login-switch.html?view=picker', names: ['Username help', 'Choose homeserver', 'Login'] },
+  {
+    url: 'login-switch.html?view=picker',
+    names: ['Username help', 'Choose homeserver', 'Sign In'],
+  },
   { url: 'qr-sign-in.html', names: ['Link a device'] },
   { url: 'crypto-dialogs.html?view=delete', names: ['Close'] },
   { url: 'crypto-dialogs.html?view=sign-in', names: ['Reset', 'Continue for now'] },

@@ -250,7 +250,7 @@ try {
     await historyPage.goto(`${base}/tests/mobile-surfaces.html?router=${router}`);
     await historyPage.getByRole('button', { name: 'reset-complete', exact: true }).click();
     await historyPage.locator('[data-vaul-drawer]').waitFor();
-    await historyPage.getByRole('button', { name: 'Login', exact: true }).click();
+    await historyPage.getByRole('button', { name: 'Sign In', exact: true }).click();
     await historyPage.getByTestId('location').filter({ hasText: '/login' }).waitFor();
     assert.deepEqual(await historyPage.evaluate(() => window.mockBackend.unhandled()), [], router);
     await historyPage.close();

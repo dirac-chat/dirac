@@ -294,7 +294,7 @@ const run = async () => {
     await page.goto(`${server.base}/#/login/${encodeURIComponent(frontUrl)}/`);
     await page.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
     await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-    await page.getByRole('button', { name: 'Login', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign In', exact: true }).click();
     await page.waitForURL(/#\/home\//, PATIENCE);
   });
 
@@ -610,7 +610,7 @@ const run = async () => {
       await asking.goto(`${proxied.base}/#/login/${encodeURIComponent(homeserver)}/`);
       await asking.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
       await asking.locator('input[name="passwordInput"]').fill(accounts[0].password);
-      await asking.getByRole('button', { name: 'Login', exact: true }).click();
+      await asking.getByRole('button', { name: 'Sign In', exact: true }).click();
       const toGateway = () => serverRecorder.seen.filter(({ target }) => target === GATEWAY);
       assert.equal(toGateway().length, 0, 'the gateway was asked before anything was');
       await signInPrompt(asking)

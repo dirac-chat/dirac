@@ -116,7 +116,7 @@ const run = async (page) => {
   await page.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 
   // An account without rooms is offered to make one. The new room opens and
   // is listed.

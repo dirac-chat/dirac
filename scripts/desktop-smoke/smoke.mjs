@@ -223,23 +223,23 @@ async function logout() {
     // macOS exposes the entry's caption as an accessibility title.
     await click(locators.logout);
     checkpoint = logoutSteps.dialog;
-    await first(['', nativeTextContaining('about to log out')]);
+    await first(['', nativeTextContaining('Log out of this account?')]);
   } else {
     checkpoint = 'open the logout confirmation';
     await clickText('Log out', '[data-settings-menu] button');
-    await waitText('You’re about to log out. Are you sure?');
+    await waitText('Log out of this account?');
   }
   checkpoint = logoutSteps.done;
   if (mac) {
-    const buttons = await session.find(nativeButton('Logout'), 'xpath');
+    const buttons = await session.find(nativeButton('Log Out'), 'xpath');
     await session.click(buttons.at(-1));
-  } else await clickText('Logout', '[data-testid="logout-dialog"] button');
+  } else await clickText('Log Out', '[data-testid="logout-dialog"] button');
   await signedOut();
 }
 
 async function captureLogoutEvidence(tier) {
   if (!mac || !session || !Object.values(logoutSteps).includes(checkpoint)) return;
-  const labels = ['Settings', 'Devices & Encryption', 'Log out', 'Logout', 'Cancel', 'Homeserver'];
+  const labels = ['Settings', 'Devices & Encryption', 'Log out', 'Log Out', 'Cancel', 'Homeserver'];
   const readings = await Promise.allSettled(labels.map(textPresent));
   results.tiers[tier].controls = Object.fromEntries(
     labels.map((label, index) => [label, readings[index].value ?? null])

@@ -201,7 +201,7 @@ const run = async () => {
   );
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForFunction((id) => document.documentElement.dataset.account === id, me.userId, {
     ...PATIENCE,
   });
@@ -220,7 +220,7 @@ const run = async () => {
     );
     await addAccount.locator('input[name="usernameInput"]').fill(user);
     await addAccount.locator('input[name="passwordInput"]').fill(password);
-    await addAccount.getByRole('button', { name: 'Login', exact: true }).click();
+    await addAccount.getByRole('button', { name: 'Sign In', exact: true }).click();
   };
   await signInThere(accounts[1]);
   await addAccount.waitFor({ ...PATIENCE, state: 'detached' });

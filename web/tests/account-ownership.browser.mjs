@@ -35,7 +35,7 @@ const addAccount = async (page, { user, password }) => {
   await dialog.locator('input[name="usernameInput"]').waitFor(PATIENCE);
   await dialog.locator('input[name="usernameInput"]').fill(user);
   await dialog.locator('input[name="passwordInput"]').fill(password);
-  await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Sign In', exact: true }).click();
   await dialog.waitFor({ state: 'detached', ...PATIENCE });
   // The dialog closes a moment before the new account shows: a click on the
   // rail meanwhile is undone when it does.
@@ -67,7 +67,7 @@ const fillLogin = async (page, user, password) => {
   await page.waitForURL((url) => `${url.href}/`.startsWith(loginUrl), PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(user);
   await page.locator('input[name="passwordInput"]').fill(password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
 
 const results = [];
@@ -485,7 +485,7 @@ const run = async (context, page) => {
     await dialog.locator('input[name="usernameInput"]').waitFor(PATIENCE);
     await dialog.locator('input[name="usernameInput"]').fill(third.user);
     await dialog.locator('input[name="passwordInput"]').fill(third.password);
-    await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Sign In', exact: true }).click();
     await showsAccount(page, outsider.userId);
     await dialog.waitFor({ state: 'detached', ...PATIENCE });
     await page.goBack();

@@ -226,7 +226,7 @@ const run = async (page) => {
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForURL(/#\/home\//, PATIENCE);
   await page.getByText(LOBBY, { exact: true }).first().click(PATIENCE);
   await page.getByText('welcome to the lobby').waitFor(PATIENCE);

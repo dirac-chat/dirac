@@ -33,7 +33,7 @@ const accountIsOpen = (account) =>
 const login = async (form, { user, password }) => {
   await form.locator('input[name="usernameInput"]').fill(user);
   await form.locator('input[name="passwordInput"]').fill(password);
-  await form.getByRole('button', { name: 'Login', exact: true }).click();
+  await form.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
 
 const openRoom = async (room) => {

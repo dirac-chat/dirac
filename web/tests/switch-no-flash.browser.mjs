@@ -352,7 +352,7 @@ try {
     });
     await username.fill(account.user);
     await page.locator('input[name="passwordInput"]').fill(account.password);
-    await page.getByRole('button', { name: 'Login', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign In', exact: true }).click();
     return page;
   };
   const page = await open({ width: 1440, height: 900 });

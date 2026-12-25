@@ -100,7 +100,7 @@ try {
   await page.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   const spaceTab = page.locator(`[data-id="${space}"]`);
   const badge = spaceTab.getByTestId('unread-badge');
   await eventually(async () => (await badge.getAttribute('data-count')) === '5', patience);

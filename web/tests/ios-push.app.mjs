@@ -334,7 +334,7 @@ const run = async () => {
     `Array.from(document.querySelectorAll('[data-settings-menu] button'))
        .find((button) => button.innerText.trim().startsWith('Log out')).click()`
   );
-  await it.clickText('[data-testid="logout-dialog"] button', 'Logout');
+  await it.clickText('[data-testid="logout-dialog"] button', 'Log Out');
   await pushers(0, 'no pusher after the log-out');
   console.log('ok: a log-out takes the pusher along');
 };

@@ -130,7 +130,7 @@ const firstLogin = async (page, { user, password }) => {
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForURL(/#\/home\//, PATIENCE);
 };
 
@@ -153,7 +153,7 @@ const openAddAccount = async (page) => {
 const signIn = async (dialog, { user, password }) => {
   await dialog.locator('input[name="usernameInput"]').fill(user);
   await dialog.locator('input[name="passwordInput"]').fill(password);
-  await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
 
 const cancel = async (page) => {

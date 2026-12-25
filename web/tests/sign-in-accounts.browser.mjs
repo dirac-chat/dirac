@@ -142,7 +142,7 @@ await signInSuite((check) => {
       // For another homeserver: what was typed stays.
       await view.button('Choose homeserver').click();
       await view.over.getByRole('button', { name: 'other.example', exact: true }).click();
-      await eventually(() => view.button('Login').isEnabled(), true);
+      await eventually(() => view.button('Sign In').isEnabled(), true);
       assert.equal(await view.username.inputValue(), 'wren');
       assert.equal(await view.password.inputValue(), PASSWORD);
       await view.play('release', 'auth.loginPassword');
@@ -180,7 +180,7 @@ await signInSuite((check) => {
       const start = view.button('Continue with Lantern');
       const code = view.button('Sign In with QR Code');
       const usable = () =>
-        Promise.all([view.button('Login'), start, code].map((one) => one.isEnabled()));
+        Promise.all([view.button('Sign In'), start, code].map((one) => one.isEnabled()));
       await eventually(usable, [true, true, true]);
       const popup = await signOnWindow(view);
       await view.play('hold', 'auth.loginPassword');
@@ -242,7 +242,7 @@ await signInSuite((check) => {
       await view.logIn('wren');
       await page.waitForTimeout(200);
       await other();
-      await eventually(() => view.button('Login').isEnabled(), true);
+      await eventually(() => view.button('Sign In').isEnabled(), true);
       await view.play('release', 'started');
       await view.logIn('wren');
       await closed(view);
@@ -303,11 +303,11 @@ await signInSuite((check) => {
       await view.link('Register').click();
       await view.confirm.waitFor();
       await view.username.fill('fern');
-      await view.link('Login').click();
+      await view.link('Sign In').click();
       await view.link('Forgot password?').click();
       await view.button('Reset Password').waitFor();
       await page.goBack();
-      await view.button('Login').waitFor();
+      await view.button('Sign In').waitFor();
       await page.goBack();
       await view.confirm.waitFor();
       await view.username.fill('fern');
@@ -385,7 +385,7 @@ await signInSuite((check) => {
             .count(),
         0
       );
-      await view.button('Login').waitFor();
+      await view.button('Sign In').waitFor();
       assert.equal(await view.username.inputValue(), 'wren');
       assert.equal(await view.password.inputValue(), PASSWORD);
       // That sign-on is over: it says so, and signs nobody in.
@@ -445,7 +445,8 @@ await signInSuite((check) => {
     async (view) => {
       const { page } = view;
       const start = view.button('Continue with Lantern');
-      const usable = () => Promise.all([view.button('Login'), start].map((one) => one.isEnabled()));
+      const usable = () =>
+        Promise.all([view.button('Sign In'), start].map((one) => one.isEnabled()));
       await eventually(usable, [true, true]);
       await view.play('hold', 'auth.ssoUrl');
       await start.focus();
@@ -469,7 +470,7 @@ await signInSuite((check) => {
       await view.play('release', 'auth.ssoUrl');
       await page.waitForTimeout(300);
       assert.equal(await view.at(), '/register/example.org');
-      await view.link('Login').click();
+      await view.link('Sign In').click();
       await start.click();
       await pick(page, 'Robin');
       await view.inside();
@@ -715,14 +716,14 @@ await signInSuite((check) => {
       await view.link('Register').click();
       await view.confirm.waitFor();
       await page.goBack();
-      await view.button('Login').waitFor();
+      await view.button('Sign In').waitFor();
       await page.goBack();
       await closed(view);
       await eventually(() => view.at(), HARBOR);
       await view.open(adding);
       await view.username.fill('wren');
       await view.password.fill(PASSWORD);
-      await view.button('Login').tap();
+      await view.button('Sign In').tap();
       await closed(view);
       await eventually(() => signedIn(view), [ROBIN, WREN]);
     }
@@ -760,8 +761,8 @@ await signInSuite((check) => {
       await view.button('Register').click();
       await named('Authentication').waitFor();
       await page.keyboard.press('Escape');
-      await view.link('Login').click();
-      await view.button('Login').waitFor();
+      await view.link('Sign In').click();
+      await view.button('Sign In').waitFor();
       await view.logIn('robin');
       await named('Already Signed In').waitFor();
     }

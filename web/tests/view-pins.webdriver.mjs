@@ -205,7 +205,7 @@ const addAccount = async (page) => {
   );
   await dialog.locator('input[name="usernameInput"]').fill(second.user);
   await dialog.locator('input[name="passwordInput"]').fill(second.password);
-  await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Sign In', exact: true }).click();
   await dialog.waitFor({ state: 'detached', ...PATIENCE });
 };
 

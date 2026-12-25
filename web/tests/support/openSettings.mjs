@@ -56,7 +56,7 @@ export const logOut = async (page, patience) => {
     .click(patience);
   await page
     .getByTestId('logout-dialog')
-    .getByRole('button', { name: 'Logout', exact: true })
+    .getByRole('button', { name: 'Log Out', exact: true })
     .click(patience);
 };
 

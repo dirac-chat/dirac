@@ -90,7 +90,7 @@ try {
   await page.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   const button = (name) => page.getByRole('button', { name, exact: true });
   const openRoom = async (room, name) => {
     await page.locator(`[data-room-id="${room}"]`).first().click(PATIENCE);

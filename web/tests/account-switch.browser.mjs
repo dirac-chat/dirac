@@ -133,7 +133,7 @@ const fillLogin = async (page, user, password, server = homeserver) => {
   await page.waitForURL((url) => `${url.href}/`.startsWith(expected), PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(user);
   await page.locator('input[name="passwordInput"]').fill(password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
 
 /** Rooms for each account, each named after its owner so no two look alike. */

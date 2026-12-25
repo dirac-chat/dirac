@@ -611,7 +611,7 @@ const run = async () => {
     await fresh.goto(`${process.env.BACKEND_TEST_URL}/#/login/${encodeURIComponent(homeserver)}/`);
     await fresh.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
     await fresh.locator('input[name="passwordInput"]').fill(accounts[0].password);
-    await fresh.getByRole('button', { name: 'Login', exact: true }).click();
+    await fresh.getByRole('button', { name: 'Sign In', exact: true }).click();
     const asking = signInPrompt(fresh).getByRole('button', { name: 'Use Another Device' });
     await asking.click(PATIENCE);
     const requested = '[data-testid="verification-dialog"][data-phase="requested"]';

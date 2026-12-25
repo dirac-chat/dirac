@@ -98,7 +98,7 @@ const run = async () => {
   await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 
   const badgeOf = (roomId) =>
     page.locator(`[data-room-id="${roomId}"]`).evaluateAll((rows) => {

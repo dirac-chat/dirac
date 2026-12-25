@@ -79,7 +79,7 @@ const signIn = async (page, account) => {
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForURL(/#\/home\//, PATIENCE);
 };
 
@@ -430,7 +430,7 @@ const cases = {
     const login = async ({ user, password }) => {
       await dialog.locator('input[name="usernameInput"]').fill(user, PATIENCE);
       await dialog.locator('input[name="passwordInput"]').fill(password);
-      await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Sign In', exact: true }).click();
       await dialog.waitFor({ state: 'detached', ...PATIENCE });
     };
     await login(second);
@@ -586,7 +586,7 @@ const cases = {
     const dialog = page.getByTestId('add-account');
     await dialog.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
     await dialog.locator('input[name="passwordInput"]').fill(account.password);
-    await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Sign In', exact: true }).click();
     await dialog.waitFor({ state: 'detached', ...PATIENCE });
     const keysOf = async () =>
       (await kept(page, who.userId)).stores.filter((name) => name.startsWith(`${retiredAt}::`));

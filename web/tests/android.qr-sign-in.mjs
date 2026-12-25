@@ -225,7 +225,7 @@ const run = async () => {
   const old = await newBrowser();
   await old.locator('input[name="usernameInput"]').fill(account.user);
   await old.locator('input[name="passwordInput"]').fill(account.password);
-  await old.getByRole('button', { name: 'Login', exact: true }).click();
+  await old.getByRole('button', { name: 'Sign In', exact: true }).click();
   await old.locator('[data-testid="recovery-tab"][data-need="setup"]').click(PATIENCE);
   const setup = old.getByTestId('recovery-dialog');
   await setup.getByRole('button', { name: 'Continue' }).click();

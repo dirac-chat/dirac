@@ -339,7 +339,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
         before={loginPending && <Spinner size="200" variant="Primary" />}
       >
         <Text as="span" size="B500">
-          Login
+          Sign In
         </Text>
       </Button>
       {loginPending && <AuthWaiting label="Signing in" told />}

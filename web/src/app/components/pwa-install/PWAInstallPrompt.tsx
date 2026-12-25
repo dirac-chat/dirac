@@ -57,7 +57,7 @@ export function PWAInstallPrompt() {
           direction="Column"
           gap="400"
         >
-          <Text size="T300">Add Dirac to your home screen for a faster, app-like experience.</Text>
+          <Text size="T300">Add Dirac to your home screen.</Text>
           <Box gap="200" justifyContent="End">
             <Button variant="Secondary" fill="Soft" size="300" radii="300" onClick={dismiss}>
               <Text size="B300">Not now</Text>

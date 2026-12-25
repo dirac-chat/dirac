@@ -46,7 +46,7 @@ const open = async (address, { user, password }) => {
   await name.waitFor({ timeout: 45_000 }).catch(() => page.reload());
   await name.fill(user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: /^(Login|Sign In)$/ }).click();
   await page.waitForURL(/#\/(home|direct)/, PATIENCE);
   return page;
 };

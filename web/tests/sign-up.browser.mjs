@@ -353,13 +353,13 @@ await signInSuite((check) => {
       assert.equal(await view.username.count(), 0);
       await view.play('offer', 'example.org', { registration: 'limited', retryAfterMs: 30_000 });
       await view.server.press('Enter');
-      await view.link('Login').click();
+      await view.link('Sign In').click();
       await view.link('Register').click();
       await view.text(said.limited).waitFor();
       await view.play('offer', 'example.org', { registration: 'open', retryAfterMs: undefined });
       await view.button('Try Again').click();
       await view.username.waitFor();
-      await view.link('Login').click();
+      await view.link('Sign In').click();
       await view.play('refuse', 'auth.registerFlows', { code: 'network', message: 'No answer' });
       await view.link('Register').click();
       await view.text('Couldn’t load the sign-up options.').waitFor();
@@ -390,10 +390,10 @@ await signInSuite((check) => {
     async (view) => {
       await fill(view);
       await register(view);
-      await view.button('Login').waitFor();
+      await view.button('Sign In').waitFor();
       assert.equal(await view.username.inputValue(), 'fern');
       await view.password.fill(SECRET);
-      await view.button('Login').click();
+      await view.button('Sign In').click();
       await view.inside();
       assert.deepEqual(await view.play('listed'), [FERN]);
     }
@@ -561,15 +561,15 @@ await signInSuite((check) => {
     await view.button('Continue').click();
     const done = view.page.getByRole('dialog', { name: 'Password reset complete' });
     await done.waitFor();
-    await done.getByRole('button', { name: 'Login' }).click();
+    await done.getByRole('button', { name: 'Sign In', exact: true }).click();
     await eventually(() => view.at(), '/login/example.org');
     await eventually(() => view.username.inputValue(), 'robin@example.org');
     assert.equal(await view.username.inputValue(), 'robin@example.org');
     await view.password.fill(PASSWORD);
-    await view.button('Login').click();
+    await view.button('Sign In').click();
     await eventually(() => view.alerts(), ['Incorrect username or password.']);
     await view.password.fill(SECRET);
-    await view.button('Login').click();
+    await view.button('Sign In').click();
     await view.inside();
   });
 

@@ -204,7 +204,7 @@ const run = async () => {
     // eslint-disable-next-line no-await-in-loop
     await p.locator('input[name="passwordInput"]').fill(accounts[0].password);
     // eslint-disable-next-line no-await-in-loop
-    await p.getByRole('button', { name: 'Login', exact: true }).click();
+    await p.getByRole('button', { name: 'Sign In', exact: true }).click();
     // eslint-disable-next-line no-await-in-loop
     await p.locator(`[data-room-id="${logbook}"]`).first().waitFor(PATIENCE);
     // A further sign-in is asked to verify a moment after it opens: gone on

@@ -149,7 +149,7 @@ const joinCall = async (browser, index, refused) => {
   await page.goto(`${base}/#/login/${encodeURIComponent(through)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[index].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[index].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForURL((url) => !url.hash.startsWith('#/login'), PATIENCE);
   await page.evaluate((id) => {
     window.location.hash = `#/home/${encodeURIComponent(id)}/`;

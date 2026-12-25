@@ -29,16 +29,18 @@ try {
 
   await page.locator('input[name="usernameInput"]').fill('someone');
   await page.locator('input[name="passwordInput"]').fill('a password');
-  await page.getByRole('button', { name: 'Login' }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.getByText('could not switch to it').waitFor({ timeout: 10_000 });
   assert.deepEqual(await page.evaluate(() => window.loginHarness.sent), [
     'auth.loginPassword',
     'accounts.setActive',
   ]);
   // The form is given back: nothing covers it, and retrying works.
-  await page.getByRole('button', { name: 'Login' }).click({ trial: true, timeout: 5_000 });
+  await page
+    .getByRole('button', { name: 'Sign In', exact: true })
+    .click({ trial: true, timeout: 5_000 });
   await page.locator('input[name="passwordInput"]').fill('another try', { timeout: 5_000 });
-  await page.getByRole('button', { name: 'Login' }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForFunction(() => window.loginHarness.sent.length === 4, { timeout: 10_000 });
   assert.deepEqual(await page.evaluate(() => window.loginHarness.sent), [
     'auth.loginPassword',
@@ -125,10 +127,13 @@ try {
   await refresh.getByText('Failed to connect.', { exact: false }).waitFor();
   assert.equal(await password.inputValue(), 'keep this password');
   // The form stays usable for typing, but nothing can be sent.
-  assert.equal(await refresh.getByRole('button', { name: 'Login' }).isDisabled(), true);
+  assert.equal(
+    await refresh.getByRole('button', { name: 'Sign In', exact: true }).isDisabled(),
+    true
+  );
   await password.fill('keep this password', { timeout: 5_000 });
   await again.click();
-  await refresh.getByRole('button', { name: 'Login' }).click({ trial: true });
+  await refresh.getByRole('button', { name: 'Sign In', exact: true }).click({ trial: true });
   assert.equal(await password.inputValue(), 'keep this password');
 
   // Two homeservers: with the form filled in on the first, the field is
@@ -141,7 +146,7 @@ try {
   const pickUser = pick.locator('input[name="usernameInput"]');
   const pickPassword = pick.locator('input[name="passwordInput"]');
   const pickServer = pick.locator('#auth-server');
-  const pickLogin = pick.getByRole('button', { name: 'Login' });
+  const pickLogin = pick.getByRole('button', { name: 'Sign In', exact: true });
   const logins = (target) =>
     target.evaluate(() =>
       window.loginHarness.calls.filter((call) => call.method === 'auth.loginPassword')
@@ -279,7 +284,7 @@ try {
   await loginEnabled(second);
   assert.equal(await second.locator('input[name="usernameInput"]').inputValue(), 'someone');
   assert.equal(await second.locator('input[name="passwordInput"]').inputValue(), 'a password');
-  await second.getByRole('button', { name: 'Login' }).click();
+  await second.getByRole('button', { name: 'Sign In', exact: true }).click();
   await second.waitForFunction(
     () => window.loginHarness.calls.some((call) => call.method === 'auth.loginPassword'),
     { timeout: 5_000 }

@@ -807,7 +807,7 @@ await mainViewSuite((check) => {
     'Log out': {
       settings: true,
       shows: 'Log out of this account?',
-      answer: 'Logout',
+      answer: 'Log Out',
     },
   }).forEach(([item, { open, settings, shows, answer = item, field }]) =>
     check(`the press that opens it never answers: ${item}`, { at }, async (view) => {

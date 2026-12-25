@@ -137,7 +137,7 @@ const signIn = async (server, account, userId) => {
   await page.goto(`${pageBase(server)}/#/login/${encodeURIComponent(appHomeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   return { context, page };
 };
 

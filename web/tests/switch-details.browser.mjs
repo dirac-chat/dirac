@@ -54,7 +54,7 @@ try {
         await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
         await page.locator('input[name="usernameInput"]').fill(account.user, wait);
         await page.locator('input[name="passwordInput"]').fill(account.password);
-        await page.getByRole('button', { name: 'Login', exact: true }).click();
+        await page.getByRole('button', { name: 'Sign In', exact: true }).click();
         // Where the other page gave the account its identity, this one is asked
         // to verify the device, seconds later and in the midst of the keys
         // typed below: that is over first.

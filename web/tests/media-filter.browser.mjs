@@ -80,7 +80,7 @@ const login = async (page, account, server = homeserver) => {
   await page.goto(loginUrl(server));
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.getByTestId('account-tab').waitFor(PATIENCE);
 };
 

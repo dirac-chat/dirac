@@ -123,7 +123,7 @@ const run = async () => {
   await page.goto(`${base}/#/login/${encodeURIComponent(gated)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 
   // Recovery, and with it the key backup, is set up.
   await page.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);

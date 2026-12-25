@@ -58,7 +58,7 @@ export const useQrAttempt = (
           running.current = undefined;
           window.clearTimeout(telling.current);
           telling.current = window.setTimeout(
-            () => setError(reason instanceof Error ? reason.message : 'Unexpected Error!'),
+            () => setError(reason instanceof Error ? reason.message : 'Something went wrong.'),
             REASON_WITHIN
           );
         }

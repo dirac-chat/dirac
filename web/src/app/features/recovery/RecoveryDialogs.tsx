@@ -237,7 +237,7 @@ const recoverFailure = (error: unknown): string => {
   if (error instanceof BackendError && error.code === 'network') {
     return 'Could not reach the homeserver. Try again.';
   }
-  return error instanceof Error ? error.message : 'Unexpected Error!';
+  return error instanceof Error ? error.message : 'Something went wrong.';
 };
 
 type UseAnotherDeviceProps = {
@@ -272,7 +272,7 @@ function UseAnotherDevice({ onAsked, disabled }: UseAnotherDeviceProps) {
       </Button>
       {state.status === AsyncStatus.Error && (
         <Text size="T200" style={{ color: color.Critical.Main }}>
-          <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+          <b>{state.error instanceof Error ? state.error.message : 'Something went wrong.'}</b>
         </Text>
       )}
     </>
@@ -868,7 +868,7 @@ function NewKeyDialog({
         saving={finishing}
         error={
           failed
-            ? `${failed instanceof Error ? failed.message : 'Unexpected Error!'} ${retry}`
+            ? `${failed instanceof Error ? failed.message : 'Something went wrong.'} ${retry}`
             : undefined
         }
       />
@@ -1003,7 +1003,7 @@ export function SetUpRecovery({ onClose, afterReset = false }: SetUpRecoveryProp
         )}
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
-            <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+            <b>{state.error instanceof Error ? state.error.message : 'Something went wrong.'}</b>
           </Text>
         )}
         <Actions>
@@ -1068,7 +1068,7 @@ export function FinishReset({ onClose }: FinishResetProps) {
           {state.status === AsyncStatus.Error && (
             <Text size="T200" style={{ color: color.Critical.Main }}>
               <b>
-                {state.error instanceof Error ? state.error.message : 'Unexpected Error!'} Try
+                {state.error instanceof Error ? state.error.message : 'Something went wrong.'} Try
                 again.
               </b>
             </Text>
@@ -1222,7 +1222,9 @@ export function ResetProgressNotice({
       {cancelState.status === AsyncStatus.Error && (
         <Text size="T200" style={{ color: color.Critical.Main }}>
           <b>
-            {cancelState.error instanceof Error ? cancelState.error.message : 'Unexpected Error!'}
+            {cancelState.error instanceof Error
+              ? cancelState.error.message
+              : 'Something went wrong.'}
           </b>
         </Text>
       )}
@@ -1291,7 +1293,7 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
         </Box>
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
-            <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+            <b>{state.error instanceof Error ? state.error.message : 'Something went wrong.'}</b>
           </Text>
         )}
         <Actions>
@@ -1413,7 +1415,7 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
         )}
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
-            <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+            <b>{state.error instanceof Error ? state.error.message : 'Something went wrong.'}</b>
           </Text>
         )}
         {!deleted && confirmed && (phase === 'confirm' || phase === 'changed') && (
@@ -1498,7 +1500,7 @@ export function SetUpMessageBackup({ onClose }: SetUpMessageBackupProps) {
         />
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
-            <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+            <b>{state.error instanceof Error ? state.error.message : 'Something went wrong.'}</b>
           </Text>
         )}
         <Actions>
@@ -1644,7 +1646,7 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
     else if (error instanceof BackendError && error.code === 'unsupported')
       failure =
         'Your homeserver wants the reset confirmed in your account settings, which Dirac cannot open yet. Your account was not changed.';
-    else failure = (error instanceof Error && error.message) || 'Unexpected Error!';
+    else failure = (error instanceof Error && error.message) || 'Something went wrong.';
   }
   const failureText = failure && (
     <Text size="T200" style={{ color: color.Critical.Main }}>

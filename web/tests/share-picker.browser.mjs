@@ -195,7 +195,7 @@ const run = async (page) => {
   await page.goto(`${base}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[1].user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(accounts[1].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
   await page.getByTestId('add-account-tab').click(PATIENCE);
   const dialog = page.getByTestId('add-account');

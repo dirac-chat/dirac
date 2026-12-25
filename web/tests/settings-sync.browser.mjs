@@ -126,7 +126,7 @@ const openDevice = async (name, { goesOn = true } = {}) => {
 const signIn = async ({ page }, { user, password }) => {
   await page.locator('input[name="usernameInput"]').fill(user);
   await page.locator('input[name="passwordInput"]').fill(password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.getByTestId('account-tab').waitFor(PATIENCE);
 };
 

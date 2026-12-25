@@ -27,7 +27,7 @@ export function ResetPassword() {
       <PasswordResetForm defaultEmail={resetPasswordSearchParams.email} />
 
       <Text size="T300" align="Center">
-        Remember your password? <Link to={flow.loginPath(server)}>Login</Link>
+        Remember your password? <Link to={flow.loginPath(server)}>Sign In</Link>
       </Text>
     </Box>
   );

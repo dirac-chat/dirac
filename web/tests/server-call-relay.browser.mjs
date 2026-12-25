@@ -105,7 +105,7 @@ try {
   await page.goto(`${server.base}/#/login/${encodeURIComponent(appHomeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForURL(/#\/home\//, PATIENCE);
   await page.evaluate((id) => {
     window.location.hash = `#/home/${encodeURIComponent(id)}/`;

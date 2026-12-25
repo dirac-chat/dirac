@@ -120,7 +120,7 @@ const run = async () => {
   await page.goto(`${base}/#/login/${encodeURIComponent(gate.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 
   const open = (id, name) =>
     page.locator(`[data-room-id="${id}"]`).getByText(name, { exact: true }).click(PATIENCE);

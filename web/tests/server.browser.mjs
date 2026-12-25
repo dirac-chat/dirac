@@ -107,7 +107,7 @@ const run = async () => {
   await first.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await first.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
   await first.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await first.getByRole('button', { name: 'Login', exact: true }).click();
+  await first.getByRole('button', { name: 'Sign In', exact: true }).click();
   await first.waitForURL(/#\/home\//, PATIENCE);
 
   const me = await device(homeserver, accounts[0]);

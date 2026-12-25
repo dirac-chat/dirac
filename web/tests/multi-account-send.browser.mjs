@@ -177,7 +177,7 @@ try {
   for (const [index, tab] of tabs.entries()) {
     await tab.locator(username).fill(accounts[index].user);
     await tab.locator('input[name="passwordInput"]').fill(accounts[index].password);
-    await tab.getByRole('button', { name: 'Login', exact: true }).click();
+    await tab.getByRole('button', { name: 'Sign In', exact: true }).click();
     await tab.waitForURL(/#\/home\//, patience);
     if (index !== 0) await tab.close();
   }

@@ -194,7 +194,7 @@ const newSignIn = async ({ user, password }) => {
   await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(user);
   await page.locator('input[name="passwordInput"]').fill(password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await signInPrompt(page).waitFor({ timeout: PATIENCE });
   return page;
 };

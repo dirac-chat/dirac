@@ -119,7 +119,7 @@ try {
   await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.locator(`[data-room-id="${pier.roomId}"]`).first().waitFor(PATIENCE);
 
   // First visit: the preview is fetched, its card and picture appear.

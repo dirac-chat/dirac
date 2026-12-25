@@ -125,7 +125,7 @@ try {
   await page.goto(`${base}/#/login/${enc(gate.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await button('Login').click();
+  await button('Sign In').click();
 
   await openSettings(page, 'About', patience);
   const toggle = settingRow(page, 'developer').getByRole('switch');

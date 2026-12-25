@@ -112,7 +112,7 @@ try {
   // account stays, and the screen says so.
   const loading = await open('loading');
   await loading.getByRole('button', { name: 'Options' }).click();
-  await loading.getByText('Logout', { exact: true }).click();
+  await loading.getByText('Log Out', { exact: true }).click();
   await shown(
     loading,
     loading
@@ -202,7 +202,7 @@ try {
   const login = await open('login');
   await login.locator('input[name="usernameInput"]').fill('someone');
   await login.locator('input[name="passwordInput"]').fill('a password');
-  await login.getByRole('button', { name: 'Login' }).click();
+  await login.getByRole('button', { name: 'Sign In', exact: true }).click();
   await shown(
     login,
     login

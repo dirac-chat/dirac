@@ -181,7 +181,7 @@ const signIn = async (index, userId) => {
   await page.goto(`${base}/#/login/${encodeURIComponent(through)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[index].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[index].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForURL((url) => !url.hash.startsWith('#/login'), PATIENCE);
   return { page, lines, index };
 };

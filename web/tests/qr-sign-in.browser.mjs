@@ -84,7 +84,7 @@ const newDevice = async (from, { phone = false } = {}) => {
 const signInWithPassword = async (page) => {
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
 
 const dialogOf = (page) => page.getByTestId('qr-sign-in');

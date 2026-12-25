@@ -48,7 +48,7 @@ export function ResetPasswordComplete({ email }: { email?: string }) {
           <Text>Sign in with your new password.</Text>
           <Button {...DIALOG_START} variant="Primary" onClick={handleClick}>
             <Text size="B400" as="span">
-              Login
+              Sign In
             </Text>
           </Button>
         </Box>

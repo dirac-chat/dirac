@@ -74,7 +74,7 @@ const run = async (page) => {
   await page.reload();
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 
   // The gear at the bottom of the sidebar opens the settings.
   const accountTab = page.getByTestId('account-tab');
@@ -256,7 +256,7 @@ const run = async (page) => {
     await lone.goto(loginUrl);
     await lone.locator('input[name="usernameInput"]').fill(accounts[0].user);
     await lone.locator('input[name="passwordInput"]').fill(accounts[0].password);
-    await lone.getByRole('button', { name: 'Login', exact: true }).click();
+    await lone.getByRole('button', { name: 'Sign In', exact: true }).click();
     await lone.locator(`[data-room-id="${strongroom}"]`).getByText('Strongroom').click(PATIENCE);
     await lone
       .getByRole('button', { name: 'Keep off', exact: true })

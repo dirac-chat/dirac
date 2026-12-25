@@ -62,7 +62,7 @@ try {
   await page.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 
   const timeline = page.locator('[data-message-id]');
   const words = (text) => timeline.getByText(text, { exact: true }).first();

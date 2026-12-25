@@ -99,7 +99,7 @@ const run = async (page) => {
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await button('Login').click();
+  await button('Sign In').click();
   await page.locator(`button[data-id="${fleet}"]`).click(PATIENCE);
   await page.waitForURL(/lobby/, PATIENCE);
   const browse = page.getByTestId('browse-rooms');

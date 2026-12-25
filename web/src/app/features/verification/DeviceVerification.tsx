@@ -388,7 +388,7 @@ export function AccountVerification({ named }: { named: boolean }) {
       <Text size="T200" style={{ color: color.Critical.Main }}>
         <b>
           {unreached && `Could not reach ${otherUser ? other : 'the other device'}. `}
-          {error instanceof Error ? error.message : 'Unexpected Error!'}
+          {error instanceof Error ? error.message : 'Something went wrong.'}
         </b>
       </Text>
       {last && (

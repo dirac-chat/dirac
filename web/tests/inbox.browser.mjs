@@ -1282,7 +1282,7 @@ const checkFailedCheck = async (me, other) => {
   await tab.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
   await tab.locator('input[name="usernameInput"]').fill(accounts[3].user);
   await tab.locator('input[name="passwordInput"]').fill(accounts[3].password);
-  await tab.getByRole('button', { name: 'Login', exact: true }).click();
+  await tab.getByRole('button', { name: 'Sign In', exact: true }).click();
   await navRow(tab, room).waitFor(PATIENCE);
   await tab.evaluate(() => {
     const answer = Reflect.get(window, 'answerCommand');
@@ -1365,7 +1365,7 @@ const run = async () => {
   await page.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await navRow(page, harbor).waitFor(PATIENCE);
 
   // Home's Notifications row opens the notifications.

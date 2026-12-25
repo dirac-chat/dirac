@@ -217,7 +217,7 @@ export const openView = async (
       });
     await page.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
     await page.locator('input[name="passwordInput"]').fill(account.password);
-    await page.getByRole('button', { name: 'Login', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign In', exact: true }).click();
     await page
       .waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE)
       .catch(async (error) => {

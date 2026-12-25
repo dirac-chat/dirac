@@ -419,7 +419,7 @@ const run = async (page, context) => {
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(stays.user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(stays.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
   const staysId = await shownAccount(page);
   await addAccount(page, deleted);
@@ -636,7 +636,7 @@ const run = async (page, context) => {
   const loginPassword = page.locator('input[name="passwordInput"]');
   await loginPassword.waitFor(PATIENCE);
   await loginPassword.fill(lost.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   // Some homeservers say it was deactivated, Synapse that the password is
   // not right: either way the login is refused.
   await page
@@ -824,7 +824,7 @@ const runProvider = async (page, context) => {
   await page.waitForURL(/#\/login\//, PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(stays.user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(stays.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
   const staysId = await shownAccount(page);
   await addAccount(page, deleted);
@@ -945,7 +945,7 @@ const runProvider = async (page, context) => {
   const password = page.locator('input[name="passwordInput"]');
   await password.waitFor(PATIENCE);
   await password.fill(abandoned.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await showsAccount(page, abandonedId);
   await page.locator('[data-testid="session-ended"]').waitFor({ state: 'detached', ...PATIENCE });
   assert.ok((await storesOf(page, abandonedId)).slot, 'the account that lives was not kept');

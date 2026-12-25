@@ -57,7 +57,7 @@ const prepare = (page) =>
 const signIn = async (target, account) => {
   await target.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
   await target.locator('input[name="passwordInput"]').fill(account.password);
-  await target.getByRole('button', { name: 'Login', exact: true }).click();
+  await target.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
 
 const snapshot = (page) => page.evaluate(() => /** @type {any} */ (window).diracUpdateProbe);

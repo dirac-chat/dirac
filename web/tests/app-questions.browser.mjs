@@ -137,7 +137,7 @@ for (const spec of VIEWS) {
     await shot(`${slug(spec)}-offer`);
     // The keyboard is in it, on neither button, and stays in it.
     assert.equal(await focused(), 'the dialog');
-    for (const stop of ['What is new', 'the notes', 'Later', 'Install']) {
+    for (const stop of ['What’s new', 'the notes', 'Later', 'Install']) {
       await page.keyboard.press('Tab');
       assert.equal(await focused(), stop);
     }
@@ -150,7 +150,7 @@ for (const spec of VIEWS) {
 
   await check('the notes are text, and scroll', spec, async ({ page, dialog, ask, called }) => {
     await ask(OFFER);
-    const notes = dialog.getByRole('region', { name: 'What is new' });
+    const notes = dialog.getByRole('region', { name: 'What’s new' });
     await notes.getByRole('heading', { name: 'Fixed' }).waitFor();
     assert.equal(await notes.getByRole('listitem').count(), 18);
     assert.equal(await notes.locator('img').count(), 0);

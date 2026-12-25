@@ -70,7 +70,7 @@ const testSso = async (talk, event) => {
       });
       await username.fill(accounts[0].user);
       await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-      await page.getByRole('button', { name: 'Login', exact: true }).click();
+      await page.getByRole('button', { name: 'Sign In', exact: true }).click();
       await page.waitForURL(/#\/home\/$/, PATIENCE);
       await page
         .locator(`[data-room-id="${talk}"]`)
@@ -127,7 +127,7 @@ const run = async (page) => {
     window.location.hash = hash;
   }, `#/reset-password/${encodeURIComponent(homeserver)}/`);
   await page.getByText('Remember your password?', { exact: false }).waitFor(PATIENCE);
-  await page.getByRole('link', { name: 'Login', exact: true }).first().click(PATIENCE);
+  await page.getByRole('link', { name: 'Sign In', exact: true }).first().click(PATIENCE);
   await page.waitForURL(/#\/login\//, PATIENCE);
   // Another homeserver picked from the list, and back: at phone size the
   // list is a drawer with an entry of its own in the history, which the
@@ -160,7 +160,7 @@ const run = async (page) => {
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   assert.equal(await page.locator('input[name="usernameInput"]').inputValue(), accounts[0].user);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await roomRow.waitFor(PATIENCE);
   assert.match(page.url(), /#\/home\/$/);
 
@@ -280,7 +280,7 @@ const run = async (page) => {
   assert.equal(await tab.evaluate(() => sessionStorage.getItem('after_login_redirect_url')), null);
   await login.fill(accounts[1].user);
   await tab.locator('input[name="passwordInput"]').fill(accounts[1].password);
-  await tab.getByRole('button', { name: 'Login', exact: true }).click();
+  await tab.getByRole('button', { name: 'Sign In', exact: true }).click();
   await tab.waitForURL(roomList, PATIENCE);
   const oldRoom = tab.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
   await oldRoom.click(PATIENCE);

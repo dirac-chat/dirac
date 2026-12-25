@@ -64,7 +64,7 @@ const logIn = async (page, account) => {
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 };
 
 /** What a page asked the browser to show and to play. */
@@ -724,7 +724,7 @@ const run = async (context, page) => {
   const dialog = page.getByTestId('add-account');
   await dialog.locator('input[name="usernameInput"]').fill(accounts[3].user);
   await dialog.locator('input[name="passwordInput"]').fill(accounts[3].password);
-  await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Sign In', exact: true }).click();
   await dialog.waitFor({ state: 'detached', ...PATIENCE });
   await page.locator(`[data-room-id="${otherRoom}"]`).waitFor(PATIENCE);
   await page.getByTestId('home-notifications').click(PATIENCE);

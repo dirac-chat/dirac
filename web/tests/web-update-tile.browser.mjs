@@ -79,7 +79,7 @@ const signIn = async (page, account) => {
   await page.goto(`${base}/#/login/${encodeURIComponent(gate.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(account.password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await page.getByTestId('home-tab').waitFor(PATIENCE);
 };
 const snapshot = (page) => page.evaluate(() => /** @type {any} */ (window).diracUpdateProbe);
