@@ -19,6 +19,21 @@ const missingOr =
 
 const PIECES = [BlockType.Mention, BlockType.Emoticon, BlockType.Command];
 const WORDS = [undefined, ...PIECES];
+const LINES = [
+  BlockType.Paragraph,
+  BlockType.Heading,
+  BlockType.QuoteLine,
+  BlockType.ListItem,
+  BlockType.CodeLine,
+];
+const BLOCKS = [
+  BlockType.BlockQuote,
+  BlockType.CodeBlock,
+  BlockType.OrderedList,
+  BlockType.UnorderedList,
+];
+// Lines pasted into a list, a quote or code keep the kind they had.
+const ANY_LINES = [...LINES, ...BLOCKS];
 
 /** What each kind of node holds: which kinds stand in it (`undefined` is text), and its other fields. */
 const KINDS = new Map(
@@ -27,11 +42,11 @@ const KINDS = new Map(
     [BlockType.Heading]: { within: WORDS, fields: { level: isOneOf(1, 2, 3) } },
     [BlockType.QuoteLine]: { within: WORDS },
     [BlockType.ListItem]: { within: WORDS },
-    [BlockType.CodeLine]: { within: [undefined] },
-    [BlockType.BlockQuote]: { within: [BlockType.QuoteLine] },
-    [BlockType.CodeBlock]: { within: [BlockType.CodeLine] },
-    [BlockType.OrderedList]: { within: [BlockType.ListItem] },
-    [BlockType.UnorderedList]: { within: [BlockType.ListItem] },
+    [BlockType.CodeLine]: { within: WORDS },
+    [BlockType.BlockQuote]: { within: ANY_LINES },
+    [BlockType.CodeBlock]: { within: ANY_LINES },
+    [BlockType.OrderedList]: { within: ANY_LINES },
+    [BlockType.UnorderedList]: { within: ANY_LINES },
     [BlockType.Mention]: {
       within: [undefined],
       fields: {
@@ -86,12 +101,18 @@ export const withOwnFragments = (editor: Editor): Editor => {
   editor.insertFragmentData = (data) => {
     const { insertFragment } = editor;
     let own = true;
+    let isRead = false;
     editor.insertFragment = (fragment, options) => {
+      isRead = true;
       own = isOwnFragment(fragment);
       if (own) insertFragment(fragment, options);
     };
     try {
       return insertFragmentData(data) && own;
+    } catch (error) {
+      // What cannot even be read is not ours either.
+      if (isRead) throw error;
+      return false;
     } finally {
       editor.insertFragment = insertFragment;
     }

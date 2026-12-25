@@ -948,9 +948,52 @@ await textEditorSuite((check) => {
         ]);
       }
     }
+    // One that cannot even be read.
+    for (const packed of ['%', Buffer.from('[{').toString('base64')]) {
+      await editor.fill([['p', 'Hi ']]);
+      await paste(editor, { 'application/x-slate-fragment': packed, 'text/plain': 'one\ntwo' });
+      await editor.has([
+        ['p', 'Hi one'],
+        ['p', 'two'],
+      ]);
+    }
     await editor.press('Enter');
     assert.equal((await editor.sent(1))[0].body, 'Hi one\ntwo');
   });
+
+  check(
+    'lines of several kinds in one block keep their formats when pasted',
+    {},
+    async (editor) => {
+      const line = (type, ...children) => ({ type, children });
+      const bold = { text: 'one', bold: true };
+      const seedling = {
+        type: 'emoticon',
+        key: '🌱',
+        shortcode: 'seedling',
+        children: [{ text: '' }],
+      };
+      for (const nodes of [
+        [line('code-block', line('code-line', bold, seedling, { text: '' }))],
+        [
+          line(
+            'unordered-list',
+            line('list-item', bold),
+            line('paragraph', { text: '' }, seedling)
+          ),
+        ],
+        [line('block-quote', line('quote-line', bold), line('paragraph', { text: '' }, seedling))],
+      ]) {
+        const packed = Buffer.from(encodeURIComponent(JSON.stringify(nodes))).toString('base64');
+        await editor.fill([['p', 'Hi ']]);
+        await paste(editor, { 'application/x-slate-fragment': packed, 'text/plain': 'plain' });
+        await editor.drawn();
+        const held = JSON.stringify(await editor.call('children'));
+        assert.match(held, /"bold":true/, nodes[0].type);
+        assert.match(held, /"shortcode":"seedling"/, nodes[0].type);
+      }
+    }
+  );
 
   check('words dropped on the box stand where they were let go', {}, async (editor) => {
     await editor.fill([['p', 'one two']]);

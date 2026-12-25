@@ -30,6 +30,33 @@ test('what the message box makes is its own', () => {
     ),
     line(piece({ type: 'emoticon', key: '🌱', shortcode: 'seedling' })),
     line(piece({ type: 'command', command: 'me' })),
+    // A line with an emoji made code, and lines pasted into a list, a quote or code.
+    [
+      {
+        type: 'code-block',
+        children: [
+          {
+            type: 'code-line',
+            children: [
+              { text: 'a' },
+              piece({ type: 'emoticon', key: '🌱', shortcode: 'seedling' }),
+              piece({ type: 'mention', id: '@ada:example.org', name: '@Ada', highlight: false }),
+            ],
+          },
+        ],
+      },
+    ],
+    [{ type: 'unordered-list', children: [words('list-item'), words('paragraph')] }],
+    [{ type: 'ordered-list', children: [{ ...words('heading'), level: 1 }, words('paragraph')] }],
+    [{ type: 'unordered-list', children: [words('list-item'), words('quote-line')] }],
+    [{ type: 'block-quote', children: [words('quote-line'), words('paragraph')] }],
+    [{ type: 'code-block', children: [words('code-line'), words('paragraph')] }],
+    [
+      {
+        type: 'unordered-list',
+        children: [{ type: 'block-quote', children: [words('quote-line')] }],
+      },
+    ],
   ].forEach((nodes) => assert.ok(isOwnFragment(nodes), JSON.stringify(nodes)));
 });
 
@@ -48,7 +75,9 @@ test('what another editor made, or a node that lacks something, is not', () => {
     line(words('paragraph')),
     [{ ...words('heading'), level: 4 }],
     [words('ordered-list')],
-    [{ type: 'code-block', children: [words('list-item')] }],
+    [{ type: 'code-block', children: [{ text: 'a' }] }],
+    [{ type: 'code-block', children: [words('line')] }],
+    [{ type: 'unordered-list', children: [words('list-item'), words('heading')] }],
     line(piece({ type: 'emoticon' })),
     line(piece({ type: 'emoticon', key: '🌱' })),
     line(piece({ type: 'mention', id: '@ada:example.org', highlight: false })),
