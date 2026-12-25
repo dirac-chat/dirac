@@ -1916,7 +1916,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                             </Text>
                           }
                         >
-                          <Text size="T300" truncate>
+                          <Text size="T300" truncate dir="auto">
                             {(() => {
                               if (replyIgnored) return 'Message unavailable';
                               return hasSpoiler(replyDraft.formattedBody)

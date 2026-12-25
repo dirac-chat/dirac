@@ -227,9 +227,33 @@ test('Home opens at its last room while that room is there, else at its list', (
   );
   assert.equal(destinationPath(view([], [], saved), { kind: 'home' }), '/home/');
   assert.equal(destinationPath(view([stray], [], saved, true), { kind: 'home' }), '/home/');
+  [
+    '/home/search/',
+    '/home/notifications/',
+    '/home/invites/',
+    '/home/new-chat/',
+    '/explore/',
+    '/explore/example.org/',
+  ].forEach((page) =>
+    assert.equal(destinationPath(view([], [], { home: path(page) }), { kind: 'home' }), page)
+  );
+  // Not a page of Home, whoever kept it.
   assert.equal(
-    destinationPath(view([], [], { home: path('/home/search/') }), { kind: 'home' }),
-    '/home/search/'
+    destinationPath(view([], [], { home: path('/create/') }), { kind: 'home' }),
+    '/home/'
+  );
+});
+
+test('an address that was typed wrong does not keep its account from opening', () => {
+  const saved = {
+    home: path('/home/%23fifty%zz:example.org/'),
+    [studio.roomId]: path(`${getSpacePath(studio.roomId)}/%23fifty%zz:example.org/`),
+  };
+  const v = view([studio, stray], [space(studio.roomId, [])], saved);
+  assert.equal(destinationPath(v, { kind: 'home' }), '/home/');
+  assert.equal(
+    destinationPath(v, { kind: 'space', spaceId: studio.roomId }),
+    getSpaceLobbyPath(studio.roomId)
   );
 });
 

@@ -1,31 +1,8 @@
 import { useMatch } from 'react-router-dom';
-import { getHomeInvitesPath, getHomeNotificationsPath } from '../../pages/pathUtils';
+import { HOME_INVITES_PATH, HOME_NOTIFICATIONS_PATH } from '../../pages/paths';
 
-// The Inbox is Home's notifications and invites.
+export const useInboxNotificationsSelected = (): boolean =>
+  useMatch({ path: HOME_NOTIFICATIONS_PATH, caseSensitive: true }) !== null;
 
-export const useInboxNotificationsSelected = (): boolean => {
-  const match = useMatch({
-    path: getHomeNotificationsPath(),
-    caseSensitive: true,
-    end: false,
-  });
-
-  return !!match;
-};
-
-export const useInboxInvitesSelected = (): boolean => {
-  const match = useMatch({
-    path: getHomeInvitesPath(),
-    caseSensitive: true,
-    end: false,
-  });
-
-  return !!match;
-};
-
-/** Whether Home's notifications or invites are open. */
-export const useInboxSelected = (): boolean => {
-  const notifications = useInboxNotificationsSelected();
-  const invites = useInboxInvitesSelected();
-  return notifications || invites;
-};
+export const useInboxInvitesSelected = (): boolean =>
+  useMatch({ path: HOME_INVITES_PATH, caseSensitive: true }) !== null;

@@ -1,108 +1,95 @@
-import React from 'react';
-import { Box } from 'folds';
+import React, { CSSProperties, ReactNode, memo } from 'react';
+import type { PackImageReader } from '../../../plugins/custom-emoji';
+import type { IEmoji } from '../../../plugins/emoji';
+import { PackMedia } from '../../PackMedia';
 import { EmojiItemInfo, EmojiType } from '../types';
 import * as css from './styles.css';
-import { PackImageReader } from '../../../plugins/custom-emoji';
-import { IEmoji } from '../../../plugins/emoji';
-import { PackMedia } from '../../PackMedia';
 
-export const getEmojiItemInfo = (element: Element): EmojiItemInfo | undefined => {
-  const label = element.getAttribute('title');
-  const type = element.getAttribute('data-emoji-type') as EmojiType | undefined;
-  const data = element.getAttribute('data-emoji-data');
-  const shortcode = element.getAttribute('data-emoji-shortcode');
-
-  if (type && data && shortcode && label)
-    return {
-      type,
-      data,
-      shortcode,
-      label,
-    };
-  return undefined;
+/** What the element of an item says it is; undefined for any other element. */
+export const readItem = ({ dataset, title }: HTMLElement): EmojiItemInfo | undefined => {
+  const { emojiType, emojiData, emojiShortcode } = dataset;
+  if (!emojiType || !emojiData || !emojiShortcode || !title) return undefined;
+  return {
+    type: emojiType as EmojiType,
+    data: emojiData,
+    shortcode: emojiShortcode,
+    label: title,
+  };
 };
 
-type EmojiItemProps = {
-  emoji: IEmoji;
+const PICTURES = { 24: css.SidebarPicture, 32: css.EmojiPicture, 96: css.StickerPicture };
+
+type PackPictureProps = {
+  mxc: string;
+  info?: PackImageReader['info'];
+  alt: string;
+  size: keyof typeof PICTURES;
+  /** It stands by itself, not in a button: one that failed can be loaded again by a click. */
+  alone?: boolean;
 };
-export function EmojiItem({ emoji }: EmojiItemProps) {
+/** A picture of a pack in the board, up to `size` px wide and high. */
+export function PackPicture({ mxc, info, alt, size, alone = false }: PackPictureProps) {
   return (
-    <Box
-      as="button"
-      type="button"
-      alignItems="Center"
-      justifyContent="Center"
-      className={css.EmojiItem}
-      title={emoji.label}
-      aria-label={`${emoji.label} emoji`}
-      data-emoji-type={EmojiType.Emoji}
-      data-emoji-data={emoji.unicode}
-      data-emoji-shortcode={emoji.shortcode}
-    >
-      {emoji.unicode}
-    </Box>
+    <PackMedia
+      asked
+      interactive={alone}
+      mxc={mxc}
+      info={info}
+      size={size}
+      alt={alt}
+      className={PICTURES[size]}
+    />
   );
 }
 
-type CustomEmojiItemProps = {
-  image: PackImageReader;
-};
-export function CustomEmojiItem({ image }: CustomEmojiItemProps) {
+type ItemProps = EmojiItemInfo & { className: string; style?: CSSProperties; children: ReactNode };
+function Item({ type, data, shortcode, label, className, style, children }: ItemProps) {
   return (
-    <Box
-      as="button"
+    <button
       type="button"
-      alignItems="Center"
-      justifyContent="Center"
-      className={css.EmojiItem}
-      title={image.body || image.shortcode}
-      aria-label={`${image.body || image.shortcode} emoji`}
-      data-emoji-type={EmojiType.CustomEmoji}
-      data-emoji-data={image.url}
-      data-emoji-shortcode={image.shortcode}
+      className={className}
+      style={style}
+      title={label}
+      aria-label={`${label} emoji`}
+      data-emoji-type={type}
+      data-emoji-data={data}
+      data-emoji-shortcode={shortcode}
     >
-      <PackMedia
-        asked
-        interactive={false}
-        mxc={image.url}
-        info={image.info}
-        persist
-        size={32}
-        className={css.CustomEmojiImg}
-        alt={image.body || image.shortcode}
-      />
-    </Box>
+      {children}
+    </button>
   );
 }
 
-type StickerItemProps = {
-  image: PackImageReader;
-};
+type EmojiItemProps = { emoji: IEmoji; style?: CSSProperties };
+export const EmojiItem = memo(({ emoji, style }: EmojiItemProps) => (
+  <Item
+    type={EmojiType.Emoji}
+    data={emoji.unicode}
+    shortcode={emoji.shortcode}
+    label={emoji.label}
+    className={css.EmojiItem}
+    style={style}
+  >
+    {emoji.unicode}
+  </Item>
+));
 
-export function StickerItem({ image }: StickerItemProps) {
-  return (
-    <Box
-      as="button"
-      type="button"
-      alignItems="Center"
-      justifyContent="Center"
-      className={css.StickerItem}
-      title={image.body || image.shortcode}
-      aria-label={`${image.body || image.shortcode} emoji`}
-      data-emoji-type={EmojiType.Sticker}
-      data-emoji-data={image.url}
-      data-emoji-shortcode={image.shortcode}
-    >
-      <PackMedia
-        asked
-        interactive={false}
-        mxc={image.url}
-        info={image.info}
-        persist
-        size={96}
-        className={css.StickerImg}
-        alt={image.body || image.shortcode}
-      />
-    </Box>
-  );
-}
+type ImageItemProps = { image: PackImageReader; style?: CSSProperties };
+const imageItem = (type: EmojiType, className: string, size: 32 | 96) =>
+  memo(({ image, style }: ImageItemProps) => {
+    const label = image.body || image.shortcode;
+    return (
+      <Item
+        type={type}
+        data={image.url}
+        shortcode={image.shortcode}
+        label={label}
+        className={className}
+        style={style}
+      >
+        <PackPicture mxc={image.url} info={image.info} alt={label} size={size} />
+      </Item>
+    );
+  });
+export const CustomEmojiItem = imageItem(EmojiType.CustomEmoji, css.EmojiItem, 32);
+export const StickerItem = imageItem(EmojiType.Sticker, css.StickerItem, 96);

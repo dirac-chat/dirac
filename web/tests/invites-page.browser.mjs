@@ -503,7 +503,7 @@ await mainViewSuite((check) => {
       (all) => all.forEach((one) => window.world.addRoom(one)),
       [QUIZ, KITS]
     );
-    await toldOnly(view, 'Invitation: You have 2 new invitation request.');
+    await toldOnly(view, 'Invitation: You have 2 new invitation requests.');
   });
 
   check('of two tabs one tells of an invitation, however late the other', noting, async (view) => {

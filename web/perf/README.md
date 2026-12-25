@@ -48,7 +48,7 @@ Every record has `t` (ms since navigation start, restarting at each reload), `ki
 | `room` | salted hash of the selected room's ID |
 | `enc`, `direct` | whether that room is encrypted, and whether it is a direct chat |
 | `sync` | sync state |
-| `indexer` | search indexer state: `idle` or `backfill` |
+| `indexer` | search indexer state: `idle` or `backfill`; not set at present |
 | `outbox` | number of entries in the outbox |
 | `window` | number of items in the rendered timeline window; not set at present (see below) |
 | `focus` | `composer`, `timeline` or `other` |

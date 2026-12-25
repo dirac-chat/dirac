@@ -1,350 +1,445 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CallControl } from './CallControl';
-import { CallControlState } from './CallControlState';
-import type { ElementMediaStateDetail, ElementMediaStatePayload } from './types';
+import { CallControl, type RefusedDevices } from './CallControl';
+import type { CapturedDevice } from './frameDevices';
+import type { ElementMediaStateDetail } from './types';
 
-const globals = globalThis as unknown as Record<string, unknown>;
-// CallControl only creates its MutationObserver in node; it never observes anything here.
-globals.MutationObserver ??= function FakeMutationObserver() {
-  return { disconnect: () => undefined, observe: () => undefined };
-};
+type Told = Record<string, unknown>;
+type FakeButton = { dataset: { kind?: string }; click: () => void; checked?: boolean };
 
-const setup = (microphone: boolean, video: boolean) => {
-  const sent: ElementMediaStatePayload[] = [];
-  const call = {
-    send: async (_action: string, data: Record<string, unknown>) => {
-      sent.push(data as ElementMediaStatePayload);
-      return {};
-    },
+const globals = globalThis as unknown as { MutationObserver?: unknown };
+
+/** One call: Element Call's page as far as the app reads it, and what the two tell each other. */
+const callWith = (
+  microphone: boolean,
+  video: boolean,
+  sound = true,
+  before: { refused?: RefusedDevices; dismissed?: CapturedDevice[] } = {}
+) => {
+  const told: Told[] = [];
+  const parts = new Map<string, FakeButton>();
+  const audios: { muted: boolean }[] = [];
+  let look: () => void = () => undefined;
+  globals.MutationObserver = function Watching(run: () => void) {
+    look = run;
+    return { observe: () => undefined, disconnect: () => undefined };
   };
-  // Just enough of EC's document for the shortcut listeners.
-  const doc = Object.assign(new EventTarget(), {
-    querySelector: () => null,
-    querySelectorAll: () => [],
+  const page = Object.assign(new EventTarget(), {
+    querySelector: (selector: string) =>
+      Array.from(parts).find(([name]) => selector.includes(name))?.[1] ?? null,
+    querySelectorAll: () => audios,
   });
-  const iframe = { contentDocument: doc } as unknown as HTMLIFrameElement;
-  const control = new CallControl(new CallControlState(microphone, video, true), call, iframe);
-  control.startObserving();
-
-  const report = (audio: boolean, videoEnabled: boolean) =>
+  const control = new CallControl(
+    { microphone, video, sound },
+    {
+      send: async (_: string, data: Told) => {
+        told.push(data);
+      },
+    },
+    { contentDocument: page } as unknown as HTMLIFrameElement,
+    before
+  );
+  /** Element Call says what is on. */
+  const says = (audio?: boolean, camera?: boolean) =>
     control.onMediaState({
-      detail: { data: { audio_enabled: audio, video_enabled: videoEnabled } },
+      detail: { data: { audio_enabled: audio, video_enabled: camera } },
     } as CustomEvent<ElementMediaStateDetail>);
-  const press = (key: string, type = 'keydown') =>
-    doc.dispatchEvent(Object.assign(new Event(type), { key }));
-  const shown = () => [control.microphone, control.video];
-  return { control, sent, report, press, shown };
+  const key = (name: string, type: 'keydown' | 'keyup' = 'keydown', held: object = {}) =>
+    page.dispatchEvent(Object.assign(new Event(type), { key: name, ...held }));
+  return {
+    control,
+    told,
+    parts,
+    audios,
+    says,
+    key,
+    /** Something on the page changed. */
+    changes: () => look(),
+    chooses: () => page.dispatchEvent(new Event('change')),
+    /** What the user is told of. */
+    notice: () => control.getSnapshot().refused,
+    on: () => ({ microphone: control.microphone, camera: control.video, sound: control.sound }),
+  };
 };
 
-test('EC resetting devices to on at start is reverted', () => {
-  const { sent, report, shown } = setup(false, false);
+/** One in which Element Call has found its devices, and has them as asked. */
+const running = (microphone: boolean, video: boolean, sound = true) => {
+  const call = callWith(microphone, video, sound);
+  call.control.startObserving();
+  call.says(false, false);
+  call.says(microphone, video);
+  call.told.splice(0);
+  return call;
+};
 
-  // Once devices appear EC falls back to its default: on.
-  report(true, true);
-  assert.deepEqual(sent, [{ audio_enabled: false, video_enabled: false }]);
-  assert.deepEqual(shown(), [false, false]);
-
-  // EC complies; nothing more to do.
-  report(false, false);
-  assert.equal(sent.length, 1);
+test('the first word of the devices is answered with how they shall be, and shows nothing', () => {
+  const { control, says, told, on } = callWith(true, false);
+  let heard = 0;
+  control.subscribe(() => {
+    heard += 1;
+  });
+  // Before it has looked for devices all are off.
+  says(false, false);
+  assert.deepEqual(told, [{ audio_enabled: true, video_enabled: false }]);
+  assert.deepEqual(on(), { microphone: true, camera: false, sound: true });
+  says(true, false);
+  assert.equal(heard, 0, 'no button turned for a moment');
+  // After that, off means off.
+  says(false, false);
+  assert.equal(on().microphone, false);
+  assert.equal(heard, 1);
 });
 
-test('turning the mic on with the m shortcut is adopted', () => {
-  const { sent, report, press, shown } = setup(false, false);
-  report(false, false);
-
-  press('m');
-  report(true, false);
-  assert.deepEqual(shown(), [true, false]);
-  assert.deepEqual(sent, []);
+test('what was asked for until then is what the first word is answered with', async () => {
+  const { control, says, told } = callWith(true, false);
+  await control.toggleMicrophone();
+  says(false, false);
+  assert.deepEqual(told, [
+    { audio_enabled: false },
+    { audio_enabled: false, video_enabled: false },
+  ]);
 });
 
-test('push-to-talk switches the mic on and off', () => {
-  const { sent, report, press, shown } = setup(false, true);
-  report(false, true);
-
-  press(' ');
-  report(true, true);
-  assert.deepEqual(shown(), [true, true]);
-  press(' ', 'keyup');
-  report(false, true);
-  assert.deepEqual(shown(), [false, true]);
-
-  // Later presses still work, and none of this was reverted.
-  press(' ');
-  report(true, true);
-  assert.deepEqual(shown(), [true, true]);
-  assert.deepEqual(sent, []);
+test('devices that Element Call turns on by itself go off again', () => {
+  const { says, told, on } = running(false, false);
+  says(true, true);
+  assert.deepEqual(told, [{ audio_enabled: false, video_enabled: false }]);
+  assert.deepEqual(on(), { microphone: false, camera: false, sound: true });
+  says(false, false);
+  assert.equal(told.length, 1, 'once they are off nothing more is asked');
 });
 
-test('reverting the mic does not switch back on a camera the user turned off in EC', () => {
-  const { sent, report, press, shown } = setup(false, true);
-  report(false, true);
-
-  press('v');
-  report(false, false);
-  assert.deepEqual(shown(), [false, false]);
-
-  // EC resets the mic to on by itself: only the mic is switched back off.
-  report(true, false);
-  assert.deepEqual(sent, [{ audio_enabled: false }]);
-  assert.deepEqual(shown(), [false, false]);
+test('only the device that came on by itself is turned off', () => {
+  const { says, key, told, on } = running(false, true);
+  key('v');
+  says(false, false);
+  assert.equal(on().camera, false, 'the user turned the camera off in Element Call');
+  says(true, false);
+  assert.deepEqual(told, [{ audio_enabled: false }]);
 });
 
-test('unplugging and replugging devices', () => {
-  const { sent, report, shown } = setup(false, true);
-  report(false, true);
-
-  // The camera goes away: shown off, but still wanted.
-  report(false, false);
-  assert.deepEqual(shown(), [false, false]);
-  // It comes back and EC resets it to on, which is what the user wants.
-  report(false, true);
-  assert.deepEqual(shown(), [false, true]);
-  assert.deepEqual(sent, []);
-
-  // The (muted) mic comes back and EC resets it to on: switched back off.
-  report(true, true);
-  assert.deepEqual(sent, [{ audio_enabled: false }]);
-  assert.deepEqual(shown(), [false, true]);
+test('the keys of Element Call count as a press of the user', () => {
+  const { says, key, told, on } = running(false, false);
+  key('m');
+  says(true, false);
+  key('v');
+  says(true, true);
+  assert.deepEqual(on(), { microphone: true, camera: true, sound: true });
+  assert.deepEqual(told, []);
+  // One press is one change: what follows by itself is not the user's.
+  key('v');
+  says(true, false);
+  says(true, true);
+  assert.deepEqual(told, [{ video_enabled: false }]);
 });
 
-test('a new frame starts with a device on only if the user still wants it on', async () => {
-  const { control, report } = setup(true, true);
-  report(true, true);
+test('the space bar talks for as long as it is held', () => {
+  const { says, key, told, on } = running(false, true);
+  [1, 2].forEach(() => {
+    key(' ');
+    says(true, true);
+    assert.equal(on().microphone, true);
+    key(' ', 'keyup');
+    says(false, true);
+    assert.equal(on().microphone, false);
+  });
+  assert.equal(on().camera, true);
+  assert.deepEqual(told, []);
+});
+
+test('a shortcut with another key held is none of Element Call’s', () => {
+  (['ctrlKey', 'metaKey', 'altKey', 'shiftKey'] as const).forEach((held) => {
+    const { says, key, told, on } = running(false, false);
+    key('v', 'keydown', { [held]: true });
+    key('m', 'keydown', { [held]: true });
+    says(true, true);
+    assert.deepEqual(told, [{ audio_enabled: false, video_enabled: false }], held);
+    assert.deepEqual(on(), { microphone: false, camera: false, sound: true }, held);
+  });
+});
+
+test('a key makes a device come on only for a while', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const { says, key, told, on } = running(false, false);
+  // Nothing came of the key: there is no microphone. One that is plugged in
+  // long after it, and that Element Call turns on, is not what was asked for.
+  key('m');
+  t.mock.timers.tick(60_000);
+  says(true, false);
+  assert.deepEqual(told, [{ audio_enabled: false }]);
+  assert.equal(on().microphone, false);
+});
+
+test('a device that is unplugged shows as off, and is on again with its return', () => {
+  const { says, told, on } = running(false, true);
+  says(false, false);
+  assert.equal(on().camera, false);
+  says(false, true);
+  assert.equal(on().camera, true);
+  assert.deepEqual(told, []);
+  // The microphone, which was off, comes back too: Element Call would turn it on.
+  says(true, true);
+  assert.deepEqual(told, [{ audio_enabled: false }]);
+  assert.equal(on().microphone, false);
+});
+
+test('a new frame begins with what is on, and is wanted so', async () => {
+  const { control, says } = running(true, true);
   assert.deepEqual(control.mediaChoices(), { microphone: true, video: true, sound: true });
-
-  // Switched off, with no word from EC any more: off all the same.
+  // Turned off a moment ago, which this frame did not confirm any more.
   await control.toggleMicrophone();
   assert.deepEqual(control.mediaChoices(), { microphone: false, video: true, sound: true });
-
-  // EC lost the camera by itself: it does not come back on in the new frame.
-  report(false, false);
+  // The camera is gone: it does not come on in the next one by itself.
+  says(false, false);
   assert.deepEqual(control.mediaChoices(), { microphone: false, video: false, sound: true });
 });
 
-test('host toggles only name their own device', async () => {
-  const { control, sent, report, shown } = setup(true, false);
-  report(true, false);
-
-  await control.toggleVideo();
-  assert.deepEqual(sent, [{ video_enabled: true }]);
-  report(true, true);
-  assert.deepEqual(shown(), [true, true]);
-  assert.equal(sent.length, 1);
+test('a new frame begins with what was chosen when the last one never found a device', () => {
+  const { control, says } = callWith(true, false);
+  says(false, false);
+  assert.deepEqual(control.mediaChoices(), { microphone: true, video: false, sound: true });
+  control.toggleSound();
+  assert.deepEqual(control.mediaChoices(), { microphone: false, video: false, sound: false });
 });
 
-test('the sound comes back with a press of the user, never with a late report', async () => {
-  const { control, sent, report, shown } = setup(true, false);
-  report(true, false);
+test('a button asks for its own device alone, and shows what came of it', async () => {
+  const { control, says, told, on } = running(true, false);
+  await control.toggleVideo();
+  assert.deepEqual(told, [{ video_enabled: true }]);
+  assert.equal(on().camera, false, 'not before Element Call says so');
+  says(true, true);
+  assert.deepEqual(on(), { microphone: true, camera: true, sound: true });
+  await control.toggleVideo();
+  assert.deepEqual(told, [{ video_enabled: true }, { video_enabled: false }]);
+  assert.equal(CallControl.length, 3, 'there is nothing to take or give a device with');
+});
 
-  // The camera is still on its way when the sound goes off, and the microphone with it.
+test('a report from before a press asks for nothing again', async () => {
+  const { control, says, told, on } = running(true, false);
+  await control.toggleMicrophone();
+  says(true, true);
+  assert.deepEqual(told, [{ audio_enabled: false }, { video_enabled: false }]);
+  assert.equal(on().microphone, true, 'it is on until Element Call has turned it off');
+  says(false, false);
+  assert.equal(on().microphone, false);
+});
+
+test('the sound comes back with the microphone, and with no report of anything else', async () => {
+  const { control, says, told, on } = running(true, false);
+  // The camera is on its way as the sound goes off, and the microphone with it.
   await control.toggleVideo();
   control.toggleSound();
-  assert.deepEqual(sent, [{ video_enabled: true }, { audio_enabled: false }]);
-  report(true, true);
-  assert.equal(control.sound, false, 'the report of the camera turns nothing on');
-  report(false, true);
-  assert.deepEqual([shown(), control.sound], [[false, true], false]);
-
-  // The user turns the microphone on: with it they hear again.
+  assert.deepEqual(told, [{ video_enabled: true }, { audio_enabled: false }]);
+  says(true, true);
+  assert.equal(on().sound, false);
+  says(false, true);
+  assert.deepEqual(on(), { microphone: false, camera: true, sound: false });
+  // Hearing again leaves the microphone off.
+  control.toggleSound();
+  assert.deepEqual(on(), { microphone: false, camera: true, sound: true });
+  control.toggleSound();
+  // Pressed, it brings the sound, once it is on.
   await control.toggleMicrophone();
-  report(true, true);
-  assert.deepEqual([shown(), control.sound], [[true, true], true]);
+  assert.equal(on().sound, false);
+  says(true, true);
+  assert.deepEqual(on(), { microphone: true, camera: true, sound: true });
 });
 
-test('turning the camera on or off is a message to EC alone, never a change of capture', async () => {
-  const said: string[] = [];
-  const call = {
-    send: async (_action: string, data: Record<string, unknown>) => {
-      said.push(`ec video ${String(data.video_enabled)}`);
-      return {};
+test('without the sound nobody is heard, who comes later neither', () => {
+  const { control, audios, changes } = running(true, false);
+  const quiet = () => audios.map(({ muted }) => muted);
+  audios.push({ muted: false }, { muted: false });
+  control.toggleSound();
+  audios.push({ muted: false });
+  changes();
+  assert.deepEqual(quiet(), [true, true, true]);
+  control.toggleSound();
+  assert.deepEqual(quiet(), [false, false, false]);
+  // Someone Element Call itself keeps quiet stays so.
+  audios[1].muted = true;
+  changes();
+  assert.deepEqual(quiet(), [false, true, false]);
+});
+
+test('a call that begins without the sound is quiet from its first word on', () => {
+  const { audios, says } = callWith(false, false, false);
+  audios.push({ muted: false });
+  says(false, false);
+  assert.deepEqual(audios, [{ muted: true }]);
+});
+
+test('who follows a call hears of every change once', () => {
+  const { control, says, key } = running(true, false);
+  let heard = 0;
+  const stop = control.subscribe(() => {
+    heard += 1;
+  });
+  says(true, false);
+  assert.equal(heard, 0, 'nothing changed');
+  const before = control.getSnapshot();
+  key('v');
+  says(true, true);
+  assert.equal(heard, 1);
+  assert.notEqual(control.getSnapshot(), before);
+  stop();
+  says(false, true);
+  assert.equal(heard, 1);
+});
+
+test('Share follows Element Call’s own button, until the call is left', () => {
+  const { control, parts, changes } = running(true, false);
+  const share: FakeButton = {
+    dataset: { kind: 'secondary' },
+    click: () => {
+      share.dataset.kind = share.dataset.kind === 'primary' ? 'secondary' : 'primary';
     },
   };
-  const doc = Object.assign(new EventTarget(), {
-    querySelector: () => null,
-    querySelectorAll: () => [],
+  parts.set('incall_screenshare', share);
+  changes();
+  assert.equal(control.getSnapshot().sharing, undefined, 'not offered');
+  control.setScreenshareOffered(true);
+  assert.equal(control.getSnapshot().sharing, false);
+  control.toggleScreenshare();
+  changes();
+  assert.equal(control.getSnapshot().sharing, true);
+  parts.delete('incall_screenshare');
+  changes();
+  assert.equal(control.getSnapshot().sharing, undefined);
+  parts.set('incall_screenshare', share);
+  control.setLeaving();
+  assert.equal(control.getSnapshot().sharing, undefined);
+});
+
+test('the layout is known when Element Call changes it by itself', () => {
+  const { control, parts, chooses } = running(true, false);
+  const layouts: Record<string, FakeButton> = {};
+  ['spotlight', 'grid'].forEach((name) => {
+    layouts[name] = {
+      dataset: {},
+      checked: name === 'grid',
+      click: () => {
+        Object.entries(layouts).forEach(([other, one]) =>
+          Object.assign(one, { checked: other === name })
+        );
+        chooses();
+      },
+    };
+    parts.set(`value="${name}"`, layouts[name]);
   });
-  const iframe = { contentDocument: doc } as unknown as HTMLIFrameElement;
-  const control = new CallControl(new CallControlState(true, false, true), call, iframe);
-  await control.toggleVideo();
-  control.onMediaState({
-    detail: { data: { audio_enabled: true, video_enabled: true } },
-  } as CustomEvent<ElementMediaStateDetail>);
-  await control.toggleVideo();
-  assert.deepEqual(said, ['ec video true', 'ec video false']);
-  assert.equal(CallControl.length, 3, 'nothing to give or take the camera with');
+  chooses();
+  assert.equal(control.getSnapshot().spotlight, false);
+  layouts.spotlight.click();
+  assert.equal(control.getSnapshot().spotlight, true);
+  control.setLayout('grid');
+  assert.equal(control.getSnapshot().spotlight, false);
 });
 
-test('a device the frame was refused is shown as off, and switched off in EC', () => {
-  const { control, sent, report, shown } = setup(true, true);
-  report(true, true);
-
+test('a device the frame was refused goes off, in Element Call too, whatever it said before', () => {
+  const { control, says, told, notice, on } = running(true, true);
   control.onCaptureAnswer({ audio: 'given', video: 'blocked' });
-  assert.deepEqual(shown(), [true, false]);
-  assert.deepEqual(sent, [{ video_enabled: false }]);
-
-  // EC said before it heard of it that the camera is on.
-  report(true, true);
-  assert.deepEqual(shown(), [true, false]);
-  report(true, false);
-  assert.deepEqual(shown(), [true, false]);
+  assert.deepEqual(on(), { microphone: true, camera: false, sound: true });
+  assert.deepEqual(told, [{ video_enabled: false }]);
+  assert.deepEqual(notice(), { video: 'blocked' });
+  // On its way before Element Call heard of it.
+  says(true, true);
+  says(true, false);
+  assert.equal(on().camera, false);
 });
 
-test('a refused device that is switched on again is asked for, and off if refused again', () => {
-  const { control, sent, report, shown } = setup(true, false);
-  control.onCaptureAnswer({ audio: 'blocked' });
-  report(false, false);
-  assert.deepEqual(shown(), [false, false]);
+test('one refused before the first word of the devices is not asked for with the answer', () => {
+  const { control, says, told, on } = callWith(true, true);
+  control.onCaptureAnswer({ video: 'blocked' });
+  says(false, false);
+  assert.deepEqual(told.pop(), { audio_enabled: true, video_enabled: false });
+  assert.deepEqual(on(), { microphone: true, camera: false, sound: true });
+});
 
-  control.toggleMicrophone();
-  assert.deepEqual(sent[sent.length - 1], { audio_enabled: true });
+test('a refused device is told of until it works, also while it is asked for again', async () => {
+  const { control, says, told, notice, on } = running(true, true);
+  control.onCaptureAnswer({ audio: 'blocked', video: 'unavailable' });
+  says(false, false);
+  await control.toggleMicrophone();
+  assert.deepEqual(told.pop(), { audio_enabled: true });
+  const before = notice();
+  assert.deepEqual(before, { audio: 'blocked', video: 'unavailable' });
   control.onCaptureAnswer({ audio: 'blocked' });
-  report(true, false);
-  assert.deepEqual(shown(), [false, false]);
-  assert.deepEqual(sent[sent.length - 1], { audio_enabled: false });
-
-  control.toggleMicrophone();
+  assert.deepEqual(told.pop(), { audio_enabled: false });
+  assert.equal(notice(), before, 'nothing new to tell');
+  await control.toggleMicrophone();
   control.onCaptureAnswer({ audio: 'given' });
-  report(true, false);
-  assert.deepEqual(shown(), [true, false]);
-});
-
-test("a refusal after EC's own shortcut, of which EC reports nothing, is told too", () => {
-  const { control, sent, press, shown } = setup(false, false);
-  press('m');
-  control.onCaptureAnswer({ audio: 'blocked' });
-  assert.deepEqual(shown(), [false, false]);
-  assert.deepEqual(control.refusedDevices, { audio: 'blocked' });
-  assert.deepEqual(sent, [{ audio_enabled: false }]);
-  // The next frame asks for it again.
-  assert.equal(control.mediaChoices().microphone, true);
-
-  // One of the other device was not asked for with that key.
-  control.onCaptureAnswer({ video: 'blocked' });
-  assert.deepEqual(control.refusedDevices, { audio: 'blocked' });
-});
-
-test('what was dismissed stays so in the next frame until the user asks again', () => {
-  const { control } = setup(true, true);
-  control.onCaptureAnswer({ audio: 'given', video: 'blocked' });
-  control.dismissRefusedDevices();
-  assert.deepEqual(control.dismissedDevices(), ['video']);
-
-  const call = { send: async () => ({}) };
-  const iframe = { contentDocument: null, contentWindow: null } as unknown as HTMLIFrameElement;
-  const next = new CallControl(new CallControlState(true, true, true), call, iframe, {
-    dismissed: control.dismissedDevices(),
-  });
-  next.onCaptureAnswer({ audio: 'given', video: 'blocked' });
-  assert.deepEqual(next.refusedDevices, {});
-  next.toggleVideo();
-  next.onCaptureAnswer({ video: 'blocked' });
-  assert.deepEqual(next.refusedDevices, { video: 'blocked' });
-});
-
-test('a device the next frame gets after a dismissal, and then loses, is told of', () => {
-  const call = { send: async () => ({}) };
-  const iframe = { contentDocument: null, contentWindow: null } as unknown as HTMLIFrameElement;
-  const next = new CallControl(new CallControlState(true, true, true), call, iframe, {
-    dismissed: ['video'],
-  });
-  next.onCaptureAnswer({ audio: 'given', video: 'given' });
-  assert.deepEqual(next.dismissedDevices(), []);
-  next.onCaptureAnswer({ video: 'unavailable' });
-  assert.deepEqual(next.refusedDevices, { video: 'unavailable' });
-});
-
-test('the next frame asks again for what this one was refused', () => {
-  const { control } = setup(true, true);
-  control.onCaptureAnswer({ audio: 'blocked', video: 'blocked' });
-  assert.deepEqual(control.mediaChoices(), { microphone: true, video: true, sound: true });
-
-  // Unless the user switched it on and off since.
-  control.toggleVideo();
-  control.onCaptureAnswer({ video: 'given' });
-  control.toggleVideo();
-  assert.equal(control.mediaChoices().video, false);
-});
-
-test('a refused device is withheld from the frame until the user asks for it again', () => {
-  const { control, press } = setup(true, true);
-  assert.equal(control.withholds('video'), false);
-  control.onCaptureAnswer({ video: 'blocked' });
-  assert.deepEqual([control.withholds('audio'), control.withholds('video')], [false, true]);
-
-  control.toggleVideo();
-  assert.equal(control.withholds('video'), false);
-  control.onCaptureAnswer({ video: 'blocked' });
-  assert.equal(control.withholds('video'), true);
-
-  // Or with EC's own shortcut.
-  press('v');
-  assert.equal(control.withholds('video'), false);
-});
-
-test('an attempt that follows by itself keeps the refusal until the user asks again', () => {
-  const { control } = setup(true, true);
-  control.onCaptureAnswer({ audio: 'given', video: 'unavailable' });
-  const call = { send: async () => ({}) };
-  const iframe = { contentDocument: null, contentWindow: null } as unknown as HTMLIFrameElement;
-  const next = new CallControl(new CallControlState(true, false, true), call, iframe, {
-    refused: control.refusals(),
-  });
-  assert.deepEqual([next.withholds('audio'), next.withholds('video')], [false, true]);
-  assert.deepEqual(next.refusedDevices, { video: 'unavailable' });
-  // The frame asks all the same: it stays off, and is told as before.
-  next.onCaptureAnswer({ audio: 'given', video: 'blocked' });
-  assert.deepEqual([next.microphone, next.video], [true, false]);
-  assert.deepEqual(next.refusedDevices, { video: 'unavailable' });
-  // The user still wants it, for a start they press for, and the attempt after knows as much.
-  assert.equal(next.mediaChoices().video, true);
-  assert.deepEqual(next.refusals(), { video: 'unavailable' });
-
-  next.toggleVideo();
-  assert.equal(next.withholds('video'), false);
-  assert.deepEqual(next.refusals(), {});
-
-  const read = new CallControl(new CallControlState(true, false, true), call, iframe, {
-    refused: control.refusals(),
-    dismissed: ['video'],
-  });
-  assert.deepEqual(read.refusedDevices, {});
-  assert.equal(read.withholds('video'), true);
-});
-
-test('a refusal of what the user has off changes nothing', () => {
-  const { control, sent, shown } = setup(false, true);
-  control.onCaptureAnswer({ audio: 'blocked' });
-  assert.deepEqual(shown(), [false, true]);
-  assert.deepEqual(sent, []);
+  says(true, false);
+  assert.equal(on().microphone, true);
+  assert.deepEqual(notice(), { video: 'unavailable' });
+  // It works, and the user has it off: the next frame begins so.
+  await control.toggleMicrophone();
   assert.equal(control.mediaChoices().microphone, false);
 });
 
-test('the user is told which devices are refused until they work or it is dismissed', () => {
-  const { control } = setup(true, true);
-  control.onCaptureAnswer({ audio: 'blocked', video: 'unavailable' });
-  assert.deepEqual(control.refusedDevices, { audio: 'blocked', video: 'unavailable' });
-
-  // Asked again: it stays while there is no answer, and as the same one if refused again.
-  control.toggleMicrophone();
-  const told = control.refusedDevices;
+test('a refusal after a key of Element Call, which says nothing of it, is told too', () => {
+  const { control, key, told, notice, on } = running(false, false);
+  key('m');
   control.onCaptureAnswer({ audio: 'blocked' });
-  assert.equal(control.refusedDevices, told);
-  control.toggleMicrophone();
-  control.onCaptureAnswer({ audio: 'given' });
-  assert.deepEqual(control.refusedDevices, { video: 'unavailable' });
+  assert.equal(on().microphone, false);
+  assert.deepEqual(notice(), { audio: 'blocked' });
+  assert.deepEqual(told, [{ audio_enabled: false }]);
+  assert.equal(control.mediaChoices().microphone, true, 'the next frame asks again');
+  // The camera was not asked for with that key, and is off.
+  control.onCaptureAnswer({ video: 'blocked' });
+  assert.deepEqual(notice(), { audio: 'blocked' });
+  assert.equal(told.length, 1);
+  assert.equal(control.mediaChoices().video, false);
 });
 
-test('what was dismissed is told again only after the user asked for that device', () => {
-  const { control } = setup(true, true);
+test('what the user has read is told again only when they asked again', async () => {
+  const { control, notice } = running(true, true);
   control.onCaptureAnswer({ audio: 'blocked', video: 'blocked' });
   control.dismissRefusedDevices();
-  assert.deepEqual(control.refusedDevices, {});
+  assert.deepEqual(notice(), {});
+  assert.deepEqual(control.dismissedDevices(), ['audio', 'video']);
 
-  control.toggleVideo();
-  assert.deepEqual(control.refusedDevices, {});
+  const next = callWith(true, true, true, { dismissed: control.dismissedDevices() });
+  next.control.onCaptureAnswer({ audio: 'given', video: 'blocked' });
+  assert.deepEqual(next.notice(), {});
+  assert.deepEqual(next.control.dismissedDevices(), ['video'], 'the microphone worked since');
+  await next.control.toggleVideo();
+  assert.deepEqual(next.notice(), {});
+  next.control.onCaptureAnswer({ video: 'blocked' });
+  assert.deepEqual(next.notice(), { video: 'blocked' });
+  next.control.onCaptureAnswer({ audio: 'unavailable' });
+  assert.deepEqual(next.notice(), { audio: 'unavailable', video: 'blocked' });
+});
+
+test('a refused device is withheld from the frame until the user asks for it', async () => {
+  const { control, key } = running(true, true);
+  assert.equal(control.withholds('video'), false);
   control.onCaptureAnswer({ video: 'blocked' });
-  assert.deepEqual(control.refusedDevices, { video: 'blocked' });
+  assert.deepEqual([control.withholds('audio'), control.withholds('video')], [false, true]);
+  await control.toggleVideo();
+  assert.equal(control.withholds('video'), false);
+  control.onCaptureAnswer({ video: 'blocked' });
+  assert.equal(control.withholds('video'), true);
+  key('v');
+  assert.equal(control.withholds('video'), false);
+});
+
+test('a try that follows by itself keeps the refusal until the user asks', async () => {
+  const first = running(true, true);
+  first.control.onCaptureAnswer({ audio: 'given', video: 'unavailable' });
+  const refused = first.control.refusals();
+  const { control, notice, on } = callWith(true, false, true, { refused });
+  assert.deepEqual([control.withholds('audio'), control.withholds('video')], [false, true]);
+  assert.deepEqual(notice(), { video: 'unavailable' });
+  // The frame asks all the same.
+  control.onCaptureAnswer({ audio: 'given', video: 'blocked' });
+  assert.equal(on().camera, false);
+  assert.deepEqual(notice(), { video: 'unavailable' });
+  assert.equal(control.mediaChoices().video, true, 'for a start the user presses for');
+  assert.deepEqual(control.refusals(), refused, 'for the try after this one');
+  await control.toggleVideo();
+  assert.deepEqual(control.refusals(), {});
+  assert.equal(control.withholds('video'), false);
+
+  const read = callWith(true, false, true, { refused, dismissed: ['video'] });
+  assert.deepEqual(read.notice(), {});
+  assert.equal(read.control.withholds('video'), true);
 });

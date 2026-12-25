@@ -1,24 +1,18 @@
 import { keyframes, style } from '@vanilla-extract/css';
 import { color, toRem } from 'folds';
 
-const pushRight = keyframes({
-  from: {
-    transform: `translateX(${toRem(2)}) scale(1)`,
-  },
-  to: {
-    transform: 'translateX(0) scale(1)',
-  },
-});
+const nudge = keyframes({ '0%': { transform: `translateX(${toRem(2)})` } });
 
+/**
+ * Under the picture of an account, whose head grows by it
+ * (`AccountRail.css.ts`). It asks for attention for the first twelve seconds.
+ */
 export const UnverifiedTab = style({
-  animationName: pushRight,
-  animationDuration: '400ms',
-  animationIterationCount: 30,
-  animationDirection: 'alternate',
+  animation: `${nudge} 400ms 30 alternate`,
 });
 
+/** This device cannot read the account's messages: a red tile. */
 export const UnverifiedAvatar = style({
   backgroundColor: color.Critical.Container,
-  color: color.Critical.OnContainer,
   borderColor: color.Critical.ContainerLine,
 });

@@ -135,6 +135,16 @@ test('a link that reads as another address carries its own', () => {
   );
 });
 
+test('a person is mentioned also by a link that says more, or that begins with matrix:', () => {
+  [
+    'https://matrix.to/#/@ann:example.org?via=example.org',
+    'https://matrix.to/#/%40ann%3Aexample.org?via=example.org',
+    'matrix:u/ann:example.org',
+  ].forEach((href) => assert.equal(words(`<a href="${href}">whoever</a>`), '@Ann B', href));
+  assert.equal(words('<a href="matrix:roomid/harbor:example.org">a</a>'), 'a');
+  assert.equal(words('<a href="matrix:r/harbor:example.org"></a>'), '#Harbor');
+});
+
 test('a mention of oneself stands out', () => {
   const html = (userId: string) =>
     renderToStaticMarkup(
@@ -211,6 +221,80 @@ test('a picture from elsewhere is a link to it', () => {
 
 test('each emoji is a piece of its own that says its name', () => {
   assert.match(shown('a 🎉 b'), /^a <span><span title="[^"]+">🎉<\/span><\/span> b$/);
+});
+
+/** The same with all that it carries. */
+const markup = (html: string, given = options): string =>
+  renderToStaticMarkup(
+    createElement(Fragment, null, reader.parseMessageHtml(sanitizeCustomHtml(html), given))
+  );
+
+test('a text with an address in it stays one text around its emoji', () => {
+  const pieces = (text: string) =>
+    reader.scaleSystemEmoji(text).map((part) => (typeof part === 'string' ? part : '*'));
+  assert.deepEqual(pieces('see https://example.org/🎉 now'), ['see https://example.org/🎉 now']);
+  assert.deepEqual(pieces('a 🎉 https://example.org b 👍'), [
+    'a ',
+    '*',
+    ' https://example.org b ',
+    '*',
+    '',
+  ]);
+});
+
+test('a link to a message says whether it is in a thread', () => {
+  const link = (more: string) =>
+    words(`<a href="https://matrix.to/#/!harbor:example.org/$message${more}"></a>`);
+  assert.equal(link(''), 'Message: #Harbor');
+  assert.equal(link('?thread=%24root'), 'Thread message: #Harbor');
+  assert.match(
+    markup('<a href="https://matrix.to/#/!harbor:example.org/$message?thread=%24root"></a>'),
+    / data-mention-[a-z-]*="\$root"/
+  );
+});
+
+test('a mention carries the ID of its room and the servers that its link names', () => {
+  const html = markup(
+    '<a href="https://matrix.to/#/%23harbor%3Aexample.org?via=one.example&via=two.example"></a>'
+  );
+  assert.match(html, /data-mention-id="!harbor:example.org"/);
+  assert.match(html, /data-mention-via="one.example,two.example"/);
+  // Nothing follows it where nobody handles it.
+  assert.doesNotMatch(html, /data-internal-mention/);
+  assert.match(html, /tabindex="-1"/);
+});
+
+test('of the addresses in a text with a sign for its direction only those of people are not apart', () => {
+  const apart = (address: string) =>
+    /data-apart/.test(markup(`<b>\u2067x</b> ${address} <i>y</i>`));
+  assert.equal(apart('https://example.org/x'), false);
+  const together = (address: string) => /data-apart/.test(markup(`\u2067x ${address} y`));
+  assert.equal(together('https://example.org/x'), true);
+  assert.equal(together('https://matrix.to/#/!harbor:example.org'), true);
+  assert.equal(together('https://matrix.to/#/@ann:example.org'), false);
+  // One that is written as a link is.
+  assert.equal(together('<a href="https://matrix.to/#/@ann:example.org">x</a>'), true);
+});
+
+test('a mention of the room one is in stands out, and one of a message in it', () => {
+  const look = (to: string) =>
+    /class="([^"]*)"/.exec(markup(`<a href="https://matrix.to/#/${to}"></a>`))?.[1];
+  assert.equal(look('!here:example.org/$message'), look('!here:example.org'));
+  assert.notEqual(look('!here:example.org'), look('!harbor:example.org'));
+  assert.equal(look('!harbor:example.org/$message'), look('!harbor:example.org'));
+});
+
+test('a code block is folded from its fifteenth line on, an empty last one included', () => {
+  const folded = (code: string) => /Show all lines/.test(shown(`<pre><code>${code}</code></pre>`));
+  assert.equal(folded(`${'a\n'.repeat(13)}a`), false);
+  assert.equal(folded('a\n'.repeat(14)), true);
+  assert.match(words(`<pre><code>${'a\n'.repeat(14)}</code></pre>`), /14 lines/);
+  assert.equal(folded(`${'a\n'.repeat(14)}a`), true);
+});
+
+test('a list counts from the whole number it is given', () => {
+  assert.equal(shown('<ol start="-3"><li>a</li></ol>'), '<ol start="-3"><li>a</li></ol>');
+  assert.equal(shown('<ol start="many"><li>a</li></ol>'), '<ol><li>a</li></ol>');
 });
 
 test('the highlight of a search takes the words as they are', () => {

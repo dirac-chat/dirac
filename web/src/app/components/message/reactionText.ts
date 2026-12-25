@@ -1,6 +1,7 @@
-import { EMOJI_PATTERN, VARIATION_SELECTOR_PATTERN } from '../../utils/regex';
+import { EMOJI_PATTERN } from '../../utils/regex';
 
-const EMOJI = new RegExp(`^(?:(?:${EMOJI_PATTERN})${VARIATION_SELECTOR_PATTERN}*)+$`);
+/** Each may be followed by signs that say how it is drawn. */
+const EMOJI = new RegExp(`^(?:${EMOJI_PATTERN}[\\ufe00-\\ufe0f]*)+$`);
 /** Signs that show nothing, or only room. */
 const NOTHING = /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
 

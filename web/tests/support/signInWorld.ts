@@ -93,7 +93,9 @@ const matrixError = (errcode: string, status: number, message: string, retryAfte
 /** A homeserver's name, however it was typed. */
 const bareName = (typed: string) => typed.replace(/^https?:\/\//, '').replace(/^matrix\./, '');
 
-const readKept = (): string[] | undefined => {
+type Kept = { account: string; slot: string; replaced?: string[] };
+
+const readKept = (): Kept[] | undefined => {
   try {
     const kept = window.localStorage.getItem(KEPT);
     return kept === null ? undefined : JSON.parse(kept);
@@ -137,18 +139,22 @@ export class SignInWorld {
 
   constructor(start: SignInStart) {
     this.servers = start.servers ?? { 'example.org': {} };
-    const signedIn = readKept() ?? start.signedIn ?? [];
+    const kept = readKept();
+    const signedIn: Kept[] =
+      kept ??
+      (start.signedIn ?? []).map((account, index) => ({ account, slot: `slot-${index + 1}` }));
     this.accounts.reset(
-      signedIn.map((account, index) => ({
-        ...this.summaryOf(account, `slot-${index + 1}`),
+      signedIn.map(({ account, slot, replaced }, index) => ({
+        ...this.summaryOf(account, slot),
+        replacedSignIns: replaced,
         order: index,
-        ...(start.ended?.[account] && readKept() === undefined
+        ...(start.ended?.[account] && kept === undefined
           ? { attention: start.ended[account], phase: 'failed', sync: 'idle' }
           : {}),
       }))
     );
     this.next = signedIn.length + 2;
-    this.backend.app.lastActive = signedIn[0];
+    this.backend.app.lastActive = signedIn[0]?.account;
     this.commands();
   }
 
@@ -160,7 +166,7 @@ export class SignInWorld {
     const signedIn = this.accounts
       .all()
       .filter(({ phase }) => phase !== 'pending')
-      .map(({ account }) => account);
+      .map(({ account, slot, replacedSignIns }) => ({ account, slot, replaced: replacedSignIns }));
     try {
       window.localStorage.setItem(KEPT, JSON.stringify(signedIn));
     } catch {
@@ -372,7 +378,11 @@ export class SignInWorld {
       const ended = this.accounts.all().find(({ slot }) => slot === resume.slot)!;
       const { slot } = this.accounts.get(pending)!;
       this.accounts.remove(pending);
-      const summary = { ...this.summaryOf(ended.account, slot), order: ended.order };
+      const summary = {
+        ...this.summaryOf(ended.account, slot),
+        replacedSignIns: [...(ended.replacedSignIns ?? []), ended.signIn!],
+        order: ended.order,
+      };
       this.accounts.upsert(summary);
       this.keep();
       return summary.signIn!;

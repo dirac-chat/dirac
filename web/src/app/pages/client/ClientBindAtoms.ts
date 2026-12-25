@@ -1,29 +1,20 @@
-import { ReactNode, useLayoutEffect, useState } from 'react';
+import { type ReactNode, useLayoutEffect, useState } from 'react';
 import { useStore } from 'jotai';
-
-import { atomsOwnerKey, boundAtomsOwnerAtom, useBindAtoms } from '../../state/hooks/useBindAtoms';
-import { usePrefetchLinkPreviews } from '../../state/hooks/usePrefetchLinkPreviews';
-import { useUnreadRules } from '../../state/hooks/useUnreadRules';
 import { useAccount, useSignIn } from '../../../backend/hooks';
+import { atomsOwnerKey, boundAtomsOwnerAtom, useBindAtoms } from '../../state/hooks/useBindAtoms';
 
-type ClientBindAtomsProps = {
-  children: ReactNode;
-};
-export function ClientBindAtoms({ children }: ClientBindAtomsProps) {
-  useUnreadRules();
-  usePrefetchLinkPreviews();
+/**
+ * Keeps the lists of the open account's rooms, which what is below reads. It
+ * is there only once they are this account's: they are filled before the
+ * first paint, and no frame shows them empty or another account's.
+ */
+export function ClientBindAtoms({ children }: { children: ReactNode }) {
   useBindAtoms();
-  const account = useAccount();
-  const signIn = useSignIn();
   const store = useStore();
-  const key = atomsOwnerKey(account, signIn);
-  // Until the atoms hold this account's rooms, nothing below renders: no
-  // frame and no effect sees another account's. The binder fills them in a
-  // layout effect before this one, so the re-render comes before the paint.
-  const [bound, setBound] = useState(() => store.get(boundAtomsOwnerAtom) === key);
+  const owner = atomsOwnerKey(useAccount(), useSignIn());
+  const [filled, setFilled] = useState(() => store.get(boundAtomsOwnerAtom) === owner);
   useLayoutEffect(() => {
-    setBound(store.get(boundAtomsOwnerAtom) === key);
-  }, [store, key]);
-
-  return bound ? children : null;
+    setFilled(store.get(boundAtomsOwnerAtom) === owner);
+  }, [store, owner]);
+  return filled ? children : null;
 }

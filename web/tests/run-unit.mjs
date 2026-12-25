@@ -68,6 +68,7 @@ const ISOLATE_NAME = [
   'objectUrls.test.ts',
   'avatarImages.test.ts',
   'replica.test.ts',
+  'notices.test.ts',
 ];
 
 const shared = [];

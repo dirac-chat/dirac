@@ -1,7 +1,7 @@
 import { CodeBlock } from '../../styles/CustomHtml.css';
 import { Editor } from '../../components/editor/Editor.css';
 import { Row as FindRow } from '../../components/find-room-bar/FindRoomBar.css';
-import { Attachment } from '../../components/message/attachment/Attachment.css';
+import { Frame as FileFrame } from '../../components/message/attachment/Attachment.css';
 import { SidebarAvatar, SidebarItem } from '../../components/sidebar/Sidebar.css';
 import { UrlPreview } from '../../components/url-preview/UrlPreview.css';
 import { SlotInner } from '../../pages/client/sidebar/AccountRail.css';
@@ -26,7 +26,7 @@ const row = (element: Element) => element.closest(ROW);
 
 const RULES: Rule[] = [
   { selector: `[data-testid="room-composer"] ${own(Editor)}`, kind: 'composer' },
-  { selector: `${ROW} ${own(Attachment.classNames.base)}`, kind: 'card', host: row },
+  { selector: `${ROW} ${own(FileFrame)}`, kind: 'card', host: row },
   { selector: `${ROW} ${own(UrlPreview)}`, kind: 'card', host: row },
   { selector: `${ROW} ${own(CodeBlock)}`, kind: 'card', host: row },
   {
@@ -40,11 +40,10 @@ const RULES: Rule[] = [
     host: (name) => name.parentElement?.parentElement?.parentElement ?? null,
   },
   {
-    selector: `[data-testid="rail-scroll"] ${own(SidebarAvatar.classNames.base)}`,
+    selector: `[data-testid="rail-scroll"] ${own(SidebarAvatar)}`,
     kind: 'tile',
     // A space's place slides shut and cuts off what stands out of it.
-    host: (tile) =>
-      tile.closest(own(SlotInner))?.parentElement ?? tile.closest(own(SidebarItem.classNames.base)),
+    host: (tile) => tile.closest(own(SlotInner))?.parentElement ?? tile.closest(own(SidebarItem)),
   },
   // What stands under a list's or a page's name.
   { selector: `#root header, ${own(FindRow)}`, kind: 'header' },
@@ -241,7 +240,7 @@ export class Words {
 }
 
 /** What is no line of words, or is read by its own: what one writes in has a color of its own. */
-const NO_WORDS = `[inert], [data-snow], [data-editable-name], ${own(Attachment.classNames.base)}`;
+const NO_WORDS = `[inert], [data-snow], [data-editable-name], ${own(FileFrame)}`;
 
 const moved = ({ left, top, right, bottom }: Box, x: number, y: number): Box => ({
   left: left + x,

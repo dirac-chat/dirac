@@ -464,6 +464,8 @@ export async function mainViewSuite(define) {
       // `world`: calls of `window.world` made before the app starts: `['addRoom', …]`.
       const {
         at = '/home/',
+        // `shell`: the app from its very start, its sign-in included (`shell.harness.tsx`).
+        file = 'main-view',
         phone = false,
         settings = {},
         screen = {},
@@ -517,7 +519,7 @@ export async function mainViewSuite(define) {
       const started = Date.now();
       try {
         await options.before?.(view);
-        await page.goto(`${base}/tests/main-view.html${query}#${at}`);
+        await page.goto(`${base}/tests/${file}.html${query}#${at}`);
         await run(view);
         await view.finish();
       } catch (error) {

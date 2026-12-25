@@ -1,55 +1,39 @@
+import { createContext, useContext } from 'react';
 import { darkTheme, lightTheme } from 'folds';
-import { createContext, useContext, useSyncExternalStore } from 'react';
 import { useSetting } from '../state/preferences';
-import { resolveTheme, resolveThemeId, type ThemeChoice, ThemeKind } from './themePreference';
+import { ThemeChoice, ThemeKind, resolveThemeId } from './themePreference';
 
-export { ThemeKind } from './themePreference';
+export { ThemeKind };
 
 export type Theme = {
+  /** The class the root element has while the theme shows. */
   id: string;
   kind: ThemeKind;
 };
 
 export const LightTheme: Theme = { id: lightTheme, kind: ThemeKind.Light };
 export const DarkTheme: Theme = { id: darkTheme, kind: ThemeKind.Dark };
-const byKind = {
-  [ThemeKind.Light]: LightTheme,
-  [ThemeKind.Dark]: DarkTheme,
-};
+
+export const themeOf = (kind: ThemeKind): Theme =>
+  kind === ThemeKind.Dark ? DarkTheme : LightTheme;
+
+/** The theme an ID names, also one the app no longer has, or the one of the kind given. */
 export const getTheme = (id: string | undefined, fallback: ThemeKind): Theme =>
-  byKind[resolveThemeId(id, fallback)];
-
-const darkMode = () => window.matchMedia('(prefers-color-scheme: dark)');
-const getSystemTheme = () => (darkMode().matches ? ThemeKind.Dark : ThemeKind.Light);
-const subscribeToSystemTheme = (onChange: () => void) => {
-  const query = darkMode();
-  query.addEventListener('change', onChange);
-  return () => query.removeEventListener('change', onChange);
-};
-
-export const useSystemThemeKind = (): ThemeKind =>
-  useSyncExternalStore(subscribeToSystemTheme, getSystemTheme);
-
-export const useThemeChoice = (): ThemeChoice => {
-  const [theme] = useSetting('theme');
-  const [whenLight] = useSetting('themeWhenLight');
-  const [whenDark] = useSetting('themeWhenDark');
-  return { theme, whenLight, whenDark };
-};
-
-export const useActiveTheme = (): Theme => {
-  const systemTheme = useSystemThemeKind();
-  return byKind[resolveTheme(useThemeChoice(), systemTheme)];
-};
+  themeOf(resolveThemeId(id, fallback));
 
 const ThemeContext = createContext<Theme | null>(null);
 export const ThemeContextProvider = ThemeContext.Provider;
 
 export const useTheme = (): Theme => {
   const theme = useContext(ThemeContext);
-  if (!theme) {
-    throw new Error('No theme provided!');
-  }
-
+  if (!theme) throw new Error('Theme is not provided!');
   return theme;
+};
+
+/** What the user chose, as `resolveTheme` takes it. */
+export const useThemeChoice = (): ThemeChoice => {
+  const [theme] = useSetting('theme');
+  const [whenLight] = useSetting('themeWhenLight');
+  const [whenDark] = useSetting('themeWhenDark');
+  return { theme, whenLight, whenDark };
 };

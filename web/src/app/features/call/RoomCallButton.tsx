@@ -1,91 +1,58 @@
-import React from 'react';
+import React, { CSSProperties } from 'react';
 import { Badge, Icon, IconButton, Icons, Text, Tooltip, TooltipProvider, toRem } from 'folds';
-import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
 import { useRoomCall } from '../../hooks/useCall';
-import { useLivekitSupport } from '../../hooks/useLivekitSupport';
-import { useDesktopSettings } from '../../hooks/useDesktopSettings';
-import { useCallPreferences } from '../../state/hooks/callPreferences';
-import { areCallsDisabled, callsLeftOut, webrtcMissing } from '../../utils/desktop';
-import { ownerCallMode } from '../../../backend/serverHost';
+import { useCallStart } from '../../hooks/useCallEmbed';
+import { callsLeftOut } from '../../utils/desktop';
+import { CALL_BLOCK_HINT } from './callBlocked';
+import { useCallBlocked } from './useCallBlocked';
 
-type RoomCallButtonProps = {
-  roomId: string;
-  direct: boolean;
-  /** Whether the account may write its call membership in the room. */
-  canCall: boolean;
-};
+/** The count lies over the phone, near the corner of the button. */
+const COUNT_PLACE: CSSProperties = { position: 'absolute', left: toRem(3), top: toRem(3) };
+
+/** A phone, filled and with their number once there are people in the call. */
+function CallIcon({ people }: { people: number }) {
+  return (
+    <>
+      {people > 0 && (
+        <Badge size="400" radii="Pill" fill="Solid" variant="Critical" style={COUNT_PLACE}>
+          <Text size="L400" as="span">
+            {people}
+          </Text>
+        </Badge>
+      )}
+      <Icon filled={people > 0} src={Icons.Phone} size="400" />
+    </>
+  );
+}
 
 /**
- * Starts a call in a room, or joins the one going on there, with the
- * microphone, camera and sound as the user last left them. Shows how many
- * people are in the room's call.
+ * Starts the call of a room, or joins the one others are in, at once: with
+ * what was on last. `canCall` says whether the account may join one there.
  */
-export function RoomCallButton({ roomId, direct, canCall }: RoomCallButtonProps) {
-  const callEmbed = useCallEmbed();
-  const call = useRoomCall(roomId);
-  const livekitSupported = useLivekitSupport();
-  const desktopSettings = useDesktopSettings();
-  // Fail closed while the desktop settings load, as the call view does.
-  const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
-  const startCall = useCallStart(direct);
-  const { microphone, video, sound } = useCallPreferences();
-
-  const ongoing = call !== undefined;
-  const inOtherCall = callEmbed !== undefined && callEmbed.roomId !== roomId;
-  // This device is in the call from another window: a second one here
-  // would be refused.
-  const inOtherWindow = callEmbed === undefined && call?.mine === true;
-
-  let reason: string | undefined;
-  if (callsDisabled) {
-    reason =
-      ownerCallMode() === 'off'
-        ? 'Calls are off on this Dirac server'
-        : 'Calls are turned off in Settings, under Desktop App';
-  } else if (webrtcMissing()) reason = "This system's web engine cannot make calls";
-  else if (!canCall) reason = "You don't have permission to call here";
-  else if (inOtherCall) reason = 'End the current call to call here';
-  else if (inOtherWindow) reason = 'You are in this call in another window';
-  else if (!ongoing && livekitSupported === undefined) {
-    reason = 'Asking your homeserver whether it supports calling…';
-  } else if (!ongoing && !livekitSupported) reason = 'Your homeserver does not support calling';
-  const label = ongoing ? 'Join Call' : 'Start Call';
-
+export function RoomCallButton(props: { roomId: string; direct: boolean; canCall: boolean }) {
+  const { roomId, direct, canCall } = props;
+  const people = useRoomCall(roomId)?.participants.length ?? 0;
+  const block = useCallBlocked(roomId, canCall);
+  const start = useCallStart(direct);
   if (callsLeftOut()) return null;
+
+  const name = people > 0 ? 'Join Call' : 'Start Call';
+  const hint = <Text>{block ? CALL_BLOCK_HINT[block] : name}</Text>;
   return (
-    <TooltipProvider
-      position="Bottom"
-      offset={4}
-      tooltip={
-        <Tooltip>
-          <Text>{reason ?? label}</Text>
-        </Tooltip>
-      }
-    >
-      {(triggerRef) => (
+    <TooltipProvider offset={4} position="Bottom" tooltip={<Tooltip>{hint}</Tooltip>}>
+      {/* On the button itself, which shows its hint also when it is reached by the keyboard. */}
+      {(hinted) => (
         <IconButton
+          ref={hinted}
+          type="button"
           fill="None"
-          ref={triggerRef}
-          style={{ position: 'relative' }}
-          disabled={reason !== undefined}
-          aria-label={label}
+          aria-label={name}
           data-testid="room-call"
-          onClick={() => startCall(roomId, ongoing, { microphone, video, sound })}
+          disabled={!!block}
+          onClick={() => start(roomId, people > 0)}
+          style={{ position: 'relative' }}
         >
-          {ongoing && (
-            <Badge
-              style={{ position: 'absolute', left: toRem(3), top: toRem(3) }}
-              variant="Critical"
-              size="400"
-              fill="Solid"
-              radii="Pill"
-            >
-              <Text as="span" size="L400">
-                {call.participants.length}
-              </Text>
-            </Badge>
-          )}
-          <Icon size="400" src={Icons.Phone} filled={ongoing} />
+          <CallIcon people={people} />
         </IconButton>
       )}
     </TooltipProvider>

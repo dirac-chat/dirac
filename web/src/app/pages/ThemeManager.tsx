@@ -1,35 +1,49 @@
 import React, { ReactNode, useLayoutEffect } from 'react';
+import { resolveTheme } from '../hooks/themePreference';
 import {
   DarkTheme,
   LightTheme,
+  Theme,
   ThemeContextProvider,
   ThemeKind,
-  useActiveTheme,
+  themeOf,
+  useThemeChoice,
 } from '../hooks/useTheme';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useSetting } from '../state/preferences';
 import { useShellAppearance } from '../utils/shellAppearance';
 
-function useDocumentTheme(themeKind: ThemeKind, monochrome: boolean) {
-  useShellAppearance(themeKind);
+/** Shows the page in the theme, without color and at the zoom the settings say. */
+const useAppearance = (): Theme => {
+  const choice = useThemeChoice();
+  const systemDark = useMediaQuery('(prefers-color-scheme: dark)');
+  const theme = themeOf(resolveTheme(choice, systemDark ? ThemeKind.Dark : ThemeKind.Light));
+  const [gray] = useSetting('monochrome');
+  const [zoom] = useSetting('zoom');
+
+  // Before anything is painted, and before the bars of the window are told
+  // the color below.
   useLayoutEffect(() => {
     const { classList } = document.documentElement;
-    const dark = themeKind === ThemeKind.Dark;
-    classList.toggle(LightTheme.id, !dark);
-    classList.toggle(DarkTheme.id, dark);
-    document.body.style.filter = monochrome ? 'grayscale(1)' : '';
-  }, [themeKind, monochrome]);
-}
+    [LightTheme, DarkTheme].forEach(({ id }) => classList.toggle(id, id === theme.id));
+  }, [theme]);
+  useLayoutEffect(() => {
+    document.documentElement.style.filter = gray ? 'grayscale(1)' : '';
+  }, [gray]);
+  useLayoutEffect(() => {
+    document.documentElement.style.fontSize = zoom === 100 ? '' : `calc(1em * ${zoom / 100})`;
+  }, [zoom]);
+  useShellAppearance(theme.kind);
 
-export function UnAuthRouteThemeManager() {
-  const activeTheme = useActiveTheme();
-  useDocumentTheme(activeTheme.kind, false);
-  return null;
-}
+  return theme;
+};
 
 export function AuthRouteThemeManager({ children }: { children: ReactNode }) {
-  const activeTheme = useActiveTheme();
-  const [monochromeMode] = useSetting('monochrome');
-  useDocumentTheme(activeTheme.kind, monochromeMode === true);
+  return <ThemeContextProvider value={useAppearance()}>{children}</ThemeContextProvider>;
+}
 
-  return <ThemeContextProvider value={activeTheme}>{children}</ThemeContextProvider>;
+/** For the pages before a sign-in, which draw nothing by the theme themselves. */
+export function UnAuthRouteThemeManager() {
+  useAppearance();
+  return null;
 }

@@ -132,7 +132,7 @@ export function OptionsButton({
   children,
 }: {
   label: string;
-  size?: 'small' | 'large';
+  size?: 'small' | 'medium' | 'large';
   busy?: boolean;
   className?: string;
   /** The pointer or the focus came to it: what the menu needs can be loaded. */
@@ -141,7 +141,7 @@ export function OptionsButton({
 }) {
   const button = useRef<HTMLButtonElement>(null);
   const { cords, open, close, then } = useMenu(button);
-  const icon = size === 'small' ? '100' : '400';
+  const icon = ({ small: '100', medium: '200', large: '400' } as const)[size];
   return (
     <>
       <IconButton

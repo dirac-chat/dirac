@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useElementSizeObserver } from './useElementSizeObserver';
 import { mobileOrTablet } from '../utils/user-agent';
 
@@ -24,6 +24,15 @@ export const useScreenSize = (): ScreenSize => {
     useCallback(() => document.body, []),
     useCallback((width) => setSize(getScreenSize(width)), [])
   );
+
+  // The observer tells of a new size only once the page is laid out for the
+  // last one: for a frame the messages would be squeezed beside columns that
+  // are about to go, and the reading place lost.
+  useEffect(() => {
+    const onResize = () => setSize(getScreenSize(document.body.clientWidth));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   return size;
 };

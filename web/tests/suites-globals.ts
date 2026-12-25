@@ -33,6 +33,7 @@ import type {} from './preferences.harness';
 import type {} from './shared-helpers.harness';
 import type {} from './shared-state.harness';
 import type {} from './settings-values.harness';
+import type {} from './shell.harness';
 import type {} from './space-rooms.harness';
 import type {} from './sign-in.harness';
 import type {} from './support/mockBackend';
@@ -97,6 +98,8 @@ declare global {
       index?: number
     ) => Touch;
     touchList: (touches: Touch[]) => Touch[];
+    /** `main-view-rail`: the spaces in every order they stood in. */
+    ordersSeen: string[];
     /** The emoji board suite's: what the line at the bottom of the board shows. */
     shownLine: () => string | undefined;
     /** And after how many ms a button at its side said its name. */
@@ -228,6 +231,9 @@ declare global {
     takeoverAsked: any;
     testNotifications: any;
     testSounds: any;
+    /** What the played service worker shows, and a click on one of those. */
+    workerNotices(): { title: string; body: string }[];
+    pressWorkerNotice(title: string): Promise<unknown>;
     timelineFocus?: { roomId: string; kind: 'event' | 'live' | 'thread' };
     timelineTests: any;
     tokenTapFocuses: any;

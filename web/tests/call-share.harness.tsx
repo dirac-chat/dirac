@@ -11,7 +11,6 @@ import 'folds/dist/style.css';
 import { CallControls } from '../src/app/features/call/CallControls';
 import { CallControl as StatusCallControl } from '../src/app/features/call-status/CallControl';
 import { CallControl } from '../src/app/plugins/call/CallControl';
-import { CallControlState } from '../src/app/plugins/call/CallControlState';
 import type { CallEmbed } from '../src/app/plugins/call/CallEmbed';
 import { CallRetryContextProvider } from '../src/app/hooks/useCallEmbed';
 import type { CallRetry } from '../src/app/plugins/call/CallRetry';
@@ -59,7 +58,7 @@ const api = {
         button.dataset.kind = button.dataset.kind === 'primary' ? 'secondary' : 'primary';
       });
     const control = new CallControl(
-      new CallControlState(true, false, true),
+      { microphone: true, video: false, sound: true },
       { send: async () => ({}) },
       iframe
     );
@@ -95,7 +94,7 @@ const api = {
             <CallControls callEmbed={embed} />
           </div>
           <div id="status">
-            <StatusCallControl callEmbed={embed} compact={false} callJoined />
+            <StatusCallControl callEmbed={embed} compact={false} running />
           </div>
         </CallRetryContextProvider>
       </ScreenSizeProvider>

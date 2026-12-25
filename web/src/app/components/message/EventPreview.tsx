@@ -107,7 +107,7 @@ export function EventPreview({
     >
       <Text size="T200" truncate style={{ maxWidth: toRem(420) }}>
         {sender && <b>{nameApart(sender)}: </b>}
-        {muted ? <i>{body}</i> : scaleSystemEmoji(body)}
+        <bdi>{muted ? <i>{body}</i> : scaleSystemEmoji(body)}</bdi>
       </Text>
     </Chip>
   );

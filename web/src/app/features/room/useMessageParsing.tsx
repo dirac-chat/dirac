@@ -1,28 +1,24 @@
 import React, { useMemo } from 'react';
-import { HTMLReactParserOptions } from 'html-react-parser';
-import { Opts as LinkifyOpts } from 'linkifyjs';
-import {
-  factoryRenderLinkifyWithMention,
-  getHtmlParser,
-  LINKIFY_OPTS,
-  makeMentionCustomProps,
-  MessageRenderContext,
-  renderMention,
-} from '../../plugins/react-custom-html-parser';
+import type { HTMLReactParserOptions } from 'html-react-parser';
+import type { Opts as LinkifyOpts } from 'linkifyjs';
 import { useAccount } from '../../../backend/hooks';
-import { Member } from '../../../backend/protocol.gen';
-import { useRooms } from '../../hooks/useRooms';
+import type { Member } from '../../../backend/protocol.gen';
+import { MentionMemberName } from '../../components/MentionMemberName';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
+import { useRooms } from '../../hooks/useRooms';
+import {
+  LINKIFY_OPTS,
+  MessageRenderContext,
+  factoryRenderLinkifyWithMention,
+  getHtmlParser,
+  makeMentionCustomProps,
+  renderMention,
+} from '../../plugins/react-custom-html-parser';
 import { roomIdForAlias } from '../../state/rooms';
 import { isRoomAlias } from '../../utils/matrix';
-import { MentionMemberName } from '../../components/MentionMemberName';
 
-/**
- * How the messages of a room turn into what is shown: names and links inside
- * them, mentions as pills, spoilers. The timeline and the lists of a room's
- * messages (pinned, recent mentions) share it.
- */
+/** How the messages of a room are read, plain and formatted: the same for all of them. */
 export const useMessageParsing = (
   roomId: string,
   memberOf: (userId: string) => Member | undefined
@@ -30,43 +26,31 @@ export const useMessageParsing = (
   const account = useAccount();
   const rooms = useRooms();
   const media = useMediaClient();
+  const handleMentionClick = useMentionClickHandler(roomId);
 
-  const renderContext = useMemo<MessageRenderContext>(
-    () => ({
+  return useMemo(() => {
+    const context: MessageRenderContext = {
       userId: account,
-      room: (roomIdOrAlias) => {
-        const id = isRoomAlias(roomIdOrAlias)
-          ? roomIdForAlias(rooms, roomIdOrAlias)
-          : roomIdOrAlias;
-        const found = id ? rooms.get(id) : undefined;
-        return found ? { roomId: found.roomId, name: found.name } : undefined;
+      room: (named) => {
+        const room = rooms.get((isRoomAlias(named) && roomIdForAlias(rooms, named)) || named);
+        return room && { roomId: room.roomId, name: room.name };
       },
       memberName: (userId) => memberOf(userId)?.displayName ?? undefined,
-      renderMemberName: (userId, fallback) => (
+      liveMemberName: (userId, fallback) => (
         <MentionMemberName roomId={roomId} userId={userId} fallback={fallback} />
       ),
-      mediaUrl: (mxcUrl) => media.mxcUrlToHttp(mxcUrl),
-    }),
-    [account, rooms, memberOf, media, roomId]
-  );
-  const mentionClickHandler = useMentionClickHandler(roomId);
-  const linkifyOpts = useMemo<LinkifyOpts>(
-    () => ({
+      mediaUrl: (mxc) => media.mxcUrlToHttp(mxc),
+    };
+    const mentionProps = makeMentionCustomProps(handleMentionClick);
+    const linkifyOpts: LinkifyOpts = {
       ...LINKIFY_OPTS,
       render: factoryRenderLinkifyWithMention((href) =>
-        renderMention(renderContext, roomId, href, makeMentionCustomProps(mentionClickHandler))
+        renderMention(context, roomId, href, mentionProps)
       ),
-    }),
-    [renderContext, roomId, mentionClickHandler]
-  );
-  const htmlReactParserOptions = useMemo<HTMLReactParserOptions>(
-    () =>
-      getHtmlParser(renderContext, roomId, {
-        linkifyOpts,
-        handleMentionClick: mentionClickHandler,
-      }),
-    [renderContext, roomId, linkifyOpts, mentionClickHandler]
-  );
-
-  return { linkifyOpts, htmlReactParserOptions };
+    };
+    return {
+      linkifyOpts,
+      htmlReactParserOptions: getHtmlParser(context, roomId, { linkifyOpts, handleMentionClick }),
+    };
+  }, [account, rooms, media, roomId, memberOf, handleMentionClick]);
 };

@@ -68,6 +68,116 @@ await callSuite((check) => {
     assert.deepEqual(await call.calls('starts'), []);
   });
 
+  check('a double click opens a voice room without joining it', {}, async (view, call) => {
+    await view.page.getByRole('link', { name: 'Voice Deck' }).dblclick();
+    await view.sees(view.button('Join'));
+    await view.page.waitForTimeout(200);
+    assert.deepEqual(await call.calls('starts'), []);
+    // Nor when the room comes up between its two presses.
+    await view.row('Garden Club').click();
+    await view.sees(view.message(RAIN));
+    const row = view.page.getByRole('link', { name: 'Voice Deck' });
+    const { x, y, width, height } = await row.boundingBox();
+    await view.page.mouse.move(x + width / 2, y + height / 2);
+    const press = async (clickCount) => {
+      await view.page.mouse.down({ clickCount });
+      await view.page.mouse.up({ clickCount });
+    };
+    await press(1);
+    await view.sees(view.button('Join'));
+    await press(2);
+    await view.page.waitForTimeout(200);
+    assert.deepEqual(await call.calls('starts'), [], 'the second press joins nothing');
+    await press(1);
+    await call.joined();
+    assert.equal((await call.calls('starts')).length, 1, 'a press on the open room joins');
+  });
+
+  check('the call of a room says what it does, by keyboard too', inHarbor, async (view, call) => {
+    const hint = () => view.page.getByRole('tooltip').allInnerTexts();
+    const button = view.button('Start Call');
+    await view.sees(view.message(PIER));
+    await eventually(() => button.isEnabled(), true);
+    await button.focus();
+    await eventually(hint, ['Start Call']);
+    await button.blur();
+    await eventually(hint, []);
+    // Why it is off is said to a pointer.
+    await call.calls('inCall', HARBOR, [`${ME}|MOCKDEVICE`], true);
+    const { x, y, width, height } = await view.button('Join Call').boundingBox();
+    await view.page.mouse.move(x + width / 2, y + height / 2);
+    await eventually(hint, ['You are in this call in another window']);
+  });
+
+  check('leaving the page during a call is asked about', inHarbor, async (view, call) => {
+    // What the browser asks the page before it closes it or loads it again.
+    const asks = () =>
+      view.page.evaluate(() => {
+        const event = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(event);
+        return event.defaultPrevented;
+      });
+    assert.equal(await asks(), false, 'without a call nothing is asked');
+    await call.start();
+    assert.equal(await asks(), true);
+    await view.row('Garden Club').click();
+    assert.equal(await asks(), true, 'in another room too');
+    await call.bar.getByText('End', { exact: true }).click();
+    await call.over();
+    assert.equal(await asks(), false, 'nor after it');
+  });
+
+  check('a relay out of reach is said wherever one is', inHarbor, async (view, call) => {
+    const said = { type: 'dirac-call-relay-unreachable', port: 34780 };
+    const tell = () =>
+      call.on((_, message) => window.parent.postMessage(message, window.location.origin), said);
+    const inRoom = view.page.getByTestId('call-relay-notice');
+    const anywhere = view.page.getByText(
+      "The call in Harbor Plans could not reach the Dirac server's call relay.",
+      { exact: false }
+    );
+    await call.start();
+    // From anywhere but the call's frame it means nothing.
+    await view.page.evaluate((message) => window.postMessage(message, '*'), said);
+    await view.page.waitForTimeout(150);
+    await call.sees(true);
+    await tell();
+    await call.over();
+    await view.sees(inRoom.getByText('34780/udp', { exact: false }));
+    assert.equal(await anywhere.count(), 0, 'the room says it, and nothing else');
+
+    await call.start();
+    await view.seesNot(inRoom);
+    await view.row('Garden Club').click();
+    await view.sees(view.message(RAIN));
+    await tell();
+    await call.over();
+    await view.sees(anywhere.last());
+    await view.row('Harbor Plans').click();
+    await view.sees(inRoom);
+    // The next start takes it back.
+    await call.start();
+    await view.seesNot(anywhere.last());
+  });
+
+  check('the screen of a call may do what it needs alone', inHarbor, async (view, call) => {
+    await call.start();
+    const frame = view.page.locator('iframe[title="Call Embed"]');
+    assert.equal(
+      await frame.getAttribute('sandbox'),
+      'allow-scripts allow-same-origin allow-forms allow-popups'
+    );
+    // It has nothing to ask with a dialog of the browser, which would stop the app.
+    assert.equal(await call.on(() => window.confirm('Leave?')), false);
+    // What it says of a failure takes the room there is for it.
+    await call.on((screen) => screen.fail('Lost '.repeat(5000)));
+    const lost = call.bar.getByText(/^Lost Lost/);
+    await view.sees(lost);
+    assert.ok((await lost.innerText()).length <= 160);
+    const bar = await call.bar.boundingBox();
+    assert.equal(Math.round(bar.height), 39);
+  });
+
   check('who is in a call is seen before joining it', {}, async (view, call) => {
     await call.calls('inCall', HARBOR, [ADA, `${BRAM}|PHONE`, `${BRAM}|LAPTOP`]);
     await call.calls('inCall', DECK, [DOV]);
@@ -92,12 +202,28 @@ await callSuite((check) => {
     assert.equal(await view.button('Join').isDisabled(), true);
   });
 
+  check('many people in a voice room are listed on request', inDeck, async (view, call) => {
+    const rows = view.page.locator('[data-call-member]');
+    const crew = [ADA, BRAM, DOV, `${ADA}|PHONE`, `${BRAM}|PHONE|voice`];
+    await call.calls('inCall', DECK, crew);
+    await eventually(() => rows.count(), 4);
+    await view.button('+1 Other').click();
+    await eventually(() => rows.count(), 5);
+    // Someone who comes meanwhile is in the open list at once.
+    await call.calls('inCall', DECK, [...crew, `${DOV}|PHONE`]);
+    await eventually(() => rows.count(), 6);
+    await view.button('Collapse').click();
+    await eventually(() => rows.count(), 4);
+    await view.sees(view.button('+2 Others'));
+    await rows.first().click();
+    await view.sees(view.page.getByText(ADA, { exact: true }).last(), 'whose row it is');
+  });
+
   check('the bar says who speaks', inHarbor, async (view, call) => {
     await call.calls('inCall', HARBOR, [ADA, BRAM]);
     await call.start('Join Call');
     await call.on((screen, who) => screen.person(who), BRAM);
-    // The bar looks for new tiles when the people in the call change.
-    await call.calls('inCall', HARBOR, [ADA, BRAM, ME]);
+    // Nothing else changes: the call shows somebody later than the room knows of them.
     await call.on((screen, who) => screen.speak(who, true), BRAM);
     await view.sees(call.bar.getByText('Bram Tenfold', { exact: false }), 'Bram speaks');
     await call.on((screen, who) => screen.speak(who, false), BRAM);
@@ -120,6 +246,97 @@ await callSuite((check) => {
     await view.button('Stop Camera').click();
     await call.join();
     await call.devicesAre(false, false, false, 'nothing is on');
+  });
+
+  check('who hears nobody before a call is not heard either', inDeck, async (view, call) => {
+    const are = (...names) =>
+      eventually(
+        () => call.offered('Turn Off Microphone', 'Turn Off Sound', 'Stop Camera'),
+        names,
+        'what is on'
+      );
+    await are('Turn Off Microphone', 'Turn Off Sound');
+    await view.button('Turn Off Sound').click();
+    await are();
+    await view.button('Turn On Sound').click();
+    await are('Turn Off Sound');
+    await view.button('Turn Off Sound').click();
+    await view.button('Turn On Microphone').click();
+    await are('Turn Off Microphone', 'Turn Off Sound');
+    await call.join();
+    await call.devicesAre(true, false, true, 'and so it starts');
+  });
+
+  check(
+    'the buttons show from the start what is asked of the call',
+    inHarbor,
+    async (view, call) => {
+      // Every name a button in the bar or in the call has had for the microphone.
+      await view.page.evaluate(() => {
+        const names = new Set();
+        const look = () => {
+          document
+            .querySelectorAll('button[aria-label$="Microphone"]')
+            .forEach((button) => names.add(button.getAttribute('aria-label')));
+          document.documentElement.dataset.names = [...names].join();
+        };
+        new MutationObserver(look).observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributeFilter: ['aria-label'],
+        });
+      });
+      await call.start();
+      await call.devicesAre(true, false, true, 'at first');
+      const shown = await view.page.evaluate(() => document.documentElement.dataset.names);
+      assert.equal(shown, 'Turn Off Microphone');
+      // The call's first word of its devices is answered with how they shall be.
+      const told = await call.on(({ heard }) =>
+        heard.filter(({ action }) => action === 'io.element.device_mute').map(({ data }) => data)
+      );
+      assert.deepEqual(told, [{ audio_enabled: true, video_enabled: false }]);
+    }
+  );
+
+  check('a newer build of the app waits for the end of a call', inHarbor, async (view, call) => {
+    const waits = () => view.page.evaluate(() => window.mockBackend.held());
+    assert.equal(await waits(), false);
+    await call.start();
+    assert.equal(await waits(), true);
+    await view.row('Garden Club').click();
+    await view.sees(view.message(RAIN));
+    assert.equal(await waits(), true, 'in another room too');
+    await call.bar.getByText('End', { exact: true }).click();
+    await call.over();
+    await eventually(waits, false, 'after the call');
+    // Nothing waits for a call that did not start.
+    await call.calls('refuse', 'internal', 'the store is gone');
+    await view.row('Harbor Plans').click();
+    await view.button('Start Call').click();
+    await view.sees(view.page.getByText('could not start', { exact: false }).last());
+    await eventually(waits, false, 'nor after one that failed');
+  });
+
+  check('the page of a call fits into the app', inHarbor, async (view, call) => {
+    await call.start();
+    const [frame] = call.frames();
+    const query = Object.fromEntries(new URL(frame.url()).searchParams);
+    assert.equal(query.userId, ME);
+    assert.equal(query.roomId, HARBOR);
+    assert.equal(query.background, 'solid');
+    assert.equal(query.confineToRoom, 'true');
+    assert.equal(query.skipLobby, 'true');
+    assert.equal('header' in query, false, 'its own bar on a phone');
+    // What the app has buttons of its own for is not seen, but keeps its size,
+    // by which the tiles are laid out.
+    const looks = () =>
+      frame.evaluate(() => {
+        const foot = document.getElementById('footer-container');
+        const { visibility } = getComputedStyle(foot);
+        const { backgroundImage } = getComputedStyle(document.body);
+        return { visibility, high: foot.offsetHeight > 0, backgroundImage };
+      });
+    await eventually(looks, { visibility: 'hidden', high: true, backgroundImage: 'none' }, 'looks');
   });
 
   check('microphone, sound and camera in the call and in the bar', inHarbor, async (view, call) => {
@@ -161,6 +378,12 @@ await callSuite((check) => {
     };
     await pick('Spotlight View');
     await pick('Grid View');
+    // It follows what is chosen in the call itself, also while it is open.
+    await view.button('Call options').click();
+    await view.sees(view.page.getByRole('button', { name: 'Spotlight View' }));
+    const [frame] = call.frames();
+    await frame.evaluate(() => document.querySelector('input[value="spotlight"]').click());
+    await view.choose('Grid View');
     await pick('Reactions');
     await pick('Settings');
     assert.deepEqual(await call.on(({ pressed }) => pressed), ['reactions', 'settings']);
@@ -419,6 +642,69 @@ await callSuite((check) => {
     await view.button('End').first().click();
     await call.over();
   });
+
+  check('a call that failed stays until it is closed', inHarbor, async (view, call) => {
+    await call.plan({ failures: 3 });
+    await view.button('Start Call').click();
+    const failed = call.bar.getByText(/^Call failed after 3 attempts/);
+    await view.sees(call.bar.getByText('Cancel'));
+    // The backend lets go of the first try, which takes nothing from the next.
+    await call.calls('end');
+    await view.sees(failed);
+    assert.equal((await call.calls('starts')).length, 3);
+    await call.calls('end');
+    await view.page.waitForTimeout(200);
+    await view.sees(failed);
+    assert.equal(await view.page.getByText('could not start', { exact: false }).count(), 0);
+    await call.bar.getByText('Close').click();
+    await call.over();
+  });
+
+  /** The screen of a call as a page that says only `messages`, given `patience` ms to come up. */
+  const unlike =
+    (patience, ...messages) =>
+    async ({ context }) => {
+      await context.route('**/public/element-call/index.html**', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: `<script>
+            const widgetId = new URLSearchParams(location.search).get('widgetId');
+            ${JSON.stringify(messages)}.forEach(([action, data]) => parent.postMessage(
+              { api: 'fromWidget', widgetId, requestId: action, action, data }, location.origin));
+          </script>`,
+        })
+      );
+      await context.addInitScript((given) => {
+        window.setTimeout = new Proxy(window.setTimeout, {
+          apply: (later, page, [run, wait, ...rest]) =>
+            later.call(page, run, wait === 15_000 ? given : wait, ...rest),
+        });
+      }, patience);
+    };
+
+  check(
+    'a call whose screen does not come up is given up',
+    { ...inHarbor, first: unlike(300) },
+    async (view, call) => {
+      await view.button('Start Call').click();
+      await view.sees(view.page.getByText('could not start', { exact: false }).last());
+      await call.over();
+      assert.equal((await call.calls('starts')).length, 1, 'and is not tried again');
+    }
+  );
+
+  check(
+    'a call that fails at once is not given up as well',
+    { ...inHarbor, first: unlike(3_000, ['set_always_on_screen', { value: false }]) },
+    async (view, call) => {
+      await view.button('Start Call').click();
+      await view.sees(call.bar.getByText('Call failed after 3 attempts'));
+      await view.page.waitForTimeout(3_200);
+      await view.sees(call.bar.getByText('Call failed after 3 attempts'));
+      await call.bar.getByText('Close').click();
+      await call.over();
+    }
+  );
 
   check('what is muted stays muted in the next try', inHarbor, async (view, call) => {
     const fail = () => call.on((screen) => screen.fail('Call service refused'));

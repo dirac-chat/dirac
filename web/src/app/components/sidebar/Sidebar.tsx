@@ -1,8 +1,7 @@
-import classNames from 'classnames';
-import { as } from 'folds';
-import React from 'react';
+import React, { ReactNode } from 'react';
 import * as css from './Sidebar.css';
 
-export const Sidebar = as<'div'>(({ as: AsSidebar = 'div', className, ...props }, ref) => (
-  <AsSidebar className={classNames(css.Sidebar, className)} {...props} ref={ref} />
-));
+/** The column at the left edge of the window. */
+export function Sidebar({ children }: { children: ReactNode }) {
+  return <div className={css.Sidebar}>{children}</div>;
+}

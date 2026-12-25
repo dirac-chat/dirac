@@ -1,37 +1,42 @@
 import { atom } from 'jotai';
-import { CallEmbed } from '../plugins/call';
+import type { CallEmbed } from '../plugins/call/CallEmbed';
 import type { CallAttempt } from '../plugins/call/CallRetry';
 
-const baseCallEmbedAtom = atom<CallEmbed | undefined>(undefined);
+const runningAtom = atom<CallEmbed | undefined>(undefined);
 
-export const callEmbedAtom = atom<CallEmbed | undefined, [CallEmbed | undefined], void>(
-  (get) => get(baseCallEmbedAtom),
-  (get, set, callEmbed) => {
-    const prevCallEmbed = get(baseCallEmbedAtom);
-    if (callEmbed === prevCallEmbed) return;
-
-    if (prevCallEmbed) {
-      prevCallEmbed.dispose();
-    }
-
-    set(baseCallEmbedAtom, callEmbed);
+/**
+ * The call of this window, if it is in one. A new one takes the place of the
+ * old one at once, so nobody sees a moment without a call in between.
+ */
+export const callEmbedAtom = atom(
+  (get) => get(runningAtom),
+  (get, set, embed: CallEmbed | undefined) => {
+    const before = get(runningAtom);
+    if (before === embed) return;
+    set(runningAtom, embed);
+    before?.dispose();
   }
 );
 
-export const callChatAtom = atom<boolean>(false);
-
-/** Retry state of the call the user last started; outlives the embeds started for it. */
+/** How the tries to get into that call go. */
 export const callAttemptAtom = atom<CallAttempt | undefined>(undefined);
 
+/** Where the open room has a place for its call, which the frame then lies over. */
+export const callPlaceAtom = atom<HTMLElement | null>(null);
+
+/** Whether the chat of the call's room is open: one choice for every call. */
+export const callChatAtom = atom(false);
+
 /**
- * The call the backend last refused, until the next call starts: its room,
- * and why (`elsewhere`: the account is in a call in another window;
- * `ended`: the call it answered is over; `relay`: the Dirac server's call
- * relay, on UDP `port`, could not be reached from this device; `replaced`:
- * somebody in the room has another identity than the one the user verified,
- * which `ReplacedInCall` asks about).
+ * The room whose call the user asked for and did not get, and why: the
+ * account is in a call elsewhere, the call was over, the Dirac server's call
+ * relay could not be reached (on that UDP port), or somebody in the room has
+ * another identity than the one the user verified (`ReplacedInCall` asks).
  */
-export const callRefusedAtom = atom<
-  | { roomId: string; reason: 'elsewhere' | 'ended' | 'relay' | 'replaced'; port?: number }
-  | undefined
->(undefined);
+type CallRefused = {
+  roomId: string;
+  reason: 'elsewhere' | 'ended' | 'relay' | 'replaced';
+  port?: number;
+};
+
+export const callRefusedAtom = atom<CallRefused | undefined>(undefined);
