@@ -6,11 +6,18 @@ import React, {
   useEffect,
   useLayoutEffect,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { Box, Button, Icon, IconButton, Icons, Text } from 'folds';
 import { useAtom } from 'jotai';
+import { useAccount } from '../../../backend/hooks';
 import { Announced } from '../../components/Announced';
 import { NOTICE_MS, NoticePlaceContext } from '../../hooks/useNotice';
+import {
+  dropLastingFailure,
+  lastingFailures,
+  subscribeLastingFailures,
+} from '../../state/lastingFailures';
 import { Notice, noticesAtom, showNoticesOf } from '../../state/notices';
 // Reuse the download toast styling so the two bar systems are visually identical.
 import * as css from './DownloadToasts.css';
@@ -28,10 +35,13 @@ const iconForStatus = (status: Notice['status']) => {
 
 export function NoticeToastBar({
   notice,
+  whose,
   onDismiss,
   action,
 }: {
   notice: Notice;
+  /** The account it is about, where that is not the open one. */
+  whose?: string;
   onDismiss: (id: string) => void;
   action?: { label: string; onClick: () => void };
 }) {
@@ -39,8 +49,13 @@ export function NoticeToastBar({
     <div className={css.DownloadToast}>
       <div className={css.DownloadToastRow}>
         <Icon src={iconForStatus(notice.status)} size="100" />
-        <Box className={css.DownloadToastText}>
+        <Box className={css.DownloadToastText} direction="Column">
           <Text size="T200">{notice.message}</Text>
+          {whose && (
+            <Text size="T200" priority="300" truncate>
+              {whose}
+            </Text>
+          )}
         </Box>
         {action && (
           <Button size="300" radii="300" variant="Secondary" fill="Soft" onClick={action.onClick}>
@@ -68,9 +83,14 @@ export const ReadFailuresContext = createContext<(key: string, failure?: ReadFai
   () => {}
 );
 
-/** Read failures stay with their sign-in across navigation, until dismissed or retried. */
+/**
+ * Read failures stay with their sign-in across navigation, until dismissed or
+ * retried. What failed without its page stands with them, of every account.
+ */
 export function ReadFailureToasts({ children }: { children: ReactNode }) {
+  const account = useAccount();
   const [failures, setFailures] = useState(new Map<string, ReadFailure>());
+  const lasting = useSyncExternalStore(subscribeLastingFailures, lastingFailures, lastingFailures);
   const reportFailure = useCallback((key: string, failure?: ReadFailure) => {
     setFailures((current) => {
       if (!failure && !current.has(key)) return current;
@@ -80,21 +100,38 @@ export function ReadFailureToasts({ children }: { children: ReactNode }) {
       return next;
     });
   }, []);
+  const shown = [
+    ...Array.from(failures, ([key, { message, retry }]) => ({
+      id: key,
+      message,
+      retry,
+      whose: undefined,
+      dismiss: () => reportFailure(key),
+    })),
+    ...lasting.map((one) => ({
+      id: JSON.stringify([one.account, one.signIn, one.key]),
+      message: one.message,
+      retry: one.retry,
+      whose: one.account === account ? undefined : one.account,
+      dismiss: () => dropLastingFailure(one, one.key),
+    })),
+  ];
 
   return (
     <ReadFailuresContext.Provider value={reportFailure}>
       {children}
       <div className={css.ReadAnnouncement} role="status" aria-atomic="true">
-        {Array.from(failures.values(), ({ message }) => message).join(' ')}
+        {shown.map(({ message }) => message).join(' ')}
       </div>
-      {failures.size > 0 && (
+      {shown.length > 0 && (
         <div className={css.ReadToasts}>
-          {Array.from(failures, ([key, { message, retry }]) => (
+          {shown.map(({ id, message, retry, whose, dismiss }) => (
             <NoticeToastBar
-              key={key}
-              notice={{ id: key, message, status: 'error' }}
+              key={id}
+              notice={{ id, message, status: 'error' }}
+              whose={whose}
               action={retry && { label: 'Retry', onClick: retry }}
-              onDismiss={reportFailure}
+              onDismiss={dismiss}
             />
           ))}
         </div>
