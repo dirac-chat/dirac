@@ -1556,6 +1556,7 @@ export function RoomTimeline({
   useLayoutEffect(() => {
     placedLinkRef.current = undefined;
     eventAnchorRef.current = undefined;
+    carriedTopRef.current = undefined;
     setReveal(undefined);
     setManualSeek(undefined);
     setHighlight(undefined);
@@ -1567,6 +1568,7 @@ export function RoomTimeline({
     return watchTimelineScrollInput(scroll, () => {
       eventAnchorRef.current = undefined;
       if (!contentRef.current?.querySelector('[data-item-id]')) return;
+      carriedTopRef.current = undefined;
       routeJump.cancel();
       revealJump?.cancel();
       manualSeek?.jump.cancel();
