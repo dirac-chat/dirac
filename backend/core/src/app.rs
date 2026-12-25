@@ -3291,7 +3291,7 @@ mod tests {
         // No login claims the slot meanwhile, nor switches to it.
         let refused = app.claim(&first, me, "c").await.unwrap_err();
         assert_eq!(refused.code, ErrorCode::Conflict);
-        assert!(refused.message.contains("still being deleted"));
+        assert!(refused.message.contains("still removing data"));
 
         // A start goes on with it in the account itself, which is started.
         drop(app);

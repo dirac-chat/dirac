@@ -5979,7 +5979,7 @@ pub(super) mod tests {
             (first, second) => panic!("expected one login: {first:?} {second:?}"),
         };
         assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
-        assert!(refused.message.contains("Try again"), "{refused:?}");
+        assert!(refused.message.contains("Try signing in again"), "{refused:?}");
         assert_eq!(logins.load(Ordering::SeqCst), 1);
         assert_eq!(logouts.load(Ordering::SeqCst), 0);
         assert_eq!(

@@ -513,7 +513,7 @@ check(
     await at.row('compressKinds').getByRole('button', { name: 'Change the sizes' }).click();
     await at
       .row('compressKinds')
-      .getByRole('button', { name: 'Photos: Ask from 5 MB, always from 12 MB' })
+      .getByRole('button', { name: 'Photos: Ask at 5 MiB, compress automatically at 12 MiB' })
       .waitFor();
     await at.done();
   },

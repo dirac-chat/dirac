@@ -40,7 +40,7 @@ export function ReleaseNotes({ notes }: { notes: string }) {
   return (
     // Reached with the keyboard, which then scrolls it.
     // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-    <div className={css.Notes} role="region" aria-label="What is new" tabIndex={0}>
+    <div className={css.Notes} role="region" aria-label="What’s new" tabIndex={0}>
       {blocks.map((block, index) => {
         const key = index;
         if (block.kind === 'list') {

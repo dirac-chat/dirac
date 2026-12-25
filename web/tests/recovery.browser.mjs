@@ -289,7 +289,7 @@ const run = async () => {
   // homeserver holds, and fetches every key from it again.
   const backup = settingRow(second, 'backup');
   await backup.getByText('Message key backup is on').waitFor(PATIENCE);
-  await backup.getByText(/^[1-9]\d* message keys? in it\.$/).waitFor(PATIENCE);
+  await backup.getByText(/^[1-9]\d* message keys? backed up\.$/).waitFor(PATIENCE);
   const details = await backupDetails(second, PATIENCE);
   // Offered once the restore this device started by itself is over.
   await details.getByRole('button', { name: 'Restore to this device' }).click(PATIENCE);

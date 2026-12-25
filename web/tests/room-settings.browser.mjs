@@ -88,7 +88,7 @@ const run = async (page) => {
 
   // Who may join.
   await openPage(page, 'Access', PATIENCE);
-  await choose(/^Who can join: Invited people/, /^Anyone/);
+  await choose(/^Who can join: Invited people/, /^Anyone$/);
   await eventually(
     async () => (await state(workshop, 'm.room.join_rules')).join_rule === 'public',
     PATIENCE

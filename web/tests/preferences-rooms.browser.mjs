@@ -429,7 +429,7 @@ check('Access: nothing is written over a rule that could not be read', async (vi
   const { page, settings, done } = at_;
   await settings.getByText(MAIN).waitFor();
   await inWorld(page, `world.refuse('raw.request', 'The homeserver is away')`);
-  await pick(at_, 'Who can join', /^Anyone/);
+  await pick(at_, 'Who can join', /^Anyone$/);
   await settings.getByRole('alert').getByText('The homeserver is away').waitFor();
   await settings.getByRole('button', { name: 'Who can join: Members of Night Sky' }).waitFor();
   assert.deepEqual(await setBy(page, RULES), []);

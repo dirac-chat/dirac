@@ -1748,7 +1748,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::BadRequest);
-        assert!(error.message.contains("larger"), "{}", error.message);
+        assert!(error.message.contains("only save linked images"), "{}", error.message);
     }
 
     #[tokio::test]

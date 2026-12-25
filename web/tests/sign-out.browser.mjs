@@ -112,7 +112,7 @@ try {
   // account stays, and the screen says so.
   const loading = await open('loading');
   await loading.getByRole('button', { name: 'Options' }).click();
-  await loading.getByText('Log Out', { exact: true }).click();
+  await loading.getByText('Logout', { exact: true }).click();
   await shown(
     loading,
     loading

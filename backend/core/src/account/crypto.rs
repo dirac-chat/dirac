@@ -2397,7 +2397,7 @@ mod tests {
             .await
             .expect_err("an unverified device sets no recovery up");
         assert_eq!(error.code, ErrorCode::BadRequest);
-        assert!(error.message.contains("not verified"), "{error:?}");
+        assert!(error.message.contains("Verify this device"), "{error:?}");
         // The sync beside it reads the backup's version and may write other
         // things (to-device messages, account data) at any moment: only a
         // write to what recovery sets up counts.

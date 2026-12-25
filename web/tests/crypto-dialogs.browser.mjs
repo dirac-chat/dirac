@@ -1068,7 +1068,7 @@ try {
     window.cryptoDialogs.session({ verificationChecking: false, verified: false })
   );
   const notNeeded = setUp.getByTestId('setup-not-needed');
-  await notNeeded.getByText('not verified', { exact: false }).waitFor(PATIENCE);
+  await notNeeded.getByText('Verify this device before setting up recovery.').waitFor(PATIENCE);
   assert.equal(await setUpContinue.count(), 0, 'no Continue on an unverified device');
   await notNeeded.getByRole('button', { name: 'Verify This Device' }).click(PATIENCE);
   // Recovery is off and this device is not verified: the notice for that.
