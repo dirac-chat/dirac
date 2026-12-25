@@ -202,6 +202,93 @@ await signInSuite((check) => {
   );
 
   check(
+    'an address the homeserver does not take can be corrected in its step',
+    { at, start: asks([[EMAIL]], { mailRefused: 'Not from this provider.' }) },
+    async (view) => {
+      await fill(view, { Email: 'fern@example.org' });
+      await register(view);
+      await asksFor(view, 'Not from this provider.', 'Step 1/1');
+      const again = step(view).getByRole('textbox');
+      await eventually(() => view.focused(), 'Email');
+      assert.equal(await again.inputValue(), 'fern@example.org');
+      await view.play('offer', 'example.org', { mailRefused: undefined, linkFollowed: true });
+      await again.fill('fern@elsewhere.example');
+      await again.press('Enter');
+      await step(view)
+        .getByText('Follow the instructions sent to fern@elsewhere.example, then select Continue.')
+        .waitFor();
+      await view.button('Continue').click();
+      await view.inside();
+    }
+  );
+
+  check(
+    'a step that cannot be done here says so, and the form stays',
+    { at, start: asks([['org.example.oddity']]) },
+    async (view) => {
+      await fill(view);
+      const before = await formHolds(view);
+      await register(view);
+      await step(view)
+        .getByText(
+          'Your homeserver requires a verification step Dirac doesn’t support (org.example.oddity) before it creates your account. Nothing changed.'
+        )
+        .waitFor();
+      await view.button('Close').click();
+      await step(view).waitFor({ state: 'detached' });
+      assert.deepEqual(await formHolds(view), before);
+      assert.deepEqual(await view.alerts(), []);
+      await eventually(() => view.button('Register').isEnabled(), true);
+    }
+  );
+
+  check(
+    'on a phone Back gives up the step, and not the form',
+    { at, phone: true, start: asks([[TOKEN]]) },
+    async (view) => {
+      await fill(view, { 'Registration Token': 'weed' });
+      const before = await formHolds(view);
+      await view.button('Register').tap();
+      await step(view).waitFor();
+      await view.page.waitForTimeout(500);
+      await view.page.goBack();
+      await step(view).waitFor({ state: 'detached' });
+      assert.equal(await view.at(), at);
+      assert.deepEqual(await formHolds(view), before);
+    }
+  );
+
+  check(
+    'terms that lead nowhere safe cannot be accepted',
+    {
+      at,
+      start: asks([[TERMS]], {
+        params: {
+          [TERMS]: {
+            policies: {
+              ...terms[TERMS].policies,
+              privacy: { version: '1', en: { name: 'Privacy', url: 'javascript:alert(1)' } },
+            },
+          },
+        },
+      }),
+    },
+    async (view) => {
+      const said =
+        'Your homeserver did not provide a valid link for every required policy. Contact your homeserver administrator.';
+      await fill(view);
+      await eventually(() => view.alerts(), [said]);
+      const links = view.page.locator('main form').getByRole('link');
+      assert.deepEqual(await links.allInnerTexts(), ['Rules']);
+      assert.equal(await view.page.getByRole('checkbox').count(), 0);
+      await register(view);
+      await step(view).getByText(said).waitFor();
+      assert.deepEqual(await step(view).getByRole('link').allInnerTexts(), ['Rules']);
+      assert.equal(await step(view).getByRole('button').count(), 0);
+    }
+  );
+
+  check(
     'a CAPTCHA and a phone number are done on the homeserver’s pages',
     { at, start: asks([[CAPTCHA, PHONE]]) },
     async (view) => {
@@ -379,9 +466,11 @@ await signInSuite((check) => {
       start: asks([], { registration: 'disabled', sso: [{ id: 'one', name: 'Lantern' }] }),
     },
     async (view) => {
+      assert.equal(await view.username.count(), 0);
       await view.button('Continue with Lantern').click();
       await view.page.getByRole('heading', { name: 'Provider' }).waitFor();
       assert.match(view.page.url(), /id\.example\.org/);
+      assert.equal(new URL(view.page.url()).searchParams.get('action'), 'register');
       await view.page.getByRole('link', { name: 'Continue as Robin' }).click();
       await view.inside();
     }
@@ -575,6 +664,46 @@ await signInSuite((check) => {
     await view.button('Sign In').click();
     await view.inside();
   });
+
+  check(
+    'a reset is sent once, and may ask for the password too',
+    {
+      at: reset,
+      start: { servers: { 'example.org': { flows: [[EMAIL, 'm.login.password']] } } },
+    },
+    async (view) => {
+      const { page } = view;
+      await view.play('hold', 'auth.resetPassword');
+      await fillReset(view);
+      await view.confirm.press('Enter');
+      await page.getByRole('status', { name: 'Resetting your password' }).waitFor();
+      await page.keyboard.press('Enter');
+      await view.button('Reset Password').click({ force: true });
+      assert.equal(await view.email.isEnabled(), false);
+      await view.play('release', 'auth.resetPassword');
+      await mailed(view).waitFor();
+      assert.equal((await view.asked('auth.resetPassword')).length, 1);
+      await view.play('offer', 'example.org', { linkFollowed: true });
+      await view.button('Continue').click();
+      await view.over
+        .getByText('Your homeserver asks for your password before it sets your new password.')
+        .waitFor();
+      await eventually(() => view.focused(), 'Password');
+      await page.keyboard.type(PASSWORD);
+      await page.keyboard.press('Enter');
+      const done = page.getByRole('dialog', { name: 'Password reset complete' });
+      await done.waitFor();
+      await eventually(() => view.focused(), 'Sign In');
+      // However it is closed, the login is next.
+      await page.keyboard.press('Escape');
+      await done.waitFor({ state: 'detached' });
+      await eventually(() => view.at(), '/login/example.org');
+      await eventually(() => view.username.inputValue(), 'robin@example.org');
+      await view.password.fill(SECRET);
+      await view.button('Sign In').click();
+      await view.inside();
+    }
+  );
 
   check('what a reset is refused for is said', { at: reset }, async (view) => {
     await fillReset(view, 'nobody@example.org');

@@ -44,6 +44,8 @@ export type Homeserver = {
   donePages?: string[];
   /** The link it mailed was followed. */
   linkFollowed?: boolean;
+  /** What it says instead of mailing a link. */
+  mailRefused?: string;
 };
 
 export type SignInStart = {
@@ -349,6 +351,7 @@ export class SignInWorld {
       const now = this.servers[server];
       if (answer.stage === 'm.login.email.identity' && answer.sendTo !== undefined) {
         if (!answer.sendTo.includes('@')) refused('M_INVALID_EMAIL', 'Not an email address');
+        else if (now.mailRefused) refused('M_THREEPID_DENIED', now.mailRefused);
         else emailSentTo = answer.sendTo;
       } else if (answer.stage === 'm.login.email.identity') {
         if (now.linkFollowed) completed.push(answer.stage);
@@ -460,9 +463,10 @@ export class SignInWorld {
         account
       );
     });
-    this.on('auth.ssoUrl', ({ server, redirectUrl, idpId }) => {
+    this.on('auth.ssoUrl', ({ server, redirectUrl, idpId, action }) => {
       const url = new URL(`https://id.${server}/sign-on${idpId ? `/${idpId}` : ''}`);
       url.searchParams.set('redirectUrl', redirectUrl);
+      if (action) url.searchParams.set('action', action);
       return { url: url.toString() };
     });
     this.on('auth.loginSso', (_, account) => this.signIn(this.other, account));
@@ -519,11 +523,12 @@ export class SignInWorld {
 
   /** The questions of a password reset, which begin with the link on its way. */
   private async sentLink(from: Questions, email: string) {
+    const completed: string[] = [];
     let error: UiaError | undefined;
     for (;;) {
-      const answer = await this.backend.ask(from.request, 'uia', {
+      const answer: UiaAnswer | null = await this.backend.ask(from.request, 'uia', {
         flows: from.flows,
-        completed: [],
+        completed: [...completed],
         params: {},
         fallback: {},
         session: 's1',
@@ -532,8 +537,14 @@ export class SignInWorld {
       });
       if (answer === null) throw backendError('cancelled', 'Given up');
       await this.letThrough('answer', from.server);
-      if (this.servers[from.server].linkFollowed) return;
-      error = { errcode: 'M_UNAUTHORIZED', message: 'The link in the email was not opened yet' };
+      error = undefined;
+      if (answer.stage === 'm.login.password') {
+        if (answer.password === from.password) completed.push(answer.stage);
+        else error = { errcode: 'M_FORBIDDEN', message: 'Wrong password' };
+      } else if (this.servers[from.server].linkFollowed) completed.push('m.login.email.identity');
+      else
+        error = { errcode: 'M_UNAUTHORIZED', message: 'The link in the email was not opened yet' };
+      if (from.flows.some((flow) => flow.every((stage) => completed.includes(stage)))) return;
     }
   }
 }
