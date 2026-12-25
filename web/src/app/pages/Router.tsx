@@ -1,6 +1,7 @@
 import React, { type ComponentType, Suspense, useEffect } from 'react';
 import { getDefaultStore } from 'jotai';
 import {
+  type LoaderFunctionArgs,
   type Location,
   Outlet,
   type RouteObject,
@@ -226,8 +227,10 @@ export const createRouter = (
   let router: Router;
 
   /** The address that is asked for, as the pages write it. */
-  const asked = async (): Promise<Location> => {
+  const asked = async ({ request }: LoaderFunctionArgs): Promise<Location> => {
     await null;
+    // Another one was asked for meanwhile, which this would be taken for.
+    request.signal.throwIfAborted();
     const location = router.state.navigation.location ?? router.state.location;
     const base = trimTrailingSlash(router.basename ?? '');
     const within = base && location.pathname.toLowerCase().startsWith(base.toLowerCase());
@@ -258,8 +261,8 @@ export const createRouter = (
   };
 
   /** Opens the box for something new over what is open, whose address stays. */
-  const create = (kind: CreateBoxRequest['kind']) => async () => {
-    const location = await asked();
+  const create = (kind: CreateBoxRequest['kind']) => async (args: LoaderFunctionArgs) => {
+    const location = await asked(args);
     if (signedIn().length === 0) return toSignIn(joinPathComponent(location));
     const { matches, location: here } = router.state;
     const inClient = router.state.initialized && matches.some(({ route }) => route.id === CLIENT);
@@ -273,7 +276,8 @@ export const createRouter = (
     return replace(inClient ? joinPathComponent(here) : getHomePath());
   };
 
-  const old = async () => lead(toCurrentAppPath(joinPathComponent(await asked())));
+  const old = async (args: LoaderFunctionArgs) =>
+    lead(toCurrentAppPath(joinPathComponent(await asked(args))));
 
   const routes: RouteObject[] = [
     {
@@ -283,8 +287,8 @@ export const createRouter = (
       children: [
         {
           path: ROOT_PATH,
-          loader: async () => {
-            await asked();
+          loader: async (args) => {
+            await asked(args);
             const all = signedIn();
             const open = pickActiveAccount(all, backend.lastActive);
             if (!open) return toSignIn();
@@ -300,8 +304,8 @@ export const createRouter = (
               <AuthLayout />
             </>
           ),
-          loader: async () => {
-            await asked();
+          loader: async (args) => {
+            await asked(args);
             return signedIn().length > 0 ? lead(takeSsoReturnPath() ?? getHomePath()) : null;
           },
           children: signInPages,
@@ -316,8 +320,8 @@ export const createRouter = (
         {
           id: CLIENT,
           element: <Client />,
-          loader: async () => {
-            const location = await asked();
+          loader: async (args) => {
+            const location = await asked(args);
             const there = isBrowserEntry(location);
             if (signedIn().length === 0) {
               // A step of an account signed out here is no link to follow.
