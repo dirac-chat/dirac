@@ -12,6 +12,7 @@ import {
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useSetting } from '../state/preferences';
 import { useShellAppearance } from '../utils/shellAppearance';
+import { LARGE_TEXT, textScale } from '../utils/textScale';
 
 /** Shows the page in the theme, without color and at the zoom the settings say. */
 const useAppearance = (): Theme => {
@@ -31,7 +32,10 @@ const useAppearance = (): Theme => {
     document.documentElement.style.filter = gray ? 'grayscale(1)' : '';
   }, [gray]);
   useLayoutEffect(() => {
-    document.documentElement.style.fontSize = zoom === 100 ? '' : `calc(1em * ${zoom / 100})`;
+    const page = document.documentElement;
+    page.style.fontSize = zoom === 100 ? '' : `calc(1em * ${zoom / 100})`;
+    // The system or the browser can make the text larger too.
+    page.classList.toggle(LARGE_TEXT, textScale() > 1);
   }, [zoom]);
   useShellAppearance(theme.kind);
 

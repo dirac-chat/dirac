@@ -1,10 +1,11 @@
 import { createVar, style, styleVariants } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
+import { LARGE_TEXT } from '../utils/textScale';
 
 /** The page's own surface, above every other surface when it has to be. */
 export const Above = style({ zIndex: 10000 });
 
-/** As high as a title on two lines, with large text, makes it. */
+/** As high as its title makes it. */
 export const Head = style({
   selectors: {
     // Before the height that Folds gives it.
@@ -22,6 +23,7 @@ export const Title = style({
   WebkitLineClamp: 2,
   overflow: 'hidden',
   overflowWrap: 'anywhere',
+  selectors: { [`.${LARGE_TEXT} &`]: { display: 'block', overflow: 'visible' } },
 });
 
 // The page scrolls as one under its header. The window ends at the keyboard

@@ -1,5 +1,6 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
+import { LARGE_TEXT } from '../../utils/textScale';
 import { hairline, step } from './tints';
 
 // Two or three choices side by side.
@@ -82,7 +83,7 @@ export const ManyFind = style({
 
 export const WideField = style({ padding: `${config.space.S200} 0` });
 
-/** The button of a menu grows with what is chosen, which may take two lines. */
+/** The button of a menu grows with what is chosen, on two lines, or as many as large text takes. */
 export const Opener = style({
   selectors: {
     // Before the height that Folds gives it.
@@ -100,5 +101,6 @@ export const Chosen = style({
   WebkitLineClamp: 2,
   overflow: 'hidden',
   overflowWrap: 'anywhere',
+  selectors: { [`.${LARGE_TEXT} &`]: { display: 'block', overflow: 'visible' } },
   textAlign: 'start',
 });
