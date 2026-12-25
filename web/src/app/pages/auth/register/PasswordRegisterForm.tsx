@@ -306,7 +306,7 @@ export function PasswordRegisterForm({
                     message={
                       registerError.message !== RegisterError.PasswordWeak
                         ? registerError.message
-                        : 'Weak Password. Password rejected by server please choosing more strong Password.'
+                        : 'Choose a stronger password.'
                     }
                   />
                 )}
@@ -315,7 +315,7 @@ export function PasswordRegisterForm({
                     message={
                       registerError.message !== RegisterError.PasswordShort
                         ? registerError.message
-                        : 'Short Password. Password rejected by server please choosing more long Password.'
+                        : 'Choose a longer password.'
                     }
                   />
                 )}
