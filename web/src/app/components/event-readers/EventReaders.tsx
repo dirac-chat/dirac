@@ -1,122 +1,76 @@
-import React from 'react';
+import React, { ReactNode, useState } from 'react';
 import classNames from 'classnames';
-import {
-  Avatar,
-  Box,
-  Header,
-  Icon,
-  IconButton,
-  Icons,
-  MenuItem,
-  Scroll,
-  Text,
-  as,
-  config,
-} from 'folds';
-import * as css from './EventReaders.css';
-import { UserAvatar } from '../user-avatar';
-import { NameOverId } from '../user-id';
-import { EventItem, Focus } from '../../../backend/protocol.gen';
-import { memberName, useMembersOf } from '../../hooks/useMembers';
-import { useMediaUrl } from '../../hooks/useMediaClient';
-import { useOpenPersonCard } from '../../state/personCard';
-import { getMouseEventCords } from '../../utils/dom';
-import { useEventReaders } from './readers';
+import { Box, Header, Icon, IconButton, Icons, Scroll, Spinner, Text, as } from 'folds';
+import type { EventItem, Focus } from '../../../backend/protocol.gen';
 import { useAccount } from '../../../backend/hooks';
+import { Announced } from '../Announced';
+import { PeopleList } from '../PeopleList';
+import { useEventReaders } from './readers';
+import * as css from './EventReaders.css';
 
-export type EventReadersProps = {
-  roomId: string;
-  /** The event whose readers are shown, as it was when the list opened. */
-  item: EventItem;
-  /** The timeline the event was shown in. */
-  focus: Focus;
-  requestClose: () => void;
-};
-type ReaderListProps = { roomId: string; readerIds: string[]; failed: boolean };
-function ReaderList({ roomId, readerIds, failed }: ReaderListProps) {
-  const mediaUrl = useMediaUrl();
-  const openProfile = useOpenPersonCard();
-  const memberOf = useMembersOf(roomId, readerIds);
+type ReadersProps = { roomId: string; eventId: string; focus: Focus };
 
+function Readers({ roomId, eventId, focus }: ReadersProps) {
+  const { userIds, reading, failed } = useEventReaders(roomId, eventId, focus);
+  // Those of the message before this one stay until the readers of this one are known.
+  const [last, setLast] = useState<{ eventId: string; userIds: string[] }>();
+  if (!reading && !failed && last?.userIds !== userIds) setLast({ eventId, userIds });
+
+  let said: ReactNode;
+  if (failed) {
+    said = (
+      <Text size="T300" className={css.Said}>
+        {last && last.eventId !== eventId
+          ? 'Couldn’t check who has read the latest message. This list is for an earlier message.'
+          : 'Could not find out who has read this message.'}
+      </Text>
+    );
+  } else if (!last) {
+    said = (
+      <Box justifyContent="Center" className={css.Said}>
+        <Spinner variant="Secondary" role="img" aria-label="Checking who has read this message…" />
+      </Box>
+    );
+  }
   return (
-    <Box className={css.Content} direction="Column">
-      {failed && (
-        <Text size="T300" priority="300">
-          Could not find out who has read this message.
-        </Text>
-      )}
-      {readerIds.map((readerId) => {
-        const member = memberOf(readerId);
-        const name = memberName(member, readerId);
-
-        return (
-          <MenuItem
-            key={readerId}
-            style={{ padding: `0 ${config.space.S200}` }}
-            radii="400"
-            onClick={(event) => {
-              openProfile(roomId, readerId, getMouseEventCords(event.nativeEvent), 'Bottom');
-            }}
-            before={
-              <Avatar size="200">
-                <UserAvatar
-                  userId={readerId}
-                  src={mediaUrl(member?.avatarUrl, 100)}
-                  alt={name}
-                  renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-                />
-              </Avatar>
-            }
-          >
-            <NameOverId name={name} userId={readerId} shared={!!member?.nameAmbiguous} />
-          </MenuItem>
-        );
-      })}
-    </Box>
+    <>
+      <Announced>{said}</Announced>
+      {last && <PeopleList roomId={roomId} userIds={last.userIds} />}
+    </>
   );
 }
 
-/** The readers of a sent event, followed while the list is open. */
-function FollowedReaders({
-  roomId,
-  eventId,
-  focus,
-}: {
+type EventReadersProps = {
   roomId: string;
-  eventId: string;
+  item: EventItem;
   focus: Focus;
-}) {
-  const { userIds, failed } = useEventReaders(roomId, eventId, focus);
-  return <ReaderList roomId={roomId} readerIds={userIds} failed={failed} />;
-}
+  requestClose: () => void;
+};
 
+/** Everybody who has read a message, or anything after it. */
 export const EventReaders = as<'div', EventReadersProps>(
-  ({ className, roomId, item, focus, requestClose, ...props }, ref) => {
+  ({ roomId, item, focus, requestClose, className, ...props }, ref) => {
     const account = useAccount();
-
     return (
-      <Box
-        className={classNames(css.EventReaders, className)}
-        direction="Column"
-        {...props}
-        ref={ref}
-      >
-        <Header className={css.Header} variant="Surface" size="600">
+      <Box direction="Column" className={classNames(css.Window, className)} {...props} ref={ref}>
+        <Header variant="Surface" size="600" className={css.Head}>
           <Box grow="Yes">
             <Text size="H3">Seen by</Text>
           </Box>
-          <IconButton size="300" onClick={requestClose} aria-label="Close">
+          <IconButton size="300" aria-label="Close" onClick={requestClose}>
             <Icon src={Icons.Cross} />
           </IconButton>
         </Header>
         <Box grow="Yes">
           <Scroll visibility="Hover" hideTrack size="300">
-            {item.eventId ? (
-              <FollowedReaders roomId={roomId} eventId={item.eventId} focus={focus} />
-            ) : (
-              // A message still being sent has been read by its sender only.
-              <ReaderList roomId={roomId} readerIds={[account]} failed={false} />
-            )}
+            <Box direction="Column" className={css.Body}>
+              {item.eventId ? (
+                <Readers roomId={roomId} eventId={item.eventId} focus={focus} />
+              ) : (
+                // Nobody else can have it before it is sent.
+                <PeopleList roomId={roomId} userIds={[account]} />
+              )}
+            </Box>
           </Scroll>
         </Box>
       </Box>

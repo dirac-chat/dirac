@@ -239,6 +239,12 @@ export const SCREENS = [
     open: fromMessageMenu(OWN_MESSAGE, 'Read Receipts'),
   },
   {
+    name: 'message-reactions',
+    path: GENERAL,
+    sweep: true,
+    open: fromMessageMenu('Add your name beside the mornings you can take.', 'View Reactions'),
+  },
+  {
     name: 'message-source',
     path: GENERAL,
     settings: { developerTools: true },

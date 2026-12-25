@@ -371,6 +371,79 @@ await mainViewSuite((check) => {
     await tip('Ada Quill, Bram Tenfold, Cleo Marsh and 2 others').waitFor();
   });
 
+  check('the reactions of a message are gone through with the arrows', { at }, async (view) => {
+    const { page, over } = view;
+    const by = (key, ...who) => ({
+      key,
+      senders: who.map((userId) => ({ userId, ts: 0, pending: false })),
+    });
+    await view.world('patch', HARBOR, '$tides', {
+      reactions: [by('👍', BRAM, CLEO), by('🎉', ADA), by('later', DOV)],
+    });
+    await view.act(TIDES, 'View Reactions');
+    const tab = (name) => over.getByRole('tab', { name, exact: true, selected: true });
+    const panel = (name) => over.getByRole('tabpanel', { name, exact: true });
+    await tab('👍 2').focus();
+    const steps = [
+      ['ArrowRight', '🎉 1', 'Ada Quill'],
+      ['ArrowRight', '“later”, 1', 'Dov Ashby'],
+      ['ArrowRight', '👍 2', 'Bram Tenfold'],
+      ['ArrowLeft', '“later”, 1', 'Dov Ashby'],
+      ['Home', '👍 2', 'Cleo Marsh'],
+      ['End', '“later”, 1', 'Dov Ashby'],
+    ];
+    for (const [key, name, person] of steps) {
+      await page.keyboard.press(key);
+      await tab(name).waitFor();
+      assert.ok(
+        await tab(name).evaluate((one) => one === document.activeElement),
+        `${key}: ${name}`
+      );
+      await panel(name).getByRole('button', { name: person }).waitFor();
+    }
+    // The row is one stop of Tab.
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    assert.ok(await tab('“later”, 1').evaluate((one) => one === document.activeElement));
+  });
+
+  check('who has read a message is looked up in sight', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('withholdReaders');
+    await view.act(PIER, 'Read Receipts');
+    await view.over.getByText('Seen by', { exact: true }).waitFor();
+    await view.over.getByRole('img', { name: 'Checking who has read this message…' }).waitFor();
+  });
+
+  check(
+    'readers of an earlier message are not passed off as those of a new one',
+    { at },
+    async (view) => {
+      const { over } = view;
+      const missing = 'Could not find out who has read this message.';
+      const earlier =
+        'Couldn’t check who has read the latest message. This list is for an earlier message.';
+      await view.message(PIER).waitFor();
+      await view.world('patch', HARBOR, '$pier', { receipts: [{ userId: BRAM, ts: 0 }] });
+      await view.button('Show users following the conversation').click();
+      await over.getByText('Bram Tenfold').waitFor();
+      await view.world('withholdReaders', true);
+      await view.world('push', HARBOR, {
+        id: '$newest',
+        sender: DOV,
+        text: 'Newest words',
+        receipts: [{ userId: DOV, ts: 0 }],
+      });
+      await over.getByRole('status').filter({ hasText: earlier }).waitFor({ state: 'attached' });
+      await over.getByText('Bram Tenfold').waitFor();
+      await view.page.keyboard.press('Escape');
+      // Without an earlier list there is only that it cannot be known.
+      await view.act(TIDES, 'Read Receipts');
+      await over.getByText(missing).waitFor();
+      assert.equal(await over.getByText(earlier).count(), 0);
+    }
+  );
+
   // --- Below the messages ---------------------------------------------------
 
   check('several who type are named in the order they began', { at }, async (view) => {
@@ -441,6 +514,12 @@ await mainViewSuite((check) => {
         /** @type {any} */ (window).kept.every((/** @type {Element} */ one) => one.isConnected)
       )
     );
+    // Nor when the timeline starts again, and the message has another ID in it.
+    await view.world('patch', HARBOR, '$pier', { id: 'again', eventId: '$pier' });
+    await view.timeline.locator('[data-item-id="again"]').waitFor();
+    await view.page.waitForTimeout(200);
+    assert.deepEqual(await faces(), [ADA, CLEO, BRAM]);
+    await view.world('patch', HARBOR, 'again', { id: '$pier' });
     await read(ADA, BRAM);
     await eventually(faces, [ADA, BRAM]);
     assert.deepEqual(await view.composer.boundingBox(), composer);

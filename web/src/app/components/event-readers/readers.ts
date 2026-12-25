@@ -4,6 +4,8 @@ import { useAccount, useStreamStatus, useStreamValue } from '../../../backend/ho
 export type EventReadersState = {
   /** Everyone who has read the event or anything after it, the account included. */
   userIds: string[];
+  /** Nothing is known yet: `userIds` is empty for want of an answer. */
+  reading: boolean;
   /** The backend could not say, and has said nothing yet. */
   failed: boolean;
 };
@@ -21,5 +23,7 @@ export const useEventReaders = (
   const params = { roomId, eventId, focus };
   const userIds = useStreamValue('readers', params, account);
   const status = useStreamStatus('readers', params, account);
-  return { userIds: userIds ?? [], failed: userIds === undefined && status === 'ended' };
+  const unknown = userIds === undefined;
+  const ended = status === 'ended';
+  return { userIds: userIds ?? [], reading: unknown && !ended, failed: unknown && ended };
 };
