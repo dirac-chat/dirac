@@ -203,6 +203,8 @@ export function PasswordRegisterForm({
     );
   }, [registered, navigate, server, loginPath]);
 
+  /** The address the form was sent with, for the step that asks for one again. */
+  const [email, setEmail] = useState<string>();
   /** The form was sent with two passwords that are not the same. */
   const [passwordsDiffer, setPasswordsDiffer] = useState(false);
   // What was typed stays when another homeserver is picked.
@@ -234,13 +236,15 @@ export function PasswordRegisterForm({
       usernameInput.focus();
       return;
     }
+    const address = emailInput?.value.trim() || undefined;
+    setEmail(address);
     letGoOfFocus();
     submittingRef.current = true;
     register({
       username,
       password,
       token: tokenInput?.value.trim() || undefined,
-      email: emailInput?.value.trim() || undefined,
+      email: address,
       acceptedTerms: termsInput?.checked ? shownTerms : undefined,
     }).then(
       (result) => {
@@ -434,7 +438,7 @@ export function PasswordRegisterForm({
             data-busy={question.busy}
           >
             <Box style={{ padding: config.space.S400 }} direction="Column">
-              <UiaStep question={question} action="creates your account" />
+              <UiaStep question={question} action="creates your account" email={email} />
             </Box>
           </Dialog>
         </UiaQuestionOverlay>
