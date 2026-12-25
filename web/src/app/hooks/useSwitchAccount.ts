@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import type { BackendError } from '../../backend/client';
 import type { AccountSummary, RoomSummary, Session } from '../../backend/protocol.gen';
 import type { KeyedStore, StreamStatus, StreamStore, ValueStore } from '../../backend/replica';
 import { useAppBackend } from '../components/BackendLoader';
@@ -111,9 +112,15 @@ const orderStores = ({ replica }: AppBackend, { account, signIn }: AccountSummar
 /**
  * Whether an account's rooms are on hand: also while their stream, which
  * ended with an error, opens again. What it brought before is still held.
+ * Not once the account itself ended it (`cancelled`), as when its cache is
+ * cleared: the rooms held are then those from before.
  */
-export const roomsOnHand = (status: StreamStatus, count: number): boolean =>
-  status === 'ready' || (status !== 'loading' && count > 0);
+export const roomsOnHand = (
+  status: StreamStatus,
+  count: number,
+  error: BackendError | undefined
+): boolean =>
+  status === 'ready' || (status !== 'loading' && count > 0 && error?.code !== 'cancelled');
 
 /** Whether the client of an account has what it waits for before it shows anything. */
 const clientKnown = (
@@ -125,7 +132,7 @@ const clientKnown = (
   const value = session.get();
   return (
     !!value?.homeserver &&
-    roomsOnHand(rooms.status, rooms.size) &&
+    roomsOnHand(rooms.status, rooms.size, rooms.error) &&
     spaces.status !== 'loading' &&
     order.every((store) => store.status !== 'loading') &&
     (value.roomListLoaded || rooms.size > 0)

@@ -343,6 +343,26 @@ mainViewSuite((check) => {
     await opened(view, 'Trail Notes');
   });
 
+  check('back to an account whose cache is being cleared', backToWren, async (view) => {
+    const { page } = view;
+    await wasInWren(view);
+    await watchForSplash(view);
+    await view.world('secondRooms', 'cleared');
+    await view.world('setAccountPhase', '@wren:example.org', 'restoring');
+    await page.waitForTimeout(700);
+    await page.evaluate(() => window.history.go(-2));
+    await page.waitForTimeout(300);
+    // It runs again, and its rooms are not known yet: those from before are none.
+    await view.world('setAccountPhase', '@wren:example.org', 'ready');
+    await page.waitForTimeout(500);
+    await inAccount(view, '@robin:example.org');
+    await opened(view, 'Attic');
+    await view.world('secondRooms', 'told');
+    await inAccount(view, '@wren:example.org');
+    await opened(view, 'Attic');
+    assert.equal(await splashes(view), 0, 'no loading screen');
+  });
+
   check('back to an account whose rooms are not there yet', backToWren, async (view) => {
     const { page } = view;
     await wasInWren(view);

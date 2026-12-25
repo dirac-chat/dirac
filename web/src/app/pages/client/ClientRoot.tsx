@@ -51,6 +51,7 @@ import {
   useStreamItem,
   useStreamItems,
   useStreamSize,
+  useStreamError,
   useStreamStatus,
   useStreamValue,
   useReplica,
@@ -643,6 +644,7 @@ function ClientSession({ children }: { children: ReactNode }) {
   // list below reads a replica that is already there.
   const roomsStatus = useStreamStatus('rooms', {}, account);
   const roomCount = useStreamSize('rooms', {}, account);
+  const roomsError = useStreamError('rooms', {}, account);
 
   // A room list from an earlier run is shown at once. On a first login there
   // is nothing to show until the first sync response has been applied. Where
@@ -657,7 +659,8 @@ function ClientSession({ children }: { children: ReactNode }) {
   const settingsAwaited = useFirstViewWaits(account, firstLogin && !loading);
   // Once shown, the client stays mounted while the account starts again.
   const [ran, setRan] = useState(false);
-  const shows = !waiting && roomsOnHand(roomsStatus, roomCount) && !(firstLogin && settingsAwaited);
+  const shows =
+    !waiting && roomsOnHand(roomsStatus, roomCount, roomsError) && !(firstLogin && settingsAwaited);
   if (!ran && phase === 'ready' && shows && mediaClient) setRan(true);
   // After that, only the account starting again (a cache clear, a takeover:
   // the user's own acts) covers the client, until its rooms are back. A rooms

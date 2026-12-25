@@ -2226,9 +2226,10 @@ export class World {
 
   /**
    * What the second account hears of its rooms, apart from the first one's:
-   * nothing (`held`), them, or that they cannot be had now (`lost`).
+   * nothing (`held`), them, or that they cannot be had now (`lost`); `cleared`
+   * ends them as a clear of its cache does, and nothing more is heard.
    */
-  secondRooms(how: 'held' | 'told' | 'lost') {
+  secondRooms(how: 'held' | 'told' | 'lost' | 'cleared') {
     const { backend } = this;
     this.otherRooms ??= backend.keyed(
       'rooms',
@@ -2237,9 +2238,10 @@ export class World {
       ALSO_ME
     );
     this.otherRooms.refusal = how === 'lost' ? backendError('internal', 'Not now') : undefined;
-    if (how === 'held') this.otherRooms.wait();
+    if (how === 'held' || how === 'cleared') this.otherRooms.wait();
     if (how === 'told') this.otherRooms.resume();
     if (how === 'lost') this.otherRooms.end({ code: 'internal', message: 'Not now' });
+    if (how === 'cleared') this.otherRooms.end({ code: 'cancelled', message: 'Starting again' });
   }
 
   /** Keeps the answers to a command back until `release`. */
