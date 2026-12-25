@@ -52,6 +52,7 @@ mod notifications;
 mod people;
 mod pins;
 mod placement;
+mod power;
 #[cfg(not(target_family = "wasm"))]
 mod prefetch;
 #[cfg(not(target_family = "wasm"))]

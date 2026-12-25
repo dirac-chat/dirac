@@ -48,6 +48,7 @@ export type Rights = {
   /** Also takes an invitation back. */
   kick: boolean;
   ban: boolean;
+  /** Taking a ban back also puts the person out of the room, as kicking does. */
   unban: boolean;
   /** Give the person another role. */
   role: boolean;
@@ -66,7 +67,7 @@ export const rightsOver = (person: {
     invite: !own && can.invite,
     kick: can.kick && above,
     ban: can.ban && above,
-    unban: !own && can.ban,
+    unban: can.ban && can.kick && above,
     role: can.levels && theirPower !== Infinity && (own || above),
   };
 };

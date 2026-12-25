@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 import { RoomDetails } from '../../../backend/protocol.gen';
 import { IPowerLevels } from '../../hooks/usePowerLevels';
-import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
+import { levelsOf, usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 
 /** The room a user's profile is shown for. */
 const ProfileRoomContext = createContext<string | null>(null);
@@ -14,8 +14,6 @@ export const useProfileRoomId = (): string => {
   return roomId;
 };
 
-const NO_POWER_LEVELS: IPowerLevels = {};
-
 export type ProfileRoom = {
   roomId: string;
   details: RoomDetails | undefined;
@@ -27,7 +25,7 @@ export type ProfileRoom = {
 export const useProfileRoom = (): ProfileRoom => {
   const roomId = useProfileRoomId();
   const details = useRoomDetails(roomId);
-  const powerLevels = (details?.powerLevels as IPowerLevels | undefined) ?? NO_POWER_LEVELS;
+  const powerLevels = levelsOf(details);
   const creators = usePrivilegedCreators(details);
   return { roomId, details, powerLevels, creators };
 };
