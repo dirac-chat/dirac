@@ -51,7 +51,9 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
     command('room.getState', { roomId, type: 'm.room.create', stateKey: '' })
       .then(([create]) => {
         const sent = (create as { origin_server_ts?: unknown } | undefined)?.origin_server_ts;
-        if (alive() && typeof sent === 'number') setCreateTs(sent);
+        // Whoever made the room wrote it: a time no clock has had is none.
+        if (!alive() || typeof sent !== 'number' || !Number.isFinite(sent)) return;
+        setCreateTs(Math.min(Math.max(0, sent), Date.now()));
       })
       .catch(() => undefined);
   }, [command, roomId, alive]);
@@ -98,6 +100,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   );
 
   const handleSubmit = () => {
+    if (timestampState.status === AsyncStatus.Loading) return;
     // The dialog shows the time to the minute: it means the minute's start.
     timestampToEvent(Math.max(createTs, ts - (ts % 60_000)))
       .then((eventId) => {
