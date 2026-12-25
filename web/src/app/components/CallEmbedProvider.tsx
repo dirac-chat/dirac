@@ -28,6 +28,7 @@ import { CallRetry } from '../plugins/call/CallRetry';
 import { useAccount, useBackend, useStreamItem } from '../../backend/hooks';
 import { nextAttemptParams, startRefusal } from '../plugins/call/startParams';
 import { ThemeKind, useTheme } from '../hooks/useTheme';
+import { useOngoingCall } from '../hooks/useOngoingCall';
 import { useRoomSummary } from '../hooks/useRooms';
 import { ReadFailuresContext } from '../features/room/NoticeToasts';
 import { ReplacedInCall } from '../features/replaced-identity';
@@ -248,6 +249,8 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
       }),
     [callEmbed, tellTrouble]
   );
+
+  useOngoingCall(callEmbed, callError, callAttempt?.phase);
 
   // The Dirac server's call relay is out of reach from this device: the call
   // ends, is not retried, and the call view says why. Left properly once it

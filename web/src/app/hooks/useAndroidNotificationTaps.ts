@@ -1,12 +1,11 @@
 import { notifier } from '../host/ways';
 import { useEffect, useRef } from 'react';
+import { useSetAtom } from 'jotai';
+import { callChatAtom } from '../state/callEmbed';
 import { useSwitchAccount } from './useSwitchAccount';
 import { useOpenVerification } from './useOpenVerification';
 import { tapDestination } from '../state/notificationTap';
-import {
-  onNotificationTap,
-  takeNotificationTap,
-} from '../utils/androidNotifications';
+import { onNotificationTap, takeNotificationTap } from '../utils/androidNotifications';
 
 const failed = (error: unknown) => {
   // eslint-disable-next-line no-console
@@ -27,12 +26,15 @@ export const useAndroidNotificationTaps = (ready: boolean, active: string | unde
   const switchRef = useRef(switchAccount);
   switchRef.current = switchAccount;
   const openVerification = useOpenVerification(active);
+  const setCallChat = useSetAtom(callChatAtom);
 
   useEffect(() => {
     if (!ready || notifier() !== 'android') return undefined;
     const open = () => {
       takeNotificationTap().then((tap) => {
         if (!tap) return;
+        // The call itself, not the chat that lies over it on a phone.
+        if (tap.opens === 'call') setCallChat(false);
         const opened =
           tap.opens === 'verification'
             ? openVerification(tap.account)
@@ -53,5 +55,5 @@ export const useAndroidNotificationTaps = (ready: boolean, active: string | unde
       stop();
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [ready, openVerification]);
+  }, [ready, openVerification, setCallChat]);
 };

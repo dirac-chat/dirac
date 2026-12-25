@@ -3,8 +3,8 @@ import type { AccountDestination } from './accountSwitch';
 /** A tap on one of the Android app's notifications. */
 export type NotificationTap = {
   account: string;
-  /** A room's notification, the account's invitations, its verification request, or its group. */
-  opens: 'room' | 'invites' | 'verification' | 'account';
+  /** A room's notification, the call that goes on in a room, the account's invitations, its verification request, or its group. */
+  opens: 'room' | 'call' | 'invites' | 'verification' | 'account';
   roomId?: string;
   eventId?: string;
 };
@@ -21,5 +21,6 @@ export const notifiedPlace = (roomId: string, eventId: string | undefined): Acco
 export const tapDestination = (tap: NotificationTap): AccountDestination => {
   if (tap.opens === 'invites') return { kind: 'invites' };
   if (tap.opens === 'room' && tap.roomId) return notifiedPlace(tap.roomId, tap.eventId);
+  if (tap.opens === 'call' && tap.roomId) return { kind: 'room', roomId: tap.roomId };
   return { kind: 'home' };
 };

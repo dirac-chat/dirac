@@ -66,7 +66,7 @@ object DiracNotifications {
   const val EXTRA_EVENT_ID = "chat.dirac.extra.EVENT_ID"
   /** Which picture of its sender a shown message has ([mark]); none for the initial. */
   private const val EXTRA_PICTURE = "chat.dirac.extra.PICTURE"
-  /** `room`, `invites`, `verification` or `account`. */
+  /** `room`, `call` (the call in it), `invites`, `verification` or `account`. */
   const val EXTRA_OPENS = "chat.dirac.extra.OPENS"
   /** Which tap this is: one taken is not taken again (`TapsTaken`). */
   const val EXTRA_TAP_ID = "chat.dirac.extra.TAP_ID"
@@ -91,6 +91,9 @@ object DiracNotifications {
   /** The ID of the notification a foreground service shows while it fetches pushed messages. */
   const val ID_SERVICE = 5
   private const val ID_SIGN_IN = 6
+
+  /** The ID of the notification of the call that is going on, its foreground service's. */
+  const val ID_CALL = 7
 
   /** How many messages a room's notification keeps. */
   private const val KEEP_MESSAGES = 6
@@ -523,6 +526,56 @@ object DiracNotifications {
       .setShowWhen(false)
       .setContentIntent(open)
       .build()
+  }
+
+  /**
+   * The notification of the call the user is in (`startForeground(ID_CALL,
+   * ...)`, `tauri-plugin-call`), in Android's own style for a call: the room
+   * or person `name`, how long since `since` (null until it connected),
+   * `hangUp`, and `microphone`, which turns the microphone on or off. A tap
+   * returns to the call. It makes no sound: the channel's is for a call that
+   * comes in. A lock screen that hides what is private names the app only.
+   */
+  @JvmStatic
+  fun callNotification(
+    context: Context,
+    account: String,
+    room: String,
+    name: String,
+    muted: Boolean,
+    since: Long?,
+    hangUp: PendingIntent,
+    microphone: PendingIntent,
+  ): Notification {
+    ensureChannels(context)
+    val open = tap(context, "call|$account|$room", "call", account, room, null)
+    fun build(shown: String, public: Notification?) =
+      NotificationCompat.Builder(context, CHANNEL_CALLS)
+        .setSmallIcon(R.drawable.dirac_notification)
+        .setStyle(
+          NotificationCompat.CallStyle.forOngoingCall(
+            Person.Builder()
+              .setName(shown.ifBlank { room })
+              .setIcon(public?.let { NotificationArtwork.initial(context, account, name) })
+              .setImportant(true)
+              .build(),
+            hangUp,
+          )
+        )
+        .addAction(0, if (muted) "Unmute mic" else "Mute mic", microphone)
+        .setCategory(NotificationCompat.CATEGORY_CALL)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setVisibility(if (public == null) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
+        .setPublicVersion(public)
+        .setContentIntent(open)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setSilent(true)
+        .setShowWhen(since != null)
+        .apply { since?.let { setWhen(it).setUsesChronometer(true) } }
+        .build()
+    val app = context.applicationInfo.loadLabel(context.packageManager).toString()
+    return build(name, build(app, null))
   }
 
   private var pendingTap: Intent? = null

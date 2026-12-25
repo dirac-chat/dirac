@@ -2,6 +2,7 @@ import React, { MouseEventHandler, useCallback, useRef, useState } from 'react';
 import {
   Box,
   Button,
+  color,
   config,
   Icon,
   IconButton,
@@ -14,9 +15,14 @@ import {
   toRem,
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 import { SequenceCard } from '../../components/sequence-card';
 import * as css from './styles.css';
+import { Announced } from '../../components/Announced';
+import { CallOutputButton } from './CallOutputButton';
 import {
   ChatButton,
   ControlDivider,
@@ -51,6 +57,7 @@ export function CallControls({ callEmbed }: CallControlsProps) {
     useCallControlState(callEmbed.control);
 
   const [cords, setCords] = useState<RectCords>();
+  const [outputFailure, setOutputFailure] = useState<string>();
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setCords(evt.currentTarget.getBoundingClientRect());
@@ -81,9 +88,18 @@ export function CallControls({ callEmbed }: CallControlsProps) {
     <Box
       ref={controlRef}
       className={css.CallControlContainer}
+      direction="Column"
+      gap="200"
       justifyContent="Center"
       alignItems="Center"
     >
+      <Announced>
+        {outputFailure && (
+          <Text size="T300" align="Center" style={{ color: color.Warning.Main }}>
+            {outputFailure}
+          </Text>
+        )}
+      </Announced>
       <SequenceCard
         className={css.ControlCard}
         variant="SurfaceVariant"
@@ -109,6 +125,7 @@ export function CallControls({ callEmbed }: CallControlsProps) {
                 onToggle={() => callEmbed.control.toggleScreenshare()}
               />
             )}
+            <CallOutputButton onFailure={setOutputFailure} />
           </Box>
         </Box>
         {!compact && <ControlDivider />}
