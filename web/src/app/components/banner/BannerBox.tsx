@@ -258,7 +258,7 @@ function Box({ account, file, onClose }: BannerBoxProps) {
           Cancel
         </Act>
         {(picture || !problem) && (
-          <Act className={css.FootAct} tone="Primary" busy={busy} onClick={go}>
+          <Act className={css.FootAct} tone="Primary" busy={busy} disabled={!picture} onClick={go}>
             {problem ? 'Try again' : 'Save'}
           </Act>
         )}

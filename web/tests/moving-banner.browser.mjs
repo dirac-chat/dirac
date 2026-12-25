@@ -327,8 +327,6 @@ try {
         .click();
       await (await chooser).setFiles({ name: 'moving', mimeType, buffer });
       await box(view).waitFor();
-      // Opened, so that it can be cut.
-      await view.page.getByTestId('banner-stage').locator('> img').waitFor();
     };
     const save = (view) => box(view).getByRole('button', { name: 'Save', exact: true }).click();
     const lastUpload = (view) =>
@@ -344,6 +342,7 @@ try {
         // Twice as high as a banner: only a part of it fits.
         await choose(view, movingGif({ ...size, height: 60 }));
         const stage = page.getByTestId('banner-stage');
+        await stage.locator('> img').waitFor();
         const { x, y, width, height } = await stage.boundingBox();
         await page.mouse.move(x + width / 2, y + height / 2);
         await page.mouse.down();
@@ -371,6 +370,35 @@ try {
         await box(view).waitFor({ state: 'detached' });
         assert.ok(Buffer.from(await lastUpload(view)).equals(gif));
         await moves(view);
+      })
+    );
+
+    check(
+      'Save waits until the picture is open',
+      { at, start },
+      afresh(async (view) => {
+        const { page } = view;
+        await wears(view, 'none', ROBIN, 'Robin Vale');
+        await open(view, 'Robin Vale');
+        const opens = await page.evaluateHandle(() => {
+          const { decode } = HTMLImageElement.prototype;
+          let release;
+          const held = new Promise((resolve) => {
+            release = resolve;
+          });
+          HTMLImageElement.prototype.decode = async function decodeLater() {
+            await held;
+            return decode.call(this);
+          };
+          return () => release();
+        });
+        await choose(view, gif);
+        const button = box(view).getByRole('button', { name: 'Save', exact: true });
+        assert.equal(await button.isDisabled(), true);
+        await opens.evaluate((letGo) => letGo());
+        await button.click();
+        await box(view).waitFor({ state: 'detached' });
+        assert.ok(Buffer.from(await lastUpload(view)).equals(gif));
       })
     );
 
