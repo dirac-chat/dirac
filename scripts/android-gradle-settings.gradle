@@ -1,6 +1,32 @@
-// Applied after Tauri regenerates its plugin list, on every Gradle invocation.
-// Keep Cargo's shared cache untouched. Refresh local Android plugin copies so
-// source changes/deletions are reflected during Rust live reload as well.
+import java.security.MessageDigest
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
+
+// Applied after Tauri regenerates its plugin list, whenever Gradle configures
+// the build. Keep Cargo's shared cache untouched. Refresh local Android plugin
+// copies so source changes/deletions are reflected during Rust live reload as
+// well.
+
+// Gradle keeps the configured build (its configuration cache) and takes it
+// again, without this script, until something the script read has changed. It
+// does not see what is copied below, so it is given a digest of it, which it
+// works out anew each time: without it a build went on with old copies.
+abstract class PluginSources implements ValueSource<String, PluginSources.Parameters> {
+    interface Parameters extends ValueSourceParameters {
+        ConfigurableFileCollection getSources()
+    }
+
+    @Override
+    String obtain() {
+        def digest = MessageDigest.getInstance('SHA-256')
+        parameters.sources.files.sort { it.path }.each { file ->
+            digest.update("${file.path}\n${file.length()}\n".getBytes('UTF-8'))
+            digest.update(file.bytes)
+        }
+        digest.digest().encodeHex().toString()
+    }
+}
 def tauriDependencies = new File(settingsDir, 'app/tauri.build.gradle.kts').getText('UTF-8')
 // Tauri regenerates this dependency list before each Gradle invocation. Its
 // dependency calls are valid Groovy too; only the Kotlin line that names the
@@ -21,6 +47,12 @@ if (!dependencyScript.exists() || dependencyScript.getText('UTF-8') != tauriDepe
 }
 def generatedRoot = new File(settingsDir, 'dirac-plugins').canonicalFile
 def localPlugins = new File(settingsDir, '../../plugins').canonicalFile.toPath()
+def outputs = ['build/**', '.gradle/**', '.kotlin/**']
+providers.of(PluginSources) {
+    rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
+        parameters.sources.from(fileTree(descriptor.projectDir) { exclude(outputs) })
+    }
+}.get()
 def apiLint = '\nandroid { lint { fatal += "NewApi" } }\n'
 rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
     def source = descriptor.projectDir.canonicalFile
