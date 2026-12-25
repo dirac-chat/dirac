@@ -523,7 +523,7 @@ export class SignInWorld {
 
 export type SignInControl = Pick<
   SignInWorld,
-  'offer' | 'hold' | 'release' | 'refuse' | 'allow' | 'listed' | 'end' | 'signOnAs' | 'qr'
+  'offer' | 'hold' | 'release' | 'refuse' | 'allow' | 'listed' | 'end' | 'clean' | 'signOnAs' | 'qr'
 > & {
   /** What the pages asked the backend by a command, in order. */
   asked: (method: CommandName) => { params: JsonValue; account: string | undefined }[];
@@ -537,6 +537,7 @@ export const signInControlOf = (signIn: SignInWorld): SignInControl => ({
   allow: signIn.allow.bind(signIn),
   listed: signIn.listed.bind(signIn),
   end: signIn.end.bind(signIn),
+  clean: signIn.clean.bind(signIn),
   signOnAs: signIn.signOnAs.bind(signIn),
   qr: signIn.qr.bind(signIn),
   asked: (method) =>
