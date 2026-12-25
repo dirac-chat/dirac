@@ -2258,10 +2258,10 @@ const run = async () => {
     await setSwitch('notifyContent', false);
     const hidden = await newNotification(before);
     assert.equal(hidden.replacesId, beforeOff.id);
-    assert.equal(hidden.body, `New inbox notification from ${friendName}`);
+    assert.equal(hidden.body, `New message from ${friendName}`);
     before = daemon.notifications.length;
     await mentionMe('nobody reads this over a shoulder');
-    assert.equal((await newNotification(before)).body, `New inbox notification from ${friendName}`);
+    assert.equal((await newNotification(before)).body, `New message from ${friendName}`);
     await setSwitch('notifyContent', true);
 
     // A deleted message takes its notification along.

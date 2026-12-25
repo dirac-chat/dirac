@@ -808,7 +808,7 @@ const REFUSALS = [
     run: async (page) => {
       await menuOf(page, 'See you at the pier');
       await choose(page, 'Delete');
-      await page.getByText('This action is irreversible!').waitFor(PATIENCE);
+      await page.getByText('You can’t undo this.').waitFor(PATIENCE);
       await choose(page, 'Delete');
     },
   },

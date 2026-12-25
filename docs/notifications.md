@@ -134,7 +134,7 @@ A system notification or sound is delivered only when all of these hold:
 Details:
 
 - Encrypted events are evaluated after decryption.
-- The system notification shows the room's name as title and what the message says as body, after its sender's name unless the room is a direct chat. The backend writes the text once for every platform (`Notification.text`, `backend/core/src/account/notification_text.rs`): the message's own text, or its kind ("Sent an image", "Poll: …"). With "Show Message Content" (`showNotificationContent`, one setting for every platform, default on) off, the body is "New inbox notification from {sender}", and a notification on the screen loses its text at once.
+- The system notification shows the room's name as title and what the message says as body, after its sender's name unless the room is a direct chat. The backend writes the text once for every platform (`Notification.text`, `backend/core/src/account/notification_text.rs`): the message's own text, or its kind ("Sent an image", "Poll: …"). With "Show Message Content" (`showNotificationContent`, one setting for every platform, default on) off, the body is "New message from {sender}", and a notification on the screen loses its text at once.
 - A message whose key does not come within ten seconds is told as "Encrypted message", where an ordinary message of its room notifies. Once the key is here, the text takes that place silently in the same notification, if it is still shown; a key that comes after it was dismissed shows nothing on the desktop.
 - A deleted message's notification closes, and so does that of an edit of it.
 - A new notification replaces the previous one. Clicking it opens the room at the message, in the account it was for.

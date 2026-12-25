@@ -279,7 +279,7 @@ await mainViewSuite((define) => {
     await finger.open('Harbor Plans', PIER);
     await finger.hold(TIDES);
     await finger.pick('Delete');
-    await finger.sheet.getByText('This action is irreversible!').waitFor();
+    await finger.sheet.getByText('You can’t undo this.').waitFor();
     await finger.sheet.getByRole('textbox').fill('Wrong day');
     await finger.pick('Delete');
     await finger.gone();

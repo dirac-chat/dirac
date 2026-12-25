@@ -367,7 +367,7 @@ const run = async (context, page) => {
   await openNotificationSettings();
   assert.equal(await contentSwitch.getAttribute('aria-checked'), 'true', 'on from the start');
   await contentSwitch.click();
-  const generic = new RegExp(`^New inbox notification from .*${localpart(friend.userId)}`);
+  const generic = new RegExp(`^New message from .*${localpart(friend.userId)}`);
   await eventually(async () => generic.test((await shownFor(onScreen)).body), PATIENCE);
   const secret = await friend.send(chat, 'nobody reads this over a shoulder');
   assert.match((await shownFor(secret)).body, generic);

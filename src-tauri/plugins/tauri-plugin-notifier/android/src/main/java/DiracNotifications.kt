@@ -184,11 +184,11 @@ object DiracNotifications {
       channel(CHANNEL_ROOMS, "Rooms", NotificationManager.IMPORTANCE_DEFAULT,
         "Messages in rooms you set to notify", messageSound, notification),
       channel(CHANNEL_SILENT, "Silent messages", NotificationManager.IMPORTANCE_LOW,
-        "Messages your settings deliver without a sound", null, null),
+        "Messages delivered without sound", null, null),
       channel(CHANNEL_INVITATIONS, "Invitations", NotificationManager.IMPORTANCE_DEFAULT,
         "Invitations to rooms and chats", inviteSound, notification),
       channel(CHANNEL_SIGN_INS, "New sign-ins", NotificationManager.IMPORTANCE_HIGH,
-        "A new sign-in of yours asks this device to verify it", inviteSound, notification),
+        "Requests to verify new sign-ins to your account", inviteSound, notification),
       channel(CHANNEL_CALLS, "Calls", NotificationManager.IMPORTANCE_HIGH,
         "Incoming calls", RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), ringing),
       channel(CHANNEL_BACKGROUND, "Receiving messages", NotificationManager.IMPORTANCE_MIN,
@@ -915,7 +915,7 @@ object DiracNotifications {
     val notification = NotificationCompat.Builder(context, channel)
       .setSmallIcon(R.drawable.dirac_notification)
       .setContentTitle("Dirac")
-      .setContentText("Notifications work. New messages show up like this.")
+      .setContentText("Test notification received.")
       .setPriority(priority(channel))
       .setContentIntent(open)
       .setAutoCancel(true)

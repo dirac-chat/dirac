@@ -808,7 +808,7 @@ impl Output for Ios {
                 Shown::Test => (
                     "test".to_owned(),
                     String::new(),
-                    "Notifications work. New messages show up like this.".to_owned(),
+                    "Test notification received.".to_owned(),
                     None,
                 ),
             };

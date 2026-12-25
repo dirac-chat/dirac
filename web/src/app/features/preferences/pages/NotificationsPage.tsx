@@ -190,7 +190,11 @@ function LevelsSection({ who, accounts }: PageProps) {
       />
       {several && (
         <Row
-          title={alike ? 'All your accounts are set like this' : 'Set all your accounts like this'}
+          title={
+            alike
+              ? 'All accounts use these notification levels'
+              : 'Use these notification levels for all accounts'
+          }
         >
           {alike ? (
             <Icon src={Icons.Check} size="100" />

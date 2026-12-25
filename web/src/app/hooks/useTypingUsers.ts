@@ -6,7 +6,7 @@ const NOBODY: string[] = [];
 /**
  * The users the room shows typing, as the backend decides it, in an order
  * that lasts (newcomers last): those the homeserver names until a message of
- * theirs or "Drop Typing Status", then for a moment those it stopped naming.
+ * theirs or "Dismiss typing indicator", then for a moment those it stopped naming.
  * Nobody while the user hides activity, as in v1.9.3.
  */
 export const useTypingUsers = (roomId: string): string[] => {

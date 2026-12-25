@@ -19,6 +19,6 @@ export const notificationBody = (
   content: boolean
 ): string => {
   const name = senderName?.trim() ? senderName : getMxIdLocalPart(sender) ?? sender;
-  if (!content) return `New inbox notification from ${nameInWords(name)}`;
+  if (!content) return `New message from ${nameInWords(name)}`;
   return direct ? text : `${nameInWords(name)}: ${text}`;
 };

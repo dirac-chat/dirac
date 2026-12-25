@@ -67,13 +67,17 @@ fn message_body(notification: &Notification, direct: bool) -> String {
 /// The body while messages are not to show what they say.
 fn plain_message_body(notification: &Notification) -> String {
     format!(
-        "New inbox notification from {}",
+        "New message from {}",
         name_in_words(&sender_name(notification))
     )
 }
 
 fn invites_body(count: usize) -> String {
-    format!("You have {count} new invitation request.")
+    if count == 1 {
+        "You have a new invitation.".to_owned()
+    } else {
+        format!("You have {count} new invitations.")
+    }
 }
 
 /// A notification's picture: its pixels row by row, four bytes each.
@@ -318,6 +322,12 @@ mod tests {
     }
 
     #[test]
+    fn invitations_are_counted_when_there_are_several() {
+        assert_eq!(invites_body(1), "You have a new invitation.");
+        assert_eq!(invites_body(3), "You have 3 new invitations.");
+    }
+
+    #[test]
     fn a_message_s_says_what_it_says_after_its_sender_in_a_room() {
         let direct = says(&told("Boots on?", true), true);
         assert_eq!((&*direct.title, &*direct.body), ("Bo", "Boots on?"));
@@ -325,12 +335,12 @@ mod tests {
         assert_eq!((&*room.title, &*room.body), ("Trail crew", "Bo: Boots on?"));
         for direct in [true, false] {
             let off = says(&told("Boots on?", direct), false);
-            assert_eq!(off.body, "New inbox notification from Bo");
+            assert_eq!(off.body, "New message from Bo");
             assert_eq!(off.without_text(), None);
         }
         assert_eq!(
             room.without_text().unwrap().body,
-            "New inbox notification from Bo"
+            "New message from Bo"
         );
         let mut nameless = told("Boots on?", false);
         let Shown::Message { notification, .. } = &mut nameless else {

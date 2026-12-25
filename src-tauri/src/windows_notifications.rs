@@ -676,7 +676,7 @@ mod tests {
             event_id: Some(event_id.into()),
             title: title.into(),
             body: format!("Bo: boots on for {event_id}"),
-            plain: Some("New inbox notification from Bo".into()),
+            plain: Some("New message from Bo".into()),
             picture: None,
         }
     }
@@ -832,7 +832,7 @@ mod tests {
             settled().await;
             for key in [a(), room("!b")] {
                 let hidden = standing(&key).unwrap();
-                assert!(hidden.contains("New inbox notification from Bo"));
+                assert!(hidden.contains("New message from Bo"));
                 assert!(!hidden.contains("gaiters") && !hidden.contains("boots"));
             }
 

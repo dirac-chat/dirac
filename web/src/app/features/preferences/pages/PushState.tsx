@@ -36,10 +36,10 @@ export function PushState({ who, noPushService }: PushStateProps) {
   } else if (push.pusher === 'noToken') {
     // On an iPhone or iPad also while Apple's answer is on its way, or while
     // notifications are off for the account or for Dirac, which other rows say.
-    if (notifier() !== 'ios') note = 'This phone has no push service that Dirac can use.';
+    if (notifier() !== 'ios') note = 'Dirac hasn’t connected to a push service on this device.';
     else if (noPushService) note = NO_APPLE_PUSH;
   } else if (push.lastPushAt) {
-    note = `Last one: ${timeDateAndTime(push.lastPushAt, dateFormat, hour24Clock, zone)}`;
+    note = `Last push received ${timeDateAndTime(push.lastPushAt, dateFormat, hour24Clock, zone)}`;
   }
   return (
     <Row

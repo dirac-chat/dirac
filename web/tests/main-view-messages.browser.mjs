@@ -478,9 +478,9 @@ await mainViewSuite((check) => {
   check('a message is deleted once it is confirmed, with its reason', { at }, async (view) => {
     const { page, over } = view;
     await view.act(PIER, 'Delete');
-    await over.getByText('This action is irreversible!').waitFor();
+    await over.getByText('You can’t undo this.').waitFor();
     await page.keyboard.press('Escape');
-    await over.getByText('This action is irreversible!').waitFor({ state: 'detached' });
+    await over.getByText('You can’t undo this.').waitFor({ state: 'detached' });
     assert.deepEqual(await view.asked('timeline.redact'), []);
 
     await view.world('refuse', 'timeline.redact');

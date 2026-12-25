@@ -651,7 +651,7 @@ mod tests {
             event_id: Some("$1".into()),
             title: title.into(),
             body: "Bo: Boots on?".into(),
-            plain: Some("New inbox notification from Bo".into()),
+            plain: Some("New message from Bo".into()),
             picture: Some(Arc::new(tile(FIRST))),
         };
         let settled = || tokio::time::sleep(Duration::from_secs(1));
@@ -717,7 +717,7 @@ mod tests {
                 for room in ["!a", "!b"] {
                     assert_eq!(
                         body_of(&key(room)).await.unwrap(),
-                        "New inbox notification from Bo"
+                        "New message from Bo"
                     );
                     let shown = shown_for(&key(room)).await.unwrap();
                     assert!(shown.1.ends_with(".png"), "no picture: {shown:?}");
