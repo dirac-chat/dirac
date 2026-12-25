@@ -1523,6 +1523,8 @@ export function RoomTimeline({
   // rendered, and what asked for older events meanwhile was not heard.
   const [positioned, setPositioned] = useState(false);
   const placedLinkRef = useRef<string>(undefined);
+  /** Where an update's reload found the message, until it is there again. */
+  const carriedTopRef = useRef<{ eventId: string; top: number }>(undefined);
   const eventAnchorRef = useRef<{ id: string; scrollTop: number } & RowPlace>(undefined);
   // The message a jump went to, highlighted for a moment. Each jump is a new
   // value, so that its highlight lasts its own full time.
@@ -2147,7 +2149,10 @@ export function RoomTimeline({
 
     const box = element.getBoundingClientRect();
     // Where an update's reload found the user reading: the same place, unmarked.
-    const carriedTop = exact ? takeCarriedPosition(account, roomId, linkedId) : undefined;
+    const taken = exact ? takeCarriedPosition(account, roomId, linkedId) : undefined;
+    if (taken !== undefined) carriedTopRef.current = { eventId: linkedId, top: taken };
+    const carried = revealJump ? undefined : carriedTopRef.current;
+    const carriedTop = exact && carried?.eventId === linkedId ? carried.top : undefined;
     if (carriedTop !== undefined) exact = false;
     let top = exact ? Math.max(0, (viewport.height - box.height) / 2) : 0;
     // Partly above the view, as the user left it, or within it.
@@ -2169,8 +2174,15 @@ export function RoomTimeline({
       pinToBottom(scroll);
     }
     setHighlight(exact ? { id, until: performance.now() + JUMP_HIGHLIGHT_MS } : undefined);
+    // The message can come before those around it, and cannot be scrolled to its
+    // place then: it goes there with them, unless the user scrolls first.
+    const waits =
+      carriedTop !== undefined &&
+      !live &&
+      !items.some((entry) => entry.kind === 'event' && entry.eventId !== linkedId);
+    if (!waits) carriedTopRef.current = undefined;
     if (revealJump) setReveal(undefined);
-    else placedLinkRef.current = linkedId;
+    else if (!waits) placedLinkRef.current = linkedId;
     recordAnchor();
     return true;
   }, [
@@ -2178,6 +2190,7 @@ export function RoomTimeline({
     linkedId,
     linkedJump,
     linkedRow,
+    items,
     allRows,
     live,
     atMountedEnd,

@@ -250,6 +250,7 @@ function SpaceList({ space }: { space: RoomSummary }) {
           {space.joinRule !== JoinRule.Public && <Icon src={Icons.Lock} size="50" />}
         </div>
         <NavMenuButton
+          key={spaceId}
           label="Space options"
           icon={Icons.VerticalDots}
           width={160}
@@ -285,7 +286,7 @@ function SpaceList({ space }: { space: RoomSummary }) {
   );
 }
 
-/** The list of the space that is open. Each space's starts at its top. */
+/** The list of the space that is open: one list, whichever space that is. */
 export function Space() {
   const spaceId = useSpaceId();
   const space = useRoomSummary(spaceId);
@@ -294,5 +295,5 @@ export function Space() {
   // Left just now: the room that is open is on its way to another list. On a
   // phone, where a page always lies over one, that is Home's until then.
   if (space?.membership !== 'joined') return phone ? <Home /> : null;
-  return <SpaceList key={spaceId} space={space} />;
+  return <SpaceList space={space} />;
 }

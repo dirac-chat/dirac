@@ -1,4 +1,4 @@
-import React, { ReactNode, useCallback, useMemo, useRef } from 'react';
+import React, { ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { NavCategory, NavCategoryHeader } from '../../components/nav';
@@ -121,6 +121,10 @@ export function RoomList({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const sectionsRef = useRef<HTMLDivElement>(null);
+  // Another list begins at its top, in the same place on the page.
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [listId]);
   const [origin] = useListOrigins(scrollRef, [sectionsRef]);
   // The rows are as large as the page's text, and each starts on a whole pixel.
   const [zoom] = useSetting('zoom');
@@ -155,7 +159,7 @@ export function RoomList({
 
   return (
     <PageNavContent scrollRef={scrollRef} data-testid={testId}>
-      <div className={css.Sections}>
+      <div key={listId} className={css.Sections}>
         {children}
         {empty}
         <PinnedRoomsCategory
