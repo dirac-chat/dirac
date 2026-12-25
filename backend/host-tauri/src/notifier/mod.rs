@@ -1055,6 +1055,9 @@ struct State {
     accounts: HashMap<String, AccountKnown>,
     /// The slot of every account the accounts stream named, ready or not.
     slots: HashMap<String, String>,
+    /// Those of them that are signed in: not a login still to be made, nor
+    /// an account being signed out.
+    signed_in: HashSet<String>,
     subs: HashMap<u32, Sub>,
     next_sub: u32,
     next_req: u32,
@@ -1762,6 +1765,7 @@ impl Notifier {
         // On a snapshot: the accounts that stay signed in. Whatever else
         // shows goes, also what an account removed while the notifier did
         // not run left (Android).
+        let snapshot = data.is_some();
         let signed_in: Option<Vec<String>> = data.as_ref().map(|data| {
             serde_json::from_value::<Vec<AccountSummary>>(data.clone())
                 .unwrap_or_default()
@@ -1775,6 +1779,9 @@ impl Notifier {
         // went while the notifier did not run.
         {
             let mut state = self.state.lock().unwrap();
+            if snapshot {
+                state.signed_in.clear();
+            }
             let mut changed = staying
                 .as_ref()
                 .is_some_and(|staying| state.ledger.keep_only(staying));
@@ -1791,6 +1798,13 @@ impl Notifier {
                     Some(now) => state.slots.insert(account.clone(), now.slot.clone()),
                     None => state.slots.remove(account),
                 };
+                // Before its login an account goes by `pending:<slot>`.
+                let there = now.as_ref().is_some_and(|now| !now.leaving);
+                if there && !account.starts_with("pending:") {
+                    state.signed_in.insert(account.clone());
+                } else {
+                    state.signed_in.remove(account);
+                }
             }
             if changed {
                 self.save_ledger(&state);
@@ -1806,7 +1820,7 @@ impl Notifier {
             }
         }
         self.show_count();
-        let any = !self.state.lock().unwrap().slots.is_empty();
+        let any = !self.state.lock().unwrap().signed_in.is_empty();
         self.output.signed_in(any);
         if self.trigger == Trigger::Native
             && let Some(accounts) = signed_in

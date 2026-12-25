@@ -532,6 +532,8 @@ struct Recorder {
     closes_fail: std::sync::atomic::AtomicBool,
     /// How many times what messages say was taken out.
     texts_hidden: std::sync::atomic::AtomicUsize,
+    /// Whether an account was said to be signed in, each time.
+    signed_in: Mutex<Vec<bool>>,
     /// How many of the next text removals Android does not take.
     hides_refused: std::sync::atomic::AtomicUsize,
     /// The system shows pushes by itself, as iOS does.
@@ -590,6 +592,10 @@ impl Output for Recorder {
                 Ok(())
             }
         })
+    }
+
+    fn signed_in(&self, any: bool) {
+        self.signed_in.lock().unwrap().push(any);
     }
 
     fn in_front(&self) -> bool {
@@ -959,6 +965,35 @@ fn an_account_removed_while_the_app_did_not_run_leaves_nothing_behind() {
     assert!(on_disk.get(&slot(BO), "$2", now_ms()).is_none());
     assert!(on_disk.get("a-signed-out-slot", "$3", now_ms()).is_none());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_blank_login_and_an_account_on_its_way_out_are_not_signed_in() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    let blank = || account_in("pending:slot2", "pending", "slot2", "none");
+    let leaving = || {
+        let mut leaving = account(ANA, "ready");
+        leaving["cleaning"] = json!({"removing": false, "running": true});
+        leaving
+    };
+    let said = || recorder.signed_in.lock().unwrap().last().copied();
+    tauri::async_runtime::block_on(async {
+        let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+        for (accounts, any) in [
+            (json!([blank()]), false),
+            (json!([account(ANA, "restoring"), blank()]), true),
+            (json!([leaving(), blank()]), false),
+            (json!([account(ANA, "ready"), account(BO, "ready")]), true),
+            (json!([leaving(), account(BO, "ready")]), true),
+            (json!([blank()]), false),
+            (json!([]), false),
+        ] {
+            let what = accounts.to_string();
+            notifier.take_in(snap(id, accounts)).await;
+            assert_eq!(said(), Some(any), "{what}");
+        }
+    });
 }
 
 #[test]
