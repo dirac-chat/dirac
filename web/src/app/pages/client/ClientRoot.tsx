@@ -74,7 +74,12 @@ import {
   subscribePendingSwitch,
   switchedOwner,
 } from '../../state/accountSwitch';
-import { useSwitchAccount, useWarmAccounts } from '../../hooks/useSwitchAccount';
+import {
+  roomsOnHand,
+  showsAtOnce,
+  useSwitchAccount,
+  useWarmAccounts,
+} from '../../hooks/useSwitchAccount';
 import { notifiedPlace } from '../../state/notificationTap';
 import { removeAccount } from '../../utils/accountRemoval';
 import {
@@ -644,14 +649,15 @@ function ClientSession({ children }: { children: ReactNode }) {
   // the rooms stand is read with them, so none moves once it is shown.
   const listsKnown = useListsKnown(account);
   const noList = session !== undefined && !session.roomListLoaded && roomCount === 0;
-  const loading = !session || roomsStatus !== 'ready' || !listsKnown || noList;
+  const waiting = !session || !listsKnown || noList;
+  const loading = waiting || roomsStatus !== 'ready';
   // That view shows with the settings the account keeps.
   const [firstLogin, setFirstLogin] = useState(false);
   if (!firstLogin && noList) setFirstLogin(true);
   const settingsAwaited = useFirstViewWaits(account, firstLogin && !loading);
   // Once shown, the client stays mounted while the account starts again.
   const [ran, setRan] = useState(false);
-  const shows = !loading && !(firstLogin && settingsAwaited);
+  const shows = !waiting && roomsOnHand(roomsStatus, roomCount) && !(firstLogin && settingsAwaited);
   if (!ran && phase === 'ready' && shows && mediaClient) setRan(true);
   // After that, only the account starting again (a cache clear, a takeover:
   // the user's own acts) covers the client, until its rooms are back. A rooms
@@ -830,7 +836,10 @@ const useHoldOnForeignPop = (shown: string | undefined) => {
   }, []);
 };
 
-/** Keeps the current route mounted while a history entry's account starts. */
+/**
+ * Keeps the current route mounted while a history entry's account starts, or
+ * what its client waits for is not known yet, as right after the page loaded.
+ */
 const useUnavailableAccountHistory = (backend: AppBackend, shown: string | undefined) => {
   const switchTo = useSwitchAccount();
   const target = useRef<(EntryOwner & { key: string }) | undefined>(undefined);
@@ -841,7 +850,7 @@ const useUnavailableAccountHistory = (backend: AppBackend, shown: string | undef
         const owner = switchedOwner(nextLocation.state) ?? historyOwner(nextLocation.key);
         if (!owner || owner.account === shown) return false;
         const summary = backend.accounts.get(owner.account);
-        if (!summary || showableAccount(summary)) return false;
+        if (!summary || (showableAccount(summary) && showsAtOnce(backend, summary))) return false;
         if (
           owner.signIn !== undefined &&
           owner.signIn !== summary.signIn &&

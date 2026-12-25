@@ -338,6 +338,8 @@ export class World {
   private readonly unknownUsers = new Map<string, () => void>();
 
   /** Commands whose answers wait for the suite. */
+  private otherRooms: KeyedFixture<'rooms'> | undefined;
+
   private readonly held = new Map<string, Deferred<void>>();
 
   /** Rooms whose details wait for the suite. */
@@ -2222,6 +2224,24 @@ export class World {
     if (one) accounts?.upsert({ ...one, phase });
   }
 
+  /**
+   * What the second account hears of its rooms, apart from the first one's:
+   * nothing (`held`), them, or that they cannot be had now (`lost`).
+   */
+  secondRooms(how: 'held' | 'told' | 'lost') {
+    const { backend } = this;
+    this.otherRooms ??= backend.keyed(
+      'rooms',
+      {},
+      backend.fixture('rooms', {})?.all() ?? [],
+      ALSO_ME
+    );
+    this.otherRooms.refusal = how === 'lost' ? backendError('internal', 'Not now') : undefined;
+    if (how === 'held') this.otherRooms.wait();
+    if (how === 'told') this.otherRooms.resume();
+    if (how === 'lost') this.otherRooms.end({ code: 'internal', message: 'Not now' });
+  }
+
   /** Keeps the answers to a command back until `release`. */
   hold(method: CommandName) {
     this.held.set(method, deferred<void>());
@@ -2460,6 +2480,7 @@ export type WorldControl = Pick<
   | 'lookUp'
   | 'preview'
   | 'setAccountPhase'
+  | 'secondRooms'
   | 'hold'
   | 'release'
   | 'delayRows'
@@ -2547,6 +2568,7 @@ export const controlOf = (world: World): WorldControl => ({
   lookUp: world.lookUp.bind(world),
   preview: world.preview.bind(world),
   setAccountPhase: world.setAccountPhase.bind(world),
+  secondRooms: world.secondRooms.bind(world),
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   delayRows: world.delayRows.bind(world),

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { AccountSummary } from '../../backend/protocol.gen';
-import type { StreamStore } from '../../backend/replica';
+import type { AccountSummary, RoomSummary, Session } from '../../backend/protocol.gen';
+import type { KeyedStore, StreamStatus, StreamStore, ValueStore } from '../../backend/replica';
 import { useAppBackend } from '../components/BackendLoader';
 import { AppBackend, accountOpening, pickActiveAccount, showableAccount } from '../state/backend';
 import { chooseRoom } from '../state/leftRoom';
@@ -107,6 +107,36 @@ const orderStores = ({ replica }: AppBackend, { account, signIn }: AccountSummar
   [AccountDataEvent.CinnySpaces, AccountDataEvent.DiracPinnedRooms].map((type) =>
     replica.store('accountData', { type }, account, signIn)
   );
+
+/**
+ * Whether an account's rooms are on hand: also while their stream, which
+ * ended with an error, opens again. What it brought before is still held.
+ */
+export const roomsOnHand = (status: StreamStatus, count: number): boolean =>
+  status === 'ready' || (status !== 'loading' && count > 0);
+
+/** Whether the client of an account has what it waits for before it shows anything. */
+const clientKnown = (
+  session: ValueStore<Session>,
+  rooms: KeyedStore<RoomSummary>,
+  spaces: StreamStore,
+  order: readonly StreamStore[]
+): boolean => {
+  const value = session.get();
+  return (
+    !!value?.homeserver &&
+    roomsOnHand(rooms.status, rooms.size) &&
+    spaces.status !== 'loading' &&
+    order.every((store) => store.status !== 'loading') &&
+    (value.roomListLoaded || rooms.size > 0)
+  );
+};
+
+/** Whether the client of an account shows at once, with no loading screen before it. */
+export const showsAtOnce = (backend: AppBackend, summary: AccountSummary): boolean => {
+  const { session, rooms, spaces } = railStores(backend, summary);
+  return clientKnown(session, rooms, spaces, orderStores(backend, summary));
+};
 
 type Wait = 'ready' | 'invalid' | 'timeout' | 'aborted';
 
@@ -341,16 +371,7 @@ export const useSwitchAccount = () => {
         held.forEach((store) => backend.replica.retain(store));
         const { session, rooms, spaces } = rail;
         const ready = switching
-          ? () => {
-              const value = session.get();
-              return (
-                !!value?.homeserver &&
-                rooms.status === 'ready' &&
-                spaces.status !== 'loading' &&
-                order.every((store) => store.status !== 'loading') &&
-                (value.roomListLoaded || rooms.all().length > 0)
-              );
-            }
+          ? () => clientKnown(session, rooms, spaces, order)
           : () => rooms.status !== 'loading' && spaces.status !== 'loading';
         const stillShowable = () => {
           const now = sameAccount();
