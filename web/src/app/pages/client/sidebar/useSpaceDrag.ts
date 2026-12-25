@@ -65,7 +65,11 @@ export const useSpaceDrag = (
     if (!stack || !scroller) return undefined;
     /** Only what lies under the pointer is meant, not what is nearest to it. */
     const aim = (source: string, { clientX, clientY }: Point): Drop | undefined => {
-      const place = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(PLACES);
+      // The library keeps an element of its own under the pointer where that came in.
+      const under = document
+        .elementsFromPoint(clientX, clientY)
+        .find((element) => !element.hasAttribute('data-pdnd-honey-pot'));
+      const place = under?.closest<HTMLElement>(PLACES);
       const target = place?.dataset.touchKey;
       if (!target || !stack.contains(place)) return undefined;
       const allowed = latest.current.kinds(target, source);

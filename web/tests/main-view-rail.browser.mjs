@@ -253,6 +253,29 @@ await mainViewSuite((check) => {
   });
 
   check(
+    'a space let go right where the pointer came onto a tile',
+    { world: grove },
+    async (view) => {
+      const { mouse } = view.page;
+      await eventually(
+        async () => (await listedTiles(view)).slice(0, 3),
+        ['Alder', 'Birch', 'Cedar']
+      );
+      const from = await middle(tile(view, 'Cedar'));
+      const { x, y } = await tile(view, 'Alder').boundingBox();
+      await mouse.move(from.x, from.y);
+      await mouse.down();
+      await mouse.move(x + 16, y + 1);
+      await view.page.waitForTimeout(60);
+      await mouse.up();
+      await eventually(
+        async () => (await listedTiles(view)).slice(0, 3),
+        ['Cedar', 'Alder', 'Birch']
+      );
+    }
+  );
+
+  check(
     'the keyboard alone moves tiles, opens them and their menus',
     { world: grove },
     async (view) => {
