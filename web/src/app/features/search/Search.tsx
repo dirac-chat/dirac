@@ -398,7 +398,7 @@ export function SearchContent({
   };
   const onKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
     // These keys belong to an input method while it composes.
-    if (evt.nativeEvent.isComposing) return;
+    if (evt.nativeEvent.isComposing || evt.keyCode === 229) return;
     const move =
       (isKeyHotkey('arrowdown', evt) && next) || (isKeyHotkey('arrowup', evt) && previous);
     if (move) {
