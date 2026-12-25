@@ -5,10 +5,10 @@ import { PickerColumn } from './PickerColumn';
 import {
   hour12to24,
   hour24to12,
-  hoursToMs,
   inSameDay,
   inZone,
   minutesToMs,
+  zonedWallTime,
 } from '../../utils/time';
 import { useSetting, useTimeZone } from '../../state/preferences';
 
@@ -34,26 +34,19 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
       onChange(Math.min(Math.max(min, newValue), max));
     };
 
-    const handleHour = (hour: number) => {
-      const seconds = hoursToMs(hour24Clock ? hour : hour12to24(hour, selectedPM));
-      const lastSeconds = hoursToMs(hour24);
-      const newValue = value + (seconds - lastSeconds);
-      handleSubmit(newValue);
+    // The day stays as it is, also one on which the zone changes its clock.
+    const handleClock = (hour: number, minute: number) => {
+      const day = inZone(value, zone);
+      const time = zonedWallTime(zone, day.year(), day.month() + 1, day.date(), hour, minute);
+      handleSubmit(time + (value % minutesToMs(1)));
     };
 
-    const handleMinute = (minute: number) => {
-      const seconds = minutesToMs(minute);
-      const lastSeconds = minutesToMs(selectedMinute);
-      const newValue = value + (seconds - lastSeconds);
-      handleSubmit(newValue);
-    };
-
-    const handlePeriod = (pm: boolean) => {
-      const seconds = hoursToMs(hour12to24(selectedHour, pm));
-      const lastSeconds = hoursToMs(hour24);
-      const newValue = value + (seconds - lastSeconds);
-      handleSubmit(newValue);
-    };
+    const handleHour = (hour: number) =>
+      handleClock(hour24Clock ? hour : hour12to24(hour, selectedPM), selectedMinute);
+    // Within the hour, also in one that the clock shows twice.
+    const handleMinute = (minute: number) =>
+      handleSubmit(value + minutesToMs(minute - selectedMinute));
+    const handlePeriod = (pm: boolean) => handleClock(hour12to24(selectedHour, pm), selectedMinute);
 
     const minHour24 = inZone(min, zone).hour();
     const maxHour24 = inZone(max, zone).hour();

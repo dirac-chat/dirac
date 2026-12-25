@@ -302,6 +302,7 @@ export function Room({ scope }: { scope: 'home' | 'space' }) {
     if (!roomIdOrAlias) return null;
     return (
       <JoinBeforeNavigate
+        key={roomIdOrAlias}
         roomIdOrAlias={roomId ?? roomIdOrAlias}
         eventId={eventId}
         viaServers={viaServers}

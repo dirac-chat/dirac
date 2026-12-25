@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { memberListItems } from '../features/room/memberList';
 import { member } from '../../../tests/support/fixtures';
 import { IPowerLevels, readPowerLevel } from './usePowerLevels';
-import { getPowerLevelTag, getPowers, makePowerLevelTags } from './usePowerLevelTags';
+import {
+  getPowerLevelTag,
+  getPowers,
+  getUsedPowers,
+  makePowerLevelTags,
+} from './usePowerLevelTags';
 
 const LEVELS = {
   users_default: 0,
@@ -122,5 +127,17 @@ test('a level nothing uses now has the name it has where it is used', () => {
   assert.deepEqual(
     [150, 100, 60, 50, 5, 0, -1].map((power) => getPowerLevelTag(tags, power).name),
     ['Manager', 'Admin', 'Moderator 60', 'Mate', 'Member 5', 'Member', 'Muted']
+  );
+});
+
+test('a level that is written as text is in use', () => {
+  const powerLevels = {
+    users: { '@a:example.org': '100', '@b:example.org': 'king' },
+    events: { 'm.room.topic': '70' },
+    users_default: '5',
+  } as unknown as IPowerLevels;
+  assert.deepEqual(
+    [...getUsedPowers(powerLevels)].sort((a, b) => b - a),
+    [100, 70, 50, 5, 0]
   );
 });

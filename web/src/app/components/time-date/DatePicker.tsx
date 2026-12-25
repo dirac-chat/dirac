@@ -3,7 +3,7 @@ import { Menu, Box, Text, Chip } from 'folds';
 import dayjs from 'dayjs';
 import * as css from './styles.css';
 import { PickerColumn } from './PickerColumn';
-import { dateFor, daysInMonth, daysToMs, inZone } from '../../utils/time';
+import { daysInMonth, inZone, minutesToMs, zonedWallTime } from '../../utils/time';
 import { useTimeZone } from '../../state/preferences';
 
 type DatePickerProps = {
@@ -25,31 +25,23 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(
       onChange(Math.min(Math.max(min, newValue), max));
     };
 
-    const handleDay = (day: number) => {
-      const seconds = daysToMs(day);
-      const lastSeconds = daysToMs(selectedDay);
-      const newValue = value + (seconds - lastSeconds);
-      handleSubmit(newValue);
+    // The clock stays as it is, also where the zone changes its own in between.
+    const handleDate = (year: number, month: number, day: number) => {
+      const lastDay = daysInMonth(month, year);
+      const minute = zonedWallTime(
+        zone,
+        year,
+        month,
+        Math.min(day, lastDay),
+        selected.hour(),
+        selected.minute()
+      );
+      handleSubmit(minute + (value % minutesToMs(1)));
     };
 
-    const handleMonthAndYear = (month: number, year: number) => {
-      const mDays = daysInMonth(month, year);
-      const currentDate = dateFor(selectedYear, selectedMonth, selectedDay, zone);
-      const time = value - currentDate;
-
-      const newDate = dateFor(year, month, mDays < selectedDay ? mDays : selectedDay, zone);
-
-      const newValue = newDate + time;
-      handleSubmit(newValue);
-    };
-
-    const handleMonth = (month: number) => {
-      handleMonthAndYear(month, selectedYear);
-    };
-
-    const handleYear = (year: number) => {
-      handleMonthAndYear(selectedMonth, year);
-    };
+    const handleDay = (day: number) => handleDate(selectedYear, selectedMonth, day);
+    const handleMonth = (month: number) => handleDate(selectedYear, month, selectedDay);
+    const handleYear = (year: number) => handleDate(year, selectedMonth, selectedDay);
 
     const minYear = inZone(min, zone).year();
     const maxYear = inZone(max, zone).year();
