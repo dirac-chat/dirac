@@ -230,14 +230,21 @@ export const inShade = async (phone, then) => {
             () => true,
             () => false
           );
-        // Below another notification it shows no buttons until it is pulled open, which a busy
-        // device may take for a scroll.
+        // Below another notification, as Android 12's own of an unfinished setup, it shows no
+        // buttons until its arrow is touched. A pull does it too, where a busy device does not
+        // take it for a scroll.
         let open = await shown(15_000);
-        for (let pulls = 0; !open && pulls < 4; pulls += 1) {
+        for (let tries = 0; !open && tries < 4; tries += 1) {
           // eslint-disable-next-line no-await-in-loop
           const { x, y, height } = (await phone.info(CALL)).bounds;
           // eslint-disable-next-line no-await-in-loop
-          await phone.shell(`input swipe ${x + 5} ${y} ${x + 5} ${y + 10 * height} 400`);
+          const width = Number(/(\d+)x\d+\s*$/.exec((await phone.shell('wm size')).toString())[1]);
+          // eslint-disable-next-line no-await-in-loop
+          await phone.shell(
+            tries % 2 === 0
+              ? `input tap ${Math.round(width * 0.906)} ${y}`
+              : `input swipe ${x + 5} ${y} ${x + 5} ${y + 10 * height} 400`
+          );
           // eslint-disable-next-line no-await-in-loop
           await settled();
           // eslint-disable-next-line no-await-in-loop
