@@ -135,8 +135,79 @@ export const declineSettings = async (shell) => {
   });
 };
 
+/**
+ * What the app `pkg` has Android do for a call: its foreground service, with the types it runs
+ * with, and its notification, with its channel; each undefined while there is none.
+ */
+export const shellCall = async (shell, pkg) => {
+  const [services, notifications] = await Promise.all([
+    shell(`dumpsys activity services ${pkg}/chat.dirac.calls.CallService`),
+    shell('dumpsys notification --noredact'),
+  ]);
+  const types = parseInt(
+    /isForeground=true[^\n]*types=0x([0-9a-f]+)/i.exec(services)?.[1] ?? '0',
+    16
+  );
+  // The one the call's service has (`DiracNotifications.ID_CALL`).
+  const record = notifications
+    .split('NotificationRecord(')
+    .slice(1)
+    .find((one) => one.includes(`pkg=${pkg} `) && / id=7 /.test(one.split('\n')[0]));
+  return {
+    service: services.includes('ServiceRecord{')
+      ? {
+          foreground: services.includes('isForeground=true'),
+          types: [
+            // eslint-disable-next-line no-bitwise
+            ...(types & 0x80 ? ['microphone'] : []),
+            // eslint-disable-next-line no-bitwise
+            ...(types & 0x40 ? ['camera'] : []),
+          ],
+        }
+      : undefined,
+    notification: record && { channel: /channel=(\S+)/.exec(record)?.[1] },
+  };
+};
+
+/**
+ * Whether the app `pkg` records, and whether Android silences what it records, as it does to an
+ * app that may not hear: undefined, 'heard' or 'silenced'.
+ */
+export const recording = async (shell, pkg) => {
+  const uid = /userId=(\d+)/.exec(await shell(`dumpsys package ${pkg}`))?.[1];
+  // Its log of recordings, the latest last.
+  const last = (await shell('dumpsys audio'))
+    .split('\n')
+    .filter((line) => /\brec (start|update|stop|release)\b/.test(line))
+    .filter((line) => line.includes(`uid:${uid} `))
+    .pop();
+  if (!last || /\brec (stop|release)\b/.test(last)) return undefined;
+  return last.includes('not silenced') ? 'heard' : 'silenced';
+};
+
+/** Pulls the notifications down for `then`, which presses what it needs there. */
+export const inShade = async (shell, then) => {
+  await shell('cmd statusbar expand-notifications');
+  const tap = async (find) => {
+    const place = await eventually(async () => middle((await onScreen(shell)).find(find)), {
+      timeout: 20_000,
+      every: 500,
+    });
+    await shell(`input tap ${place}`);
+  };
+  try {
+    await then({
+      press: (label) => tap((node) => new RegExp(`(text|content-desc)="${label}"`, 'i').test(node)),
+      /** The call's notification itself: its running time, which no button covers. */
+      pressNotification: () => tap((node) => node.includes(':id/chronometer"')),
+    });
+  } finally {
+    await shell('cmd statusbar collapse');
+  }
+};
+
 /** Keeps the connections of the frame of a call, for what comes in on them. */
-const keepPeers = () => {
+export const keepPeers = () => {
   const frame = /** @type {any} */ (window);
   if (!frame.location.pathname.includes('/element-call/')) return;
   frame.__peers = [];
@@ -148,6 +219,24 @@ const keepPeers = () => {
     }
   };
 };
+
+/** What came out so far in the call of `page`, which began with `keepPeers`: the sound's energy and packets, the picture's frames. */
+export const received = async (page) =>
+  (await callFrame(page)?.evaluate(async () => {
+    const frame = /** @type {any} */ (window);
+    const sum = { energy: 0, packets: 0, frames: 0 };
+    const all = await Promise.all((frame.__peers ?? []).map((peer) => peer.getStats()));
+    all.forEach((stats) =>
+      stats.forEach((entry) => {
+        if (entry.type !== 'inbound-rtp') return;
+        if (entry.kind === 'audio') {
+          sum.energy += entry.totalAudioEnergy ?? 0;
+          sum.packets += entry.packetsReceived ?? 0;
+        } else sum.frames += entry.framesDecoded ?? 0;
+      })
+    );
+    return sum;
+  })) ?? { energy: 0, packets: 0, frames: 0 };
 
 /**
  * The second person: `account` in a headless browser with the web client at `webUrl`, in the call
@@ -181,27 +270,11 @@ export const secondPerson = async ({ webUrl, homeserver, account, userId, room }
   await goOnUnverified(page);
   await page.goto(`${webUrl}/`);
   await signIn(page, homeserver, account, room);
-  /** What came out here so far: the sound's energy and packets, the picture's frames. */
-  const received = async () =>
-    callFrame(page).evaluate(async () => {
-      const sum = { energy: 0, packets: 0, frames: 0 };
-      const all = await Promise.all(
-        /** @type {any} */ (window).__peers.map((peer) => peer.getStats())
-      );
-      all.forEach((stats) =>
-        stats.forEach((entry) => {
-          if (entry.type !== 'inbound-rtp') return;
-          if (entry.kind === 'audio') {
-            sum.energy += entry.totalAudioEnergy ?? 0;
-            sum.packets += entry.packetsReceived ?? 0;
-          } else sum.frames += entry.framesDecoded ?? 0;
-        })
-      );
-      return sum;
-    });
   return {
     page,
-    join: async () => {
+    /** Joins the call of the open room, or of `at`. */
+    join: async (at) => {
+      if (at) await openRoom(page, at);
       await page
         .getByTestId('room-call')
         .or(page.getByRole('button', { name: 'Join Call' }))
@@ -209,12 +282,17 @@ export const secondPerson = async ({ webUrl, homeserver, account, userId, room }
         .click(PATIENCE);
       await page.locator('button[aria-label$="Microphone"]').first().waitFor(PATIENCE);
     },
-    received,
+    /** Leaves the call, if it is in one. */
+    leave: async () => {
+      if (!callFrame(page)) return;
+      await page.getByRole('button', { name: 'End', exact: true }).first().click(PATIENCE);
+      await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'detached', ...PATIENCE });
+    },
     /** What comes out here in `ms`. */
     receivedIn: async (ms) => {
-      const before = await received();
+      const before = await received(page);
       await page.waitForTimeout(ms);
-      const after = await received();
+      const after = await received(page);
       return Object.fromEntries(
         Object.entries(after).map(([name, value]) => [name, value - before[name]])
       );
