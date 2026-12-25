@@ -60,7 +60,9 @@ const unavailable = (summary: AccountSummary | undefined, account: string): Swit
 /**
  * What the rail shows of an account that is not on the screen: kept open for
  * every signed-in account (its session for its mark, its rooms and spaces
- * for its tiles and counts, its saved space order and folders).
+ * for its tiles and counts, its saved space order and folders), and what else
+ * its client waits for before it shows (`useListsKnown`): Back and Forward
+ * show another account at once, without the wait of a switch.
  */
 const railStores = (backend: AppBackend, summary: AccountSummary) => {
   const { replica } = backend;
@@ -74,7 +76,13 @@ const railStores = (backend: AppBackend, summary: AccountSummary) => {
     account,
     signIn
   );
-  const all: StreamStore[] = [session, rooms, spaces, order];
+  const pinned = replica.store(
+    'accountData',
+    { type: AccountDataEvent.DiracPinnedRooms },
+    account,
+    signIn
+  );
+  const all: StreamStore[] = [session, rooms, spaces, order, pinned];
   return { session, rooms, spaces, all };
 };
 
