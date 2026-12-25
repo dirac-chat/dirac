@@ -490,7 +490,7 @@ export const SETTINGS = list({
   compressHuge: {
     page: 'media',
     section: 'Sending',
-    title: 'Always ask for very large pictures',
+    title: 'Ask before compressing very large pictures',
     note: 'Above 8000 pixels or 24 megapixels.',
     words: 'very large resolutions',
     of: ['compress.askHuge'],
