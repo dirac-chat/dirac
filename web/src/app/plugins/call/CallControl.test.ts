@@ -14,7 +14,7 @@ const callWith = (
   microphone: boolean,
   video: boolean,
   sound = true,
-  before?: { refused?: RefusedDevices; dismissed?: CapturedDevice[] }
+  before: { refused?: RefusedDevices; dismissed?: CapturedDevice[] } = {}
 ) => {
   const told: Told[] = [];
   const parts = new Map<string, FakeButton>();
