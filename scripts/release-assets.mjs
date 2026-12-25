@@ -40,7 +40,7 @@ export function changesOf(fullNotes, repository) {
   if (!text) return undefined;
   const end = text.length > CHANGES_LIMIT ? text.lastIndexOf('\n', CHANGES_LIMIT) : text.length;
   const shown = text.slice(0, end > 0 ? end : CHANGES_LIMIT).trimEnd();
-  return `${shown}\n\n[Notes of all versions](https://github.com/${repository}/releases)`;
+  return `${shown}\n\n[View all release notes on GitHub](https://github.com/${repository}/releases)`;
 }
 
 export function assemble({ input, output, tag, repository, fullNotes = '', now = new Date() }) {
