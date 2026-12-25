@@ -2176,7 +2176,10 @@ export function RoomTimeline({
     setHighlight(exact ? { id, until: performance.now() + JUMP_HIGHLIGHT_MS } : undefined);
     // The message can come before those around it, and cannot be scrolled to its
     // place then: it goes there with them, unless the user scrolls first.
-    const waits = carriedTop !== undefined && !live && Math.abs(place.of(element).top - top) >= 1;
+    const waits =
+      carriedTop !== undefined &&
+      !live &&
+      !items.some((entry) => entry.kind === 'event' && entry.eventId !== linkedId);
     if (!waits) carriedTopRef.current = undefined;
     if (revealJump) setReveal(undefined);
     else if (!waits) placedLinkRef.current = linkedId;
@@ -2187,6 +2190,7 @@ export function RoomTimeline({
     linkedId,
     linkedJump,
     linkedRow,
+    items,
     allRows,
     live,
     atMountedEnd,
