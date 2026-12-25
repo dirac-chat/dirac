@@ -591,6 +591,113 @@ async fn who_left_while_the_app_was_closed_is_loaded_where_they_are_shown() {
     assert_eq!(known[&carl.user_id]["displayName"], name);
 }
 
+/// A room's first subscription may reach the homeserver only as the app comes
+/// back from the background. Synapse then sends the room's latest events
+/// again, those who joined among them, and does not say how many are there.
+/// All of it is known: no member list is asked for, which the next message
+/// would wait for. Prints how often the room came with such events, and
+/// whether its members were counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_first_subscribed_to_on_the_way_back_keeps_its_members() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Until then no subscription reaches the homeserver.
+    let heard = Arc::new(AtomicBool::new(false));
+    // Each answer of a sync since then that shows someone's membership: the
+    // room, and how many are said to be in it.
+    let shown = Arc::new(Mutex::new(Vec::<(String, Option<u64>)>::new()));
+    let proxy = Proxy::start(&homeserver, {
+        let (heard, shown) = (heard.clone(), shown.clone());
+        move |seen: &Seen<'_>| {
+            if !seen.path.ends_with("/sync") {
+                return Verdict::Forward;
+            }
+            if !heard.load(SeqCst) {
+                let mut body = seen.body.clone();
+                if let Some(body) = body.as_object_mut() {
+                    body.remove("room_subscriptions");
+                }
+                return Verdict::Send(body);
+            }
+            let shown = shown.clone();
+            Verdict::Edit(Box::new(move |status, answer| {
+                for (room_id, room) in answer["rooms"].as_object().into_iter().flatten() {
+                    let mut events = room["timeline"].as_array().into_iter().flatten();
+                    if events.any(|event| event["type"] == "m.room.member") {
+                        let count = room["joined_count"].as_u64();
+                        shown.lock().unwrap().push((room_id.clone(), count));
+                    }
+                }
+                (status, answer)
+            }))
+        }
+    })
+    .await;
+
+    let raw = OtherClient::login(&homeserver, &accounts[0]).await;
+    let carl = OtherClient::login(&homeserver, &accounts[1]).await;
+    let dir = data_dir("first-subscribed");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    let made = json!({
+        "name": "First subscribed", "preset": "private_chat", "invite": [carl.user_id],
+        "initial_state": [{
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }],
+    });
+    let made = raw.ask(Method::POST, "/createRoom", made).await;
+    let room_id = made["room_id"].as_str().expect("a room").to_owned();
+    let join = format!("/rooms/{}/join", urlencode(&room_id));
+    carl.ask(Method::POST, &join, json!({})).await;
+    ui.wait(rooms, "Carl in the room", |r| {
+        (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+    })
+    .await;
+
+    let lists = || {
+        let mut asked = proxy.lines("/members");
+        asked.retain(|(_, line)| line.replace("%21", "!").contains(&room_id));
+        asked.len()
+    };
+    let send = async |ui: &mut Ui, body: &str| {
+        let before = proxy.count("/send/m.room.encrypted/");
+        super::send_text_with_txn(ui, &me, &room_id, body, body).await;
+        ui.until("the message to be sent", |_| {
+            (proxy.count("/send/m.room.encrypted/") > before).then_some(())
+        })
+        .await;
+    };
+    send(&mut ui, "before").await;
+    assert!(lists() > 0, "the first message asks for the members");
+    backend.set_background(true);
+    ui.wait(session, "the sync to stop", |r| {
+        (r.value["sync"] == "idle").then_some(())
+    })
+    .await;
+
+    let before = lists();
+    heard.store(true, SeqCst);
+    backend.set_background(false);
+    send(&mut ui, "back").await;
+    let shown = shown.lock().unwrap().clone();
+    let counts: Vec<_> = shown
+        .iter()
+        .filter(|(of, _)| *of == room_id)
+        .map(|(_, count)| count)
+        .collect();
+    eprintln!("the room came with memberships, and this many in it: {counts:?}");
+    assert_eq!(lists(), before, "a member list was asked for again");
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A message in an encrypted room that waited for the next start, or is sent
 /// as the app comes back from the background, goes by who is in the room then:
 /// someone removed meanwhile does not get its key. After a start that takes
