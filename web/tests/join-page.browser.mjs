@@ -82,7 +82,9 @@ await mainViewSuite((check) => {
     await page.getByText('Join Error', { exact: true }).waitFor();
     await page.getByText('You are banned from this room', { exact: true }).waitFor();
     await shot(view, 'join-error');
-    await choose(view, 'Cancel');
+    // Return is enough to be done with it.
+    await eventually(() => page.evaluate(() => document.activeElement?.textContent), 'Cancel');
+    await page.keyboard.press('Enter');
     await page.getByText('Join Error').waitFor({ state: 'detached' });
     await press(view, 'View Error');
     await page.getByText('Join Error').waitFor();
@@ -93,6 +95,98 @@ await mainViewSuite((check) => {
     await offers(view, 'Joining');
     assert.equal((await view.asked('room.join')).length, 2);
   });
+
+  check('joining keeps the focus of the keyboard', { at, world }, async (view) => {
+    const { page } = view;
+    const focused = () => page.evaluate(() => document.activeElement?.textContent);
+    await card(view).getByRole('heading', { name: 'Pond Watchers' }).waitFor();
+    await view.world('hold', 'room.join');
+    await card(view).getByRole('button', { name: 'Join', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await offers(view, 'Joining');
+    assert.equal(await focused(), 'Joining');
+    await page.keyboard.press('Enter');
+    await view.world('refuse', 'room.join', 'You are banned from this room');
+    await view.world('release', 'room.join');
+    await offers(view, 'Retry', 'View Error');
+    assert.equal(await focused(), 'Retry');
+    assert.equal((await view.asked('room.join')).length, 1, 'one for each press that counts');
+    await page.keyboard.press('Tab');
+    assert.equal(await focused(), 'View Error');
+    await page.keyboard.press('Enter');
+    // Not before the box has the focus, nor before it has given it back.
+    await eventually(focused, 'Cancel');
+    await page.keyboard.press('Escape');
+    await page.getByText('Join Error', { exact: true }).waitFor({ state: 'detached' });
+    await eventually(focused, 'View Error');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    await eventually(async () => (await view.asked('room.join')).length, 2);
+    await offers(view, 'Retry', 'View Error');
+    assert.equal(await focused(), 'Retry');
+  });
+
+  const returns = async ({ page }) => {
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+    });
+    await page.waitForTimeout(300);
+  };
+  check('what the homeserver tells is asked once', { at, world }, async (view) => {
+    await card(view).getByRole('heading', { name: 'Pond Watchers' }).waitFor();
+    await returns(view);
+    assert.equal((await summariesAsked(view)).length, 1);
+    await card(view).getByRole('heading', { name: 'Pond Watchers' }).waitFor();
+  });
+
+  const away = [['refuse', 'raw.request', 'The homeserver is away', 'network'], ...world];
+  check(
+    'a homeserver that could not be reached is asked again when the user comes back',
+    { at, world: away },
+    async (view) => {
+      await card(view).getByRole('heading', { name: POND, exact: true }).waitFor();
+      const asked = async () => (await summariesAsked(view)).length;
+      await eventually(asked, 4, 'the first tries');
+      await view.world('allow', 'raw.request');
+      await returns(view);
+      await card(view).getByRole('heading', { name: 'Pond Watchers' }).waitFor();
+      await card(view).getByText(TOPIC).waitFor();
+      await returns(view);
+      assert.equal(await asked(), 5, 'and not after its answer');
+    }
+  );
+
+  check('a homeserver that tells nothing is not asked again', { at }, async (view) => {
+    await card(view).getByRole('heading', { name: POND, exact: true }).waitFor();
+    await eventually(async () => (await summariesAsked(view)).length, 1);
+    await returns(view);
+    await returns(view);
+    assert.equal((await summariesAsked(view)).length, 1);
+  });
+
+  const rtl = { [POND]: { ...TOLD[POND], name: 'שומרי הבריכה', topic: 'הכול על בריכות' } };
+  check(
+    'a name and a topic written from the right stand at the right',
+    { at, world: [['setSummaries', rtl]] },
+    async (view) => {
+      await card(view).getByRole('heading', { name: rtl[POND].name }).waitFor();
+      const ends = await card(view).evaluate(
+        (one, texts) =>
+          texts.map((text) => {
+            const walker = document.createTreeWalker(one, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()?.textContent !== text);
+            const range = document.createRange();
+            range.selectNodeContents(walker.currentNode);
+            return Math.round(
+              one.getBoundingClientRect().right - range.getBoundingClientRect().right
+            );
+          }),
+        [rtl[POND].name, rtl[POND].topic]
+      );
+      ends.forEach((end) => assert.ok(end >= 19 && end <= 22, `${ends}`));
+    }
+  );
 
   check('a refusal is not carried to the next room', { at, world }, async (view) => {
     await card(view).getByRole('heading', { name: 'Pond Watchers' }).waitFor();
@@ -175,6 +269,45 @@ await mainViewSuite((check) => {
     await view.sees(view.row('Ledger'), 'the list');
   });
 
+  const onTheWay = async (view) => {
+    const { page } = view;
+    await view.world('setRoomsLag', true);
+    await view.button('Add a room').click();
+    await choose(view, 'Create Room');
+    await page.getByLabel('Name', { exact: true }).fill('Boat Shed');
+    // How long the app waits for the room before it opens it.
+    await page.evaluate(() => {
+      window.setTimeout = new Proxy(window.setTimeout, {
+        apply: (set, self, [run, ms, ...given]) =>
+          Reflect.apply(set, self, [run, ms === 15_000 ? 50 : ms, ...given]),
+      });
+    });
+    await page.locator('form[data-create] button[type=submit]').click();
+    await page.getByTestId('created-room-awaited').waitFor();
+    return page.evaluate(() => decodeURIComponent(window.location.hash).split('/')[2]);
+  };
+  const arrives = async (view, roomId) => {
+    await view.world('addRoom', { roomId, name: 'Boat Shed' });
+    await view.title.getByText('Boat Shed').waitFor();
+    assert.equal(await view.page.getByTestId('created-room-awaited').count(), 0);
+  };
+  check('a room just made is waited for without a bar', {}, async (view) => {
+    const roomId = await onTheWay(view);
+    assert.equal(await view.page.getByRole('heading', { level: 1 }).count(), 0);
+    assert.equal(await card(view).count(), 0);
+    await arrives(view, roomId);
+  });
+  check('on a phone Back stays while a room is waited for', { phone: true }, async (view) => {
+    const roomId = await onTheWay(view);
+    assert.equal(await view.page.getByRole('heading', { level: 1 }).count(), 0);
+    await shot(view, 'join-awaited-phone');
+    await view.button('Back').click();
+    await view.sees(view.row('Ledger'), 'the list');
+    await view.world('addRoom', { roomId, name: 'Boat Shed' });
+    await view.row('Boat Shed').click();
+    await view.title.getByText('Boat Shed').waitFor();
+  });
+
   const ask = async (view) => {
     await view.button('Add a room').click();
     await choose(view, 'Join with an address');
@@ -202,6 +335,10 @@ await mainViewSuite((check) => {
     await leads(`https://matrix.to/#/${encodeURIComponent(CLUB)}`, `#/home/${CLUB}`);
     await leads(
       `https://matrix.to/#/${POND}?via=one.example&via=two.example`,
+      `#/home/${POND}?viaServers=one.example,two.example`
+    );
+    await leads(
+      'matrix:roomid/pond:elsewhere.example?via=one.example&via=two.example',
       `#/home/${POND}?viaServers=one.example,two.example`
     );
     await leads(
@@ -248,6 +385,36 @@ await mainViewSuite((check) => {
     await choose(view, 'Open');
     await card(view).getByRole('heading', { name: 'Pond Watchers' }).waitFor();
   });
+
+  const tablet = { viewport: { width: 1024, height: 768 } };
+  check(
+    'on a tablet it is a box with the cursor in its field',
+    { world, phone: true, screen: tablet },
+    async (view) => {
+      const { page } = view;
+      await ask(view);
+      const box = page.getByRole('dialog', { name: 'Join with Address' });
+      // None while the box is exchanged for the page.
+      const widths = () =>
+        box.evaluateAll((all) => all.map((one) => one.getBoundingClientRect().width));
+      await eventually(widths, [380]);
+      const focused = () => field(view).evaluate((one) => one === document.activeElement);
+      await eventually(focused, true, 'the field has the focus');
+      await shot(view, 'address-tablet');
+      await page.goBack();
+      await box.waitFor({ state: 'detached' });
+      await ask(view);
+      await field(view).fill(POND);
+      // Beside another app it has a phone's width.
+      await page.setViewportSize({ width: 500, height: 768 });
+      await eventually(widths, [500]);
+      assert.equal(await field(view).inputValue(), POND);
+      await page.setViewportSize(tablet.viewport);
+      await eventually(widths, [380]);
+      await choose(view, 'Open');
+      await card(view).getByRole('heading', { name: 'Pond Watchers' }).waitFor();
+    }
+  );
 
   if (shots) {
     check('pictures in the dark', { at, world, screen: { colorScheme: 'dark' } }, async (view) => {

@@ -376,6 +376,9 @@ export class World {
   /** Whether a chat made is not in the account's list of direct chats yet. */
   private listLags = false;
 
+  /** Whether a room made does not come to the list by itself. */
+  private roomsLag = false;
+
   /** Rooms the homeserver has the account in that its list has not brought yet. */
   private coming: string[] = [];
 
@@ -1423,6 +1426,11 @@ export class World {
       const roomId = `!made-${this.nextId}:example.org`;
       const listed = isDirect && !this.listLags;
       this.nextId += 1;
+      if (this.roomsLag) {
+        // The homeserver has it, and its levels let everyone call.
+        this.levelsThere.set(roomId, { events: { 'org.matrix.msc3401.call.member': 0 } });
+        return { roomId };
+      }
       this.addRoom({
         roomId,
         name: name || invite.map((userId) => NAMES[userId] ?? userId).join(', '),
@@ -2068,6 +2076,11 @@ export class World {
     this.listLags = lags;
   }
 
+  /** Whether rooms made stay away from the list until `addRoom` brings them. */
+  setRoomsLag(lag: boolean) {
+    this.roomsLag = lag;
+  }
+
   /** Rooms the account is in that the app has not heard of (`addRoom` brings one). */
   setComing(roomIds: string[]) {
     this.coming = roomIds;
@@ -2507,6 +2520,7 @@ export type WorldControl = Pick<
   | 'setCreated'
   | 'setSummaries'
   | 'setListLags'
+  | 'setRoomsLag'
   | 'setComing'
   | 'setRoomListLoaded'
   | 'fail'
@@ -2597,6 +2611,7 @@ export const controlOf = (world: World): WorldControl => ({
   setCreated: world.setCreated.bind(world),
   setSummaries: world.setSummaries.bind(world),
   setListLags: world.setListLags.bind(world),
+  setRoomsLag: world.setRoomsLag.bind(world),
   setComing: world.setComing.bind(world),
   setRoomListLoaded: world.setRoomListLoaded.bind(world),
   fail: world.fail.bind(world),
