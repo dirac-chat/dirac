@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { eventually } from './support/homeserver.mjs';
+import { holdRequests } from './support/matrixProxy.mjs';
 
 const browser = await openHarnessBrowser(process.env.PACK_TEST_BROWSER ?? 'msedge');
 const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
@@ -19,6 +20,8 @@ let animatedResponses = false;
 let stillThumbnails = false;
 let failOriginal = false;
 let refuseAll = 0;
+/** While set, every picture waits for it. */
+let held;
 const run = (method, ...args) =>
   page.evaluate(({ method, args }) => window.packTests[method](...args), { method, args });
 await page.route('**/__media/**', async (route) => {
@@ -28,6 +31,7 @@ await page.route('**/__media/**', async (route) => {
     authorization: request.headers().authorization,
     bytes: graphic.length,
   });
+  await held;
   const thumbnail = new URL(request.url()).searchParams.get('width');
   const [, uploaded] = new URL(request.url()).pathname.match(/__media\/(uploaded\/\d+)$/) ?? [];
   const own = uploaded && (await run('uploadedFile', `mxc://${uploaded}`));
@@ -383,6 +387,25 @@ try {
       `pictures refused once with ${status} stayed placeholders`
     );
   }
+
+  // A picture that comes while its button is pressed does not take the press.
+  await run('reset');
+  const picture = holdRequests();
+  held = picture.pending;
+  await run('mountDrawer', 1);
+  const tile = page.locator('[data-drawer] button').first();
+  await tile.evaluate((button) => {
+    button.addEventListener('click', () => button.setAttribute('data-clicked', 'true'));
+  });
+  const { x, y, width, height } = await tile.boundingBox();
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  assert.equal(await tile.locator('img').count(), 0, 'the picture came before the press');
+  picture.release();
+  held = undefined;
+  await tile.locator('img').first().waitFor();
+  await page.mouse.up();
+  assert.equal(await tile.getAttribute('data-clicked'), 'true', 'the press was lost');
 
   // In the apps, with auto-load disabled, an emoji in a message or a reaction
   // shows what the backend keeps on this device, and asks for nothing else.

@@ -123,7 +123,7 @@ export function PackMedia({
         },
         [ref]
       )}
-      className={css.Slot}
+      className={interactive ? css.Slot : `${css.Slot} ${css.Part}`}
       data-mxc={mxc}
       style={{
         width: props.width ?? props.style?.width,
