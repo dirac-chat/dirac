@@ -916,7 +916,7 @@ mod tests {
             push_platform("fcm"),
             Some(dirac_protocol::push::PushPlatform::Fcm)
         );
-        assert_eq!(push_platform("apns"), None);
+        assert_eq!(push_platform("hms"), None);
     }
 
     /// A backend started without a window has nothing to open single

@@ -195,6 +195,20 @@ export const iosApp = async ({
       await native('activateApp', { bundleId });
       await toPage();
     },
+    /** What the system shows over everything, by its elements' XPath; the app may not run. */
+    onScreen: async (xpath) => {
+      await toContext('NATIVE_APP');
+      await session.command('POST', '/appium/settings', {
+        settings: { defaultActiveApplication: 'com.apple.springboard' },
+      });
+      try {
+        return await session.find(xpath, 'xpath');
+      } finally {
+        await session.command('POST', '/appium/settings', {
+          settings: { defaultActiveApplication: 'auto' },
+        });
+      }
+    },
     end: session.end,
   };
 };

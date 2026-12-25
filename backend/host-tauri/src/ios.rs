@@ -37,7 +37,8 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     UIActivityType, UIActivityViewController, UIApplication,
-    UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification,
+    UIApplicationDidEnterBackgroundNotification, UIApplicationDidFinishLaunchingNotification,
+    UIApplicationDidReceiveMemoryWarningNotification, UIApplicationState,
     UIApplicationWillEnterForegroundNotification, UIBackgroundTaskInvalid, UIPopoverArrowDirection,
     UIViewController,
 };
@@ -98,13 +99,18 @@ pub(crate) fn follow(process: Arc<Process>) {
             std::mem::forget(observer);
         };
     // SAFETY: names UIKit defines.
-    let (leaving, returning, pressure) = unsafe {
+    let (launched, leaving, returning, pressure) = unsafe {
         (
+            UIApplicationDidFinishLaunchingNotification,
             UIApplicationDidEnterBackgroundNotification,
             UIApplicationWillEnterForegroundNotification,
             UIApplicationDidReceiveMemoryWarningNotification,
         )
     };
+    on(launched, {
+        let process = process.clone();
+        Box::new(move || started_unseen(process.clone()))
+    });
     on(leaving, {
         let process = process.clone();
         Box::new(move || left(&process))
@@ -128,6 +134,35 @@ fn memory_left() -> usize {
         safe fn os_proc_available_memory() -> usize;
     }
     os_proc_available_memory() >> 20
+}
+
+/// Whether the app is on the screen, or on its way there.
+pub(crate) fn on_screen() -> bool {
+    !OFF_SCREEN.load(Ordering::SeqCst)
+}
+
+/// How long after its launch the app must be on the screen. One that is not
+/// was started for a push, and iOS shows it later or never.
+const SHOWN_WITHIN: Duration = Duration::from_secs(1);
+
+/// iOS launched the app. For a push it does so without showing it: the
+/// accounts then do not sync until it is shown, as after leaving the screen.
+/// An app about to be shown is off the screen at first too.
+fn started_unseen(process: Arc<Process>) {
+    let turn = AWAY.lock().unwrap().turn;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(SHOWN_WITHIN).await;
+        on_main(move |main| {
+            let state = UIApplication::sharedApplication(main).applicationState();
+            if state != UIApplicationState::Background || AWAY.lock().unwrap().turn != turn {
+                return;
+            }
+            tracing::info!("the app was started without being shown");
+            OFF_SCREEN.store(true, Ordering::SeqCst);
+            say_in_background(&process, true);
+            stop(&process, turn);
+        });
+    });
 }
 
 /// The app left the screen.
@@ -180,6 +215,7 @@ fn came_back(process: &Arc<Process>) {
     }
     give_time_back(None);
     say_in_background(process, false);
+    crate::notifier::ios::came_back();
     if let Some(reload) = RELOAD.lock().unwrap().take() {
         reload();
     }
@@ -237,7 +273,7 @@ fn give_time_back(turn: Option<u64>) {
 }
 
 /// Runs `act` on the main thread: now if this is it.
-fn on_main(act: impl FnOnce(MainThreadMarker) + Send + 'static) {
+pub(crate) fn on_main(act: impl FnOnce(MainThreadMarker) + Send + 'static) {
     match MainThreadMarker::new() {
         Some(main) => act(main),
         None => DispatchQueue::main().exec_async(move || {

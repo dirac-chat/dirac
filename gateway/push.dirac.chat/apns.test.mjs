@@ -141,6 +141,13 @@ test('leaves the number to an app with several accounts', async () => {
   assert.deepEqual(sent[1].body.aps, { 'content-available': 1 });
 });
 
+test('makes no sound for a device that asks for none', async () => {
+  const { notify, sent } = setup();
+  await notify({ ...event, devices: [{ ...phone, data: { tag: 'test-tag', sound: false } }] });
+  assert.equal('sound' in sent[0].body.aps, false);
+  assert.equal(sent[0].headers['apns-priority'], '10');
+});
+
 test('wakes the app for a verification request without showing anything', async () => {
   const { notify, sent } = setup();
   await notify({ devices: [phone], wake: 'verification' });

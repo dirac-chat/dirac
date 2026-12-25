@@ -373,7 +373,7 @@ export const keepDiagnostics = (storage: Pick<Storage, 'getItem' | 'setItem'>): 
 /**
  * Everything kept, as one object to copy. `lowered` is what the Android app
  * kept of pushes that came at a lower priority than they were sent with
- * (`downgradedPushes` in `androidNotifications`); absent elsewhere.
+ * (`downgradedPushes` in `nativeNotifications`); absent elsewhere.
  */
 export const diagnosticsReport = (lowered?: { count: number; times: number[] }) => ({
   dirac: 'diagnostics',

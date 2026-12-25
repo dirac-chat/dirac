@@ -2070,7 +2070,7 @@ export type Progress = { current: number, total: number, };
 /**
  * The service that delivers pushes to this device.
  */
-export type PushPlatform = "fcm";
+export type PushPlatform = "fcm" | "apns";
 
 /**
  * The account's push on this device: the `push` stream.
@@ -3308,7 +3308,23 @@ token: string | null,
  * The gateway's notify URL, for a test build that pushes through a
  * gateway of its own; Dirac's gateway when absent.
  */
-gateway?: string, };
+gateway?: string,
+/**
+ * Apple's push service: the token is of its sandbox, which an app
+ * signed for development has, and not of the one for everyone.
+ */
+sandbox?: boolean,
+/**
+ * Apple's push service, which shows a push before the app hears of it:
+ * notifications make no sound on this device.
+ */
+silent?: boolean,
+/**
+ * The accounts (their Matrix IDs) that have no pusher, as they stay
+ * quiet on this device. On Android they keep theirs: the app itself
+ * decides there what shows.
+ */
+quiet?: Array<string>, };
 
 export type SetRoomPrefetchParams = { roomId: string, choice: RoomPrefetch, };
 

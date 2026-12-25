@@ -66,8 +66,8 @@ export const HOST_MODULES = {
   'src/backend/sharedCopy.ts':
     'the app changes its own copy of a file shared to it, which the page never holds; any other file the page changes itself (withoutPlace)',
   'src/app/utils/shareTarget.ts': "Android's share sheet (LIMITS in app/host/ways.ts)",
-  'src/app/utils/androidNotifications.ts':
-    "Android's notifications, which the app shows without the page (notifier in app/host/ways.ts)",
+  'src/app/utils/nativeNotifications.ts':
+    "Android's and iOS's notifications, which show without the page (notifiesNatively in app/host/ways.ts)",
 };
 
 const names = HOST_TESTS.join('|');

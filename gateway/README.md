@@ -25,6 +25,7 @@ iOS lets no app wait for messages by itself, and an app that was not running nee
 - A message of `prio: low` comes without a sound.
 - A count alone sets the number on the icon and shows nothing. Apple keeps only the latest push for a device that is offline. A changed count is therefore not kept, or it could take the place of a message; that everything was read is kept for 24 hours, like a message.
 - A homeserver knows only its own account's count. An app with several accounts sets `badge: false` in its pushers' `data`; its pushes then carry no number for the icon, and the app sets the sum when it runs.
+- A device whose user turned Dirac's notification sound off sets `sound: false` there; its notifications then come without one.
 - A verification request wakes the app silently. iOS may put that off, or leave it out.
 - The same event sent twice replaces its notification (`apns-collapse-id`, a hash).
 

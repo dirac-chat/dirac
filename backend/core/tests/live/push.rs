@@ -46,6 +46,9 @@ fn token_to(token: Option<&str>, gateway: &str) -> SetPushTokenParams {
         app_id: APP_ID.to_owned(),
         token: token.map(str::to_owned),
         gateway: Some(gateway.to_owned()),
+        sandbox: false,
+        silent: false,
+        quiet: Vec::new(),
     }
 }
 

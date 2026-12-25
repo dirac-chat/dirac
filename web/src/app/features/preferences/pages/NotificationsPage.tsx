@@ -120,12 +120,15 @@ function HereSection({ who, accounts }: PageProps) {
   const [sound, setSound] = useSetting('notifySound');
   const kept = useAtomValue(notifierSettingsKeptAtom);
   const several = accounts.length > 1;
-  const android = usePlatform() === 'android';
+  const platform = usePlatform();
+  // The system shows the app's notifications, also while the page does not run.
+  const phone = platform === 'android' || platform === 'ios';
   return (
     <Section title="On this device" mark={<Mark kind="device" words="Not synced" />}>
       <Toggle s="notifyHere" value={on} onChange={setOn} />
       {on && <Allowed />}
-      {on && (
+      {/* On iOS a notification never says what a message does. */}
+      {on && platform !== 'ios' && (
         <Toggle
           s="notifyContent"
           value={content}
@@ -133,11 +136,11 @@ function HereSection({ who, accounts }: PageProps) {
           under={!kept && <Problem>{NOT_KEPT_WORDS}</Problem>}
         />
       )}
-      {/* Android's sound is a notification's own; elsewhere it plays without one too. */}
-      {(on || !android) && <Toggle s="notifySound" value={sound} onChange={setSound} />}
+      {/* A phone's sound is a notification's own; elsewhere it plays without one too. */}
+      {(on || !phone) && <Toggle s="notifySound" value={sound} onChange={setSound} />}
       {several && on && <QuietAccounts accounts={accounts} />}
-      {android && on && <PushState who={who} />}
-      {android && on && <SendTest />}
+      {phone && on && <PushState who={who} />}
+      {phone && on && <SendTest />}
     </Section>
   );
 }

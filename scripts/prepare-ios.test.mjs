@@ -3,10 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { iconSource, pngInfo, prepareIos } from './prepare-ios.mjs';
+import { iconSource, pngInfo, prepareIos, pushEntitlement } from './prepare-ios.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 const read = (path) => readFileSync(join(root, path), 'utf8');
+
+const ENTITLEMENTS = 'dirac_iOS/dirac_iOS.entitlements';
+const NONE = '<plist version="1.0">\n<dict/>\n</plist>\n';
 
 /** A generated project as far as the script reads it, with these settings. */
 const project = (t, settings) => {
@@ -14,7 +17,10 @@ const project = (t, settings) => {
   t.after(() => rmSync(genDir, { recursive: true, force: true }));
   mkdirSync(join(genDir, 'dirac.xcodeproj'));
   writeFileSync(join(genDir, 'project.yml'), 'name: dirac\n');
-  writeFileSync(join(genDir, 'dirac.xcodeproj/project.pbxproj'), settings.join(';\n'));
+  mkdirSync(join(genDir, 'dirac_iOS'));
+  writeFileSync(join(genDir, ENTITLEMENTS), NONE);
+  const own = [`CODE_SIGN_ENTITLEMENTS = ${ENTITLEMENTS}`, 'PRODUCT_BUNDLE_IDENTIFIER = chat.dirac.dev'];
+  writeFileSync(join(genDir, 'dirac.xcodeproj/project.pbxproj'), [...own, ...settings].join(';\n'));
   return genDir;
 };
 const FAMILY = 'TARGETED_DEVICE_FAMILY = "1,2"';
@@ -31,8 +37,27 @@ test("the Xcode project gets Dirac's icon in the place of Tauri's, once and for 
   const once = look();
   assert.deepEqual(once.map(([name]) => name).sort(), ['AppIcon.png', 'Contents.json']);
   assert.equal(JSON.parse(readFileSync(join(set, 'Contents.json'), 'utf8')).images[0].filename, 'AppIcon.png');
+  const entitlements = () => readFileSync(join(genDir, ENTITLEMENTS), 'utf8');
+  const allowed = entitlements();
+  assert.match(allowed, /aps-environment/);
   prepareIos(genDir);
   assert.deepEqual(look(), once);
+  assert.equal(entitlements(), allowed);
+});
+
+test("only the app under Dirac's own bundle IDs asks Apple for pushes", () => {
+  const allowed = pushEntitlement(NONE, 'chat.dirac');
+  assert.equal(
+    allowed,
+    '<plist version="1.0">\n<dict>\n\t<key>aps-environment</key>\n\t<string>development</string>\n</dict>\n</plist>\n'
+  );
+  assert.equal(pushEntitlement(allowed, 'chat.dirac.dev'), allowed);
+  // A free account signs no app with it.
+  assert.equal(pushEntitlement(NONE, 'org.example.dirac'), NONE);
+  assert.doesNotMatch(pushEntitlement(allowed, 'org.example.dirac'), /aps-environment/);
+  const others = NONE.replace('<dict/>', '<dict>\n\t<key>other</key>\n\t<true/>\n</dict>');
+  assert.match(pushEntitlement(others, 'chat.dirac'), /aps-environment[^]*<key>other<\/key>\n\t<true\/>/);
+  assert.equal(pushEntitlement(pushEntitlement(others, 'chat.dirac'), 'org.example.dirac'), others);
 });
 
 test('a project that would run on an iPad as an iPhone app, or has no icon, is refused', (t) => {

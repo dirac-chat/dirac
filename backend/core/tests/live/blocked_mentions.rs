@@ -133,6 +133,9 @@ async fn blocked_mentions_hold_everywhere_and_sync_across_devices() {
             app_id: "chat.dirac.dev".to_owned(),
             token: Some("test-blocked-mentions-token".to_owned()),
             gateway: Some("https://push.dirac.invalid/_matrix/push/v1/notify".to_owned()),
+            sandbox: false,
+            silent: false,
+            quiet: Vec::new(),
         },
     )
     .await;

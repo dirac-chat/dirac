@@ -102,7 +102,7 @@ import { ReadFailureToasts } from '../../features/room/NoticeToasts';
 import { SettingsNews } from '../../features/preferences/SettingsNews';
 import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider';
 import { useOpenVerification } from '../../hooks/useOpenVerification';
-import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
+import { useNotificationTaps } from '../../hooks/useNotificationTaps';
 import { DeviceVerification } from '../../features/verification/DeviceVerification';
 import { AccountNotifications } from './ClientNonUIFeatures';
 import { FeatureErrorBoundary } from '../../components/error-boundary';
@@ -995,7 +995,7 @@ export function ClientRoot({ children }: ClientRootProps) {
   useWarmAccounts(accounts, active?.account);
   useShellNotifications(active?.account);
   // A tap on one of the Android app's notifications opens its account there.
-  useAndroidNotificationTaps(accountsStatus === 'ready' && active !== undefined, active?.account);
+  useNotificationTaps(accountsStatus === 'ready' && active !== undefined, active?.account);
   useSwitchForTests();
   useEffect(listenForChatLogCopies, []);
   // An account removed in another tab leaves this tab's list: what this tab

@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { useBackend } from '../../../../backend/hooks';
 import { usePageVisible } from '../../../hooks/usePageVisible';
 import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
-import { DowngradedPushes, downgradedPushes } from '../../../utils/androidNotifications';
+import { DowngradedPushes, downgradedPushes } from '../../../utils/nativeNotifications';
 import { diagnosticsReport, stallsReport } from '../../../utils/diagnostics';
 import { copyText } from '../../../utils/dom';
 import { getMediaCacheStats } from '../../../utils/media-cache';

@@ -1,11 +1,12 @@
-# First-party plugin: Dirac's system notifications on Android. The backend's
-# notifier (dirac_host_tauri::notifier) decides and posts through the Kotlin
-# helper this plugin's android/ project carries; the plugin gives the page the
-# permission prompt, the device's switches, the room in front, a test
-# notification, and the taps on notifications. Registered on Android only.
+# First-party plugin: Dirac's system notifications on Android and iOS. The
+# backend's notifier (dirac_host_tauri::notifier) decides and posts, on Android
+# through the Kotlin helper this plugin's android/ project carries; the plugin
+# gives the page the permission prompt, the device's switches, the room in
+# front, a test notification, and the taps on notifications. Registered on
+# Android and iOS only.
 [package]
 name = "tauri-plugin-notifier"
-description = "Dirac's system notifications on Android"
+description = "Dirac's system notifications on Android and iOS"
 version = "0.1.0"
 license = "AGPL-3.0-only"
 authors = [ "Marduk Institute, LLC" ]

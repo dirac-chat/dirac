@@ -534,9 +534,20 @@ struct Recorder {
     texts_hidden: std::sync::atomic::AtomicUsize,
     /// How many of the next text removals Android does not take.
     hides_refused: std::sync::atomic::AtomicUsize,
+    /// The system shows pushes by itself, as iOS does.
+    pushes: bool,
+    badges: Mutex<Vec<u32>>,
 }
 
 impl Output for Recorder {
+    fn shows_pushes(&self) -> bool {
+        self.pushes
+    }
+
+    fn badge(&self, count: u32) {
+        self.badges.lock().unwrap().push(count);
+    }
+
     fn show<'a>(&'a self, shown: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
         self.shown.lock().unwrap().push(shown.clone());
         let gate = self.gate.clone();
@@ -655,6 +666,142 @@ async fn following(notifier: &Arc<Notifier>, accounts: Vec<Value>, rooms: Value)
         }
     }
     id
+}
+
+/// The number on the icon sums the accounts that notify here, from their
+/// rooms while they sync and from their pushes while they do not, and is
+/// known to a run that a push starts.
+#[test]
+fn on_ios_the_icon_counts_what_every_account_has_unread() {
+    let dir = temp_dir("badge");
+    let ios = || {
+        Arc::new(Recorder {
+            pushes: true,
+            ..Recorder::default()
+        })
+    };
+    let recorder = ios();
+    let last = |recorder: &Recorder| recorder.badges.lock().unwrap().last().copied();
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
+    tauri::async_runtime::block_on(async {
+        let accounts = vec![account(ANA, "ready"), account(BO, "ready")];
+        following(&notifier, accounts.clone(), json!([])).await;
+        let rooms = sub_of(&notifier, "rooms", ANA);
+        let ana = json!([
+            room("!a", "Alpha", 3),
+            room("!b", "Beta", 0),
+            invite("!i", "I")
+        ]);
+        notifier.take_in(snap(rooms, ana)).await;
+        // One for a room, whatever it holds, and one for an invitation.
+        assert_eq!(last(&recorder), Some(2));
+        notifier.counted(BO, 4);
+        assert_eq!(last(&recorder), Some(6));
+        // The same again asks nothing of the system, but after a push it may
+        // have changed.
+        let asked = recorder.badges.lock().unwrap().len();
+        notifier.show_count();
+        assert_eq!(recorder.badges.lock().unwrap().len(), asked);
+        notifier.show_count_again();
+        assert_eq!(recorder.badges.lock().unwrap().len(), asked + 1);
+        notifier.set_quiet(vec![BO.to_owned()]).await;
+        assert_eq!(last(&recorder), Some(2));
+        notifier.set_quiet(Vec::new()).await;
+        notifier.set_enabled(false).await;
+        assert_eq!(last(&recorder), Some(0));
+        notifier.set_enabled(true).await;
+
+        // A later run, before its first sync: what the rooms said then is
+        // older than what the pushes did.
+        let recorder = ios();
+        let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
+        let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+        notifier.take_in(snap(id, json!(accounts))).await;
+        assert_eq!(last(&recorder), Some(6));
+        let rooms = sub_of(&notifier, "rooms", ANA);
+        notifier.take_in(snap(rooms, json!([]))).await;
+        assert_eq!(last(&recorder), Some(6));
+        // Signed out: it counts for nothing.
+        notifier
+            .take_in(diff(id, vec![json!({"op": "remove", "key": BO})]))
+            .await;
+        assert_eq!(last(&recorder), Some(2));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// iOS shows an invitation's push by its room: it goes once the invitation is
+/// answered. Elsewhere the account's invitations have their own notification.
+#[test]
+fn on_ios_an_answered_invitation_takes_its_notification_along() {
+    for pushes in [true, false] {
+        let dir = temp_dir("answered");
+        let recorder = Arc::new(Recorder {
+            pushes,
+            ..Recorder::default()
+        });
+        let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
+        tauri::async_runtime::block_on(async {
+            let rooms = json!([invite("!i", "Invited"), invite("!j", "Jazz")]);
+            following(&notifier, vec![account(ANA, "ready")], rooms).await;
+            assert_eq!(notifier.is_invited(ANA, "!i"), Some(true));
+            assert_eq!(notifier.is_invited(ANA, "!new"), None);
+            let rooms = sub_of(&notifier, "rooms", ANA);
+            recorder.closed.lock().unwrap().clear();
+            let joined = json!({"op": "upsert", "value": room("!i", "Invited", 0)});
+            notifier.take_in(diff(rooms, vec![joined])).await;
+            let close = Close::Rooms {
+                account: ANA.into(),
+                room_ids: vec!["!i".into()],
+            };
+            assert_eq!(recorder.closed.lock().unwrap().contains(&close), pushes);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A push arrives while the app is on screen: iOS shows it, but for what the
+/// user has in front of them, and what does not notify here.
+#[test]
+fn on_ios_a_push_shows_over_the_app_but_for_the_room_in_front() {
+    let dir = temp_dir("over");
+    let recorder = Arc::new(Recorder {
+        pushes: true,
+        ..Recorder::default()
+    });
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
+    tauri::async_runtime::block_on(async {
+        let rooms = json!([room("!a", "Alpha", 0)]);
+        let accounts = vec![account(ANA, "ready"), account(BO, "ready")];
+        following(&notifier, accounts, rooms).await;
+        notifier.set_focus(Focus {
+            account: Some(ANA.into()),
+            room_id: Some("!a".into()),
+            inbox: false,
+        });
+        assert!(
+            notifier.may_show_over_the_app(ANA, Some("!a")),
+            "off screen"
+        );
+        recorder
+            .in_front
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!notifier.may_show_over_the_app(ANA, Some("!a")));
+        assert!(notifier.may_show_over_the_app(ANA, Some("!b")));
+        assert!(notifier.may_show_over_the_app(BO, Some("!a")));
+        notifier.set_quiet(vec![BO.to_owned()]).await;
+        assert!(!notifier.may_show_over_the_app(BO, Some("!a")));
+
+        // What was told, or seen in the room in front, stays; an account not
+        // known yet cannot be told of.
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        let event = serde_json::to_value(notification("!a", "$1")).unwrap();
+        notifier.take_in(snap(notifications, event)).await;
+        assert!(notifier.was_told(ANA, "$1"));
+        assert!(!notifier.was_told(ANA, "$2"));
+        assert!(notifier.was_told("@new:example.org", "$2"));
+    });
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

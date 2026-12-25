@@ -1647,6 +1647,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
+ "objc2-user-notifications",
  "percent-encoding",
  "rustls-platform-verifier",
  "security-framework",
@@ -4679,6 +4680,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2",
  "objc2",
+ "objc2-core-location",
  "objc2-foundation",
 ]
 

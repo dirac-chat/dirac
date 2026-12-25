@@ -1,7 +1,9 @@
 //! The app's own system notifications: a follower of the backend that knows
 //! every signed-in account, its rooms, what the backend announces and which
 //! invitations are new. Each platform gives it an [`Output`]: D-Bus on Linux
-//! (`src-tauri`), the app's Kotlin helper on Android ([`android`]).
+//! (`src-tauri`), the app's Kotlin helper on Android ([`android`]), and iOS's
+//! notification center on an iPhone or iPad ([`ios`]), where the system has
+//! shown a push before the app hears of it ([`Output::shows_pushes`]).
 //!
 //! It never decides that an event notifies: the backend does, with this
 //! device's rules, and announces it on the account's `notifications`
@@ -30,8 +32,12 @@
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(any(target_os = "ios", test))]
+pub mod apns;
 #[cfg(any(target_os = "android", test))]
 mod artwork;
+#[cfg(target_os = "ios")]
+pub mod ios;
 pub mod ledger;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub mod wire;
@@ -91,6 +97,7 @@ const RETRY_FIRST: Duration = if cfg!(test) {
 const RETRY_MAX: Duration = Duration::from_secs(60);
 const LEDGER_FILE: &str = "notifier-ledger.json";
 const SETTINGS_FILE: &str = "notifier-settings.json";
+const COUNTS_FILE: &str = "notifier-counts.json";
 /// The type of an event announced before it could be decrypted.
 const SEALED: &str = "m.room.encrypted";
 
@@ -501,6 +508,15 @@ pub trait Output: Send + Sync + 'static {
     fn forget<'a>(&'a self, _forget: &'a Forget) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
+    /// Whether the system itself shows each push, before the app hears of
+    /// it, by the room it names (iOS). The notifier then also closes what an
+    /// invitation left once it was answered, and keeps the number on the
+    /// app's icon.
+    fn shows_pushes(&self) -> bool {
+        false
+    }
+    /// Puts the number on the app's icon (iOS); none for zero.
+    fn badge(&self, _count: u32) {}
     /// Takes what messages say out of every notification shown, as the user
     /// turned off showing message content.
     fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
@@ -646,6 +662,12 @@ fn keep_event(kept: &mut VecDeque<String>, event_id: &str) {
 const READ_EVENTS_KEPT: usize = 8;
 
 impl AccountKnown {
+    /// What counts for the number on the app's icon.
+    fn counted(&self) -> u32 {
+        let counts = |room: &&RoomKnown| room.invited || (room.joined && room.count > 0);
+        self.rooms.values().filter(counts).count() as u32
+    }
+
     fn invites(&self) -> usize {
         self.rooms.values().filter(|room| room.invited).count()
     }
@@ -731,6 +753,9 @@ struct RoomsChange {
     /// Those of them the account was in and is no longer.
     left: Vec<String>,
     invites_gone: bool,
+    /// The invitations that are none any more: accepted, declined or taken
+    /// back.
+    answered: Vec<String>,
 }
 
 /// Takes in a snapshot (`data`) or a diff (`ops`) of an account's rooms.
@@ -761,8 +786,10 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
     }
     let mut settled = Vec::new();
     let mut left = Vec::new();
+    let mut answered = Vec::new();
     for (room_id, now) in changes {
         let before = known.rooms.get(&room_id);
+        let invited = before.is_some_and(|room| room.invited);
         if before.is_some_and(|room| room.joined) && !now.as_ref().is_some_and(|room| room.joined) {
             left.push(room_id.clone());
         }
@@ -783,6 +810,9 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
             settled.push(room_id.clone());
         }
         if !now.as_ref().is_some_and(|room| room.invited) {
+            if invited {
+                answered.push(room_id.clone());
+            }
             known.seen_invites.remove(&room_id);
         }
         if let Some(room) = &now
@@ -806,6 +836,7 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
         settled,
         left,
         invites_gone: invites_before > 0 && known.invites() == 0,
+        answered,
     }
 }
 
@@ -1030,6 +1061,20 @@ struct State {
     /// The accounts whose news this device does not show.
     quiet: HashSet<String>,
     focus: Focus,
+    /// What each account has unread, for the number on the app's icon (iOS).
+    counts: Counts,
+}
+
+/// The number on the app's icon: what the accounts here have unread, each as
+/// its homeserver counts it for a phone, one for every room with something
+/// that notifies and for every invitation. An account's is known from its
+/// rooms while it syncs, and from its pushes while it does not.
+#[derive(Debug, Default)]
+struct Counts {
+    accounts: HashMap<String, u32>,
+    /// The number the icon was given last, unless the system may have
+    /// changed it since.
+    shown: Option<u32>,
 }
 
 impl State {
@@ -1102,6 +1147,8 @@ pub struct Notifier {
     /// Where the ledger and the switches are kept (Android).
     ledger_file: Option<PathBuf>,
     settings_file: Option<PathBuf>,
+    /// Where the accounts' counts are kept, for a run a push starts (iOS).
+    counts_file: Option<PathBuf>,
     /// The switches changed and could not be written (nor the old ones
     /// removed): written again before anything more is shown.
     settings_unsaved: std::sync::atomic::AtomicBool,
@@ -1122,6 +1169,18 @@ impl Notifier {
     /// the page says.
     pub fn new(output: Arc<dyn Output>, trigger: Trigger, dir: Option<PathBuf>) -> Arc<Self> {
         let began = now_ms();
+        let counts_file = dir
+            .as_ref()
+            .filter(|_| output.shows_pushes())
+            .map(|dir| dir.join(COUNTS_FILE));
+        let counts = Counts {
+            accounts: counts_file
+                .as_ref()
+                .and_then(|file| std::fs::read(file).ok())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default(),
+            shown: None,
+        };
         let (ledger_file, settings_file) = match (trigger, dir) {
             (Trigger::Native, Some(dir)) => {
                 (Some(dir.join(LEDGER_FILE)), Some(dir.join(SETTINGS_FILE)))
@@ -1150,6 +1209,7 @@ impl Notifier {
                 ledger,
                 settings,
                 quiet: kept_quiet(kept.as_deref()),
+                counts,
                 ..State::default()
             }),
             announced: tokio::sync::Notify::new(),
@@ -1157,6 +1217,7 @@ impl Notifier {
             connection: Mutex::default(),
             ledger_file,
             settings_file,
+            counts_file,
             settings_unsaved: std::sync::atomic::AtomicBool::new(false),
             owed: Mutex::default(),
             began,
@@ -1252,6 +1313,14 @@ impl Notifier {
         self.state.lock().unwrap().settings
     }
 
+    /// The accounts that stay quiet on this device.
+    pub fn quiet(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let mut quiet: Vec<String> = state.quiet.iter().cloned().collect();
+        quiet.sort();
+        quiet
+    }
+
     /// Takes the device's switches, at once: a show that waits for its turn
     /// finds them off. Off then takes away what is shown.
     pub async fn set_settings(&self, settings: Settings) {
@@ -1281,6 +1350,7 @@ impl Notifier {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         self.keep_settings();
+        self.show_count();
         let _turn = self.turn.lock().await;
         // A later call may have changed them again meanwhile.
         let now = self.settings();
@@ -1326,6 +1396,7 @@ impl Notifier {
         self.settings_unsaved
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.keep_settings();
+        self.show_count();
         let _turn = self.turn.lock().await;
         for account in quieted {
             // A later call may have changed it again meanwhile.
@@ -1333,6 +1404,110 @@ impl Notifier {
                 let _ = self.output.close(&Close::Account { account }).await;
             }
         }
+    }
+
+    /// The account has `count` unread, as one of its pushes says: the system
+    /// may have put that on the icon already.
+    pub fn counted(&self, account: &str, count: u32) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.counts.accounts.insert(account.to_owned(), count);
+            state.counts.shown = None;
+            self.save_counts(&state);
+        }
+        self.show_count();
+    }
+
+    /// Has the icon show the number again: pushes may have changed it while
+    /// the app heard nothing.
+    pub fn show_count_again(&self) {
+        self.state.lock().unwrap().counts.shown = None;
+        self.show_count();
+    }
+
+    /// Takes the account's count from its rooms, once this run's first sync
+    /// is in: before it they say what an earlier run knew.
+    fn recount(&self, account: &str) {
+        if !self.output.shows_pushes() {
+            return;
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            let known = state.accounts.get(account).filter(|known| known.loaded);
+            let Some(count) = known.map(AccountKnown::counted) else {
+                return;
+            };
+            if state.counts.accounts.insert(account.to_owned(), count) == Some(count) {
+                return;
+            }
+            self.save_counts(&state);
+        }
+        self.show_count();
+    }
+
+    /// Puts the number on the app's icon, where it has one: none while
+    /// notifications are off, nor for an account that stays quiet.
+    fn show_count(&self) {
+        if !self.output.shows_pushes() {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        let counts = &state.counts.accounts;
+        let notifying = counts.iter().filter(|(account, _)| state.notifies(account));
+        let count = notifying.map(|(_, count)| count).sum();
+        if state.counts.shown.replace(count) != Some(count) {
+            self.output.badge(count);
+        }
+    }
+
+    fn save_counts(&self, state: &State) {
+        if let Some(file) = &self.counts_file
+            && let Err(error) = serde_json::to_vec(&state.counts.accounts)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| ledger::write_private(file, &bytes))
+        {
+            tracing::warn!("the accounts' unread counts were not kept: {error}");
+        }
+    }
+
+    /// Whether the system may show a push for `room_id` of `account` while
+    /// the app is on screen: not for what the user has in front of them.
+    pub fn may_show_over_the_app(&self, account: &str, room_id: Option<&str>) -> bool {
+        let state = self.state.lock().unwrap();
+        let focus = &state.focus;
+        let in_front = self.output.in_front()
+            && focus.account.as_deref() == Some(account)
+            && (focus.inbox || (room_id.is_some() && focus.room_id.as_deref() == room_id));
+        state.notifies(account) && !in_front
+    }
+
+    /// Whether the event was told, or was in front of the user. Of an account
+    /// the notifier does not know yet it says yes: what cannot be told stays.
+    pub fn was_told(&self, account: &str, event_id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .slots
+            .get(account)
+            .is_none_or(|slot| state.ledger.get(slot, event_id, now_ms()).is_some())
+    }
+
+    /// Whether `room_id` is an invitation of `account`; None when the room is
+    /// not known (yet).
+    pub fn is_invited(&self, account: &str, room_id: &str) -> Option<bool> {
+        let state = self.state.lock().unwrap();
+        let room = state.accounts.get(account)?.rooms.get(room_id)?;
+        Some(room.invited)
+    }
+
+    /// Takes away the notification of an event that turned out not to notify.
+    pub async fn take_down(&self, account: &str, room_id: &str, event_id: &str) {
+        let _turn = self.turn.lock().await;
+        let close = Close::Event {
+            account: account.to_owned(),
+            room_id: room_id.to_owned(),
+            event_id: event_id.to_owned(),
+        };
+        let _ = self.output.close(&close).await;
     }
 
     /// Whether the news of `account` may show now, or why not.
@@ -1618,7 +1793,17 @@ impl Notifier {
             if changed {
                 self.save_ledger(&state);
             }
+            // An account no longer here counts for nothing.
+            let State { counts, slots, .. } = &mut *state;
+            let before = counts.accounts.len();
+            counts
+                .accounts
+                .retain(|account, _| slots.contains_key(account));
+            if counts.accounts.len() != before {
+                self.save_counts(&state);
+            }
         }
+        self.show_count();
         if self.trigger == Trigger::Native
             && let Some(accounts) = signed_in
         {
@@ -1753,6 +1938,17 @@ impl Notifier {
             (change, new_invites)
         };
         self.announced.notify_waiters();
+        self.recount(account);
+        if self.output.shows_pushes() && !change.answered.is_empty() {
+            let _turn = self.turn.lock().await;
+            let _ = self
+                .output
+                .close(&Close::Rooms {
+                    account: account.to_owned(),
+                    room_ids: change.answered,
+                })
+                .await;
+        }
         if !change.settled.is_empty() {
             let _turn = self.turn.lock().await;
             let _ = self
@@ -1820,6 +2016,7 @@ impl Notifier {
             known.see_invites();
             known.sign_in.clone()
         };
+        self.recount(account);
         // What an earlier run of the app left goes for rooms that were read
         // meanwhile, once the counts of this run have settled.
         let this = self.clone();
@@ -2559,7 +2756,7 @@ pub fn start_android() {
 }
 
 /// A connection to the process's backend, with or without a window.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 pub(crate) fn process_connect() -> Connect {
     Box::new(|sink| Box::pin(async move { crate::connect_process(move |down| sink(down)).await }))
 }

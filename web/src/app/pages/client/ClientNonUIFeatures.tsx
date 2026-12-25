@@ -1,4 +1,4 @@
-import { notifier, notifiesHere } from '../../host/ways';
+import { notifier, notifiesHere, notifiesNatively } from '../../host/ways';
 import { useAtomValue } from 'jotai';
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useMatches } from 'react-router-dom';
@@ -53,7 +53,7 @@ import { makeMediaClient } from '../../utils/media/mediaClient';
 import { showableAccount } from '../../state/backend';
 import { isRoomAlias } from '../../utils/matrix';
 import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
-import { AndroidNotifier } from './AndroidNotifier';
+import { NativeNotifier } from './NativeNotifier';
 
 function PageZoomFeature() {
   const [pageZoom] = useSetting('zoom');
@@ -780,9 +780,9 @@ export function AccountNotifications({
   accounts: readonly AccountSummary[];
   shown?: string;
 }) {
-  // Android's app notifies without the page; a browser tab of the desktop
-  // app leaves it to the app's window, so that each shows once.
-  if (notifier() === 'android' || !notifiesHere()) return null;
+  // On Android and iOS notifications show without the page; a browser tab of
+  // the desktop app leaves it to the app's window, so that each shows once.
+  if (notifiesNatively() || !notifiesHere()) return null;
   return accounts.filter(showableAccount).map(({ account, signIn, slot }) => (
     <AccountProvider key={signIn ?? slot} account={account} signIn={signIn}>
       <InviteNotifications />
@@ -794,8 +794,8 @@ export function AccountNotifications({
 
 /**
  * What the client does besides showing pages: the settings that reach the
- * whole document, the unread mark on the tab and the taskbar, and Android
- * notification settings.
+ * whole document, the unread mark on the tab and the taskbar, and the
+ * settings of the notifications a phone shows by itself.
  */
 export function ClientNonUIFeatures() {
   useRefuseStrayFiles();
@@ -804,7 +804,7 @@ export function ClientNonUIFeatures() {
       <PageZoomFeature />
       <ImageHoverFitFeature />
       <FaviconUpdater />
-      <AndroidNotifier />
+      <NativeNotifier />
     </>
   );
 }

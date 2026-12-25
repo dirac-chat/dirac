@@ -117,6 +117,9 @@ pub fn run() {
         .plugin(tauri_plugin_connectivity::init())
         .plugin(tauri_plugin_notifier::init());
 
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_notifier::init());
+
     builder
         .run(context)
         .expect("error while running tauri application");

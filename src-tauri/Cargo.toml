@@ -141,6 +141,8 @@ jni = "0.21.1"
 libc = "0.2"
 
 [target.'cfg(target_os = "ios")'.dependencies]
+# The app's system notifications, as on Android.
+tauri-plugin-notifier = { path = "plugins/tauri-plugin-notifier" }
 # Asks UIKit whether the device is an iPad (src/ios_webview.rs); already in
 # the graph through Wry.
 objc2 = "0.6"

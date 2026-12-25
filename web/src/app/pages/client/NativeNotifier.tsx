@@ -1,4 +1,4 @@
-import { notifier } from '../../host/ways';
+import { notifiesNatively } from '../../host/ways';
 import { useEffect } from 'react';
 import { useSetAtom } from 'jotai';
 import { useQuietHere } from '../../state/hooks/notifiesHere';
@@ -7,19 +7,20 @@ import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { useAccount } from '../../../backend/hooks';
 import {
-  androidNotificationState,
-  requestAndroidNotificationPermission,
+  notificationState,
+  requestNotificationPermission,
   setNotifierFocus,
   setNotifierSettings,
-} from '../../utils/androidNotifications';
+} from '../../utils/nativeNotifications';
 import { notifierSettingsKeptAtom, switchesNotKept } from '../../state/notifierSettingsKept';
 
-/** Set once Android was asked for the permission at sign-in: Settings asks again. */
+/** Set once the system was asked for the permission at sign-in: Settings asks again. */
 const ASKED_KEY = 'diracNotificationPermissionAsked';
 
 /**
- * Asks Android once, the first time an account is open after sign-in, to let
- * Dirac notify (Android 13 and later ask the user). Later it is Settings'.
+ * Has the system ask the user once, the first time an account is open after
+ * sign-in, to let Dirac notify (Android 13 and later, and iOS). Later it is
+ * Settings'.
  */
 const askOnce = async () => {
   try {
@@ -27,14 +28,14 @@ const askOnce = async () => {
   } catch {
     return;
   }
-  const { permission } = await androidNotificationState();
+  const { permission } = await notificationState();
   if (permission !== 'prompt' && permission !== 'prompt-with-rationale') return;
   try {
     localStorage.setItem(ASKED_KEY, '1');
   } catch {
     return;
   }
-  await requestAndroidNotificationPermission();
+  await requestNotificationPermission();
 };
 
 const failed = (error: unknown) => {
@@ -43,13 +44,13 @@ const failed = (error: unknown) => {
 };
 
 /**
- * On Android the app shows notifications natively, for every signed-in
- * account, also while the page does not run. The page tells it the device's
- * switches, which it keeps, and what is in front of the user, for which it
- * shows nothing while the app is on screen; and it asks for the permission
+ * On Android and iOS notifications show natively, for every signed-in account,
+ * also while the page does not run. The page tells the app the device's
+ * switches, which it keeps, and what is in front of the user, for which
+ * nothing shows while the app is on screen; and it asks for the permission
  * once after sign-in.
  */
-export function AndroidNotifier() {
+export function NativeNotifier() {
   const account = useAccount();
   const roomId = useSelectedRoom();
   const inbox = useInboxNotificationsSelected();
@@ -60,7 +61,7 @@ export function AndroidNotifier() {
   const setKept = useSetAtom(notifierSettingsKeptAtom);
 
   useEffect(() => {
-    if (notifier() !== 'android') return;
+    if (!notifiesNatively()) return;
     setNotifierSettings({ enabled, sound, content }, [...quiet]).then(
       () => setKept(true),
       (error) => {
@@ -71,12 +72,12 @@ export function AndroidNotifier() {
   }, [enabled, sound, content, quiet, setKept]);
 
   useEffect(() => {
-    if (notifier() !== 'android') return;
+    if (!notifiesNatively()) return;
     setNotifierFocus({ account, roomId, inbox }).catch(failed);
   }, [account, roomId, inbox]);
 
   useEffect(() => {
-    if (notifier() !== 'android') return undefined;
+    if (!notifiesNatively()) return undefined;
     // After the first frame of the client, not over the sign-in.
     const timer = window.setTimeout(() => {
       askOnce().catch(failed);

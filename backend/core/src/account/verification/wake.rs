@@ -206,13 +206,18 @@ fn pushes(
             let tag = data.data.get("tag").and_then(Value::as_str)?;
             // A pusher names the device that set it (`pushers::set`).
             let device = pusher.device_display_name.as_str();
+            let mut said = json!({ "tag": tag });
+            // Which of Apple's two push services has the token.
+            if let Some(environment) = data.data.get("environment") {
+                said["environment"] = environment.clone();
+            }
             (ours && own.is_none_or(|own| own != device)).then(|| Phone {
                 url: &data.url,
                 device,
                 entry: json!({
                     "app_id": app_id,
                     "pushkey": pusher.ids.pushkey,
-                    "data": { "tag": tag },
+                    "data": said,
                 }),
             })
         })
@@ -280,6 +285,24 @@ mod tests {
             .flat_map(|(_, body)| body["notification"]["devices"].as_array().unwrap())
             .map(|device| device["pushkey"].as_str().unwrap())
             .collect()
+    }
+
+    /// The gateway needs to know which of Apple's two services has the token.
+    #[test]
+    fn an_iphone_is_woken_through_the_service_that_has_its_token() {
+        let mut data = HttpPusherData::new(GATEWAY_URL.to_owned());
+        data.data.insert("tag".to_owned(), "tag-1".into());
+        data.data.insert("environment".to_owned(), "sandbox".into());
+        let mut phone = pusher("PHONE", "chat.dirac.dev.ios", GATEWAY_URL, None);
+        phone.kind = PusherKind::Http(data);
+        assert_eq!(
+            pushes(&[phone], None, For::default(), false)[0].1["notification"]["devices"],
+            json!([{
+                "app_id": "chat.dirac.dev.ios",
+                "pushkey": "token-PHONE",
+                "data": {"tag": "tag-1", "environment": "sandbox"},
+            }])
+        );
     }
 
     #[test]

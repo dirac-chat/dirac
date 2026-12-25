@@ -50,7 +50,7 @@ export function isAppleDevice(device) {
  * message says. `now` is in seconds.
  */
 export async function appleMessage(device, { tag, room_id, event_id, unread, wake, low }, now) {
-  const { badge } = device.data;
+  const { badge, sound } = device.data;
   // A homeserver counts for its own account alone. Where the app has more than
   // one, it asks for no number, and sets the sum itself when it runs.
   const number = unread === undefined || badge === false ? {} : { badge: unread };
@@ -59,7 +59,7 @@ export async function appleMessage(device, { tag, room_id, event_id, unread, wak
     kind = {
       aps: {
         alert: { 'loc-key': 'New message' },
-        ...(!low && { sound: 'default' }),
+        ...(!low && sound !== false && { sound: 'default' }),
         ...number,
         'thread-id': room_id,
       },
