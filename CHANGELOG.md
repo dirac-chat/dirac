@@ -4,7 +4,74 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.24] - 2026-12-25
+
+### Calls
+
+- Calls now ring for all your signed-in accounts. When a call is for another account, you'll see its name and picture. Choose Voice or Video to switch accounts and answer, or Decline to stay where you are.
+- Each incoming call has its own card. If you've silenced an account on this device, its calls still appear in Dirac without ringing or sending a notification.
+- Opening a voice room with a double-click no longer joins the call or turns on your microphone.
+- If Dirac can't use your microphone or camera, its button shows it's off and a notice tells you what to do. You can use one even if the other is blocked.
+- If a call can't connect after several tries, the error and Retry button stay on screen. If Dirac can't reach your server's call relay, you'll see a notice even outside the room.
+- On larger screens, the call bar now shows who's speaking even if their picture loads late.
+- In a browser, Dirac asks before you close or reload a tab during a call.
+
+### Opening messages and links
+
+- When you open a message from a link, notification, search result or reply, it appears right away if it's already on your device. It stays in view while the surrounding messages load.
+- In a browser, a notification still opens its message after you close or reload the tab that showed it.
+- If a link takes you to a page that doesn't exist, choose "Go to Home" to get back to your chats.
+
+### Android and mobile browsers
+
+- The Android app can now ring if a call starts within 30 seconds after you switch to another app. The notification shows who's calling. Tap it to open the right account and chat. Calls still won't ring when the app is closed.
+- You can change the ringtone under Calls in Android's notification settings for Dirac.
+- Chrome on Android now shows message and invitation notifications when you allow them.
+- On a phone in landscape, you can scroll to every page in Settings.
+- In Safari, you can turn your iPhone sideways and type in a thread without the page jumping or the keyboard covering the message box.
+
+### Several accounts and notifications
+
+- The unread indicator on your browser tab, taskbar or Dock now includes your other accounts, except those you've silenced on this device.
+- Back and Forward take you between accounts without flashing a loading screen. You can switch back to an account even if the last link you opened there was invalid.
+- Add Account now accepts a sign-in submitted as soon as the form opens, for example by a password manager. If the form is no longer active, Dirac tells you how to start over.
+- On desktop and web, you get alerts for the open room when Settings covers it or when you've been away for a while.
+- A new invitation now triggers an alert on desktop and web even if another invitation disappears at the same time.
+
+### In the browser
+
+- If your browser stops syncing messages to free up memory, Dirac reconnects automatically. Your conversation and draft stay on screen. After repeated interruptions, choose "Try Again" to skip the wait.
+- Fixed a problem in Firefox that could leave messages, read receipts and "Mark as Read" stuck on some servers, especially with several accounts or a shaky connection.
+- After a reload, "Seen by" no longer leaves out people who read a message and then read replies in a thread.
+- Message and invitation sounds work in more browsers. Settings tells you if your browser can't show notifications.
+- Diagnostics in Settings > Developer Tools now include activity from before you reloaded the tab. Signing out clears the text of recorded errors.
+
+### Search, emoji and typing
+
+- Find Rooms opens and searches faster with thousands of rooms. The emoji and sticker picker also opens, searches and scrolls more smoothly with large collections.
+- Unnamed emoji packs use their room's name and update when the room is renamed.
+- In Find Rooms and when choosing where to share, pressing Enter right after typing selects the first match as soon as it's ready.
+- Pressing Enter to confirm a word, for example in Japanese, no longer opens a room or submits the field at the same time. This also works in Safari.
+- In Firefox, accented letters and words entered with an input method no longer disappear from poll questions or answers.
+- On phones and in narrow windows, Back restores the search words that match the results, even if your keyboard added a space at the end.
+
+### Rooms and spaces
+
+- In rooms that many people have left, Dirac downloads less data when you send your first encrypted message after a restart.
+- In the member list, "Left" and "Kicked" show the names already on your device while the rest load. If that fails, you can retry.
+- If Dirac can't pin, unpin or move a pinned room, you can retry from the notice. Dirac also tells you if it can't save a change to your spaces or folders in the sidebar.
+- Spaces and folders stay where you put them while Dirac saves the new order. Dragging a space inside an open folder puts it where the line shows.
+- Moving a space into or out of a folder with Alt+Up or Alt+Down keeps keyboard focus on that space.
+- In the room list, screen readers announce when someone is typing, which rooms are muted and which notifications you've chosen.
+- If you select the same room, space or account again, Back still works on the first press. Returning to a space or account no longer reopens a room you've left.
 - `/disinvite` now cancels only pending invitations. It used to remove people who had already joined the room. Dirac now tells you who has already joined or has no pending invitation.
+
+### Messages and settings
+
+- Links to people now open their profiles in Dirac even when the link starts with `matrix:` or includes a list of servers.
+- Reply previews and pinned messages now follow the text direction in languages like Arabic and Hebrew.
+- Dirac shows plain text when it can't read a message's formatting. Messages with missing or invalid attachment details now appear as "Broken message" instead of disappearing.
+- When you choose a profile banner, Save becomes available once the picture loads.
 - Settings, warnings and error messages are clearer throughout Dirac, especially when you change your Recovery Key or delete an account.
 
 ## [v2.0.0-alpha.23] - 2026-12-24
