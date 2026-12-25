@@ -132,6 +132,37 @@ if (
 }
 
 /**
+ * Ways a worker ends, for the suite that sees its tabs start a new one
+ * (`worker-gone.browser.mjs`) in browsers that let no suite end a worker.
+ * `who` tells one worker from the next. Never in a production build.
+ */
+if (import.meta.env.DEV && typeof BroadcastChannel !== 'undefined') {
+  const control = new BroadcastChannel('dirac-test-ends');
+  // As a panic in Rust does: a module whose one function traps.
+  const trap = () => {
+    const bytes = [
+      0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 5, 1,
+      3, 0, 0, 11,
+    ];
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes)));
+    (exports.f as () => void)();
+  };
+  control.onmessage = (event) => {
+    const { t, worker } = event.data as { t?: string; worker?: string };
+    if (!worker || !scope.name.startsWith(worker)) return;
+    if (t === 'who') control.postMessage({ t: 'here', worker, life: lifeLock });
+    else if (t === 'end') scope.close();
+    else if (t === 'trap') setTimeout(trap, 0);
+    else if (t === 'trap-in-promise') Promise.resolve().then(trap);
+    else if (t === 'hang') {
+      setTimeout(() => {
+        for (;;);
+      }, 0);
+    }
+  };
+}
+
+/**
  * The backend broke, or could not start: every tab hears why, and the
  * worker ends. A shared worker another tab keeps open would otherwise
  * answer every later connection with the same error, so that Retry could

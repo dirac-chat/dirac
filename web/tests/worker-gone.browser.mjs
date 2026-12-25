@@ -2,10 +2,10 @@
 // runs out, say), and a panic in one of the backend's tasks leaves it unable
 // to answer: with one tab open, the tab starts a new worker by itself, and
 // what is on the screen stays. One that hangs is noted, and the note
-// outlives the reload that cures it. Chromium alone lets a suite end a
-// worker.
+// outlives the reload that cures it. Chromium lets the suite end a worker as
+// the browser does; elsewhere the worker of a development build does it.
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -13,13 +13,11 @@ const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const [account] = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
 if (!homeserver || !account) throw new Error('This suite needs a homeserver and test account');
 
-const browser = await chromium.launch();
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'chromium';
+const browser = await launchBackendBrowser(browserName);
 const patience = { timeout: 45_000 };
 /** Far less than the wait after which the page says that something has not loaded. */
 const SOON = { timeout: 20_000 };
-/** A module whose one function traps, as Rust's panics do. */
-const TRAP = `const trap = () => new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(
-  [0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,5,1,1,102,0,0,10,5,1,3,0,0,11]))).exports.f();`;
 try {
   const context = await browser.newContext();
   await context.route('**/config.json', (route) =>
@@ -60,31 +58,59 @@ try {
   await composer.click();
   await page.keyboard.type('A text not sent yet');
 
-  const cdp = await browser.newBrowserCDPSession();
-  const workers = async () => {
+  // A worker's own faults, and which worker it is (`worker.ts`).
+  const say = (t, worker) =>
+    page.evaluate(
+      (message) => {
+        const channel = new BroadcastChannel('dirac-test-ends');
+        channel.postMessage(message);
+        channel.close();
+      },
+      { t, worker }
+    );
+  const life = (worker) =>
+    page.evaluate(
+      (name) =>
+        new Promise((resolve) => {
+          const channel = new BroadcastChannel('dirac-test-ends');
+          const answer = (of) => {
+            channel.close();
+            resolve(of);
+          };
+          channel.onmessage = ({ data }) => {
+            if (data.t === 'here' && data.worker === name) answer(data.life);
+          };
+          channel.postMessage({ t: 'who', worker: name });
+          setTimeout(answer, 1_000);
+        }),
+      worker
+    );
+  const cdp =
+    browserName === 'chromium'
+      ? await /** @type {import('playwright-core').Browser} */ (browser).newBrowserCDPSession()
+      : undefined;
+  const end = async (worker) => {
+    if (!cdp) {
+      await say('end', worker);
+      return;
+    }
     const { targetInfos } = await cdp.send('Target.getTargets', {
       filter: [{ type: 'shared_worker' }, {}],
     });
-    return targetInfos.filter((target) => target.type === 'shared_worker');
+    const { targetId } = targetInfos.find(
+      ({ type, title }) => type === 'shared_worker' && title.includes(worker)
+    );
+    await cdp.send('Target.closeTarget', { targetId });
   };
-  const worker = async (name) => (await workers()).find(({ title }) => title.includes(name));
-  const run = async (name, expression) => {
-    const { targetId } = await worker(name);
-    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: false });
-    await cdp.send('Target.sendMessageToTarget', {
-      sessionId,
-      message: JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } }),
-    });
-    await page.waitForTimeout(300);
-    // Held, the session would keep the worker that ends.
-    await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
-    return targetId;
-  };
-  const replaced = (name, old) =>
-    eventually(async () => {
-      const now = await worker(name);
-      return now !== undefined && now.targetId !== old;
+  const replaced = async (worker, act) => {
+    const old = await life(worker);
+    assert.ok(old, `${worker} answers`);
+    await act(worker);
+    await eventually(async () => {
+      const now = await life(worker);
+      return now !== undefined && now !== old;
     }, SOON);
+  };
 
   // What is on the screen stays, and is watched through the whole of it.
   const stays = async (what, act) => {
@@ -111,9 +137,7 @@ try {
   };
 
   await stays(rooms[0].words, async () => {
-    const { targetId } = await worker('dirac-account');
-    await cdp.send('Target.closeTarget', { targetId });
-    await replaced('dirac-account', targetId);
+    await replaced('dirac-account', end);
     // Nobody touches the tab, and the room goes on.
     await outside.send(rooms[0].id, 'Said once the worker was gone');
     await words('Said once the worker was gone').waitFor(SOON);
@@ -123,20 +147,15 @@ try {
   console.log('An account’s worker that was ended is started again, and the room goes on.');
 
   // As a panic does: a trap, once in a task and once in a promise nobody waits for.
-  for (const inside of ['setTimeout(trap, 0)', 'Promise.resolve().then(trap)']) {
-    await stays(rooms[1].words, async () => {
-      const old = await run('dirac-account', `${TRAP} setTimeout(() => { ${inside}; }, 0);`);
-      await replaced('dirac-account', old);
-    });
+  for (const how of ['trap', 'trap-in-promise']) {
+    await stays(rooms[1].words, () => replaced('dirac-account', (worker) => say(how, worker)));
     await open(rooms[2], SOON);
     await open(rooms[1], SOON);
   }
   console.log('One that broke in a task of its own is started again as well.');
 
   await stays(rooms[1].words, async () => {
-    const { targetId } = await worker('dirac-hub');
-    await cdp.send('Target.closeTarget', { targetId });
-    await replaced('dirac-hub', targetId);
+    await replaced('dirac-hub', end);
   });
   await open(rooms[0], SOON);
   assert.equal(await page.getByTestId('not-loaded').count(), 0);
@@ -144,7 +163,7 @@ try {
 
   // One that hangs cannot be ended from the page: it says that something has
   // not loaded, and why is in the diagnostics after the reload.
-  await run('dirac-account', 'setTimeout(() => { for (;;); }, 0)');
+  await say('hang', 'dirac-account');
   await page
     .locator(`[data-room-id="${rooms[3].id}"]:not([data-testid])`)
     .getByText(rooms[3].title)
