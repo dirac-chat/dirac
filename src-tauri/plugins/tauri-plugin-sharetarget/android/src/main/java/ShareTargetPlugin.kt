@@ -27,7 +27,7 @@ import app.tauri.plugin.Plugin
 private const val TAG = "ShareTarget"
 
 /** What the user is told of a file the sending app did not give. */
-private const val NOT_GIVEN = "the app that shared it did not give it"
+private const val NOT_GIVEN = "the other app didn’t provide the file"
 
 /** What the user is told of a file not read while others still are. */
 private const val STILL_READING = "earlier shared files are still being read"

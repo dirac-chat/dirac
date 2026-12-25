@@ -40,7 +40,6 @@ type ShareQueueResponse = {
   shares: SharePayload[];
 };
 
-
 /**
  * Drain every share intent received since the last call (including the
  * cold-start launch intent), oldest first. Draining clears the native queue.
@@ -110,7 +109,7 @@ export const readSharedFile = async (item: ShareItem): Promise<File> => {
 /** What the user is told of a file that could not be read: what the share target said. */
 export const refusalReason = (error: unknown): string => {
   const said = (error instanceof Error ? error.message : String(error ?? '')).trim();
-  if (/timed out/.test(said)) return 'the app that shared it took too long to give it';
+  if (/timed out/.test(said)) return 'the other app took too long to send the file';
   return said || 'it could not be read';
 };
 

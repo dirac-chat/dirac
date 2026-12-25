@@ -38,7 +38,7 @@ class CopyLimits(
 
 object ShareCopy {
     /** What the user is told of a copy past its deadline. */
-    const val TOO_SLOW = "the app that shared it took too long to give it"
+    const val TOO_SLOW = "the other app took too long to send the file"
 
     /** What the user is told of a copy a newer share ended. */
     const val REPLACED = "a newer share replaced it"
@@ -116,14 +116,14 @@ object ShareCopy {
                         checkedAt = total
                         // Up to this much is written before the next look.
                         if (usableSpace() - SPACE_EVERY < limits.keepFree) {
-                            throw CopyRefused("the device has too little free space for it")
+                            throw CopyRefused("there isn’t enough free space on this device")
                         }
                     }
                     to.write(buffer, 0, read)
                 }
             }
             if (stopped()) throw CopyRefused(TOO_SLOW)
-            if (!partial.renameTo(target)) throw IOException("could not keep the copy")
+            if (!partial.renameTo(target)) throw IOException("Dirac couldn’t save a copy")
             return total
         } catch (e: Exception) {
             partial.delete()

@@ -17,31 +17,31 @@ test('every file of a share that is not taken is named, with the reason', async 
         { id: 'c', name: null, mime: 'video/mp4' },
         { id: 'd', name: 'slow.pdf', mime: 'application/pdf' },
       ],
-      refused: [{ name: 'notes.db', reason: 'it is not a file of the app that shared it' }],
+      refused: [{ name: 'notes.db', reason: 'the file doesn’t belong to the app that shared it' }],
     },
     async (item) => {
       if (item.id === 'a') return taken;
       if (item.id === 'b') return refusedWith('it is larger than 1 GB');
-      if (item.id === 'c') return refusedWith('the device has too little free space for it');
+      if (item.id === 'c') return refusedWith('there isn’t enough free space on this device');
       throw new Error('copy share timed out after 35000ms');
     }
   );
   assert.deepEqual(files, [taken]);
   assert.deepEqual(refused, [
-    { name: 'notes.db', reason: 'it is not a file of the app that shared it' },
+    { name: 'notes.db', reason: 'the file doesn’t belong to the app that shared it' },
     { name: 'holiday.mp4', reason: 'it is larger than 1 GB' },
-    { name: 'video.mp4', reason: 'the device has too little free space for it' },
-    { name: 'slow.pdf', reason: 'the app that shared it took too long to give it' },
+    { name: 'video.mp4', reason: 'there isn’t enough free space on this device' },
+    { name: 'slow.pdf', reason: 'the other app took too long to send the file' },
   ]);
 });
 
 test('a share whose only file is refused is named too', async () => {
   const { files, refused } = await readSharedFiles({ items: [{ id: 'a', name: 'film.mkv' }] }, () =>
-    refusedWith('the app that shared it did not give it')
+    refusedWith('the other app didn’t provide the file')
   );
   assert.deepEqual(files, []);
   assert.deepEqual(refused, [
-    { name: 'film.mkv', reason: 'the app that shared it did not give it' },
+    { name: 'film.mkv', reason: 'the other app didn’t provide the file' },
   ]);
   assert.equal(refusalReason(undefined), 'it could not be read');
 });

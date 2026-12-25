@@ -86,13 +86,13 @@ mod tests {
   #[test]
   fn the_page_learns_which_files_were_refused_and_why() {
     let native = r#"{"shares":[{"contentType":"image/png","receivedAt":1,"items":[],
-      "refused":[{"name":"notes.png","reason":"it is not a file of the app that shared it"}]}]}"#;
+      "refused":[{"name":"notes.png","reason":"the file doesn’t belong to the app that shared it"}]}]}"#;
     let queue: ShareQueueResponse = serde_json::from_str(native).unwrap();
     let page = serde_json::to_value(&queue).unwrap();
     assert_eq!(page["shares"][0]["refused"][0]["name"], "notes.png");
     assert_eq!(
       page["shares"][0]["refused"][0]["reason"],
-      "it is not a file of the app that shared it"
+      "the file doesn’t belong to the app that shared it"
     );
     let none: ShareQueueResponse =
       serde_json::from_str(r#"{"shares":[{"items":[]}]}"#).unwrap();

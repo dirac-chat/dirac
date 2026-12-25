@@ -37,5 +37,5 @@ object ShareCheck {
         streams.partition(mayRead)
 
     /** What the user is told of a stream refused here. */
-    const val NOT_ANOTHER_APPS = "it is not a file of the app that shared it"
+    const val NOT_ANOTHER_APPS = "the file doesn’t belong to the app that shared it"
 }
