@@ -4,6 +4,7 @@ import {
   DIAGNOSTICS_RING_SIZE,
   diagnostics,
   diagnosticsReport,
+  keepDiagnostics,
   mediaFailureCause,
   mediaFailureLasting,
   pseudonym,
@@ -126,4 +127,84 @@ test('a read is kept with its answer, and a room still unread after it is told o
   assert.equal(report.entries[1].messages, 2);
   assert.equal(new Set(report.entries.map((entry) => entry.room)).size, 1);
   assert.equal(JSON.stringify(report).includes('example.org'), false, 'no ID and no message');
+});
+
+/** A tab's storage, and a reload of its page: the next one starts with nothing but that. */
+const tab = () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+  };
+  let keep = keepDiagnostics(storage);
+  return {
+    storage,
+    reload: () => {
+      keep();
+      resetDiagnostics();
+      keep = keepDiagnostics(storage);
+    },
+  };
+};
+
+test('what was noted before a reload is in the report, apart from what came after', () => {
+  resetDiagnostics();
+  const { reload } = tab();
+  diagnostics.note('stream-silent', { stream: 'timeline', waitedMs: 45_000 });
+  reload();
+  diagnostics.note('online');
+  const report = diagnosticsReport();
+  assert.deepEqual(
+    report.entries.map((entry) => entry.kind),
+    ['online']
+  );
+  assert.equal(report.beforeReload.length, 1);
+  const [before] = report.beforeReload;
+  assert.equal(before.entries[0].stream, 'timeline');
+  assert.equal(before.counters['stream-silent'], 1);
+  reload();
+  assert.deepEqual(
+    diagnosticsReport().beforeReload.map((page) => page.entries.map((entry) => entry.kind)),
+    [['stream-silent'], ['online']]
+  );
+  resetDiagnostics();
+});
+
+test('what is kept over reloads stays bounded, the latest first to stay', () => {
+  resetDiagnostics();
+  const { reload } = tab();
+  for (let page = 0; page < 6; page += 1) {
+    for (let at = 0; at < 150; at += 1) diagnostics.note(`page-${page}`, { at });
+    reload();
+  }
+  const { beforeReload } = diagnosticsReport();
+  assert.deepEqual(
+    beforeReload.map((page) => [page.entries[0].kind, page.entries.length]),
+    [
+      ['page-3', DIAGNOSTICS_RING_SIZE - 300],
+      ['page-4', 150],
+      ['page-5', 150],
+    ]
+  );
+  assert.equal(beforeReload[0].entries[DIAGNOSTICS_RING_SIZE - 301].at, 149);
+  resetDiagnostics();
+});
+
+test('a storage that holds something else, or refuses, takes nothing away', () => {
+  resetDiagnostics();
+  ['{"a":1}', 'not JSON', '[null,{"entries":5}]'].forEach((held) => {
+    const keep = keepDiagnostics({
+      getItem: () => held,
+      setItem: () => {
+        throw new Error('full');
+      },
+    });
+    diagnostics.note('online');
+    keep();
+    assert.deepEqual(diagnosticsReport().beforeReload, []);
+  });
+  assert.equal(diagnosticsReport().entries.length, 3);
+  resetDiagnostics();
 });
