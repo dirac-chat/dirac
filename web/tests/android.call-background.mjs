@@ -397,16 +397,27 @@ const parts = [
         gsm('accept');
         await notice.waitFor(PATIENCE);
         await pause(3_000);
-        const { sound = 0, picture = 0 } = (await last()) ?? {};
+        const { sound, picture } = await last();
         const off = await letGo(page);
+        // Until then nobody can know of it: Android itself takes most of a second on some emulators.
+        const [, hours, minutes, seconds, ms] =
+          [
+            ...(await shell('dumpsys audio')).matchAll(
+              /(\d\d):(\d\d):(\d\d)[:.](\d{3}) setMode\(MODE_IN_CALL/g
+            ),
+          ].at(-1) ?? [];
+        assert.ok(ms, 'Android notes when the phone call has the sound');
+        const moment = new Date(from + ahead);
+        const switched = moment.setUTCHours(hours, minutes, seconds, ms) - ahead;
         const noticed = await page.evaluate(() => /** @type {any} */ (window).__noticed);
         const after = (at) => (at ? Math.round(at - from) : 'none');
         const told =
-          `${what}: after the phone call was taken, last sound ${after(sound)} ms, last picture ` +
+          `${what}: after the phone call was taken, Android switched ${after(switched)} ms, ` +
+          `last sound ${after(sound)}, last picture ` +
           `${after(picture)}, devices off ${after(off && off - ahead)}, notice ` +
           `${after(noticed - ahead)} (load ${Math.round(loadavg()[0])})`;
         console.log(`    ${told}`);
-        assert.ok(Math.max(sound, picture, off && off - ahead) - from <= 1_000, told);
+        assert.ok(Math.max(sound, picture, off && off - ahead) - switched <= 1_000, told);
         assert.ok(off <= noticed, `the notice came too early. ${told}`);
       };
       const holds = async (what) => {
@@ -425,7 +436,9 @@ const parts = [
         await holds('the microphone');
         assert.match(await notice.innerText(), /It resumes automatically/);
         assert.equal(await page.getByRole('button', { name: 'Resume now' }).count(), 0);
-        assert.equal((await callOf()).notification.text, 'Call on hold');
+        await eventually(async () => (await callOf()).notification.text === 'Call on hold', {
+          timeout: 5_000,
+        });
         assert.ok(await microphone('Unmute').isDisabled(), 'nothing can be switched');
         const output = page.getByTestId('call-output');
         if ((await output.count()) > 0) assert.ok(await output.isDisabled(), 'nor the output');

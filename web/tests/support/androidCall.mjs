@@ -308,7 +308,8 @@ export const toneForMicrophone = () => {
     });
     const [microphone] = stream.getAudioTracks();
     if (!microphone) return stream;
-    const context = new frame.AudioContext();
+    // Without an output of its own, which would have a part in where the phone's sound goes.
+    const context = new frame.AudioContext({ sinkId: { type: 'none' } });
     context.resume();
     const oscillator = context.createOscillator();
     const out = context.createMediaStreamDestination();
@@ -425,36 +426,48 @@ export const secondPerson = async ({ webUrl, homeserver, account, userId, room }
         Object.entries(after).map(([name, value]) => [name, value - before[name]])
       );
     },
-    /** Follows from now on what comes out here; its answer says when a sound and a picture last did. */
+    /** Follows from now on what arrives here; its answer says when a sound and a picture last did. */
     follow: async () => {
       const frame = callFrame(page);
-      await frame?.evaluate(() => {
+      await frame.evaluate(() => {
         const own = /** @type {any} */ (window);
         own.clearInterval(own.__following);
-        own.__last = { sound: 0, picture: 0 };
+        own.__picture = 0;
+        own.__sizes = [];
         let before;
         let busy = false;
         own.__following = own.setInterval(async () => {
           if (busy) return;
           busy = true;
           const at = Date.now();
-          const now = { sound: 0, picture: 0 };
+          const now = { packets: 0, bytes: 0, picture: 0 };
           const all = await Promise.all((own.__peers ?? []).map((peer) => peer.getStats()));
           all.forEach((stats) =>
             stats.forEach((entry) => {
               if (entry.type !== 'inbound-rtp') return;
-              if (entry.kind === 'audio') now.sound += entry.totalAudioEnergy ?? 0;
-              else now.picture += entry.framesDecoded ?? 0;
+              if (entry.kind === 'audio') {
+                now.packets += entry.packetsReceived ?? 0;
+                now.bytes += entry.bytesReceived ?? 0;
+              } else now.picture += entry.framesDecoded ?? 0;
             })
           );
-          // The tone gives some thousandths in this time, the end of a buffer next to nothing.
-          if (before && now.sound - before.sound > 1e-5) own.__last.sound = at;
-          if (before && now.picture > before.picture) own.__last.picture = at;
+          // How large its packets are says what is in them; the sound itself comes out later.
+          const size = before && (now.bytes - before.bytes) / (now.packets - before.packets);
+          if (size) own.__sizes.push({ at, size });
+          if (before && now.picture > before.picture) own.__picture = at;
           before = now;
           busy = false;
         }, 50);
       });
-      return () => frame?.evaluate(() => /** @type {any} */ (window).__last);
+      return async () => {
+        const { sizes, picture } = await frame.evaluate(() => {
+          const own = /** @type {any} */ (window);
+          return { sizes: own.__sizes, picture: own.__picture };
+        });
+        // Encrypted silence has about 80 bytes here, the tone 115.
+        const sound = sizes.findLast(({ size }) => size > 90)?.at ?? 0;
+        return { sound, picture };
+      };
     },
     close: () => browser.close(),
   };
