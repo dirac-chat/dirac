@@ -1181,13 +1181,12 @@ fn checked_avatar(data: &[u8]) -> Result<()> {
 /// Whether a homeserver's answer means it has no such endpoint.
 /// The usable transports the homeserver listed, if it answered.
 fn listed(asked: &Result<Value>) -> Option<Vec<Value>> {
+    // The endpoint's stable form lists them as `transports`, its unstable one
+    // as `rtc_transports` (MSC4143).
+    let list = |body: &Value, key: &str| body.get(key).and_then(Value::as_array).cloned();
     asked.as_ref().ok().map(|body| {
-        usable(
-            body.get("rtc_transports")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-        )
+        let transports = list(body, "transports").or_else(|| list(body, "rtc_transports"));
+        usable(transports.unwrap_or_default())
     })
 }
 
@@ -2293,6 +2292,17 @@ mod tests {
         let found = offered(Err(failed(500)), vec![livekit.clone()]).unwrap();
         assert_eq!(found.transports, [livekit]);
         assert!(found.livekit);
+    }
+
+    #[test]
+    fn both_forms_of_the_endpoint_are_read() {
+        let service = |name: &str| json!({ "type": "livekit", "livekit_service_url": name });
+        let both = json!([service("https://one.org"), service("https://two.org")]);
+        for key in ["transports", "rtc_transports"] {
+            let well_known = vec![service("https://one.org")];
+            let found = offered(Ok(json!({ (key): both })), well_known).unwrap();
+            assert_eq!(json!(found.transports), both, "{key}");
+        }
     }
 
     #[test]

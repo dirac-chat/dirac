@@ -100,7 +100,7 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false, sfuPa
         return;
       }
       if (focus && path.startsWith('/_matrix/client/v1/rtc/transports')) {
-        answer({ rtc_transports: transports() });
+        answer({ transports: transports() });
         return;
       }
       if (jwt && frontJwt && (path === '/jwt' || path.startsWith('/jwt/'))) {

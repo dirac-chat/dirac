@@ -110,9 +110,10 @@ async function serve(request, response) {
     if (request.method === 'OPTIONS') return respond(response, 200);
     if (request.method === 'POST') return issueToken(request, response);
   }
-  if (/^\/_matrix\/client\/(v1|unstable\/org\.matrix\.msc4143)\/rtc\/transports$/.test(path)) {
+  const rtc = /^\/_matrix\/client\/(v1|unstable\/org\.matrix\.msc4143)\/rtc\/transports$/.exec(path);
+  if (rtc) {
     return respond(response, 200, {
-      rtc_transports: [{ type: 'livekit', livekit_service_url: `${publicUrl}/sfu` }],
+      [rtc[1] === 'v1' ? 'transports' : 'rtc_transports']: [{ type: 'livekit', livekit_service_url: `${publicUrl}/sfu` }],
     });
   }
   const match = /^\/lease\/([a-z]+)(\/done|\/direct|\/message|\/ring|\/hangup|\/note)?$/.exec(path);
