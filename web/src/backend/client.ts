@@ -68,6 +68,13 @@ export interface Transport {
    * again if they do not: a stream waited long for its first answer.
    */
   check?(): void;
+  /**
+   * Whether the backend of the account on this slot is starting again by
+   * itself, and not by the user's act: its worker was gone.
+   */
+  startsAnew?(slot: string): boolean;
+  /** The user asks for what has not loaded: nothing waits longer to be tried again. */
+  hurry?(): void;
 }
 
 /** A command the backend refused, or a stream it ended. */
@@ -229,6 +236,16 @@ export class BackendClient {
   /** See `Transport.check`. */
   check(): void {
     this.transport.check?.();
+  }
+
+  /** See `Transport.startsAnew`. */
+  startsAnew(slot: string): boolean {
+    return this.transport.startsAnew?.(slot) ?? false;
+  }
+
+  /** See `Transport.hurry`. */
+  hurry(): void {
+    this.transport.hurry?.();
   }
 
   /** See `Transport.hold`. */
@@ -566,7 +583,7 @@ export class BackendClient {
     diagnostics.note('stream-take-in-threw', {
       stream: open.stream,
       times: open.threw,
-      error: String(error).slice(0, 120),
+      said: String(error).slice(0, 120),
     });
     // eslint-disable-next-line no-console
     console.error(error);

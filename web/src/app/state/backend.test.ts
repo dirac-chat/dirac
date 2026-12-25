@@ -79,15 +79,43 @@ Object.assign(globalThis, { SharedWorker: FakeSharedWorker });
 
 const hubs = () => made.filter((worker) => worker.name === 'dirac-hub');
 
-test('after a backend that started breaks, a retry starts a new one', async () => {
+/** The backend that runs is lost: the worker of its account fails at its first start. */
+const loseBackend = (error: string) => {
+  hubs()[hubs().length - 1]?.port.onmessage?.({
+    data: {
+      t: 'snap',
+      sub: 0,
+      data: [{ account: '@lost:example.org', slot: 'lost', phase: 'restoring', order: 0 }],
+    },
+  });
+  made[made.length - 1].port.onmessage?.({ data: { t: 'fatal', error } });
+};
+
+test('a hub that breaks while the app runs is started again, and nothing is lost', async (t) => {
+  const backend = await startBackend();
+  const heard: BackendStartError[] = [];
+  backend.onLost((error) => heard.push(error));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  hubs()[0].port.onmessage?.({ data: { t: 'fatal', error: 'it broke' } });
+  t.mock.timers.tick(1_000);
+  t.mock.timers.reset();
+  assert.equal(hubs().length, 2);
+  assert.deepEqual(heard, []);
+  assert.equal(await startBackend(), backend);
+  loseBackend('done');
+  assert.equal(heard.length, 1);
+});
+
+test('after a backend that started is lost, a retry starts a new one', async () => {
   const first = await startBackend();
   assert.equal(await startBackend(), first, 'one backend for every caller');
   const heard: BackendStartError[] = [];
   first.onLost((error) => heard.push(error));
 
-  // The hub breaks: the app hears it, and lets go of that backend.
-  const [hub] = hubs();
-  hub.port.onmessage?.({ data: { t: 'fatal', error: 'it broke' } });
+  // An account cannot start: the app hears it, and lets go of that backend.
+  const before = hubs().length;
+  const hub = hubs()[before - 1];
+  loseBackend('it broke');
   assert.equal(heard.length, 1);
   assert.equal(heard[0].reason, 'failed');
   await new Promise((resolve) => {
@@ -104,14 +132,13 @@ test('after a backend that started breaks, a retry starts a new one', async () =
   // Retry: a new transport, to a new hub, which answers.
   const second = await startBackend();
   assert.notEqual(second, first);
-  assert.equal(hubs().length, 2);
+  assert.equal(hubs().length, before + 1);
   assert.deepEqual(second.capabilities, []);
 });
 
 test('a start that waits for an older version in another tab goes on once it lets go', async () => {
   // The backend of the test before is let go of.
-  const before = hubs();
-  before[before.length - 1].port.onmessage?.({ data: { t: 'fatal', error: 'done' } });
+  loseBackend('done');
   const waits: Array<StartWait | undefined> = [];
   const stop = onStartWait((wait) => waits.push(wait));
   FakeSharedWorker.held = [];
@@ -238,7 +265,7 @@ test('the backend forgets a removal it noted only once it was shown, each once',
 });
 
 test('a rejected start closes the previous transport before retry', async () => {
-  hubs()[hubs().length - 1]?.port.onmessage?.({ data: { t: 'fatal', error: 'done' } });
+  loseBackend('done');
   FakeSharedWorker.failState = true;
   await assert.rejects(startBackend(), /state failed/);
   FakeSharedWorker.failState = false;

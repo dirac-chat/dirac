@@ -26,9 +26,9 @@ const unreported = row({
   unread: { notifications: 0, mentions: 0 },
 });
 
-const accounts = () => {
+const accounts = (startsAnew?: (slot: string) => boolean) => {
   const store = new KeyedStore<AccountSummary>('k', 'accounts', {}, undefined, 'account');
-  store.keep = keepAccounts();
+  store.keep = keepAccounts(startsAnew);
   const take = (data: AccountSummary[]) => {
     store.enqueue(() => store.applySnapshot({ data, partial: false }));
     store.flush();
@@ -55,6 +55,22 @@ test('an account stays as it was while a new backend starts it', () => {
   change(back);
   assert.deepEqual(shown(), back);
   // From here on the account starting again is the user's own act.
+  change(row({ phase: 'restoring' }));
+  assert.equal(shown()?.phase, 'restoring');
+});
+
+test('an account stays as it was while its new worker starts it, beside others', () => {
+  let anew = true;
+  const { take, change, shown } = accounts((slot) => anew && slot === 'one');
+  take([row({})]);
+  change(row({ phase: 'restoring', sync: 'idle' }));
+  assert.equal(shown()?.phase, 'ready');
+  anew = false;
+  change(row({ phase: 'restoring', sync: 'connecting' as never }));
+  assert.equal(shown()?.phase, 'ready', 'the same start');
+  change(row({ sync: 'connecting' as never }));
+  assert.equal(shown()?.sync, 'connecting');
+  // A clear of the cache, the user's own act, covers the client.
   change(row({ phase: 'restoring' }));
   assert.equal(shown()?.phase, 'restoring');
 });

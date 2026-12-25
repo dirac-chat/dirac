@@ -208,3 +208,36 @@ test('a storage that holds something else, or refuses, takes nothing away', () =
   assert.equal(diagnosticsReport().entries.length, 3);
   resetDiagnostics();
 });
+
+test('a log-out forgets what errors said, also what is kept for the next page', () => {
+  resetDiagnostics();
+  let stored = JSON.stringify([
+    { entries: [{ t: 1, kind: 'stream-take-in-threw', stream: 'room', said: 'an earlier text' }] },
+  ]);
+  keepDiagnostics({
+    getItem: () => stored,
+    setItem: (_, value) => {
+      stored = value;
+    },
+  });
+  let accounts = [{ account: '@one:example.org', sync: 'running' }];
+  let changed = () => undefined as void;
+  const stop = watchSyncDiagnostics(
+    () => accounts,
+    (listener) => {
+      changed = listener;
+      return () => undefined;
+    }
+  );
+  diagnostics.note('stream-take-in-threw', { stream: 'room', said: 'a text' });
+  changed();
+  assert.match(JSON.stringify(diagnosticsReport().beforeReload), /an earlier text/);
+  assert.match(JSON.stringify(diagnosticsReport().entries), /a text/);
+  accounts = [];
+  changed();
+  assert.doesNotMatch(JSON.stringify(diagnosticsReport()), /text/);
+  assert.doesNotMatch(stored, /text/);
+  assert.match(stored, /stream-take-in-threw/);
+  stop();
+  resetDiagnostics();
+});

@@ -3,6 +3,7 @@ import { diagnostics } from '../app/utils/diagnostics';
 import { AccountSummary, COMMANDS, Down, FileRef, KeyedOp, STREAMS, Up } from './protocol.gen';
 import { repeatOf } from './repeat';
 import { BUILD, INDEX_PORT_PROTOCOL, WorkerControl, isWorkerControl } from './workerControl';
+import { stackRanOut } from './wasmBroken';
 
 /**
  * The transport of the web app. The backend runs in workers that every tab
@@ -60,10 +61,17 @@ const INDEX_RETRY_MAX_MS = 60_000;
 /**
  * How often a worker that the browser ended, or whose script did not load or
  * run, is started again within `RESTARTS_WITHIN_MS`; one that is gone or
- * fails once more has failed.
+ * fails once more has failed, or rests (`REST_MS`).
  */
 const RESTARTS = 3;
 const RESTARTS_WITHIN_MS = 10 * 60_000;
+/**
+ * How long a worker that is gone or fails once more rests before it is tried
+ * again, when the app shows what it had: twice as long each time. What is
+ * shown stays, and says that not all of it is loaded.
+ */
+const REST_MS = 2 * 60_000;
+const REST_MAX_MS = 30 * 60_000;
 /**
  * How long after a worker is gone a new one is started. To Chromium a worker
  * that closed itself is there a moment longer: a tab that connects then gets
@@ -76,6 +84,13 @@ const START_AGAIN_AFTER_MS = 1_000;
  */
 const LIFE_WITHIN_MS = 2_000;
 const LIFE_WITHIN_MAX_MS = 60_000;
+
+/**
+ * How long after an account whose worker was started again has reported its
+ * start over, a report of that start may still come to the app: each stream
+ * of the hub brings its own.
+ */
+const LATE_REPORT_MS = 5_000;
 
 /** How long a worker that works may take to answer a `ping`. */
 const PONG_WITHIN_MS = 10_000;
@@ -188,6 +203,21 @@ export class WebTransport implements Transport {
 
   /** When each worker that was gone was started again. */
   private readonly restarted = new Map<string, number[]>();
+
+  /** The workers that have answered this tab: what they brought may be on the screen. */
+  private readonly answered = new Set<string>();
+
+  /** Workers that rest before they are tried again, with why they are not there. */
+  private readonly resting = new Map<string, string>();
+
+  /** Accounts whose worker was gone, by slot, and until when their start is not the user's. */
+  private readonly anew = new Map<string, number>();
+
+  /** Those of them whose new worker has reported that it starts the account. */
+  private readonly startedAnew = new Set<string>();
+
+  /** How many times in a row each worker rested. */
+  private readonly rests = new Map<string, number>();
 
   /** Ends the wait for the first sign of life of each worker started again. */
   private readonly lifeAwaited = new Map<string, ReturnType<typeof setTimeout>>();
@@ -312,6 +342,7 @@ export class WebTransport implements Transport {
     const worker = this.workerOf(account);
     const current = () =>
       worker !== undefined &&
+      !this.resting.has(worker) &&
       this.workerOf(account) === worker &&
       (signIn === undefined || account === undefined || this.signIns.get(account) === signIn);
     if (!current()) throw new Error(`no account ${account ?? ''}`);
@@ -376,6 +407,13 @@ export class WebTransport implements Transport {
       this.fail(up, lost, 'internal');
       return;
     }
+    // A stream opens once the worker is back; what is asked now is not left
+    // waiting for minutes.
+    const resting = this.resting.get(worker);
+    if (up.t === 'req' && resting !== undefined) {
+      this.fail(up, resting, 'internal');
+      return;
+    }
     if (up.t === 'sub') this.subWorkers.set(up.id, worker);
     if (up.t === 'req') this.requests.set(up.id, { worker, up });
     if (
@@ -425,11 +463,13 @@ export class WebTransport implements Transport {
     };
     // The worker's script could not load or run: another is started, as for
     // one that is gone. Some browsers also report an error of a worker that
-    // runs; whether that one is gone, its lock says (`followLife`).
-    const onError = () => {
+    // runs; whether that one is gone, its lock says (`followLife`). One whose
+    // stack ran out may not know: Firefox tells only the tabs.
+    const onError = (event?: { message?: string }) => {
       diagnostics.note('worker-failed');
+      if (current() && alive && stackRanOut(event?.message)) port?.postMessage({ t: 'broke' });
       if (!current() || alive || this.closed || this.lost.has(worker)) return;
-      this.startAgain(worker, true);
+      this.startAgain(worker, 'the worker failed', true);
     };
     const connect = (): Port => {
       if (sharedWorkersAvailable()) {
@@ -464,8 +504,9 @@ export class WebTransport implements Transport {
     // would get it at once and take the tab for gone.
     this.lockHeld.then(() => {
       if (this.ports.get(worker) !== opened) return;
-      opened.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD });
+      // Before it attaches: the port this one may take the place of lets go.
       if (this.holding) opened.postMessage({ t: 'hold' });
+      opened.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD });
     });
     this.ports.set(worker, opened);
     // The search index runs in a worker of the account worker's own build:
@@ -481,6 +522,8 @@ export class WebTransport implements Transport {
     let connected: Port | undefined;
     const kept: Array<Parameters<Port['postMessage']>> = [];
     const timer = setTimeout(() => {
+      this.resting.delete(worker);
+      if (this.lost.has(worker)) return;
       connected = connect();
       const port = connected;
       kept.splice(0).forEach((message) => port.postMessage(...message));
@@ -512,7 +555,7 @@ export class WebTransport implements Transport {
   check(): void {
     if (this.closed) return;
     this.ports.forEach((port, worker) => {
-      if (this.lost.has(worker) || this.pings.has(worker)) return;
+      if (this.lost.has(worker) || this.resting.has(worker) || this.pings.has(worker)) return;
       const asked = Date.now();
       const hub = worker === HUB;
       const timer = setTimeout(() => diagnostics.note('worker-hangs', { hub }), PONG_WITHIN_MS);
@@ -522,6 +565,19 @@ export class WebTransport implements Transport {
         diagnostics.note('worker-answers', { hub, ms: Date.now() - asked });
       });
       port.postMessage({ t: 'ping' });
+    });
+  }
+
+  startsAnew(slot: string): boolean {
+    return Date.now() < (this.anew.get(slot) ?? 0);
+  }
+
+  /** The user asks for what has not loaded: a worker that rests is tried now. */
+  hurry(): void {
+    if (this.closed) return;
+    Array.from(this.resting.keys()).forEach((worker) => {
+      this.restarted.set(worker, Array(RESTARTS).fill(Date.now()));
+      this.replace(worker, LIFE_WITHIN_MS);
     });
   }
 
@@ -763,6 +819,7 @@ export class WebTransport implements Transport {
       return;
     }
     if (this.lost.has(worker)) return;
+    this.answered.add(worker);
     if (worker === HUB && (message.t === 'snap' || message.t === 'diff')) {
       if (message.sub === ACCOUNTS_SUB) {
         this.trackAccounts(message);
@@ -798,6 +855,10 @@ export class WebTransport implements Transport {
   private control(worker: string, control: WorkerControl) {
     switch (control.t) {
       case 'fatal':
+        if (this.isShown(worker)) {
+          this.startAgain(worker, control.error, control.assetLoadFailed);
+          break;
+        }
         if (control.assetLoadFailed) this.options.onAssetLoadFailure?.();
         this.lose(worker, `the backend stopped: ${control.error}`);
         this.options.onFatal?.(worker, control.error);
@@ -855,19 +916,22 @@ export class WebTransport implements Transport {
           this.stopIndex(worker.slice(ACCOUNT_PREFIX.length));
         }
         break;
-      case 'renewing': {
+      case 'renewing':
         // Also from a worker this tab has let go of: it lives on until the
         // renewal is stored, as long as a tab does.
-        const asked = this.keepsRenewing.size > 0;
-        if (control.on && control.tabs <= 1) this.keepsRenewing.add(worker);
-        else this.keepsRenewing.delete(worker);
-        const ask = this.keepsRenewing.size > 0;
-        if (ask && !asked) globalThis.addEventListener?.('beforeunload', this.askToStay);
-        if (!ask && asked) globalThis.removeEventListener?.('beforeunload', this.askToStay);
+        this.keepRenewing(worker, control.on && control.tabs <= 1);
         break;
-      }
       default:
     }
+  }
+
+  private keepRenewing(worker: string, keeps: boolean) {
+    const asked = this.keepsRenewing.size > 0;
+    if (keeps) this.keepsRenewing.add(worker);
+    else this.keepsRenewing.delete(worker);
+    const ask = this.keepsRenewing.size > 0;
+    if (ask && !asked) globalThis.addEventListener?.('beforeunload', this.askToStay);
+    if (!ask && asked) globalThis.removeEventListener?.('beforeunload', this.askToStay);
   }
 
   /**
@@ -909,6 +973,7 @@ export class WebTransport implements Transport {
       }
       this.ports.delete(worker);
       this.pings.delete(worker);
+      this.resting.delete(worker);
       this.closers.get(worker)?.();
       this.closers.delete(worker);
     });
@@ -958,33 +1023,77 @@ export class WebTransport implements Transport {
     navigator.locks
       ?.request(lock, { mode: 'shared' }, () => {
         if (this.closed || this.ports.get(worker) !== port || this.lost.has(worker)) return;
-        this.startAgain(worker);
+        this.startAgain(worker, 'its worker ended');
       })
       .catch(() => undefined);
   }
 
-  /** `failed` when the worker's script did not load or run, and not when it is gone. */
-  private startAgain(worker: string, failed = false) {
+  /**
+   * Whether the app may show what the worker had, or what other accounts'
+   * workers have: a failure of this one then takes nothing off the screen.
+   */
+  private isShown(worker: string): boolean {
+    return (
+      this.answered.has(worker) ||
+      (worker !== HUB && Array.from(this.answered).some((each) => each !== HUB))
+    );
+  }
+
+  /** `assets` when the worker's script or its WebAssembly did not load. */
+  private startAgain(worker: string, why: string, assets = false) {
     const lately = (this.restarted.get(worker) ?? []).filter(
       (at) => at > Date.now() - RESTARTS_WITHIN_MS
     );
     diagnostics.note('worker-gone', { hub: worker === HUB, lately: lately.length });
-    if (lately.length >= RESTARTS && failed) {
-      this.receive(worker, { t: 'fatal', error: 'the worker failed', assetLoadFailed: true });
+    if (lately.length === 0) this.rests.delete(worker);
+    if (worker !== HUB) this.anew.set(worker.slice(ACCOUNT_PREFIX.length), Infinity);
+    // A renewal it had under way went with it; one that lives says so again.
+    this.keepRenewing(worker, false);
+    if (lately.length < RESTARTS) {
+      this.restarted.set(worker, [...lately, Date.now()]);
+      this.replace(worker, LIFE_WITHIN_MS);
       return;
     }
-    if (lately.length >= RESTARTS) {
-      this.lose(worker, 'the backend stopped: its worker ended');
-      this.options.onFatal?.(worker, 'its worker ended');
+    if (assets) this.options.onAssetLoadFailure?.();
+    if (this.isShown(worker)) {
+      this.rest(worker, `the backend stopped: ${why}`);
       return;
     }
-    this.restarted.set(worker, [...lately, Date.now()]);
-    this.replace(worker, LIFE_WITHIN_MS);
+    this.lose(worker, `the backend stopped: ${why}`);
+    this.options.onFatal?.(worker, why);
   }
 
-  /** Starts a new worker in the place of one that is gone, until one lives. */
-  private replace(worker: string, patience: number) {
-    const { subs, asks } = this.connectAgain([worker], GONE_MEANWHILE, START_AGAIN_AFTER_MS);
+  /** Tries the worker again only after a pause: `why` answers what is asked of it until then. */
+  private rest(worker: string, why: string) {
+    const rests = this.rests.get(worker) ?? 0;
+    this.rests.set(worker, rests + 1);
+    const pause = Math.min(REST_MS * 2 ** rests, REST_MAX_MS);
+    diagnostics.note('worker-rests', { hub: worker === HUB, ms: pause });
+    // If it is gone soon after that as well, it rests again at once.
+    this.restarted.set(worker, Array(RESTARTS).fill(Date.now() + pause));
+    this.failRequests(worker, { code: 'internal', message: why });
+    this.replace(worker, LIFE_WITHIN_MS, { ms: pause, why });
+  }
+
+  /** Nothing answers any more what was asked of the worker. */
+  private failRequests(worker: string, error: { code: 'internal'; message: string }) {
+    Array.from(this.requests)
+      .filter(([, request]) => request.worker === worker)
+      .forEach(([id]) => {
+        this.settle(id);
+        this.onMessage({ t: 'res', id, ok: false, error });
+      });
+  }
+
+  /**
+   * Starts a new worker in the place of one that is gone, until one lives;
+   * with `rest` only after so many milliseconds, and until then `why` answers
+   * what is asked of it.
+   */
+  private replace(worker: string, patience: number, rest?: { ms: number; why: string }) {
+    const startsIn = rest?.ms ?? START_AGAIN_AFTER_MS;
+    const { subs, asks } = this.connectAgain([worker], GONE_MEANWHILE, startsIn);
+    if (rest) this.resting.set(worker, rest.why);
     const port = this.ports.get(worker);
     clearTimeout(this.lifeAwaited.get(worker));
     this.lifeAwaited.set(
@@ -994,7 +1103,7 @@ export class WebTransport implements Transport {
         if (this.closed || this.ports.get(worker) !== port || this.lost.has(worker)) return;
         diagnostics.note('worker-not-started', { hub: worker === HUB, waitedMs: patience });
         this.replace(worker, Math.min(patience * 2, LIFE_WITHIN_MAX_MS));
-      }, START_AGAIN_AFTER_MS + patience)
+      }, startsIn + patience)
     );
     asks.forEach((id) => this.onMessage({ t: 'unask', id }));
     this.onStreamsLost?.(subs);
@@ -1054,12 +1163,7 @@ export class WebTransport implements Transport {
     this.lost.set(worker, message);
     if (worker.startsWith(ACCOUNT_PREFIX)) this.stopIndex(worker.slice(ACCOUNT_PREFIX.length));
     const error = { code: 'internal' as const, message };
-    Array.from(this.requests)
-      .filter(([, request]) => request.worker === worker)
-      .forEach(([id]) => {
-        this.settle(id);
-        this.onMessage({ t: 'res', id, ok: false, error });
-      });
+    this.failRequests(worker, error);
     Array.from(this.subWorkers)
       .filter(([, to]) => to === worker)
       .forEach(([sub]) => {
@@ -1094,6 +1198,11 @@ export class WebTransport implements Transport {
     const previouslyListed = new Set(this.registered.values());
     const learn = (summary: AccountSummary) => {
       const moved = this.slots.get(summary.account) !== summary.slot;
+      if (summary.phase !== 'restoring' && this.startedAnew.delete(summary.slot)) {
+        this.anew.set(summary.slot, Date.now() + LATE_REPORT_MS);
+      } else if (summary.phase === 'restoring' && this.startsAnew(summary.slot)) {
+        this.startedAnew.add(summary.slot);
+      }
       this.registered.set(summary.account, summary.slot);
       // By the registry's key, never by the user a worker reports: a slot
       // whose login switched to another account may still name that user,

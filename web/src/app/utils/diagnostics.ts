@@ -55,6 +55,8 @@ let dropped = 0;
 
 /** Keeps what was noted for the page after a reload, soon: set by `keepDiagnostics`. */
 let keepSoon: (() => void) | undefined;
+/** The same at once. */
+let keepNow: (() => void) | undefined;
 
 const push = (entry: Omit<DiagnosticsEntry, 't'>) => {
   ring.push({ t: since(), ...entry } as DiagnosticsEntry);
@@ -220,11 +222,41 @@ export const diagnostics = {
     bump(counters, `read-held-${why}`);
     push({ kind: 'read-held', room: pseudonym(roomId), why, newest });
   },
-  /** Anything else worth a line: no IDs or text in `fields`. */
+  /**
+   * Anything else worth a line: no IDs or text in `fields`, but what an error
+   * of the app's own code said, as `said`, which goes with a log-out.
+   */
   note(kind: string, fields: Record<string, string | number | boolean | undefined> = {}): void {
     bump(counters, kind);
     push({ kind, ...fields });
   },
+};
+
+/** What a page of this tab had noted when it was reloaded. */
+type EarlierPage = {
+  startedAt: string;
+  /** How long after its start this was kept last. */
+  keptAtMs: number;
+  build: ReturnType<typeof build>;
+  counters: Counts;
+  entries: DiagnosticsEntry[];
+};
+
+/** Of the pages before this one, what each had noted: see `keepDiagnostics`. */
+let earlier: EarlierPage[] = [];
+
+/**
+ * An account logged out: what errors said is forgotten, here and in what is
+ * kept for the next page. Nothing says that no word of it was the account's.
+ */
+const forgetSaid = () => {
+  const without = (entry: DiagnosticsEntry) => {
+    // eslint-disable-next-line no-param-reassign
+    delete entry.said;
+  };
+  ring.forEach(without);
+  earlier.forEach(({ entries }) => entries.forEach(without));
+  keepNow?.();
 };
 
 /**
@@ -249,6 +281,7 @@ export const watchSyncDiagnostics = (
       .forEach((account) => {
         last.delete(account);
         diagnostics.connection(account, 'gone');
+        forgetSaid();
       });
   };
   look();
@@ -276,23 +309,11 @@ export const stallsReport = (
     }))
   );
 
-/** What a page of this tab had noted when it was reloaded. */
-type EarlierPage = {
-  startedAt: string;
-  /** How long after its start this was kept last. */
-  keptAtMs: number;
-  build: ReturnType<typeof build>;
-  counters: Counts;
-  entries: DiagnosticsEntry[];
-};
-
 const KEPT_KEY = 'dirac-diagnostics';
 /** How many pages before this one are kept, with `DIAGNOSTICS_RING_SIZE` entries in all. */
 const EARLIER_PAGES = 3;
 /** How long after an entry it is kept at the latest, for a page that ends without a word. */
 const KEEP_WITHIN_MS = 5_000;
-
-let earlier: EarlierPage[] = [];
 
 /** The latest pages, and of their entries the latest, as many as the ring has. */
 const bounded = (pages: EarlierPage[]): EarlierPage[] => {
@@ -345,6 +366,7 @@ export const keepDiagnostics = (storage: Pick<Storage, 'getItem' | 'setItem'>): 
     // Never what keeps a process (a test's) running.
     (timer as { unref?: () => void }).unref?.();
   };
+  keepNow = keep;
   return keep;
 };
 
@@ -384,6 +406,7 @@ export const resetDiagnostics = (): void => {
   dropped = 0;
   earlier = [];
   keepSoon = undefined;
+  keepNow = undefined;
   Object.keys(media).forEach((key) => delete media[key]);
   Object.keys(counters).forEach((key) => delete counters[key]);
 };

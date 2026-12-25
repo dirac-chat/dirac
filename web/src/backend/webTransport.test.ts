@@ -13,7 +13,7 @@ class FakeSharedWorker {
     close(): void;
   };
 
-  onerror: (() => void) | null = null;
+  onerror: ((event?: { message: string }) => void) | null = null;
 
   url: string;
 
@@ -946,9 +946,169 @@ test('an error of a worker that lives is left to its lock', (t) => {
   old?.onerror?.();
   t.mock.timers.tick(10_000);
   assert.equal(account(), old);
+  const told = () => old?.port.sent.filter((m) => (m as { t?: string }).t === 'broke').length;
+  assert.equal(told(), 0);
+  old?.onerror?.({ message: 'InternalError: too much recursion' });
+  assert.equal(told(), 1, 'it may not know');
+  assert.equal(account(), old);
   // It broke, and ends itself: started again, once.
   ends('one');
   t.mock.timers.tick(1_000);
   assert.notEqual(account(), old);
+  transport.close();
+});
+
+/** An account's worker that has shown the app something, gone as often as it is started again. */
+const spent = (
+  t: TestContext,
+  options: ConstructorParameters<typeof WebTransport>[0] = {}
+): { transport: WebTransport; heard: Down[]; lost: number[][]; ends: (name: string) => void } => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { ends } = lifeLocks(t);
+  FakeSharedWorker.made.clear();
+  const transport = new WebTransport({
+    onFatal: (worker) => assert.fail(`${worker} takes the app off the screen`),
+    ...options,
+  });
+  const heard: Down[] = [];
+  const lost: number[][] = [];
+  transport.onMessage = (down) => heard.push(down);
+  transport.onStreamsLost = (subs) => lost.push(subs);
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  accountSays({ t: 'snap', sub: 3, data: [] } as Down);
+  heard.splice(0);
+  [1, 2, 3].forEach((time) => {
+    accountSays({ t: 'alive', lock: `dirac-life-${time}` });
+    ends(String(time));
+    t.mock.timers.tick(1_000);
+  });
+  accountSays({ t: 'alive', lock: 'dirac-life-4' });
+  return { transport, heard, lost, ends };
+};
+
+test('a worker whose data is on the screen rests longer each time, and nothing goes', (t) => {
+  const { transport, heard, lost, ends } = spent(t);
+  const made = () => FakeSharedWorker.made.get('dirac-account-one');
+  transport.send({ t: 'sub', id: 5, stream: 'rooms', params: {}, account: ME } as Up);
+  const read = { t: 'req', id: 6, method: 'room.via', params: { roomId: '!r:b' }, account: ME };
+  transport.send(read as Up);
+  lost.splice(0);
+  const old = made();
+  ends('4');
+  // Its stream has no end, and is opened again; the question has its answer.
+  assert.deepEqual(lost, [[5]]);
+  const answers = () => heard.splice(0).map((down) => (down.t === 'res' ? down.id : down.t));
+  assert.deepEqual(answers(), [6]);
+  transport.send({ t: 'sub', id: 7, stream: 'rooms', params: {}, account: ME } as Up);
+  transport.send({ ...read, id: 8 } as Up);
+  assert.deepEqual(answers(), [8], 'asked while it rests');
+
+  t.mock.timers.tick(119_000);
+  assert.equal(made(), old, 'it rests');
+  t.mock.timers.tick(1_000);
+  const second = made();
+  assert.notEqual(second, old);
+  assert.deepEqual(
+    subsOf('dirac-account-one').map((sub) => (sub as { id: number }).id),
+    [7]
+  );
+  transport.send({ ...read, id: 9 } as Up);
+  assert.deepEqual(answers(), [], 'the new one is asked');
+
+  // Gone once more: at once a rest twice as long.
+  accountSays({ t: 'alive', lock: 'dirac-life-5' });
+  ends('5');
+  t.mock.timers.tick(239_000);
+  assert.equal(made(), second);
+  t.mock.timers.tick(1_000);
+  const third = made();
+  assert.notEqual(third, second);
+
+  // One that lives for long is started again soon, as at first.
+  accountSays({ t: 'alive', lock: 'dirac-life-6' });
+  t.mock.timers.tick(600_001);
+  ends('6');
+  t.mock.timers.tick(1_000);
+  assert.notEqual(made(), third);
+  transport.close();
+});
+
+test('an account whose worker is gone starts by itself until its new worker is through', (t) => {
+  const { transport } = spent(t);
+  const reports = (phase: 'restoring' | 'ready') =>
+    hubSays({
+      t: 'diff',
+      sub: 0,
+      ops: [{ op: 'upsert', value: row({ ...retained, phase }) }],
+    } as Down);
+  assert.equal(transport.startsAnew('one'), true);
+  assert.equal(transport.startsAnew('two'), false);
+  // The hub's own word, before the new worker said anything.
+  reports('ready');
+  assert.equal(transport.startsAnew('one'), true);
+  reports('restoring');
+  assert.equal(transport.startsAnew('one'), true);
+  reports('ready');
+  t.mock.timers.tick(5_000);
+  assert.equal(transport.startsAnew('one'), false);
+  // A clear of the cache.
+  reports('restoring');
+  assert.equal(transport.startsAnew('one'), false);
+  transport.close();
+});
+
+test('the user’s Try Again ends the rest of a worker', (t) => {
+  const { transport, ends } = spent(t);
+  const made = () => FakeSharedWorker.made.get('dirac-account-one');
+  ends('4');
+  const old = made();
+  transport.hurry();
+  t.mock.timers.tick(1_000);
+  const second = made();
+  assert.notEqual(second, old);
+  // Tried for nothing: it rests again.
+  accountSays({ t: 'alive', lock: 'dirac-life-5' });
+  ends('5');
+  t.mock.timers.tick(200_000);
+  assert.equal(made(), second);
+  transport.close();
+  t.mock.timers.tick(3_600_000);
+  assert.equal(made(), second, 'a tab that let go starts nothing');
+});
+
+test('a worker that breaks, or fails to start again, takes nothing off the screen', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  lifeLocks(t);
+  FakeSharedWorker.made.clear();
+  const failed: string[] = [];
+  const transport = new WebTransport({ onFatal: (worker) => failed.push(worker) });
+  transport.onMessage = () => undefined;
+  const two = row({ account: '@two:example.org', slot: 'two', phase: 'ready' });
+  hubSays({ t: 'snap', sub: 0, data: [retained, two] } as Down);
+  accountSays({ t: 'snap', sub: 3, data: [] } as Down);
+  const says = (worker: string, message: unknown) =>
+    FakeSharedWorker.made.get(worker)?.port.onmessage?.({ data: message });
+  ['dirac-account-one', 'dirac-account-two', 'dirac-hub'].forEach((worker) => {
+    [1, 2, 3, 4, 5].forEach(() => {
+      says(worker, { t: 'fatal', error: 'no memory' });
+      t.mock.timers.tick(1_000);
+    });
+  });
+  assert.deepEqual(failed, []);
+  transport.close();
+});
+
+test('a worker that is gone is no reason to stay any more', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { ends } = lifeLocks(t);
+  FakeSharedWorker.made.clear();
+  unloadListeners.clear();
+  const transport = new WebTransport();
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  accountSays({ t: 'alive', lock: 'dirac-life-one' });
+  accountSays({ t: 'renewing', on: true, tabs: 1 });
+  assert.equal(asksToStay(), true);
+  ends('one');
+  assert.equal(asksToStay(), false);
   transport.close();
 });

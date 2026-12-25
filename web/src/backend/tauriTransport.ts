@@ -647,7 +647,7 @@ export class TauriTransport implements Transport {
         // One message that could not be taken in holds up none after it.
         diagnostics.note('link-delivery-threw', {
           t: (down as { t?: string }).t,
-          error: String(error).slice(0, 120),
+          said: String(error).slice(0, 120),
         });
         // eslint-disable-next-line no-console
         console.error(error);
