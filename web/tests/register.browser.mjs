@@ -220,9 +220,7 @@ const checkTerms = async () => {
           assert.equal(answers, 0);
           await accept.click();
         }
-        await termsPage
-          .getByText('Failed to register. The homeserver does not permit registration.')
-          .waitFor(PATIENCE);
+        await termsPage.getByText('This homeserver doesn’t allow new accounts.').waitFor(PATIENCE);
         assert.equal(answers, 1);
       }
     } finally {

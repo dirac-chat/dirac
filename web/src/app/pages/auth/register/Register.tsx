@@ -65,15 +65,10 @@ export function Register() {
     loadFlows().catch(() => undefined);
   };
   if (flowsState.status === AsyncStatus.Error) {
-    return (
-      <AuthLayoutError
-        message="Failed to get authentication flow information."
-        onRetry={askAgain}
-      />
-    );
+    return <AuthLayoutError message="Couldn’t load the sign-up options." onRetry={askAgain} />;
   }
   if (flowsState.status !== AsyncStatus.Success) {
-    return <AuthLayoutLoading message="Loading authentication flow..." />;
+    return <AuthLayoutLoading message="Loading sign-up options…" />;
   }
   const registration = flowsState.data;
   const open = registration.status === 'open';
@@ -99,14 +94,14 @@ export function Register() {
       )}
       {registration.status === 'invalid' && !sso && (
         <AuthLayoutError
-          message="Invalid Request! Failed to get any registration options."
+          message="The homeserver didn’t provide any sign-up options."
           onRetry={askAgain}
         />
       )}
       {open &&
         (supportedFlows.length === 0 ? (
           <Text style={{ color: color.Critical.Main }} size="T300">
-            This application does not support registration on this homeserver.
+            Dirac doesn’t support this homeserver’s sign-up methods.
           </Text>
         ) : (
           <PasswordRegisterForm

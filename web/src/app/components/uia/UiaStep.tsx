@@ -360,9 +360,7 @@ function TokenStep({ question }: { question: UiaQuestion }) {
   };
   return (
     <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
-      <Text size="T300">
-        Please submit the registration token provided by your homeserver admin.
-      </Text>
+      <Text size="T300">Enter the registration token from your homeserver administrator.</Text>
       <Box direction="Column" gap="100">
         <Text as="label" id={`${id}token`} size="L400">
           Registration Token
@@ -436,7 +434,7 @@ function RecaptchaStep({ question }: { question: UiaQuestion }) {
   if (typeof publicKey !== 'string') {
     return (
       <Box direction="Column" gap="400">
-        <Text size="T300">No valid data found to proceed with ReCAPTCHA.</Text>
+        <Text size="T300">Couldn’t load reCAPTCHA.</Text>
         <Button variant="Critical" fill="None" outlined onClick={() => question.answer(null)}>
           <Text size="B400">Cancel</Text>
         </Button>
@@ -445,7 +443,7 @@ function RecaptchaStep({ question }: { question: UiaQuestion }) {
   }
   return (
     <Box direction="Column" gap="400">
-      <Text size="T300">Please check the box below to proceed.</Text>
+      <Text size="T300">Complete the check below to continue.</Text>
       <Failure text={failureOf(question)} />
       <LazyPartBoundary label="The CAPTCHA" show="message">
         <Suspense fallback={<Spinner size="200" variant="Secondary" />}>
@@ -476,7 +474,6 @@ function EmailStep({ question, email }: { question: UiaQuestion; email?: string 
   if (!sentTo) {
     return (
       <Box as="form" onSubmit={handleSend} direction="Column" gap="400">
-        <Text size="T300">Please provide an email to send the verification request to.</Text>
         <Box direction="Column" gap="100">
           <Text as="label" id={`${id}email`} size="L400">
             Email
@@ -503,9 +500,7 @@ function EmailStep({ question, email }: { question: UiaQuestion; email?: string 
   return (
     <Box direction="Column" gap="400" data-testid="uia-email-sent">
       <Text size="H4">Verification Request Sent</Text>
-      <Text size="T300">
-        {`Please check your email "${sentTo}" and validate before continuing further.`}
-      </Text>
+      <Text size="T300">{`Follow the instructions sent to ${sentTo}, then select Continue.`}</Text>
       <Failure text={failureOf(question)} />
       <BusyButton
         question={question}
@@ -535,7 +530,7 @@ function Stage({ question, action, submit = 'Continue', email }: UiaStepProps) {
     return (
       <Box direction="Column" gap="400">
         <Text size="T300">
-          {`Your homeserver asks for something Dirac cannot do before it ${action} (${asked}). Nothing was changed.`}
+          {`Your homeserver requires a verification step Dirac doesn’t support (${asked}) before it ${action}. Nothing changed.`}
         </Text>
         <Button variant="Secondary" fill="Soft" onClick={() => question.answer(null)}>
           <Text size="B400">Close</Text>

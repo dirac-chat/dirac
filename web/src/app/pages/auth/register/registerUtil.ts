@@ -66,7 +66,7 @@ export const registerFailureMessage = (failure: RegisterFailure): string | undef
     case RegisterError.RateLimited:
       return `Too many attempts to register. ${tryAgainIn(failure.retryAfterMs)}`;
     case RegisterError.Forbidden:
-      return 'Failed to register. The homeserver does not permit registration.';
+      return 'This homeserver doesn’t allow new accounts.';
     case RegisterError.InvalidRequest:
       return 'Failed to register. Invalid request.';
     case RegisterError.AlreadySignedIn:
@@ -76,7 +76,7 @@ export const registerFailureMessage = (failure: RegisterFailure): string | undef
     case RegisterError.Unknown:
       return failure.message && failure.message !== RegisterError.Unknown
         ? failure.message
-        : 'Failed to register. Unknown Reason.';
+        : 'Couldn’t create your account.';
     default:
       return undefined;
   }

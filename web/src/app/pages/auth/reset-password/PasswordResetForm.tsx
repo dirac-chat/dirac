@@ -45,7 +45,7 @@ export function ResetPasswordComplete({ email }: { email?: string }) {
     >
       <Dialog role="dialog" aria-modal aria-label="Password reset complete">
         <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-          <Text>Password has been reset successfully. Please login with your new password.</Text>
+          <Text>Sign in with your new password.</Text>
           <Button {...DIALOG_START} variant="Primary" onClick={handleClick}>
             <Text size="B400" as="span">
               Login

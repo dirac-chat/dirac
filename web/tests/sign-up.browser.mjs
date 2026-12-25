@@ -155,7 +155,7 @@ await signInSuite((check) => {
       // Only for the link that was mailed.
       await asksFor(view, 'Verification Request Sent', 'Step 2/3');
       await step(view)
-        .getByText('Please check your email "fern@example.org" and validate before continuing')
+        .getByText('Follow the instructions sent to fern@example.org, then select Continue.')
         .waitFor();
       await view.button('Continue').click();
       await step(view).getByText('The link in the email was not opened yet').waitFor();
@@ -307,10 +307,7 @@ await signInSuite((check) => {
         refusal('M_LIMIT_EXCEEDED', 429, 'Slow down', { retryAfterMs: 61_000 }),
         'Too many attempts to register. Try again in 2 minutes.',
       ],
-      [
-        refusal('M_FORBIDDEN', 403, 'No'),
-        'Failed to register. The homeserver does not permit registration.',
-      ],
+      [refusal('M_FORBIDDEN', 403, 'No'), 'This homeserver doesn’t allow new accounts.'],
       [refusal('M_UNKNOWN', 400, 'What'), 'Failed to register. Invalid request.'],
       [{ code: 'network', message: 'No answer.' }, 'No answer.'],
     ];
@@ -350,7 +347,7 @@ await signInSuite((check) => {
       const said = {
         disabled: 'Registration has been disabled on this homeserver.',
         limited: 'Too many attempts to register. Try again in 30 seconds.',
-        invalid: 'Invalid Request! Failed to get any registration options.',
+        invalid: 'The homeserver didn’t provide any sign-up options.',
       };
       await view.text(said.disabled).waitFor();
       assert.equal(await view.username.count(), 0);
@@ -365,7 +362,7 @@ await signInSuite((check) => {
       await view.link('Login').click();
       await view.play('refuse', 'auth.registerFlows', { code: 'network', message: 'No answer' });
       await view.link('Register').click();
-      await view.text('Failed to get authentication flow information.').waitFor();
+      await view.text('Couldn’t load the sign-up options.').waitFor();
       await view.play('allow', 'auth.registerFlows');
       await view.button('Try Again').click();
       await view.username.waitFor();
@@ -410,7 +407,7 @@ await signInSuite((check) => {
       await view.username.waitFor();
       await view.play('hold', 'auth.registerFlows');
       await view.link('Register').click();
-      await page.getByText('Loading authentication flow...').waitFor();
+      await page.getByText('Loading sign-up options…').waitFor();
       await view.play('release', 'auth.registerFlows');
       await fill(view, { 'Registration Token': 'weed' });
       await view.play('hold', 'auth.register');
