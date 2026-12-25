@@ -16,6 +16,12 @@ const PENDING_PREFIX = 'pending:';
 /** How long a staged file is kept for a move without a request that names it. */
 const UNNAMED_FILE_MS = 60_000;
 
+/** Why a request was given up whose worker this tab had to leave. */
+const UPDATED_MEANWHILE =
+  'Dirac was updated in another tab while this was under way, so it may or may not have been done. Check before trying again.';
+const GONE_MEANWHILE =
+  'Dirac lost touch with its backend while this was on its way. It may or may not have been done.';
+
 type RequestUp = Extract<Up, { t: 'req' }>;
 /** The subscription the transport itself keeps on the `accounts` stream. */
 const ACCOUNTS_SUB = 0;
@@ -51,6 +57,27 @@ const INDEX_RESTARTS = 3;
 // After immediate retries, wait before asking for the index lock again.
 const INDEX_RETRY_MS = 10_000;
 const INDEX_RETRY_MAX_MS = 60_000;
+/**
+ * How often a worker that the browser ended is started again within
+ * `RESTARTS_WITHIN_MS`; one that is gone once more has failed.
+ */
+const RESTARTS = 3;
+const RESTARTS_WITHIN_MS = 10 * 60_000;
+/**
+ * How long after a worker is gone a new one is started. To Chromium a worker
+ * that closed itself is there a moment longer: a tab that connects then gets
+ * what is left of it, and with that, keeps it.
+ */
+const START_AGAIN_AFTER_MS = 1_000;
+/**
+ * How long a worker started again may take to say that it lives, which it
+ * does as its script starts; each wait is twice as long as the one before.
+ */
+const LIFE_WITHIN_MS = 2_000;
+const LIFE_WITHIN_MAX_MS = 60_000;
+
+/** How long a worker that works may take to answer a `ping`. */
+const PONG_WITHIN_MS = 10_000;
 
 type Port = {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -88,6 +115,8 @@ export class WebTransport implements Transport {
   onMessage: (down: Down) => void;
 
   onReattached?: () => void;
+
+  onStreamsLost?: (subs: number[]) => void;
 
   private readonly ports = new Map<string, Port>();
 
@@ -150,11 +179,17 @@ export class WebTransport implements Transport {
    */
   private readonly staged = new Map<string, { worker: string; file: Blob; at: number }>();
 
-  /** Counts the moves to a newer build, so that a later one takes over from an earlier. */
-  private moves = 0;
-
   /** Workers that broke or stopped, with why: nothing reaches them any more. */
   private readonly lost = new Map<string, string>();
+
+  /** What takes the answer of each worker asked whether it answers. */
+  private readonly pings = new Map<string, () => void>();
+
+  /** When each worker that was gone was started again. */
+  private readonly restarted = new Map<string, number[]>();
+
+  /** Ends the wait for the first sign of life of each worker started again. */
+  private readonly lifeAwaited = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** Logins in flight, by request ID: their result names a new account. */
   private readonly logins = new Map<number, string>();
@@ -371,7 +406,8 @@ export class WebTransport implements Transport {
     else if (up.t === 'sub') this.onMessage({ t: 'end', sub: up.id, error });
   }
 
-  private port(worker: string): Port {
+  /** The port to the worker, which starts `startsIn` milliseconds from now if none runs. */
+  private port(worker: string, startsIn = 0): Port {
     const existing = this.ports.get(worker);
     if (existing) return existing;
 
@@ -388,21 +424,22 @@ export class WebTransport implements Transport {
       if (current())
         this.receive(worker, { t: 'fatal', error: 'the worker failed', assetLoadFailed: true });
     };
-    if (sharedWorkersAvailable()) {
-      // The name differs per worker, which Vite cannot analyze; the worker
-      // script itself is still bundled. A tab that moved to a newer build's
-      // workers reaches them by that build's script.
-      const shared = this.movedTo
-        ? new SharedWorker(this.movedTo, { type: 'module', name: worker })
-        : new SharedWorker(
-            new URL('./worker.ts', import.meta.url),
-            /* @vite-ignore */ { type: 'module', name: worker }
-          );
-      shared.port.onmessage = onMessage;
-      shared.onerror = onError;
-      port = shared.port;
-      this.closers.set(worker, () => shared.port.close());
-    } else {
+    const connect = (): Port => {
+      if (sharedWorkersAvailable()) {
+        // The name differs per worker, which Vite cannot analyze; the worker
+        // script itself is still bundled. A tab that moved to a newer build's
+        // workers reaches them by that build's script.
+        const shared = this.movedTo
+          ? new SharedWorker(this.movedTo, { type: 'module', name: worker })
+          : new SharedWorker(
+              new URL('./worker.ts', import.meta.url),
+              /* @vite-ignore */ { type: 'module', name: worker }
+            );
+        shared.port.onmessage = onMessage;
+        shared.onerror = onError;
+        this.closers.set(worker, () => shared.port.close());
+        return shared.port;
+      }
       // Without shared workers this tab runs the backend alone; the caller
       // makes sure no second tab does (see `claimBackend`).
       const dedicated = new Worker(
@@ -411,9 +448,10 @@ export class WebTransport implements Transport {
       );
       dedicated.onmessage = onMessage;
       dedicated.onerror = onError;
-      port = dedicated;
       this.closers.set(worker, () => dedicated.terminate());
-    }
+      return dedicated;
+    };
+    port = startsIn > 0 ? this.connectLater(worker, connect, startsIn) : connect();
     const opened = port;
     // Only once the tab holds its lock: a worker that asked for it earlier
     // would get it at once and take the tab for gone.
@@ -431,6 +469,24 @@ export class WebTransport implements Transport {
     return opened;
   }
 
+  /** A port that connects after `ms`, and keeps until then what it is given. */
+  private connectLater(worker: string, connect: () => Port, ms: number): Port {
+    let connected: Port | undefined;
+    const kept: Array<Parameters<Port['postMessage']>> = [];
+    const timer = setTimeout(() => {
+      connected = connect();
+      const port = connected;
+      kept.splice(0).forEach((message) => port.postMessage(...message));
+    }, ms);
+    this.closers.set(worker, () => clearTimeout(timer));
+    return {
+      postMessage: (...message) => {
+        if (connected) connected.postMessage(...message);
+        else kept.push(message);
+      },
+    };
+  }
+
   /**
    * Asks every worker of this tab to keep running while it is in a call,
    * also when a newer build of the app starts in another tab, or lets them
@@ -440,6 +496,26 @@ export class WebTransport implements Transport {
     if (this.closed || this.holding === holding) return;
     this.holding = holding;
     this.ports.forEach((port) => port.postMessage({ t: holding ? 'hold' : 'release' }));
+  }
+
+  /**
+   * A stream waits long for its first answer: whether its worker answers at
+   * all is noted. One that hangs cannot be ended from here.
+   */
+  check(): void {
+    if (this.closed) return;
+    this.ports.forEach((port, worker) => {
+      if (this.lost.has(worker) || this.pings.has(worker)) return;
+      const asked = Date.now();
+      const hub = worker === HUB;
+      const timer = setTimeout(() => diagnostics.note('worker-hangs', { hub }), PONG_WITHIN_MS);
+      this.pings.set(worker, () => {
+        clearTimeout(timer);
+        this.pings.delete(worker);
+        diagnostics.note('worker-answers', { hub, ms: Date.now() - asked });
+      });
+      port.postMessage({ t: 'ping' });
+    });
   }
 
   showAccount(account: string): void {
@@ -663,6 +739,7 @@ export class WebTransport implements Transport {
     // What waited for the accounts to be known never went out.
     this.waiting.splice(0).forEach((up) => this.fail(up, 'the backend stopped', 'internal'));
     this.closed = true;
+    this.lifeAwaited.forEach((timer) => clearTimeout(timer));
     this.closers.forEach((closePort) => closePort());
     this.closers.clear();
     // Nothing more is heard, so nothing would ever stop the asking.
@@ -757,6 +834,12 @@ export class WebTransport implements Transport {
             this.startIndex(slot, port);
         }
         break;
+      case 'pong':
+        this.pings.get(worker)?.();
+        break;
+      case 'alive':
+        this.followLife(worker, control.lock);
+        break;
       case 'index-wanted':
         if (worker.startsWith(ACCOUNT_PREFIX)) this.wantIndex(worker.slice(ACCOUNT_PREFIX.length));
         break;
@@ -794,17 +877,34 @@ export class WebTransport implements Transport {
     if (this.closed || this.movedTo === script) return;
     diagnostics.note('workers-moved');
     this.movedTo = script;
-    // The index worker of a build moved away from is of no use any more.
-    this.indexScripts.clear();
     const workers = Array.from(this.ports.keys()).filter((each) => !this.lost.has(each));
+    this.connectAgain(workers, UPDATED_MEANWHILE);
+    // The client opens its streams again, and drops its questions.
+    this.onReattached?.();
+  }
+
+  /**
+   * Leaves the ports of `workers` for new ones. What they had not answered
+   * is asked again there, or given up with `why`; returns the streams and
+   * the questions that went with them, for the client.
+   */
+  private connectAgain(
+    workers: string[],
+    why: string,
+    startsIn = 0
+  ): { subs: number[]; asks: number[] } {
     workers.forEach((worker) => {
-      if (worker.startsWith(ACCOUNT_PREFIX)) this.stopIndex(worker.slice(ACCOUNT_PREFIX.length));
+      if (worker.startsWith(ACCOUNT_PREFIX)) {
+        const slot = worker.slice(ACCOUNT_PREFIX.length);
+        this.stopIndex(slot);
+        // The new worker names it again.
+        this.indexScripts.delete(slot);
+      }
       this.ports.delete(worker);
+      this.pings.delete(worker);
       this.closers.get(worker)?.();
       this.closers.delete(worker);
     });
-    this.moves += 1;
-    const move = this.moves;
     const again: RequestUp[] = [];
     Array.from(this.requests)
       .filter(([, { worker }]) => workers.includes(worker))
@@ -814,38 +914,82 @@ export class WebTransport implements Transport {
           return;
         }
         this.settle(id);
-        this.giveUp(id);
+        this.giveUp(id, why);
       });
-    // The client opens its streams again, and drops its questions.
-    Array.from(this.subWorkers)
+    const subs = Array.from(this.subWorkers)
       .filter(([, to]) => workers.includes(to))
-      .forEach(([sub]) => this.subWorkers.delete(sub));
-    Array.from(this.asks)
+      .map(([sub]) => sub);
+    subs.forEach((sub) => this.subWorkers.delete(sub));
+    const asks = Array.from(this.asks)
       .filter(([, ask]) => workers.includes(ask.worker))
-      .forEach(([id]) => this.asks.delete(id));
-    this.port(HUB).postMessage({
-      t: 'sub',
-      id: ACCOUNTS_SUB,
-      stream: 'accounts',
-      params: {},
-    } satisfies Up);
-    workers.forEach((worker) => this.port(worker));
-    this.askAgain(again, workers, move);
-    this.onReattached?.();
+      .map(([id]) => id);
+    asks.forEach((id) => this.asks.delete(id));
+    workers.forEach((worker) => this.port(worker, startsIn));
+    if (workers.includes(HUB)) {
+      this.port(HUB).postMessage({
+        t: 'sub',
+        id: ACCOUNTS_SUB,
+        stream: 'accounts',
+        params: {},
+      } satisfies Up);
+    }
+    this.askAgain(again, workers, why);
+    return { subs, asks };
   }
 
-  /** A request that cannot be asked again after a move: it may have been done. */
-  private giveUp(id: number) {
-    this.onMessage({
-      t: 'res',
-      id,
-      ok: false,
-      error: {
-        code: 'network',
-        message:
-          'Dirac was updated in another tab while this was under way, so it may or may not have been done. Check before trying again.',
-      },
-    });
+  /**
+   * Learns when the worker is gone: it holds `lock` for as long as it lives.
+   * The browser ends a worker without a word (when memory runs out, say);
+   * what is on the screen then stays as it was, nothing new comes, and
+   * nothing that is asked is answered. A new worker is started in its place,
+   * and what this tab had open on the old one opens there.
+   */
+  private followLife(worker: string, lock: string) {
+    const port = this.ports.get(worker);
+    clearTimeout(this.lifeAwaited.get(worker));
+    this.lifeAwaited.delete(worker);
+    navigator.locks
+      ?.request(lock, { mode: 'shared' }, () => {
+        if (this.closed || this.ports.get(worker) !== port || this.lost.has(worker)) return;
+        this.startAgain(worker);
+      })
+      .catch(() => undefined);
+  }
+
+  private startAgain(worker: string) {
+    const lately = (this.restarted.get(worker) ?? []).filter(
+      (at) => at > Date.now() - RESTARTS_WITHIN_MS
+    );
+    diagnostics.note('worker-gone', { hub: worker === HUB, lately: lately.length });
+    if (lately.length >= RESTARTS) {
+      this.lose(worker, 'the backend stopped: its worker ended');
+      this.options.onFatal?.(worker, 'its worker ended');
+      return;
+    }
+    this.restarted.set(worker, [...lately, Date.now()]);
+    this.replace(worker, LIFE_WITHIN_MS);
+  }
+
+  /** Starts a new worker in the place of one that is gone, until one lives. */
+  private replace(worker: string, patience: number) {
+    const { subs, asks } = this.connectAgain([worker], GONE_MEANWHILE, START_AGAIN_AFTER_MS);
+    const port = this.ports.get(worker);
+    this.lifeAwaited.set(
+      worker,
+      setTimeout(() => {
+        this.lifeAwaited.delete(worker);
+        if (this.closed || this.ports.get(worker) !== port || this.lost.has(worker)) return;
+        diagnostics.note('worker-not-started', { hub: worker === HUB, waitedMs: patience });
+        this.replace(worker, Math.min(patience * 2, LIFE_WITHIN_MAX_MS));
+      }, START_AGAIN_AFTER_MS + patience)
+    );
+    asks.forEach((id) => this.onMessage({ t: 'unask', id }));
+    this.onStreamsLost?.(subs);
+  }
+
+  /** A request that cannot be asked again on a new worker: it may have been done. */
+  private giveUp(id: number, message: string) {
+    this.onMessage({ t: 'res', id, ok: false, error: { code: 'network', message } });
   }
 
   /**
@@ -853,16 +997,17 @@ export class WebTransport implements Transport {
    * the files staged with those are staged again: each port takes a file
    * before a command sent after it. A later move asks them itself.
    */
-  private askAgain(again: RequestUp[], workers: string[], move: number) {
+  private askAgain(again: RequestUp[], workers: string[], why: string) {
+    const ports = new Map(workers.map((worker) => [worker, this.ports.get(worker)]));
+    const left = (worker: string) => this.closed || this.ports.get(worker) !== ports.get(worker);
     const files = Array.from(this.staged).filter(([, { worker }]) => workers.includes(worker));
     const ask = (failed: Set<string>) => {
-      if (this.closed || move !== this.moves) return;
       again.forEach((up) => {
         const request = this.requests.get(up.id);
-        if (!request) return;
+        if (!request || left(request.worker)) return;
         if (this.filesOf(up).some((file) => failed.has(file))) {
           this.settle(up.id);
-          this.giveUp(up.id);
+          this.giveUp(up.id, why);
           return;
         }
         this.deliver(request.worker, up);
@@ -876,7 +1021,7 @@ export class WebTransport implements Transport {
       files.map(async ([id, { worker, file }]) => {
         try {
           const data = await file.arrayBuffer();
-          if (this.closed || move !== this.moves) return undefined;
+          if (left(worker)) return undefined;
           this.port(worker).postMessage({ t: 'file', id, data }, [data]);
           return undefined;
         } catch {

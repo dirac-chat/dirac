@@ -131,6 +131,7 @@ const SUITES = {
   'preview-revisit': {},
   'avatar-media': {},
   packs: {},
+  'worker-gone': {},
   'first-paint': { serve: 'dist' },
   frames: { serve: 'dist' },
   openers: { serve: 'dist' },

@@ -72,6 +72,24 @@ const tellIndexScript = (port: TabPort) => {
 const tellTabs = (control: WorkerControl) => ports.forEach((port) => port.postMessage(control));
 
 /**
+ * Held for as long as this worker lives. The browser may end a worker (when
+ * memory runs out, say) and tells no tab: each asks for this lock, and gets
+ * it once the worker is gone.
+ */
+const lifeLock = `dirac-life-${scope.name}-${Math.random().toString(36).slice(2)}-${Date.now()}`;
+let holdsLife = false;
+const tellLife = (port: TabPort) => {
+  if (holdsLife) port.postMessage({ t: 'alive', lock: lifeLock } satisfies WorkerControl);
+};
+scope.navigator.locks?.request(lifeLock, () => {
+  holdsLife = true;
+  ports.forEach(tellLife);
+  return new Promise<void>(() => {
+    // Never resolved: the lock goes with the worker.
+  });
+});
+
+/**
  * A renewal of the account's session under way. The homeserver may have
  * spent the refresh token it carries, so the worker must not end before
  * its answer is stored; closing the last tab ends it. That tab asks the
@@ -131,6 +149,24 @@ const breakDown = (error: unknown) => {
 
 /** How long a shutdown for a newer build may take at most. */
 const SHUTDOWN_PATIENCE_MS = 60_000;
+
+/**
+ * The backend broke outside a message of a tab (a panic in one of its
+ * tasks), which leaves it unusable: its locks stay taken, and whatever waits
+ * for them never answers. The worker ends, and its tabs start a new one; a
+ * renewal of the session under way may still be stored first.
+ */
+let broken = false;
+const endBroken = (error: unknown) => {
+  if (broken || !(error instanceof WebAssembly.RuntimeError)) return;
+  broken = true;
+  if (renewing) setTimeout(() => scope.close(), SHUTDOWN_PATIENCE_MS);
+  else scope.close();
+};
+scope.addEventListener('error', (event) => endBroken((event as ErrorEvent).error));
+scope.addEventListener('unhandledrejection', (event) =>
+  endBroken((event as PromiseRejectionEvent).reason)
+);
 
 /** Gives the lock up, once the backend has let go of its stores. */
 let releaseLock: (() => void) | undefined;
@@ -225,6 +261,7 @@ const attach = (port: TabPort) => {
   nextId += 1;
   ports.add(port);
   if (renewing) tellRenewing();
+  tellLife(port);
   // A tab that comes while this worker waits hears why.
   if (toldBlocked) port.postMessage({ t: 'blocked', call: olderInCall, sends: olderSending });
   let connected = false;
@@ -307,6 +344,10 @@ const attach = (port: TabPort) => {
       // A tab of a newer build than this worker: only in development, where
       // a worker outlives a restart of the server with the same script.
       if (typeof message.build === 'number' && isNewer(message.build)) yielding.supersede();
+      return;
+    }
+    if (message?.t === 'ping') {
+      port.postMessage({ t: 'pong' } satisfies WorkerControl);
       return;
     }
     if (message?.t === 'hold') {
@@ -459,6 +500,7 @@ const run = async (alone: boolean) => {
     if (on === renewing) return;
     renewing = on;
     tellRenewing();
+    if (broken && !renewing) scope.close();
   });
 };
 

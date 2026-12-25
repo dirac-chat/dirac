@@ -58,7 +58,12 @@ export type WorkerControl =
   | { t: 'renewing'; on: boolean; tabs: number }
   // To a tab of another build: the script of this build's index worker,
   // which that tab runs for this worker if it is the one to hold the index.
-  | { t: 'index-script'; script: string };
+  | { t: 'index-script'; script: string }
+  // The Web Lock the worker holds for as long as it lives: a tab that gets
+  // it knows that the worker is gone, which nothing else says.
+  | { t: 'alive'; lock: string }
+  // The answer to a tab's `ping`.
+  | { t: 'pong' };
 
 /**
  * The messages between a tab and its index worker (`indexWorker.ts`), and
@@ -100,6 +105,8 @@ const CONTROL = new Set([
   'index-let-go',
   'renewing',
   'index-script',
+  'alive',
+  'pong',
 ]);
 
 export const isWorkerControl = (message: unknown): message is WorkerControl =>

@@ -56,6 +56,11 @@ export interface Transport {
    * streams the old one had open.
    */
   onReattached?: () => void;
+  /**
+   * Set by the client: what fed these subscriptions is gone, and reached
+   * again without them, while the others go on.
+   */
+  onStreamsLost?: (subs: number[]) => void;
   /** Cancel questions immediately, before the next connection can reuse their IDs. */
   onDetached?: () => void;
   /**
@@ -240,6 +245,7 @@ export class BackendClient {
     this.transport = transport;
     this.transport.onMessage = (down) => this.receive(down);
     this.transport.onReattached = () => this.reattached();
+    this.transport.onStreamsLost = (subs) => subs.forEach((sub) => this.startOver(sub));
     this.transport.onDetached = () => {
       this.reattachments += 1;
       Array.from(this.asks.keys()).forEach((id) => this.dropAsk(id));
@@ -531,6 +537,22 @@ export class BackendClient {
         break;
       default:
     }
+  }
+
+  /** A stream whose worker is gone opens again; a call's cannot (see `receive`). */
+  private startOver(sub: number) {
+    const open = this.streams.get(sub);
+    if (!open || this.frozen) return;
+    this.streams.delete(sub);
+    if (open.stream === 'call') {
+      open.sink.end(
+        new BackendError({ code: 'network', message: 'the backend of the call is gone' })
+      );
+      return;
+    }
+    open.sink.gap?.();
+    open.nextSeq = 0;
+    this.open(open);
   }
 
   /**
