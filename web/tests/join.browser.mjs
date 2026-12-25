@@ -120,7 +120,7 @@ const run = async (page) => {
 
   // An account without rooms is offered to make one. The new room opens and
   // is listed.
-  await page.getByText('No rooms yet', { exact: true }).waitFor(PATIENCE);
+  await page.getByText('No rooms or direct chats here yet', { exact: true }).waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Create a room' }).click();
   await page.getByLabel('Name', { exact: true }).fill('Workshop');
   await createWithSlowSync(
@@ -188,7 +188,7 @@ const run = async (page) => {
   // direct chat for the account's other devices.
   await page.goto(`${base}/#/direct/`);
   await page.waitForURL(/#\/home\/$/, PATIENCE);
-  await page.getByRole('button', { name: 'Direct Message' }).click();
+  await page.getByRole('button', { name: 'New chat' }).click();
   await pickByAddress(page.getByRole('combobox', { name: 'Find someone' }), friend.userId);
   await page.getByRole('button', { name: 'Start chat' }).click();
   await page.waitForURL(/#\/home\/!/, PATIENCE);

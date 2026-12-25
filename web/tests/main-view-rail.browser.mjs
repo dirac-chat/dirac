@@ -137,9 +137,9 @@ await mainViewSuite((check) => {
     await view.link('Browse Rooms').waitFor();
     const browse = page.url();
     await tile(view, 'Robin Vale: Home').click({ button: 'right' });
-    await over.getByRole('button', { name: 'Mark Everything as Read' }).waitFor();
-    assert.deepEqual(await view.offered(), ['Mark as Read', 'Mark Everything as Read']);
-    await view.choose('Mark Everything as Read');
+    await over.getByRole('button', { name: 'Mark All as Read' }).waitFor();
+    assert.deepEqual(await view.offered(), ['Mark as Read', 'Mark All as Read']);
+    await view.choose('Mark All as Read');
     await eventually(async () => (await view.asked('rooms.markRead')).length, 2);
     await page.waitForTimeout(200);
     assert.equal(page.url(), browse);
@@ -558,7 +558,7 @@ await mainViewSuite((check) => {
     }
   );
 
-  const notSaved = 'The new order could not be saved. Try again.';
+  const notSaved = 'Couldn’t save the new order. Try again.';
   /** How often the page says it: in a notice, and to a screen reader. */
   const told = async (page, words = notSaved) => [
     await page.getByRole('button', { name: 'Dismiss' }).count(),
@@ -590,7 +590,7 @@ await mainViewSuite((check) => {
       await eventually(() => told(page), [1, 1], 'after the keys');
       await eventually(own, start);
       // A space within another leaves the rail, or it says that it did not.
-      const kept = 'The space could not be removed from the sidebar. Try again.';
+      const kept = 'Couldn’t remove the space from the sidebar. Try again.';
       await tile(view, 'Fold').click();
       await page.waitForTimeout(300);
       await choose(view, 'Birch', 'Remove from Sidebar');

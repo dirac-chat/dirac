@@ -90,6 +90,14 @@ const readTyped = (typed: string): { kind?: Kind; words: string } => {
   return { kind, words: kind ? text.slice(1) : text };
 };
 
+/** Said while the account has nothing of what is asked for. */
+const NONE_YET: Record<Kind | 'any', string> = {
+  any: 'No rooms or direct chats yet',
+  room: 'No rooms yet',
+  chat: 'No direct chats yet',
+  space: 'No spaces yet',
+};
+
 /** The other person of a direct chat; of one with nobody else, the user. */
 const partnerOf = (room: RoomSummary, account: string) => room.dmPartner ?? account;
 
@@ -157,6 +165,7 @@ const useFoundRooms = (joined: JoinedRooms, typed: string) => {
   const found = latest ?? (result?.query === query ? result.items : undefined);
   return {
     ids: (found ?? NOTHING_YET).filter((id) => byId.has(id)),
+    kind,
     query,
     /** The search for what is typed is over. */
     settled: !!found,
@@ -283,7 +292,7 @@ function RoomRow({ room, joined, unread, index, marked, highlight, onSelect }: R
 const UNDER_THE_BOX = { paddingTop: config.space.S700 };
 
 /** Says in the middle of the list's place that there are no rooms. */
-function Nothing({ title, children }: { title: string; children: string }) {
+function Nothing({ title }: { title: string }) {
   return (
     <Box
       grow="Yes"
@@ -295,9 +304,6 @@ function Nothing({ title, children }: { title: string; children: string }) {
     >
       <Text size="H6" align="Center">
         {title}
-      </Text>
-      <Text size="T200" align="Center">
-        {children}
       </Text>
     </Box>
   );
@@ -314,8 +320,8 @@ function Hints() {
         size="T200"
         style={{ margin: `${config.space.S200} auto`, padding: `0 ${config.space.S200}` }}
       >
-        Type {key('#')} for rooms, {key('@')} for DMs and {key('*')} for spaces. Hotkey:{' '}
-        {key(`${modKeyLabel()} + k`)}
+        Start with {key('#')} for rooms, {key('@')} for direct chats or {key('*')} for spaces.{' '}
+        {key(`${modKeyLabel()}+K`)} opens Find Rooms.
       </Text>
     </Box>
   );
@@ -341,7 +347,7 @@ export function SearchContent({
   const joined = useJoinedRooms();
   const loading = useStreamStatus('rooms', {}, useAccount()) === 'loading' && joined.none;
   const [typed, setTyped] = useState('');
-  const { ids, query, settled, search } = useFoundRooms(joined, typed);
+  const { ids, kind, query, settled, search } = useFoundRooms(joined, typed);
 
   const { index: marked, next, previous, reset } = useListFocusIndex(ids.length, 0);
   // Rooms at the end are gone: the last one that is left has the mark.
@@ -467,11 +473,7 @@ export function SearchContent({
     }
     // While it still searches there is nothing to say.
     if (!settled) return null;
-    return query ? (
-      <Nothing title="No Rooms Found">{`No rooms matched "${query}".`}</Nothing>
-    ) : (
-      <Nothing title="No Rooms Yet">You do not have any rooms to show yet.</Nothing>
-    );
+    return <Nothing title={query ? 'No matches found' : NONE_YET[kind ?? 'any']} />;
   };
 
   return (

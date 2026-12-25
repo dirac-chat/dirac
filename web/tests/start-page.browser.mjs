@@ -264,7 +264,7 @@ await mainViewSuite((check) => {
     ];
     await eventually(ways, all);
     // The list beside it does not offer the same once more.
-    await page.getByText('No rooms yet', { exact: true }).waitFor();
+    await page.getByText('No rooms or direct chats here yet', { exact: true }).waitFor();
     assert.deepEqual(await view.listed(), [
       'Notifications',
       'Invites',
@@ -279,7 +279,9 @@ await mainViewSuite((check) => {
       inviter: { userId: ADA, displayName: 'Ada Quill' },
     });
     await eventually(ways, ['1 invitation', ...all]);
-    await page.getByText('No rooms yet', { exact: true }).waitFor();
+    await page.getByText('No rooms or direct chats here yet', { exact: true }).waitFor();
+
+    assert.equal(await view.button('Create Room').count(), 0);
 
     const way = (name) => start(view).getByRole('button', { name });
     const back = async () => {
@@ -290,7 +292,7 @@ await mainViewSuite((check) => {
       await way(name).click();
       await eventually(() => new URL(page.url()).hash, `#${path}`, name);
       // Where nothing else offers them, the list does.
-      await page.getByText('No rooms yet', { exact: true }).waitFor({ state: 'detached' });
+      await view.button('Create Room').waitFor();
       await back();
     };
     await leads('1 invitation', '/home/invites/');
@@ -317,7 +319,9 @@ await mainViewSuite((check) => {
     await view.world('addRoom', { roomId: '!first:example.org', name: 'First Steps' });
     await eventually(() => order(view), ['first']);
     await welcome(view).waitFor({ state: 'detached' });
-    await page.getByText('No rooms yet', { exact: true }).waitFor({ state: 'detached' });
+    await page
+      .getByText('No rooms or direct chats here yet', { exact: true })
+      .waitFor({ state: 'detached' });
   });
 
   check(
@@ -406,7 +410,7 @@ await mainViewSuite((check) => {
     await view.sees(view.row('Harbor Plans'));
     assert.equal(await start(view).count(), 0);
     await forgetAll(view);
-    await view.sees(view.page.getByText('No Rooms', { exact: true }));
+    await view.sees(view.page.getByText('No rooms or direct chats here yet', { exact: true }));
     assert.equal(await welcome(view).count(), 0);
   });
 });

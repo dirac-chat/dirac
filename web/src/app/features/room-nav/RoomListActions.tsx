@@ -42,7 +42,7 @@ export function NewChatButton() {
   return (
     <NavIconButton
       small
-      label="Direct Message"
+      label="New chat"
       icon={Icons.Plus}
       pressed={open}
       onClick={() => navigate(path)}

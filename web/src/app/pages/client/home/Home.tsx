@@ -112,11 +112,10 @@ function NoRooms() {
     <div className={Empty}>
       <Icon src={Icons.Hash} size="600" style={{ alignSelf: 'center' }} />
       <div className={EmptyWords}>
-        <Text size="H5">No Rooms</Text>
-        <Text size="T300">You do not have any rooms or direct messages yet.</Text>
+        <Text size="H5">No rooms or direct chats here yet</Text>
       </div>
       <div className={EmptyWays}>
-        {way('Direct Message', () => navigate(getHomeNewChatPath()))}
+        {way('New chat', () => navigate(getHomeNewChatPath()))}
         {way('Create Room', () => create({ kind: 'room' }))}
         {way('Join with an address', join, 'Soft')}
       </div>
@@ -173,7 +172,7 @@ export function Home() {
     if (offeredBeside) {
       empty = (
         <Text size="T300" priority="300" align="Center" style={{ padding: config.space.S400 }}>
-          No rooms yet
+          No rooms or direct chats here yet
         </Text>
       );
     } else if (!invited) empty = <NoRooms />;
