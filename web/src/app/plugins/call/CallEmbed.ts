@@ -15,7 +15,7 @@ import { trimTrailingSlash } from '../../utils/common';
 import { CallBridge } from './CallBridge';
 import { CallControl, LEAVE, type RefusedDevices } from './CallControl';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
-import { type CapturedDevice, followFrameDevices } from './frameDevices';
+import { type CapturedDevice, followFrameDevices, type FrameDevices } from './frameDevices';
 import { FrameJoins } from './FrameJoins';
 import { startsVideo } from './startParams';
 import { ElementCallIntent, ElementMediaStateDetail } from './types';
@@ -98,6 +98,8 @@ type CallEmbedOptions = {
   params: CallStartParams;
   media: CallPreferences;
   theme: ThemeKind;
+  /** A phone call holds the call as the frame begins. */
+  held?: boolean;
   /** Where the frame lives: moving it in the page would load the call anew. */
   container: HTMLElement;
   events: CallEmbedEvents;
@@ -146,6 +148,8 @@ export class CallEmbed {
   private reconnecting = false;
 
   private relayTold = false;
+
+  private frameDevices: FrameDevices | undefined;
 
   private dressed = false;
 
@@ -203,7 +207,12 @@ export class CallEmbed {
         this.changed();
       },
     });
-    this.control = new CallControl(media, this.call, this.iframe, params);
+    this.control = new CallControl(media, this.call, this.iframe, {
+      refused: params.refused,
+      dismissed: params.dismissed,
+      held: options.held,
+      frameDevices: () => this.frameDevices,
+    });
     this.listen();
     this.load(url, media, options.container);
   }
@@ -400,8 +409,9 @@ export class CallEmbed {
     const { capture, gone, iframe } = this;
     await capture.ready;
     const wanted: CapturedDevice[] = [];
-    if (media.microphone) wanted.push('audio');
-    if (media.video) wanted.push('video');
+    // One that is held asks for them once it goes on.
+    if (media.microphone && !this.control.held) wanted.push('audio');
+    if (media.video && !this.control.held) wanted.push('video');
     const allowed = await this.allow(wanted);
     if (gone.signal.aborted) return;
     // The call starts with what it may have; the rest shows as off, and why.
@@ -447,11 +457,13 @@ export class CallEmbed {
     capture.loaded();
     const devices = page.defaultView?.navigator.mediaDevices;
     keepLateScreensOut(devices, () => capture.ended);
-    followFrameDevices(
+    this.frameDevices = followFrameDevices(
       devices,
       (answers) => this.control.onCaptureAnswer(answers),
       shellGivesDevices(),
-      (asked) => this.allow(asked)
+      (asked) => this.allow(asked),
+      undefined,
+      () => this.control.held
     );
     this.dress();
   }
@@ -497,7 +509,7 @@ export class CallEmbed {
       this.leaving = false;
       this.joins.failed = true;
       this.capture.onError();
-      this.control.setLeaving();
+      this.control.setFailed();
     }
     this.events.onError();
     this.changed();

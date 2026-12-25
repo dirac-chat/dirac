@@ -129,9 +129,10 @@ type DeviceButtonsProps = {
 };
 
 /** Whether one is heard, and hears the others. */
-export function SoundButtons({ callEmbed, ...look }: DeviceButtonsProps) {
+export function SoundButtons({ callEmbed, disabled, small }: DeviceButtonsProps) {
   const { control } = callEmbed;
-  const { microphone, sound } = useCallControlState(control);
+  const { microphone, sound, held } = useCallControlState(control);
+  const look = { small, disabled: disabled || held };
   return (
     <>
       <DeviceButton
@@ -152,10 +153,16 @@ export function PictureButtons({
   ...look
 }: DeviceButtonsProps & { noScreen?: boolean }) {
   const { control } = callEmbed;
-  const { video, sharing } = useCallControlState(control);
+  const { video, sharing, held } = useCallControlState(control);
   return (
     <>
-      <DeviceButton {...look} device="camera" on={video} onClick={() => control.toggleVideo()} />
+      <DeviceButton
+        {...look}
+        device="camera"
+        on={video}
+        disabled={look.disabled || held}
+        onClick={() => control.toggleVideo()}
+      />
       {sharing !== undefined && !noScreen && (
         <DeviceButton
           {...look}

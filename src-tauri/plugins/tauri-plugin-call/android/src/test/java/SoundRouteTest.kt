@@ -11,7 +11,7 @@ class SoundRouteTest {
   private val speaker = Output(2, Output.Kind.SPEAKER)
   private val wired = Output(3, Output.Kind.WIRED)
   private val buds = Output(4, Output.Kind.BLUETOOTH, "Buds")
-  private val voice = OngoingCall("1", "@a:x", "!r:x", "Ada", direct = true, muted = false, camera = false, since = null)
+  private val voice = OngoingCall("1", "@a:x", "!r:x", "Ada", direct = true, muted = false, camera = false, held = false, since = null)
   private val video = voice.copy(camera = true)
   private val room = voice.copy(direct = false)
 

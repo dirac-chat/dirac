@@ -1,34 +1,21 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useStore } from 'jotai';
 import { keepsCalls } from '../host/ways';
-import type { CallEmbed } from '../plugins/call';
-import { CallNow, changesMicrophone, goesOn, OngoingCall } from '../plugins/call/ongoingCall';
+import { CallNow, doAsked, goesOn, OngoingCall } from '../plugins/call/ongoingCall';
+import { callEmbedAtom } from '../state/callEmbed';
 import { endShellCall, onAskedOfCall, setShellCall } from '../utils/shellCall';
-import { useCallAttempt, useCallError, useCallState } from './useCallEmbed';
+import { useCallAttempt, useCallEmbed, useCallError, useCallState } from './useCallEmbed';
 import { useRoomSummary } from './useRooms';
-
-/** How long Element Call may take to say that the microphone went on or off. */
-const SWITCH_PATIENCE_MS = 3_000;
-
-/** Resolves once the call's buttons change, or after a while without. */
-const mediaChange = (embed: CallEmbed): Promise<void> =>
-  new Promise((resolve) => {
-    let timer: ReturnType<typeof setTimeout>;
-    let stop = () => {};
-    const done = () => {
-      clearTimeout(timer);
-      stop();
-      resolve();
-    };
-    timer = setTimeout(done, SWITCH_PATIENCE_MS);
-    stop = embed.control.subscribe(done);
-  });
 
 /**
  * Has the app's shell keep the call going while the app is not on the screen, where a shell has
  * to: it hears of the call once Android has said which devices it may have, of each change, and
- * of its end, whatever ended it. What the user asks for outside the page is done here.
+ * of its end, whatever ended it. What is asked for outside the page is done here, by the user or
+ * for a phone call.
  */
-export const useOngoingCall = (embed: CallEmbed | undefined): void => {
+export const useOngoingCall = (): void => {
+  const store = useStore();
+  const embed = useCallEmbed();
   const [ongoing] = useState(() => new OngoingCall({ set: setShellCall, end: endShellCall }));
   const summary = useRoomSummary(embed?.roomId ?? '');
   const error = useCallError(embed);
@@ -50,14 +37,37 @@ export const useOngoingCall = (embed: CallEmbed | undefined): void => {
           roomId: embed.roomId,
           name: summary?.name ?? embed.roomId,
           direct: summary?.isDirect === true,
-          muted: !media.microphone,
-          camera: media.video,
+          muted: !media.heard,
+          camera: media.seen,
+          held: media.silent,
           connected,
         }
       : undefined;
   const latest = useRef(now);
   latest.current = now;
   const waits = now !== undefined && !devicesKnown;
+
+  // For as long as the page is there, and not for each frame: what is asked while a new one is
+  // made is for it too.
+  useEffect(() => {
+    if (!keepsCalls()) return undefined;
+    const { ready, stop } = onAskedOfCall(async ({ request, call, what }) => {
+      const asked = store.get(callEmbedAtom);
+      if (!asked || call !== ongoing.id || asked.roomId !== ongoing.roomId) return;
+      if (what === 'end') {
+        // The shell hears of the end as of any other.
+        asked.hangup();
+        return;
+      }
+      await doAsked(what, asked.control);
+      const running = store.get(callEmbedAtom);
+      if (!running || call !== ongoing.id || !latest.current) return;
+      const { heard, seen, silent } = running.control.getSnapshot();
+      ongoing.tell({ ...latest.current, muted: !heard, camera: seen, held: silent }, request);
+    });
+    ongoing.waitFor(ready);
+    return stop;
+  }, [store, ongoing]);
 
   // The parts of the call, each of which is news.
   const key = now && JSON.stringify(now);
@@ -68,24 +78,4 @@ export const useOngoingCall = (embed: CallEmbed | undefined): void => {
     ongoing.tell(waits ? undefined : latest.current);
   }, [ongoing, key, waits]);
   useEffect(() => () => ongoing.tell(undefined), [ongoing]);
-
-  useEffect(() => {
-    if (!keepsCalls() || !embed) return undefined;
-    return onAskedOfCall(async ({ request, call, what }) => {
-      if (call !== ongoing.id) return;
-      if (what === 'end') {
-        // The shell hears of the end as of any other.
-        embed.hangup();
-        return;
-      }
-      if (changesMicrophone(what, embed.control.microphone)) {
-        const changed = mediaChange(embed);
-        embed.control.toggleMicrophone().catch(() => undefined);
-        await changed;
-      }
-      if (call === ongoing.id && latest.current) {
-        ongoing.tell({ ...latest.current, muted: !embed.control.microphone }, request);
-      }
-    });
-  }, [embed, ongoing]);
 };

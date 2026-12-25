@@ -176,7 +176,10 @@ export const shellCall = async (shell, pkg) => {
           ],
         }
       : undefined,
-    notification: record && { channel: /channel=(\S+)/.exec(record)?.[1] },
+    notification: record && {
+      channel: /channel=(\S+)/.exec(record)?.[1],
+      text: /android\.text=\w+ \((.*)\)/.exec(record)?.[1],
+    },
   };
 };
 
@@ -214,6 +217,9 @@ export const inShade = async (phone, then) => {
     await phone.tap(what, { timeout: 60_000 });
     await settled();
   };
+  const version = Number(await phone.shell('getprop ro.build.version.sdk'));
+  const [, width] = /(\d+)x\d+\s*$/.exec((await phone.shell('wm size')).toString());
+  const arrow = [31, 32].includes(version) && Math.round(Number(width) * 0.906);
   await phone.shell('cmd statusbar expand-notifications');
   await settled();
   try {
@@ -222,15 +228,32 @@ export const inShade = async (phone, then) => {
         // Newer versions put the picture of Hang Up into its text, with marks for the direction
         // around the words. The driver takes no flags.
         const button = { text: new RegExp(`^(.*\\W)?${label}\\W*$`) };
-        const shown = await phone.wait(button, { timeout: 15_000 }).then(
-          () => true,
-          () => false
-        );
-        // Below another notification it shows no buttons until it is pulled open.
-        if (!shown) {
+        const shown = (timeout) =>
+          phone.wait(button, { timeout }).then(
+            () => true,
+            () => false
+          );
+        // Below another notification, as Android's own of an unfinished setup, it shows no buttons
+        // until it is pulled open, which a busy device may take for a scroll. Android 12 has its
+        // arrow beside the text; elsewhere a touch there would open the call.
+        let open = await shown(15_000);
+        for (let tries = 0; !open && tries < 6; tries += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await phone.shell('cmd statusbar expand-notifications');
+          // eslint-disable-next-line no-await-in-loop
+          await phone.wait(CALL, { timeout: 60_000 });
+          // eslint-disable-next-line no-await-in-loop
           const { x, y, height } = (await phone.info(CALL)).bounds;
-          await phone.shell(`input swipe ${x + 5} ${y} ${x + 5} ${y + 10 * height} 400`);
+          // eslint-disable-next-line no-await-in-loop
+          await phone.shell(
+            arrow && tries % 2 === 0
+              ? `input tap ${arrow} ${y}`
+              : `input swipe ${x + 5} ${y} ${x + 5} ${y + 10 * height} 400`
+          );
+          // eslint-disable-next-line no-await-in-loop
           await settled();
+          // eslint-disable-next-line no-await-in-loop
+          open = await shown(5_000);
         }
         await tap(button);
       },
@@ -254,6 +277,101 @@ export const keepPeers = () => {
       frame.__peers.push(this);
     }
   };
+};
+
+/**
+ * For `addInitScript` on the phone: Element Call gets a tone in the place of the microphone's sound,
+ * since an emulator's microphone hears only silence. The microphone itself is opened and stopped as
+ * ever. When a track of the phone is given, switched or stopped is kept for `letGo`.
+ */
+export const toneForMicrophone = () => {
+  const frame = /** @type {any} */ (window);
+  if (!frame.location.pathname.includes('/element-call/')) return;
+  frame.__switched = [];
+  const note = ({ id, kind }, on) => frame.__switched.push({ at: Date.now(), id, kind, on });
+  const proto = frame.MediaStreamTrack.prototype;
+  const enabled = Object.getOwnPropertyDescriptor(proto, 'enabled');
+  Object.defineProperty(proto, 'enabled', {
+    ...enabled,
+    set(on) {
+      if (enabled.get.call(this) !== on) note(this, on);
+      enabled.set.call(this, on);
+    },
+  });
+  const { stop } = proto;
+  proto.stop = function stopped() {
+    if (this.readyState === 'live') note(this, false);
+    stop.call(this);
+  };
+  const media = frame.navigator.mediaDevices;
+  const ask = media.getUserMedia;
+  media.getUserMedia = async (constraints) => {
+    const stream = await ask.call(media, constraints);
+    stream.getVideoTracks().forEach((camera) => {
+      note(camera, true);
+      camera.addEventListener('ended', () => note(camera, false));
+    });
+    const [microphone] = stream.getAudioTracks();
+    if (!microphone) return stream;
+    // Without an output of its own, which would have a part in where the phone's sound goes.
+    const context = new frame.AudioContext({ sinkId: { type: 'none' } });
+    context.resume();
+    const oscillator = context.createOscillator();
+    const out = context.createMediaStreamDestination();
+    oscillator.connect(out);
+    oscillator.start();
+    const [tone] = out.stream.getAudioTracks();
+    note(tone, true);
+    // A copy goes on sounding when this one is stopped, as with a microphone.
+    tone.stop = () => {
+      proto.stop.call(tone);
+      stop.call(microphone);
+    };
+    ['getSettings', 'getConstraints', 'getCapabilities', 'applyConstraints'].forEach((name) => {
+      tone[name] = (...given) => microphone[name](...given);
+    });
+    microphone.addEventListener('ended', () => {
+      tone.stop();
+      tone.dispatchEvent(new Event('ended'));
+    });
+    stream.removeTrack(microphone);
+    stream.addTrack(tone);
+    return stream;
+  };
+};
+
+/**
+ * When the microphone and the camera of the call in `page`, which began with `toneForMicrophone`,
+ * were both off, by the phone's clock: 0 if they never were on, `Infinity` while one is on.
+ */
+export const letGo = async (page) => {
+  const all = (await callFrame(page)?.evaluate(() => /** @type {any} */ (window).__switched)) ?? [];
+  const last = new Map();
+  all.forEach((one) => {
+    if (last.get(one.id)?.on !== one.on) last.set(one.id, one);
+  });
+  const each = [...last.values()];
+  return each.some(({ on }) => on) ? Infinity : Math.max(0, ...each.map(({ at }) => at));
+};
+
+/**
+ * When Android noted that a phone call has the sound, oldest first, by the phone's clock. It notes
+ * the time of day in the phone's own time zone.
+ */
+export const phoneCallsNoted = async (shell) => {
+  const [now, zone] = (await shell("date '+%s %z'")).trim().split(' ');
+  const [, sign, hours, minutes] = /([+-])(\d\d)(\d\d)/.exec(zone);
+  const ahead = Number(`${sign}1`) * (Number(hours) * 60 + Number(minutes)) * 60_000;
+  const day = 24 * 3_600_000;
+  const midnight = Math.floor((Number(now) * 1_000 + ahead) / day) * day - ahead;
+  return [
+    ...(await shell('dumpsys audio')).matchAll(
+      /(\d\d):(\d\d):(\d\d)[:.](\d{3}) setMode\(MODE_IN_CALL/g
+    ),
+  ].map(
+    ([, h, m, s, ms]) =>
+      midnight + ((Number(h) * 60 + Number(m)) * 60 + Number(s)) * 1_000 + Number(ms)
+  );
 };
 
 /** What came out so far in the call of `page`, which began with `keepPeers`: the sound's energy and packets, the picture's frames. */
@@ -332,6 +450,49 @@ export const secondPerson = async ({ webUrl, homeserver, account, userId, room }
       return Object.fromEntries(
         Object.entries(after).map(([name, value]) => [name, value - before[name]])
       );
+    },
+    /** Follows from now on what arrives here; its answer says when a sound and a picture last did. */
+    follow: async () => {
+      const frame = callFrame(page);
+      await frame.evaluate(() => {
+        const own = /** @type {any} */ (window);
+        own.clearInterval(own.__following);
+        own.__picture = 0;
+        own.__sizes = [];
+        let before;
+        let busy = false;
+        own.__following = own.setInterval(async () => {
+          if (busy) return;
+          busy = true;
+          const at = Date.now();
+          const now = { packets: 0, bytes: 0, picture: 0 };
+          const all = await Promise.all((own.__peers ?? []).map((peer) => peer.getStats()));
+          all.forEach((stats) =>
+            stats.forEach((entry) => {
+              if (entry.type !== 'inbound-rtp') return;
+              if (entry.kind === 'audio') {
+                now.packets += entry.packetsReceived ?? 0;
+                now.bytes += entry.bytesReceived ?? 0;
+              } else now.picture += entry.framesDecoded ?? 0;
+            })
+          );
+          // How large its packets are says what is in them; the sound itself comes out later.
+          const size = before && (now.bytes - before.bytes) / (now.packets - before.packets);
+          if (size) own.__sizes.push({ at, size });
+          if (before && now.picture > before.picture) own.__picture = at;
+          before = now;
+          busy = false;
+        }, 50);
+      });
+      return async () => {
+        const { sizes, picture } = await frame.evaluate(() => {
+          const own = /** @type {any} */ (window);
+          return { sizes: own.__sizes, picture: own.__picture };
+        });
+        // Encrypted silence has about 80 bytes here, the tone 115.
+        const sound = sizes.findLast(({ size }) => size > 90)?.at ?? 0;
+        return { sound, picture };
+      };
     },
     close: () => browser.close(),
   };

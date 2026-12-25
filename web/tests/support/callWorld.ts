@@ -302,6 +302,14 @@ declare global {
     /** What `callView.mjs` writes down of the rings on this page. */
     tones: { sounding: number; started: number };
     notified: { title: string; body?: string; onclick?: () => void }[];
+    /** The Android app around a call, as `calls-phone` plays it. */
+    phoneShell: {
+      held: boolean;
+      told: ({ id: string; muted: boolean } | { ended: string })[];
+      given: { kind: string; live: boolean }[];
+      ask: (what: 'mute' | 'unmute' | 'end' | 'hold' | 'resume') => void;
+      phoneCall: (held: boolean) => void;
+    };
   }
 }
 

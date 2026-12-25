@@ -10,6 +10,108 @@ const RAIN = 'Rain is due tonight';
 const inHarbor = { at: `/home/${HARBOR}/`, phone: true };
 const inDeck = { at: `/home/${DECK}/`, phone: true };
 
+/**
+ * The Android app around the page, as far as a call is concerned: it hears of the call
+ * (`window.phoneShell.told`), and says whether a phone call holds it (`phoneShell.phoneCall(true)`), also
+ * of each call as it begins. `phoneShell.given` has the state of every microphone and camera the
+ * browser ever gave.
+ */
+const playShell = () => {
+  if (window !== window.top) {
+    // The frame of a call: what it gets of the devices is kept where the page's shell is.
+    const { phoneShell: shell } = window.top;
+    if (!shell || !navigator.mediaDevices) return;
+    Reflect.set(navigator.mediaDevices, 'getUserMedia', async ({ audio, video }) => {
+      const tracks = [audio && 'audio', video && 'video'].filter(Boolean).map((kind) => {
+        const track = { kind, live: true, stop: () => Object.assign(track, { live: false }) };
+        shell.given.push(track);
+        return track;
+      });
+      return { getTracks: () => tracks };
+    });
+    return;
+  }
+  const callbacks = new Map();
+  const listeners = new Map();
+  const shell = { told: [], given: [], held: false, ask: undefined, phoneCall: undefined };
+  let call;
+  let requests = 0;
+  const ask = (what) => {
+    if (!call) return;
+    requests += 1;
+    listeners.forEach((listener) => {
+      callbacks.get(listener.id)({
+        index: listener.sent,
+        message: { request: requests, call, what },
+      });
+      listener.sent += 1;
+    });
+  };
+  shell.ask = ask;
+  const state = () => ask(shell.held ? 'hold' : 'resume');
+  shell.phoneCall = (held) => {
+    shell.held = held;
+    state();
+  };
+  const answers = {
+    'plugin:call|register_listener': ({ event, handler }) => {
+      if (event === 'asked') listeners.set(handler.id, { id: handler.id, sent: 0 });
+    },
+    'plugin:call|remove_listener': ({ channelId }) => listeners.delete(channelId),
+    'plugin:call|set_call': ({ call: now }) => {
+      shell.told.push(now);
+      if (now.id === call) return;
+      call = now.id;
+      state();
+    },
+    'plugin:call|end_call': ({ id }) => {
+      shell.told.push({ ended: id });
+      if (id === call) call = undefined;
+    },
+    'plugin:call|outputs': () => ({ outputs: [] }),
+    'plugin:notifier|take_tap': () => ({}),
+    'plugin:notifier|state': () => ({ permission: 'granted', enabled: true, blocked: [] }),
+    'plugin:notifier|downgraded_pushes': () => ({ count: 0, times: [] }),
+    'plugin:connectivity|is_metered': () => ({ metered: false }),
+  };
+  Object.assign(window, {
+    phoneShell: shell,
+    __TAURI_INTERNALS__: {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+      transformCallback: (callback) => {
+        callbacks.set(callbacks.size + 1, callback);
+        return callbacks.size;
+      },
+      unregisterCallback: (id) => callbacks.delete(id),
+      convertFileSrc: (path) => path,
+      invoke: async (name, args) => answers[name]?.(args) ?? null,
+    },
+  });
+};
+const inApp = {
+  ...inHarbor,
+  settings: { mediaAutoLoad: 'always', mediaAutoLoadDecided: true },
+  first: ({ context }) => context.addInitScript(playShell),
+};
+/** What a person has around a call in the Android app. */
+const phoneOf = (view, call) => ({
+  phoneCall: (held) => view.page.evaluate((now) => window.phoneShell.phoneCall(now), held),
+  /** What the user does in the call's notification. */
+  ask: (what) => view.page.evaluate((now) => window.phoneShell.ask(now), what),
+  /** The last the shell heard of the call. */
+  told: () => view.page.evaluate(() => window.phoneShell.told.at(-1)),
+  /** The devices that run now, and how many the browser ever gave. */
+  given: () =>
+    view.page.evaluate(() => ({
+      live: window.phoneShell.given.filter(({ live }) => live).map(({ kind }) => kind),
+      ever: window.phoneShell.given.length,
+    })),
+  fail: () => call.on((screen) => screen.fail('Call service refused')),
+  nth: (count) =>
+    eventually(async () => (await call.calls('starts')).length, count, `start ${count}`),
+  notice: view.page.getByTestId('held-call'),
+});
+
 await callSuite((check) => {
   check('a call takes the page, with all its buttons on it', inHarbor, async (view, call) => {
     await call.start();
@@ -105,5 +207,94 @@ await callSuite((check) => {
     await view.button('End').tap();
     await call.over();
     await view.sees(view.button('Join'));
+  });
+
+  check('a phone call between two tries leaves the call as it was', inApp, async (view, call) => {
+    const phone = phoneOf(view, call);
+    await call.plan({ connects: false, asks: true });
+    await call.start();
+    await call.devicesAre(true, false, true, 'at first');
+    await phone.fail();
+    await phone.phoneCall(true);
+    await phone.phoneCall(false);
+    await phone.nth(2);
+    await call.devicesAre(true, false, true, 'in the second try');
+    assert.equal(await phone.notice.count(), 0);
+    assert.equal((await phone.told()).muted, false);
+    // And who was muted, in the notification while the page only says it retries, is not heard.
+    await phone.ask('mute');
+    await call.devicesAre(false, false, true, 'muted');
+    await phone.fail();
+    await phone.phoneCall(true);
+    await phone.phoneCall(false);
+    await phone.nth(3);
+    await call.devicesAre(false, false, true, 'muted in the third');
+    assert.equal((await phone.told()).muted, true);
+  });
+
+  check('a try during a phone call begins without devices', inApp, async (view, call) => {
+    const phone = phoneOf(view, call);
+    await call.plan({ connects: false, asks: true });
+    await call.start();
+    await call.devicesAre(true, false, true, 'at first');
+    await phone.fail();
+    await phone.phoneCall(true);
+    const before = (await phone.given()).ever;
+    await call.plan({ asks: true });
+    await phone.nth(2);
+    await call.devicesAre(false, false, false, 'nothing is on');
+    await view.sees(phone.notice);
+    assert.equal((await phone.given()).ever, before, 'it got no device at any moment');
+    assert.equal((await phone.told()).muted, false, "the user's choice is kept");
+    await phone.phoneCall(false);
+    await call.devicesAre(true, false, true, 'as it was');
+    await eventually(async () => (await phone.given()).ever, before + 1, 'and is heard');
+    await view.seesNot(phone.notice);
+  });
+
+  check('a call that breaks off during a phone call comes back', inApp, async (view, call) => {
+    const phone = phoneOf(view, call);
+    await call.plan({ asks: true });
+    await call.start();
+    await call.devicesAre(true, false, true, 'at first');
+    await phone.phoneCall(true);
+    await call.devicesAre(false, false, false, 'held');
+    await view.sees(phone.notice);
+    await phone.fail();
+    await eventually(async () => 'ended' in (await phone.told()), true, 'the shell keeps no call');
+    await view.seesNot(phone.notice);
+    // No one is told when this phone call ends: there is no call for it.
+    await phone.phoneCall(false);
+    await (await call.screen()).getByRole('button', { name: 'Reconnect' }).click();
+    await phone.nth(2);
+    await call.devicesAre(true, false, true, 'heard again');
+    assert.equal(await phone.notice.count(), 0);
+
+    // Reconnected while the phone call lasts, it waits for its end.
+    await phone.phoneCall(true);
+    await call.devicesAre(false, false, false, 'held again');
+    await phone.fail();
+    await eventually(async () => 'ended' in (await phone.told()), true, 'none again');
+    const before = (await phone.given()).ever;
+    await (await call.screen()).getByRole('button', { name: 'Reconnect' }).click();
+    await phone.nth(3);
+    await call.devicesAre(false, false, false, 'still held');
+    await view.sees(phone.notice);
+    assert.equal((await phone.given()).ever, before, 'it got no device at any moment');
+    await phone.phoneCall(false);
+    await call.devicesAre(true, false, true, 'heard once it is over');
+  });
+
+  check('who mutes right before a phone call stays muted', inApp, async (view, call) => {
+    const phone = phoneOf(view, call);
+    // The call never says what became of the microphone.
+    await call.plan({ reports: false });
+    await call.start();
+    await view.button('Mute Microphone').first().click();
+    await phone.phoneCall(true);
+    await eventually(async () => (await call.devices()).sound, false, 'held');
+    await phone.phoneCall(false);
+    await call.devicesAre(false, false, true, 'muted still');
+    await eventually(async () => (await phone.told()).muted, true, 'the shell knows');
   });
 });

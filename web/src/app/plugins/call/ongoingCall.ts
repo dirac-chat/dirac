@@ -1,4 +1,5 @@
 import type { AskedOfCall, ShellCall } from '../../utils/shellCall';
+import type { CallControl } from './CallControl';
 import type { CallAttemptPhase } from './CallRetry';
 import type { CallErrorReason } from './CallTeardown';
 
@@ -52,6 +53,11 @@ export class OngoingCall {
     return this.told?.roomId;
   }
 
+  /** Tells the shell nothing before `ready`: it would answer to nobody. */
+  public waitFor(ready: Promise<unknown>): void {
+    this.send(() => ready);
+  }
+
   /** The call as it is now, or none any more; `answers` a request of the shell's. */
   public tell(call: CallNow | undefined, answers?: number): void {
     const { told } = this;
@@ -83,6 +89,31 @@ export class OngoingCall {
   }
 }
 
-/** Whether what was asked for is still to be done to a call whose microphone is `microphone`. */
-export const changesMicrophone = (what: AskedOfCall['what'], microphone: boolean): boolean =>
-  (what === 'mute' && microphone) || (what === 'unmute' && !microphone);
+/** How long Element Call may take to say that the microphone went on or off. */
+const SWITCH_PATIENCE_MS = 3_000;
+
+/**
+ * Does what the shell asks of the call's devices. Resolves once there is something to answer:
+ * a microphone that is switched is waited for, for a while, where a frame says what becomes of it.
+ */
+export const doAsked = async (
+  what: Exclude<AskedOfCall['what'], 'end'>,
+  control: CallControl
+): Promise<void> => {
+  if (what === 'hold') control.hold();
+  if (what === 'resume') control.resume();
+  if (what !== 'mute' && what !== 'unmute') return;
+  const { microphone, refused } = control.getSnapshot();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stop = () => {};
+  const changed = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, SWITCH_PATIENCE_MS);
+    stop = control.subscribe(() => {
+      const now = control.getSnapshot();
+      if (now.held || now.microphone !== microphone || now.refused !== refused) resolve();
+    });
+  });
+  if (control.setMicrophone(what === 'unmute') && !control.held) await changed;
+  clearTimeout(timer);
+  stop();
+};

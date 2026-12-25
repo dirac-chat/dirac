@@ -65,6 +65,10 @@ internal class CallService : Service(), CallLife.Service {
     sync(call.account)
     if (call == shown) return
     shown = call
+    notify(call)
+  }
+
+  private fun notify(call: OngoingCall) {
     // Refused notifications take nothing from the call: this one alone is
     // then seen in Android's list of active apps only.
     if (DiracNotifications.granted(this)) {
@@ -98,16 +102,23 @@ internal class CallService : Service(), CallLife.Service {
     }
   }
 
-  /** The sound moved, or the camera went on or off: the screen goes dark at the ear only on the earpiece. */
+  /**
+   * The sound moved, the camera went on or off, or a phone call began or
+   * ended, which has the screen to itself: it goes dark at the ear only on
+   * the earpiece.
+   */
   private fun soundChanged() {
     val sound = sound ?: Calls.sound ?: return
-    val dark = sound.current?.kind == Output.Kind.EARPIECE && Calls.life.call?.camera != true
+    val dark = !sound.held && sound.current?.kind == Output.Kind.EARPIECE && Calls.life.call?.camera != true
     ear?.let { if (dark) it.acquire() else if (it.isHeld) it.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY) }
-    Calls.outputsChanged()
+    // The page shows no output of a held call, and Android lets who asks for it wait.
+    if (!sound.held) Calls.outputsChanged()
   }
 
   private fun notification(call: OngoingCall) = DiracNotifications.callNotification(
     this, call.account, call.roomId, call.name, call.muted, call.since,
+    // Not when Android tells of the phone call: the page needs a moment to turn the devices off.
+    held = call.held,
     hangUp = button(Calls.Ask.END),
     microphone = button(if (call.muted) Calls.Ask.UNMUTE else Calls.Ask.MUTE),
   )

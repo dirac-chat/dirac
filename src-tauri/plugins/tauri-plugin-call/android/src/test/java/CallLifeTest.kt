@@ -41,7 +41,7 @@ class CallLifeTest {
 
   private val android = FakeAndroid()
   private val life = CallLife(android)
-  private val call = OngoingCall("1", "@a:x", "!r:x", "Ada", direct = true, muted = false, camera = false, since = null)
+  private val call = OngoingCall("1", "@a:x", "!r:x", "Ada", direct = true, muted = false, camera = false, held = false, since = null)
 
   @Test
   fun aCallHasItsServiceUntilItEnds() {
@@ -179,6 +179,49 @@ class CallLifeTest {
     life.set(video)
     assertEquals(listOf("microphone+camera", "show Ada"), service.did)
     assertEquals(listOf("launch"), android.did)
+  }
+
+  @Test
+  fun theCameraIsKeptOffScreen() {
+    val service = FakeService()
+    val video = call.copy(camera = true)
+    life.set(video)
+    life.started(service)
+    life.leftFront()
+    // On its way back after a phone call.
+    life.set(call)
+    life.set(video)
+    life.set(call)
+    assertEquals(listOf("microphone+camera", "show Ada", "show Ada", "show Ada", "show Ada"), service.did)
+    // Off after all.
+    life.cameToFront()
+    assertEquals("microphone", service.did.last())
+    // Taken back by the user meanwhile: not named.
+    life.set(video)
+    life.leftFront()
+    android.camera = false
+    life.set(call)
+    assertEquals(listOf("microphone", "show Ada"), service.did.takeLast(2))
+  }
+
+  @Test
+  fun aServiceWithTheCameraAloneIsKeptOffScreenToo() {
+    android.microphone = false
+    val service = FakeService()
+    val video = call.copy(camera = true)
+    life.set(video)
+    life.started(service)
+    life.leftFront()
+    life.set(call)
+    life.set(video)
+    assertTrue(life.running)
+    assertEquals(listOf("launch"), android.did)
+    // Off after all: nothing is left to name once the app is in front.
+    life.set(call)
+    assertTrue(life.running)
+    life.cameToFront()
+    assertFalse(life.running)
+    assertEquals(listOf("launch", "stop"), android.did)
   }
 
   @Test
