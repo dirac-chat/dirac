@@ -468,7 +468,8 @@ export class CallControl {
       device.rest();
       device.goOn();
       this.tell({ [FIELD[name]]: false });
-      this.tell({ [FIELD[name]]: true });
+      // Who only talks with the bar chose nothing, and may have let go of it by then.
+      if (device.asked) this.tell({ [FIELD[name]]: true });
     });
   }
 

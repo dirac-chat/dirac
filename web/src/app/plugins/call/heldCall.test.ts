@@ -833,6 +833,24 @@ test(
     assert.deepEqual(opened.asked(), []);
     assert.equal(opened.shows(), 'M S');
 
+    // Talking with the bar is no choice: it goes off, and the bar has to be pressed again.
+    const talks = stoppable({ microphone: false });
+    talks.control.startObserving();
+    talks.says(false, false);
+    talks.key(' ');
+    talks.control.hold();
+    mock.timers.tick(500);
+    assert.equal(talks.stops(), 1);
+    talks.control.resume();
+    talks.key(' ');
+    talks.asked();
+    talks.says(true, false);
+    assert.deepEqual(talks.asked(), [M_OFF]);
+    talks.key(' ', 'keyup');
+    talks.says(false, false);
+    assert.equal(talks.shows(), 'S');
+    assert.equal(talks.chosen(), 'S');
+
     // Muted meanwhile, it only goes off.
     const muted = await begin();
     muted.control.setMicrophone(false);
