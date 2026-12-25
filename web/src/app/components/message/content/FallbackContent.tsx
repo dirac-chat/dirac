@@ -50,22 +50,22 @@ export function MessageBrokenContent() {
 /** Why a message cannot be read, by the cause the backend names. */
 const UTD_REASONS = new Map([
   ['sentBeforeWeJoined', 'This message was sent before you joined the room.'],
-  ['verificationViolation', 'The sender identity changed after previously being verified.'],
-  ['unsignedDevice', 'The sender device is not trusted.'],
-  ['unknownDevice', 'The sender device is unknown.'],
+  ['verificationViolation', 'The sender’s identity has changed since you verified them.'],
+  ['unsignedDevice', 'The sender’s device isn’t trusted.'],
+  ['unknownDevice', 'Dirac doesn’t recognize the sender’s device.'],
   [
     'historicalMessageAndBackupIsDisabled',
-    'This message predates this login and no server backup is available.',
+    'This message was sent before you signed in. No key backup is available.',
   ],
   [
     'historicalMessageAndDeviceIsUnverified',
-    'This message predates this login. Verify this device to load it from the backup.',
+    'This message was sent before you signed in. Verify this device to try to recover the key from your backup.',
   ],
   [
     'withheldForUnverifiedOrInsecureDevice',
-    'Sender withheld the room key because this device is unverified.',
+    'The sender withheld the key because this device isn’t verified.',
   ],
-  ['withheldBySender', 'Sender withheld the room key.'],
+  ['withheldBySender', 'The sender withheld the key to this message.'],
 ]);
 
 export function UtdContent({ cause }: { cause: string }) {

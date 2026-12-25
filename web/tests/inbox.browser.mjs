@@ -335,7 +335,7 @@ const checkColdQuote = async (me, friend) => {
     assert.ok(parentRequests >= 2, `Expected a retried parent request, got ${parentRequests}`);
     await group
       .getByRole('button', {
-        name: /Sender withheld the room key because this device is unverified/,
+        name: /The sender withheld the key because this device isn’t verified/,
       })
       .waitFor(PATIENCE);
   } finally {

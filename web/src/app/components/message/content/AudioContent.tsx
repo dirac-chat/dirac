@@ -17,7 +17,7 @@ const toldLength = (duration: unknown): number =>
 
 function PlayAgain({ onClick }: { onClick: () => void }) {
   return (
-    <Hint text="Failed to load audio!" fault>
+    <Hint text="Couldn’t load the audio." fault>
       {(ref) => (
         <Chip
           ref={ref}

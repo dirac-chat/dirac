@@ -47,7 +47,7 @@ const OTHER_ROOMS = 60;
 const FIRST_VISIT = 15_000;
 const ROOMS = ['Harbor Log 1', 'Harbor Log 2', 'Harbor Log 3', 'Harbor Log 4'];
 const UNREADABLE =
-  /does not (yet )?have the room key|predates this login|could not be decrypted|Looking for the room key/;
+  /does not (yet )?have the room key|sent before you signed in|could not be decrypted|Looking for the room key/;
 
 const errors = [];
 const consoleLines = [];

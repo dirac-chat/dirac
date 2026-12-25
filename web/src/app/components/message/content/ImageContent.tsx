@@ -170,9 +170,9 @@ function PictureTile({
       case 'no-picture':
         return <TileNote>No preview</TileNote>;
       case 'offline':
-        return <TileNote small>No connection. This loads by itself later.</TileNote>;
+        return <TileNote small>Offline. The image will load when you reconnect.</TileNote>;
       case 'failed':
-        return <TryAgainButton why="Failed to load image!" onClick={load} />;
+        return <TryAgainButton why="Couldn’t load the image." onClick={load} />;
       case 'queued':
         // Many are, in a long timeline, and what turns out of sight costs time too.
         return null;

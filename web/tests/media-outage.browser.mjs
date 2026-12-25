@@ -289,7 +289,10 @@ const run = async (page) => {
     await open(page, rooms.long);
     proxy.faults = { resetShare: 1 };
     proxy.drop();
-    await page.getByText('No connection. This loads by itself later.').first().waitFor(PATIENCE);
+    await page
+      .getByText('Offline. The image will load when you reconnect.')
+      .first()
+      .waitFor(PATIENCE);
     await sleep(20_000);
     assert.equal(await pressedRetry(page), 0, 'long: a picture asks for a Retry');
     proxy.faults = {};

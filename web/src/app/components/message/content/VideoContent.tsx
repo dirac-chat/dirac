@@ -161,7 +161,7 @@ export function VideoContent({
       return <AskButton label="Watch" icon={Icons.Play} onClick={() => setAskedFor(url)} />;
     }
     if (state === 'too-large') return <TileNote>Too large to play here</TileNote>;
-    if (state === 'failed') return <TryAgainButton why="Failed to load video!" onClick={load} />;
+    if (state === 'failed') return <TryAgainButton why="Couldn’t load the video." onClick={load} />;
     return src ? null : <TileSpinner />;
   };
 

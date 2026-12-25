@@ -172,7 +172,7 @@ function OpenFile<T>({ file, label, read, children }: OpenFileProps<T>) {
       <Announced>
         {isFailed && (
           <Text className={css.FileError} size="T200">
-            Failed to load file!
+            Couldn’t load the file.
           </Text>
         )}
       </Announced>

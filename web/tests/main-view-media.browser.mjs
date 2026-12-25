@@ -656,7 +656,7 @@ await mainViewSuite((check) => {
     await eventually(() => hasFocus(open('notes')), true);
     // Why nothing opened stands there whatever the pointer does, and a screen reader says it.
     await open('lost').press('Enter');
-    const why = rowOf(view, 'lost').getByRole('status').getByText('Failed to load file!');
+    const why = rowOf(view, 'lost').getByRole('status').getByText('Couldn’t load the file.');
     await why.waitFor();
     server.has('lost', Buffer.from('Found again.'), 'text/plain');
     // The button still has the focus: the same key tries again.

@@ -238,7 +238,7 @@ const run = async () => {
   await openVault(second, vault);
   const timeline = second.getByTestId('timeline');
   await timeline
-    .getByText(/predates this login|room key for this message|Verify this device/)
+    .getByText(/sent before you signed in|room key for this message|Verify this device/)
     .waitFor(PATIENCE);
   assert.equal(await timeline.getByText(SECRET).count(), 0);
 

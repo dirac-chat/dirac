@@ -115,7 +115,7 @@ await mainViewSuite((check) => {
     const server = await opened(view);
     const gone = await pdfIn(view, server, 'gone');
     await gone.open.click();
-    await rowOf(view, 'gone').getByText('Failed to load file!').waitFor();
+    await rowOf(view, 'gone').getByText('Couldn’t load the file.').waitFor();
     server.has('gone', pdf(1), 'application/pdf');
     await gone.open.click();
     await gone.sheet.waitFor();

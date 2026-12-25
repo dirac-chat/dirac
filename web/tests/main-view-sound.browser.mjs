@@ -143,7 +143,7 @@ await mainViewSuite((check) => {
         // A pointer that rests where Play was is told of no other button.
         await page.mouse.move(5, 5);
         await retry.hover();
-        await view.over.getByText('Failed to load audio!').waitFor();
+        await view.over.getByText('Couldn’t load the audio.').waitFor();
         // Still broken: the same again.
         await retry.click();
         await retry.waitFor();
