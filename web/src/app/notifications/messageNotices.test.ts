@@ -161,7 +161,7 @@ test('the switches hold for what is on the screen', async () => {
   log.length = 0;
   state.wants = { show: true, sound: true, content: false };
   notices.settingsChanged();
-  assert.deepEqual(log, ['say New inbox notification from Ada']);
+  assert.deepEqual(log, ['say New message from Ada']);
   state.wants = { show: false, sound: true, content: true };
   notices.settingsChanged();
   assert.deepEqual(log.slice(1), ['close one']);

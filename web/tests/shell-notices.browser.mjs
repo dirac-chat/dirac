@@ -252,7 +252,7 @@ await mainViewSuite((define) => {
       const { page } = view;
       await away(view);
       await shell(page, 'tell', RAIN);
-      await eventually(() => noticed(page), ['Garden Club: New inbox notification from Ada Quill']);
+      await eventually(() => noticed(page), ['Garden Club: New message from Ada Quill']);
     }
   );
 

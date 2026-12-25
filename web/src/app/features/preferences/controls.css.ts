@@ -88,7 +88,7 @@ export const Opener = style({
     // Before the height that Folds gives it.
     '&&': {
       height: 'auto',
-      minHeight: config.size.X300,
+      minHeight: config.size.X400,
       paddingBlock: config.space.S100,
     },
   },
