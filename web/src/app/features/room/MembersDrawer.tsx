@@ -236,7 +236,7 @@ function MemberList({
   const [filterIndex, setFilterIndex] = useState(0);
   const filter = MEMBER_FILTERS[filterIndex] ?? MEMBER_FILTERS[0];
   const order = MEMBER_ORDERS[orderIndex] ?? MEMBER_ORDERS[0];
-  const fetchingDeparted = useDepartedMembers(roomId, !!filter.departed);
+  const departed = useDepartedMembers(roomId, !!filter.departed);
 
   const sortedMembers = useMemo(
     () => members.filter(filter.matches).sort(order.compare),
@@ -661,7 +661,7 @@ function MemberList({
             </IconButton>
           </ScrollTopContainer>
 
-          {!fetchingMembers && !fetchingDeparted && !result && listItems.length === 0 && (
+          {!fetchingMembers && !departed.state && !result && listItems.length === 0 && (
             <Text style={{ padding: config.space.S300 }} align="Center">
               {`No "${filter.name}" Members`}
             </Text>
@@ -718,9 +718,16 @@ function MemberList({
             </div>
           </Box>
 
-          {(fetchingMembers || (fetchingDeparted && listItems.length === 0)) && (
+          {(fetchingMembers || departed.state === 'loading') && (
             <Box justifyContent="Center">
               <Spinner />
+            </Box>
+          )}
+          {departed.state === 'failed' && (
+            <Box justifyContent="Center">
+              <Chip variant="Background" radii="300" onClick={departed.retry}>
+                <Text size="T200">Could not load more. Try again</Text>
+              </Chip>
             </Box>
           )}
         </Box>

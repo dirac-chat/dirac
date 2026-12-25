@@ -1773,7 +1773,9 @@ fn references_to_load(references: PollReferences, unreadable: usize, on: LoadOn)
     }
 }
 
-/// The items a change of the timeline adds or replaces.
+/// How many senders nothing is known of are read one by one.
+const STRANGERS_ALONE: usize = 5;
+
 /// The senders in a timeline who may have joined and left without this client
 /// having heard of it. Member lists are asked for without those who left (see
 /// `matrix_sdk::Room::departed_listed`), and beside what they wrote their name
@@ -1808,6 +1810,7 @@ impl Strangers {
     }
 }
 
+/// The items a change of the timeline adds or replaces.
 fn diff_values<T>(diff: &VectorDiff<T>) -> Box<dyn Iterator<Item = &T> + '_> {
     match diff {
         VectorDiff::Append { values } | VectorDiff::Reset { values } => Box::new(values.iter()),
@@ -2192,19 +2195,27 @@ impl Active {
             .ok_or_else(|| BackendError::not_found("no such item in the timeline"))
     }
 
-    /// Loads who left the room, if nothing is known here of one of `senders`:
-    /// their name is in no newer list. Shown names follow the member list.
+    /// Loads those of `senders` of whom nothing is known here: their name is in
+    /// no newer list. One by one, or where they are many with everyone who left.
+    /// Shown names follow the member list.
     async fn name_strangers(&self, room: &matrix_sdk::Room, senders: Vec<OwnedUserId>) {
+        let mut unknown = Vec::new();
         for sender in senders {
             if matches!(room.get_member_no_sync(&sender).await, Ok(None)) {
-                let params = RoomParams {
-                    room_id: room.room_id().to_string(),
-                };
-                if let Err(error) = self.load_departed(params).await {
-                    tracing::debug!(room = %room.room_id(), ?error, "could not load who left");
-                }
-                return;
+                unknown.push(sender);
             }
+        }
+        if unknown.len() <= STRANGERS_ALONE {
+            for user in unknown {
+                self.load_stranger(room, &user).await;
+            }
+            return;
+        }
+        let params = RoomParams {
+            room_id: room.room_id().to_string(),
+        };
+        if let Err(error) = self.load_departed(params).await {
+            tracing::debug!(room = %room.room_id(), ?error, "could not load who left");
         }
     }
 

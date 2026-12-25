@@ -576,6 +576,7 @@ export class SettingsWorld {
         return { eventId: '$set' };
       })
       .handle('room.via', () => ['harbor.example'])
+      .handle('room.loadDeparted', () => null)
       .handle('room.join', ({ idOrAlias }, id = MIKA) => {
         this.rooms.add(id, inventedRoom(roomSummary({ roomId: idOrAlias, name: 'The new one' })));
         return { roomId: idOrAlias };

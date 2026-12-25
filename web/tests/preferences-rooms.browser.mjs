@@ -692,6 +692,21 @@ check('Members: by role, by who they are, and in the order chosen', async (view)
   await done();
 });
 
+check('Members: who left could not be loaded, and is once more', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'members') });
+  const { page, settings } = at_;
+  await settings.getByText('48 in all').waitFor();
+  await inWorld(page, `world.refuse('room.loadDeparted', 'The homeserver is away')`);
+  await pick(at_, 'Show', 'Left');
+  const failed = settings.getByText('Could not load more');
+  await failed.waitFor();
+  await eventually(() => sections(settings), ['Left: Old friend', 'Everyone else: ']);
+  await inWorld(page, `world.heal()`);
+  await settings.getByRole('button', { name: 'Try again' }).click();
+  await failed.waitFor({ state: 'detached' });
+  await eventually(() => sections(settings), ['Left: Old friend']);
+});
+
 check('Members: a press opens the profile, and Escape closes that alone', async (view) => {
   const { page, settings, done } = await open(view, { at: at(ASTRO, 'members') });
   await inWorld(

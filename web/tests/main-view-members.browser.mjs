@@ -275,6 +275,31 @@ await mainViewSuite((check) => {
     assert.equal(await page.getByRole('menuitem', { name: /Kick|Ban/ }).count(), 0);
   });
 
+  check('who left is loaded where they are shown, and a failure is said', { at }, async (view) => {
+    const drawer = members(view);
+    const again = drawer.getByRole('button', { name: 'Could not load more. Try again' });
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    assert.deepEqual(await view.asked('room.loadDeparted'), [], 'nobody wants them');
+    await view.world('refuse', 'room.loadDeparted');
+    await view.button('Filter: Joined').click();
+    await view.choose('Left');
+    await again.waitFor();
+    assert.equal(await drawer.getByText('No "Left" Members').count(), 0, 'it is not known');
+
+    // Those who are known stand there all the same.
+    await view.world('changeMember', HARBOR, DOV, { membership: 'left' });
+    await row(view, 'Dov Ashby').waitFor();
+    await again.waitFor();
+    await view.world('allow', 'room.loadDeparted');
+    await again.click();
+    await again.waitFor({ state: 'detached' });
+    await row(view, 'Dov Ashby').waitFor();
+    await view.askedFor('room.loadDeparted', { roomId: HARBOR }, { roomId: HARBOR });
+
+    await view.world('changeMember', HARBOR, DOV, { membership: 'joined' });
+    await drawer.getByText('No "Left" Members').waitFor();
+  });
+
   check(
     'a profile offers what to do about somebody only once it is known whether they are there',
     {},
