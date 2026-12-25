@@ -133,7 +133,7 @@ export const failedText = (
     case 'encryptionRefused':
       return `${what}: this room must be encrypted, and only a room administrator can turn encryption on. Once one does, this is sent by itself`;
     case 'reattach':
-      return 'Failed to send: this room is encrypted now, and the file went up unencrypted. Delete this and attach it again';
+      return 'The file was uploaded without encryption. This room is now encrypted, so the message wasn’t sent. Delete the message and attach the file again.';
     case 'fileMissing':
       return 'Failed to send: the file is no longer on this device. Delete this and attach it again';
     case 'tooOld':

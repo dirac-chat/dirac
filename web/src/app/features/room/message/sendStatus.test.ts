@@ -87,7 +87,12 @@ test('a message Dirac gave up on says that it failed, why, and what to do', () =
     { t: 'other' },
   ];
   const texts = reasons.map((reason) => failedText(reason));
-  texts.forEach((text) => assert.match(text, /^Failed to send: .+/));
+  texts.forEach((text, index) => {
+    // A file that went up unencrypted is told before that the message failed.
+    if (reasons[index].t === 'reattach') {
+      assert.match(text, /^The file was uploaded without encryption\. .*the message wasn’t sent\./);
+    } else assert.match(text, /^Failed to send: .+/);
+  });
   assert.equal(new Set(texts).size, texts.length);
   // The end of a poll is taken back, not deleted.
   assert.doesNotMatch(failedText({ t: 'other' }, 'cancel'), /delete/);
