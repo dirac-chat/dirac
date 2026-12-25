@@ -365,7 +365,7 @@ const run = async () => {
     localStorage.setItem('settings', JSON.stringify({ ...kept, syncHiddenMediaLists: false }));
     window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
   });
-  await roomMenu(first, 'Use usual media settings');
+  await roomMenu(first, 'Use media settings');
   await eventually(async () => !(await lists()).rooms.includes(gallery), PATIENCE);
   await eventually(() => shows(first, lighthouse), PATIENCE);
   const tower = await postPicture('tower.png', [40, 40, 200]);

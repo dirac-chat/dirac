@@ -270,7 +270,7 @@ try {
     const { page, done } = await openPicture();
     const { always, title: asked } = large(page);
     await attach(page, 1250);
-    const named = Number((await always.textContent()).match(/at ([\d.]+) MiB/)[1]);
+    const named = Number((await always.textContent()).match(/at ([\d.]+)\sMiB/)[1]);
     assert.ok(named > 3.5 && named < 5, `${named}`);
     await always.click();
     await eventually(() => attached(page), [JPEG]);

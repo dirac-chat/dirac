@@ -77,7 +77,10 @@ const useJoinRule = () => {
   const words: Record<JoinRule, Omit<Option, 'value'>> = {
     invite: { label: 'Invited people' },
     restricted: { label: members },
-    knock_restricted: { label: `${members} and people whose requests to join are approved` },
+    knock_restricted: {
+      label: 'With approval or space membership',
+      note: `${members} can join directly. Others can ask to join.`,
+    },
     knock: { label: 'Anyone can ask to join', note: 'Requests need approval.' },
     public: { label: 'Anyone' },
   };
@@ -101,11 +104,19 @@ function RuleRow({ known }: { known: ReturnType<typeof useJoinRule> }) {
   const problem = chosen.problem ?? adding.problem;
   const { value } = chosen;
   const long = !!value && value !== 'unsupported' && followsSpaces(value) && names.length > 2;
+  const all = `Members of ${names.map(nameInWords).join(', ')}`;
+  let note = long ? `${all} can join.` : undefined;
+  // Its label names no space, so the row does.
+  if (value === 'knock_restricted') {
+    note = long
+      ? `${all} can join directly. Others can ask to join.`
+      : options.find((option) => option.value === value)?.note;
+  }
   return (
     <EditableProvider value={may}>
       <Row
         title={what === 'space' ? 'Space access' : 'Room access'}
-        note={long ? `Members of ${names.map(nameInWords).join(', ')} can join.` : undefined}
+        note={note}
         under={problem && <Problem>{problem}</Problem>}
         below
       >

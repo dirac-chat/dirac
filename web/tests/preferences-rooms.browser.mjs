@@ -378,16 +378,12 @@ check('Access: who can join, by what the room and its spaces are', async (view) 
   assert.deepEqual(await offered(at_, 'Who can join'), [
     'Invited people',
     'Members of Night Sky',
-    'Members of Night Sky and people whose requests to join are approved',
+    'With approval or space membership',
     'Anyone can ask to join',
     'Anyone',
   ]);
   // What other apps let in stays.
-  await pick(
-    at_,
-    'Who can join',
-    /^Members of Night Sky and people whose requests to join are approved/
-  );
+  await pick(at_, 'Who can join', /^With approval or space membership/);
   await eventually(() => state(page, ASTRO, RULES), {
     join_rule: 'knock_restricted',
     allow: [member(SKY), TICKET],
@@ -522,13 +518,11 @@ check('Access: older messages', async (view) => {
     `world.rooms.set(value, 'm.room.history_visibility', { history_visibility: 'invited', x: 1 })`,
     ASTRO
   );
-  await settings
-    .getByRole('button', { name: `${OLDER}: Members, from the time they were invited` })
-    .waitFor();
-  await pick(at_, OLDER, 'Members, from the time they joined');
+  await settings.getByRole('button', { name: `${OLDER}: Members, since invitation` }).waitFor();
+  await pick(at_, OLDER, 'Members, since joining');
   await eventually(() => state(page, ASTRO, TYPE), { history_visibility: 'joined', x: 1 });
   // The same once more is nothing new.
-  await pick(at_, OLDER, 'Members, from the time they joined');
+  await pick(at_, OLDER, 'Members, since joining');
   assert.equal((await setBy(page, TYPE)).length, 1);
   await done();
 });
@@ -894,7 +888,9 @@ check('Permissions: giving them up oneself is asked about', async (view) => {
   await pick(at_, 'They start as', 'Members');
   await bar(settings).getByRole('button', { name: 'Apply' }).click();
   await question(page)
-    .getByText('Only someone with a higher role can give you that permission back.')
+    .getByText(
+      'You won’t be able to change permissions. Only someone with a higher role can give you that access back.'
+    )
     .waitFor();
   assert.deepEqual(await unevenButtons(page), []);
   await question(page).getByRole('button', { name: 'Cancel' }).click();

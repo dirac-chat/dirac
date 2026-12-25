@@ -36,7 +36,7 @@ export function RoomMediaAutoLoadItem({ roomId, onClose }: RoomMediaAutoLoadItem
       title={disabled ? ENABLE_TITLE : DISABLE_TITLE}
     >
       <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-        {disabled ? 'Use usual media settings' : 'Load media manually'}
+        {disabled ? 'Use media settings' : 'Load media manually'}
       </Text>
     </MenuItem>
   );

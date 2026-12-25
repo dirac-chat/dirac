@@ -89,7 +89,7 @@ export const EntryRow = memo(
           </div>
           {(topic || unseen) && (
             <Topic
-              topic={topic ?? 'This room may be private, deleted or on an unavailable server.'}
+              topic={topic ?? 'This room may be private, deleted or unreachable.'}
               of={name}
               lines={phone ? 2 : 1}
             />

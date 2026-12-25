@@ -300,7 +300,7 @@ export const useCommands = (roomId: string): CommandRecord => {
       },
       [Command.Leave]: {
         name: Command.Leave,
-        description: 'Leave this room, or specify room IDs to leave other rooms.',
+        description: 'Leave this room or others by ID.',
         exe: async (payload) => {
           if (payload.trim() === '') {
             await command('room.leave', { roomId });

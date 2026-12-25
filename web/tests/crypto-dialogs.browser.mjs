@@ -98,7 +98,7 @@ const devicesPage = (page) => {
     /** The row of a device, by its name. */
     row: (name) => rows.filter({ hasText: name }),
     dashboard: page.getByText('Manage devices on your homeserver'),
-    unreachable: page.getByText('Couldn’t find out how to sign devices out on this homeserver.'),
+    unreachable: page.getByText('Couldn’t find out how to sign devices out on this homeserver'),
   };
 };
 

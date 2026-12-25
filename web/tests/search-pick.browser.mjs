@@ -378,7 +378,9 @@ await check('a list that shows stays while other rooms are asked about', async (
     window.wholeApp.releaseSuggestions();
   });
   await row('@quinn:example.org').waitFor();
-  const lately = box().getByRole('group', { name: 'Recently active' }).locator('[data-pick-row]');
+  const lately = box()
+    .getByRole('group', { name: /^(Recently active|Also active recently)$/ })
+    .locator('[data-pick-row]');
   assert.equal(await lately.last().getAttribute('data-pick-row'), '@quinn:example.org');
   assert.deepEqual((await rows()).slice(0, 6), before.slice(0, 6), 'nobody moves');
 });

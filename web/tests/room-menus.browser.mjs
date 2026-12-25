@@ -214,7 +214,7 @@ await withRoomOptions(async (harness) => {
     ]);
     assert.ok((await hidden()).includes(`room:${ROOM}`));
     await openRoomMenu();
-    await button('Use usual media settings').click();
+    await button('Use media settings').click();
     await expectSent([accountData(HIDDEN, { user_ids: ['@kim:example.org'], room_ids: [HARBOR] })]);
     assert.ok(!(await hidden()).includes(`room:${ROOM}`));
   });

@@ -12,8 +12,8 @@ import { useChangeState, useChosenValue, useRoomHere, useStateContent } from '..
 type History = 'shared' | 'invited' | 'joined' | 'world_readable';
 const HISTORY: Option<History>[] = [
   { value: 'shared', label: 'All members' },
-  { value: 'invited', label: 'Members, from the time they were invited' },
-  { value: 'joined', label: 'Members, from the time they joined' },
+  { value: 'invited', label: 'Members, since invitation' },
+  { value: 'joined', label: 'Members, since joining' },
   { value: 'world_readable', label: 'Anyone', note: 'Without joining' },
 ];
 

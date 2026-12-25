@@ -95,7 +95,7 @@ const run = async (page) => {
   );
 
   // Who sees what was written before they came.
-  await choose(/^Who can read older messages/, 'Members, from the time they joined');
+  await choose(/^Who can read older messages/, 'Members, since joining');
   await eventually(
     async () =>
       (await state(workshop, 'm.room.history_visibility')).history_visibility === 'joined',

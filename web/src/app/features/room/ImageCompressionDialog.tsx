@@ -227,7 +227,9 @@ export function ImageCompressionDialog({
             )}
           </Box>
           <Text size="T200" priority="300">
-            You can change this in Settings → Media.
+            {failed
+              ? 'You can change this in Settings → Media.'
+              : `You can change compression for ${typeLabel} in Settings → Media.`}
           </Text>
         </Box>
 
@@ -368,14 +370,26 @@ export function ImageCompressionDialog({
             >
               <Text size="B400">Compress this image only</Text>
             </Button>
-            <Button variant="Primary" fill="Soft" radii="300" onClick={handleAlways}>
-              <Text size="B400">{`Automatically compress ${typeLabel} at ${autoLimit} MiB or more`}</Text>
+            <Button
+              variant="Primary"
+              fill="Soft"
+              radii="300"
+              onClick={handleAlways}
+              aria-label={`Automatically compress ${typeLabel} at ${autoLimit} MiB or more`}
+            >
+              <Text size="B400">{`Auto-compress at ${autoLimit}\u00a0MiB+`}</Text>
             </Button>
             <Button variant="Secondary" fill="Soft" radii="300" onClick={onDeclineOnce}>
               <Text size="B400">Use the original this time</Text>
             </Button>
-            <Button variant="Secondary" fill="None" radii="300" onClick={onDisableCategory}>
-              <Text size="B400">{`Turn off compression for ${typeLabel}`}</Text>
+            <Button
+              variant="Secondary"
+              fill="None"
+              radii="300"
+              onClick={onDisableCategory}
+              aria-label={`Turn off compression for ${typeLabel}`}
+            >
+              <Text size="B400">Never compress this type</Text>
             </Button>
             {askAgainDisabled && (
               <Text size="T200" priority="300">
