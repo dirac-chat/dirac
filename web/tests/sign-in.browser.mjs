@@ -97,17 +97,13 @@ await signInSuite((check) => {
         )
         .waitFor();
       await view.open('/login/none.example');
-      await view
-        .text(
-          'This client does not support login on "none.example" homeserver. Password and SSO based login method not found.'
-        )
-        .waitFor();
+      await view.text('Dirac couldn’t find a supported way to sign in to none.example.').waitFor();
     }
   );
 
   check('what a login is refused for is said, and what was typed stays', {}, async (view) => {
     await view.logIn('robin', 'horse');
-    await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+    await eventually(() => view.alerts(), ['Incorrect username or password.']);
     assert.deepEqual(await typed(view), ['robin', 'horse']);
     const cases = [
       [
@@ -124,11 +120,11 @@ await signInSuite((check) => {
       ],
       [
         refusal('M_UNKNOWN', 400, 'Bad request'),
-        'Failed to login. Part of your request data is invalid.',
+        'Couldn’t sign in. The server rejected part of the request.',
       ],
       [
         { code: 'network', message: 'The homeserver did not answer.' },
-        'Failed to login. The homeserver did not answer.',
+        'Couldn’t sign in. The homeserver did not answer.',
       ],
       [
         { code: 'conflict', message: '@robin:example.org is being removed.' },
@@ -176,7 +172,7 @@ await signInSuite((check) => {
       'other.example'
     );
     await view.logIn('@robin:nowhere.example', 'horse');
-    await eventually(() => view.alerts(), ['Failed to find your Matrix ID server.']);
+    await eventually(() => view.alerts(), ['Couldn’t find the homeserver for your Matrix ID.']);
     assert.equal((await view.asked('auth.loginPassword')).length, 4);
     await view.username.fill('@robin:example.org');
     await at.waitFor({ state: 'detached' });
@@ -189,7 +185,7 @@ await signInSuite((check) => {
     await view.username.fill('robin');
     await view.password.fill('horse');
     await keyboard.press('Enter');
-    await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+    await eventually(() => view.alerts(), ['Incorrect username or password.']);
     await eventually(() => view.focused(), 'Password');
     await view.button('Login').focus();
     await keyboard.press('Enter');
@@ -269,7 +265,7 @@ await signInSuite((check) => {
         await view.button('Login').click({ force: true });
         await view.link('Register').click({ force: true });
       }
-      await view.page.getByRole('status', { name: 'Looking for homeserver' }).waitFor();
+      await view.page.getByRole('status', { name: 'Looking for the homeserver…' }).waitFor();
       assert.deepEqual(await view.asked('auth.loginPassword'), []);
       assert.equal(await view.at(), '/login/both.example');
       // What is typed meanwhile stays when the answer comes.
@@ -318,10 +314,7 @@ await signInSuite((check) => {
       assert.equal(await notice.count(), 0);
       await pick('plain.example');
       await notice.waitFor();
-      assert.match(
-        await notice.innerText(),
-        /^The connection to matrix\.plain\.example is not enc/
-      );
+      assert.match(await notice.innerText(), /^The connection to matrix\.plain\.example isn’t enc/);
       assert.deepEqual(await ways(view), [goOn]);
       await view.button(goOn).press('Enter');
       await eventually(() => view.focused(), 'Username');
@@ -369,7 +362,7 @@ await signInSuite((check) => {
       await notice.waitFor();
       assert.match(
         await notice.innerText(),
-        /^other\.example was looked up without encryption and led to matrix\.other\.example\./
+        /^The lookup for other\.example used an unencrypted connection\. .* redirected you to matrix\.other\.example /
       );
       assert.deepEqual(await ways(view), ['Sign In Anyway']);
       await view.button('Sign In Anyway').click();
@@ -401,13 +394,12 @@ await signInSuite((check) => {
 
   check('a homeserver that cannot be reached can be asked again', {}, async (view) => {
     const again = view.button('Try Again');
-    const failed =
-      'Failed to connect. Either homeserver is unavailable at this moment or does not exist.';
+    const failed = 'Couldn’t connect to the homeserver. Check the address or try again later.';
     await view.logIn('robin', 'horse');
-    await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+    await eventually(() => view.alerts(), ['Incorrect username or password.']);
     const cases = [
       [{ code: 'network', message: 'No answer' }, failed],
-      [{ code: 'not_found', message: 'No such server' }, 'Failed to find homeserver.'],
+      [{ code: 'not_found', message: 'No such server' }, 'Couldn’t find the homeserver.'],
       [
         refusal('M_LIMIT_EXCEEDED', 429, 'Slow down', { retryAfterMs: 5000 }),
         'The homeserver is limiting requests right now. Try again in 5 seconds.',
@@ -444,7 +436,7 @@ await signInSuite((check) => {
     'the first lookup that fails can be made again too',
     { at: '/login/late.example' },
     async (view) => {
-      await view.text('Failed to find homeserver.').waitFor();
+      await view.text('Couldn’t find the homeserver.').waitFor();
       assert.deepEqual(await ways(view), ['Try Again']);
       await view.play('offer', 'late.example', {});
       await view.button('Try Again').click();
@@ -468,7 +460,7 @@ await signInSuite((check) => {
       await view.logIn('@robin:elsewhere.example', PASSWORD);
       await eventually(
         () => view.alerts(),
-        ['Login with custom server not allowed by your client instance.']
+        ['This version of Dirac doesn’t allow sign-in with a custom homeserver.']
       );
       assert.deepEqual(await view.asked('auth.loginPassword'), []);
     }
@@ -620,7 +612,7 @@ await signInSuite((check) => {
         await eventually(async () => (await view.asked('auth.loginPassword')).length, 2);
         await view.play('release', order[0]);
         if (order[0] === second) {
-          await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+          await eventually(() => view.alerts(), ['Incorrect username or password.']);
         } else await page.waitForTimeout(200);
         assert.equal(await view.at(), '/login/other.example');
         await view.play('release', order[1]);
@@ -750,7 +742,7 @@ await signInSuite((check) => {
     async (view) => {
       await view.username.waitFor();
       await view.logIn('robin', 'horse');
-      await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+      await eventually(() => view.alerts(), ['Incorrect username or password.']);
       await view.logIn();
       await view.inside();
       await view.page.getByTestId('room-title').filter({ hasText: 'Harbor Plans' }).waitFor();
@@ -809,7 +801,7 @@ await signInSuite((check) => {
     assert.equal(await page.getByRole('main').count(), 1);
     await view.play('hold', 'auth.discover');
     await view.server.press('Enter');
-    await page.getByRole('status', { name: 'Looking for homeserver' }).waitFor();
+    await page.getByRole('status', { name: 'Looking for the homeserver…' }).waitFor();
     await view.play('release', 'auth.discover');
     await page.getByRole('status').waitFor({ state: 'detached' });
     // Every control has a name.

@@ -78,7 +78,7 @@ try {
 
   // After a failed login the form unlocks and can submit again.
   await slow.evaluate(() => window.loginHarness.rejectLogin());
-  await slow.getByText('Invalid Username or Password.').waitFor({ timeout: 10_000 });
+  await slow.getByText('Incorrect username or password.').waitFor({ timeout: 10_000 });
   await slow.waitForFunction(
     () => document.querySelector('button[type="submit"]')?.hasAttribute('disabled') === false,
     { timeout: 5_000 }

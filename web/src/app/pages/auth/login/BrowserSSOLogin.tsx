@@ -29,7 +29,7 @@ import {
 const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.Forbidden]: 'The homeserver did not accept the sign-in.',
   [LoginError.UserDeactivated]: 'This account has been deactivated.',
-  [LoginError.InvalidRequest]: 'Failed to login. Part of your request data is invalid.',
+  [LoginError.InvalidRequest]: 'Couldn’t sign in. The server rejected part of the request.',
   // Said with the time to wait, below.
   [LoginError.RateLimited]: undefined,
   // Said with the reason, below.
@@ -156,8 +156,8 @@ export function BrowserSSOLogin({
       {loginState.status === AsyncStatus.Loading && (
         <Text size="T300" align="Center" data-testid="sso-in-browser">
           {inApp
-            ? 'Continue in the sign-in window. Dirac carries on here once you have signed in there.'
-            : 'Continue in your browser. Dirac carries on here once you have signed in there.'}
+            ? 'Finish signing in in the sign-in window. Dirac will continue automatically.'
+            : 'Finish signing in in your browser. Dirac will continue automatically.'}
         </Text>
       )}
       {choosing && (
@@ -173,8 +173,8 @@ export function BrowserSSOLogin({
             homeserver and the sign-in provider see your own IP address.
           </Text>
           <Text size="T300">
-            A sign-in window inside Dirac uses the proxy. It keeps no cookies, so you sign in to the
-            provider again there even if your browser is signed in already.
+            The sign-in window in Dirac uses your proxy. It doesn’t keep cookies, so you’ll need to
+            sign in again even if you’re signed in through your browser.
           </Text>
         </ProxyChoice>
       )}

@@ -293,7 +293,7 @@ await mainViewSuite((check) => {
     );
     await worked(view, 'Log out', {
       open: () => settings.getByRole('button', { name: 'Log out', exact: true }).first().click(),
-      shows: 'You’re about to log out. Are you sure?',
+      shows: 'Log out of this account?',
       start: ITSELF,
       back: 'button: Log out',
     });
@@ -806,7 +806,7 @@ await mainViewSuite((check) => {
     },
     'Log out': {
       settings: true,
-      shows: 'You’re about to log out. Are you sure?',
+      shows: 'Log out of this account?',
       answer: 'Logout',
     },
   }).forEach(([item, { open, settings, shows, answer = item, field }]) =>

@@ -194,8 +194,8 @@ const run = async () => {
   await page.waitForFunction(
     (hs) =>
       Array.from(document.querySelectorAll('input')).some((input) => input.value === hs) &&
-      !document.body.innerText.includes('Looking for homeserver') &&
-      !document.querySelector('[aria-label="Looking for homeserver"]'),
+      !document.body.innerText.includes('Looking for the homeserver') &&
+      !document.querySelector('[aria-label="Looking for the homeserver…"]'),
     homeserver,
     PATIENCE
   );
@@ -213,8 +213,8 @@ const run = async () => {
     await addAccount.locator('input[name="usernameInput"]').waitFor(PATIENCE);
     await page.waitForFunction(
       () =>
-        !document.body.innerText.includes('Looking for homeserver') &&
-        !document.querySelector('[aria-label="Looking for homeserver"]'),
+        !document.body.innerText.includes('Looking for the homeserver') &&
+        !document.querySelector('[aria-label="Looking for the homeserver…"]'),
       undefined,
       PATIENCE
     );

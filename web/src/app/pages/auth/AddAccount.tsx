@@ -464,8 +464,8 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
       <Box direction="Column" gap="400">
         <Text size="T300" priority="300">
           {view === 'login'
-            ? 'Sign in to another account. The accounts you have stay signed in.'
-            : 'The accounts you have stay signed in.'}
+            ? 'Sign in to another account. Your other accounts will stay signed in.'
+            : 'Your other accounts will stay signed in.'}
         </Text>
         {failure && <AddAccountFailure message={failure} />}
 

@@ -640,7 +640,7 @@ const run = async (page, context) => {
   // Some homeservers say it was deactivated, Synapse that the password is
   // not right: either way the login is refused.
   await page
-    .getByText(/This account has been deactivated\.|Invalid Username or Password\./)
+    .getByText(/This account has been deactivated\.|Incorrect username or password\./)
     .waitFor(PATIENCE);
   await shoot(page, 'log-in-again-deactivated');
   await page.goBack();

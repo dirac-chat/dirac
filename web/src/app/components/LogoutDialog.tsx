@@ -74,11 +74,11 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
           {unresolvedDeletion(deletion) ? (
             <DeletionNotKnown who={account} page={deletion === 'onProviderPage'} since="working" />
           ) : (
-            <Text priority="400">You’re about to log out. Are you sure?</Text>
+            <Text priority="400">Log out of this account?</Text>
           )}
           {logoutState.status === AsyncStatus.Error && (
             <Text style={{ color: color.Critical.Main }} size="T300">
-              Failed to logout! {logoutState.error.message}
+              Couldn’t log out. {logoutState.error.message}
             </Text>
           )}
           <Box direction="Column" gap="200">

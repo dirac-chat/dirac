@@ -344,7 +344,7 @@ const run = async (gate) => {
     // then returns to the open account, untouched.
     dialog = await openAddAccount(page);
     await signIn(dialog, { user: second.user, password: 'not the password' });
-    await dialog.getByText('Invalid Username or Password.').waitFor(PATIENCE);
+    await dialog.getByText('Incorrect username or password.').waitFor(PATIENCE);
     await cancel(page);
     assert.equal(page.url(), roomUrl);
     await row(page, hiking).waitFor(PATIENCE);
@@ -777,7 +777,7 @@ const takeScreenshots = async () => {
         await page.waitForTimeout(500);
         await page.screenshot({ path: name('1-open') });
         await signIn(dialog, { user: 'someone', password: 'not the password' });
-        await dialog.getByText('Invalid Username or Password.').waitFor(PATIENCE);
+        await dialog.getByText('Incorrect username or password.').waitFor(PATIENCE);
         await page.screenshot({ path: name('2-wrong-password') });
         await dialog.getByRole('link', { name: 'Register' }).click();
         await dialog.getByText('Already have an account?').waitFor(PATIENCE);

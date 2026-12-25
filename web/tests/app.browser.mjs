@@ -44,7 +44,7 @@ const run = async (context, page) => {
 
   // A wrong password is reported, and the form stays usable.
   await fillLogin(page, accounts[0].user, 'not the password');
-  await page.getByText('Invalid Username or Password.').waitFor();
+  await page.getByText('Incorrect username or password.').waitFor();
 
   // Rooms the account already has are all there after the first sync, each
   // under its own name.

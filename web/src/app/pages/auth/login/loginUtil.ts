@@ -139,7 +139,7 @@ export const alreadySignedInMessage = (detail?: string): string =>
  * made is still to be ended.
  */
 export const unknownFailureMessage = (detail?: string): string =>
-  detail ? `Failed to login. ${detail}` : 'Failed to login. Unknown reason.';
+  detail ? `Couldn’t sign in. ${detail}` : 'Couldn’t sign in.';
 
 const toLoginFailure = (error: unknown): LoginFailure => {
   if (error instanceof LoginFailure) return error;

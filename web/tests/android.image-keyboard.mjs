@@ -85,17 +85,14 @@ const run = async () => {
     }
   );
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
-  await page.evaluate(
-    (hash) => {
-      window.location.hash = hash;
-    },
-    `#/login/${encodeURIComponent(homeserver)}/`
-  );
+  await page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, `#/login/${encodeURIComponent(homeserver)}/`);
   await page.waitForFunction(
     (hs) =>
       Array.from(document.querySelectorAll('input')).some((input) => input.value === hs) &&
-      !document.body.innerText.includes('Looking for homeserver') &&
-      !document.querySelector('[aria-label="Looking for homeserver"]'),
+      !document.body.innerText.includes('Looking for the homeserver') &&
+      !document.querySelector('[aria-label="Looking for the homeserver…"]'),
     homeserver,
     PATIENCE
   );
@@ -395,12 +392,9 @@ const run = async () => {
         event.content['m.relates_to'].event_id === eventId
     )?.content['m.new_content'].body;
   const goTo = async (roomId, name) => {
-    await page.evaluate(
-      (hash) => {
-        window.location.hash = hash;
-      },
-      `#/home/${encodeURIComponent(roomId)}/`
-    );
+    await page.evaluate((hash) => {
+      window.location.hash = hash;
+    }, `#/home/${encodeURIComponent(roomId)}/`);
     await page.getByTestId('room-title').getByText(name, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
   };

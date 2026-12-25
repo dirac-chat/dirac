@@ -567,7 +567,7 @@ await signInSuite((check) => {
     assert.equal(await view.username.inputValue(), 'robin@example.org');
     await view.password.fill(PASSWORD);
     await view.button('Login').click();
-    await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+    await eventually(() => view.alerts(), ['Incorrect username or password.']);
     await view.password.fill(SECRET);
     await view.button('Login').click();
     await view.inside();

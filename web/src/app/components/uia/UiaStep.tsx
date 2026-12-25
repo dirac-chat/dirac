@@ -250,8 +250,8 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
             address.
           </Text>
           <Text size="T300">
-            A window inside Dirac uses the proxy. It keeps no cookies, so you sign in again there
-            even if your browser is signed in already.
+            The sign-in window in Dirac uses your proxy. It doesn’t keep cookies, so you’ll need to
+            sign in again even if you’re signed in through your browser.
           </Text>
         </ProxyChoice>
       )}

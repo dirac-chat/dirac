@@ -65,7 +65,7 @@ const signIn = async (it, account) => {
       it.js(
         `return !!document.querySelector('input[name="usernameInput"]') &&
            Array.from(document.querySelectorAll('input')).some((i) => i.value === arguments[0]) &&
-           !document.querySelector('[aria-label="Looking for homeserver"]');`,
+           !document.querySelector('[aria-label="Looking for the homeserver…"]');`,
         homeserver
       ),
     { ...PATIENCE, what: "the homeserver's login form" }

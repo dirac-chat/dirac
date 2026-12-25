@@ -207,7 +207,7 @@ try {
     login,
     login
       .getByText(
-        'Failed to login. opening the account’s stores: the disk is full. Dirac could not yet delete what this sign-in stored on this device; finish signing out to delete it.',
+        'Couldn’t sign in. opening the account’s stores: the disk is full. Dirac could not yet delete what this sign-in stored on this device; finish signing out to delete it.',
         { exact: true }
       )
       .waitFor(PATIENCE)

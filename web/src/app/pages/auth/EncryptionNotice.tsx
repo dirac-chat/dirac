@@ -41,10 +41,10 @@ export function EncryptionNotice({ server, baseUrl, children }: EncryptionNotice
     <Box direction="Column" gap="400" data-testid="without-encryption">
       <Text role="alert" size="T300" style={{ color: color.Critical.Main }}>
         {asking === 'connection'
-          ? `The connection to ${host} is not encrypted. Others on the way there can read your password, and every message that is not end-to-end encrypted.`
-          : `${
+          ? `The connection to ${host} isn’t encrypted. Anyone who intercepts it can read your password and messages that aren’t end-to-end encrypted.`
+          : `The lookup for ${
               new URL(server).host
-            } was looked up without encryption and led to ${host}. Someone on the network could have changed that to get your password.`}
+            } used an unencrypted connection. Someone could have redirected you to ${host} to steal your password.`}
       </Text>
       <Button
         variant="Critical"

@@ -24,8 +24,7 @@ function discoveryError(error: Error, discover: () => Promise<DiscoveredServer>)
   const told = error instanceof BackendError ? error : undefined;
   // Asked again, it would still not be reached securely.
   if (told?.code === 'insecure') return <AuthLayoutError message={told.message || notSecure} />;
-  let message =
-    'Failed to connect. Either homeserver is unavailable at this moment or does not exist.';
+  let message = 'Couldn’t connect to the homeserver. Check the address or try again later.';
   // A homeserver that limits how often it is asked (Continuwuity limits
   // asking how to log in).
   if (told?.matrix?.status === 429) {
@@ -33,7 +32,7 @@ function discoveryError(error: Error, discover: () => Promise<DiscoveredServer>)
       told.matrix.retryAfterMs
     )}`;
   } else if (told?.code === 'certificate') message = certificateRefused;
-  else if (told?.code === 'not_found') message = 'Failed to find homeserver.';
+  else if (told?.code === 'not_found') message = 'Couldn’t find the homeserver.';
   return (
     <AuthLayoutError
       message={message}
@@ -139,7 +138,7 @@ export function ServerInfoLoader({ children, lookup }: { children: ReactNode; lo
         (answer ? (
           <div
             role="status"
-            aria-label="Looking for homeserver"
+            aria-label="Looking for the homeserver…"
             style={{
               position: 'absolute',
               right: 0,
@@ -150,7 +149,7 @@ export function ServerInfoLoader({ children, lookup }: { children: ReactNode; lo
             <Spinner size="100" variant="Secondary" />
           </div>
         ) : (
-          <AuthLayoutLoading message="Looking for homeserver..." />
+          <AuthLayoutLoading message="Looking for the homeserver…" />
         ))}
       {failed && discoveryError(state.error, discover)}
     </Box>

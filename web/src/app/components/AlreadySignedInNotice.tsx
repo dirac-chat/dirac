@@ -33,9 +33,8 @@ export function AlreadySignedInNotice() {
         </Text>
         {switched.sessionLeft && (
           <Text size="T300">
-            Dirac could not yet sign out the extra session this sign-in made on your homeserver. It
-            tries again each time it starts; until then the session may be listed among the
-            account&apos;s devices.
+            Dirac couldn’t sign out the extra session created by this sign-in. It will try again
+            each time it starts. Until then, the extra session may appear in your device list.
           </Text>
         )}
         <Button {...DIALOG_START} variant="Primary" onClick={close}>

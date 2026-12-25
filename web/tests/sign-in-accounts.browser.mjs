@@ -64,7 +64,7 @@ await signInSuite((check) => {
       assert.equal(await dialog(view).count(), 0, 'what was given up does not open again');
       await view.open(adding);
       await view.logIn('wren', 'horse');
-      await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+      await eventually(() => view.alerts(), ['Incorrect username or password.']);
       await view.logIn('wren');
       await closed(view);
       await eventually(() => signedIn(view), [ROBIN, WREN]);
@@ -605,7 +605,7 @@ await signInSuite((check) => {
       await view.button('Continue with Lantern').click();
       await out.waitFor();
       await view.logIn('wren', 'horse');
-      await eventually(() => view.alerts(), ['Invalid Username or Password.']);
+      await eventually(() => view.alerts(), ['Incorrect username or password.']);
       assert.equal(await out.count(), 1);
       await view.play('release', 'auth.loginSso');
       await view.inside();
@@ -745,7 +745,7 @@ await signInSuite((check) => {
       await pick(popup, 'Gone');
       await eventually(
         async () => (await view.alerts()).join(' ').replace(/\s+/g, ' '),
-        'Token Login This account has been deactivated.'
+        'Token sign-in This account has been deactivated.'
       );
       await view.link('Forgot password?').click();
       await named('Reset Password').waitFor();

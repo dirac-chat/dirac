@@ -264,10 +264,10 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
         {loginState.status === AsyncStatus.Error && (
           <>
             {loginState.error.errcode === LoginError.ServerNotAllowed && (
-              <FieldError message="Login with custom server not allowed by your client instance." />
+              <FieldError message="This version of Dirac doesn’t allow sign-in with a custom homeserver." />
             )}
             {loginState.error.errcode === LoginError.InvalidServer && (
-              <FieldError message="Failed to find your Matrix ID server." />
+              <FieldError message="Couldn’t find the homeserver for your Matrix ID." />
             )}
             {loginState.error.errcode === LoginError.UntrustedCertificate && (
               <FieldError message={certificateRefused} />
@@ -306,13 +306,13 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
         {loginState.status === AsyncStatus.Error && (
           <>
             {loginState.error.errcode === LoginError.Forbidden && (
-              <FieldError message="Invalid Username or Password." />
+              <FieldError message="Incorrect username or password." />
             )}
             {loginState.error.errcode === LoginError.UserDeactivated && (
               <FieldError message="This account has been deactivated." />
             )}
             {loginState.error.errcode === LoginError.InvalidRequest && (
-              <FieldError message="Failed to login. Part of your request data is invalid." />
+              <FieldError message="Couldn’t sign in. The server rejected part of the request." />
             )}
             {loginState.error.errcode === LoginError.RateLimited && (
               <FieldError message={rateLimitedMessage(loginState.error)} />
@@ -321,7 +321,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
               <FieldError message={alreadySignedInMessage(loginState.error.detail)} />
             )}
             {loginState.error.errcode === LoginError.UnsupportedServer && (
-              <FieldError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />
+              <FieldError message="This homeserver doesn’t support simplified sliding sync, which Dirac needs to sign you in." />
             )}
             {loginState.error.errcode === LoginError.Unknown && (
               <FieldError message={unknownFailureMessage(loginState.error.detail)} />

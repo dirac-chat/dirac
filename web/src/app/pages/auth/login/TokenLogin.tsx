@@ -37,7 +37,7 @@ export function LoginTokenError({ message }: { message: string }) {
     >
       <Icon size="300" filled src={Icons.Warning} />
       <Box direction="Column" gap="100">
-        <Text size="L400">Token Login</Text>
+        <Text size="L400">Token sign-in</Text>
         <Text size="T300">
           <b>{message}</b>
         </Text>
@@ -93,7 +93,7 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
             <LoginTokenError message="This account has been deactivated." />
           )}
           {loginState.error.errcode === LoginError.InvalidRequest && (
-            <LoginTokenError message="Failed to login. Part of your request data is invalid." />
+            <LoginTokenError message="Couldn’t sign in. The server rejected part of the request." />
           )}
           {loginState.error.errcode === LoginError.RateLimited && (
             <LoginTokenError message={rateLimitedMessage(loginState.error)} />
@@ -102,7 +102,7 @@ export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
             <LoginTokenError message={alreadySignedInMessage(loginState.error.detail)} />
           )}
           {loginState.error.errcode === LoginError.UnsupportedServer && (
-            <LoginTokenError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />
+            <LoginTokenError message="This homeserver doesn’t support simplified sliding sync, which Dirac needs to sign you in." />
           )}
           {loginState.error.errcode === LoginError.Redirected && (
             <LoginTokenError message={redirected} />

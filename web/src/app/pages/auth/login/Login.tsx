@@ -99,9 +99,7 @@ export function Login() {
           defaultEmail={loginSearchParams.email}
         />
       )}
-      {info.passwordLogin &&
-        info.sso &&
-        <OrDivider />}
+      {info.passwordLogin && info.sso && <OrDivider />}
       {info.sso && ssoReturn(backend.capabilities) === 'backend' && (
         <BrowserSSOLogin
           providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
@@ -136,7 +134,7 @@ export function Login() {
       {qrLogin && <QrLogin support={qrLogin} canScan={scans} />}
       {!info.passwordLogin && !info.sso && !qrLogin && (
         <Text style={{ color: color.Critical.Main }}>
-          {`This client does not support login on "${server}" homeserver. Password and SSO based login method not found.`}
+          {`Dirac couldn’t find a supported way to sign in to ${server}.`}
         </Text>
       )}
       <Text size="T300" align="Center">
