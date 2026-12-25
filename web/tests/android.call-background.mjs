@@ -423,7 +423,7 @@ const parts = [
         assert.ok(await microphone('Turn On').isEnabled());
         // The camera comes back as well, and off the screen.
         await microphone('Turn On').click();
-        await page.locator('button[aria-label="Start Camera"]').first().click(PATIENCE);
+        await page.locator('button[aria-label="Turn On Camera"]').first().click(PATIENCE);
         await eventually(async () => (await person.receivedIn(2_000)).frames > 0, PATIENCE);
         await shell('input keyevent KEYCODE_HOME');
         await holds();

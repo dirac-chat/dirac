@@ -35,7 +35,7 @@ const call = (page, what, ...given) =>
   page.evaluate(([name, args]) => window.callShareHarness[name](...args), [what, given]);
 const ANDROID =
   'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36';
-const HELD = ['Turn On Microphone, disabled', 'Turn On Sound, disabled', 'Start Camera, disabled'];
+const HELD = ['Unmute Microphone, disabled', 'Turn On Sound, disabled', 'Turn On Camera, disabled'];
 
 try {
   const errors = [];
@@ -51,10 +51,10 @@ try {
     await call(page, 'mount', false);
     // The user is heard, and the camera is on.
     await call(page, 'report', true, false);
-    await page.locator('#view button[aria-label="Start Camera"]').click();
+    await page.locator('#view button[aria-label="Turn On Camera"]').click();
     await call(page, 'report', true, true);
     await call(page, 'sent');
-    const on = ['Turn Off Microphone', 'Turn Off Sound', 'Stop Camera'];
+    const on = ['Mute Microphone', 'Turn Off Sound', 'Turn Off Camera'];
     await shows(page, 'view', on);
 
     await call(page, 'hold');

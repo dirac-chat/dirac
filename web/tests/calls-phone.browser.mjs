@@ -290,7 +290,7 @@ await callSuite((check) => {
     // The call never says what became of the microphone.
     await call.plan({ reports: false });
     await call.start();
-    await view.button('Turn Off Microphone').first().click();
+    await view.button('Mute Microphone').first().click();
     await phone.phoneCall(true);
     await eventually(async () => (await call.devices()).sound, false, 'held');
     await phone.phoneCall(false);
