@@ -926,6 +926,183 @@ await textEditorSuite((check) => {
     await editor.has([['ul', 'ab', 'c']]);
   });
 
+  check('what another editor put on the clipboard comes as plain lines', {}, async (editor) => {
+    const line = (type, ...children) => ({ type, children });
+    for (const nodes of [
+      [line('line', { text: 'one' }), line('line', { text: 'two' })],
+      [line('paragraph', { text: 'one', color: 'red' })],
+      // It has the name of an emoji of ours, and nothing that could be drawn.
+      [line('paragraph', { text: '' }, line('emoticon', { text: '' }), { text: '' })],
+      [line('paragraph', { text: '' }, line('mention', { text: '' }), { text: '' })],
+    ]) {
+      const packed = Buffer.from(encodeURIComponent(JSON.stringify(nodes))).toString('base64');
+      for (const data of [
+        { 'application/x-slate-fragment': packed },
+        { 'text/html': `<b data-slate-fragment="${packed}">one</b>` },
+      ]) {
+        await editor.fill([['p', 'Hi ']]);
+        await paste(editor, { ...data, 'text/plain': 'one\ntwo' });
+        await editor.has([
+          ['p', 'Hi one'],
+          ['p', 'two'],
+        ]);
+      }
+    }
+    // One that cannot even be read.
+    for (const packed of ['%', Buffer.from('[{').toString('base64')]) {
+      await editor.fill([['p', 'Hi ']]);
+      await paste(editor, { 'application/x-slate-fragment': packed, 'text/plain': 'one\ntwo' });
+      await editor.has([
+        ['p', 'Hi one'],
+        ['p', 'two'],
+      ]);
+    }
+    await editor.press('Enter');
+    assert.equal((await editor.sent(1))[0].body, 'Hi one\ntwo');
+  });
+
+  check(
+    'lines of several kinds in one block keep their formats when pasted',
+    {},
+    async (editor) => {
+      const line = (type, ...children) => ({ type, children });
+      const bold = { text: 'one', bold: true };
+      const seedling = {
+        type: 'emoticon',
+        key: '🌱',
+        shortcode: 'seedling',
+        children: [{ text: '' }],
+      };
+      for (const nodes of [
+        [line('code-block', line('code-line', bold, seedling, { text: '' }))],
+        [
+          line(
+            'unordered-list',
+            line('list-item', bold),
+            line('paragraph', { text: '' }, seedling)
+          ),
+        ],
+        [line('block-quote', line('quote-line', bold), line('paragraph', { text: '' }, seedling))],
+      ]) {
+        const packed = Buffer.from(encodeURIComponent(JSON.stringify(nodes))).toString('base64');
+        await editor.fill([['p', 'Hi ']]);
+        await paste(editor, { 'application/x-slate-fragment': packed, 'text/plain': 'plain' });
+        await editor.drawn();
+        const held = JSON.stringify(await editor.call('children'));
+        assert.match(held, /"bold":true/, nodes[0].type);
+        assert.match(held, /"shortcode":"seedling"/, nodes[0].type);
+      }
+    }
+  );
+
+  check('words dropped on the box stand where they were let go', {}, async (editor) => {
+    await editor.fill([['p', 'one two']]);
+    await editor.field.evaluate((element) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.setData('text/plain', 'zero ');
+      const { left, top } = element.querySelector('[data-slate-string]').getBoundingClientRect();
+      const how = {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer,
+        clientX: left + 1,
+        clientY: top + 8,
+      };
+      element.dispatchEvent(new DragEvent('dragover', how));
+      element.dispatchEvent(new DragEvent('drop', how));
+    });
+    await editor.has([['p', 'zero one two']]);
+  });
+
+  check('Enter with other keys held does nothing', {}, async (editor) => {
+    await editor.fill([['p', 'one']]);
+    for (const keys of ['Alt+Enter', 'Control+Shift+Enter']) {
+      await editor.press(keys);
+      await editor.drawn();
+      await editor.has([['p', 'one']], keys);
+      await editor.sent(0);
+    }
+  });
+
+  check('a stored draft of every kind opens and goes out as it was', {}, async (editor) => {
+    const word = (text, ...marks) => ({
+      text,
+      ...Object.fromEntries(marks.map((mark) => [mark, true])),
+    });
+    const piece = (type, fields) => ({ type, ...fields, children: [{ text: '' }] });
+    const block = (type, line, ...texts) => ({
+      type,
+      children: texts.map((text) => ({ type: line, children: [{ text }] })),
+    });
+    const FORMATS = ['bold', 'italic', 'underline', 'strikeThrough', 'code', 'spoiler'];
+    const draft = [
+      {
+        type: 'paragraph',
+        children: [
+          word('plain '),
+          ...FORMATS.flatMap((mark) => [word(mark, mark), word(' ')]),
+          { ...word('why', 'spoiler'), spoilerReason: 'the end' },
+        ],
+      },
+      { type: 'heading', level: 2, children: [word('Title')] },
+      {
+        type: 'paragraph',
+        children: [
+          word(''),
+          piece('mention', { id: '@ada:example.org', name: '@Ada Quill', highlight: false }),
+          word(' '),
+          piece('mention', {
+            id: '!attic:example.org',
+            eventId: '$said',
+            viaServers: ['example.org', 'example.net'],
+            name: '#Attic',
+            highlight: true,
+          }),
+          word(' '),
+          piece('emoticon', { key: '🌱', shortcode: 'seedling' }),
+          word(' '),
+          piece('emoticon', { key: 'mxc://example.org/hallwave', shortcode: 'hallwave' }),
+          word(''),
+        ],
+      },
+      block('block-quote', 'quote-line', 'said', 'so'),
+      block('code-block', 'code-line', 'let a;', '  a = 1;'),
+      block('ordered-list', 'list-item', 'first', 'second'),
+      block('unordered-list', 'list-item', 'this', 'that'),
+      { type: 'paragraph', children: [word('')] },
+      { type: 'paragraph', children: [word('The end')] },
+    ];
+    await editor.page.evaluate((value) => {
+      const key = '"@robin:example.org" ["!hall:example.org",null,null]';
+      localStorage.setItem(`dirac.draft.text:${key}`, JSON.stringify(value));
+    }, draft);
+    await editor.page.reload();
+    await eventually(() => editor.call('children'), draft, 'the box holds the draft');
+    // It is written down as it was found when the page goes.
+    const stored = await editor.page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent('pagehide'));
+      return Object.entries(localStorage).filter(([key]) => key.startsWith('dirac.draft.text:'));
+    });
+    assert.equal(stored.length, 1);
+    assert.deepEqual(JSON.parse(stored[0][1]), draft);
+    await editor.button('Send').click();
+    const [message] = await editor.sent(1);
+    assert.equal(
+      message.formatted_body,
+      'plain <strong>bold</strong> <i>italic</i> <u>underline</u> <s>strikeThrough</s> ' +
+        '<code>code</code> <span data-mx-spoiler>spoiler</span> ' +
+        '<span data-mx-spoiler="the end">why</span><br/><h2>Title</h2>' +
+        '<a href="https://matrix.to/#/@ada:example.org">@Ada Quill</a> ' +
+        '<a href="https://matrix.to/#/!attic:example.org/$said?via=example.org&via=example.net">' +
+        '#Attic</a> 🌱 <img data-mx-emoticon src="mxc://example.org/hallwave" ' +
+        'alt="hallwave" title="hallwave" height="32" /><br/>' +
+        '<blockquote>said<br/>so<br/></blockquote><pre><code>let a;\n  a = 1;\n</code></pre>' +
+        '<ol><li><p>first</p></li><li><p>second</p></li></ol>' +
+        '<ul><li><p>this</p></li><li><p>that</p></li></ul><br/>The end'
+    );
+    assert.deepEqual(message['m.mentions'], { user_ids: ['@ada:example.org'] });
+  });
+
   check('a mention copied from the box is pasted as a mention', {}, async (editor) => {
     await editor.field.click();
     await editor.type('@bram');

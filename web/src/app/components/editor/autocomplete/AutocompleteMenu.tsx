@@ -4,7 +4,11 @@ import { isKeyHotkey } from 'is-hotkey';
 import { Header, Menu, Scroll, config } from 'folds';
 
 import * as css from './AutocompleteMenu.css';
-import { preventScrollWithArrowKey, stopPropagation } from '../../../utils/keyboard';
+import {
+  belongsToComposing,
+  preventScrollWithArrowKey,
+  stopPropagation,
+} from '../../../utils/keyboard';
 import { useAlive } from '../../../hooks/useAlive';
 
 type AutocompleteMenuProps = {
@@ -33,8 +37,11 @@ export function AutocompleteMenu({ headerContent, requestClose, children }: Auto
             returnFocusOnDeactivate: false,
             clickOutsideDeactivates: true,
             allowOutsideClick: true,
-            isKeyForward: (evt: KeyboardEvent) => isKeyHotkey('arrowdown', evt),
-            isKeyBackward: (evt: KeyboardEvent) => isKeyHotkey('arrowup', evt),
+            // An input method's arrows go through its own list.
+            isKeyForward: (evt: KeyboardEvent) =>
+              isKeyHotkey('arrowdown', evt) && !belongsToComposing(evt),
+            isKeyBackward: (evt: KeyboardEvent) =>
+              isKeyHotkey('arrowup', evt) && !belongsToComposing(evt),
             escapeDeactivates: stopPropagation,
             fallbackFocus: () => menuRef.current as HTMLDivElement,
           }}

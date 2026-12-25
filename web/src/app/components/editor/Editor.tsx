@@ -36,6 +36,7 @@ import { CustomElement } from './slate';
 import * as css from './Editor.css';
 import { toggleKeyboardShortcut } from './keyboard';
 import { withMentionServers } from './mentionServers';
+import { withOwnFragments } from './ownFragment';
 import { guardElementFocus } from '../../utils/touchFocusGuard';
 import { shownHeight } from '../../styles/shownHeight';
 
@@ -171,7 +172,9 @@ const withWritingBesidePieces = (editor: Editor): Editor => {
 const createRoomEditor = (): Editor =>
   withMentionServers(
     withWritingBesidePieces(
-      withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))))
+      withInlineVoidDeleteFix(
+        withInline(withVoid(withOwnFragments(withReact(withHistory(createEditor())))))
+      )
     )
   );
 

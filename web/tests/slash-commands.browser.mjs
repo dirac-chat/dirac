@@ -96,7 +96,9 @@ const send = async () => {
     const before = notices();
     seen.sent = 'no';
     new MutationObserver((_, observer) => {
-      if (!box.querySelector('[data-slate-placeholder]') && notices() <= before) return;
+      // A command that opens another room takes the box along with this one.
+      const waits = box.isConnected && !box.querySelector('[data-slate-placeholder]');
+      if (waits && notices() <= before) return;
       seen.sent = 'yes';
       observer.disconnect();
     }).observe(document.body, { childList: true, subtree: true });
@@ -352,6 +354,33 @@ await check('/startdm makes an encrypted direct chat', async () => {
   assert.equal(request.initial_state[0].type, 'm.room.encryption');
 });
 
+await check('/startdm goes to the direct chat there is, unless more are named', async () => {
+  const chat = '!alice:example.org';
+  await app('joined', chat, 'Alice');
+  await app('accountData', 'm.direct', { [ALICE]: ['!left:example.org', chat] });
+  let from = await run('startdm', ALICE);
+  await until(
+    () => page.evaluate(() => decodeURIComponent(window.location.href)),
+    (address) => address.includes(chat),
+    'the chat is open'
+  );
+  assert.deepEqual(await calls('room.create', from), []);
+  assert.deepEqual(
+    await page.evaluate(() =>
+      Object.entries(window.localStorage).filter(
+        ([key, value]) => key.startsWith('dirac.draft.text:') && value.includes('startdm')
+      )
+    ),
+    [],
+    'the command is not left in the room it was typed in'
+  );
+  await open();
+  await app('joined', chat, 'Alice');
+  await app('accountData', 'm.direct', { [ALICE]: [chat] });
+  from = await run('startdm', `${ALICE} ${BOB}`);
+  assert.deepEqual((await made(from, 'room.create'))[0].request.invite, [ALICE, BOB]);
+});
+
 await check('/startdm with oneself does nothing', async () => {
   const from = await run('startdm', ME);
   await page.waitForTimeout(200);
@@ -375,6 +404,68 @@ await check('/myroomnick and /myroomavatar change only that', async () => {
 });
 
 const ACL = 'm.room.server_acl';
+await check('/myroomavatar alone goes back to the picture of the account', async () => {
+  const mine = { membership: 'join', displayname: 'Me', avatar_url: 'mxc://example.org/old' };
+  await app('answerRequest', `/profile/${encodeURIComponent(ME)}`, {
+    result: { avatar_url: 'mxc://example.org/account' },
+  });
+  for (const rest of ['', 'reset', 'remove']) {
+    await app('state', 'm.room.member', ME, mine);
+    const from = await run('myroomavatar', rest);
+    const [{ content }] = await made(from, 'room.setState');
+    assert.deepEqual(content, { ...mine, avatar_url: 'mxc://example.org/account' });
+    await said('Reverted your avatar in this room to your account avatar.');
+  }
+  await app('answer', 'room.setState', { error: { code: 'forbidden', message: 'Not here' } });
+  await run('myroomavatar', '');
+  await said(/^Couldn't update your room avatar: .*Not here/);
+});
+
+await check('a command that needs the own membership says when it is not there', async () => {
+  for (const [name, rest] of [
+    ['myroomnick', 'Harbor Master'],
+    ['myroomavatar', ''],
+  ]) {
+    await open();
+    const from = await run(name, rest);
+    await said('Could not read your membership in this room.');
+    assert.deepEqual(await calls('room.setState', from), []);
+  }
+  await run('myroomnick', ' ');
+  await said('/myroomnick failed: enter a display name');
+});
+
+await check('/converttodm and /converttoroom change only the list of direct chats', async () => {
+  const other = { [BOB]: ['!bob:example.org'] };
+  await app('answerRequest', '/members', {
+    result: {
+      chunk: [
+        { state_key: ME, origin_server_ts: 1, content: { membership: 'join' } },
+        { state_key: CAROL, origin_server_ts: 2, content: { membership: 'leave' } },
+        { state_key: BOB, origin_server_ts: 4, content: { membership: 'join' } },
+        { state_key: ALICE, origin_server_ts: 3, content: { membership: 'join' } },
+      ],
+    },
+  });
+  await app('answerRequest', '/account_data/m.direct', { result: other });
+  let from = await run('converttodm');
+  let [written] = await made(from, 'account.setData');
+  assert.equal(written.type, 'm.direct');
+  // With who is in the room longest, beside oneself.
+  assert.deepEqual(written.content, { ...other, [ALICE]: [HERE] });
+  await app('answerRequest', '/account_data/m.direct', { result: written.content });
+  from = await run('converttoroom');
+  [written] = await made(from, 'account.setData');
+  assert.deepEqual(written.content, other);
+});
+
+await check('/converttodm changes nothing when the members cannot be read', async () => {
+  await app('answerRequest', '/members', { error: { code: 'unknown', message: 'No' } });
+  const from = await run('converttodm');
+  await said("/converttodm failed: the room's members could not be read, so nothing was changed");
+  assert.deepEqual(await calls('account.setData', from), []);
+});
+
 await check('/acl on a room without rules keeps every other server in', async () => {
   const from = await run('acl', '-d spam.example');
   const [change] = await made(from, 'room.setState');

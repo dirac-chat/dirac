@@ -241,5 +241,14 @@ test('who a draft mentions: people once, oneself never, the room by its name', (
   assert.deepEqual(collectMentions(null, { children }).users.has(me), true);
   const everyone = [line(mention('!hall:example.org', '@room'))];
   assert.deepEqual(collectMentions(me, { children: everyone }), { room: true, users: new Set() });
+  // Someone who is named so is still one person.
+  assert.deepEqual(collectMentions(me, { children: [line(mention(ada, '@room'))] }), {
+    room: false,
+    users: new Set([ada]),
+  });
+  assert.deepEqual(collectMentions(me, { children: [line(mention(me, '@room'))] }), {
+    room: false,
+    users: new Set(),
+  });
   assert.deepEqual(collectMentions(me, { children: [] }), { room: false, users: new Set() });
 });

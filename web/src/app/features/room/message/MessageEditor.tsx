@@ -25,17 +25,13 @@ import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import {
-  AUTOCOMPLETE_PREFIXES,
   AutocompletePrefix,
-  AutocompleteQuery,
   CustomEditor,
   EmoticonAutocomplete,
   RoomMentionAutocomplete,
   Toolbar,
   UserMentionAutocomplete,
   createEmoticonElement,
-  getAutocompleteQuery,
-  getPrevWorldRange,
   moveCursor,
   startEditorWith,
   useEditor,
@@ -47,6 +43,7 @@ import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './messageEdit';
 import { openEditIn, useKeptEdit } from './keptEdit';
+import { useSuggestionQuery } from '../useSuggestionQuery';
 import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useRetainStream, useSignIn } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
@@ -127,8 +124,17 @@ export const MessageEditor = as<'div', MessageEditorProps>(
       []
     );
 
-    const [autocompleteQuery, setAutocompleteQuery] =
-      useState<AutocompleteQuery<AutocompletePrefix>>();
+    const {
+      query: autocompleteQuery,
+      close: closeSuggestions,
+      onPress: keyPressed,
+      onTextChange: textChanged,
+      onRelease: keyReleased,
+    } = useSuggestionQuery(editor);
+    const handleChange = useCallback(() => {
+      changed();
+      if (editor.operations.some((operation) => operation.type !== 'set_selection')) textChanged();
+    }, [editor, changed, textChanged]);
 
     const [saveState, save] = useAsyncCallback(
       useCallback(async () => {
@@ -217,6 +223,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
 
     const handleKeyDown: KeyboardEventHandler = useCallback(
       (evt) => {
+        keyPressed(evt);
         if (
           (isKeyHotkey('mod+enter', evt) || (!enterForNewline && isKeyHotkey('enter', evt))) &&
           !isComposing(evt)
@@ -233,13 +240,21 @@ export const MessageEditor = as<'div', MessageEditorProps>(
           if (evt.repeat) return;
           if (autocompleteQuery) {
             const menuShown = !!document.querySelector('[data-autocomplete-menu]');
-            setAutocompleteQuery(undefined);
+            closeSuggestions();
             if (menuShown) return;
           }
           handleCancel();
         }
       },
-      [autocompleteQuery, handleCancel, handleSave, enterForNewline, isComposing]
+      [
+        autocompleteQuery,
+        closeSuggestions,
+        keyPressed,
+        handleCancel,
+        handleSave,
+        enterForNewline,
+        isComposing,
+      ]
     );
 
     const handleKeyUp: KeyboardEventHandler = useCallback(
@@ -249,19 +264,15 @@ export const MessageEditor = as<'div', MessageEditorProps>(
           return;
         }
 
-        const prevWordRange = getPrevWorldRange(editor);
-        const query = prevWordRange
-          ? getAutocompleteQuery<AutocompletePrefix>(editor, prevWordRange, AUTOCOMPLETE_PREFIXES)
-          : undefined;
-        setAutocompleteQuery(query);
+        keyReleased();
       },
-      [editor]
+      [keyReleased]
     );
 
     const handleCloseAutocomplete = useCallback(() => {
       ReactEditor.focus(editor);
-      setAutocompleteQuery(undefined);
-    }, [editor]);
+      closeSuggestions();
+    }, [editor, closeSuggestions]);
 
     const handleEmoticonSelect = (key: string, shortcode: string) => {
       editor.insertNode(createEmoticonElement(key, shortcode));
@@ -342,7 +353,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         <CustomEditor
           editor={editor}
           initialValue={startWith}
-          onChange={changed}
+          onChange={handleChange}
           readOnly={saveState.status === AsyncStatus.Loading}
           placeholder="Edit message..."
           onKeyDown={handleKeyDown}
