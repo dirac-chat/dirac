@@ -94,10 +94,11 @@ test('every context goes by the proxy, unless the suite has one of its own', asy
 });
 
 test('in WebKit the page itself is given the config a suite puts in place', async () => {
-  const [scripts, routes] = [[], []];
+  const [scripts, routes, exposed] = [[], [], []];
   /** @type {any} */
   const context = {
-    addInitScript: async (_script, config) => scripts.push(config),
+    addInitScript: async (script) => scripts.push(script),
+    exposeFunction: async (name, answer) => exposed.push({ name, answer }),
     route: async (url) => routes.push(url),
   };
   const webkit = {
@@ -108,8 +109,15 @@ test('in WebKit the page itself is given the config a suite puts in place', asyn
   };
   keepToOwnHosts([webkit], async () => 'http://127.0.0.1:1');
   const opened = await (await webkit.launch()).newContext();
-  await opened.route('**/config.json', (route) => route.fulfill({ json: { homeserverList: [] } }));
+  const rooms = [];
+  await opened.route('**/config.json', (route) => route.fulfill({ json: { rooms: [...rooms] } }));
   await opened.route('**/other.json', () => undefined);
-  assert.deepEqual(scripts, [{ homeserverList: [] }]);
+  assert.equal(scripts.length, 1);
+  const [{ name, answer }, ...more] = exposed;
+  assert.deepEqual([name, more], ['suiteConfig', []]);
+  // The suite is asked each time, and says what is so by then.
+  assert.deepEqual(await answer(), { rooms: [] });
+  rooms.push('!harbor');
+  assert.deepEqual(await answer(), { rooms: ['!harbor'] });
   assert.deepEqual(routes, ['**/config.json', '**/other.json']);
 });

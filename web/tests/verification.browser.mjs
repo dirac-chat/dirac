@@ -75,7 +75,10 @@ const pages = [];
  * suite's routes see; a shared worker's they do not.
  */
 const newDevice = async (from = browser, { seen = false } = {}) => {
-  const context = await from.newContext();
+  // WebKit lets no request be seen once a service worker has the page.
+  const context = await from.newContext(
+    seen && browserName === 'webkit' ? { serviceWorkers: 'block' } : {}
+  );
   if (from === camera) await context.grantPermissions(['camera'], { origin: base });
   if (seen) {
     await context.addInitScript(() => {

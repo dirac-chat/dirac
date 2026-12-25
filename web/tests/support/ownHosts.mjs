@@ -23,24 +23,37 @@ const RESERVED = /(?:^|\.)(?:test|example|invalid|localhost|example\.(?:com|net|
 /**
  * WebKit routes nothing once the page has its service worker: after a reload
  * the app would read its own `config.json`, which names public homeservers.
- * What a suite routes that file to is given by the page itself instead.
+ * What a suite routes that file to is given by the page itself instead. As
+ * with a route, the suite is asked for it each time the page asks.
  */
 const giveConfigInPage = (context) => {
   const route = context.route.bind(context);
+  let answer;
   context.route = async (url, handler, options) => {
     if (url === CONFIG) {
-      const fulfill = ({ json }) =>
-        context.addInitScript((config) => {
+      const known = answer !== undefined;
+      answer = handler;
+      if (!known) {
+        await context.exposeFunction('suiteConfig', async () => {
+          let config;
+          await answer({
+            fulfill: ({ json }) => {
+              config = json;
+            },
+          });
+          return config;
+        });
+        await context.addInitScript(() => {
           const fetchFromNetwork = window.fetch.bind(window);
           window.fetch = (input, init) => {
             const { href, origin } = window.location;
             const asked = new URL(input instanceof Request ? input.url : input, href);
             return asked.origin === origin && asked.pathname.endsWith('/config.json')
-              ? Promise.resolve(Response.json(config))
+              ? /** @type {any} */ (window).suiteConfig().then((config) => Response.json(config))
               : fetchFromNetwork(input, init);
           };
-        }, json);
-      await handler({ fulfill });
+        });
+      }
     }
     return route(url, handler, options);
   };

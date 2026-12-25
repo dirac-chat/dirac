@@ -65,7 +65,10 @@ const redact = (text) =>
  * @param {(context: import('playwright-core').BrowserContext) => Promise<void>} [prepare]
  */
 const newDevice = async (account = accounts[0], prepare = undefined) => {
-  const context = await browser.newContext();
+  // WebKit lets no request be seen once a service worker has the page.
+  const context = await browser.newContext(
+    prepare && browserName === 'webkit' ? { serviceWorkers: 'block' } : {}
+  );
   if (prepare) await prepare(context);
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
