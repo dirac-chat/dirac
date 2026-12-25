@@ -264,7 +264,8 @@ const run = async () => {
     const failed = /Call attempt (\d) of \d failed/.exec(message.text());
     if (failed) attempts.push(failed[1]);
   });
-  proxy.refuseTokens(2);
+  // Each attempt asks twice: at /get_token, then as older services are asked (legacy-jwt.js).
+  proxy.refuseTokens(4);
   await start({ video: 'refuse' });
   await is(true, false, 'the camera refused in a start that takes three attempts');
   assert.deepEqual(attempts, ['1', '2']);
