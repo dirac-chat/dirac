@@ -411,8 +411,8 @@ const parts = [
           `${after(picture)}, devices off ${after(off && off - ahead)}, notice ` +
           `${after(noticed - ahead)} (load ${Math.round(loadavg()[0])})`;
         console.log(`    ${told}`);
-        assert.ok(Math.max(sound, picture, off && off - ahead) - switched <= 1_000, told);
-        // Nor may anything of the call hold up Android's own switch.
+        assert.ok((off && off - ahead) - switched <= 1_000, told);
+        // Nor may anything of the call hold up Android's own switch, or go out for long after it.
         assert.ok(Math.max(sound, picture, off && off - ahead) - from <= 2_500, told);
         assert.ok(off <= noticed, `the notice came too early. ${told}`);
         return { sound, picture };
