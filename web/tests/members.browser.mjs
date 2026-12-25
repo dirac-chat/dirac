@@ -550,10 +550,17 @@ const run = async (page) => {
   assert.equal((await memberEvent(stranger.userId)).reason, 'join us');
   await runCommand('disinvite', stranger.userId);
   await membershipIs(stranger.userId, 'leave');
-  // Who has joined is not removed by it.
-  await runCommand('disinvite', friend.userId);
-  await page.getByText(`${friend.userId} has already joined this room.`).waitFor(PATIENCE);
-  await membershipIs(friend.userId, 'join');
+  // It removes nobody who has joined by now, and says so.
+  await runCommand('invite', stranger.userId);
+  await membershipIs(stranger.userId, 'invite');
+  await stranger.join(hall);
+  await runCommand('disinvite', `${stranger.userId} ${friend.userId}`);
+  await page
+    .getByText(
+      `${stranger.userId} has already joined this room. ${friend.userId} has no pending invitation to this room.`
+    )
+    .waitFor(PATIENCE);
+  await membershipIs(stranger.userId, 'join');
   await timeline.getByText('Quartermaster').first().waitFor(PATIENCE);
 
   // A click on who wrote a message opens the same profile, and from there a
