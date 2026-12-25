@@ -42,6 +42,7 @@ const listening = plugins.filter(({ dir }) => commandsOf(dir)?.includes('registe
 
 test('the local plugins with listeners are found', () => {
   assert.deepEqual(listening.map(({ name }) => name).sort(), [
+    'call',
     'connectivity',
     'notifier',
     'sharetarget',
@@ -114,5 +115,5 @@ test('every plugin the page listens to is a local one that lets it stop', () => 
       );
     }
   }
-  assert.deepEqual([...heard].sort(), ['connectivity', 'notifier', 'sharetarget']);
+  assert.deepEqual([...heard].sort(), ['call', 'connectivity', 'notifier', 'sharetarget']);
 });
