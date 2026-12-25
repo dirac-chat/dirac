@@ -47,7 +47,7 @@ await mainViewSuite((check) => {
     await joy.waitFor();
     await view.world('refuse', 'timeline.react', REASON);
     await joy.click();
-    await view.saidOnce(`Your reaction was not taken back: ${REASON}`);
+    await view.saidOnce(`Couldn’t remove your reaction: ${REASON}`);
     assert.equal(await joy.count(), 1, 'it is still given');
   });
 

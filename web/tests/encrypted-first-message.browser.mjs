@@ -471,7 +471,7 @@ const run = async (context, page) => {
     await closeSettings(page, PATIENCE);
     await write(roomId, 'refused words');
     const refusedText = page.getByText(
-      'Failed to send: this room must be encrypted, and only a room administrator can turn encryption on. Once one does, this is sent by itself',
+      'Failed to send. A room admin needs to turn on encryption. Dirac will then send this automatically.',
       { exact: true }
     );
     await refusedText.waitFor(PATIENCE);
@@ -575,7 +575,11 @@ const run = async (context, page) => {
       { timeout: 10_000 }
     );
     assert.ok(
-      !(await page.getByText(/^(Sending…|Failed to send)/).isVisible()),
+      !(await page
+        .getByText(
+          /^(Sending…|Waiting for your homeserver|Not sent yet|Retrying now|Failed to send)/
+        )
+        .isVisible()),
       'a plain message was held'
     );
     await me.post(`/rooms/${encodeURIComponent(openRoom)}/leave`, {});

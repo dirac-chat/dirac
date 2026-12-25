@@ -596,7 +596,9 @@ await mainViewSuite((check) => {
       await view.button('Delete').click();
       await view.message('Leave this one').waitFor({ state: 'detached' });
 
-      assert.ok((await view.lines()).some((line) => line.startsWith('Sending…')));
+      assert.ok(
+        (await view.lines()).some((line) => line.startsWith('Waiting for your homeserver'))
+      );
       await view.button('Cancel').click();
       await view.message('On its way').waitFor({ state: 'detached' });
       await view.askedFor(

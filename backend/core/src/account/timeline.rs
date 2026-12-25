@@ -1738,7 +1738,7 @@ fn poll_edit_refusal(poll: &PollState) -> Option<&'static str> {
     } else if poll.end_ts.is_some() {
         Some("This poll has ended, so it can no longer be changed.")
     } else if poll.incomplete {
-        Some("The votes of this poll could not all be read, so it can't be changed now.")
+        Some("Couldn’t load all the votes. You can’t edit this poll right now.")
     } else {
         Some("Someone may have voted in this poll, so it can no longer be changed.")
     }

@@ -28,7 +28,10 @@ test('it says what was not done and whether it was refused or given up', () => {
     droppedText({ what: 'reaction' }, true),
     'Your reaction was not sent: your homeserver refused it.'
   );
-  assert.match(droppedText({ what: 'deletion', gaveUp: true }, false), /seven days.*gave up\.$/);
+  assert.match(
+    droppedText({ what: 'deletion', gaveUp: true }, false),
+    /: Dirac stopped retrying after seven days\.$/
+  );
   assert.equal(
     droppedText({ what: 'pin' }, true),
     'This was not pinned: your homeserver refused it.'

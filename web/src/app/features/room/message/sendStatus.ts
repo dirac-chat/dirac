@@ -53,26 +53,16 @@ const waitReasonText = (reason: SendWaitReason): string | undefined => {
 /** Why a message is not sent yet, and what Dirac does about it. */
 export const notSentYetText = (state: UnsentState, zone: TimeZone): string => {
   if (state.t === 'pending') {
-    return 'Sending… Not sent yet: waiting for your homeserver to answer, or for what was sent before it';
+    return 'Waiting for your homeserver to respond or for an earlier message to finish sending.';
   }
-  const why = waitReasonText(state.reason);
-  if (state.t === 'retrying') {
-    return why
-      ? `Sending… Not sent yet: ${why}. Trying again now`
-      : 'Sending… Not sent yet: trying again now';
-  }
-  if (state.until === undefined) {
-    return why ? `Sending… Not sent yet: ${why}` : 'Sending… Not sent yet';
-  }
+  const reason = waitReasonText(state.reason);
+  const why = reason ? ` ${reason.charAt(0).toUpperCase()}${reason.slice(1)}.` : '';
+  if (state.t === 'retrying') return `Retrying now.${why}`;
+  if (state.until === undefined) return `Not sent yet.${why}`;
   const at = timeLocaleClock(state.until, zone);
-  if (state.forHomeserver) {
-    return why
-      ? `Sending… Not sent yet: ${why}. Waiting for it to answer, trying again by ${at}`
-      : `Sending… Not sent yet: waiting for your homeserver to answer, trying again by ${at}`;
-  }
-  return why
-    ? `Sending… Not sent yet: ${why}. Trying again at ${at}`
-    : `Sending… Not sent yet: trying again at ${at}`;
+  return state.forHomeserver
+    ? `Waiting for your homeserver.${why} Retrying by ${at}.`
+    : `Not sent yet.${why} Retrying at ${at}.`;
 };
 
 /**
@@ -131,13 +121,13 @@ export const failedText = (
     case 'signedOut':
       return `${what}: your homeserver no longer accepts this login. Copy what you want to keep, then log in again`;
     case 'encryptionRefused':
-      return `${what}: this room must be encrypted, and only a room administrator can turn encryption on. Once one does, this is sent by itself`;
+      return `${what}. A room admin needs to turn on encryption. Dirac will then send this automatically.`;
     case 'reattach':
       return 'The file was uploaded without encryption. This room is now encrypted, so the message wasn’t sent. Delete the message and attach the file again.';
     case 'fileMissing':
       return 'Failed to send: the file is no longer on this device. Delete this and attach it again';
     case 'tooOld':
-      return `${what}: it could not be sent for seven days, and Dirac no longer sends it by itself. Retry or ${remove} it`;
+      return `${what}. Dirac stopped retrying after seven days. Retry or ${remove} it.`;
     case 'refused':
       return `${what}: your homeserver refused it with error ${reason.code}. Retry or ${remove} it`;
     default:

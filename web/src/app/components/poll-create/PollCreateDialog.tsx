@@ -440,13 +440,9 @@ export function PollCreateDialog({
                 <Text id={`${labelId}multiple`} size="T300">
                   Allow multiple answers
                 </Text>
-                <Text id={`${labelId}multipleHint`} size="T200" priority="300">
-                  Let voters pick more than one option
-                </Text>
               </Box>
               <Switch
                 aria-labelledby={`${labelId}multiple`}
-                aria-describedby={`${labelId}multipleHint`}
                 value={multiAnswer}
                 onChange={setMultiAnswer}
                 disabled={sending}
@@ -493,13 +489,9 @@ export function PollCreateDialog({
                 <Text id={`${labelId}undisclosed`} size="T300">
                   Hide results until poll closes
                 </Text>
-                <Text id={`${labelId}undisclosedHint`} size="T200" priority="300">
-                  Voters won&apos;t see the tally until you end the poll
-                </Text>
               </Box>
               <Switch
                 aria-labelledby={`${labelId}undisclosed`}
-                aria-describedby={`${labelId}undisclosedHint`}
                 value={undisclosed}
                 onChange={setUndisclosed}
                 disabled={sending}

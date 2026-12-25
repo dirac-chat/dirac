@@ -8,9 +8,10 @@
 //   row says nothing but "Sending…", in a neutral color, with no button, and
 //   the message goes out by itself in the same row;
 // - still refused 45 seconds after it was sent (by the page's clock, moved on
-//   by the suite): "Sending…" and why, and a way to cancel, never a failure;
+//   by the suite): that it is not sent yet and why, and a way to cancel, never
+//   a failure;
 // - refused for good: "Failed to send" at once, with why, Retry and Delete; the
-//   message after it keeps "Sending…" and says at once what it waits for; one
+//   message after it is not called failed and says at once what it waits for; one
 //   press of Retry sends both;
 // - one still being tried again is canceled from its menu;
 // - one canceled after its answer was lost, which the homeserver has all the
@@ -186,7 +187,7 @@ try {
     await page.clock.fastForward(QUIET_MS + 1_000);
     await status(text)
       .getByText(
-        /^Sending… Not sent yet: your homeserver is busy or limiting requests\. Trying again/
+        /^(Not sent yet|Waiting for your homeserver)\. Your homeserver is busy or limiting requests\. Retrying (at|by) /
       )
       .waitFor(PATIENCE);
     assert.deepEqual(await status(text).getByRole('button').allInnerTexts(), ['Cancel']);
@@ -198,7 +199,10 @@ try {
     states
       .filter((state) => state.said)
       .forEach((state) => {
-        assert.match(state.said, /^Sending…/);
+        assert.match(
+          state.said,
+          /^(Sending…$|Waiting for your homeserver|Not sent yet\.|Retrying now\.)/
+        );
         // The line is in the words' own color, not a warning's.
         assert.equal(state.lineColor, neutral, JSON.stringify(states, null, 1));
       });
@@ -222,7 +226,9 @@ try {
     await record(behind);
     await say(page, behind);
     await status(behind)
-      .getByText(/^Sending… Not sent yet: an earlier message in this room was not sent/)
+      .getByText(
+        /^(Not sent yet|Waiting for your homeserver|Retrying now)\. An earlier message in this room was not sent/
+      )
       .waitFor({ timeout: 10_000 });
     proxy.faults = {};
     await status(text).getByRole('button', { name: 'Retry' }).click();

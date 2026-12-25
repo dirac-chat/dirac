@@ -3263,7 +3263,7 @@ export function RoomTimeline({
       command('timeline.react', { ...params, itemId, key, shortcode, join }).catch((error) => {
         if (wasCancelled(error)) return;
         console.error('[RoomTimeline] Failed to react:', error);
-        const what = given ? 'Your reaction was not taken back' : 'Your reaction was not sent';
+        const what = given ? 'Couldn’t remove your reaction' : 'Your reaction was not sent';
         pushNotice(failureText(what, error), 'error');
       });
     },

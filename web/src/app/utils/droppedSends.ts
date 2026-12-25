@@ -11,8 +11,8 @@ const FAILED: Record<DroppedSendKind, { here: string; elsewhere: string }> = {
   reaction: { here: 'Your reaction was not sent', elsewhere: 'A reaction was not sent' },
   deletion: { here: 'This was not deleted', elsewhere: 'Something you deleted is still there' },
   vote: { here: 'Your vote was not counted', elsewhere: 'A vote in a poll was not counted' },
-  pollEnd: { here: 'This poll was not ended', elsewhere: 'A poll you ended goes on' },
-  pin: { here: 'This was not pinned', elsewhere: 'A message you pinned is not pinned' },
+  pollEnd: { here: 'This poll was not ended', elsewhere: 'A poll you tried to end is still open' },
+  pin: { here: 'This was not pinned', elsewhere: 'A message couldn’t be pinned' },
   unpin: { here: 'This was not unpinned', elsewhere: 'A message you unpinned is still pinned' },
   spaceOrder: {
     here: 'Your change to your spaces was not saved',
@@ -30,7 +30,7 @@ export const droppedText = (
   here: boolean
 ): string => {
   let why = 'your homeserver refused it';
-  if (gaveUp) why = 'your homeserver did not take it for seven days, and Dirac gave up';
+  if (gaveUp) why = 'Dirac stopped retrying after seven days';
   if (identityReplaced) why = 'someone’s identity changed. Try again after verifying them';
   return `${FAILED[what][here ? 'here' : 'elsewhere']}: ${why}.`;
 };
