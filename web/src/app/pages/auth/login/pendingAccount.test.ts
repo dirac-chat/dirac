@@ -87,7 +87,8 @@ test('a login just begun is waited for until the account list names it', async (
     },
   } as unknown as AppBackend;
   const tell = (...summaries: Partial<AccountSummary>[]) => {
-    listed = [...listed, ...summaries];
+    const told = new Set(summaries.map(({ account }) => account));
+    listed = [...listed.filter(({ account }) => !told.has(account)), ...summaries];
     listeners.forEach((listener) => listener());
   };
 
@@ -112,6 +113,24 @@ test('a login just begun is waited for until the account list names it', async (
   // Listed under who signed in on it: nothing to wait for.
   tell({ account: '@me:example.org', slot: 'c' });
   await untilListed(backend, 'pending:c');
+  // One still being restored is waited for however long that takes.
+  tell({ account: 'pending:slow', slot: 'slow', phase: 'restoring' });
+  let ended = false;
+  const slow = untilListed(backend, 'pending:slow', 5).then(() => {
+    ended = true;
+  });
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  assert.equal(ended, false, 'past the time a list may take');
+  tell({ account: 'pending:slow', slot: 'slow', phase: 'failed' });
+  await slow;
+  // Gone from the list: the wait is over at once.
+  tell({ account: 'pending:slow', slot: 'slow', phase: 'restoring' });
+  const removed = untilListed(backend, 'pending:slow');
+  listed = listed.filter(({ slot }) => slot !== 'slow');
+  tell();
+  await removed;
   // One that never comes ends the wait.
   await untilListed(backend, 'pending:gone', 5);
   assert.equal(listeners.size, 0);

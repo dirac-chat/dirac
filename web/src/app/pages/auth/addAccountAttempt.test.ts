@@ -12,7 +12,7 @@ import {
   settleClaims,
   wasVoided,
 } from './addAccountAttempt';
-import { pendingAccount, pendingAccountUsed } from './login/pendingAccount';
+import { pendingAccount, pendingAccountUsed, untilListed } from './login/pendingAccount';
 import { turnOf } from './pageSignIns';
 
 // The claims are kept in the browser's storage, which these tests stand in
@@ -336,6 +336,35 @@ test('the claim of an attempt just begun stays while the list does not name its 
   stored.set('dirac.addAccountClaims', JSON.stringify(claims));
   settleClaims(backend);
   assert.equal(stored.size, 0);
+});
+
+test('an attempt canceled while its slot is still being restored signs in nowhere', async () => {
+  stored.clear();
+  const { backend, removals, accounts } = fakeBackend();
+  const listeners = new Set<() => void>();
+  Object.assign(backend.accounts, {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  const slot = key.slice('pending:'.length);
+  accounts.set(key, { account: key, slot, phase: 'restoring' });
+  const waiting = runOnSlot(
+    backend,
+    key,
+    () => untilListed(backend, key),
+    () => undefined
+  );
+  assert.ok(attempt.busy());
+  attempt.cancel();
+  accounts.set(key, { account: key, slot, phase: 'pending' });
+  listeners.forEach((listener) => listener());
+  await assert.rejects(waiting, CanceledSignIn);
+  assert.deepEqual(removals(), [{ account: key, reason: 'abandonedLogin', token: true }]);
+  assert.equal(isClaimed(key), false);
 });
 
 test('a sign-on returns only to the attempt that waits for it, in time', async () => {

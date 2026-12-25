@@ -58,10 +58,11 @@ const pendingSlot = (account: string): string | undefined =>
 
 /**
  * Waits until the account list says what became of the blank login `account`:
- * that a login can run on it, or who signed in there. A login just begun is
- * listed a moment after the backend answered with it, and at first as one
- * whose stored session is still looked for (`restoring`), which a password
- * manager can be faster than.
+ * that a login can run on it, who signed in there, or that it is gone. A
+ * login just begun is listed a moment after the backend answered with it
+ * (`ms` at most), and at first as one whose stored session is still looked
+ * for (`restoring`), for as long as that takes: a password manager can be
+ * faster than either.
  */
 export const untilListed = (
   backend: AppBackend,
@@ -70,24 +71,32 @@ export const untilListed = (
 ): Promise<void> =>
   new Promise((resolve) => {
     const slot = pendingSlot(account);
-    const listed = () =>
-      backend.accounts
+    let seen = false;
+    let over: ReturnType<typeof setTimeout> | undefined;
+    let stop = (): void => undefined;
+    /** Whether there is nothing more to wait for. */
+    const settled = (): boolean => {
+      const entry = backend.accounts
         .all()
-        .some((one) => (one.account === account ? one.phase !== 'restoring' : one.slot === slot));
-    if (listed()) {
+        .find((one) => one.account === account || one.slot === slot);
+      if (!entry) return seen;
+      if (entry.account !== account || entry.phase !== 'restoring') return true;
+      seen = true;
+      clearTimeout(over);
+      return false;
+    };
+    if (settled()) {
       resolve();
       return;
     }
-    let over: ReturnType<typeof setTimeout> | undefined;
-    let stop = (): void => undefined;
     const done = () => {
       clearTimeout(over);
       stop();
       resolve();
     };
-    over = setTimeout(done, ms);
+    if (!seen) over = setTimeout(done, ms);
     stop = backend.accounts.subscribe(() => {
-      if (listed()) done();
+      if (settled()) done();
     });
   });
 

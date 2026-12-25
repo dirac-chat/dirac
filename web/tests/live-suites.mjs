@@ -132,6 +132,7 @@ const SUITES = {
   'avatar-media': {},
   packs: {},
   'worker-gone': {},
+  'held-message': {},
   'first-paint': { serve: 'dist' },
   frames: { serve: 'dist' },
   openers: { serve: 'dist' },

@@ -413,7 +413,7 @@ await callSuite((check) => {
     assert.equal((await call.calls('starts')).length, 3);
     // Its own error page is seen, and Retry starts over.
     await call.sees(true);
-    await call.bar.getByText('Retry').click();
+    await call.bar.getByRole('button', { name: 'Retry', exact: true }).click();
     await call.joined();
     assert.equal((await call.calls('starts')).length, 4);
     await view.button('End').first().click();
@@ -436,7 +436,8 @@ await callSuite((check) => {
     await call.devicesAre(false, false, true, 'and in the third');
     await fail();
     await call.plan({});
-    await call.bar.getByText('Retry').click();
+    // By its name alone: the line beside it says "retrying" until the failure is drawn.
+    await call.bar.getByRole('button', { name: 'Retry', exact: true }).click();
     await nth(4);
     await call.joined();
     await call.devicesAre(false, false, true, 'and when tried again by hand');

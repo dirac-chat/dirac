@@ -200,7 +200,15 @@ export const usablePendingAccount = async (
   }
   // Asked before the wait, in which the claim of a slot that is gone may go.
   const claimed = isClaimed(account);
-  if (claimed && !isCanceled(account)) await untilListed(backend, account);
+  // A request on its way, to Cancel and to another homeserver picked meanwhile.
+  if (claimed && !isCanceled(account)) {
+    await runOnSlot(
+      backend,
+      account,
+      () => untilListed(backend, account),
+      () => undefined
+    );
+  }
   // A canceled Add Account attempt signs in nowhere, also once its slot
   // is gone (a token the desktop's sign-in window brings back late).
   if (isCanceled(account)) throw new CanceledSignIn();

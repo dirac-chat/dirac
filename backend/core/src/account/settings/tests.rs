@@ -779,13 +779,14 @@ async fn previews_in_encrypted_rooms_are_on_by_a_yes_that_can_be_read_now() {
             && !active.settings.current().account_private.waiting
     })
     .await;
-    assert!(previews.are_on());
+    // What was written comes back with the sync, and is unread for a moment.
+    until("still on", || previews.are_on()).await;
 
     // A sync brought something that is not read yet, or cannot be.
     active.settings.arriving.fetch_add(1, SeqCst);
     assert!(!previews.are_on());
     active.settings.arriving.fetch_sub(1, SeqCst);
-    assert!(previews.are_on());
+    until("on once it is read", || previews.are_on()).await;
     let written = home.lock().unwrap().events[PRIVATE].1.clone();
     let mut other = written.clone();
     other["data"] = json!("AAAA");

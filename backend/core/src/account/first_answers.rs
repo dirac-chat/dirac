@@ -112,14 +112,13 @@ impl Server {
 }
 
 /// What answers only once the homeserver did. The page never waits for the
-/// first ones (`answersLate` in `replica.ts`). A timeline at one event asks
-/// for what is around it, and has nothing to show before.
-const LATE: [&str; 5] = [
+/// first ones (`answersLate` in `replica.ts`). A timeline at an event this
+/// device does not have asks for it, and has nothing to show before.
+const LATE: [&str; 4] = [
     "presence of a room",
     "userVerification",
     "accountData after a sync",
     "timeline event",
-    "timeline event held",
 ];
 
 /// Every stream a page opens, but a call's, with what it asks for: a name of
