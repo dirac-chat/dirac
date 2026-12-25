@@ -501,7 +501,7 @@ composerSuite((check) => {
     await composer.attach(LARGE(), noise('second.png', 700, 500), words('a.txt'));
     await view.over.getByText('Image 1 of 2').waitFor();
     await composer.has('large.png', 'second.png', 'a.txt');
-    await view.choose('Not now — ask me next time');
+    await view.choose('Use the original this time');
     await view.over.getByText('second.png').waitFor();
     await composer.keys.press('Escape');
     await askedAbout(view).waitFor({ state: 'detached' });
@@ -573,9 +573,7 @@ composerSuite((check) => {
       await composer.has('large.txt', 'small.txt');
       await composer
         .card('large.txt')
-        .getByText(
-          'The file size exceeds the limit. Maximum allowed size is 1.0 KB, but the uploaded file is 2.0 KB.'
-        )
+        .getByText('This file is 2.0 KB. The upload limit is 1.0 KB.')
         .waitFor();
       await composer.send();
       await composer.board.getByRole('button', { name: 'Send' }).click();
@@ -589,7 +587,7 @@ composerSuite((check) => {
       await composer.send();
       await composer
         .card('large.txt')
-        .getByText(/exceeds the limit/)
+        .getByText(/The upload limit is/)
         .waitFor();
       assert.deepEqual(await composer.went(), []);
       await composer.card('large.txt').getByRole('button', { name: 'Cancel Upload' }).click();
@@ -607,11 +605,11 @@ composerSuite((check) => {
       await composer.open('Attic');
       await composer.attach(words('full.txt', 'x'.repeat(1000)));
       await composer.has('full.txt');
-      assert.equal(await composer.board.getByText(/exceeds the limit/).count(), 0);
+      assert.equal(await composer.board.getByText(/The upload limit is/).count(), 0);
       await composer.send();
       await composer.sent(['!attic:example.org', 'full.txt']);
       await composer.attach(words('over.txt', 'x'.repeat(1001)));
-      await composer.board.getByText(/exceeds the limit/).waitFor();
+      await composer.board.getByText(/The upload limit is/).waitFor();
     }
   );
 
@@ -622,17 +620,17 @@ composerSuite((check) => {
       await composer.open('Attic');
       await composer.attach(LARGE());
       await askedAbout(view).waitFor();
-      await view.choose('Not now — ask me next time');
+      await view.choose('Use the original this time');
       await composer
         .card('large.png')
-        .getByText(/exceeds the limit/)
+        .getByText(/The upload limit is/)
         .waitFor();
       await view.button('Compress to send').click();
       await composer
         .card('large.jpg')
         .getByText(/^Compressed · /)
         .waitFor();
-      assert.equal(await composer.board.getByText(/exceeds the limit/).count(), 0);
+      assert.equal(await composer.board.getByText(/The upload limit is/).count(), 0);
       await composer.send();
       await eventually(async () => (await composer.files()).length, 1);
       assert.ok((await composer.file(0)).size < 800_000);

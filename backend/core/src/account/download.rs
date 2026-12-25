@@ -277,7 +277,7 @@ fn too_large(limit: u64) -> BackendError {
     BackendError::new(
         ErrorCode::BadRequest,
         format!(
-            "The picture is larger than {} MB, the most Dirac saves from a link.",
+            "Dirac can only save linked images up to {} MB.",
             limit / (1024 * 1024)
         ),
     )

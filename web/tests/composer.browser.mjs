@@ -1175,7 +1175,7 @@ const run = async (page) => {
   await prompt.waitFor({ state: 'detached', ...PATIENCE });
   await page.goForward();
   await prompt.waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Not now — ask me next time' }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Use the original this time' }).click(PATIENCE);
   await prompt.waitFor({ state: 'detached', ...PATIENCE });
   const afterChoice = await nextSent(submit);
   assert.equal(afterChoice.content.body, 'compression-choice.png');
@@ -1227,9 +1227,9 @@ const run = async (page) => {
     await attach(name);
     await prompt.waitFor(PATIENCE);
     await cantCompress.waitFor(PATIENCE);
-    assert.match(await cantCompress.innerText(), /You can keep it as it is, or remove it/);
+    assert.match(await cantCompress.innerText(), /This device can’t compress it/);
     assert.equal(
-      await page.getByRole('button', { name: /^Compress|^Always compress/ }).count(),
+      await page.getByRole('button', { name: /^Compress|^Automatically compress/ }).count(),
       0,
       'a compression that failed is offered'
     );

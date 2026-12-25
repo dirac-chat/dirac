@@ -257,11 +257,15 @@ export function ImageCompressionDialog({
               )}
               {optimized && (
                 <Text size="T200" priority="300">
-                  Already well-optimized — sending original.
+                  Compression wouldn’t save much space. Keeping the original.
                 </Text>
               )}
               {failed && (
-                <Text size="T200" style={{ color: color.Critical.Main }}>
+                <Text
+                  size="T200"
+                  style={{ color: color.Critical.Main }}
+                  data-testid="compression-failed"
+                >
                   This device can’t compress it.
                 </Text>
               )}
@@ -269,15 +273,11 @@ export function ImageCompressionDialog({
           </Box>
         </Box>
 
-        {failed && (
-          <Text size="T300" data-testid="compression-failed">
-            {overLimit
-              ? `It can’t be made smaller here, and at ${bytesToSize(
-                  comp.originalSize
-                )} it is over the server’s limit of ${bytesToSize(
-                  allowSize
-                )}, so it can’t be sent as it is.`
-              : 'It can’t be made smaller here. You can keep it as it is, or remove it.'}
+        {failed && overLimit && (
+          <Text size="T300" data-testid="compression-over-limit">
+            {`The original is ${bytesToSize(
+              comp.originalSize
+            )}. Your server’s limit is ${bytesToSize(allowSize)}. Choose a smaller file.`}
           </Text>
         )}
 
@@ -298,9 +298,7 @@ export function ImageCompressionDialog({
               </Text>
             </Box>
             <Text size="T200" priority="300">
-              {`Keeps the ${preservedLabels.join(
-                ', '
-              )} embedded in this PNG — it stays a PNG and the data is copied onto the compressed file, so nothing is lost.`}
+              {`The compressed PNG keeps ${preservedLabels.join(', ')}.`}
             </Text>
           </Box>
         )}
@@ -337,7 +335,7 @@ export function ImageCompressionDialog({
             )}
             {displayAction.orientationBaked && (
               <Text size="T200" priority="300">
-                Orientation baked into pixels
+                Image orientation corrected
               </Text>
             )}
           </Box>
@@ -368,20 +366,20 @@ export function ImageCompressionDialog({
               onClick={handleCompressOnce}
               before={submitting && working ? <Spinner size="100" variant="Primary" /> : undefined}
             >
-              <Text size="B400">Compress — ask again next time</Text>
+              <Text size="B400">Compress this image only</Text>
             </Button>
             <Button variant="Primary" fill="Soft" radii="300" onClick={handleAlways}>
-              <Text size="B400">{`Always compress ${typeLabel} over ${autoLimit} MiB — don’t ask`}</Text>
+              <Text size="B400">{`Automatically compress ${typeLabel} at ${autoLimit} MiB or more`}</Text>
             </Button>
             <Button variant="Secondary" fill="Soft" radii="300" onClick={onDeclineOnce}>
-              <Text size="B400">Not now — ask me next time</Text>
+              <Text size="B400">Use the original this time</Text>
             </Button>
             <Button variant="Secondary" fill="None" radii="300" onClick={onDisableCategory}>
               <Text size="B400">{`Turn off compression for ${typeLabel}`}</Text>
             </Button>
             {askAgainDisabled && (
               <Text size="T200" priority="300">
-                {`“Compress — ask again” is off: your auto rule (over ${autoLimit} MiB) already covers this image.`}
+                {`Automatic compression now applies to ${typeLabel} at ${autoLimit} MiB or more.`}
               </Text>
             )}
           </Box>
@@ -403,7 +401,7 @@ export function ImageCompressionDialog({
               <Box direction="Column" gap="300">
                 <Box direction="Column" gap="100">
                   <Text id={`${id}ask`} size="T200" priority="300">
-                    Ask above (MiB)
+                    Ask starting at (MiB)
                   </Text>
                   <Input
                     aria-labelledby={`${id}ask`}
@@ -422,7 +420,7 @@ export function ImageCompressionDialog({
                 </Box>
                 <Box direction="Column" gap="100">
                   <Text id={`${id}always`} size="T200" priority="300">
-                    Always compress above (MiB)
+                    Compress automatically starting at (MiB)
                   </Text>
                   <Input
                     aria-labelledby={`${id}always`}
@@ -443,7 +441,7 @@ export function ImageCompressionDialog({
                 {category === 'transparent' && (
                   <Box direction="Column" gap="100">
                     <Text size="T200" priority="300">
-                      Transparent strategy
+                      Compression for transparent images
                     </Text>
                     <Box gap="100" wrap="Wrap">
                       {(
@@ -472,7 +470,7 @@ export function ImageCompressionDialog({
         <Box alignItems="Center" gap="200">
           <Icon size="100" src={Icons.Pin} />
           <Text size="T200" priority="300">
-            Location data is always removed from images you send.
+            Dirac also removes location data it recognizes when you keep the original.
           </Text>
         </Box>
       </Box>

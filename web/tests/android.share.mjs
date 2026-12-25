@@ -510,7 +510,7 @@ const run = async () => {
       if (failed) {
         askedSaid = (await askedFailed.innerText()).replace(/\s+/g, ' ');
         assert.equal(
-          await page.getByText('Compress — ask again next time', { exact: true }).count(),
+          await page.getByText('Compress this image only', { exact: true }).count(),
           0,
           `${name}: a compression that failed is offered`
         );
@@ -522,7 +522,7 @@ const run = async () => {
           removed = true;
         }
       } else {
-        await page.getByText('Not now — ask me next time', { exact: true }).click();
+        await page.getByText('Use the original this time', { exact: true }).click();
       }
       await asked.waitFor({ state: 'hidden', ...PATIENCE });
     };
@@ -555,7 +555,7 @@ const run = async () => {
           await rescue.click();
           return undefined;
         }
-        const refused = /The file size exceeds the limit[^\n]*/.exec(text);
+        const refused = /This file is [^\n]*The upload limit is [^\n]*/.exec(text);
         if (refused && !(await asked.isVisible())) {
           return `held: ${refused[0].replace(/\s+/g, ' ')}`;
         }

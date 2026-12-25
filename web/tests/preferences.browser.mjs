@@ -463,23 +463,26 @@ check('shrinking large pictures', async (view) => {
   const at = await open(view, { at: 'settings=media' });
   const { row, settings, kept, done } = at;
   const compression = async () => (await kept()).imageCompression;
-  await row('compressQuality').getByRole('radio', { name: 'Smaller' }).click();
+  await row('compressQuality').getByRole('radio', { name: 'Smaller files' }).click();
   await row('compressKinds').getByRole('button', { name: 'Change the sizes' }).click();
   await row('compressKinds')
     .getByRole('button', { name: /^Photos/ })
     .click();
-  await at.page.getByRole('menuitemradio', { name: 'Always from 8 MB' }).click();
+  await at.page.getByRole('menuitemradio', { name: 'Compress automatically at 8 MiB' }).click();
   await row('compressHuge').getByRole('switch').click();
   await eventually(async () => {
     const { quality, resolutionRedFlag, categories } = await compression();
     return [quality, resolutionRedFlag, categories.lossy];
   }, ['smaller', false, { enabled: true, askAboveMib: 8, autoAboveMib: 8 }]);
-  await settings.getByRole('button', { name: 'Reset quality and sizes' }).click();
+  await settings.getByRole('button', { name: 'Reset compression settings' }).click();
   await eventually(async () => {
     const { quality, resolutionRedFlag, categories } = await compression();
     return [quality, resolutionRedFlag, categories.lossy];
   }, ['balanced', true, { enabled: true, askAboveMib: 4, autoAboveMib: null }]);
-  assert.equal(await settings.getByRole('button', { name: 'Reset quality and sizes' }).count(), 0);
+  assert.equal(
+    await settings.getByRole('button', { name: 'Reset compression settings' }).count(),
+    0
+  );
   await row('compress').getByRole('switch').click();
   await row('compressQuality').waitFor({ state: 'detached' });
   assert.equal((await compression()).enabled, false);

@@ -487,9 +487,8 @@ export function UploadCardRenderer({
             {upload.status === UploadStatus.Idle && fileSizeExceeded && (
               <UploadCardError>
                 <Text size="T200">
-                  The file size exceeds the limit. Maximum allowed size is{' '}
-                  <b>{bytesToSize(allowSize)}</b>, but the uploaded file is{' '}
-                  <b>{bytesToSize(file.size)}</b>.
+                  This file is <b>{bytesToSize(file.size)}</b>. The upload limit is{' '}
+                  <b>{bytesToSize(allowSize)}</b>.
                   {compression?.status === 'failed' && ' This device can’t compress it.'}
                 </Text>
               </UploadCardError>

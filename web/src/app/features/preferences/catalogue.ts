@@ -468,8 +468,8 @@ export const SETTINGS = list({
   compress: {
     page: 'media',
     section: 'Sending',
-    title: 'Offer to shrink large pictures',
-    note: 'Where pictures and videos were taken is always removed, also without this.',
+    title: 'Compress large pictures',
+    note: 'Dirac removes location data it recognizes from pictures and videos even when compression is off.',
     words: 'image compression compress upload location gps privacy',
     of: ['compress'],
   },
@@ -483,7 +483,7 @@ export const SETTINGS = list({
   compressKinds: {
     page: 'media',
     section: 'Sending',
-    title: 'From which size',
+    title: 'Compression thresholds',
     words: 'thresholds photos screenshots transparent animated gif ask automatic mib',
     of: ['compress.lossy', 'compress.lossless', 'compress.transparent', 'compress.animated'],
   },
@@ -491,7 +491,7 @@ export const SETTINGS = list({
     page: 'media',
     section: 'Sending',
     title: 'Ask before compressing very large pictures',
-    note: 'Above 8000 pixels or 24 megapixels.',
+    note: 'More than 8,000 pixels wide or tall, or over 24 megapixels. “Never” and automatic compression take priority.',
     words: 'very large resolutions',
     of: ['compress.askHuge'],
   },

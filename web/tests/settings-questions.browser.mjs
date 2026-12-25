@@ -27,9 +27,11 @@ const title = (page, question) => page.getByText(TITLES[question], { exact: true
 /** The question about a large picture. */
 const large = (page) => ({
   title: page.getByText('Compress this image?', { exact: true }),
-  once: button(page, 'Compress — ask again next time'),
-  always: page.getByRole('button', { name: /^Always compress screenshots and drawings over / }),
-  notNow: button(page, 'Not now — ask me next time'),
+  once: button(page, 'Compress this image only'),
+  always: page.getByRole('button', {
+    name: /^Automatically compress screenshots and drawings at .* MiB or more$/,
+  }),
+  notNow: button(page, 'Use the original this time'),
   never: button(page, 'Turn off compression for screenshots and drawings'),
   advanced: button(page, 'Advanced'),
   askAbove: page.getByRole('spinbutton').first(),

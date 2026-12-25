@@ -24,18 +24,18 @@ type Kind = (typeof KIND_NAMES)[number];
 const KINDS: Record<Kind, string> = {
   'compress.lossy': 'Photos',
   'compress.lossless': 'Screenshots and drawings',
-  'compress.transparent': 'Pictures with see-through parts',
+  'compress.transparent': 'Images with transparency',
   'compress.animated': 'Animations',
 };
 
 const NEVER = 'never';
 const sizeKey = (ask: number, auto: number | null) => `${ask} ${auto ?? ''}`;
 const SIZES: [string, number, number | null][] = [
-  ['Ask from 2 MB', 2, null],
-  ['Ask from 3.5 MB', 3.5, null],
-  ['Ask from 4 MB', 4, null],
-  ['Ask from 6 MB', 6, null],
-  ['Always from 8 MB', 8, 8],
+  ['Ask at 2 MiB', 2, null],
+  ['Ask at 3.5 MiB', 3.5, null],
+  ['Ask at 4 MiB', 4, null],
+  ['Ask at 6 MiB', 6, null],
+  ['Compress automatically at 8 MiB', 8, 8],
 ];
 const USUAL: Option[] = [
   { value: NEVER, label: 'Never' },
@@ -53,7 +53,10 @@ export const sizeChoice = ({
   const auto = autoAbove === null ? null : mibOf(autoAbove);
   const value = sizeKey(ask, auto);
   if (USUAL.some((option) => option.value === value)) return { value, options: USUAL };
-  const label = auto === null ? `Ask from ${ask} MB` : `Ask from ${ask} MB, always from ${auto} MB`;
+  const label =
+    auto === null
+      ? `Ask at ${ask} MiB`
+      : `Ask at ${ask} MiB, compress automatically at ${auto} MiB`;
   return { value, options: [{ value, label }, ...USUAL] };
 };
 
@@ -97,8 +100,8 @@ function ResetRow() {
   ].includes(true);
   if (!changed) return null;
   return (
-    <Row title="Reset quality and sizes">
-      <Act onClick={() => settings.reset([...RESET])} label="Reset quality and sizes">
+    <Row title="Reset compression settings">
+      <Act onClick={() => settings.reset([...RESET])} label="Reset compression settings">
         Reset
       </Act>
     </Row>
@@ -121,15 +124,15 @@ export function ShrinkSettings() {
               label="Quality"
               value={quality}
               options={[
-                { value: 'smaller', label: 'Smaller' },
+                { value: 'smaller', label: 'Smaller files' },
                 { value: 'balanced', label: 'Balanced' },
-                { value: 'higher', label: 'Better' },
+                { value: 'higher', label: 'Higher quality' },
               ]}
               onChange={setQuality}
             />
           </Row>
           <Spot s="compressKinds">
-            <Row title="From which size">
+            <Row title="Compression thresholds">
               <button
                 type="button"
                 className={css.More}
