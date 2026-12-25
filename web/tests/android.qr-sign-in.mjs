@@ -33,6 +33,7 @@ import {
 } from './support/homeserver.mjs';
 import { openDevices } from './support/messageKeys.mjs';
 import { approveOn } from './support/qrSignIn.mjs';
+import { offerHomeserver } from './support/androidCall.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -242,15 +243,13 @@ const run = async () => {
   // The phone is the new device, and films the browser's code.
   shell(`am start -n ${pkg}/.MainActivity`);
   const app = await attach();
+  await offerHomeserver(app, homeserver);
   await keepLinkPreviewsOff(app);
   await app.evaluate((server) => {
     window.location.hash = `#/login/${encodeURIComponent(server)}/`;
   }, homeserver);
   await openDevices(old, PATIENCE);
-  await old
-    .getByTestId('link-new-device')
-    .getByRole('button', { name: 'Link', exact: true })
-    .click(PATIENCE);
+  await old.getByRole('button', { name: 'Link a device', exact: true }).click(PATIENCE);
   shoot(await codeOf(old));
   await app.getByTestId('qr-login').click(PATIENCE);
   await tapSystem(/^While using the app$/i);
@@ -282,10 +281,7 @@ const run = async () => {
   shoot({ side: 1, dark: [] });
   await app.getByRole('button', { name: 'Back' }).first().click(PATIENCE);
   await openDevices(app, PATIENCE);
-  await app
-    .getByTestId('link-new-device')
-    .getByRole('button', { name: 'Link', exact: true })
-    .click(PATIENCE);
+  await app.getByRole('button', { name: 'Link a device', exact: true }).click(PATIENCE);
   await dialogOf(app).locator('video').waitFor(PATIENCE);
   capture('scan');
   const fresh = await newBrowser();
