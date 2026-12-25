@@ -5,14 +5,17 @@ export const IncomingCalls = style([
   DefaultReset,
   {
     position: 'fixed',
-    top: `calc(var(--window-inset-top) + ${config.space.S400})`,
-    right: `calc(var(--safe-area-right) + ${config.space.S400})`,
-    left: `calc(var(--safe-area-left) + ${config.space.S400})`,
+    top: 'var(--window-inset-top)',
+    right: 'var(--safe-area-right)',
+    left: 'var(--safe-area-left)',
+    // Inside what scrolls, so that the cards' shadows are not cut.
+    padding: config.space.S400,
     marginLeft: 'auto',
-    maxWidth: toRem(380),
+    maxWidth: `calc(${toRem(380)} + 2 * ${config.space.S400})`,
+    pointerEvents: 'none',
     zIndex: 1000,
     // Every ring can be reached, however many there are.
-    maxHeight: `calc(100% - var(--window-inset-top) - 2 * ${config.space.S400})`,
+    maxHeight: 'calc(100% - var(--window-inset-top))',
     overflowY: 'auto',
     display: 'flex',
     flexDirection: 'column',
@@ -29,6 +32,7 @@ export const Rings = style({
 });
 
 export const IncomingCall = style({
+  pointerEvents: 'auto',
   display: 'flex',
   flexDirection: 'column',
   gap: config.space.S300,

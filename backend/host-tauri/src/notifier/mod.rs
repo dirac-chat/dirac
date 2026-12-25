@@ -2298,9 +2298,11 @@ impl Notifier {
         }
     }
 
-    /// The app came in front, where the page shows what rings, or left it
-    /// (Android).
-    pub async fn app_moved(self: &Arc<Self>) {
+    /// The app came on screen, where the page shows what rings, or left it
+    /// (Android). Whether the system counts it as in front, which follows a
+    /// little later: until then this is to be asked again, as what rings
+    /// meanwhile goes by that.
+    pub async fn app_moved(self: &Arc<Self>, on_screen: bool) -> bool {
         let _turn = self.turn.lock().await;
         let in_front = self.output.in_front();
         let shown: Vec<(String, Vec<RingRef>)> = {
@@ -2311,12 +2313,13 @@ impl Notifier {
                 .collect()
         };
         for (account, rings) in shown {
-            if in_front {
+            if on_screen {
                 self.rings_over(&account, rings).await;
             } else {
                 self.tell_rings(&account).await;
             }
         }
+        in_front
     }
 
     /// Takes down the notifications of `over`. Called in the notifier's

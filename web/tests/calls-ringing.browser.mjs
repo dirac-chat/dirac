@@ -328,6 +328,41 @@ await callSuite((check) => {
     assert.deepEqual([start.roomId, start.answering, more], [CLEO_CHAT, '$ring-w', []]);
   });
 
+  check('one answer waits for its account at a time', inHarbor, async (view, call) => {
+    await adaRings(call);
+    await cleoRings(view, call);
+    await eventually(() => call.ring.count(), 2);
+    const cleos = view.page.getByRole('alertdialog', { name: 'Call from Cleo Marsh' });
+    const adas = view.page.getByRole('alertdialog', { name: 'Call from Ada Quill' });
+    await call.calls('slowToOpen', WREN, true);
+    await cleos.getByRole('button', { name: 'Voice', exact: true }).click();
+    for (const card of [cleos, adas]) {
+      for (const name of ['Voice', 'Video']) {
+        await eventually(() => card.getByRole('button', { name, exact: true }).isDisabled(), true);
+      }
+      assert.equal(await card.getByRole('button', { name: 'Decline' }).isDisabled(), false);
+    }
+    assert.deepEqual(await call.calls('starts'), []);
+    await call.calls('slowToOpen', WREN, false);
+    await call.joined();
+    await eventually(() => view.title.innerText(), 'Cleo Marsh');
+    const starts = await call.calls('starts');
+    assert.deepEqual(
+      starts.map(({ roomId }) => roomId),
+      [CLEO_CHAT]
+    );
+    await view.sees(adas.getByText('End the current call to answer.'));
+  });
+
+  check('a ring reads nobody from the homeserver', inHarbor, async (view, call) => {
+    await cleoRings(view, call);
+    await adaRings(call);
+    await eventually(() => call.ring.count(), 2);
+    await view.page.waitForTimeout(400);
+    assert.equal(await call.calls('listsMembers', CLEO_CHAT, WREN), false);
+    assert.equal(await call.calls('listsMembers', ADA_CHAT), false);
+  });
+
   check('two accounts ring at once', inHarbor, async (view, call) => {
     await adaRings(call);
     await cleoRings(view, call);

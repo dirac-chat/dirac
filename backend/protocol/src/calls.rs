@@ -108,6 +108,10 @@ pub struct IncomingCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub sender_name: Option<String>,
+    /// The address of their picture there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sender_avatar_url: Option<String>,
     /// The caller's device, whose call rings.
     pub caller_device: String,
     /// When that device's membership in the call began, in milliseconds

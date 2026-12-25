@@ -1818,6 +1818,10 @@ export class World {
     return one?.nameAmbiguous ? `${one.displayName} (${userId})` : one?.displayName;
   }
 
+  pictureIn(roomId: string, userId: string): string | undefined {
+    return this.room(roomId).members.find((member) => member.userId === userId)?.avatarUrl;
+  }
+
   setMembers(roomId: string, members: (Partial<Member> & Pick<Member, 'userId'>)[]) {
     const room = this.room(roomId);
     room.members = members.map((fields) => person(fields.userId, fields));

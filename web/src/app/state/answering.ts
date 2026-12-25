@@ -13,10 +13,15 @@ export type Answer = {
 const answerAtom = atom<Answer | undefined>(undefined);
 
 /** The answer waiting for its account's client, which joins the call. */
-export const answeringAtom = atom<Answer | undefined, [Answer | undefined], void>(
+export const answeringAtom = atom<Answer | undefined, [Answer], void>(
   (get) => get(answerAtom),
   (_, set, answer) => set(answerAtom, answer)
 );
+
+/** Drops `answer`, whose account did not open: only that one, never a later one. */
+export const dropAnswerAtom = atom<null, [Answer], void>(null, (get, set, answer) => {
+  if (get(answerAtom) === answer) set(answerAtom, undefined);
+});
 
 /** Takes the answer that waits for `account`, once. */
 export const takeAnswerAtom = atom<null, [string], Answer | undefined>(

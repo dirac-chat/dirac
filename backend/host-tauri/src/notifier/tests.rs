@@ -2874,7 +2874,7 @@ fn a_call_is_told_while_the_app_is_away_and_shown_by_the_page_in_front() {
 
         // Dirac leaves the screen while it rings.
         recorder.in_front.store(false, SeqCst);
-        notifier.app_moved().await;
+        notifier.app_moved(false).await;
         assert_eq!(titles(), [bo("!1")]);
         // Told again as it is: once is enough.
         notifier.take_in(snap(calls, rings(1))).await;
@@ -2884,14 +2884,17 @@ fn a_call_is_told_while_the_app_is_away_and_shown_by_the_page_in_front() {
         assert_eq!(titles()[1..], [bo("!2")]);
         assert_eq!(closes(), 0);
 
-        // Back in front, the cards take over.
+        // Back in front, the cards take over, also while Android does not yet
+        // count the app as in front.
+        assert!(!notifier.app_moved(true).await, "to be asked again");
+        assert_eq!(closes(), 2);
         recorder.in_front.store(true, SeqCst);
-        notifier.app_moved().await;
+        assert!(notifier.app_moved(true).await);
         assert_eq!(closes(), 2);
 
         // Away again, and it ends.
         recorder.in_front.store(false, SeqCst);
-        notifier.app_moved().await;
+        notifier.app_moved(false).await;
         assert_eq!(titles().len(), 4);
         notifier.take_in(snap(calls, json!([]))).await;
         assert_eq!(closes(), 4);

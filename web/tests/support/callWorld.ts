@@ -193,6 +193,7 @@ export class CallWorld {
       roomId,
       sender,
       senderName: this.world.nameIn(roomId, sender),
+      senderAvatarUrl: this.world.pictureIn(roomId, sender),
       callerDevice: 'PHONE',
       generation: 1,
       notification,
@@ -201,6 +202,19 @@ export class CallWorld {
     };
     const others = this.rings(account).filter((one) => one.notification !== notification);
     this.setRings([...others, ring], account);
+  }
+
+  /** Whether an account takes its time to open: its session is not told yet. */
+  slowToOpen(account: string, slow: boolean) {
+    const session = this.world.backend.fixture('session', {}, account);
+    const told = session?.get();
+    if (told) session?.set({ ...told, homeserver: slow ? '' : 'https://example.org' });
+  }
+
+  /** Whether the page has a room's list of members open. */
+  listsMembers(roomId: string, account?: string): boolean {
+    const list = this.world.backend.fixture('members', { roomId }, account);
+    return list !== undefined && list.open > 0;
   }
 
   /** Nobody rings any more: answered on another device, or given up. */
@@ -302,6 +316,8 @@ export type CallControl = Pick<
   | 'refuseDecline'
   | 'refuse'
   | 'hold'
+  | 'listsMembers'
+  | 'slowToOpen'
   | 'release'
   | 'end'
   | 'lose'
@@ -322,6 +338,8 @@ export const callControlOf = (calls: CallWorld): CallControl => ({
   refuseDecline: calls.refuseDecline.bind(calls),
   refuse: calls.refuse.bind(calls),
   hold: calls.hold.bind(calls),
+  listsMembers: calls.listsMembers.bind(calls),
+  slowToOpen: calls.slowToOpen.bind(calls),
   release: calls.release.bind(calls),
   end: calls.end.bind(calls),
   lose: calls.lose.bind(calls),

@@ -1087,6 +1087,10 @@ sender: string,
  */
 senderName?: string,
 /**
+ * The address of their picture there.
+ */
+senderAvatarUrl?: string,
+/**
  * The caller's device, whose call rings.
  */
 callerDevice: string,

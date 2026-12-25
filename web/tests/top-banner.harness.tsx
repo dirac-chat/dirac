@@ -102,8 +102,8 @@ function Harness() {
           <Page />
         )}
         {shown === 'call' && (
-          <div className={IncomingCalls} data-testid="call">
-            <div className={IncomingCall}>
+          <div className={IncomingCalls}>
+            <div className={IncomingCall} data-testid="call">
               <Text>Incoming call</Text>
             </div>
           </div>

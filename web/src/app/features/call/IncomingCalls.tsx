@@ -1,21 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Avatar, Box, Button, Icon, Icons, Text, color } from 'folds';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { notifier } from '../../host/ways';
-import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useCommand, useSignIn, useStreamValue } from '../../../backend/hooks';
 import type { AccountSummary, IncomingCall as Ring } from '../../../backend/protocol.gen';
 import { useCallAttempt, useCallError, useCallStart } from '../../hooks/useCallEmbed';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
-import { memberName, memberNameWithId, useMember } from '../../hooks/useMembers';
+import { memberName } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
+import { usePushNotice } from '../../hooks/useNotice';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
-import { type Answer, answeringAtom, takeAnswerAtom } from '../../state/answering';
+import { type Answer, answeringAtom, dropAnswerAtom, takeAnswerAtom } from '../../state/answering';
 import { showableAccount } from '../../state/backend';
 import { callEmbedAtom } from '../../state/callEmbed';
+import { noticePlace } from '../../state/notices';
 import { notifiedPlace } from '../../state/notificationTap';
 import { OtherAccount, nameOf } from '../../pages/client/sidebar/AccountRail';
 import { AccountFace } from '../preferences/faces';
@@ -41,6 +43,9 @@ const onVisibility = (listener: () => void) => {
   document.addEventListener('visibilitychange', listener);
   return () => document.removeEventListener('visibilitychange', listener);
 };
+
+/** How long after its account opened an answer waits for the account's client. */
+const ANSWER_TAKEN_MS = 10_000;
 
 const ringFailed = (error: unknown) => {
   // eslint-disable-next-line no-console
@@ -132,11 +137,11 @@ function IncomingCallCard({ ring, who, own }: IncomingCallCardProps) {
   const { roomId, sender } = ring;
   const { account } = who;
   const room = useRoomSummary(roomId);
-  const member = useMember(roomId, sender);
   const mediaUrl = useMediaUrl();
   const command = useCommand();
   const callEmbed = useAtomValue(callEmbedAtom);
-  const setAnswer = useSetAtom(answeringAtom);
+  const [answering, setAnswer] = useAtom(answeringAtom);
+  const dropAnswer = useSetAtom(dropAnswerAtom);
   const switchTo = useSwitchAccount();
   const desktopSettings = useDesktopSettings();
   const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
@@ -145,11 +150,15 @@ function IncomingCallCard({ ring, who, own }: IncomingCallCardProps) {
   const details = useRoomDetails(roomId);
   const canCall = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
 
-  // The ring brings the name along: the room's members may not be read yet
-  // when it starts.
-  const name = member ? memberName(member, sender) : ring.senderName || memberName(member, sender);
+  // The ring brings the caller's name and picture along: the card opens no
+  // list of members, which would ask the homeserver for it.
+  const caller = ring.senderName || memberName(undefined, sender);
+  // One that others in the room have too comes with the ID, which the card
+  // has on a line of its own.
+  const id = ` (${sender})`;
+  const shared = caller.endsWith(id);
+  const name = shared ? caller.slice(0, -id.length) : caller;
   const inOtherCall = callEmbed !== undefined && !isCallOf(callEmbed, account, roomId);
-  const caller = member ? memberNameWithId(member, sender) : name;
   const inRoom = room && !room.isDirect ? room.name : undefined;
   const title = inRoom ? `${nameInWords(caller)} in ${nameInWords(inRoom)}` : caller;
   const open = useCallback(() => {
@@ -160,20 +169,21 @@ function IncomingCallCard({ ring, who, own }: IncomingCallCardProps) {
   // The answer names the ring: the backend refuses it once that call is
   // over, rather than joining whatever call the room has then. The client of
   // the ring's account joins, once it is on the screen (`AnsweredRing`).
-  const [answering, setAnswering] = useState(false);
+  // Until then no other ring can be answered: one answer at a time.
   const join = (video: boolean) => {
-    setAnswer({ account, ring: ringRef(ring), video, switches: !own });
+    const answer: Answer = { account, ring: ringRef(ring), video, switches: !own };
+    setAnswer(answer);
     if (own) return;
-    setAnswering(true);
     switchTo(account, notifiedPlace(roomId, undefined))
       .then((outcome) => {
-        if (outcome.status !== 'opened') setAnswer(undefined);
+        if (outcome.status !== 'opened') dropAnswer(answer);
+        // Its client takes it at once; never leave the cards waiting for it.
+        else window.setTimeout(() => dropAnswer(answer), ANSWER_TAKEN_MS);
       })
       .catch((error: unknown) => {
-        setAnswer(undefined);
+        dropAnswer(answer);
         ringFailed(error);
-      })
-      .finally(() => setAnswering(false));
+      });
   };
   // The ring stays until the decline reached the homeserver: until then the
   // caller and the account's other devices go on ringing.
@@ -202,7 +212,7 @@ function IncomingCallCard({ ring, who, own }: IncomingCallCardProps) {
         <Avatar size="300">
           <UserAvatar
             userId={sender}
-            src={mediaUrl(member?.avatarUrl, 96)}
+            src={mediaUrl(ring.senderAvatarUrl, 96)}
             alt={name}
             renderFallback={() => <Icon size="200" src={Icons.User} filled />}
           />
@@ -211,7 +221,7 @@ function IncomingCallCard({ ring, who, own }: IncomingCallCardProps) {
           <Text size="H5" truncate>
             {name}
           </Text>
-          {member?.nameAmbiguous && <IdBeside userId={sender} />}
+          {shared && <IdBeside userId={sender} />}
           <Text size="T200" priority="300" truncate>
             {ring.intent === 'video' ? 'Video call' : 'Call'}
             {inRoom ? ` in ${inRoom}` : ''}
@@ -264,7 +274,7 @@ function IncomingCallCard({ ring, who, own }: IncomingCallCardProps) {
           fill="Soft"
           size="300"
           radii="Pill"
-          disabled={blocked || answering}
+          disabled={blocked || answering !== undefined}
           onClick={() => join(false)}
           before={<Icon size="100" src={Icons.Phone} filled />}
         >
@@ -275,7 +285,7 @@ function IncomingCallCard({ ring, who, own }: IncomingCallCardProps) {
           fill="Solid"
           size="300"
           radii="Pill"
-          disabled={blocked || answering}
+          disabled={blocked || answering !== undefined}
           onClick={() => join(true)}
           before={<Icon size="100" src={Icons.VideoCamera} filled />}
         >
@@ -358,6 +368,7 @@ export function IncomingCalls({
 /** Joins the call of a ring that was answered, in the client of its account. */
 export function AnsweredRing() {
   const account = useAccount();
+  const signIn = useSignIn();
   const answer = useAtomValue(answeringAtom);
   const take = useSetAtom(takeAnswerAtom);
   const startCall = useCallStart(true);
@@ -367,11 +378,23 @@ export function AnsweredRing() {
     startCall(ring.roomId, true, { microphone, video, sound: true }, ring);
     if (!switches) navigateRoom(ring.roomId);
   };
+  const pushNotice = usePushNotice();
+  const failed = (error: unknown, roomId: string) => {
+    ringFailed(error);
+    pushNotice("Call couldn't connect", 'error', { place: noticePlace(account, signIn, roomId) });
+  };
   const joinRef = useRef(join);
   joinRef.current = join;
+  const failedRef = useRef(failed);
+  failedRef.current = failed;
   useEffect(() => {
     const taken = answer && take(account);
-    if (taken) joinRef.current(taken);
+    if (!taken) return;
+    try {
+      joinRef.current(taken);
+    } catch (error) {
+      failedRef.current(error, taken.ring.roomId);
+    }
   }, [answer, take, account]);
   return null;
 }

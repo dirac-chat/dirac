@@ -132,8 +132,15 @@ struct Candidate {
     call: OwnedEventId,
     /// The device and generation that membership names, once read.
     caller: Caller,
-    /// What the room calls the caller, once looked up.
+    /// The name and picture the room shows the caller with, once looked up.
+    shown: Shown,
+}
+
+/// How a room shows someone.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Shown {
     name: Option<String>,
+    avatar_url: Option<String>,
 }
 
 /// What a ring's membership names.
@@ -223,8 +230,8 @@ struct RoomFacts {
     /// Who is in the room's call.
     in_call: Vec<InCall>,
     muted: bool,
-    /// What the room calls the ring's sender.
-    name: Option<String>,
+    /// The name and picture the room shows the ring's sender with.
+    shown: Shown,
 }
 
 /// What becomes of a ring.
@@ -632,7 +639,7 @@ impl Rings {
                 c.caller = caller;
             }
             if let Some(room) = room {
-                c.name.clone_from(&room.name);
+                c.shown.clone_from(&room.shown);
             }
             // Its room's call may not show before the room is ready; the
             // ring's own end comes regardless.
@@ -671,7 +678,8 @@ impl Rings {
                 Some(IncomingCall {
                     room_id: c.room_id.to_string(),
                     sender: c.sender.to_string(),
-                    sender_name: c.name.clone(),
+                    sender_name: c.shown.name.clone(),
+                    sender_avatar_url: c.shown.avatar_url.clone(),
                     caller_device: device_id.clone(),
                     generation: *generation,
                     notification: c.event_id.to_string(),
@@ -762,7 +770,14 @@ async fn room_facts(
             .rules()
             .room(room_id.as_str())
             .is_some_and(|rule| rule.muted),
-        name: active.name_apart(&room, sender).await,
+        // From what is stored: a ring asks the homeserver for nobody.
+        shown: Shown {
+            name: active.name_apart(&room, sender).await,
+            avatar_url: active
+                .shown_as(&room, sender)
+                .await
+                .and_then(|(_, picture)| picture),
+        },
     }))
 }
 
@@ -808,7 +823,7 @@ fn candidate(room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>, now: u64) -> Opt
         seen_ts: now,
         origin_ts: origin,
         caller: Caller::Unknown,
-        name: None,
+        shown: Shown::default(),
     })
 }
 
@@ -1556,14 +1571,14 @@ mod tests {
                 device_id: "PHONE".to_owned(),
                 generation: 900,
             },
-            name: None,
+            shown: Shown::default(),
         };
         let facts = |in_call: Vec<InCall>, muted: bool| RoomFacts {
             joined: true,
             direct: true,
             in_call,
             muted,
-            name: None,
+            shown: Shown::default(),
         };
         let check = |facts: RoomFacts, ignored: bool, now: u64| {
             verdict(&candidate, Some(&facts), me, false, ignored, now, now)
@@ -1606,7 +1621,10 @@ mod tests {
                     direct: true,
                     in_call,
                     muted: false,
-                    name: Some("Friend".to_owned()),
+                    shown: Shown {
+                        name: Some("Friend".to_owned()),
+                        avatar_url: Some("mxc://example.org/friend".to_owned()),
+                    },
                 }),
             )]);
             rings.recheck(me, &facts, &HashSet::new(), now);
@@ -1621,6 +1639,10 @@ mod tests {
         );
         assert_eq!(live[0].notification, "$a");
         assert_eq!(live[0].sender_name.as_deref(), Some("Friend"));
+        assert_eq!(
+            live[0].sender_avatar_url.as_deref(),
+            Some("mxc://example.org/friend")
+        );
         // A refresh of that membership, a new event of the same generation,
         // keeps it ringing.
         assert_eq!(
@@ -1667,7 +1689,7 @@ mod tests {
             direct: false,
             in_call: vec![in_call(&friend, "PHONE", 900, "$call")],
             muted: false,
-            name: None,
+            shown: Shown::default(),
         };
         assert_eq!(
             verdict(&candidate, Some(&facts), me, false, false, NOW, NOW),
@@ -1701,7 +1723,7 @@ mod tests {
                 direct: true,
                 in_call: vec![in_call(&friend, "PHONE", 900, "$later")],
                 muted: false,
-                name: None,
+                shown: Shown::default(),
             }),
         )]);
         rings.recheck(me, &facts, &HashSet::new(), NOW);
@@ -1728,7 +1750,7 @@ mod tests {
                 direct: true,
                 in_call: vec![in_call(&friend, "PHONE", 900, "$call")],
                 muted: false,
-                name: None,
+                shown: Shown::default(),
             }),
         )]);
         rings.recheck(me, &facts, &HashSet::new(), NOW);
@@ -1906,7 +1928,7 @@ mod tests {
                 direct: true,
                 in_call: Vec::new(),
                 muted: false,
-                name: None,
+                shown: Shown::default(),
             }),
         )]);
         rings.recheck(me, &facts, &HashSet::new(), late);
@@ -1944,7 +1966,7 @@ mod tests {
                 direct: true,
                 in_call: vec![in_call(&friend, "PHONE", 900, "$call")],
                 muted: false,
-                name: None,
+                shown: Shown::default(),
             }),
         )]);
         rings.recheck(me, &facts, &HashSet::new(), NOW + 1_000);
@@ -1989,7 +2011,7 @@ mod tests {
                 direct: true,
                 in_call: vec![in_call(&friend, "PHONE", 900, "$call")],
                 muted: false,
-                name: None,
+                shown: Shown::default(),
             }),
         )]);
         rings.recheck(me, &readable, &HashSet::new(), NOW);
