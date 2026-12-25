@@ -144,10 +144,9 @@ export const shellCall = async (shell, pkg) => {
     shell(`dumpsys activity services ${pkg}/chat.dirac.calls.CallService`),
     shell('dumpsys notification --noredact'),
   ]);
-  const types = parseInt(
-    /isForeground=true[^\n]*types=0x([0-9a-f]+)/i.exec(services)?.[1] ?? '0',
-    16
-  );
+  // Android before 14 does not say them.
+  const said = /isForeground=true[^\n]*types=0x([0-9a-f]+)/i.exec(services)?.[1];
+  const types = parseInt(said ?? '0', 16);
   // The one the call's service has (`DiracNotifications.ID_CALL`).
   const record = notifications
     .split('NotificationRecord(')
@@ -157,7 +156,7 @@ export const shellCall = async (shell, pkg) => {
     service: services.includes('ServiceRecord{')
       ? {
           foreground: services.includes('isForeground=true'),
-          types: [
+          types: said && [
             // eslint-disable-next-line no-bitwise
             ...(types & 0x80 ? ['microphone'] : []),
             // eslint-disable-next-line no-bitwise
@@ -182,27 +181,52 @@ export const recording = async (shell, pkg) => {
     .filter((line) => line.includes(`uid:${uid} `))
     .pop();
   if (!last || /\brec (stop|release)\b/.test(last)) return undefined;
-  return last.includes('not silenced') ? 'heard' : 'silenced';
+  // Android 10 silences none it lets record, and does not say so.
+  return /(?<!not )silenced/.test(last) ? 'silenced' : 'heard';
 };
 
-/** Pulls the notifications down for `then`, which presses what it needs there. */
-export const inShade = async (shell, then) => {
-  await shell('cmd statusbar expand-notifications');
-  const tap = async (find) => {
-    const place = await eventually(async () => middle((await onScreen(shell)).find(find)), {
-      timeout: 20_000,
-      every: 500,
+/**
+ * Pulls the notifications down for `then`, which presses what it needs there. Through Playwright's
+ * driver (`npx playwright install android`): `uiautomator dump` waits for a second in which the
+ * screen stays the same, and the running time of a call never gives it one.
+ */
+export const inShade = async (phone, then) => {
+  // What Android says in the notification of a call.
+  const CALL = { text: 'Ongoing call' };
+  const settled = () =>
+    new Promise((resolve) => {
+      setTimeout(resolve, 2_000);
     });
-    await shell(`input tap ${place}`);
+  // Not while it still moves, and not closed over what was just pressed.
+  const tap = async (what) => {
+    await phone.tap(what, { timeout: 60_000 });
+    await settled();
   };
+  await phone.shell('cmd statusbar expand-notifications');
+  await settled();
   try {
     await then({
-      press: (label) => tap((node) => new RegExp(`(text|content-desc)="${label}"`, 'i').test(node)),
-      /** The call's notification itself: its running time, which no button covers. */
-      pressNotification: () => tap((node) => node.includes(':id/chronometer"')),
+      press: async (label) => {
+        // Newer versions put the picture of Hang Up into its text, with marks for the direction
+        // around the words. The driver takes no flags.
+        const button = { text: new RegExp(`^(.*\\W)?${label}\\W*$`) };
+        const shown = await phone.wait(button, { timeout: 15_000 }).then(
+          () => true,
+          () => false
+        );
+        // Below another notification it shows no buttons until it is pulled open.
+        if (!shown) {
+          const { x, y, height } = (await phone.info(CALL)).bounds;
+          await phone.shell(`input swipe ${x + 5} ${y} ${x + 5} ${y + 10 * height} 400`);
+          await settled();
+        }
+        await tap(button);
+      },
+      /** The call's notification itself. A tap on its first line only opens it out or folds it. */
+      pressNotification: () => tap(CALL),
     });
   } finally {
-    await shell('cmd statusbar collapse');
+    await phone.shell('cmd statusbar collapse');
   }
 };
 

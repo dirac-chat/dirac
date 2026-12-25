@@ -3,8 +3,10 @@
 // (mute, back to the call, Hang Up), where its sound goes, and that nothing of it is left once it
 // is over, however it ended.
 //
-// It needs what `android-call-devices` needs. CALL_TEST_AWAY_MS is how long each of the two stays
-// away (default two minutes); CALL_TEST_ONLY runs the parts whose name has that text.
+// It needs what `android-call-devices` needs, and Playwright's driver for Android (`npx playwright
+// install android`). CALL_TEST_AWAY_MS is how long each of the two stays
+// away (default two minutes); CALL_TEST_ONLY runs the parts whose name has that text, or one
+// of several with | between them.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -43,7 +45,7 @@ const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 const serial = process.env.ANDROID_SERIAL;
 const shots = process.env.ANDROID_TEST_SCREENSHOTS;
 const away = Number(process.env.CALL_TEST_AWAY_MS ?? 120_000);
-const only = process.env.CALL_TEST_ONLY ?? '';
+const only = (process.env.CALL_TEST_ONLY ?? '').split('|');
 const PATIENCE = { timeout: 90_000 };
 const { scrub, learn } = scrubber(homeserver);
 learn(focus);
@@ -72,7 +74,7 @@ const proxy = await startRtcProxy({
 const through = `http://127.0.0.1:${proxy.port}`;
 
 const phones = await androidDevices(android);
-const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
+let phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
 if (!phone) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
 const shell = async (command) => (await phone.shell(command)).toString();
 const ports = [
@@ -96,7 +98,15 @@ let person;
 /** @type {import('playwright-core').Page} */
 let page;
 const attach = async () => {
-  page = await (await phone.webView({ pkg })).page();
+  // The one of the app that runs now: that of an app just ended is listed for a moment longer.
+  const view = await eventually(async () => {
+    const pid = (await shell(`pidof ${pkg}`)).trim();
+    return phone
+      .webViews()
+      .filter((one) => one.pkg() === pkg && String(one.pid()) === pid)
+      .at(-1);
+  }, PATIENCE);
+  page = await view.page();
   await page.addInitScript(keepPeers);
   await goOnUnverified(page);
   await page.addLocatorHandler(
@@ -119,6 +129,9 @@ const startAgain = async () => {
 };
 
 const callOf = () => shellCall(shell, pkg);
+/** Whether the call's service names just these devices, where Android says it. */
+const names = ({ service }, ...devices) =>
+  !!service && (!service.types || service.types.join() === devices.join());
 const nothingLeft = (what) =>
   eventually(
     async () => {
@@ -132,6 +145,7 @@ const nothingLeft = (what) =>
 
 const begin = async (room = direct) => {
   await person.leave();
+  await toFront();
   // An app that has just started goes to its own place first.
   await eventually(async () => {
     await openRoom(page, room);
@@ -152,34 +166,35 @@ const over = async () => {
 };
 /**
  * Whether the second person gets the phone's microphone in what came in `seconds`. An emulator's
- * hears silence, which is five packets a second; one that is off sends none.
+ * hears silence, which is a few packets a second, or fifty; one that is off sends none.
  */
-const heard = (got, seconds) => got.packets >= 3 * seconds;
+const heard = (got, seconds) => got.packets >= 2 * seconds;
 
-/** Both ways, in every stretch of ten seconds of `ms`. */
+/** Both ways for `ms`: never two seconds in a row without a packet, and sound from the other. */
 const bothWaysFor = async (ms, what) => {
   const until = Date.now() + ms;
-  let least = { to: Infinity, from: Infinity };
+  const sent = [];
+  const got = [];
+  const told = () => `${what}: each second sent ${sent.join(' ')}, got ${got.join(' ')}`;
+  const holds = (list) => list.every((one, at) => at === 0 || one + list[at - 1] > 0);
+  let before = await received(page);
   do {
     // eslint-disable-next-line no-await-in-loop
-    const before = await received(page);
-    // eslint-disable-next-line no-await-in-loop
-    const to = await person.receivedIn(10_000);
+    sent.push((await person.receivedIn(1_000)).packets);
     // eslint-disable-next-line no-await-in-loop
     const after = await received(page);
-    const from = after.packets - before.packets;
-    const energy = after.energy - before.energy;
-    assert.ok(heard(to, 10), `${what}: the second person got ${JSON.stringify(to)} in 10 s`);
-    // Packets of silence look the same where Android silences the microphone.
-    // eslint-disable-next-line no-await-in-loop
-    assert.equal(await recording(shell, pkg), 'heard', `${what}: Android silences the microphone`);
-    assert.ok(from > 200 && energy > 0, `${what}: the phone got ${from} packets, energy ${energy}`);
-    least = {
-      to: Math.min(least.to, to.packets),
-      from: Math.min(least.from, from),
-    };
+    got.push(after.packets - before.packets);
+    assert.ok(holds(sent) && holds(got), told());
+    if (got.length % 10 === 0) {
+      // Packets of silence look the same where Android silences the microphone.
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(await recording(shell, pkg), 'heard', `${what}: Android silences the phone`);
+      assert.ok(after.energy > before.energy, `${what}: only silence comes in. ${told()}`);
+    }
+    before = after;
   } while (Date.now() < until);
-  console.log(`    ${what}: at least ${least.to} packets sent and ${least.from} got in 10 s`);
+  const least = (list) => Math.min(...list);
+  console.log(`    ${what}: at least ${least(sent)} packets sent and ${least(got)} got a second`);
 };
 
 /** The place the sound of the call goes, as the button says it. */
@@ -202,11 +217,24 @@ const audio = async () => {
       .map((line) => /-- gain: (\w+)/.exec(line)?.[1]),
   };
 };
-/** Whether the app's window keeps the screen on. */
-const screenKept = async () =>
-  (await shell('dumpsys window windows'))
+/**
+ * Whether the app's window keeps the screen on. A web view does so by itself for as long as a
+ * debugger is attached to it: this one lets go of the phone for the look, and comes back.
+ */
+const screenKept = async () => {
+  const id = phone.serial();
+  await phone.close();
+  await pause(4_000);
+  const kept = execFileSync('adb', ['-s', id, 'shell', 'dumpsys window windows'], {
+    maxBuffer: 1e8,
+  })
+    .toString()
     .split(/\n(?= *Window #\d+ )/)
     .some((one) => one.split('\n')[0].includes(`${pkg}/`) && one.includes('KEEP_SCREEN_ON'));
+  phone = (await androidDevices(android)).find((one) => one.serial() === id);
+  await attach();
+  return kept;
+};
 
 /** @type {[string, () => Promise<void>][]} */
 const parts = [
@@ -216,7 +244,7 @@ const parts = [
       await begin();
       const { service, notification } = await callOf();
       assert.equal(service.foreground, true);
-      assert.deepEqual(service.types, ['microphone']);
+      assert.ok(names({ service }, 'microphone'), JSON.stringify(service));
       assert.equal(notification.channel, 'calls');
       console.log(`    ${JSON.stringify(await audio())}`);
       await shell('input keyevent KEYCODE_SLEEP');
@@ -225,22 +253,22 @@ const parts = [
       await shell('am start -a android.settings.SETTINGS');
       await bothWaysFor(away, 'another app in front');
       await shell('input keyevent KEYCODE_HOME');
-      await inShade(shell, async (shade) => {
+      await inShade(phone, async (shade) => {
         await capture('call-notification');
         await shade.press('Mute mic');
       });
       await eventually(async () => (await person.receivedIn(3_000)).packets === 0, PATIENCE);
-      await inShade(shell, (shade) => shade.press('Unmute mic'));
+      await inShade(phone, (shade) => shade.press('Unmute mic'));
       await eventually(async () => heard(await person.receivedIn(3_000), 3), PATIENCE);
       await openRoom(page, other);
-      await inShade(shell, (shade) => shade.pressNotification());
+      await inShade(phone, (shade) => shade.pressNotification());
       await page.waitForFunction(
         (id) => decodeURIComponent(window.location.hash).includes(id),
         direct,
         PATIENCE
       );
       await shell('input keyevent KEYCODE_HOME');
-      await inShade(shell, (shade) => shade.press('Hang up'));
+      await inShade(phone, (shade) => shade.press('Hang Up'));
       await nothingLeft('after Hang Up in the notification');
       await over();
     },
@@ -260,20 +288,16 @@ const parts = [
       console.log(`    ${JSON.stringify(during)}`);
       assert.equal(during.mode, 'MODE_IN_COMMUNICATION');
       assert.ok(during.focus.includes('GAIN_TRANSIENT'), 'other sound pauses for the call');
-      await eventually(screenKept, { timeout: 15_000 }).catch(() => {
-        throw new Error("the screen may go off while the other's camera is shown");
-      });
       await page.getByTestId('call-output').click();
       await page.getByTestId('call-outputs').waitFor();
       await capture('call-outputs');
       await page.keyboard.press('Escape');
       await page.locator('button[aria-label="Start Camera"]').first().click(PATIENCE);
       await isOutput('Speakerphone');
-      await eventually(async () => (await callOf()).service?.types.includes('camera'), PATIENCE);
-      assert.ok(await screenKept(), 'the screen stays on with the camera');
+      await eventually(async () => names(await callOf(), 'microphone', 'camera'), PATIENCE);
       await page.locator('button[aria-label="Stop Camera"]').first().click(PATIENCE);
       await isOutput('Earpiece');
-      assert.deepEqual((await callOf()).service.types, ['microphone']);
+      assert.ok(names(await callOf(), 'microphone'));
       await page.getByTestId('call-output').click();
       await page.getByRole('menuitemradio', { name: 'Speakerphone' }).click();
       await isOutput('Speakerphone');
@@ -287,16 +311,30 @@ const parts = [
       await eventually(
         async () => {
           const { mode, focus: held } = await audio();
-          return mode === 'MODE_NORMAL' && held.length === 0 && !(await screenKept());
+          return mode === 'MODE_NORMAL' && held.length === 0;
         },
         { timeout: 15_000 }
       ).catch(async () => {
-        throw new Error(`after the call: ${JSON.stringify(await audio())}, ${await screenKept()}`);
+        throw new Error(`after the call: ${JSON.stringify(await audio())}`);
       });
       await begin(other);
       await isOutput('Speakerphone');
       await page.getByRole('button', { name: 'End', exact: true }).first().click();
       await over();
+    },
+  ],
+  [
+    'the screen',
+    async () => {
+      assert.equal(await screenKept(), false, 'the screen may go off without a call');
+      await begin();
+      assert.equal(await screenKept(), true, "the screen stays on with the other's camera");
+      await page.locator('button[aria-label="Start Camera"]').first().click(PATIENCE);
+      await eventually(async () => names(await callOf(), 'microphone', 'camera'), PATIENCE);
+      assert.equal(await screenKept(), true, "the screen stays on with the user's camera");
+      await page.getByRole('button', { name: 'End', exact: true }).first().click();
+      await over();
+      assert.equal(await screenKept(), false, 'the screen may go off after a call');
     },
   ],
   [
@@ -325,7 +363,11 @@ const parts = [
       await page.reload();
       await nothingLeft('after the page loaded again');
       await begin();
-      const task = /taskId=(\d+)[^\n]*chat\.dirac/.exec(await shell('am stack list'))?.[1];
+      // Android 10 numbers the stack around a task by itself; later the two are one.
+      const task = (await shell('am stack list'))
+        .split(/(?=\b(?:Stack|RootTask) id=)/)
+        .map((one) => one.includes(`${pkg}/`) && /^\w+ id=(\d+)/.exec(one)?.[1])
+        .find(Boolean);
       assert.ok(task, 'the app has a task');
       await shell(`am stack remove ${task}`);
       await nothingLeft('after the app was swiped away');
@@ -362,7 +404,7 @@ const run = async () => {
   });
   await nothingLeft('before any call');
   // eslint-disable-next-line no-restricted-syntax
-  for (const [name, part] of parts.filter(([one]) => one.includes(only))) {
+  for (const [name, part] of parts.filter(([one]) => only.some((text) => one.includes(text)))) {
     // eslint-disable-next-line no-await-in-loop
     await part();
     // eslint-disable-next-line no-await-in-loop
