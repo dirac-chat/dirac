@@ -117,7 +117,7 @@ export function ImageCompressionDialog({
   const allowSize = mediaConfig['m.upload.size'] || Infinity;
   const comp = item.compression!;
   const { category } = comp;
-  const typeLabel = CATEGORY_DISPLAY_NAME[category].toLowerCase();
+  const typeLabel = CATEGORY_DISPLAY_NAME[category];
 
   // Payload PNGs keep their format and carry their text chunks across.
   const preserve = comp.classification.preserveMetadata === true;
@@ -377,7 +377,7 @@ export function ImageCompressionDialog({
               <Text size="B400">Not now — ask me next time</Text>
             </Button>
             <Button variant="Secondary" fill="None" radii="300" onClick={onDisableCategory}>
-              <Text size="B400">{`Don’t ask again for ${typeLabel} images`}</Text>
+              <Text size="B400">{`Turn off compression for ${typeLabel}`}</Text>
             </Button>
             {askAgainDisabled && (
               <Text size="T200" priority="300">

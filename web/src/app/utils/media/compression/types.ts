@@ -13,10 +13,10 @@ export const COMPRESSION_CATEGORIES: CompressionCategory[] = [
 // Human-facing, format-agnostic names (animation & transparency are claimed
 // first, so "Lossless" is unambiguously the opaque-static-lossless remainder).
 export const CATEGORY_DISPLAY_NAME: Record<CompressionCategory, string> = {
-  lossy: 'Lossy',
-  lossless: 'Lossless',
-  transparent: 'Transparent',
-  animated: 'Animated',
+  lossy: 'photos',
+  lossless: 'screenshots and drawings',
+  transparent: 'images with transparency',
+  animated: 'animations',
 };
 
 export type CompressionQualityPreset = 'smaller' | 'balanced' | 'higher';

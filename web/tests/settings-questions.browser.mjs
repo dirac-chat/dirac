@@ -28,9 +28,9 @@ const title = (page, question) => page.getByText(TITLES[question], { exact: true
 const large = (page) => ({
   title: page.getByText('Compress this image?', { exact: true }),
   once: button(page, 'Compress — ask again next time'),
-  always: page.getByRole('button', { name: /^Always compress lossless over / }),
+  always: page.getByRole('button', { name: /^Always compress screenshots and drawings over / }),
   notNow: button(page, 'Not now — ask me next time'),
-  never: button(page, 'Don’t ask again for lossless images'),
+  never: button(page, 'Turn off compression for screenshots and drawings'),
   advanced: button(page, 'Advanced'),
   askAbove: page.getByRole('spinbutton').first(),
   automaticAbove: page.getByRole('spinbutton').nth(1),
