@@ -13,13 +13,12 @@ export function RelayUnreachableMessage({ port }: { port?: number }) {
   return (
     <Box data-testid="call-relay-unreachable" direction="Column" gap="200">
       <Text style={{ color: color.Critical.Main }} size="L400" align="Center">
-        This call could not reach the Dirac server&#39;s call relay.
+        Dirac couldn’t reach the call relay.
       </Text>
       <Text size="T200" align="Center">
-        Calls on this server send their sound and video through it, on UDP port {udp}, and nothing
-        came back from there. The server&#39;s owner can publish {udp}/udp and let it through any
-        firewall, or set DIRAC_SERVER_CALLS=direct, which lets the call&#39;s server see each
-        device&#39;s IP address.
+        The relay didn’t respond on UDP port {udp}. Ask the server administrator to publish {udp}
+        /udp and allow it through the firewall. The administrator can also set
+        DIRAC_SERVER_CALLS=direct, which exposes each device’s IP address to the call server.
       </Text>
     </Box>
   );
@@ -64,7 +63,7 @@ export function CallEndedNotice({ roomId }: { roomId: string }) {
     >
       <Text style={{ color: color.Warning.Main }} size="L400">
         {refusal.reason === 'elsewhere'
-          ? 'You are in a call in another window — End it there to call here!'
+          ? 'End the call in your other window before starting one here.'
           : 'This call has ended.'}
       </Text>
       {dismiss}

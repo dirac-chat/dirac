@@ -273,7 +273,7 @@ await callSuite((check) => {
 
   check('a room says it too when a call cannot start for another', inHarbor, async (view, call) => {
     const elsewhere = view.page.getByText(
-      'You are in a call in another window — End it there to call here!'
+      'End the call in your other window before starting one here.'
     );
     // Known before: the button is off.
     await eventually(() => view.button('Start Call').isDisabled(), false);

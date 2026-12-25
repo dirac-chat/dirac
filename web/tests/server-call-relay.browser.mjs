@@ -124,7 +124,7 @@ try {
   const took = Date.now() - joined;
   const text = await notice.innerText();
   const relayPort = text.match(/UDP port (\d+)/)?.[1];
-  assert.match(text, /could not reach the Dirac server.s call relay/);
+  assert.match(text, /Dirac couldn’t reach the call relay/);
   assert.ok(relayPort && relayPort !== '3478', `no port of the server's relay in: ${text}`);
   assert.ok(text.includes(`${relayPort}/udp`), `no fix in: ${text}`);
   assert.match(text, /DIRAC_SERVER_CALLS=direct/);
