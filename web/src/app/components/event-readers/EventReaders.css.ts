@@ -1,21 +1,17 @@
 import { style } from '@vanilla-extract/css';
-import { DefaultReset, config } from 'folds';
+import { config } from 'folds';
 
-export const EventReaders = style([
-  DefaultReset,
-  {
-    height: '100%',
-  },
-]);
+export const Window = style({ height: '100%' });
 
-export const Header = style({
+export const Head = style({
   paddingLeft: config.space.S400,
   paddingRight: config.space.S300,
-
   flexShrink: 0,
 });
 
-export const Content = style({
+export const Body = style({
   paddingLeft: config.space.S200,
   paddingBottom: config.space.S400,
 });
+
+export const Said = style({ padding: config.space.S200 });

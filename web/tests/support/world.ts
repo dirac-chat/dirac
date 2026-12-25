@@ -2315,6 +2315,14 @@ export class World {
     this.refresh(roomId);
   }
 
+  /** Who has read a message is asked, and not answered, or `refused`. */
+  withholdReaders(refused = false) {
+    this.backend.withhold(
+      'readers',
+      refused ? backendError('internal', 'It cannot be read') : undefined
+    );
+  }
+
   /** The messages of so many rooms are held back until a deletion is through the index. */
   withhold(rooms: number) {
     const index = this.searchIndex;
@@ -2549,6 +2557,7 @@ export type WorldControl = Pick<
   | 'refuseThreads'
   | 'interrupt'
   | 'withhold'
+  | 'withholdReaders'
   | 'openIndex'
   | 'indexRooms'
   | 'holdSearches'
@@ -2640,6 +2649,7 @@ export const controlOf = (world: World): WorldControl => ({
   refuseThreads: world.refuseThreads.bind(world),
   interrupt: world.interrupt.bind(world),
   withhold: world.withhold.bind(world),
+  withholdReaders: world.withholdReaders.bind(world),
   openIndex: world.openIndex.bind(world),
   indexRooms: world.indexRooms.bind(world),
   holdSearches: world.holdSearches.bind(world),

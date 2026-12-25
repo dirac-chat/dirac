@@ -1,50 +1,33 @@
 import React, { ComponentProps } from 'react';
 import { Text, as } from 'folds';
-import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../utils/time';
 import { useTimeZone } from '../../state/preferences';
 import { useToday } from '../../hooks/useToday';
+import { timeDateAndTime, timeHourMinute, today, yesterday } from '../../utils/time';
 
-export type TimeProps = {
-  compact?: boolean;
+type TimeProps = {
   ts: number;
+  /** The time of day alone, whatever day it was. */
+  compact?: boolean;
   hour24Clock: boolean;
   dateFormatString: string;
 };
 
-/**
- * Renders a formatted timestamp, supporting compact and full display modes.
- *
- * Displays the time in hour:minute format if the message is from today, yesterday, or if `compact` is true.
- * For older messages, it shows the date and time.
- *
- * @param {number} ts - The timestamp to display.
- * @param {boolean} [compact=false] - If true, always show only the time.
- * @param {boolean} hour24Clock - Whether to use 24-hour time format.
- * @param {string} dateFormatString - Format string for the date part.
- * @returns {React.ReactElement} A <Text as="time"> element with the formatted date/time.
- */
+/** When something was sent, by the clock of the settings. */
 export const Time = as<'span', TimeProps & ComponentProps<typeof Text>>(
-  ({ compact, hour24Clock, dateFormatString, ts, ...props }, ref) => {
-    // Read here, not passed down: the rows that hold this are memoized.
+  ({ ts, compact, hour24Clock, dateFormatString, ...props }, ref) => {
+    // Read here: the rows are not drawn again for another zone, nor at midnight.
     const zone = useTimeZone();
-    // Yesterday's messages stop saying a time alone at midnight.
     useToday(zone);
-    const formattedTime = timeHourMinute(ts, hour24Clock, zone);
 
-    let time = '';
-    if (compact) {
-      time = formattedTime;
-    } else if (today(ts, zone)) {
-      time = formattedTime;
-    } else if (yesterday(ts, zone)) {
-      time = `Yesterday ${formattedTime}`;
-    } else {
-      time = `${timeDayMonYear(ts, dateFormatString, zone)} ${formattedTime}`;
+    let words = timeHourMinute(ts, hour24Clock, zone);
+    if (!compact && !today(ts, zone)) {
+      words = yesterday(ts, zone)
+        ? `Yesterday ${words}`
+        : timeDateAndTime(ts, dateFormatString, hour24Clock, zone);
     }
-
     return (
-      <Text as="time" style={{ flexShrink: 0 }} size="T200" priority="300" {...props} ref={ref}>
-        {time}
+      <Text as="time" size="T200" priority="300" style={{ flexShrink: 0 }} {...props} ref={ref}>
+        {words}
       </Text>
     );
   }

@@ -1,176 +1,134 @@
-import React, { useState } from 'react';
+import React, { KeyboardEvent, useId, useState } from 'react';
 import classNames from 'classnames';
-import {
-  Avatar,
-  Box,
-  Header,
-  Icon,
-  IconButton,
-  Icons,
-  Line,
-  MenuItem,
-  Scroll,
-  Text,
-  as,
-  config,
-} from 'folds';
-import * as css from './ReactionViewer.css';
-import { Reaction } from '../../../components/message';
-import { getHexcodeForEmoji, getShortcodeFor } from '../../../plugins/emoji';
-import { UserAvatar } from '../../../components/user-avatar';
-import { NameOverId } from '../../../components/user-id';
+import { Box, Header, Icon, IconButton, Icons, Line, Scroll, Text, as } from 'folds';
+import type { EventItem, ReactionGroup } from '../../../../backend/protocol.gen';
 import { EmojiPreview } from '../../../components/EmojiPreview';
-import { EventItem, ReactionGroup } from '../../../../backend/protocol.gen';
-import { memberName, useMembersOf } from '../../../hooks/useMembers';
-import { useMediaUrl } from '../../../hooks/useMediaClient';
-import { useOpenPersonCard } from '../../../state/personCard';
-import { getMouseEventCords } from '../../../utils/dom';
-import { shownReactions } from '../message/reactionOrder';
-import { AddToPack } from '../../own-pack';
-import { NO_TEXT, reactionKind } from '../../../components/message/reactionText';
+import { PeopleList } from '../../../components/PeopleList';
+import { Reaction } from '../../../components/message';
+import { reactionName } from '../../../components/message/reactionName';
+import { reactionKind } from '../../../components/message/reactionText';
 import { nameInWords } from '../../../utils/nameInWords';
+import { AddToPack } from '../../own-pack';
+import { shownReactions } from '../message/reactionOrder';
+import { placesOf } from '../steadyOrder';
+import * as css from './ReactionViewer.css';
+
+/** Where a key leads in a row of `count` tabs, the way around at its ends. */
+const stepTo = (key: string, at: number, count: number): number | undefined => {
+  if (key === 'ArrowRight') return (at + 1) % count;
+  if (key === 'ArrowLeft') return (at + count - 1) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return undefined;
+};
+
+const titleOf = (group: ReactionGroup | undefined): string => {
+  if (!group) return 'No Reactions';
+  if (reactionKind(group.key) === 'nothing') return 'Reacted with no text';
+  return `Reacted with :${nameInWords(reactionName(group.key, group.shortcode))}:`;
+};
 
 export type ReactionViewerProps = {
   roomId: string;
-  initialKey?: string;
-  /** The event whose reactions are shown, as it is now. */
   item: EventItem;
+  /** The reaction it opens at. */
+  initialKey?: string;
   requestClose: () => void;
 };
 
-/**
- * Its reactions in the order they had when the list opened, with new ones
- * after them: none moves from under the pointer because others react.
- */
-const useSteadyReactions = (item: EventItem): ReactionGroup[] => {
-  const reactions = shownReactions(item.reactions);
-  const [order, setOrder] = useState(() => reactions.map(({ key }) => key));
-  const added = reactions.map(({ key }) => key).filter((key) => !order.includes(key));
-  if (added.length > 0) setOrder([...order, ...added]);
-  return [...order, ...added]
-    .map((key) => reactions.find((group) => group.key === key))
-    .filter((group) => group !== undefined);
-};
-
+/** The reactions of a message, and who gave each of them. */
 export const ReactionViewer = as<'div', ReactionViewerProps>(
-  ({ className, roomId, initialKey, item, requestClose, ...props }, ref) => {
-    const mediaUrl = useMediaUrl();
-    const reactions = useSteadyReactions(item);
-    const openProfile = useOpenPersonCard();
+  ({ roomId, item, initialKey, requestClose, className, ...props }, ref) => {
+    const id = useId();
+    const given = new Map(shownReactions(item.reactions).map((group) => [group.key, group]));
 
-    const [chosenKey, setSelectedKey] = useState(initialKey);
+    // They change places in the message as people react, but not under a finger here.
+    const [places, setPlaces] = useState<readonly string[]>([]);
+    const nextPlaces = placesOf(places, [...given.keys()]);
+    if (nextPlaces !== places) setPlaces(nextPlaces);
+    const keys = nextPlaces.filter((key) => given.has(key));
 
-    // Once nobody gives the chosen one anymore, the first of the others.
-    const selected = reactions.find((group) => group.key === chosenKey) ?? reactions[0];
-    const selectedKey = selected?.key ?? '';
-    const selectedSenders = selected?.senders ?? [];
-    // Re-renders when a sender's member entry arrives or changes.
-    const memberOf = useMembersOf(
-      roomId,
-      selectedSenders.map((sender) => sender.userId)
-    );
-    const selectedShortcode =
-      selected?.shortcode ?? getShortcodeFor(getHexcodeForEmoji(selectedKey)) ?? selectedKey;
+    // Without the chosen one the first stands in for it, until it comes back.
+    const [chosen, setChosen] = useState(initialKey);
+    const shownKey = chosen !== undefined && given.has(chosen) ? chosen : keys[0];
+    const shown = shownKey === undefined ? undefined : given.get(shownKey);
 
-    const title =
-      reactionKind(selectedKey) === 'nothing'
-        ? NO_TEXT.toLowerCase()
-        : `:${nameInWords(selectedShortcode)}:`;
+    const tabId = (key: string) => `${id}tab-${nextPlaces.indexOf(key)}`;
+    const panelId = `${id}panel`;
+
+    const handleKeyDown = (evt: KeyboardEvent<HTMLElement>) => {
+      if (evt.altKey || evt.ctrlKey || evt.metaKey || evt.shiftKey || !shown) return;
+      const to = stepTo(evt.key, keys.indexOf(shown.key), keys.length);
+      if (to === undefined) return;
+      evt.preventDefault();
+      setChosen(keys[to]);
+      evt.currentTarget.querySelectorAll<HTMLElement>('[role=tab]')[to]?.focus();
+    };
 
     return (
-      <Box
-        className={classNames(css.ReactionViewer, className)}
-        direction="Column"
-        {...props}
-        ref={ref}
-      >
-        {/* Emoji tabber: a horizontal wrapping row across the top (replaces the
-            old left sidebar) so reactions sit within easy one-thumb reach on
-            mobile rather than along the far edge. */}
-        <Box shrink="No" className={css.Tabber}>
-          <Scroll visibility="Hover" hideTrack size="300">
-            <Box
-              className={css.TabberContent}
+      <Box direction="Column" className={classNames(css.Window, className)} {...props} ref={ref}>
+        {keys.length > 0 && (
+          <>
+            <div
+              className={css.Tabs}
               role="tablist"
               aria-label="Reactions"
-              direction="Row"
-              wrap="Wrap"
-              gap="200"
-              alignItems="Center"
+              tabIndex={-1}
+              onKeyDown={handleKeyDown}
             >
-              {reactions.map(({ key, senders, shortcode }) => (
-                <Reaction
-                  roomId={roomId}
-                  key={key}
-                  reaction={key}
-                  shortcode={shortcode}
-                  count={senders.length}
-                  role="tab"
-                  aria-selected={key === selectedKey}
-                  onClick={() => setSelectedKey(key)}
-                />
-              ))}
-            </Box>
-          </Scroll>
-        </Box>
-        <Line variant="Surface" direction="Horizontal" size="300" />
-        <Box grow="Yes" direction="Column">
-          <Header className={css.Header} variant="Surface" size="600">
-            <Box grow="Yes">
-              <Text size="H3" truncate>
-                {selected ? `Reacted with ${title}` : 'No Reactions'}
-              </Text>
-            </Box>
-            <IconButton size="300" aria-label="Close reactions" onClick={requestClose}>
-              <Icon src={Icons.Cross} />
-            </IconButton>
-          </Header>
-          <Box grow="Yes">
+              {keys.map((key) => {
+                const group = given.get(key);
+                return (
+                  <Reaction
+                    key={key}
+                    id={tabId(key)}
+                    role="tab"
+                    aria-selected={key === shownKey}
+                    aria-controls={key === shownKey ? panelId : undefined}
+                    tabIndex={key === shownKey ? 0 : -1}
+                    roomId={roomId}
+                    reaction={key}
+                    shortcode={group?.shortcode}
+                    count={group?.senders.length ?? 0}
+                    onClick={() => setChosen(key)}
+                  />
+                );
+              })}
+            </div>
+            <Line variant="Surface" size="300" />
+          </>
+        )}
+        <Header variant="Surface" size="600" className={css.Head}>
+          <Box grow="Yes" style={{ minWidth: 0 }}>
+            <Text size="H3" truncate>
+              {titleOf(shown)}
+            </Text>
+          </Box>
+          <IconButton size="300" aria-label="Close reactions" onClick={requestClose}>
+            <Icon src={Icons.Cross} />
+          </IconButton>
+        </Header>
+        {shown && (
+          <div
+            className={css.Panel}
+            id={panelId}
+            role="tabpanel"
+            aria-labelledby={tabId(shown.key)}
+          >
             <Scroll visibility="Hover" hideTrack size="300">
-              <Box className={css.Content} direction="Column">
-                {selected && <EmojiPreview emoji={selectedKey} roomId={roomId} />}
-                {selectedKey.startsWith('mxc://') && (
+              <Box direction="Column" className={css.Body}>
+                <EmojiPreview emoji={shown.key} roomId={roomId} />
+                {shown.key.startsWith('mxc://') && (
                   <AddToPack
-                    key={selectedKey}
-                    seen={{ mxc: selectedKey, shortcode: selectedShortcode, kind: 'emoji' }}
+                    key={shown.key}
+                    seen={{ mxc: shown.key, shortcode: shown.shortcode ?? '', kind: 'emoji' }}
                   />
                 )}
-                {selectedSenders.map(({ userId: senderId }) => {
-                  const member = memberOf(senderId);
-                  const name = memberName(member, senderId);
-
-                  return (
-                    <MenuItem
-                      key={senderId}
-                      style={{ padding: `0 ${config.space.S200}` }}
-                      radii="400"
-                      onClick={(event) => {
-                        openProfile(
-                          roomId,
-                          senderId,
-                          getMouseEventCords(event.nativeEvent),
-                          'Bottom'
-                        );
-                      }}
-                      before={
-                        <Avatar size="200">
-                          <UserAvatar
-                            userId={senderId}
-                            src={mediaUrl(member?.avatarUrl, 100)}
-                            alt={name}
-                            renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-                          />
-                        </Avatar>
-                      }
-                    >
-                      <NameOverId name={name} userId={senderId} shared={!!member?.nameAmbiguous} />
-                    </MenuItem>
-                  );
-                })}
+                <PeopleList roomId={roomId} userIds={shown.senders.map(({ userId }) => userId)} />
               </Box>
             </Scroll>
-          </Box>
-        </Box>
+          </div>
+        )}
       </Box>
     );
   }

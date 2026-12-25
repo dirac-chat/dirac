@@ -1,27 +1,37 @@
 import { keyframes, style } from '@vanilla-extract/css';
-import { DefaultReset, color, config } from 'folds';
+import { color, config, toRem } from 'folds';
 
-const SlideUpAnime = keyframes({
-  from: {
-    transform: 'translateY(100%)',
-  },
-  to: {
-    transform: 'translateY(0)',
-  },
+const rise = keyframes({ from: { transform: 'translateY(100%)' } });
+
+/** Takes no room, so that the messages stay where they are. */
+export const Place = style({ position: 'relative' });
+
+export const Line = style({
+  position: 'absolute',
+  insetInline: 0,
+  bottom: 0,
+  display: 'flex',
+  alignItems: 'center',
+  gap: config.space.S400,
+  width: '100%',
+  padding: `0 ${config.space.S500}`,
+  backgroundColor: color.Surface.Container,
+  color: color.Surface.OnContainer,
+  animation: `${rise} 100ms ease-in-out`,
 });
 
-export const RoomViewTyping = style([
-  DefaultReset,
-  {
-    padding: `0 ${config.space.S500}`,
-    width: '100%',
-    backgroundColor: color.Surface.Container,
-    color: color.Surface.OnContainer,
-    position: 'absolute',
-    bottom: 0,
-    animation: `${SlideUpAnime} 100ms ease-in-out`,
-  },
-]);
-export const TypingText = style({
+export const People = style({
+  display: 'flex',
+  alignItems: 'center',
   flexGrow: 1,
+  minWidth: 0,
+  gap: config.space.S200,
+});
+
+export const Words = style({ flexGrow: 1, minWidth: 0 });
+
+export const Faces = style({ display: 'flex', flexShrink: 0 });
+
+export const Face = style({
+  selectors: { '& + &': { marginLeft: toRem(-4) } },
 });

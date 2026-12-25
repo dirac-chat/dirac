@@ -1,163 +1,99 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Avatar, Box, Icon, Icons, as } from 'folds';
+import React, { HTMLAttributes, Ref, useState } from 'react';
 import classNames from 'classnames';
-
-import * as css from './RoomViewFollowing.css';
-import { EventReaders } from '../../components/event-readers';
-import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { UserAvatar } from '../../components/user-avatar';
-import { useSetting } from '../../state/preferences';
-import { EventItem, Focus } from '../../../backend/protocol.gen';
+import { as } from 'folds';
+import type { EventItem, Focus, TimelineItem } from '../../../backend/protocol.gen';
 import { useAccount, useStreamList } from '../../../backend/hooks';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
+import { EventReaders } from '../../components/event-readers';
+import { PersonFace } from '../../components/PersonFace';
 import { memberNameWithId, useMembersOf } from '../../hooks/useMembers';
-import { useMediaUrl } from '../../hooks/useMediaClient';
+import { useSetting } from '../../state/preferences';
+import { ShownReaders, readersInPlace } from './steadyOrder';
+import * as css from './RoomViewFollowing.css';
 
-const FOLLOWING_AVATAR_LIMIT = 16;
+const FACES = 16;
 
-type FollowingReader = {
-  readerId: string;
-  name: string;
-  avatarUrl?: string;
+/** An entry of a timeline, with what finds that timeline. */
+type Entry = { item: EventItem; focus: Focus };
+
+const newestSent = (items: readonly TimelineItem[]): EventItem | undefined => {
+  for (let at = items.length - 1; at >= 0; at -= 1) {
+    const item = items[at];
+    if (item.kind === 'event' && item.eventId) return item;
+  }
+  return undefined;
 };
 
-const isSameReaderOrder = (a: string[], b: string[]) =>
-  a.length === b.length && a.every((readerId, index) => readerId === b[index]);
-
+/** As high as the strip of readers, so that nothing moves for want of them. */
 export function RoomViewFollowingPlaceholder() {
-  return <div className={css.RoomViewFollowingPlaceholder} />;
+  return <div className={css.Strip} />;
 }
 
-export type RoomViewFollowingProps = {
-  roomId: string;
-  focus: Focus;
-};
-export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
-  ({ className, roomId, focus, ...props }, ref) => {
+/** The faces of those who have read the newest message, below the message box. */
+export const RoomViewFollowing = as<'div', { roomId: string; focus: Focus }>(
+  ({ as: Element = 'div', roomId, focus, className, ...props }, ref) => {
     const account = useAccount();
-    const mediaUrl = useMediaUrl();
-    const [showHiddenEvents] = useSetting('showHiddenEvents');
+    const [showHidden] = useSetting('showHiddenEvents');
+    // The timeline's own parameters: another stream would load it twice.
+    const item = newestSent(useStreamList('timeline', { roomId, focus, showHidden }, account));
+
+    // The last ones stay while the timeline is read again.
+    const [newest, setNewest] = useState<Entry>();
+    const [shown, setShown] = useState<ShownReaders>({ userIds: [] });
+    if (item?.eventId && (item !== newest?.item || focus !== newest.focus)) {
+      setNewest({ item, focus });
+      const others = item.receipts.map(({ userId }) => userId).filter((id) => id !== account);
+      setShown(readersInPlace(shown, item.eventId, others));
+    }
+
+    const faces = shown.userIds.slice(0, FACES);
+    const memberOf = useMembersOf(roomId, faces);
     const [open, setOpen] = useState(false);
-    // The same stream the timeline shows, so nothing is loaded twice.
-    const items = useStreamList(
-      'timeline',
-      { roomId, focus, showHidden: showHiddenEvents },
-      account
-    );
-    const latestEvent = useMemo(() => {
-      for (let index = items.length - 1; index >= 0; index -= 1) {
-        const entry = items[index];
-        if (entry.kind === 'event' && entry.eventId) return entry as EventItem;
-      }
-      return undefined;
-    }, [items]);
-    const eventId = latestEvent?.eventId;
-    const readerIds = (latestEvent?.receipts ?? [])
-      .map((receipt) => receipt.userId)
-      .filter((userId) => userId !== account);
-    // Re-renders when a reader's member entry arrives or changes: the
-    // timeline is often there before the member list.
-    const memberOf = useMembersOf(roomId, readerIds);
-    const readers: FollowingReader[] = readerIds.map((readerId) => {
-      const member = memberOf(readerId);
-      return {
-        readerId,
-        name: memberNameWithId(member, readerId),
-        avatarUrl: mediaUrl(member?.avatarUrl, 32),
-      };
+    const close = () => setOpen(false);
+
+    const people = faces.map((userId, at) => {
+      const member = memberOf(userId);
+      return (
+        <PersonFace
+          key={userId}
+          className={css.Face}
+          style={{ zIndex: faces.length - at }}
+          data-user-id={userId}
+          title={memberNameWithId(member, userId)}
+          userId={userId}
+          member={member}
+          asked={32}
+        />
+      );
     });
-    const names = readers.map((reader) => reader.name);
-    const incomingReaderOrder = readers.map((reader) => reader.readerId).reverse();
-    const previousEventIdRef = useRef<string | undefined>(eventId);
-    const [stableReaderOrder, setStableReaderOrder] = useState<string[]>(incomingReaderOrder);
-
-    useEffect(() => {
-      setStableReaderOrder((prev) => {
-        if (!eventId) {
-          previousEventIdRef.current = undefined;
-          return prev.length === 0 ? prev : [];
-        }
-
-        if (previousEventIdRef.current !== eventId) {
-          previousEventIdRef.current = eventId;
-          return isSameReaderOrder(prev, incomingReaderOrder) ? prev : incomingReaderOrder;
-        }
-
-        const incomingSet = new Set(incomingReaderOrder);
-        const kept = prev.filter((readerId) => incomingSet.has(readerId));
-        const keptSet = new Set(kept);
-        const added = incomingReaderOrder.filter((readerId) => !keptSet.has(readerId));
-        const next = [...added, ...kept];
-
-        return isSameReaderOrder(prev, next) ? prev : next;
-      });
-    }, [eventId, incomingReaderOrder]);
-
-    const orderedReaderIds =
-      previousEventIdRef.current !== eventId ? incomingReaderOrder : stableReaderOrder;
-    const readersMap = useMemo(
-      () => new Map(readers.map((reader) => [reader.readerId, reader] as const)),
-      [readers]
-    );
-    const avatarReaders = orderedReaderIds
-      .map((readerId) => readersMap.get(readerId))
-      .filter((reader): reader is FollowingReader => !!reader)
-      .slice(0, FOLLOWING_AVATAR_LIMIT);
 
     return (
       <>
-        {latestEvent && open && (
-          <DrawerOrModal
-            open
-            requestClose={() => setOpen(false)}
-            scope="following-read-receipts"
-            label="Seen by"
+        {people.length > 0 ? (
+          <button
+            type="button"
+            className={classNames(css.Strip, css.Opens, className)}
+            title="Show read receipts"
+            aria-label="Show users following the conversation"
+            onClick={() => setOpen(true)}
+            {...(props as HTMLAttributes<HTMLButtonElement>)}
+            ref={ref as Ref<HTMLButtonElement>}
           >
+            {people}
+          </button>
+        ) : (
+          <Element className={classNames(css.Strip, className)} {...props} ref={ref} />
+        )}
+        {open && newest && (
+          <DrawerOrModal open requestClose={close} scope="following-read-receipts" label="Seen by">
             <EventReaders
               roomId={roomId}
-              focus={focus}
-              item={latestEvent}
-              requestClose={() => setOpen(false)}
+              item={newest.item}
+              focus={newest.focus}
+              requestClose={close}
             />
           </DrawerOrModal>
         )}
-        <Box
-          as={names.length > 0 ? 'button' : 'div'}
-          onClick={names.length > 0 ? () => setOpen(true) : undefined}
-          className={classNames(
-            css.RoomViewFollowing({
-              clickable: names.length > 0,
-            }),
-            className
-          )}
-          alignItems="Center"
-          justifyContent="Center"
-          title={names.length > 0 ? 'Show read receipts' : undefined}
-          aria-label={names.length > 0 ? 'Show users following the conversation' : undefined}
-          {...props}
-          ref={ref}
-        >
-          {names.length > 0 && (
-            <Box className={css.ReadersAvatarStack} alignItems="Center">
-              {avatarReaders.map((reader, index) => (
-                <Avatar
-                  key={reader.readerId}
-                  className={css.ReaderAvatar}
-                  size="200"
-                  style={{ zIndex: avatarReaders.length - index }}
-                  title={reader.name}
-                  data-user-id={reader.readerId}
-                >
-                  <UserAvatar
-                    userId={reader.readerId}
-                    src={reader.avatarUrl}
-                    alt={reader.name}
-                    renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-                  />
-                </Avatar>
-              ))}
-            </Box>
-          )}
-        </Box>
       </>
     );
   }

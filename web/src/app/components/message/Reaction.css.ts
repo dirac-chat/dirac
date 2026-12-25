@@ -1,95 +1,71 @@
-import { createVar, style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { DefaultReset, FocusOutline, color, config, toRem } from 'folds';
 
-const Container = createVar();
-const ContainerHover = createVar();
-const ContainerActive = createVar();
-const ContainerLine = createVar();
-const OnContainer = createVar();
+const EDGE = config.space.S100;
+const ABOVE = toRem(2);
+const WIDEST = toRem(150);
 
-export const Reaction = style([
+export const Chip = style([
+  DefaultReset,
   FocusOutline,
   {
-    vars: {
-      [Container]: color.SurfaceVariant.Container,
-      [ContainerHover]: color.SurfaceVariant.ContainerHover,
-      [ContainerActive]: color.SurfaceVariant.ContainerActive,
-      [ContainerLine]: color.SurfaceVariant.ContainerLine,
-      [OnContainer]: color.SurfaceVariant.OnContainer,
-    },
-    padding: `${toRem(2)} ${config.space.S200} ${toRem(2)} ${config.space.S100}`,
-    backgroundColor: Container,
-    border: `${config.borderWidth.B300} solid ${ContainerLine}`,
-    borderRadius: config.radii.R300,
-    userSelect: 'none',
-    WebkitUserSelect: 'none',
-
-    selectors: {
-      'button&': {
-        cursor: 'pointer',
-      },
-      '&[aria-pressed=true]': {
-        vars: {
-          [Container]: color.Primary.Container,
-          [ContainerHover]: color.Primary.ContainerHover,
-          [ContainerActive]: color.Primary.ContainerActive,
-          [ContainerLine]: color.Primary.ContainerLine,
-          [OnContainer]: color.Primary.OnContainer,
-        },
-        backgroundColor: Container,
-      },
-      '&[aria-selected=true]': {
-        borderColor: color.Secondary.Main,
-        borderWidth: config.borderWidth.B400,
-      },
-      '&:hover, &:focus-visible': {
-        backgroundColor: ContainerHover,
-      },
-      '&:active': {
-        backgroundColor: ContainerActive,
-      },
-      '&[aria-disabled=true], &:disabled': {
-        cursor: 'not-allowed',
-      },
-    },
-    // A finger reaches it over half the gap to its neighbors.
-    '@media': {
-      '(pointer: coarse)': {
-        position: 'relative',
-        selectors: {
-          '&::after': { content: '', position: 'absolute', inset: toRem(-5) },
-        },
-      },
-    },
-  },
-]);
-
-export const ReactionText = style([
-  DefaultReset,
-  {
-    minWidth: 0,
-    maxWidth: toRem(150),
+    position: 'relative',
     display: 'inline-flex',
     alignItems: 'center',
-    lineHeight: toRem(20),
+    gap: config.space.S200,
+    height: toRem(26),
+    padding: `${ABOVE} ${config.space.S200} ${ABOVE} ${EDGE}`,
+    border: `${config.borderWidth.B300} solid ${color.SurfaceVariant.ContainerLine}`,
+    borderRadius: config.radii.R300,
+    backgroundColor: color.SurfaceVariant.Container,
+    color: color.SurfaceVariant.OnContainer,
+    lineHeight: 1,
+    cursor: 'pointer',
+    // A finger that rests on it opens the list, and selects nothing.
+    userSelect: 'none',
+    WebkitTouchCallout: 'none',
+    selectors: {
+      '&:hover, &:focus-visible': { backgroundColor: color.SurfaceVariant.ContainerHover },
+      '&:active': { backgroundColor: color.SurfaceVariant.ContainerActive },
+      '&[aria-pressed=true]': {
+        backgroundColor: color.Primary.Container,
+        borderColor: color.Primary.ContainerLine,
+      },
+      '&[aria-pressed=true]:hover, &[aria-pressed=true]:focus-visible': {
+        backgroundColor: color.Primary.ContainerHover,
+      },
+      '&[aria-pressed=true]:active': { backgroundColor: color.Primary.ContainerActive },
+      '&[aria-selected=true]': {
+        border: `${config.borderWidth.B400} solid ${color.Secondary.Main}`,
+      },
+      '&[aria-disabled=true]': { cursor: 'not-allowed' },
+    },
+    '@media': {
+      '(pointer: coarse)': {
+        '::after': { content: '', position: 'absolute', inset: toRem(-5) },
+      },
+    },
   },
 ]);
 
-/** Between words and their count, from edge to edge as no letter is. */
-export const ReactionLine = style({
-  alignSelf: 'stretch',
-  flexShrink: 0,
-  width: config.borderWidth.B300,
-  marginBlock: toRem(-2),
-  backgroundColor: ContainerLine,
+export const What = style({ lineHeight: config.lineHeight.T300, maxWidth: WIDEST, minWidth: 0 });
+
+export const Nothing = style({ fontStyle: 'italic' });
+
+export const Picture = style({ display: 'inline-flex', alignItems: 'center' });
+
+globalStyle(`${Picture} img`, {
+  width: 'auto',
+  height: '1em',
+  maxWidth: WIDEST,
+  objectFit: 'contain',
 });
 
-export const ReactionImg = style([
-  DefaultReset,
-  {
-    height: '1em',
-    minWidth: 0,
-    maxWidth: toRem(150),
-    objectFit: 'contain',
-  },
-]);
+/** Words end here and their number begins: from edge to edge of the button. */
+export const Between = style({
+  alignSelf: 'stretch',
+  flexShrink: 0,
+  borderLeft: `${config.borderWidth.B300} solid`,
+  borderColor: 'inherit',
+  margin: `calc(-1 * ${ABOVE}) 0`,
+});

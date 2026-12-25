@@ -1,70 +1,33 @@
 import { keyframes, style } from '@vanilla-extract/css';
-import { recipe } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config, toRem } from 'folds';
 
-export const RoomViewFollowingPlaceholder = style([
+export const Strip = style([
   DefaultReset,
   {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '100%',
     height: toRem(28),
+    padding: `0 ${config.space.S300}`,
+    backgroundColor: color.Surface.Container,
+    color: color.Surface.OnContainer,
   },
 ]);
 
-export const RoomViewFollowing = recipe({
-  base: [
-    DefaultReset,
-    {
-      minHeight: toRem(28),
-      padding: `0 ${config.space.S300}`,
-      width: '100%',
-      backgroundColor: color.Surface.Container,
-      color: color.Surface.OnContainer,
-      outline: 'none',
-    },
-  ],
-  variants: {
-    clickable: {
-      true: {
-        cursor: 'pointer',
-        selectors: {
-          '&:hover, &:focus-visible': {
-            color: color.Primary.Main,
-          },
-          '&:active': {
-            color: color.Primary.Main,
-          },
-        },
-      },
-    },
-  },
+export const Opens = style({
+  cursor: 'pointer',
+  outline: 'none',
+  selectors: { '&:hover, &:focus-visible': { color: color.Primary.Main } },
 });
 
-const readerAvatarEnter = keyframes({
-  '0%': {
-    opacity: 0,
-    transform: 'translateX(35%) scale(0.82)',
-  },
-  '100%': {
-    opacity: 1,
-    transform: 'translateX(0) scale(1)',
-  },
+const enter = keyframes({
+  from: { transform: 'translateX(35%) scale(0.82)', opacity: 0 },
 });
 
-export const ReadersAvatarStack = style({
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'flex-end',
-  minWidth: 0,
-});
-
-export const ReaderAvatar = style({
-  position: 'relative',
-  marginInlineStart: `-${toRem(6)}`,
+/** The first lies on top of the one after it. */
+export const Face = style({
   border: `${toRem(1.5)} solid ${color.Surface.Container}`,
-  animation: `${readerAvatarEnter} 180ms ease`,
-  transition: 'transform 180ms ease, opacity 180ms ease',
-  selectors: {
-    '&:first-child': {
-      marginInlineStart: 0,
-    },
-  },
+  animation: `${enter} 180ms ease-out`,
+  selectors: { '& + &': { marginLeft: toRem(-6) } },
 });

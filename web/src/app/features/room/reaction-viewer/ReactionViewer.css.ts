@@ -1,33 +1,35 @@
 import { style } from '@vanilla-extract/css';
-import { DefaultReset, color, config, toRem } from 'folds';
+import { color, config, toRem } from 'folds';
 
-export const ReactionViewer = style([
-  DefaultReset,
-  {
-    height: '100%',
-  },
-]);
+export const Window = style({ height: '100%' });
 
-// Horizontal wrapping tabber across the top. Capped to a few rows; the inner
-// Scroll takes over if a message has an unusually large number of reactions.
-export const Tabber = style({
-  backgroundColor: color.Background.Container,
-  color: color.Background.OnContainer,
+/** Some lines of reactions; the rest is scrolled to. */
+export const Tabs = style({
+  display: 'flex',
+  flexWrap: 'wrap',
+  flexShrink: 0,
+  gap: config.space.S200,
   maxHeight: toRem(132),
-});
-export const TabberContent = style({
   padding: config.space.S200,
+  overflowY: 'auto',
+  backgroundColor: color.Background.Container,
 });
 
-export const Header = style({
+export const Head = style({
   paddingLeft: config.space.S400,
   paddingRight: config.space.S300,
-
   flexShrink: 0,
   gap: config.space.S200,
 });
 
-export const Content = style({
+export const Panel = style({
+  display: 'flex',
+  flexDirection: 'column',
+  flexGrow: 1,
+  minHeight: 0,
+});
+
+export const Body = style({
   paddingLeft: config.space.S200,
   paddingBottom: config.space.S400,
 });

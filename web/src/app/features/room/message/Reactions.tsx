@@ -1,127 +1,129 @@
-import React, { MouseEventHandler, useRef, useState } from 'react';
-import { Box, TooltipProvider, as } from 'folds';
-import { useSetAtom } from 'jotai';
+import React, { RefObject, useLayoutEffect, useRef } from 'react';
 import classNames from 'classnames';
-import { Reaction, ReactionTooltipMsg } from '../../../components/message';
+import { useSetAtom } from 'jotai';
+import { TooltipProvider, as } from 'folds';
+import type { EventItem, ReactionGroup } from '../../../../backend/protocol.gen';
+import { useAccount } from '../../../../backend/hooks';
 import { EmojiTooltip } from '../../../components/EmojiTooltip';
-import * as css from './styles.css';
+import { Reaction, ReactionTooltipMsg } from '../../../components/message';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
+import { memberNameWithId, useMembersOf } from '../../../hooks/useMembers';
+import { usePointerInput } from '../../../hooks/usePointerInput';
 import { HOVER_POINTER } from '../../../utils/pointerInput';
 import { useMessageViewerAtom } from './messageViewer';
-import { EventItem } from '../../../../backend/protocol.gen';
-import { useAccount } from '../../../../backend/hooks';
-import { useMemberNames } from '../../../hooks/useMembers';
 import { shownReactions } from './reactionOrder';
+import * as css from './Reactions.css';
 
-export type ReactionsProps = {
+type ReactionsProps = {
   roomId: string;
   item: EventItem;
   canSendReaction?: boolean;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
 };
+
+/** Who gave a reaction. Looked up only while it is pointed at. */
+function WhoReacted({ roomId, group }: { roomId: string; group: ReactionGroup }) {
+  const userIds = group.senders.map(({ userId }) => userId);
+  const memberOf = useMembersOf(roomId, userIds);
+  return (
+    <EmojiTooltip emoji={group.key} roomId={roomId}>
+      <ReactionTooltipMsg
+        reaction={group.key}
+        shortcode={group.shortcode}
+        names={userIds.map((userId) => memberNameWithId(memberOf(userId), userId))}
+      />
+    </EmojiTooltip>
+  );
+}
+
+type Tell = (element: HTMLElement | null) => void;
+
+/** Tells the hint which button it belongs to. */
+function Anchor({ to, tell }: { to: RefObject<HTMLElement | null>; tell: Tell }) {
+  useLayoutEffect(() => tell(to.current), [to, tell]);
+  return null;
+}
+
+/**
+ * The hint of the button that `to` holds, for a pointer that hovers and none
+ * else. It stands beside the button: that stays when a finger takes over.
+ */
+function Hint({
+  to,
+  ...who
+}: {
+  to: RefObject<HTMLElement | null>;
+  roomId: string;
+  group: ReactionGroup;
+}) {
+  const hovers = useMediaQuery(HOVER_POINTER);
+  const input = usePointerInput();
+  if (!hovers || input === 'touch') return null;
+  return (
+    <TooltipProvider position="Top" tooltip={<WhoReacted {...who} />}>
+      {(tell) => <Anchor to={to} tell={tell} />}
+    </TooltipProvider>
+  );
+}
+
+type OneReactionProps = Pick<
+  ReactionsProps,
+  'roomId' | 'item' | 'canSendReaction' | 'onReactionToggle'
+> & { group: ReactionGroup };
+
+function OneReaction({ roomId, item, group, canSendReaction, onReactionToggle }: OneReactionProps) {
+  const { key, shortcode, senders } = group;
+  const account = useAccount();
+  const setViewer = useSetAtom(useMessageViewerAtom());
+  const button = useRef<HTMLButtonElement>(null);
+  const inspect = (touch?: boolean) =>
+    setViewer({ kind: 'reactions', roomId, item, initialKey: key, touch });
+  return (
+    <>
+      <Reaction
+        ref={button}
+        data-reaction-key={key}
+        aria-pressed={senders.some(({ userId }) => userId === account)}
+        aria-disabled={!canSendReaction || undefined}
+        roomId={roomId}
+        reaction={key}
+        shortcode={shortcode}
+        count={senders.length}
+        onClick={() => canSendReaction && onReactionToggle(item.id, key, shortcode, 'join')}
+        onInspect={() => inspect(true)}
+        onContextMenu={(evt) => {
+          evt.preventDefault();
+          // Not the menu of the message as well.
+          evt.stopPropagation();
+          inspect();
+        }}
+      />
+      <Hint to={button} roomId={roomId} group={group} />
+    </>
+  );
+}
+
+/** The reactions below a message: a press gives the same one or takes it back. */
 export const Reactions = as<'div', ReactionsProps>(
-  ({ className, roomId, item, canSendReaction, onReactionToggle, ...props }, ref) => {
-    const myUserId = useAccount();
-    const nameOf = useMemberNames(roomId);
-    const setViewer = useSetAtom(useMessageViewerAtom());
-    const reactions = shownReactions(item.reactions);
-    const showTooltips = useMediaQuery(HOVER_POINTER);
-    const [touch, setTouch] = useState(false);
-    const touched = useRef(false);
-
-    const handleViewReaction: MouseEventHandler<HTMLButtonElement> = (evt) => {
-      evt.stopPropagation();
-      evt.preventDefault();
-      const key = evt.currentTarget.getAttribute('data-reaction-key');
-      setViewer({
-        kind: 'reactions',
-        roomId,
-        item,
-        initialKey: key ?? undefined,
-        touch: touched.current,
-      });
-    };
-
+  (
+    { as: Element = 'div', roomId, item, canSendReaction, onReactionToggle, className, ...props },
+    ref
+  ) => {
+    const groups = shownReactions(item.reactions);
+    if (groups.length === 0) return null;
     return (
-      <Box
-        className={classNames(css.ReactionsContainer, className)}
-        gap="200"
-        wrap="Wrap"
-        {...props}
-        onTouchStartCapture={() => {
-          touched.current = true;
-          setTouch(true);
-        }}
-        onPointerMove={(event) => {
-          if (event.pointerType === 'mouse') {
-            touched.current = false;
-            setTouch(false);
-          }
-        }}
-        ref={ref}
-      >
-        {reactions.map(({ key, senders, shortcode }) => {
-          const isPressed = senders.some((sender) => sender.userId === myUserId);
-          const toggle = canSendReaction
-            ? () => onReactionToggle(item.id, key, shortcode, 'join')
-            : undefined;
-          const inspect = () =>
-            setViewer({ kind: 'reactions', roomId, item, initialKey: key, touch: true });
-
-          if (!showTooltips) {
-            return (
-              <Reaction
-                roomId={roomId}
-                key={key}
-                data-reaction-key={key}
-                aria-pressed={isPressed}
-                reaction={key}
-                shortcode={shortcode}
-                count={senders.length}
-                onClick={toggle}
-                onContextMenu={handleViewReaction}
-                onInspect={inspect}
-                aria-disabled={!canSendReaction}
-              />
-            );
-          }
-
-          return (
-            <TooltipProvider
-              key={key}
-              position="Top"
-              tooltip={
-                !touch ? (
-                  <EmojiTooltip emoji={key} roomId={roomId}>
-                    <ReactionTooltipMsg
-                      reaction={key}
-                      shortcode={shortcode}
-                      names={senders.map((sender) => nameOf(sender.userId))}
-                    />
-                  </EmojiTooltip>
-                ) : null
-              }
-            >
-              {(targetRef) => (
-                <Reaction
-                  roomId={roomId}
-                  ref={targetRef}
-                  data-reaction-key={key}
-                  aria-pressed={isPressed}
-                  key={key}
-                  reaction={key}
-                  shortcode={shortcode}
-                  count={senders.length}
-                  onClick={toggle}
-                  onContextMenu={handleViewReaction}
-                  onInspect={inspect}
-                  aria-disabled={!canSendReaction}
-                />
-              )}
-            </TooltipProvider>
-          );
-        })}
-      </Box>
+      <Element className={classNames(css.Reactions, className)} {...props} ref={ref}>
+        {groups.map((group) => (
+          <OneReaction
+            key={group.key}
+            roomId={roomId}
+            item={item}
+            group={group}
+            canSendReaction={canSendReaction}
+            onReactionToggle={onReactionToggle}
+          />
+        ))}
+      </Element>
     );
   }
 );
