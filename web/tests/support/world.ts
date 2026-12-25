@@ -1812,6 +1812,12 @@ export class World {
     else this.typingRooms.remove(roomId);
   }
 
+  /** What a room calls someone, as the backend names who rings. */
+  nameIn(roomId: string, userId: string): string | undefined {
+    const one = this.room(roomId).members.find((member) => member.userId === userId);
+    return one?.nameAmbiguous ? `${one.displayName} (${userId})` : one?.displayName;
+  }
+
   setMembers(roomId: string, members: (Partial<Member> & Pick<Member, 'userId'>)[]) {
     const room = this.room(roomId);
     room.members = members.map((fields) => person(fields.userId, fields));

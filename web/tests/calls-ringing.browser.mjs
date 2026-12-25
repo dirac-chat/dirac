@@ -14,9 +14,35 @@ import {
 } from './support/callView.mjs';
 
 const PIER = 'See you at the pier';
+// Another account on this device, and who writes with it.
+const WREN = '@wren:example.org';
+const CLEO = '@cleo:example.org';
+const CLEO_CHAT = '!cleo:example.org';
 const inHarbor = { at: `/home/${HARBOR}/` };
 const inAda = { at: `/home/${ADA_CHAT}/` };
 const adaRings = (call, fields) => call.calls('ring', ADA_CHAT, ADA, fields);
+/** Signs the other account in, and has Cleo ring it. */
+const cleoRings = async (view, call, fields, displayName = 'Wren Vale') => {
+  await view.world('addAccount', {
+    account: WREN,
+    displayName,
+    rooms: [
+      { roomId: CLEO_CHAT, name: 'Cleo Marsh', isDirect: true, directTargets: [CLEO] },
+      { roomId: '!wrens:example.org', name: 'Wren Garden' },
+    ],
+  });
+  await view.world('setMembers', CLEO_CHAT, [{ userId: CLEO, displayName: 'Cleo Marsh' }]);
+  await view.world(
+    'change',
+    CLEO_CHAT,
+    {},
+    { ownPowerLevel: 50, powerLevels: { users: { [WREN]: 50 } } }
+  );
+  await call.calls('ring', CLEO_CHAT, CLEO, { id: 'ring-w', ...fields }, WREN);
+  await view.sees(call.ring);
+};
+const whose = (call) =>
+  call.ring.getByRole('img', { name: 'Call for your account, Wren Vale.', exact: true });
 const action = (call, name) => call.ring.getByRole('button', { name, exact: true });
 const silent = (call, what) =>
   eventually(async () => (await call.tones()).sounding, 0, what ?? 'no tone');
@@ -148,6 +174,15 @@ await callSuite((check) => {
     await eventually(() => call.notified(), [], 'the notification goes with it');
   });
 
+  check('a ring names the caller before the members are read', inHarbor, async (view, call) => {
+    await view.world('setMembers', ADA_CHAT, []);
+    await view.inUse(false);
+    await adaRings(call, { senderName: 'Ada Quill' });
+    await view.sees(call.ring);
+    assert.equal(await call.ring.getAttribute('aria-label'), 'Call from Ada Quill');
+    await eventually(() => call.notified(), ['Ada Quill: Incoming call']);
+  });
+
   check(
     'without notification sounds a ring is silent',
     { ...inHarbor, settings: { isNotificationSounds: false } },
@@ -232,4 +267,128 @@ await callSuite((check) => {
     assert.equal(await action(call, 'Video').isDisabled(), true);
     assert.equal(await action(call, 'Decline').isDisabled(), false);
   });
+
+  check('a ring for another account says for which', inHarbor, async (view, call) => {
+    await cleoRings(view, call, { intent: 'video' });
+    await view.sees(whose(call).getByText('For your account', { exact: true }));
+    assert.equal(await call.ring.getAttribute('aria-label'), 'Call from Cleo Marsh');
+    await sounds(call);
+    assert.deepEqual(await call.notified(), [], 'the user is looking at it');
+    await action(call, 'Decline').click();
+    await call.ring.waitFor({ state: 'detached' });
+    await silent(call);
+    await view.askedFor('call.decline', {
+      roomId: CLEO_CHAT,
+      caller: CLEO,
+      callerDevice: 'PHONE',
+      generation: 1,
+      notification: '$ring-w',
+    });
+    await view.sees(view.message(PIER), 'the same account and room');
+    assert.deepEqual(await call.calls('starts'), []);
+
+    // The account on the screen needs no name.
+    await adaRings(call);
+    await view.sees(call.ring);
+    assert.equal(await call.ring.getByRole('img', { name: /^Call for your account/ }).count(), 0);
+  });
+
+  check(
+    'a long account name is cut in its line',
+    { ...inHarbor, phone: true },
+    async (view, call) => {
+      await cleoRings(view, call, {}, 'Wren Vale of the Garden behind the Old Harbor Wall');
+      const line = call.ring.getByRole('img', { name: /^Call for your account/ });
+      await view.sees(line);
+      const { height, inside, whole, cut } = await line.evaluate((element) => {
+        const [words, name] = element.querySelectorAll(':scope > span:not([aria-hidden])');
+        const card = element.closest('[role="alertdialog"]').getBoundingClientRect();
+        return {
+          height: element.getBoundingClientRect().height,
+          inside: element.getBoundingClientRect().right <= card.right,
+          whole: words.scrollWidth <= words.clientWidth + 1,
+          cut: name.scrollWidth > name.clientWidth,
+        };
+      });
+      assert.ok(height <= 24, `one line, not ${height} px`);
+      assert.deepEqual({ inside, whole, cut }, { inside: true, whole: true, cut: true });
+    }
+  );
+
+  check('an answer for another account goes there', inHarbor, async (view, call) => {
+    await cleoRings(view, call);
+    await action(call, 'Voice').click();
+    await call.joined();
+    await eventually(() => view.title.innerText(), 'Cleo Marsh', 'its chat opened');
+    await view.sees(call.bar.getByRole('button', { name: 'Cleo Marsh' }));
+    await call.calls('ringsEnd', WREN);
+    await silent(call);
+    await call.devicesAre(true, false, true, 'without the camera');
+    const [start, ...more] = await call.calls('starts');
+    assert.deepEqual([start.roomId, start.answering, more], [CLEO_CHAT, '$ring-w', []]);
+  });
+
+  check('two accounts ring at once', inHarbor, async (view, call) => {
+    await adaRings(call);
+    await cleoRings(view, call);
+    await eventually(() => call.ring.count(), 2);
+    await eventually(async () => (await call.tones()).started, 2);
+    const cleos = view.page.getByRole('alertdialog', { name: 'Call from Cleo Marsh' });
+    const adas = view.page.getByRole('alertdialog', { name: 'Call from Ada Quill' });
+    await adas.getByRole('button', { name: 'Voice', exact: true }).click();
+    await call.joined();
+    await eventually(() => call.ring.count(), 1, 'the other still rings');
+    await view.sees(cleos.getByText('End the current call to answer.'));
+    await call.bar.getByText('End', { exact: true }).click();
+    await call.over();
+    await cleos.getByRole('button', { name: 'Video', exact: true }).click();
+    await call.joined();
+    await eventually(() => view.title.innerText(), 'Cleo Marsh');
+  });
+
+  check('a ring goes on while the account is switched', inHarbor, async (view, call) => {
+    await cleoRings(view, call);
+    await sounds(call);
+    await view.page.evaluate(() => {
+      const card = document.querySelector('[role="alertdialog"]');
+      card.dataset.same = 'yes';
+    });
+    await view.page
+      .getByTestId('account-home')
+      .and(view.page.getByLabel('Wren Vale: Home'))
+      .click();
+    await view.sees(view.link('Wren Garden'));
+    await eventually(() => whose(call).count(), 0, 'of the account on the screen now');
+    assert.equal(await call.ring.getAttribute('data-same'), 'yes', 'the same card');
+    assert.deepEqual(await call.tones(), { sounding: 1, started: 1 });
+  });
+
+  check('a tap on the notification opens the ring’s account', inHarbor, async (view, call) => {
+    await view.inUse(false);
+    await cleoRings(view, call);
+    await eventually(() => call.notified(), ['Cleo Marsh: Incoming call']);
+    await view.inUse(true);
+    await view.page.evaluate(() => {
+      window.focus = () => undefined;
+      window.notified[0].onclick();
+    });
+    await eventually(() => view.title.innerText(), 'Cleo Marsh');
+    await view.sees(call.ring);
+    await eventually(() => call.notified(), []);
+  });
+
+  check(
+    'an account that stays quiet rings without a sound or a notification',
+    inHarbor,
+    async (view, call) => {
+      await view.page.evaluate((account) => {
+        localStorage.setItem(`quietAccount${account}`, 'true');
+      }, WREN);
+      await view.inUse(false);
+      await cleoRings(view, call);
+      await view.page.waitForTimeout(400);
+      assert.deepEqual(await call.tones(), { sounding: 0, started: 0 });
+      assert.deepEqual(await call.notified(), []);
+    }
+  );
 });

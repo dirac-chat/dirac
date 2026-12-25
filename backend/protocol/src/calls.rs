@@ -104,6 +104,10 @@ pub struct IncomingCall {
     pub room_id: String,
     /// Who rings.
     pub sender: String,
+    /// Their name in the room, as a notification's `senderName`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sender_name: Option<String>,
     /// The caller's device, whose call rings.
     pub caller_device: String,
     /// When that device's membership in the call began, in milliseconds

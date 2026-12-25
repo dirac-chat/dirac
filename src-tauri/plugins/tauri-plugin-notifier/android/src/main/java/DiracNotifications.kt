@@ -91,6 +91,10 @@ object DiracNotifications {
   /** The ID of the notification a foreground service shows while it fetches pushed messages. */
   const val ID_SERVICE = 5
   private const val ID_SIGN_IN = 6
+  private const val ID_CALL = 7
+
+  /** Notifications that belong to no account's group, and are nothing to read. */
+  private val APART = setOf(ID_SUMMARY, ID_TEST, ID_SIGN_IN, ID_CALL)
 
   /** How many messages a room's notification keeps. */
   private const val KEEP_MESSAGES = 6
@@ -217,6 +221,7 @@ object DiracNotifications {
         "message" -> postMessage(context, request)
         "invites" -> postInvites(context, request)
         "signIn" -> postSignIn(context, request)
+        "call" -> postCall(context, request)
         "test" -> postTest(context, request)
         else -> false
       }
@@ -232,8 +237,8 @@ object DiracNotifications {
 
   /**
    * Removes notifications: those of the rooms `roomIds` of `account`, its
-   * invitations (`invites`), its verification request (`signIn`), all but
-   * that (`read`), every one of `account`, or every one of Dirac's without an
+   * invitations (`invites`), its verification request (`signIn`), the ring
+   * of one `call`, all but its request and rings (`read`), every one of `account`, or every one of Dirac's without an
    * account. With `keep`, the account's room notifications for
    * rooms not in it that were posted before `before` (an earlier run's).
    * Returns once Android no longer lists them: whether it does not.
@@ -258,6 +263,7 @@ object DiracNotifications {
       val keep = request.optJSONArray("keep")?.let { strings(it) }
       val except = request.optJSONArray("except")?.let { strings(it) }
       val before = request.optLong("before", 0)
+      val call = request.optString("call").takeIf { request.has("call") }
       // Accounts no longer signed in: the launcher lists no chat of theirs.
       except?.let { forgetConversations(context) { id -> it.none { of -> id.startsWith(roomTag(of, "")) } } }
       val gone = mutableListOf<Pair<String, Int>>()
@@ -276,8 +282,9 @@ object DiracNotifications {
           // What an earlier run left: posted before this one began.
           keep != null -> shown.id == ID_ROOM && room !in keep && shown.postTime < before
           request.optBoolean("invites") -> shown.id == ID_INVITES
-          // Read elsewhere: a verification request is nothing to read.
-          request.optBoolean("read") -> shown.id != ID_SIGN_IN
+          call != null -> shown.id == ID_CALL && account != null && shown.tag == callTag(account, call)
+          // Read elsewhere: a verification request and a call are nothing to read.
+          request.optBoolean("read") -> shown.id !in APART
           request.optBoolean("signIn") -> shown.id == ID_SIGN_IN
           else -> true
         }
@@ -289,7 +296,7 @@ object DiracNotifications {
       val summaries = after.filter { shown ->
         val of = shown.notification.extras.getString(EXTRA_ACCOUNT)
         shown.id == ID_SUMMARY && of != null && (account == null || of == account) &&
-          after.none { it.id != ID_SUMMARY && it.id != ID_TEST && it.id != ID_SIGN_IN && it.notification.extras.getString(EXTRA_ACCOUNT) == of }
+          after.none { it.id !in APART && it.notification.extras.getString(EXTRA_ACCOUNT) == of }
       }
       gate(context).withdraw(summaries.map { it.tag to it.id }) && withdrawn
     }
@@ -497,7 +504,7 @@ object DiracNotifications {
   /** The account's grouped notifications besides the group's summary. */
   private fun members(context: Context, account: String) =
     standing(context).orEmpty().filter {
-      it.id != ID_SUMMARY && it.id != ID_TEST && it.id != ID_SIGN_IN &&
+      it.id !in APART &&
         it.notification.extras.getString(EXTRA_ACCOUNT) == account
     }
 
@@ -644,6 +651,7 @@ object DiracNotifications {
   private fun roomTag(account: String, room: String) = "room|$account|$room"
   private fun invitesTag(account: String) = "invites|$account"
   private fun signInTag(account: String) = "sign-in|$account"
+  private fun callTag(account: String, call: String) = "call|$account|$call"
   private fun summaryTag(account: String) = "summary|$account"
   private fun group(account: String) = "dirac|$account"
 
@@ -868,6 +876,45 @@ object DiracNotifications {
       .addExtras(extras(account, null, null, title))
     if (left > 0) builder.setTimeoutAfter(left)
     return send(context, tag, ID_SIGN_IN, builder.build())
+  }
+
+  /**
+   * A call that rings the account while the app is not on screen: it sounds
+   * until it is answered, declined, looked at or over. A tap opens the
+   * account and room, where the app shows the ring with its buttons.
+   */
+  private fun postCall(context: Context, request: JSONObject): Boolean {
+    val account = request.getString("account")
+    val channel = request.optString("channel", CHANNEL_CALLS)
+    val left = request.getLong("expiresAt") - System.currentTimeMillis()
+    if (left <= 0) return true
+    val label = request.optString("accountLabel").takeIf { request.has("accountLabel") && it.isNotBlank() && it != "null" }
+    val tag = callTag(account, request.getString("call"))
+    val room = request.getString("roomId")
+    val title = request.getString("title")
+    val text = request.getString("text")
+    val open = tap(context, tag, "room", account, room, null)
+    val public = NotificationCompat.Builder(context, channel)
+      .setSmallIcon(R.drawable.dirac_notification)
+      .setContentTitle(text)
+      .setContentIntent(open)
+      .build()
+    val notification = NotificationCompat.Builder(context, channel)
+      .setSmallIcon(R.drawable.dirac_notification)
+      .setContentTitle(title)
+      .setContentText(text)
+      .setCategory(NotificationCompat.CATEGORY_CALL)
+      .setSubText(label)
+      .setPriority(priority(channel))
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPublicVersion(public)
+      .setContentIntent(open)
+      .setAutoCancel(true)
+      .setTimeoutAfter(left)
+      .addExtras(extras(account, room, null, title))
+      .build()
+    if (channel == CHANNEL_CALLS) notification.flags = notification.flags or Notification.FLAG_INSISTENT
+    return send(context, tag, ID_CALL, notification)
   }
 
   /** The account's group: its name, and its rooms in the collapsed view. */

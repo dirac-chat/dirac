@@ -11,11 +11,22 @@ export const IncomingCalls = style([
     marginLeft: 'auto',
     maxWidth: toRem(380),
     zIndex: 1000,
+    // Every ring can be reached, however many there are.
+    maxHeight: `calc(100% - var(--window-inset-top) - 2 * ${config.space.S400})`,
+    overflowY: 'auto',
     display: 'flex',
     flexDirection: 'column',
     gap: config.space.S200,
+    selectors: { '&:empty': { display: 'none' } },
   },
 ]);
+
+/** The rings of one account. */
+export const Rings = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: config.space.S200,
+});
 
 export const IncomingCall = style({
   display: 'flex',

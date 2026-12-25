@@ -43,6 +43,7 @@ import { sessionEndedReason } from '../../utils/sessionEndedReason';
 import { DroppedSendNotice, SyncStatus } from './SyncStatus';
 import { PopOut } from '../../components/popout';
 import { BelowTopBanner } from '../../components/TopBanner';
+import { IncomingCalls } from '../../features/call/IncomingCalls';
 import { useAppBackend } from '../../components/BackendLoader';
 import {
   AccountProvider,
@@ -760,13 +761,11 @@ function useShellNotifications(active: string | undefined) {
     if (notifier() !== 'app' || !notifiesHere()) return undefined;
     return onShellNotificationClick((click) => {
       const { account, opens, roomId, eventId } = click;
-      // A ring shows over whatever its account has open.
-      if (opens === 'call' && account === activeRef.current) return;
       const open = () => {
         const notified = { notified: true };
         if (opens === 'verification') return openVerification(account);
-        if (opens === 'call') return switchTo(account, { kind: 'home' }, notified);
-        if (opens === 'room' && roomId) {
+        // The ring's card shows over it.
+        if ((opens === 'room' || opens === 'call') && roomId) {
           return switchTo(account, notifiedPlace(roomId, eventId), notified);
         }
         return switchTo(account, { kind: 'invites' }, notified);
@@ -1071,6 +1070,9 @@ export function ClientRoot({ children }: ClientRootProps) {
       {/* For every account, whichever is open and wherever the user is. */}
       <FeatureErrorBoundary label="Device verification">
         <DeviceVerification accounts={accounts} shown={account} />
+      </FeatureErrorBoundary>
+      <FeatureErrorBoundary label="Incoming calls">
+        <IncomingCalls accounts={accounts} shown={account} />
       </FeatureErrorBoundary>
       <AccountRecoveryOverlay accounts={accounts} shown={account} />
     </>

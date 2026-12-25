@@ -48,7 +48,12 @@ class CallStream extends ValueFixture<'call'> {
 
 export class CallWorld {
   /** The room of every call the page started, with the ring it answers. */
-  readonly starts: { roomId: string; answering?: string; launch?: string }[] = [];
+  readonly starts: {
+    account?: string;
+    roomId: string;
+    answering?: string;
+    launch?: string;
+  }[] = [];
 
   /** The memberships written: true for one that joins, false for one that leaves. */
   readonly memberships: boolean[] = [];
@@ -88,9 +93,10 @@ export class CallWorld {
       if (this.livekit === 'unreachable') throw backendError('network', 'Not reachable');
       return { transports: [], livekit: this.livekit };
     });
-    backend.handle('call.decline', async ({ notification }) => {
+    backend.handle('call.decline', async ({ notification }, account) => {
       if (this.declineError) throw backendError('network', this.declineError);
-      this.setRings(this.rings().filter((ring) => ring.notification !== notification));
+      const others = this.rings(account).filter((ring) => ring.notification !== notification);
+      this.setRings(others, account);
       return null;
     });
     if (calls !== null) {
@@ -136,12 +142,12 @@ export class CallWorld {
     });
   }
 
-  private rings(): IncomingCall[] {
-    return this.world.backend.fixture('incomingCalls', {})?.get() ?? [];
+  private rings(account?: string): IncomingCall[] {
+    return this.world.backend.fixture('incomingCalls', {}, account)?.get() ?? [];
   }
 
-  private setRings(rings: IncomingCall[]) {
-    this.world.backend.fixture('incomingCalls', {})?.set(rings);
+  private setRings(rings: IncomingCall[], account?: string) {
+    this.world.backend.fixture('incomingCalls', {}, account)?.set(rings);
   }
 
   /** Whether the homeserver has a call server, or cannot be asked. */
@@ -171,27 +177,35 @@ export class CallWorld {
     });
   }
 
-  /** Someone rings the account in a direct chat; the same `id` is the same ring. */
-  ring(roomId: string, sender: string, fields: Partial<IncomingCall> & { id?: string } = {}) {
+  /**
+   * Someone rings the account on the screen, or another `account` of this
+   * device, in a direct chat; the same `id` is the same ring.
+   */
+  ring(
+    roomId: string,
+    sender: string,
+    fields: Partial<IncomingCall> & { id?: string } = {},
+    account?: string
+  ) {
     const { id = 'ring-1', ...rest } = fields;
     const notification = `$${id}`;
-    this.setRings([
-      ...this.rings().filter((ring) => ring.notification !== notification),
-      {
-        roomId,
-        sender,
-        callerDevice: 'PHONE',
-        generation: 1,
-        notification,
-        expiresTs: Date.now() + 60_000,
-        ...rest,
-      },
-    ]);
+    const ring = {
+      roomId,
+      sender,
+      senderName: this.world.nameIn(roomId, sender),
+      callerDevice: 'PHONE',
+      generation: 1,
+      notification,
+      expiresTs: Date.now() + 60_000,
+      ...rest,
+    };
+    const others = this.rings(account).filter((one) => one.notification !== notification);
+    this.setRings([...others, ring], account);
   }
 
   /** Nobody rings any more: answered on another device, or given up. */
-  ringsEnd() {
-    this.setRings([]);
+  ringsEnd(account?: string) {
+    this.setRings([], account);
   }
 
   /** The rings are told again as they are, as after a lost message. */
@@ -273,7 +287,7 @@ declare global {
     callScreen: unknown;
     /** What `callView.mjs` writes down of the rings on this page. */
     tones: { sounding: number; started: number };
-    notified: { title: string; body?: string }[];
+    notified: { title: string; body?: string; onclick?: () => void }[];
   }
 }
 
