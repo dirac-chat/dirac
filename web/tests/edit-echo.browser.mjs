@@ -275,6 +275,12 @@ try {
     'answer',
     readPlain('draft C ready', 'final C ready'),
     async () => {
+      // Reloaded sooner, the message goes out once, edited, without a mark.
+      await eventually(
+        async () =>
+          (await friend.latest(plain, 6)).some((e) => e.content?.body === 'draft C ready'),
+        PATIENCE
+      );
       times.reload = Date.now();
       await page.reload();
       times.loaded = Date.now();

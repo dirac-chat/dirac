@@ -275,10 +275,23 @@ try {
             width === 390 ? '[data-vaul-drawer][data-state="open"]' : '#portalContainer'
           );
           if (menu === 'More options') {
-            // Click the action container's padding without activating the button.
+            // Click the menu's padding without activating a button. By its
+            // place: Firefox takes the corner for the menu's, not its list's.
             const markAsRead = menuSurface.locator('button').filter({ hasText: /^Mark as Read$/ });
             // eslint-disable-next-line no-await-in-loop
-            await markAsRead.locator('..').click({ position: { x: 2, y: 2 }, ...PATIENCE });
+            const corner = await markAsRead.locator('..').boundingBox(PATIENCE);
+            const point = { x: corner.x + 2, y: corner.y + 2 };
+            // eslint-disable-next-line no-await-in-loop
+            const hit = await page.evaluate(({ x, y }) => {
+              const element = document.elementFromPoint(x, y);
+              if (element?.closest('button')) return 'a button';
+              return element?.closest('#portalContainer, [data-vaul-drawer]')
+                ? 'the menu'
+                : 'the page';
+            }, point);
+            assert.equal(hit, 'the menu', `${label}: what the click reaches`);
+            // eslint-disable-next-line no-await-in-loop
+            await page.mouse.click(point.x, point.y);
           } else {
             // eslint-disable-next-line no-await-in-loop
             await list.getByRole('heading', { name: menu }).click(PATIENCE);

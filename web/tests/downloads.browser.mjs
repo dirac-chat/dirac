@@ -206,7 +206,9 @@ const main = async () => {
     const name = `Übersicht 100% "naïve"; 計画 #1.txt`;
     const text = Buffer.from('A plan.\n');
     await send('m.file', name, 'text/plain', text, false);
-    await saves(downloadOf('Übersicht'), text, name.replaceAll('"', '_'));
+    // Firefox itself writes a percent sign as "_" too.
+    const own = page.context().browser()?.browserType().name() === 'firefox' ? /["%]/g : /"/g;
+    await saves(downloadOf('Übersicht'), text, name.replace(own, '_'));
   });
   // As a proxy in front of an overloaded homeserver refuses, for seconds.
   const downloads = '/media/(v3|v1)/download/|/client/v1/media/download/';
