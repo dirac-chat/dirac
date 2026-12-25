@@ -992,13 +992,23 @@ test('a worker whose data is on the screen rests longer each time, and nothing g
   transport.send({ t: 'sub', id: 5, stream: 'rooms', params: {}, account: ME } as Up);
   const read = { t: 'req', id: 6, method: 'room.via', params: { roomId: '!r:b' }, account: ME };
   transport.send(read as Up);
+  const once = { t: 'req', id: 16, method: 'room.create', params: { request: {} }, account: ME };
+  transport.send(once as Up);
   lost.splice(0);
   const old = made();
   ends('4');
   // Its stream has no end, and is opened again; the question has its answer.
   assert.deepEqual(lost, [[5]]);
+  assert.deepEqual(
+    heard.map((down) => (down.t === 'res' && !down.ok ? [down.id, down.error.code] : down.t)),
+    // The room may have been created: nobody is told that it was not.
+    [
+      [16, 'network'],
+      [6, 'internal'],
+    ]
+  );
   const answers = () => heard.splice(0).map((down) => (down.t === 'res' ? down.id : down.t));
-  assert.deepEqual(answers(), [6]);
+  assert.deepEqual(answers(), [16, 6]);
   transport.send({ t: 'sub', id: 7, stream: 'rooms', params: {}, account: ME } as Up);
   transport.send({ ...read, id: 8 } as Up);
   assert.deepEqual(answers(), [8], 'asked while it rests');

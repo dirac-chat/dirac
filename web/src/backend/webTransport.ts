@@ -977,17 +977,10 @@ export class WebTransport implements Transport {
       this.closers.get(worker)?.();
       this.closers.delete(worker);
     });
-    const again: RequestUp[] = [];
-    Array.from(this.requests)
-      .filter(([, { worker }]) => workers.includes(worker))
-      .forEach(([id, { up }]) => {
-        if (repeatOf(up.method, up.params) !== 'once') {
-          again.push(up);
-          return;
-        }
-        this.settle(id);
-        this.giveUp(id, why);
-      });
+    this.giveUpOnce(workers, why);
+    const again = Array.from(this.requests.values())
+      .filter(({ worker }) => workers.includes(worker))
+      .map(({ up }) => up);
     const subs = Array.from(this.subWorkers)
       .filter(([, to]) => workers.includes(to))
       .map(([sub]) => sub);
@@ -1071,8 +1064,23 @@ export class WebTransport implements Transport {
     diagnostics.note('worker-rests', { hub: worker === HUB, ms: pause });
     // If it is gone soon after that as well, it rests again at once.
     this.restarted.set(worker, Array(RESTARTS).fill(Date.now() + pause));
+    // What may be done twice was not answered; the rest may have been done.
+    this.giveUpOnce([worker], GONE_MEANWHILE);
     this.failRequests(worker, { code: 'internal', message: why });
     this.replace(worker, LIFE_WITHIN_MS, { ms: pause, why });
+  }
+
+  /** Gives up what was asked of the workers and may have been done, but not done twice. */
+  private giveUpOnce(workers: string[], why: string) {
+    Array.from(this.requests)
+      .filter(
+        ([, { worker, up }]) =>
+          workers.includes(worker) && repeatOf(up.method, up.params) === 'once'
+      )
+      .forEach(([id]) => {
+        this.settle(id);
+        this.giveUp(id, why);
+      });
   }
 
   /** Nothing answers any more what was asked of the worker. */
