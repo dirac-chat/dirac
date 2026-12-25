@@ -25,6 +25,7 @@ import {
   letGo,
   offerHomeserver,
   openRoom,
+  phoneCallsNoted,
   received,
   recording,
   secondPerson,
@@ -400,15 +401,8 @@ const parts = [
         const { sound, picture } = await last();
         const off = await letGo(page);
         // Until then nobody can know of it: Android itself takes most of a second on some emulators.
-        const [, hours, minutes, seconds, ms] =
-          [
-            ...(await shell('dumpsys audio')).matchAll(
-              /(\d\d):(\d\d):(\d\d)[:.](\d{3}) setMode\(MODE_IN_CALL/g
-            ),
-          ].at(-1) ?? [];
-        assert.ok(ms, 'Android notes when the phone call has the sound');
-        const moment = new Date(from + ahead);
-        const switched = moment.setUTCHours(hours, minutes, seconds, ms) - ahead;
+        const switched = (await phoneCallsNoted(shell)).find((at) => at > from + ahead) - ahead;
+        assert.ok(switched < from + 5_000, 'Android notes when the phone call has the sound');
         const noticed = await page.evaluate(() => /** @type {any} */ (window).__noticed);
         const after = (at) => (at ? Math.round(at - from) : 'none');
         const told =
@@ -418,13 +412,17 @@ const parts = [
           `${after(noticed - ahead)} (load ${Math.round(loadavg()[0])})`;
         console.log(`    ${told}`);
         assert.ok(Math.max(sound, picture, off && off - ahead) - switched <= 1_000, told);
+        // Nor may anything of the call hold up Android's own switch.
+        assert.ok(Math.max(sound, picture, off && off - ahead) - from <= 2_500, told);
         assert.ok(off <= noticed, `the notice came too early. ${told}`);
+        return { sound, picture };
       };
       const holds = async (what) => {
         gsm('call');
         await pause(3_000);
-        await accept(what);
+        const last = await accept(what);
         await eventually(async () => (await person.receivedIn(3_000)).packets === 0, PATIENCE);
+        return last;
       };
       await begin();
       await microphone('Mute').waitFor(PATIENCE);
@@ -433,7 +431,8 @@ const parts = [
         await bothWaysFor(10_000, 'the phone rings');
         assert.equal(await notice.count(), 0, 'a phone that rings holds nothing');
         gsm('cancel');
-        await holds('the microphone');
+        const spoken = await holds('the microphone');
+        assert.ok(spoken.sound > 0, 'the tone was heard until then');
         assert.match(await notice.innerText(), /It resumes automatically/);
         assert.equal(await page.getByRole('button', { name: 'Resume now' }).count(), 0);
         await eventually(async () => (await callOf()).notification.text === 'Call on hold', {
@@ -474,7 +473,11 @@ const parts = [
         await page.locator('button[aria-label="Turn On Camera"]').first().click(PATIENCE);
         await eventually(async () => (await person.receivedIn(2_000)).frames > 0, PATIENCE);
         await shell('input keyevent KEYCODE_HOME');
-        await holds('with the camera, off the screen');
+        const seen = await holds('with the camera, off the screen');
+        assert.ok(
+          seen.sound > 0 && seen.picture > 0,
+          'the tone and the picture were there until then'
+        );
         await silent('the camera is held');
         gsm('cancel');
         await notice.waitFor({ state: 'detached', timeout: 15_000 });

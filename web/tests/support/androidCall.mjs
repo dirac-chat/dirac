@@ -349,6 +349,26 @@ export const letGo = async (page) => {
   return each.some(({ on }) => on) ? Infinity : Math.max(0, ...each.map(({ at }) => at));
 };
 
+/**
+ * When Android noted that a phone call has the sound, oldest first, by the phone's clock. It notes
+ * the time of day in the phone's own time zone.
+ */
+export const phoneCallsNoted = async (shell) => {
+  const [now, zone] = (await shell("date '+%s %z'")).trim().split(' ');
+  const [, sign, hours, minutes] = /([+-])(\d\d)(\d\d)/.exec(zone);
+  const ahead = Number(`${sign}1`) * (Number(hours) * 60 + Number(minutes)) * 60_000;
+  const day = 24 * 3_600_000;
+  const midnight = Math.floor((Number(now) * 1_000 + ahead) / day) * day - ahead;
+  return [
+    ...(await shell('dumpsys audio')).matchAll(
+      /(\d\d):(\d\d):(\d\d)[:.](\d{3}) setMode\(MODE_IN_CALL/g
+    ),
+  ].map(
+    ([, h, m, s, ms]) =>
+      midnight + ((Number(h) * 60 + Number(m)) * 60 + Number(s)) * 1_000 + Number(ms)
+  );
+};
+
 /** What came out so far in the call of `page`, which began with `keepPeers`: the sound's energy and packets, the picture's frames. */
 export const received = async (page) =>
   (await callFrame(page)?.evaluate(async () => {
