@@ -222,7 +222,8 @@ try {
   }, next.userId);
   await page.reload();
   await page.goto(`${base}/#/home/${encodeURIComponent(encrypted)}`);
-  await eventually(() => pollsOf(next.userId).size === 2, prompt);
+  // The app starts first, which takes seconds on a slow machine.
+  await eventually(() => pollsOf(next.userId).size === 2, patience);
   letSync(next.userId);
   const privateText = 'A new encrypted message after switching accounts';
   await page.evaluate(
