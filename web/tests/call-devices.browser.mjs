@@ -530,7 +530,7 @@ await check('a phone call shorter than the microphone takes', { audio: NO }, asy
   const before = await call.given();
   await call.refuse({});
   await call.publishSlowly(4_000);
-  await call.press('Turn On Microphone');
+  await call.press('Unmute Microphone');
   await call.isGiven(before + 1);
   assert.equal((await call.heldAt()).live, 0, 'also the one that is being turned on');
   await call.phone('resume');

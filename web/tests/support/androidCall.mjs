@@ -267,6 +267,80 @@ export const keepPeers = () => {
   };
 };
 
+/**
+ * For `addInitScript` on the phone: Element Call gets a tone in the place of the microphone's sound,
+ * since an emulator's microphone hears only silence. The microphone itself is opened and stopped as
+ * ever. When a track of the phone is given, switched or stopped is kept for `letGo`.
+ */
+export const toneForMicrophone = () => {
+  const frame = /** @type {any} */ (window);
+  if (!frame.location.pathname.includes('/element-call/')) return;
+  frame.__switched = [];
+  const note = ({ id, kind }, on) => frame.__switched.push({ at: Date.now(), id, kind, on });
+  const proto = frame.MediaStreamTrack.prototype;
+  const enabled = Object.getOwnPropertyDescriptor(proto, 'enabled');
+  Object.defineProperty(proto, 'enabled', {
+    ...enabled,
+    set(on) {
+      if (enabled.get.call(this) !== on) note(this, on);
+      enabled.set.call(this, on);
+    },
+  });
+  const { stop } = proto;
+  proto.stop = function stopped() {
+    if (this.readyState === 'live') note(this, false);
+    stop.call(this);
+  };
+  const media = frame.navigator.mediaDevices;
+  const ask = media.getUserMedia;
+  media.getUserMedia = async (constraints) => {
+    const stream = await ask.call(media, constraints);
+    stream.getVideoTracks().forEach((camera) => {
+      note(camera, true);
+      camera.addEventListener('ended', () => note(camera, false));
+    });
+    const [microphone] = stream.getAudioTracks();
+    if (!microphone) return stream;
+    const context = new frame.AudioContext();
+    context.resume();
+    const oscillator = context.createOscillator();
+    const out = context.createMediaStreamDestination();
+    oscillator.connect(out);
+    oscillator.start();
+    const [tone] = out.stream.getAudioTracks();
+    note(tone, true);
+    // A copy goes on sounding when this one is stopped, as with a microphone.
+    tone.stop = () => {
+      proto.stop.call(tone);
+      stop.call(microphone);
+    };
+    ['getSettings', 'getConstraints', 'getCapabilities', 'applyConstraints'].forEach((name) => {
+      tone[name] = (...given) => microphone[name](...given);
+    });
+    microphone.addEventListener('ended', () => {
+      tone.stop();
+      tone.dispatchEvent(new Event('ended'));
+    });
+    stream.removeTrack(microphone);
+    stream.addTrack(tone);
+    return stream;
+  };
+};
+
+/**
+ * When the microphone and the camera of the call in `page`, which began with `toneForMicrophone`,
+ * were both off, by the phone's clock: 0 if they never were on, `Infinity` while one is on.
+ */
+export const letGo = async (page) => {
+  const all = (await callFrame(page)?.evaluate(() => /** @type {any} */ (window).__switched)) ?? [];
+  const last = new Map();
+  all.forEach((one) => {
+    if (last.get(one.id)?.on !== one.on) last.set(one.id, one);
+  });
+  const each = [...last.values()];
+  return each.some(({ on }) => on) ? Infinity : Math.max(0, ...each.map(({ at }) => at));
+};
+
 /** What came out so far in the call of `page`, which began with `keepPeers`: the sound's energy and packets, the picture's frames. */
 export const received = async (page) =>
   (await callFrame(page)?.evaluate(async () => {
@@ -343,6 +417,37 @@ export const secondPerson = async ({ webUrl, homeserver, account, userId, room }
       return Object.fromEntries(
         Object.entries(after).map(([name, value]) => [name, value - before[name]])
       );
+    },
+    /** Follows from now on what comes out here; its answer says when a sound and a picture last did. */
+    follow: async () => {
+      const frame = callFrame(page);
+      await frame?.evaluate(() => {
+        const own = /** @type {any} */ (window);
+        own.clearInterval(own.__following);
+        own.__last = { sound: 0, picture: 0 };
+        let before;
+        let busy = false;
+        own.__following = own.setInterval(async () => {
+          if (busy) return;
+          busy = true;
+          const at = Date.now();
+          const now = { sound: 0, picture: 0 };
+          const all = await Promise.all((own.__peers ?? []).map((peer) => peer.getStats()));
+          all.forEach((stats) =>
+            stats.forEach((entry) => {
+              if (entry.type !== 'inbound-rtp') return;
+              if (entry.kind === 'audio') now.sound += entry.totalAudioEnergy ?? 0;
+              else now.picture += entry.framesDecoded ?? 0;
+            })
+          );
+          // The tone gives some thousandths in this time, the end of a buffer next to nothing.
+          if (before && now.sound - before.sound > 1e-5) own.__last.sound = at;
+          if (before && now.picture > before.picture) own.__last.picture = at;
+          before = now;
+          busy = false;
+        }, 50);
+      });
+      return () => frame?.evaluate(() => /** @type {any} */ (window).__last);
     },
     close: () => browser.close(),
   };

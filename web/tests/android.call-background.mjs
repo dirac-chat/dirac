@@ -1,7 +1,7 @@
 // A call in the Android app that goes on while the app is not on the screen: with the screen off
 // and with another app in front, measured at a second person's and on the phone; its notification
-// (mute, back to the call, Hang Up), where its sound goes, and that nothing of it is left once it
-// is over, however it ended.
+// (mute, back to the call, Hang Up), where its sound goes, how soon a phone call silences it, and
+// that nothing of it is left once it is over, however it ended.
 //
 // It needs what `android-call-devices` needs, and Playwright's driver for Android (`npx playwright
 // install android`). CALL_TEST_AWAY_MS is how long each of the two stays
@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { loadavg } from 'node:os';
 import { _android as android } from 'playwright-core';
 import { allowCalls, device, eventually, goOnUnverified } from './support/homeserver.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
@@ -21,6 +22,7 @@ import {
   MICROPHONE,
   inShade,
   keepPeers,
+  letGo,
   offerHomeserver,
   openRoom,
   received,
@@ -29,6 +31,7 @@ import {
   shellCall,
   signIn,
   startsWith,
+  toneForMicrophone,
 } from './support/androidCall.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -109,6 +112,7 @@ const attach = async () => {
   }, PATIENCE);
   page = await view.page();
   await page.addInitScript(keepPeers);
+  await page.addInitScript(toneForMicrophone);
   await goOnUnverified(page);
   await page.addLocatorHandler(
     page.getByText('When should pictures and videos load automatically?'),
@@ -373,11 +377,42 @@ const parts = [
         await press(direct);
         await second;
       };
-      const holds = async () => {
-        gsm('call');
-        await pause(3_000);
+      /** Takes the phone call: from when on nothing of the user is sent, and the notice says so. */
+      const accept = async (what) => {
+        const asked = Date.now();
+        const there = await page.evaluate(() => {
+          const own = /** @type {any} */ (window);
+          own.__noticed = undefined;
+          const look = new MutationObserver(() => {
+            if (!document.querySelector('[data-testid="held-call"]')) return;
+            own.__noticed = Date.now();
+            look.disconnect();
+          });
+          look.observe(document.body, { childList: true, subtree: true });
+          return Date.now();
+        });
+        const ahead = there - (asked + Date.now()) / 2;
+        const last = await person.follow();
+        const from = Date.now();
         gsm('accept');
         await notice.waitFor(PATIENCE);
+        await pause(3_000);
+        const { sound = 0, picture = 0 } = (await last()) ?? {};
+        const off = await letGo(page);
+        const noticed = await page.evaluate(() => /** @type {any} */ (window).__noticed);
+        const after = (at) => (at ? Math.round(at - from) : 'none');
+        const told =
+          `${what}: after the phone call was taken, last sound ${after(sound)} ms, last picture ` +
+          `${after(picture)}, devices off ${after(off && off - ahead)}, notice ` +
+          `${after(noticed - ahead)} (load ${Math.round(loadavg()[0])})`;
+        console.log(`    ${told}`);
+        assert.ok(Math.max(sound, picture, off && off - ahead) - from <= 1_000, told);
+        assert.ok(off <= noticed, `the notice came too early. ${told}`);
+      };
+      const holds = async (what) => {
+        gsm('call');
+        await pause(3_000);
+        await accept(what);
         await eventually(async () => (await person.receivedIn(3_000)).packets === 0, PATIENCE);
       };
       await begin();
@@ -387,7 +422,7 @@ const parts = [
         await bothWaysFor(10_000, 'the phone rings');
         assert.equal(await notice.count(), 0, 'a phone that rings holds nothing');
         gsm('cancel');
-        await holds();
+        await holds('the microphone');
         assert.match(await notice.innerText(), /It resumes automatically/);
         assert.equal(await page.getByRole('button', { name: 'Resume now' }).count(), 0);
         assert.equal((await callOf()).notification.text, 'Call on hold');
@@ -415,7 +450,7 @@ const parts = [
         // Who was muted stays muted.
         await microphone('Mute').click();
         await microphone('Unmute').waitFor(PATIENCE);
-        await holds();
+        await holds('a muted microphone');
         gsm('cancel');
         await notice.waitFor({ state: 'detached', timeout: 15_000 });
         await pause(3_000);
@@ -426,7 +461,7 @@ const parts = [
         await page.locator('button[aria-label="Turn On Camera"]').first().click(PATIENCE);
         await eventually(async () => (await person.receivedIn(2_000)).frames > 0, PATIENCE);
         await shell('input keyevent KEYCODE_HOME');
-        await holds();
+        await holds('with the camera, off the screen');
         await silent('the camera is held');
         gsm('cancel');
         await notice.waitFor({ state: 'detached', timeout: 15_000 });
@@ -449,6 +484,7 @@ const parts = [
         await notice.waitFor(PATIENCE);
         await pause(3_000);
         await silent('started during a phone call');
+        assert.equal(await letGo(page), 0, 'no device came on during the phone call');
         gsm('cancel');
         await notice.waitFor({ state: 'detached', timeout: 15_000 });
         await eventually(async () => heard(await person.receivedIn(3_000), 3), PATIENCE);
@@ -461,6 +497,7 @@ const parts = [
         await microphone('Unmute').waitFor(PATIENCE);
         await pause(3_000);
         await silent('a phone call taken between two attempts');
+        assert.equal(await letGo(page), 0, 'nor after one taken between two attempts');
         gsm('cancel');
         await notice.waitFor({ state: 'detached', timeout: 15_000 });
         await eventually(async () => heard(await person.receivedIn(3_000), 3), PATIENCE);
