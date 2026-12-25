@@ -778,7 +778,9 @@ await mainViewSuite((check) => {
     await page.keyboard.type(DRAFT);
     await view.message(TIDES).click({ button: 'right' });
     await sheet.getByRole('button', { name: 'Delete', exact: true }).click();
-    await sheet.getByText('Delete Message').waitFor();
+    // The sheet has the dialog's name, and shows it.
+    const asks = page.getByRole('dialog', { name: 'Delete Message', exact: true });
+    await asks.getByText('Delete Message').last().waitFor();
     await eventually(() => focused(view), 'field: Reason (optional)');
     await page.keyboard.type('xyz');
     assert.equal(await page.locator(':focus').inputValue(), 'xyz');
