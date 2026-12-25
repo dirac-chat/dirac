@@ -170,11 +170,12 @@ export function Opens({
         aria-label={`${label}: ${shown}`}
         aria-haspopup="menu"
         aria-expanded={!!cords}
+        className={css.Opener}
         before={dot ? <RoleDot of={dot} /> : undefined}
         after={<Icon size="50" src={Icons.ChevronBottom} />}
         onClick={(evt) => setCords(evt.currentTarget.getBoundingClientRect())}
       >
-        <Text size={BUTTON_TEXT} truncate>
+        <Text size={BUTTON_TEXT} className={css.Chosen}>
           {shown}
         </Text>
       </Button>

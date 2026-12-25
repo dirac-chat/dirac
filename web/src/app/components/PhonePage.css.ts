@@ -4,6 +4,26 @@ import { color, config, toRem } from 'folds';
 /** The page's own surface, above every other surface when it has to be. */
 export const Above = style({ zIndex: 10000 });
 
+/** As high as a title on two lines, with large text, makes it. */
+export const Head = style({
+  selectors: {
+    // Before the height that Folds gives it.
+    '&&': {
+      height: 'auto',
+      minHeight: toRem(54),
+      paddingBlock: config.space.S100,
+    },
+  },
+});
+
+export const Title = style({
+  display: '-webkit-box',
+  WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 2,
+  overflow: 'hidden',
+  overflowWrap: 'anywhere',
+});
+
 // The page scrolls as one under its header. The window ends at the keyboard
 // while it is open, and so does the page.
 export const Scroller = style({

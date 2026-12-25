@@ -81,3 +81,24 @@ export const ManyFind = style({
 });
 
 export const WideField = style({ padding: `${config.space.S200} 0` });
+
+/** The button of a menu grows with what is chosen, which may take two lines. */
+export const Opener = style({
+  selectors: {
+    // Before the height that Folds gives it.
+    '&&': {
+      height: 'auto',
+      minHeight: config.size.X300,
+      paddingBlock: config.space.S100,
+    },
+  },
+});
+
+export const Chosen = style({
+  display: '-webkit-box',
+  WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 2,
+  overflow: 'hidden',
+  overflowWrap: 'anywhere',
+  textAlign: 'start',
+});

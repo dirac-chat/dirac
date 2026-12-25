@@ -124,11 +124,11 @@ export function PhonePage({
             variant="Surface"
           >
             <Page>
-              <PageHeader outlined={false}>
+              <PageHeader outlined={false} className={css.Head}>
                 <Box grow="Yes" alignItems="Center" gap="200">
                   <Box grow="Yes">
                     <Dialog.Title asChild>
-                      <Text as="h2" size="H3" truncate>
+                      <Text as="h2" size="H3" className={css.Title}>
                         {title}
                       </Text>
                     </Dialog.Title>
