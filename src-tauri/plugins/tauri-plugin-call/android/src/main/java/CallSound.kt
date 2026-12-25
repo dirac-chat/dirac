@@ -128,7 +128,7 @@ internal class CallSound(
     this.call = call
     if (another) hold.begin(audio.mode)
     callMode()
-    apply()
+    if (another) look() else apply()
   }
 
   /** The user chose; whether the sound went there. */
