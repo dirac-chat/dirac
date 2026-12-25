@@ -186,6 +186,8 @@ try {
   const row = page.locator(`[data-room-id="${room}"]`);
   await row.waitFor(patience);
   await eventually(() => signedIn.every(({ userId }) => seen.get(userId)?.size === 2), patience);
+  // While the accounts catch up, their polls are answered at once.
+  await eventually(() => peak >= 4, patience);
   assert.equal(peak, 4, 'three accounts must share only four long-poll connections');
 
   // The SDK allows recently created rooms time for their initial state.
