@@ -438,7 +438,7 @@ test('release lint checks platform APIs used by the app and its plugins', (t) =>
   assert.match(settings, /def apiLint = .*fatal \+= "NewApi"/);
   assert.match(settings, /startsWith\(localPlugins\) && !script\.contains\(apiLint\)/);
   // Before the copies: Gradle configures the build again when a plugin's sources changed.
-  assert.match(settings, /providers\.of\(PluginSources\)[\s\S]*\.sync\(todir: destination\)/);
+  assert.match(settings, /providers\.of\(PluginSources\)[\s\S]*\.sync\(todir: destination, overwrite: true\)/);
 });
 
 test('MainActivity: seeds the first document and replays insets after navigation', (t) => {
