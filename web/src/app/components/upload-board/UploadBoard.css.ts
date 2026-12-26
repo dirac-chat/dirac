@@ -33,7 +33,9 @@ const UPLOAD_BOARD_WANTED = `max(${toRem(
 )}, calc(var(--room-timeline-height, 0px) * ${UPLOAD_BOARD_TIMELINE_SHARE}))`;
 // Above a keyboard, or above the cards of messages that wait, there can be less
 // room than the floor: then it ends with the timeline, and what is in it scrolls.
-const UPLOAD_BOARD_ROOM = `max(${toRem(160)}, var(--room-timeline-height, 100vh))`;
+const UPLOAD_BOARD_ROOM = `max(${toRem(160)}, calc(var(--room-timeline-height, 100vh) - ${
+  config.space.S200
+}))`;
 
 export const UploadBoard = style({
   maxWidth: toRem(400),
