@@ -998,10 +998,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       const state = editStateRef.current;
 
       const replaceEditorContent = (value: Descendant[]) => {
-        Transforms.select(editor, {
-          anchor: Editor.start(editor, []),
-          focus: Editor.end(editor, []),
-        });
+        // Into a plain line: words put into one of a list become part of the list.
+        resetEditor(editor);
         editor.insertFragment(value);
         moveCursor(editor);
       };
