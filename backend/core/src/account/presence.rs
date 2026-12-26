@@ -1519,18 +1519,17 @@ async fn send_admitted(
         None => request,
     }
     .bearer_auth(token);
-    let response = crate::util::send_logged(request)
-        .await
-        .map_err(|e| crate::error::from_reqwest(&e))?;
+    let failed = |e| {
+        http.unanswered(&gated, sent);
+        crate::error::from_reqwest(&e)
+    };
+    let response = crate::util::send_logged(request).await.map_err(failed)?;
     let status = response.status().as_u16();
     let retry_after = response
         .headers()
         .get("retry-after")
         .map(|value| value.as_bytes().to_vec());
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| crate::error::from_reqwest(&e))?;
+    let bytes = response.bytes().await.map_err(failed)?;
     let answer = if (200..300).contains(&status) {
         Ok(bytes.to_vec())
     } else {
@@ -1546,7 +1545,9 @@ async fn send_admitted(
         reads && matches!(status, 429 | 503)
             || status == 429 && matrix.is_some_and(|m| m.errcode == "M_LIMIT_EXCEEDED")
     });
-    if !of_presence {
+    if of_presence {
+        http.unanswered(&gated, sent);
+    } else {
         http.answered(&gated, sent, status, retry_after.as_deref(), &bytes);
     }
     answer

@@ -122,6 +122,7 @@ const SUITES = {
   'private-storage': { serve: 'dist' },
   'multi-account-send': {},
   'network-changed': {},
+  'refusing-burst': {},
   'typing-dialogs': {},
   'share-picker': {},
   'block-mentions': {},

@@ -265,28 +265,34 @@ const run = async (page) => {
       await banners(page);
       const from = proxy.log.length;
       proxy.faults = kind.faults;
-      // The sync request under way is answered: the refusals count from the
-      // first sync request refused.
+      // The refusals count from the first request refused, whichever that is:
+      // the others, the syncs too, wait for one at a time to be served. The
+      // sync request under way is still answered, half a minute later at the
+      // most, and brings what there is: then they count from there, for each
+      // of the two syncs by itself.
       const sync = new RegExp(SYNC);
-      await eventually(
-        () =>
-          proxy.log
-            .slice(from)
-            .some((entry) => entry.fault === kind.fault && sync.test(entry.path)),
-        PATIENCE
-      );
-      const first = Date.now();
-      await page.getByText(BUSY).waitFor({ timeout: 80_000 });
+      const counted = () => {
+        const log = proxy.log.slice(from);
+        const refused = log.find((entry) => entry.fault === kind.fault);
+        const served = log.filter((entry) => entry.status === 200 && sync.test(entry.path));
+        const start = refused && Date.parse(refused.at);
+        const ends = served.map((entry) => Date.parse(entry.at) + entry.ms);
+        return refused && { first: start, last: Math.max(start, ...ends) };
+      };
+      await eventually(counted, PATIENCE);
+      await page.getByText(BUSY).waitFor({ timeout: 110_000 });
+      const { first, last } = counted();
       const shownAfter = Date.now() - first;
-      await sleep(Math.max(0, 90_000 - (Date.now() - first)));
+      const shownAfterLast = Date.now() - last;
+      await sleep(Math.max(0, 90_000 - (Date.now() - last)));
       const during = await banners(page);
       proxy.faults = {};
       const back = Date.now();
       await page.getByText(BUSY).waitFor({ state: 'detached', timeout: 60_000 });
       const goneAfter = Date.now() - back;
       assert.ok(
-        shownAfter >= 58_000 && shownAfter <= 66_000,
-        `the line for ${kind.name} refusals showed ${shownAfter} ms after the first one`
+        shownAfter >= 58_000 && shownAfterLast <= 66_000,
+        `the line for ${kind.name} refusals showed ${shownAfter} ms after the first one, ${shownAfterLast} ms after the last sync served`
       );
       assert.equal(
         during.length,

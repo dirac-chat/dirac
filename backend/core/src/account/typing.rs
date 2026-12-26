@@ -112,7 +112,7 @@ impl OwnTyping {
         notices.typed().await;
         let from = Instant::now();
         let url = typing_url(room);
-        room.client().http_client().admitted("PUT", &url).await;
+        room.client().http_client().may_send("PUT", &url).await;
         if Instant::now().saturating_duration_since(from) >= STOP_AFTER {
             return Ok(());
         }

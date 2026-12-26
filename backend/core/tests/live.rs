@@ -92,6 +92,9 @@ mod offline;
 
 #[path = "live/bad_network.rs"]
 mod bad_network;
+
+#[path = "live/refusing.rs"]
+mod refusing;
 // Deleting an account on its homeserver.
 #[path = "live/deactivate.rs"]
 mod deactivate;

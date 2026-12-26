@@ -25,6 +25,13 @@
 //                          homeserver is down answers, with the CORS header
 //                          a browser needs to read it (without it, a
 //                          browser sees a failed connection)
+//   turnedAwayShare        the share answered 503 as by a proxy that takes no
+//                          requests for a homeserver that is busy: also the
+//                          browser's own question whether it may ask
+//                          (`OPTIONS`), and without the header a browser needs
+//                          to read it
+//   retryAfter             the seconds an `unavailableShare` or
+//                          `turnedAwayShare` asks to wait (none)
 //   resetShare             the share whose connection is cut
 //   unknownTokenShare      the share of requests with a token answered 401
 //   truncateShare          the share of answers (200 only) cut short to
@@ -147,10 +154,10 @@ export const faultProxy = async (
     const f = proxy.faults ?? {};
     const isRefresh = /\/_matrix\/client\/[^/]+\/refresh$/.test(path);
     const preflight = incoming.method === 'OPTIONS';
-    const matches =
-      !preflight &&
-      (!f.paths || new RegExp(f.paths).test(path)) &&
-      !(isRefresh && f.spareRefresh !== false);
+    const named =
+      (!f.paths || new RegExp(f.paths).test(path)) && !(isRefresh && f.spareRefresh !== false);
+    const matches = !preflight && named;
+    const asked = f.retryAfter ? { 'retry-after': String(f.retryAfter) } : {};
     const roll = (share) => matches && share > 0 && Math.random() < share;
 
     if (roll(f.delayShare ?? 1) && f.delayMs) {
@@ -179,11 +186,20 @@ export const faultProxy = async (
       json(outgoing, 403, { errcode: 'M_FORBIDDEN', error: 'You may not send this here' });
       return done(403, 'forbidden');
     }
+    if (named && f.turnedAwayShare > 0 && Math.random() < f.turnedAwayShare) {
+      if (!outgoing.headersSent) {
+        outgoing.writeHead(503, { 'content-type': 'text/plain', ...asked });
+        outgoing.end('no available server');
+      }
+      return done(503, 'turned-away');
+    }
     if (roll(f.unavailableShare)) {
       if (!outgoing.headersSent) {
         outgoing.writeHead(503, {
           'content-type': 'text/plain',
           'access-control-allow-origin': '*',
+          'access-control-expose-headers': 'retry-after',
+          ...asked,
         });
         outgoing.end('no available server');
       }
