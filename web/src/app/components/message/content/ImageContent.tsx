@@ -178,7 +178,8 @@ function PictureTile({
         return null;
       default:
         if (covered) return null;
-        if (!wait) return <AskButton label="View" icon={Icons.Photo} onClick={load} />;
+        if (!wait)
+          return <AskButton label="View" icon={Icons.Photo} onClick={load} framed={!hash} />;
         return <TileSpinner>{wait === 'again' && 'Trying again…'}</TileSpinner>;
     }
   };

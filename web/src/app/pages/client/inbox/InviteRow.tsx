@@ -69,6 +69,9 @@ export function InviteRow({
         <RoomAvatar
           roomId={roomId}
           src={stranger ? undefined : picture}
+          person={
+            room.isDirect ? { userId: senderId === NOBODY ? undefined : senderId, name } : undefined
+          }
           alt=""
           renderFallback={() => (
             <Text as="span" size="H6">

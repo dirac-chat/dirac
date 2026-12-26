@@ -4,6 +4,7 @@ import { BannerPicture } from '../../components/banner';
 import { useAvatarMedia } from '../../hooks/useAvatarMedia';
 import { usePictureHue } from '../../hooks/usePictureNameColor';
 import * as css from './card.css';
+import { usePicturesHeld } from '../../state/hooks/picturesHeld';
 
 /**
  * The top of the card: a strip in the person's colors, and their banner over
@@ -25,12 +26,13 @@ export function Strip({
   own: boolean;
   children: ReactNode;
 }) {
+  const held = usePicturesHeld();
   const { src } = useAvatarMedia(picture, { size: css.FACE, eager: true });
   const hue = usePictureHue(picture);
   // The colors of the last picture stay until those of the next are there.
   const last = useRef<{ src: string; hue: number | null }>(undefined);
   if (src && hue !== undefined) last.current = { src, hue };
-  if (!picture) last.current = undefined;
+  if (!picture || held) last.current = undefined;
   const face = last.current;
   // The strip keeps the height a banner gave it: nothing on the card moves
   // back when the banner is taken away.

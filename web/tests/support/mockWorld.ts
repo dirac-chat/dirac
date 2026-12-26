@@ -736,6 +736,8 @@ export type World = {
   accountData: Record<string, JsonValue>;
   devices: Device[];
   notifications: ListedNotification[];
+  /** What every room calls its levels, where a variation names them. */
+  roles?: JsonValue;
 };
 
 const POOL = { bytes: 48_000_000, budget: 256_000_000, items: 312 };
@@ -1009,7 +1011,9 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
     mock.keyed(
       'roomState',
       params,
-      makeState(now, params.roomId, roomOf(params.roomId))[params.type] ?? [],
+      (params.type === 'in.cinny.room.power_level_tags' && world.roles
+        ? [{ stateKey: '', eventId: '$roles', sender: ME, ts: now, content: world.roles }]
+        : makeState(now, params.roomId, roomOf(params.roomId))[params.type]) ?? [],
       account
     )
   );

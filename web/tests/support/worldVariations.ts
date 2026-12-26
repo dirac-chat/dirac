@@ -4,6 +4,7 @@
 
 import type { AccountSummary, Session } from '../../src/backend/protocol.gen';
 import type { BackendClaim } from '../../src/backend/webTransport.app';
+import { fillWithPictures } from './picturesWorld';
 import { MockBackend, backendError } from './mockBackend';
 import { ME, ROOMS, World, otherAccount } from './mockWorld';
 
@@ -31,12 +32,14 @@ const answerPath = (backend: MockBackend, path: string, answer: () => unknown) =
     handlers: Map<string, (params: { path: string }) => unknown>;
   };
   const before = handlers.get('raw.request')!;
-  handlers.set('raw.request', (params) =>
-    params.path.includes(path) ? answer() : before(params)
-  );
+  handlers.set('raw.request', (params) => (params.path.includes(path) ? answer() : before(params)));
 };
 
 export const WORLD_VARIATIONS = {
+  /** Everybody has a picture, and the talk has emoji of its own. */
+  pictures: (backend, world) => fillWithPictures(backend, world, answerPath),
+  /** The same with what was said before as well. */
+  picturesToo: (backend, world) => fillWithPictures(backend, world, answerPath, true),
   /** The backend does not answer yet. */
   starting: () => ({ claim: never }),
   /** Another tab keeps the backend. */
@@ -158,45 +161,53 @@ export const WORLD_VARIATIONS = {
   },
   /** Another session asks to be verified. */
   verificationAsked: (backend) => {
-    backend.value('verification', {}, {
-      flowId: 'flow-1',
-      incoming: true,
-      otherUserId: ME,
-      otherDeviceId: 'OTHERPHONE',
-      otherDeviceName: 'Dirac on Android',
-      phase: 'requested',
-      canScan: false,
-      cancelledHere: false,
-      keysMismatched: false,
-      deviceVerified: false,
-      crossed: false,
-      expired: false,
-    });
+    backend.value(
+      'verification',
+      {},
+      {
+        flowId: 'flow-1',
+        incoming: true,
+        otherUserId: ME,
+        otherDeviceId: 'OTHERPHONE',
+        otherDeviceName: 'Dirac on Android',
+        phase: 'requested',
+        canScan: false,
+        cancelledHere: false,
+        keysMismatched: false,
+        deviceVerified: false,
+        crossed: false,
+        expired: false,
+      }
+    );
   },
   /** The two sessions show their emoji. */
   verificationCompare: (backend) => {
-    backend.value('verification', {}, {
-      flowId: 'flow-1',
-      incoming: true,
-      otherUserId: ME,
-      otherDeviceId: 'OTHERPHONE',
-      otherDeviceName: 'Dirac on Android',
-      phase: 'compare',
-      canScan: false,
-      cancelledHere: false,
-      keysMismatched: false,
-      deviceVerified: false,
-      crossed: false,
-      expired: false,
-      emojis: [
-        ['🐶', 'Dog'],
-        ['🌳', 'Tree'],
-        ['🔑', 'Key'],
-        ['🎁', 'Gift'],
-        ['🚂', 'Train'],
-        ['📌', 'Pin'],
-        ['🍄', 'Mushroom'],
-      ].map(([symbol, description]) => ({ symbol, description })),
-    });
+    backend.value(
+      'verification',
+      {},
+      {
+        flowId: 'flow-1',
+        incoming: true,
+        otherUserId: ME,
+        otherDeviceId: 'OTHERPHONE',
+        otherDeviceName: 'Dirac on Android',
+        phase: 'compare',
+        canScan: false,
+        cancelledHere: false,
+        keysMismatched: false,
+        deviceVerified: false,
+        crossed: false,
+        expired: false,
+        emojis: [
+          ['🐶', 'Dog'],
+          ['🌳', 'Tree'],
+          ['🔑', 'Key'],
+          ['🎁', 'Gift'],
+          ['🚂', 'Train'],
+          ['📌', 'Pin'],
+          ['🍄', 'Mushroom'],
+        ].map(([symbol, description]) => ({ symbol, description })),
+      }
+    );
   },
 } satisfies Record<string, Variation>;

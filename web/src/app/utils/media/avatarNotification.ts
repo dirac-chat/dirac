@@ -1,6 +1,7 @@
 import { color } from 'folds';
 import { cssColorMXID } from '../../../util/colorMXID';
 import { nameInitials } from '../common';
+import { picturesHeldNow } from '../../state/hooks/picturesHeld';
 import type { MediaClient } from './mediaClient';
 import { avatarMxc } from './avatarSource';
 import { loadAvatarMedia } from './loadAvatarMedia';
@@ -68,14 +69,14 @@ export type NotificationPicture = {
  * The picture a notification about `id`, called `name`, shows: its avatar
  * `source`, fetched when this device does not hold it. A notification does
  * not wait long for that: it shows the initial until the picture is here,
- * and where there is none.
+ * and where there is none, or pictures wait for a press.
  */
 export const notificationPicture = async (
   mx: MediaClient | undefined,
   source: string | undefined,
   { id, name }: { id: string; name: string }
 ): Promise<NotificationPicture> => {
-  const mxc = mx && avatarMxc(mx, source);
+  const mxc = mx && !picturesHeldNow() ? avatarMxc(mx, source) : undefined;
   if (!mx || !mxc) return { picture: initialTile(id, name) };
   const picture = loadAvatarMedia(mx, mxc, { size: SIZE, animated: false, authentication: true })
     .then(pictureTile)

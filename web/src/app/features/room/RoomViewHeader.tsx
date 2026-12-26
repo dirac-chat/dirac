@@ -59,7 +59,7 @@ import { RoomSummary } from '../../../backend/protocol.gen';
 import { useCommand } from '../../../backend/hooks';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { useMediaUrl } from '../../hooks/useMediaClient';
-import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
+import { aliasOrRoomId, isCallRoom, roomAvatarMxc, chatPerson } from '../../state/rooms';
 import { callChatAtom } from '../../state/callEmbed';
 import { RoomCallButton } from '../call/RoomCallButton';
 import { useRooms } from '../../hooks/useRooms';
@@ -485,6 +485,7 @@ export function RoomViewHeader({
               <RoomAvatar
                 roomId={room.roomId}
                 src={avatarUrl}
+                person={chatPerson(room, direct)}
                 alt={name}
                 renderFallback={() => (
                   <RoomIcon

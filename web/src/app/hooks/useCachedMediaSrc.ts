@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useMediaClient } from './useMediaClient';
 import { useMediaAuthentication } from './useMediaAuthentication';
+import { askForPicture, usePictureHeld } from '../state/hooks/picturesHeld';
 import { PackImage } from '../plugins/custom-emoji/types';
 import { getRegisteredPackMedia, subscribePackMedia } from '../utils/media/packMediaRegistry';
 import { packSourceSize } from '../utils/media/packMediaSource';
@@ -20,7 +21,8 @@ export type UseCachedMediaSrcOptions = {
   /**
    * False for something sent to be looked at (a sticker, a picture in a text)
    * where that waits for a press, by `useRoomMediaAutoLoad`. Emoji and the
-   * pictures of packs are a part of the text or of the app, and never wait.
+   * pictures of packs are a part of the text or of the app, and wait only where
+   * all pictures do (`usePictureHeld`).
    */
   autoLoad?: boolean;
   mimeType?: string;
@@ -69,6 +71,8 @@ export const useCachedMediaSrc = (
   const [requested, setRequested] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const manual = requested === mxcUrl && !!mxcUrl;
+  // Nothing is loaded or shown then, also when this device has it.
+  const held = usePictureHeld(mxcUrl) && !manual;
   const animate = !reduced || !!opts?.previewAnimation || manual;
   const allowNetwork = opts?.autoLoad !== false || manual;
   const requestAnimation = !!opts?.previewAnimation && allowNetwork;
@@ -112,6 +116,11 @@ export const useCachedMediaSrc = (
     [key]
   );
   useEffect(() => {
+    if (held) {
+      release.current?.();
+      release.current = undefined;
+      return;
+    }
     if (!mxcUrl?.startsWith('mxc://')) return;
     release.current = demandPackResource(key, token.current, {
       mx,
@@ -147,22 +156,23 @@ export const useCachedMediaSrc = (
     visible,
     eager,
     attempt,
+    held,
   ]);
   const load = useCallback(() => {
+    if (held && mxcUrl) askForPicture(mxcUrl);
     setRequested(mxcUrl);
     setAttempt((value) => value + 1);
     retryPackResource(key);
-  }, [key, mxcUrl]);
+  }, [key, mxcUrl, held]);
   const onError = useCallback((src: string) => retryPackResource(key, src), [key]);
   // Visibility controls animation, not whether a ready static image can render.
-  const src =
+  const ready =
     snapshot.animated &&
     (!animate || (!visible && !eager) || (snapshot.oversized && !manual && !requestAnimation))
       ? snapshot.poster
       : snapshot.src ?? snapshot.poster;
-  useEffect(
-    () => retainPackUrls(key, token.current, [src, snapshot.poster]),
-    [key, src, snapshot.poster]
-  );
-  return { src, poster: snapshot.poster, error: snapshot.error && !src, ref, load, onError };
+  const src = held ? undefined : ready;
+  const poster = held ? undefined : snapshot.poster;
+  useEffect(() => retainPackUrls(key, token.current, [src, poster]), [key, src, poster]);
+  return { src, poster, error: !held && snapshot.error && !src, ref, load, onError };
 };

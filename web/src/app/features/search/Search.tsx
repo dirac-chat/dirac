@@ -51,7 +51,13 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { atomsOwnerKey, boundAtomsOwnerAtom } from '../../state/hooks/useBindAtoms';
-import { byActivity, roomAvatarMxc, roomToParentsOf, roomToUnreadOf } from '../../state/rooms';
+import {
+  byActivity,
+  roomAvatarMxc,
+  roomToParentsOf,
+  roomToUnreadOf,
+  chatPerson,
+} from '../../state/rooms';
 import { searchModalAtom } from '../../state/searchModal';
 import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
@@ -244,6 +250,7 @@ function RoomRow({ room, joined, unread, index, marked, highlight, onSelect }: R
             <RoomAvatar
               roomId={roomId}
               src={roomAvatarMxc(room, isDirect)}
+              person={chatPerson(room)}
               alt={name}
               renderFallback={() => (
                 <Text as="span" size="H6">

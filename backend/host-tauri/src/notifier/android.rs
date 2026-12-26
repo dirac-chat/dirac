@@ -42,7 +42,7 @@ impl Output for Android {
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let mut request = wire::post(shown, settings);
-            let mut pending = start_artwork(shown);
+            let mut pending = start_artwork(shown, settings);
             if let Some(pictures) = &mut pending {
                 for (kind, bytes) in artwork::before_post(pictures).await {
                     put_picture(&mut request, kind, &bytes);
@@ -230,7 +230,15 @@ fn put_picture(request: &mut Value, kind: artwork::Icon, bytes: &[u8]) {
     request[field] = json!(STANDARD.encode(bytes));
 }
 
-fn start_artwork(shown: &Shown) -> Option<mpsc::UnboundedReceiver<artwork::Picture>> {
+/// Fetches the pictures that a message's notification shows, unless the user
+/// wants none loaded: initials stand there then.
+fn start_artwork(
+    shown: &Shown,
+    settings: Settings,
+) -> Option<mpsc::UnboundedReceiver<artwork::Picture>> {
+    if !settings.pictures {
+        return None;
+    }
     static FETCHES: Semaphore = Semaphore::const_new(8);
     const FETCH_WAIT: Duration = Duration::from_secs(8);
     let Shown::Message {

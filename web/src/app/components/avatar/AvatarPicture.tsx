@@ -1,6 +1,8 @@
 import React, { ReactNode, useState } from 'react';
 import { AvatarFallback, AvatarImage, color } from 'folds';
 import { useAvatarMedia } from '../../hooks/useAvatarMedia';
+import { usePicturesHeld } from '../../state/hooks/picturesHeld';
+import { Initial } from './Initial';
 import colorMXID from '../../../util/colorMXID';
 
 type AvatarPictureProps = {
@@ -10,11 +12,23 @@ type AvatarPictureProps = {
   src?: string;
   alt?: string;
   renderFallback: () => ReactNode;
+  /** For a direct chat, who it is with: where no picture loads, they look the same everywhere. */
+  person?: { userId?: string; name?: string };
 };
 /** The picture of a person or a room inside an `Avatar`, or what stands in for it. */
-export function AvatarPicture({ id, className, src, alt, renderFallback }: AvatarPictureProps) {
+export function AvatarPicture({
+  id,
+  className,
+  src,
+  alt,
+  renderFallback,
+  person,
+}: AvatarPictureProps) {
+  const held = usePicturesHeld();
   const media = useAvatarMedia(src, { owner: id || undefined });
   const [drawn, setDrawn] = useState<string>();
+  // With nobody's picture there, a sign for "somebody" would tell no one apart.
+  const initialOf = held ? person?.name ?? (id.startsWith('@') ? alt : undefined) : undefined;
 
   if (!media.src) {
     return (
@@ -24,12 +38,12 @@ export function AvatarPicture({ id, className, src, alt, renderFallback }: Avata
         aria-hidden
         className={className}
         style={{
-          backgroundColor: colorMXID(id),
+          backgroundColor: colorMXID((held && person?.userId) || id),
           color: color.Surface.Container,
           textTransform: 'capitalize',
         }}
       >
-        {renderFallback()}
+        {initialOf ? <Initial name={initialOf.replace(/^@/, '')} /> : renderFallback()}
       </AvatarFallback>
     );
   }

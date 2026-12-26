@@ -9,7 +9,7 @@ import { useMediaUrl } from '../../hooks/useMediaClient';
 import { memberNameWithId, useMember } from '../../hooks/useMembers';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { useSetting, useTimeZone } from '../../state/preferences';
-import { roomAvatarMxc } from '../../state/rooms';
+import { roomAvatarMxc, chatPerson } from '../../state/rooms';
 import { BreakWord, OwnDirection } from '../../styles/Text.css';
 import { nameInitials } from '../../utils/common';
 import { timeDateAndTime } from '../../utils/time';
@@ -53,6 +53,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(
           <RoomAvatar
             roomId={roomId}
             src={mediaUrl(roomAvatarMxc(room, direct))}
+            person={chatPerson(room, direct)}
             alt={name}
             renderFallback={() => (
               <Text as="span" size="H2">

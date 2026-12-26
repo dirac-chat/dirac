@@ -63,6 +63,7 @@ import { useDoing } from './useDoing';
 import type { WayOut } from './useWaysOut';
 import * as css from './card.css';
 import { nameInWords } from '../../utils/nameInWords';
+import { PicturesAsked, usePicturesHeld } from '../../state/hooks/picturesHeld';
 
 /** What the lower half of the card asks or says in place of what it has. */
 type Asked =
@@ -205,6 +206,12 @@ export function PersonCard({
   const replaced = useReplacedPeople(roomId)?.includes(userId);
   const picture = person.avatarUrl;
   const presence = profileBadge(useUserPresence(userId));
+
+  // --- Its pictures: where none load by themselves, a press shows both until it closes.
+  const [shown, setShown] = useState(false);
+  const banner = bannerAllowed ? bannerOf(profile) : undefined;
+  const waits = usePicturesHeld() && !shown && (!!picture || banner !== undefined);
+  const show = () => setShown(true);
 
   // --- What it does.
   const [asked, setAsked] = useState<Asked>();
@@ -357,45 +364,52 @@ export function PersonCard({
 
   return (
     <div className={css.Card} onClickCapture={onlyMeant}>
-      <Strip
-        userId={userId}
-        picture={picture}
-        own={own}
-        banner={bannerAllowed ? bannerOf(profile) : undefined}
-      >
-        {own && summary && profile && maySetBanner(capabilities) && (
-          <BannerPlate own={summary} has={bannerOf(profile) !== undefined} />
-        )}
-        {!own && summary && accounts.length > 1 && <AccountPlate own={summary} />}
-        <MoreMenu
+      <PicturesAsked asked={shown}>
+        <Strip userId={userId} picture={picture} own={own} banner={waits ? undefined : banner}>
+          {/* On one's own card in place of what changes a banner nobody sees yet. */}
+          {waits && (
+            <button type="button" className={`${css.Plate} ${css.BannerPlate}`} onClick={show}>
+              <Icon size="50" src={Icons.Photo} />
+              <Text as="span" size="B300">
+                Show pictures
+              </Text>
+            </button>
+          )}
+          {!waits && own && summary && profile && maySetBanner(capabilities) && (
+            <BannerPlate own={summary} has={banner !== undefined} />
+          )}
+          {!own && summary && accounts.length > 1 && <AccountPlate own={summary} />}
+          <MoreMenu
+            name={name}
+            server={server}
+            roomName={roomName}
+            groups={menuOf({
+              own,
+              verifiable: vouch === 'unverified',
+              mediaHidden,
+              mentionsBlocked,
+              blocked,
+              standing,
+              rights,
+            })}
+            onChoose={choose}
+          />
+        </Strip>
+        <Who
+          userId={userId}
           name={name}
-          server={server}
-          roomName={roomName}
-          groups={menuOf({
-            own,
-            verifiable: vouch === 'unverified',
-            mediaHidden,
-            mentionsBlocked,
-            blocked,
-            standing,
-            rights,
-          })}
-          onChoose={choose}
+          picture={picture}
+          onShow={waits ? show : undefined}
+          presence={presence}
+          verified={!own && vouch === 'verified'}
+          nameId={nameId}
+          sameName={
+            member?.sameName && (
+              <SameName roomId={roomId} userId={userId} sameName={member.sameName} />
+            )
+          }
         />
-      </Strip>
-      <Who
-        userId={userId}
-        name={name}
-        picture={picture}
-        presence={presence}
-        verified={!own && vouch === 'verified'}
-        nameId={nameId}
-        sameName={
-          member?.sameName && (
-            <SameName roomId={roomId} userId={userId} sameName={member.sameName} />
-          )
-        }
-      />
+      </PicturesAsked>
       {question() ?? (
         <>
           <div className={css.Main}>

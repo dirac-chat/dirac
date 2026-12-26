@@ -433,9 +433,15 @@ settingChecks('Messages', 'settings=messages', 'host=desktop', [
 
 settingChecks('Media', 'settings=media', '', [
   [
-    'never load',
-    radio('autoLoad', 'Never'),
+    'never load in messages',
+    radio('autoLoad', 'Never in messages'),
     { mediaAutoLoad: 'never', mediaAutoLoadDecided: true },
+  ],
+  [
+    'never load, even for profiles',
+    radio('autoLoad', 'Never, even for profiles'),
+    // Earlier versions read the first alone.
+    { mediaAutoLoad: 'never', mediaAutoLoadProfiles: false, mediaAutoLoadDecided: true },
   ],
   ['thumbnails', flip('thumbnails'), { timelineImageThumbnails: false }],
   ['fill the frame', radio('fit', 'Fill the frame'), { shrinkTimelineImages: false }],
@@ -694,15 +700,33 @@ check(
 );
 
 check(
-  'what still loads by itself is said on every platform, before the note on Wi-Fi',
+  'each way of loading says what waits, and only Android has the one for Wi-Fi',
   async (view) => {
-    const said = 'Profile pictures, banners and custom emoji still load automatically.';
     for (const query of ['', 'app=android']) {
       const at = await open(view, { at: 'settings=media', query });
-      const words = await at.row('autoLoad').innerText();
-      assert.ok(words.includes(said), words);
-      const wifi = words.indexOf('“On Wi-Fi” uses');
-      assert.ok(query ? wifi > words.indexOf(said) : wifi === -1, words);
+      const ways = await at.row('autoLoad').getByRole('radio').allInnerTexts();
+      assert.deepEqual(
+        ways.map((text) => text.split('\n').filter(Boolean)),
+        [
+          ['Always'],
+          ...(query
+            ? [
+                [
+                  'On Wi-Fi',
+                  'If a network counts toward your data limit, tap each item to load it.',
+                ],
+              ]
+            : []),
+          [
+            'Never in messages',
+            'Tap or click a picture, video, sticker or link preview to load it. Custom emoji still show.',
+          ],
+          [
+            'Never, even for profiles',
+            'Also hides profile, room and space pictures and banners. Custom emoji appear as names.',
+          ],
+        ]
+      );
       await at.done();
     }
   },

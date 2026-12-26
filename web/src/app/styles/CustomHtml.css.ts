@@ -230,6 +230,27 @@ export const EmoticonImg = style([
   },
 ]);
 
+/** The name of a custom emoji whose picture is not loaded, in the line of the text. */
+export const EmojiName = style([
+  DefaultReset,
+  {
+    display: 'inline',
+    font: 'inherit',
+    fontSize: '0.94em',
+    color: 'inherit',
+    opacity: 0.72,
+    cursor: 'pointer',
+    // Several in a row stand apart.
+    marginInline: '0.15em',
+    overflowWrap: 'anywhere',
+    textAlign: 'start',
+    borderRadius: config.radii.R300,
+    selectors: {
+      '&:hover, &:focus-visible': { opacity: 1, textDecoration: 'underline' },
+    },
+  },
+]);
+
 export const InlinePicture = style([
   DefaultReset,
   apart(),

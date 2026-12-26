@@ -8,6 +8,7 @@ import { PackMedia } from '../PackMedia';
 import { reactionName } from './reactionName';
 import { NO_TEXT, reactionKind } from './reactionText';
 import * as css from './Reaction.css';
+import { usePictureHeld } from '../../state/hooks/picturesHeld';
 
 /** Both are told of an event, the first one first. */
 const both =
@@ -52,11 +53,13 @@ export const Reaction = as<'button', ReactionProps>(
       identity: reaction,
       disabled: !onInspect,
     });
-    const kind = reactionKind(reaction);
-    const words = kind === 'nothing' ? NO_TEXT : reaction;
+    const held = usePictureHeld(reaction);
+    const kind = held ? 'words' : reactionKind(reaction);
+    let words = kind === 'nothing' ? NO_TEXT : reaction;
+    if (held) words = `:${shortcode?.replace(/^:+|:+$/g, '') || 'emoji'}:`;
 
     let label: string | undefined;
-    if (kind === 'words') label = `“${nameInWords(reaction)}”, ${count}`;
+    if (kind === 'words') label = `“${nameInWords(words)}”, ${count}`;
     if (kind === 'nothing') label = `${NO_TEXT}, ${count}`;
 
     return (
@@ -76,7 +79,7 @@ export const Reaction = as<'button', ReactionProps>(
         {...props}
         ref={ref}
       >
-        {reaction.startsWith('mxc://') ? (
+        {reaction.startsWith('mxc://') && !held ? (
           <Text as="span" size="T400" className={css.Picture}>
             <PackMedia mxc={reaction} size={32} interactive={false} alt={shortcode || 'emoji'} />
           </Text>

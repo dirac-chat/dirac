@@ -1,9 +1,9 @@
 import React, { useMemo } from 'react';
-import { Box, toRem } from 'folds';
+import { Box, Icon, Icons, toRem } from 'folds';
 import { UseAsyncSearchOptions } from '../../../hooks/useAsyncSearch';
-import { useRelevantPacks } from '../../../hooks/usePacks';
+import { usePackNames, useRelevantPacks } from '../../../hooks/usePacks';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
-import { ImageUsage, PackImageReader } from '../../../plugins/custom-emoji';
+import { ImagePack, ImageUsage, PackImageReader } from '../../../plugins/custom-emoji';
 import type { IEmoji } from '../../../plugins/emoji';
 import { emojis } from '../../../plugins/emoji-catalog';
 import { getEmoticonSearchStr } from '../../../plugins/utils';
@@ -17,6 +17,7 @@ import {
   useSuggested,
   useTake,
 } from './suggestions';
+import { usePictureHeld, usePicturesHeld } from '../../../state/hooks/picturesHeld';
 
 export type EmoticonAutocompleteProps = Omit<SuggestionsProps, 'roomId'> & { roomId?: string };
 
@@ -28,6 +29,26 @@ const PICTURE = { width: toRem(24), height: toRem(24), objectFit: 'contain' } as
 
 const keyOf = (emoticon: Emoticon): string =>
   emoticon instanceof PackImageReader ? emoticon.url : emoticon.unicode;
+
+/**
+ * What tells apart, without their pictures, the packs' emoji that have a name
+ * together: the name of each one's pack.
+ */
+const packNamesOf = (
+  packs: ImagePack[],
+  names: (string | null)[]
+): Map<PackImageReader, string> => {
+  const all = packs.flatMap((pack, at) =>
+    pack.getImages(ImageUsage.Emoticon).map((image) => ({ image, name: names[at] }))
+  );
+  const times = new Map<string, number>();
+  all.forEach(({ image: { shortcode } }) => times.set(shortcode, (times.get(shortcode) ?? 0) + 1));
+  return new Map(
+    all.flatMap(({ image, name }) =>
+      name && (times.get(image.shortcode) ?? 0) > 1 ? [[image, name] as const] : []
+    )
+  );
+};
 
 /** Names each row for React. Two packs can have the same picture under the same name. */
 const rowKeys = (offered: Emoticon[]): string[] => {
@@ -41,7 +62,15 @@ const rowKeys = (offered: Emoticon[]): string[] => {
 };
 
 function EmoticonPicture({ emoticon }: { emoticon: Emoticon }) {
+  const held = usePictureHeld(keyOf(emoticon));
   if (emoticon instanceof PackImageReader) {
+    if (held) {
+      return (
+        <Box style={PICTURE} alignItems="Center" justifyContent="Center" shrink="No">
+          <Icon src={Icons.Smile} size="200" style={{ opacity: 0.5 }} />
+        </Box>
+      );
+    }
     return (
       <PackMedia
         interactive={false}
@@ -82,6 +111,9 @@ export function EmoticonAutocomplete(props: EmoticonAutocompleteProps) {
   const offered = (found ?? mostUsed).slice(0, MOST_OFFERED);
 
   const keys = rowKeys(offered);
+  const held = usePicturesHeld();
+  const names = usePackNames(packs);
+  const packNames = held ? packNamesOf(packs, names) : undefined;
 
   const takeEmoticon = (emoticon: Emoticon) =>
     take(createEmoticonElement(keyOf(emoticon), emoticon.shortcode));
@@ -98,6 +130,7 @@ export function EmoticonAutocomplete(props: EmoticonAutocompleteProps) {
           key={keys[index]}
           onTake={() => takeEmoticon(emoticon)}
           before={<EmoticonPicture emoticon={emoticon} />}
+          detail={emoticon instanceof PackImageReader ? packNames?.get(emoticon) : undefined}
         >
           :{emoticon.shortcode}:
         </Suggestion>

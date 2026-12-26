@@ -781,8 +781,11 @@ object DiracNotifications {
     val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it.notification) }
       ?: NotificationCompat.MessagingStyle(me)
     val senderPicture = NotificationArtwork.picture(request.optString("senderIcon"))
-    // Until the picture comes, what the sender's messages show already.
-    val earlier = style.messages.lastOrNull { it.person?.key == request.optString("sender") }
+    // Until the picture comes, what the sender's messages show already; an
+    // initial where the user wants no pictures.
+    val earlier = style.messages
+      .lastOrNull { it.person?.key == request.optString("sender") }
+      .takeIf { request.optBoolean("pictures", true) }
     val senderIcon = senderPicture
       ?: earlier?.person?.icon
       ?: NotificationArtwork.initial(context, account, senderName)

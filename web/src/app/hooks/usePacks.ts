@@ -4,6 +4,7 @@ import {
   useAccount,
   useSignIn,
   useStreamItems,
+  useStreamItemsByKey,
   useStreamItemsOfMany,
   useReplica,
 } from '../../backend/hooks';
@@ -121,6 +122,17 @@ export const useRelevantPacks = (usage: ImageUsage, roomId?: string): ImagePack[
 
     return packs.filter((pack) => pack.getImages(usage).length > 0);
   }, [account, userContent, emoteRooms, states, roomIds, globalRoomIds, localRoomIds, usage]);
+};
+
+/** What each pack is called: by its own name, else by its room's; null for a room not known. */
+export const usePackNames = (packs: ImagePack[]): (string | null)[] => {
+  const roomIds = packs.flatMap(({ address }) => address?.roomId ?? []);
+  const rooms = useStreamItemsByKey('rooms', {}, useAccount(), roomIds);
+  const names = new Map(rooms.map((room) => [room?.roomId, room?.name]));
+  return packs.map(({ meta, address }) => {
+    if (meta.name) return meta.name;
+    return address ? names.get(address.roomId) ?? null : 'Your Own Pack';
+  });
 };
 
 const packOfState = (

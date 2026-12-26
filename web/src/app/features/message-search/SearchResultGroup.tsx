@@ -52,7 +52,7 @@ import { UserAvatar } from '../../components/user-avatar';
 import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
 import { useMediaClient, useMediaUrl } from '../../hooks/useMediaClient';
 import { useRooms } from '../../hooks/useRooms';
-import { roomAvatarMxc, roomIdForAlias } from '../../state/rooms';
+import { roomAvatarMxc, roomIdForAlias, chatPerson } from '../../state/rooms';
 import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
 import {
   nameWithId,
@@ -84,6 +84,7 @@ import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { readPollStart } from '../../utils/pollContent';
 import { plainBodyOf } from '../../utils/room';
 import { MediaShownForProvider } from '../../hooks/useMediaShownFor';
+import { usePictureHeld } from '../../state/hooks/picturesHeld';
 
 const POLL_START_TYPES = ['m.poll.start', 'org.matrix.msc3381.poll.start'];
 
@@ -121,26 +122,32 @@ type DebugSelection = {
   openThreadRootId?: string;
 };
 
-function SearchResultReactions({ reactions }: { reactions: ReactionCount[] }) {
+/** A reaction's emoji, with its name beside a custom one. */
+function ReactionEmoji({ reaction }: { reaction: ReactionCount }) {
   const media = useMediaClient();
+  const held = usePictureHeld(reaction.key);
+  if (!reaction.key.startsWith('mxc://')) return <Text size="T200">{reaction.key}</Text>;
+  return (
+    <>
+      {!held && (
+        <img
+          src={media.mxcUrlToHttp(reaction.key) ?? undefined}
+          alt={reaction.shortcode ?? reaction.key}
+          style={{ width: 16, height: 16, objectFit: 'contain' }}
+        />
+      )}
+      <Text size="T200">{`:${reaction.shortcode ?? 'custom'}:`}</Text>
+    </>
+  );
+}
 
+function SearchResultReactions({ reactions }: { reactions: ReactionCount[] }) {
   return (
     <Box gap="100" wrap="Wrap" style={{ marginTop: config.space.S100 }}>
       {reactions.map((reaction) => (
         <Chip key={reaction.key} variant="Surface" radii="Pill">
           <Box alignItems="Center" gap="100">
-            {reaction.key.startsWith('mxc://') ? (
-              <img
-                src={media.mxcUrlToHttp(reaction.key) ?? undefined}
-                alt={reaction.shortcode ?? reaction.key}
-                style={{ width: 16, height: 16, objectFit: 'contain' }}
-              />
-            ) : (
-              <Text size="T200">{reaction.key}</Text>
-            )}
-            {reaction.key.startsWith('mxc://') && (
-              <Text size="T200">{`:${reaction.shortcode ?? 'custom'}:`}</Text>
-            )}
+            <ReactionEmoji reaction={reaction} />
             <Text size="T200">{reaction.count}</Text>
           </Box>
         </Chip>
@@ -531,6 +538,7 @@ function SearchResultGroupView({
             <RoomAvatar
               roomId={room.roomId}
               src={mediaUrl(roomAvatarMxc(room, direct), 96)}
+              person={chatPerson(room, direct)}
               alt={room.name}
               renderFallback={() => (
                 <RoomIcon

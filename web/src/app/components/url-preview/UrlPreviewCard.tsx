@@ -50,6 +50,7 @@ import {
   type UrlPreviewResponse,
 } from './previewCache';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
+import { AskButton } from '../message/content/MediaTile';
 import * as urlPreviewCss from './UrlPreview.css';
 import { hiddenUrlKey, revealedUrlKey } from '../../state/hiddenMedia';
 import { useMediaVisibility, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
@@ -1260,6 +1261,20 @@ function MediaAutoLoadGate({ video, onReveal }: { video?: boolean; onReveal: () 
   );
 }
 
+/** The same in the field a page's picture has at the side of its card. */
+function PictureFieldGate({ onReveal }: { onReveal: () => void }) {
+  const filtered = useContext(MediaGateFilteredContext);
+  return (
+    <div className={urlPreviewCss.PictureField} title={filtered ? FILTERED_MEDIA_TITLE : undefined}>
+      <AskButton
+        label={filtered ? 'Filtered' : 'View'}
+        icon={filtered ? Icons.EyeBlind : Icons.Photo}
+        onClick={onReveal}
+      />
+    </div>
+  );
+}
+
 function TwitterEmbed({
   url,
   prev,
@@ -2387,7 +2402,7 @@ export const UrlPreviewCard = as<
       withoutContainer: false,
       node: (
         <>
-          {mediaGated && imgUrl && !videoDocument && <MediaAutoLoadGate onReveal={revealMedia} />}
+          {mediaGated && imgUrl && !videoDocument && <PictureFieldGate onReveal={revealMedia} />}
           {!mediaGated && imgUrl && !videoDocument && (
             <AuthImg
               useAuthentication={useAuthentication}
