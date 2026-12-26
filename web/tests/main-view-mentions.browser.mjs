@@ -3,7 +3,7 @@
 // mention, one that comes while it is open, how far back it looks, the page
 // it is in a narrow window and on a phone, and what each of it asks for.
 import assert from 'node:assert/strict';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, keepsBusy, mainViewSuite } from './support/mainView.mjs';
 import { BesideList, lit } from './support/besideList.mjs';
 
 const ADA = '@ada:example.org';
@@ -17,33 +17,6 @@ const NEWEST = 'Trail note 260';
 /** The day before, at noon. */
 const NOON = Date.UTC(2031, 4, 13, 12);
 const NARROW = { viewport: { width: 760, height: 800 } };
-
-/**
- * Lets the page put off what React draws only when there is time, as one does
- * that is busy with what is typed: `window.busy(true)` until `busy(false)`.
- */
-const keepsBusy = ({ context }) =>
-  context.addInitScript(() => {
-    const Real = window.MessageChannel;
-    const later = [];
-    let busy = false;
-    window.busy = (now) => {
-      busy = now;
-      if (!busy) later.splice(0).forEach((post) => post());
-    };
-    // React asks for its next turn through one of these.
-    window.MessageChannel = class extends Real {
-      constructor() {
-        super();
-        const { port2 } = this;
-        const post = port2.postMessage.bind(port2);
-        port2.postMessage = (...args) => {
-          if (busy) later.push(() => post(...args));
-          else post(...args);
-        };
-      }
-    };
-  });
 
 await mainViewSuite((define) => {
   const check = (name, options, run) =>
@@ -534,6 +507,7 @@ await mainViewSuite((define) => {
       await page.evaluate(() => window.busy(true));
       await row.click();
       assert.match(page.url(), /%24note-255/);
+      await view.sees(view.message('Trail note 255'));
       await view.composer.click();
       await page.keyboard.type('On my way');
       await page.keyboard.press('Enter');

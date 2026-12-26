@@ -432,6 +432,33 @@ const playsSound = async (browser) => {
 };
 
 /**
+ * Lets the page put off what React draws only when there is time, as one does
+ * that is busy with what is typed: `window.busy(true)` until `busy(false)`.
+ */
+export const keepsBusy = ({ context }) =>
+  context.addInitScript(() => {
+    const Real = window.MessageChannel;
+    const later = [];
+    let busy = false;
+    window.busy = (now) => {
+      busy = now;
+      if (!busy) later.splice(0).forEach((post) => post());
+    };
+    // React asks for its next turn through one of these.
+    window.MessageChannel = class extends Real {
+      constructor() {
+        super();
+        const { port2 } = this;
+        const post = port2.postMessage.bind(port2);
+        port2.postMessage = (...args) => {
+          if (busy) later.push(() => post(...args));
+          else post(...args);
+        };
+      }
+    };
+  });
+
+/**
  * Runs a suite's checks one after another, each in a new app, and closes the
  * browser. The suite fails if one of them does, after the others ran too.
  * A check whose options name what it needs of Chromium (`chromium: 'a finger
