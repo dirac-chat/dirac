@@ -2876,6 +2876,67 @@ mod tests {
         f.end().await;
     }
 
+    /// What a room held before the join is read while a sync that lags
+    /// behind the join puts it in doubt: it is handed on once the homeserver
+    /// said joined.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_doubt_during_the_read_after_a_join_only_holds_it_up() {
+        let (page, question) = (Arc::new(Gate::default()), Arc::new(Gate::default()));
+        let (held_page, held_question) = (page.clone(), question.clone());
+        let f = account_with(
+            &[HALL],
+            move |_| {
+                held_question.hold();
+                joined(HALL, "$j")
+            },
+            |_| listing(&[HALL]),
+            move |received| {
+                if !received.path.ends_with("/rooms/!hall:example.org/messages")
+                    && !received
+                        .path
+                        .ends_with("/rooms/%21hall%3Aexample.org/messages")
+                {
+                    return None;
+                }
+                held_page.hold();
+                let now = u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().0);
+                Some((
+                    200,
+                    json!({ "start": "t", "chunk": [
+                        { "type": "m.room.member", "state_key": ME, "sender": ME,
+                            "event_id": "$j", "origin_server_ts": now,
+                            "content": { "membership": "join" } },
+                        { "type": "m.rtc.notification", "sender": "@frank:example.org",
+                            "event_id": "$ring", "origin_server_ts": now,
+                            "content": { "m.relates_to": { "event_id": "$call" } } },
+                    ] }),
+                ))
+            },
+        )
+        .await;
+        // Handing the ring on begins with a look at the call it names.
+        let handed = || {
+            let log = f.log.lock().unwrap();
+            log.iter()
+                .any(|line| line.contains("/event/") && line.contains("call"))
+        };
+        f.active.read_after_join(
+            &RoomId::parse(HALL).unwrap(),
+            crate::account::joined::Join::Found { witnessed: false },
+        );
+        page.reached().await;
+        f.sync(HALL, invitation()).await;
+        question.reached().await;
+        page.open();
+        sleep(Duration::from_millis(500)).await;
+        assert!(f.room(HALL).membership_doubt().is_some());
+        assert!(!handed(), "not while the room is in doubt");
+        question.open();
+        until("the ring to be handed on", handed).await;
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        f.end().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_real_invitation_in_doubt_is_recorded() {
         let f = account_in(&[HALL], |_| invited(HALL), |_| listing(&[])).await;
