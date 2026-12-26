@@ -13,6 +13,7 @@ import type { BackendError, CommandName } from '../../src/backend/client';
 import type {
   AccountPhase,
   Commands,
+  DroppedSend,
   ErrorCode,
   EventItem,
   EventSummary,
@@ -351,6 +352,9 @@ export class World {
 
   /** Whether what loading more brings waits for `bringLoaded`. */
   private loadedLate = false;
+
+  /** Whether edits are taken to go out later (`queueEdits`). */
+  private editsQueued = false;
 
   /** Changes of memberships that are not told yet (`lateMembers`). */
   private untold?: (() => void)[];
@@ -1283,6 +1287,7 @@ export class World {
     });
 
     this.on('timeline.edit', ({ roomId, itemId, content }) => {
+      if (this.editsQueued) return {};
       const event = this.find(roomId, itemId);
       const before = event.body.t === 'message' ? [event.body.content] : [];
       this.patch(roomId, itemId, {
@@ -2092,6 +2097,12 @@ export class World {
     session?.set({ ...session.get()!, roomListLoaded });
   }
 
+  /** What the account did and the homeserver did not take (`Session.dropped`). */
+  setDropped(dropped: DroppedSend[]) {
+    const session = this.backend.fixture('session', {});
+    session?.set({ ...session.get()!, dropped });
+  }
+
   /** Adds many rooms at once. */
   addRooms(rooms: SummaryFields[]) {
     rooms.forEach((summary) => this.add({ summary }));
@@ -2290,6 +2301,11 @@ export class World {
     if (how === 'told') this.otherRooms.resume();
     if (how === 'lost') this.otherRooms.end({ code: 'internal', message: 'Not now' });
     if (how === 'cleared') this.otherRooms.end({ code: 'cancelled', message: 'Starting again' });
+  }
+
+  /** Edits are taken, but go out later: their messages do not show them yet. */
+  queueEdits() {
+    this.editsQueued = true;
   }
 
   /** Keeps the answers to a command back until `release`. */
@@ -2531,6 +2547,7 @@ export type WorldControl = Pick<
   | 'setRoomsLag'
   | 'setComing'
   | 'setRoomListLoaded'
+  | 'setDropped'
   | 'fail'
   | 'setPresence'
   | 'setAccountData'
@@ -2549,6 +2566,7 @@ export type WorldControl = Pick<
   | 'holdTimelines'
   | 'releaseTimelines'
   | 'lateLoaded'
+  | 'queueEdits'
   | 'bringLoaded'
   | 'releaseRoom'
   | 'refuse'
@@ -2622,6 +2640,7 @@ export const controlOf = (world: World): WorldControl => ({
   setListLags: world.setListLags.bind(world),
   setRoomsLag: world.setRoomsLag.bind(world),
   setComing: world.setComing.bind(world),
+  setDropped: world.setDropped.bind(world),
   setRoomListLoaded: world.setRoomListLoaded.bind(world),
   fail: world.fail.bind(world),
   setPresence: world.setPresence.bind(world),
@@ -2640,6 +2659,7 @@ export const controlOf = (world: World): WorldControl => ({
   holdRoom: world.holdRoom.bind(world),
   holdTimelines: world.holdTimelines.bind(world),
   releaseTimelines: world.releaseTimelines.bind(world),
+  queueEdits: world.queueEdits.bind(world),
   lateLoaded: world.lateLoaded.bind(world),
   bringLoaded: world.bringLoaded.bind(world),
   releaseRoom: world.releaseRoom.bind(world),

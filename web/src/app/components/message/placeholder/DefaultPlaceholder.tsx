@@ -1,38 +1,36 @@
-import React, { CSSProperties, useMemo } from 'react';
-import { Avatar, Box, ContainerColor, as, color, toRem } from 'folds';
-import { randomNumberBetween } from '../../../utils/common';
-import { LinePlaceholder } from './LinePlaceholder';
+import React from 'react';
+import classNames from 'classnames';
+import { ContainerColor as Role, as, toRem } from 'folds';
+import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { ModernLayout } from '../layout';
+import { LinePlaceholder } from './LinePlaceholder';
+import { Widths, useLineWidths } from './lineWidth';
+import * as css from './LinePlaceholder.css';
 
-const contentMargin: CSSProperties = { marginTop: toRem(3) };
+const NAME: Widths = [40, 100];
+const WORDS: Widths = [80, 200];
+const LINES = [NAME, WORDS, WORDS] as const;
 
-export const DefaultPlaceholder = as<'div', { variant?: ContainerColor }>(
-  ({ variant, ...props }, ref) => {
-    const nameSize = useMemo(() => randomNumberBetween(40, 100), []);
-    const msgSize = useMemo(() => randomNumberBetween(80, 200), []);
-    const msg2Size = useMemo(() => randomNumberBetween(80, 200), []);
-
+/** The place of a message in the modern layout. */
+export const DefaultPlaceholder = as<'div', { variant?: Role }>(
+  ({ variant = 'SurfaceVariant', ...props }, ref) => {
+    const [name, first, second] = useLineWidths(LINES);
     return (
       <ModernLayout
         {...props}
         ref={ref}
-        before={
-          <Avatar
-            style={{ backgroundColor: color[variant ?? 'SurfaceVariant'].Container }}
-            size="300"
-          />
-        }
+        before={<span className={classNames(ContainerColor({ variant }), css.Picture)} />}
       >
-        <Box style={contentMargin} grow="Yes" direction="Column" gap="200">
-          <Box grow="Yes" gap="200" alignItems="Center" justifyContent="SpaceBetween">
-            <LinePlaceholder variant={variant} style={{ maxWidth: toRem(nameSize) }} />
+        <div className={css.Lines}>
+          <div className={css.Head}>
+            <LinePlaceholder variant={variant} style={{ maxWidth: name }} />
             <LinePlaceholder variant={variant} style={{ maxWidth: toRem(50) }} />
-          </Box>
-          <Box grow="Yes" gap="200" wrap="Wrap">
-            <LinePlaceholder variant={variant} style={{ maxWidth: toRem(msgSize) }} />
-            <LinePlaceholder variant={variant} style={{ maxWidth: toRem(msg2Size) }} />
-          </Box>
-        </Box>
+          </div>
+          <div className={css.Beside}>
+            <LinePlaceholder variant={variant} style={{ maxWidth: first }} />
+            <LinePlaceholder variant={variant} style={{ maxWidth: second }} />
+          </div>
+        </div>
       </ModernLayout>
     );
   }

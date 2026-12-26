@@ -45,8 +45,8 @@ function Anchor({ to, tell }: { to: RefObject<HTMLElement | null>; tell: Tell })
 }
 
 /**
- * The hint of the button that `to` holds, for a pointer that hovers and none
- * else. It stands beside the button: that stays when a finger takes over.
+ * The hint of the button that `to` holds. It stands beside the button: that
+ * stays when a finger takes over.
  */
 function Hint({
   to,
@@ -56,9 +56,6 @@ function Hint({
   roomId: string;
   group: ReactionGroup;
 }) {
-  const hovers = useMediaQuery(HOVER_POINTER);
-  const input = usePointerInput();
-  if (!hovers || input === 'touch') return null;
   return (
     <TooltipProvider position="Top" tooltip={<WhoReacted {...who} />}>
       {(tell) => <Anchor to={to} tell={tell} />}
@@ -69,9 +66,20 @@ function Hint({
 type OneReactionProps = Pick<
   ReactionsProps,
   'roomId' | 'item' | 'canSendReaction' | 'onReactionToggle'
-> & { group: ReactionGroup };
+> & {
+  group: ReactionGroup;
+  /** Whether a hint tells who gave it. */
+  hinted: boolean;
+};
 
-function OneReaction({ roomId, item, group, canSendReaction, onReactionToggle }: OneReactionProps) {
+function OneReaction({
+  roomId,
+  item,
+  group,
+  hinted,
+  canSendReaction,
+  onReactionToggle,
+}: OneReactionProps) {
   const { key, shortcode, senders } = group;
   const account = useAccount();
   const setViewer = useSetAtom(useMessageViewerAtom());
@@ -97,7 +105,7 @@ function OneReaction({ roomId, item, group, canSendReaction, onReactionToggle }:
           inspect();
         }}
       />
-      <Hint to={button} roomId={roomId} group={group} />
+      {hinted && <Hint to={button} roomId={roomId} group={group} />}
     </>
   );
 }
@@ -108,6 +116,9 @@ export const Reactions = as<'div', ReactionsProps>(
     { as: Element = 'div', roomId, item, canSendReaction, onReactionToggle, className, ...props },
     ref
   ) => {
+    // For a pointer that hovers and none else; asked once for all of them.
+    const hovers = useMediaQuery(HOVER_POINTER);
+    const touches = usePointerInput() === 'touch';
     const groups = shownReactions(item.reactions);
     if (groups.length === 0) return null;
     return (
@@ -118,6 +129,7 @@ export const Reactions = as<'div', ReactionsProps>(
             roomId={roomId}
             item={item}
             group={group}
+            hinted={hovers && !touches}
             canSendReaction={canSendReaction}
             onReactionToggle={onReactionToggle}
           />

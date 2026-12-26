@@ -209,6 +209,50 @@ mainViewSuite((check) => {
     assert.deepEqual(await stored(view), []);
   });
 
+  check('one that is taken to go out later is over', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await view.world('queueEdits');
+    const saved = async (count) => eventually(async () => (await edits(view)).length, count);
+    await startEdit(view, PIER, ' at two');
+    await page.keyboard.press('Enter');
+    await saved(1);
+    await go(view, 'Trail Notes');
+    await go(view, 'Harbor Plans');
+    await view.sees(view.message(PIER));
+    await page.waitForTimeout(300);
+    assert.equal(await editorOf(view).count(), 0);
+    assert.deepEqual(await stored(view), []);
+
+    // What is written after that is an edit of its own.
+    await startEdit(view, PIER, ' at two');
+    await view.button('Formatting').first().click();
+    await view.button('Block Quote').waitFor();
+    await page.getByText('Save', { exact: true }).click();
+    await saved(2);
+    await view.button('Block Quote').click();
+    await go(view, 'Trail Notes');
+    await go(view, 'Harbor Plans');
+    const quote = editorOf(view).locator('blockquote');
+    await quote.waitFor();
+    assert.equal((await quote.innerText()).trim(), `${PIER} at two`);
+    assert.equal((await editorOf(view).innerText()).trim(), `${PIER} at two`);
+    await enter(view);
+    await page.keyboard.press('Escape');
+    await editorOf(view).waitFor({ state: 'detached' });
+
+    await startEdit(view, PIER, ' at two');
+    await page.keyboard.press('Enter');
+    await saved(3);
+    // Asked for is not answered yet: without an answer the edit would be kept.
+    await page.waitForTimeout(300);
+    await page.reload();
+    await opened(view, 'Harbor Plans');
+    await view.sees(view.message(PIER));
+    await page.waitForTimeout(300);
+    assert.equal(await editorOf(view).count(), 0);
+  });
+
   check('it is there after a reload, once', { at }, async (view) => {
     const { page } = view;
     await opened(view, 'Harbor Plans');

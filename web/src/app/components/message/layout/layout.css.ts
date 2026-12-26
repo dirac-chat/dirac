@@ -1,210 +1,131 @@
 import { createVar, globalStyle, keyframes, style, styleVariants } from '@vanilla-extract/css';
-import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
+import { recipe } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config, toRem } from 'folds';
 import { diracColor } from '../../../../colors.css';
 
-const StickySection = style({
-  position: 'sticky',
-  top: config.space.S100,
-});
+// --- One entry of a timeline
 
-const SpacingVar = createVar();
-const SpacingVariant = styleVariants({
-  '0': {
-    vars: {
-      [SpacingVar]: config.space.S0,
-    },
-  },
-  '100': {
-    vars: {
-      [SpacingVar]: config.space.S100,
-    },
-  },
-  '200': {
-    vars: {
-      [SpacingVar]: config.space.S200,
-    },
-  },
-  '300': {
-    vars: {
-      [SpacingVar]: config.space.S300,
-    },
-  },
-  '400': {
-    vars: {
-      [SpacingVar]: config.space.S400,
-    },
-  },
-  '500': {
-    vars: {
-      [SpacingVar]: config.space.S500,
-    },
-  },
-});
-
-const highlightAnime = keyframes({
-  '0%': {
-    backgroundColor: color.Primary.Container,
-  },
-  '25%': {
-    backgroundColor: color.Primary.ContainerActive,
-  },
-  '50%': {
-    backgroundColor: color.Primary.Container,
-  },
-  '75%': {
-    backgroundColor: color.Primary.ContainerActive,
-  },
-  '100%': {
-    backgroundColor: color.Primary.Container,
-  },
-});
-const HighlightVariant = styleVariants({
-  true: {
-    animation: `${highlightAnime} 2000ms ease-in-out`,
-    animationIterationCount: 'infinite',
-  },
-});
-
-const SelectedVariant = styleVariants({
-  true: {
-    backgroundColor: color.Surface.ContainerActive,
-  },
-});
-
-const MentionVariant = styleVariants({
-  true: {
-    backgroundColor: diracColor.MentionSurface,
-    borderLeft: `3px solid ${diracColor.MentionBar}`,
-  },
-});
-
-const AutoCollapse = style({
-  selectors: {
-    [`&+&`]: {
-      marginTop: 0,
-    },
-  },
-});
-
-export const MessageBase = recipe({
-  base: [
-    DefaultReset,
-    {
-      marginTop: SpacingVar,
-      padding: `${config.space.S100} ${config.space.S200} ${config.space.S100} ${config.space.S400}`,
-      borderRadius: `0 ${config.radii.R400} ${config.radii.R400} 0`,
-    },
-  ],
-  variants: {
-    space: SpacingVariant,
-    collapse: {
-      true: {
-        marginTop: 0,
-      },
-    },
-    autoCollapse: {
-      true: AutoCollapse,
-    },
-    highlight: HighlightVariant,
-    selected: SelectedVariant,
-    mention: MentionVariant,
-  },
-  defaultVariants: {
-    space: '400',
-  },
-});
-
-export type MessageBaseVariants = RecipeVariants<typeof MessageBase>;
-
-export const CompactHeader = style([
-  DefaultReset,
-  StickySection,
+const space = createVar();
+/** The room above an entry. */
+export const Space = styleVariants(
   {
-    maxWidth: toRem(170),
-    width: '100%',
+    '0': config.space.S0,
+    '100': config.space.S100,
+    '200': config.space.S200,
+    '300': config.space.S300,
+    '400': config.space.S400,
+    '500': config.space.S500,
+  },
+  (size) => ({ vars: { [space]: size } })
+);
+
+export const Entry = style([
+  DefaultReset,
+  {
+    position: 'relative',
+    marginTop: space,
+    padding: `${config.space.S100} ${config.space.S200} ${config.space.S100} ${config.space.S400}`,
+    borderRadius: `0 ${config.radii.R400} ${config.radii.R400} 0`,
   },
 ]);
 
-export const AvatarBase = style({
-  paddingTop: toRem(4),
-  transition: 'transform 200ms cubic-bezier(0, 0.8, 0.67, 0.97)',
-  display: 'flex',
-  alignSelf: 'start',
-  userSelect: 'none',
-  WebkitUserSelect: 'none',
+/** Stands close to another such entry right before it. */
+export const AutoCollapse = style({
+  selectors: { '& + &': { marginTop: 0 } },
+});
+export const Collapsed = style({ marginTop: 0 });
 
-  selectors: {
-    '&:hover': {
-      transform: `translateY(${toRem(-2)})`,
-    },
-  },
+// The marks of an entry. Of several at once the later one covers the others.
+export const Mentioned = style({
+  backgroundColor: diracColor.MentionSurface,
+  borderLeft: `${toRem(3)} solid ${diracColor.MentionBar}`,
+});
+export const Selected = style({ backgroundColor: color.Surface.ContainerActive });
+// The live suites look for the mark by the names of its animation and class.
+const highlightPulse = keyframes({
+  '0%, 100%': { backgroundColor: color.Primary.Container },
+  '50%': { backgroundColor: color.Primary.ContainerActive },
+});
+export const Highlighted = style(
+  { animation: `${highlightPulse} 1s ease-in-out infinite` },
+  'highlight_true'
+);
+
+// --- Its columns
+
+export const Content = style({
+  display: 'flex',
+  flexDirection: 'column',
+  flexGrow: 1,
+  minWidth: 0,
 });
 
-export const ModernBefore = style({
-  minWidth: toRem(36),
+export const Modern = style([DefaultReset, { display: 'flex', gap: config.space.S300 }]);
+export const ModernBefore = style({ display: 'flex', flexShrink: 0, minWidth: toRem(36) });
+
+export const Compact = style([DefaultReset, { display: 'flex', gap: config.space.S200 }]);
+export const CompactBefore = style({
+  flexShrink: 0,
+  display: 'flex',
+  justifyContent: 'space-between',
+  gap: config.space.S300,
+  width: toRem(170),
+});
+
+// --- What stands in them
+
+/** Around a picture of 36 px, which begins 4 px below the top: the hats of Christmas count on both. */
+export const AvatarBase = style({
+  display: 'flex',
+  alignSelf: 'flex-start',
+  paddingTop: toRem(4),
+  // No part of what is selected over several messages.
+  userSelect: 'none',
+  WebkitUserSelect: 'none',
+  transition: 'transform 200ms cubic-bezier(0, 0.8, 0.67, 0.97)',
+  selectors: { '&:hover': { transform: `translateY(${toRem(-2)})` } },
 });
 
 export const Username = style({
+  minWidth: 0,
   overflow: 'hidden',
   whiteSpace: 'nowrap',
   textOverflow: 'ellipsis',
   selectors: {
-    'button&': {
-      cursor: 'pointer',
-    },
-    'button&:hover, button&:focus-visible': {
-      textDecoration: 'underline',
-    },
+    'button&': { cursor: 'pointer' },
+    'button&:is(:hover, :focus-visible)': { textDecoration: 'underline' },
   },
 });
+export const UsernameBold = style({ fontWeight: 550 });
 
-export const UsernameBold = style({
-  fontWeight: 550,
+export const Words = recipe({
+  base: {
+    // Each line runs, and stands, as its first strong letter says.
+    unicodeBidi: 'plaintext',
+    textAlign: 'start',
+    wordBreak: 'break-word',
+  },
+  variants: {
+    preWrap: { true: { whiteSpace: 'pre-wrap' } },
+    jumboEmoji: { true: { fontSize: '1.504em', lineHeight: '1.4962em' } },
+    emote: { true: { color: color.Success.Main, fontStyle: 'italic' } },
+  },
 });
+const words = Words.classNames.base;
 
-const messageText = style({ wordBreak: 'break-word' });
-// Each line and each block runs, and stands, the way its own first letter does.
-// Code always runs from the left.
 globalStyle(
-  `${messageText}, ${messageText} :is(p, div, li, blockquote, td, th, caption, summary, h3, h4, h5, h6):not(pre *)`,
+  `${words} :is(p, div, li, blockquote, td, th, caption, summary, h3, h4, h5, h6):not(pre *)`,
   { unicodeBidi: 'plaintext' }
 );
-// What sets the direction of its text ends with a link or a name.
-globalStyle(`${messageText} a[data-apart]`, { unicodeBidi: 'isolate' });
-// Small letters within small letters stay as large as those.
-globalStyle(`${messageText} ${':is(sup, sub) '.repeat(3).trim()}`, {
-  fontSize: 'inherit',
-  verticalAlign: 'baseline',
-});
-// Other clients write bold as `b` or `strong`: both show the same in a message.
-// The name before an emote's words is Dirac's own, and less heavy.
-globalStyle(`${messageText} b:not([data-emote-name])`, {
+globalStyle(`${words} [data-apart]`, { unicodeBidi: 'isolate' });
+// They run with their sentence: only a name goes its own way.
+globalStyle(`${words} :is(b:not([data-emote-name]), strong)`, {
   fontWeight: 'bolder',
   unicodeBidi: 'normal',
 });
-
-export const MessageTextBody = recipe({
-  base: [messageText],
-  variants: {
-    preWrap: {
-      true: {
-        whiteSpace: 'pre-wrap',
-      },
-    },
-    jumboEmoji: {
-      true: {
-        fontSize: '1.504em',
-        lineHeight: '1.4962em',
-      },
-    },
-    emote: {
-      true: {
-        color: color.Success.Main,
-        fontStyle: 'italic',
-      },
-    },
-  },
+// From the third level on, raised and lowered letters stay as they are: they
+// would shrink to nothing, and pull the row apart.
+globalStyle(`${words} ${':is(sup, sub) '.repeat(3).trim()}`, {
+  fontSize: 'inherit',
+  verticalAlign: 'baseline',
 });
-
-export type MessageTextBodyVariants = RecipeVariants<typeof MessageTextBody>;

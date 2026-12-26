@@ -1,218 +1,218 @@
 import { globalStyle, keyframes, style } from '@vanilla-extract/css';
-import { DefaultReset, FocusOutline, color, config, toRem } from 'folds';
+import { DefaultReset, color, config, toRem } from 'folds';
 
-// Gate for the hover-revealed message toolbar: desktop viewport with a real
-// (non-touch) pointer that supports hover, as the main one or beside a touch
-// screen. The CSS reveal rules and the mount check in Message.tsx share this
-// breakpoint.
-export const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
+/** A device with something that hovers, and room for what shows then. */
+const HOVERS =
   '(min-width: 751px) and (hover: hover) and (pointer: fine), (min-width: 751px) and (any-hover: hover) and (any-pointer: fine)';
+const TOUCH_ONLY = '(hover: none) and (pointer: coarse)';
 
-export const MessageBase = style({
-  position: 'relative',
-  // Sideways movement is the app's (a swipe answers the message, or goes back
-  // to the chat list); scrolling stays the browser's.
+// --- The row
+
+export const Row = style({
+  // Sideways belongs to the app (`SwipeReply`).
   touchAction: 'pan-y pinch-zoom',
+  // A finger that rests opens the menu, and selects nothing.
   '@media': {
-    // Touch devices only: native text selection on the bubble fights long-press
-    // (you fall into a sticky selection mode that has to be dismissed before the
-    // UI responds again). Suppress selection + the long-press callout so a press
-    // reliably opens the message menu instead. Snippet copying moves to the
-    // menu's "Select Text" item, which opens the body in a selectable box.
-    // Links / usernames / avatars still take their taps — this only affects
-    // text selection, not click/pointer handlers. Pointer-fine devices (desktop,
-    // hybrids with a mouse) keep normal drag-to-select, and so does a trackpad
-    // beside a touch screen, while it is what the user points with.
-    '(hover: none) and (pointer: coarse)': {
-      userSelect: 'none',
-      WebkitUserSelect: 'none',
-      WebkitTouchCallout: 'none',
-      selectors: {
-        ':root[data-pointer=mouse] &': {
-          userSelect: 'text',
-          WebkitUserSelect: 'text',
-        },
-      },
-    },
+    [TOUCH_ONLY]: { userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none' },
   },
 });
-globalStyle(`${MessageBase} a`, {
-  '@media': { '(hover: none) and (pointer: coarse)': { WebkitTouchCallout: 'none' } },
+globalStyle(`${Row} a`, {
+  '@media': { [TOUCH_ONLY]: { WebkitTouchCallout: 'none' } },
 });
-// Signal the first CSS hover even if layout changes under a stationary pointer
-// and no pointerenter reaches React. The invisible pseudo-element lets the
-// message's own highlight animation run independently.
-export const MessageToolbarHover = keyframes({
-  from: { opacity: 0 },
-  to: { opacity: 0 },
-});
-export const MessageToolbarPending = style({
+globalStyle(`:root[data-pointer='mouse'] ${Row}`, {
   '@media': {
-    [MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY]: {
+    [TOUCH_ONLY]: { userSelect: 'text', WebkitUserSelect: 'text', WebkitTouchCallout: 'default' },
+  },
+});
+
+/** The pointer is on the row: seen by the style sheet alone, which draws nothing again. */
+const pointedAt = `${Row}:hover`;
+/** The keyboard has its focus in the row; after a click it has not. */
+const keyboardIn = `${Row}[data-keyboard-focus='true']`;
+
+/**
+ * Starts as the pointer comes to be on the row, also where the row came under
+ * a pointer that rests: no event of the pointer tells of that.
+ */
+export const PointerCame = keyframes({ to: { visibility: 'inherit' } });
+export const PointerSense = style({
+  '@media': {
+    [HOVERS]: {
       selectors: {
-        '&:hover::after': {
-          content: '""',
+        [`${pointedAt} > &::before`]: {
+          content: '',
           position: 'absolute',
           pointerEvents: 'none',
-          animation: `${MessageToolbarHover} 1ms`,
+          animation: `${PointerCame} 1ms`,
         },
       },
     },
   },
 });
 
-export const MessageOptionsBase = style([
-  DefaultReset,
+// --- Who sent it, and when
+
+const line = { display: 'flex', minWidth: 0 } as const;
+export const Picture = style({ cursor: 'pointer' });
+export const Head = style([line, { alignItems: 'baseline', gap: config.space.S100 }]);
+export const Who = style([
+  line,
   {
-    position: 'absolute',
-    top: toRem(-30),
-    right: 0,
-    zIndex: 1,
-    userSelect: 'none',
-    WebkitUserSelect: 'none',
-    // Mounted lazily (see Message.tsx's `everInteracted`) and then kept
-    // mounted for the row's lifetime; from
-    // then on CSS alone drives show/hide so an ordinary pointerenter/leave
-    // costs no React re-render. `visibility` (not `display`) so hidden
-    // buttons drop out of tab order/AT the same as when unmounted.
-    visibility: 'hidden',
-    pointerEvents: 'none',
-    '@media': {
-      [MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY]: {
-        selectors: {
-          [`${MessageBase}:hover &`]: {
-            visibility: 'visible',
-            pointerEvents: 'auto',
-          },
-          // Clicking the focusable row must not pin its toolbar open.
-          // Keep it revealed when tabbing into the row or any of its controls.
-          [`${MessageBase}[data-keyboard-focus="true"] &`]: {
-            visibility: 'visible',
-            pointerEvents: 'auto',
-          },
-        },
-      },
-    },
+    flexGrow: 1,
+    alignItems: 'baseline',
+    gap: config.space.S200,
+    marginRight: config.space.S200,
   },
 ]);
-
-// Forces the toolbar visible regardless of hover/focus. Its own "..." menu
-// and emoji-board popouts are portaled outside this row (folds' PopOut), so
-// moving the pointer onto them would otherwise drop `:hover` and hide the
-// toolbar out from under an open menu; applied only while `menuAnchor` /
-// `emojiBoardAnchor` is set, which is already a real (infrequent) re-render.
-export const MessageOptionsBaseActive = style({
-  visibility: 'visible',
-  pointerEvents: 'auto',
-});
-
-export const MessageOptionsBar = style([
-  DefaultReset,
-  {
-    padding: config.space.S100,
-  },
-]);
-
-// Sender-id-on-hover text in the Modern layout header (next to the
-// timestamp). Always rendered now instead of being gated on React hover
-// state; shown only via the same CSS reveal rule as MessageOptionsBase so it
-// never forces a Message re-render either. `display: none` (not
-// `visibility`) so it takes no space in the flex row when hidden, matching
-// the previous not-rendered-at-all behavior.
-/** A name with the ID beside it: both give way, the ID first. */
-export const SharedName = style({ minWidth: 0 });
+export const Role = style({ display: 'flex', flexShrink: 0, alignSelf: 'center' });
+/** Of a name with the ID beside it the most is kept, and the ID gives way. */
 export const NameBesideId = style({ flexShrink: 0, maxWidth: '60%' });
-
-export const MessageHoverSenderId = style({
+/** Whose it is, for as long as the row is looked at. */
+export const PointedId = style({
   display: 'none',
-  alignItems: 'baseline',
+  minWidth: 0,
+  // Before the name and the time do.
+  flexShrink: 1000,
   gap: config.space.S100,
-  '@media': {
-    [MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY]: {
-      selectors: {
-        [`${MessageBase}:hover &`]: { display: 'inline-flex' },
-        [`${MessageBase}[data-keyboard-focus="true"] &`]: {
-          display: 'inline-flex',
-        },
-      },
-    },
+  '@media': { [HOVERS]: { selectors: { [`${pointedAt} &`]: { display: 'flex' } } } },
+  selectors: { [`${keyboardIn} &`]: { display: 'flex' } },
+});
+
+/** In the narrow column: the name comes first in the page, and stands at the right. */
+export const CompactHead = style([
+  line,
+  {
+    alignSelf: 'flex-start',
+    flexGrow: 1,
+    flexDirection: 'row-reverse',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: config.space.S300,
+  },
+]);
+/** An ID below the name needs all the room there is. */
+export const CompactHeadWithId = style({ gap: config.space.S200 });
+export const CompactWho = style([
+  line,
+  { flexDirection: 'column', alignItems: 'flex-end', maxWidth: '100%' },
+]);
+export const CompactName = style([
+  line,
+  { maxWidth: '100%', alignItems: 'baseline', gap: config.space.S200 },
+]);
+
+// --- What it says
+
+/** As wide as what is in it: a line that loads is no wider than the words below it. */
+export const Body = style({
+  display: 'flex',
+  flexDirection: 'column',
+  width: 'fit-content',
+  maxWidth: '100%',
+});
+
+/** What is told of it and done to it, below. */
+export const Below = style({ display: 'flex', flexDirection: 'column' });
+
+// --- The bar over the row
+
+/** The suites know it by its name. */
+export const MessageOptions = style({
+  position: 'absolute',
+  top: toRem(-30),
+  right: 0,
+  zIndex: 1,
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: config.space.S100,
+  padding: config.space.S100,
+  // No part of what is selected over several messages.
+  userSelect: 'none',
+  WebkitUserSelect: 'none',
+  // Out of the way of Tab and of readers, too.
+  visibility: 'hidden',
+  '@media': { [HOVERS]: { selectors: { [`${pointedAt} > &`]: { visibility: 'visible' } } } },
+  selectors: {
+    [`${keyboardIn} > &, &[data-held='true']`]: { visibility: 'visible' },
   },
 });
-
-export const MessageAvatar = style({
-  cursor: 'pointer',
-});
-
-export const MessageQuickReaction = style({
-  minWidth: toRem(32),
-});
-
 export const MessageInlineReaction = style({
-  minWidth: toRem(24),
+  width: toRem(24),
   height: toRem(24),
   padding: 0,
 });
 
-export const MessageMenuGroup = style({
+// --- The menu
+
+export const Menu = style({ minWidth: toRem(170), outline: 'none' });
+export const MenuGroup = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: config.space.S100,
   padding: config.space.S100,
 });
-
-export const MessageMenuItemText = style({
-  flexGrow: 1,
+/** The red that can be read on a menu in both themes. */
+export const CriticalItem = style({ color: 'var(--dirac-critical-fill)' });
+export const MessageMenuItemText = style({ flexGrow: 1 });
+export const QuickReactions = style({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: config.space.S200,
+  padding: config.space.S200,
 });
+/** A single class: the sheets build a selector from it. */
+export const MessageQuickReaction = style({ width: toRem(32), height: toRem(32), padding: 0 });
 
-export const MessageKeyForwarder = style({
+// --- What is told below the words
+
+export const Told = style({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: config.space.S200,
   marginTop: config.space.S100,
-  minWidth: 0,
 });
+export const Critical = style({ color: color.Critical.Main });
+export const WithIcon = style([line, { alignItems: 'center', gap: config.space.S100 }]);
+export const IconInLine = style({ flexShrink: 0 });
 
-export const MessageFailedToSend = style({
-  color: color.Critical.Main,
-  marginTop: config.space.S100,
-});
-
-/** A message Dirac is still trying to send by itself: not the error tone. */
-export const MessageSending = style({
-  color: color.Surface.OnContainer,
-  opacity: config.opacity.P500,
-  marginTop: config.space.S100,
-});
-
+/** An underlined word with room for a finger around it. */
 export const MessageFailedToSendAction = style([
   DefaultReset,
-  FocusOutline,
   {
-    color: 'inherit',
-    background: 'none',
-    cursor: 'pointer',
-    textDecoration: 'underline',
-    borderRadius: config.radii.R300,
-    // Bare ~30x16px text runs are far too small to tap safely, and `Delete` here
-    // is irreversible. Pad the hit area out without adding any chrome — these
-    // stay plain underlined text, just comfortably bigger than the glyphs.
     padding: `${config.space.S100} ${config.space.S200}`,
+    borderRadius: config.radii.R300,
+    color: 'inherit',
+    textDecoration: 'underline',
+    cursor: 'pointer',
+    selectors: {
+      '&:focus-visible': { outline: `${toRem(3)} solid ${color.Other.FocusRing}` },
+      '&:is(:disabled, [aria-disabled=true])': {
+        opacity: config.opacity.Disabled,
+        cursor: 'not-allowed',
+      },
+    },
   },
 ]);
-
-export const MessageUploading = style({
-  marginTop: config.space.S100,
-  maxWidth: toRem(400),
-});
-
-export const MessageUploadProgress = style({
-  flexGrow: 1,
-});
-
-export const MessageFailedToSendActions = style({
-  // Cancel the first action's own left padding so the row still reads as text
-  // aligned with the message body above it.
+/** In line with the words above, whichever line it is on. */
+export const Acts = style({
+  display: 'flex',
+  flexWrap: 'wrap',
+  columnGap: config.space.S400,
   marginLeft: `calc(-1 * ${config.space.S200})`,
 });
 
-export const ReactionsContainer = style({
-  selectors: {
-    '&:empty': {
-      display: 'none',
-    },
-  },
+export const Upload = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: config.space.S100,
+  maxWidth: toRem(400),
+  marginTop: config.space.S100,
 });
+export const UploadBar = style([line, { alignItems: 'center', gap: config.space.S200 }]);
+
+export const KeysFrom = style([
+  line,
+  { alignItems: 'center', gap: config.space.S100, marginTop: config.space.S100 },
+]);
