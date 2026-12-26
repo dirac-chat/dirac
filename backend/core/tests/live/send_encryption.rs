@@ -283,6 +283,10 @@ async fn a_new_rooms_initial_state_comes_before_its_name_and_invitations() {
     }
 }
 
+/// The test accounts of the next test: the next new room in the first one's list
+/// is the one made there, which no other test's may be.
+const SEALED_ACCOUNTS: std::ops::Range<usize> = 95..97;
+
 /// What is written at once in a room that nobody asked to be encrypted never
 /// stands in clear in one that is: a homeserver may turn encryption on in
 /// every new room by itself. Rooms are made here, and by another device of the
@@ -299,10 +303,12 @@ async fn nothing_is_in_clear_in_a_room_the_homeserver_encrypted_by_itself() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    // Accounts nothing else makes rooms with: the next new room in the list is
-    // the one made here.
-    let [.., own, other] = &accounts[..] else {
-        panic!("this test needs two accounts")
+    assert!(
+        accounts.len() >= SEALED_ACCOUNTS.end,
+        "this test needs accounts of its own"
+    );
+    let [own, other] = &accounts[SEALED_ACCOUNTS] else {
+        unreachable!()
     };
     let rounds = std::env::var("DIRAC_TEST_ROUNDS")
         .ok()
