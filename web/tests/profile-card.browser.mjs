@@ -641,16 +641,20 @@ await mainViewSuite((check) => {
 
       // Someone without a banner may have one the next time.
       await view.world('allow', 'raw.request');
-      await open(view, 'Ada Quill');
-      await eventually(asked, 4);
+      // One's own card tells when the answer is there: one that comes only once
+      // the clock has jumped would count as new.
+      await open(view, 'Robin Vale');
+      await inCard(view, 'Add banner').waitFor();
+      assert.equal(await asked(), 4);
       await close(view);
-      await view.world('setProfile', ADA, {
-        displayname: 'Ada Quill',
+      await view.world('setProfile', ROBIN, {
+        displayname: 'Robin Vale',
         [BANNER]: 'mxc://example.org/blue',
       });
       await later(3);
-      await open(view, 'Ada Quill');
+      await open(view, 'Robin Vale');
       await bannerIs(view, BLUE);
+      assert.equal(await asked(), 5);
     }
   );
 
@@ -815,7 +819,8 @@ await mainViewSuite((check) => {
       assert.equal(sheet.width, 390);
       for (const name of ['Message', 'More about Ada Quill']) {
         const { height } = await boxOf(inCard(view, name));
-        assert.ok(height >= 40, `${name} is ${height} high`);
+        // A browser may tell of 40 pixels as 39.99997.
+        assert.ok(Math.round(height) >= 40, `${name} is ${height} high`);
       }
       const more = inCard(view, 'More about Ada Quill');
       // Once the sheet has stopped moving.
@@ -854,7 +859,7 @@ await mainViewSuite((check) => {
       await (await chooser).setFiles(image(halves));
       await box(view).waitFor();
       await page.waitForTimeout(400);
-      assert.ok((await boxOf(inBox(view, 'Save'))).height >= 48);
+      assert.ok(Math.round((await boxOf(inBox(view, 'Save'))).height) >= 48);
       await page.goBack();
       await box(view).waitFor({ state: 'detached' });
       await inCard(view, 'Add banner').waitFor();
