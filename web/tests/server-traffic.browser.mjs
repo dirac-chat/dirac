@@ -442,7 +442,7 @@ const run = async () => {
     });
     await page
       .getByTestId('timeline')
-      .getByText(/Here|Location/)
+      .getByRole('link', { name: 'Open in OpenStreetMap' })
       .first()
       .waitFor(PATIENCE);
   });
