@@ -22,6 +22,7 @@ export const useSquarePicture = (take: (file: File) => void) => {
       stageLabel="Picture. Use the arrow keys to move it, plus to zoom in, and minus to zoom out."
       accept="Use picture"
       enter
+      orWhole
       onAccept={({ file: cut }) => {
         // What is done with it goes on without the box.
         take(cut);

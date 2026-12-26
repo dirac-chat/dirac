@@ -422,6 +422,24 @@ check('the wheel, the slider, the keys and two fingers bring it nearer', async (
   await done();
 });
 
+check(
+  'a moving picture that breaks off can be taken whole',
+  async (view) => {
+    const { page, choose, kept, done } = await settingsAt(view);
+    // Every browser shows it, and none reads its last frame.
+    const broken = MOVING_WEBP.subarray(0, MOVING_WEBP.length - 40);
+    await choose(file(broken, 'image/webp'));
+    await opened(page);
+    await inBox(page, 'Use picture').click();
+    await boxIn(page).getByRole('alert').getByText('Dirac can’t crop this animation.').waitFor();
+    await takeCut(page);
+    await eventually(kept, 1);
+    assert.ok((await lastUpload(page)).equals(broken));
+    await done();
+  },
+  ['wide']
+);
+
 Object.entries(MOVING).forEach(([kind, chosen]) =>
   check(
     `a moving ${kind} still moves, cut to a square`,
@@ -440,6 +458,199 @@ Object.entries(MOVING).forEach(([kind, chosen]) =>
     },
     ['wide', 'phone']
   )
+);
+
+/** Holds the drawing of a cut until `go` is called, which waits for what would follow it. */
+const holdDrawing = async (page) => {
+  const drawing = await page.evaluateHandle(() => {
+    const { toBlob } = HTMLCanvasElement.prototype;
+    const waiting = [];
+    HTMLCanvasElement.prototype.toBlob = function later(done, ...how) {
+      waiting.push(
+        () =>
+          new Promise((drawn) => {
+            toBlob.call(
+              this,
+              (blob) => {
+                done(blob);
+                drawn(undefined);
+              },
+              ...how
+            );
+          })
+      );
+    };
+    return {
+      waiting,
+      go: async () => {
+        HTMLCanvasElement.prototype.toBlob = toBlob;
+        await Promise.all(waiting.map((one) => one()));
+      },
+    };
+  });
+  return {
+    held: () => eventually(() => drawing.evaluate(({ waiting }) => waiting.length), 1, 'it draws'),
+    go: async () => {
+      await drawing.evaluate(({ go }) => go());
+      await page.waitForTimeout(1500);
+    },
+  };
+};
+
+const LEAVING = {
+  Escape: (page) => page.keyboard.press('Escape'),
+  Cancel: (page) => inBox(page, 'Cancel').click(),
+  Back: (page) => page.goBack(),
+};
+Object.entries(LEAVING).forEach(([way, leave]) => {
+  const views = way === 'Back' ? ['phone'] : ['wide', 'phone'];
+  check(
+    `${way} right after "Use picture" still takes nothing`,
+    async (view) => {
+      const at = await settingsAt(view);
+      await at.choose(wide);
+      await opened(at.page);
+      const drawing = await holdDrawing(at.page);
+      await inBox(at.page, 'Use picture').click();
+      await drawing.held();
+      await leave(at.page);
+      await gone(at.page);
+      await drawing.go();
+      assert.deepEqual([(await uploads(at.page)).length, await at.kept()], [0, 0]);
+      await at.done();
+
+      const made = await creating(view);
+      await made.choose(square);
+      await opened(made.page);
+      await takeCut(made.page);
+      const before = await made.shown();
+      await made.choose(wide);
+      await opened(made.page);
+      const other = await holdDrawing(made.page);
+      await inBox(made.page, 'Use picture').click();
+      await other.held();
+      await leave(made.page);
+      await gone(made.page);
+      await other.go();
+      assert.equal(await made.shown(), before);
+      await made.done();
+    },
+    views
+  );
+});
+
+check(
+  'settings that are gone right after "Use picture" save nothing',
+  async (view) => {
+    const { page, settings, choose, kept, done } = await settingsAt(view);
+    await choose(wide);
+    await opened(page);
+    const drawing = await holdDrawing(page);
+    await inBox(page, 'Use picture').click();
+    await drawing.held();
+    await page.evaluate(() => {
+      window.location.hash = window.location.hash.split('?')[0];
+    });
+    await settings.waitFor({ state: 'detached' });
+    await gone(page);
+    await drawing.go();
+    assert.deepEqual([(await uploads(page)).length, await kept()], [0, 0]);
+    await done();
+  },
+  ['wide', 'phone']
+);
+
+check(
+  'a file from a second chooser begins anew',
+  async (view) => {
+    const at = await creating(view);
+    const { page, form } = at;
+    const choosers = [];
+    page.on('filechooser', (one) => choosers.push(one));
+    const add = form.getByRole('button', { name: 'Add a picture' });
+    await add.click();
+    await add.click();
+    await eventually(() => choosers.length, 2);
+    await choosers[0].setFiles(wide);
+    await opened(page);
+    await boxIn(page).getByRole('slider', { name: 'Zoom' }).fill('1');
+    await choosers[1].setFiles(tall);
+    await eventually(() => boxIn(page).getByRole('slider', { name: 'Zoom' }).inputValue(), '0');
+    await opened(page);
+    await takeCut(page);
+    await at.create();
+    const { size, pixels } = await look(page, await lastUpload(page), CORNERS);
+    assert.deepEqual(size, [300, 300]);
+    pixels.forEach((pixel) => isColor(pixel, GREEN, 'the middle of the second'));
+    await at.done();
+  },
+  ['wide', 'phone']
+);
+
+['the picture', 'the button'].forEach((held) =>
+  check(
+    `Enter held down on ${held} does not send the form beneath`,
+    async (view) => {
+      const at = await creating(view);
+      const { page, form } = at;
+      await at.choose(wide);
+      await opened(page);
+      await (held === 'the button' ? inBox(page, 'Use picture') : stageIn(page)).focus();
+      await page.keyboard.down('Enter');
+      await gone(page);
+      await eventually(
+        () => at.name.evaluate((field) => field === document.activeElement),
+        true,
+        'the focus is back'
+      );
+      for (let times = 0; times < 4; times += 1) await page.keyboard.down('Enter');
+      await page.waitForTimeout(200);
+      assert.deepEqual(await asked(page, 'room.create'), []);
+      assert.equal(await form.count(), 1);
+      await page.keyboard.up('Enter');
+      // Pressed anew it is the form's own.
+      await page.keyboard.press('Enter');
+      await form.waitFor({ state: 'detached' });
+      assert.equal((await asked(page, 'room.create')).length, 1);
+      await at.done();
+    },
+    ['wide']
+  )
+);
+
+check(
+  'a moving picture that cannot be cut can be taken whole',
+  async (view) => {
+    const { page, choose, kept, done } = await settingsAt(view);
+    await page.evaluate(() => {
+      const { postMessage } = Worker.prototype;
+      Worker.prototype.postMessage = function refuse(job, ...rest) {
+        // What asks for a cut names the ways to try.
+        if (!job?.tries) {
+          postMessage.call(this, job, ...rest);
+          return;
+        }
+        const data = { t: 'failed', reason: 'Not here' };
+        setTimeout(() => this.onmessage?.(new MessageEvent('message', { data })));
+      };
+    });
+    await choose(MOVING.gif);
+    await opened(page);
+    const zoom = boxIn(page).getByRole('slider', { name: 'Zoom' });
+    await zoom.fill('0.5');
+    await inBox(page, 'Use picture').click();
+    await boxIn(page).getByRole('alert').getByText('Dirac can’t crop this animation.').waitFor();
+    assert.equal(await inBox(page, 'Try again').count(), 0);
+    assert.equal(await zoom.inputValue(), '0', 'its middle shows');
+    assert.equal(await zoom.isDisabled(), true);
+    assert.deepEqual(await uploads(page), []);
+    await shoot(page, 'taken-whole', view);
+    await takeCut(page);
+    await eventually(kept, 1);
+    assert.deepEqual((await look(page, await lastUpload(page), [])).size, [90, 60]);
+    await done();
+  },
+  ['wide', 'phone']
 );
 
 check(

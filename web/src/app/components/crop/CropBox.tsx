@@ -6,6 +6,7 @@ import { Act } from '../act';
 import { useInDrawer } from '../drawer/Drawer';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
 import { Cut, Frame, MAX_ZOOM, START, moved, rectOf, settled } from './cut';
+import { swallowHeldEnter } from './heldEnter';
 import { OpenPicture, cutPicture, openPicture } from './pictureFile';
 import * as css from './crop.css';
 
@@ -169,6 +170,8 @@ type CropBoxProps = {
   accept: string;
   /** Whether Enter takes it too. */
   enter?: boolean;
+  /** Whether a moving picture that cannot be cut is offered whole. */
+  orWhole?: boolean;
   /**
    * Takes the cut, and may say how far it is. After a failure it gets the same
    * object again, unless the cut has changed.
@@ -186,6 +189,7 @@ function Box({
   over,
   accept,
   enter = false,
+  orWhole = false,
   onAccept,
   onClose,
 }: CropBoxProps) {
@@ -193,11 +197,22 @@ function Box({
   const [cut, setCut] = useState(START);
   const [step, setStep] = useState<string>();
   const [problem, setProblem] = useState<string>();
+  /** It could not be cut: it is taken whole, or not at all. */
+  const [whole, setWhole] = useState(false);
   const still = useReducedMotion();
   /** The cut as it is, once it was tried. */
   const made = useRef<CutOut>(undefined);
   const running = useRef<AbortController>(undefined);
-  useEffect(() => () => running.current?.abort(), []);
+  useEffect(() => {
+    // Another file can come from a second chooser: nothing of the first is left.
+    made.current = undefined;
+    setPicture(undefined);
+    setCut(START);
+    setStep(undefined);
+    setProblem(undefined);
+    setWhole(false);
+    return () => running.current?.abort();
+  }, [file]);
   useEffect(() => {
     let gone = false;
     let opened: OpenPicture | undefined;
@@ -235,17 +250,26 @@ function Box({
         ),
         moving: picture.moving !== undefined,
       };
+      // One that stands still is drawn to its end, whoever left meanwhile.
+      controller.signal.throwIfAborted();
       await onAccept(made.current, controller.signal, setStep);
       if (!controller.signal.aborted) onClose();
     } catch (error) {
       if (controller.signal.aborted) return;
       setStep(undefined);
       setProblem(reasonOf(error));
+      if (orWhole && picture.moving && !made.current) {
+        made.current = { file, moving: true };
+        // What shows of it then is its middle.
+        setCut(START);
+        setWhole(true);
+      }
     }
   };
   const onKeyDown = (evt: KeyboardEvent) => {
     // On a button Enter presses that.
     if (!enter || evt.key !== 'Enter' || evt.repeat) return;
+    swallowHeldEnter();
     if (evt.target instanceof Element && evt.target.closest('button')) return;
     evt.preventDefault();
     go();
@@ -266,7 +290,7 @@ function Box({
         over={over}
         picture={picture}
         cut={cut}
-        fixed={busy}
+        fixed={busy || whole}
         onCut={change}
       />
       <div className={css.Zoom}>
@@ -278,7 +302,7 @@ function Box({
           min={0}
           max={1}
           step={0.01}
-          disabled={busy || !picture}
+          disabled={busy || whole || !picture}
           value={Math.log(cut.zoom) / Math.log(MAX_ZOOM)}
           onChange={(evt) => {
             const zoom = MAX_ZOOM ** Number(evt.target.value);
@@ -301,7 +325,7 @@ function Box({
         </Act>
         {(picture || !problem) && (
           <Act className={css.FootAct} tone="Primary" busy={busy} disabled={!picture} onClick={go}>
-            {problem ? 'Try again' : accept}
+            {problem && !whole ? 'Try again' : accept}
           </Act>
         )}
       </div>
