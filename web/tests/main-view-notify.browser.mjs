@@ -82,13 +82,37 @@ await mainViewSuite((check) => {
       await menu.waitFor();
       const last = await option('Mentions and keywords', 'Nothing').boundingBox();
       const to = { x: last.x + 20, y: last.y + last.height / 2 };
-      for (let step = 1; step <= steps; step += 1) {
-        const part = step / steps;
-        // eslint-disable-next-line no-await-in-loop
-        await page.mouse.move(from.x + (to.x - from.x) * part, from.y + (to.y - from.y) * part);
-        // eslint-disable-next-line no-await-in-loop
-        await page.waitForTimeout(pause);
-      }
+      // The menu closes when the pointer rests on another row. The page itself
+      // moves it, by the clock that closes the menu: however slow the machine
+      // is, no pause between two steps is then a rest.
+      await page.evaluate(
+        async ([start, end, count, wait]) => {
+          let at = start;
+          for (let step = 1; step <= count; step += 1) {
+            const part = step / count;
+            const next = {
+              x: Math.round(start.x + (end.x - start.x) * part),
+              y: Math.round(start.y + (end.y - start.y) * part),
+            };
+            document.elementFromPoint(next.x, next.y).dispatchEvent(
+              new PointerEvent('pointermove', {
+                bubbles: true,
+                pointerType: 'mouse',
+                clientX: next.x,
+                clientY: next.y,
+                movementX: next.x - Math.round(at.x),
+                movementY: next.y - Math.round(at.y),
+              })
+            );
+            at = next;
+            await new Promise((resolve) => {
+              setTimeout(resolve, wait);
+            });
+          }
+        },
+        [from, to, steps, pause]
+      );
+      await page.mouse.move(to.x, to.y);
       await page.waitForTimeout(500);
       assert.equal(await isOpen(), true, `in ${steps} steps of ${pause} ms`);
     };
