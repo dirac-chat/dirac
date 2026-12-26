@@ -300,6 +300,31 @@ composerSuite((check) => {
     );
   });
 
+  for (const phone of [false, true]) {
+    const where = phone ? ' on a phone' : '';
+    check(
+      `the next files leave a waiting message in sight${where}`,
+      { ...inHarbor, phone },
+      async (composer, view) => {
+        await view.button('Attach').and(composer.page.locator(':enabled')).waitFor();
+        await view.world('hold', 'timeline.sendAttachment');
+        await composer.attach(words('a.txt'));
+        await composer.has('a.txt');
+        await composer.send();
+        await eventually(() => composer.waiting(), [['a.txt', 'Preparing…']]);
+        await composer.attach(words('b.txt'), words('c.txt'));
+        await composer.has('b.txt', 'c.txt');
+        const card = composer.page.locator('[data-outbox-entry]');
+        await view.sees(card.getByText('a.txt'));
+        await view.sees(composer.board.getByText('b.txt'));
+        await view.sees(composer.board.getByText('c.txt'));
+        await view.sees(composer.board.getByRole('button', { name: 'Send' }));
+        await view.button('Cancel message').click();
+        await eventually(() => composer.waiting(), [['a.txt', WAITS, 'Put back', 'Delete']]);
+      }
+    );
+  }
+
   check('a quick message shows no card', {}, async (composer) => {
     await composer.open('Attic');
     await composer.page.evaluate(() => {

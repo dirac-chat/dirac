@@ -1731,17 +1731,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     return (
       <div ref={ref} data-room-composer>
-        {canSend && (
-          <RoomOutboxTray
-            roomId={roomId}
-            threadRootId={threadRootId}
-            onRestoreEntry={restoreCancelledEntry}
-            draftOf={draftOfEntry}
-            openDraft={draftId}
-            openDraftBusy={wordsInBox || editing}
-            onCardsChanged={onOutboxCardsChanged}
-          />
-        )}
+        {/* The board floats up from where it stands: above the cards, which it would cover. */}
         {canSend && selectedFiles.length > 0 && (
           <UploadBoard
             header={
@@ -1778,6 +1768,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               </Scroll>
             )}
           </UploadBoard>
+        )}
+        {canSend && (
+          <RoomOutboxTray
+            roomId={roomId}
+            threadRootId={threadRootId}
+            onRestoreEntry={restoreCancelledEntry}
+            draftOf={draftOfEntry}
+            openDraft={draftId}
+            openDraftBusy={wordsInBox || editing}
+            onCardsChanged={onOutboxCardsChanged}
+          />
         )}
         <Overlay
           open={dropZoneVisible}
