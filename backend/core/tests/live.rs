@@ -90,6 +90,9 @@ mod kept_names;
 #[path = "live/offline.rs"]
 mod offline;
 
+#[path = "live/first_key.rs"]
+mod first_key;
+
 #[path = "live/bad_network.rs"]
 mod bad_network;
 
