@@ -4,8 +4,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.27] - 2026-12-26
+
 ### Threads and sending messages
 
+- Fixed a problem that could leave messages unreadable on a device you recently signed in to, especially the first message from someone. The fix doesn't recover messages already affected.
 - A message sent just as you open a thread no longer goes to the room by mistake. If you switch back to the room and send right away, your message no longer lands in the thread.
 - When you choose "Reply in Thread", the thread opens as soon as you send your reply. Your next message goes there too, even if the reply is still sending.
 - If a thread reply fails, you can retry it in the thread. Removing or canceling it puts the text, quote and files back in the thread's message box.
