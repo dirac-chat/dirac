@@ -1,5 +1,6 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { DefaultReset, color } from 'folds';
+import { CallFoot } from '../../features/call-status/styles.css';
 import { MOBILE_NAV_PEEK_PX } from '../../state/mobileNav';
 import { diracColor } from '../../../colors.css';
 
@@ -59,6 +60,19 @@ export const mobileLayoutRoot = style({
   },
   display: 'flex',
   flexGrow: 1,
+  selectors: {
+    // A call's bar stands between the layers and the window's edge.
+    [`&:has(+ ${CallFoot})`]: {
+      vars: { '--safe-area-bottom': '0px' },
+    },
+  },
+});
+
+/** The bar keeps clear of the system's own in the place of the layers above it. */
+globalStyle(`${mobileLayoutRoot} + ${CallFoot}`, {
+  paddingRight: 'var(--safe-area-right)',
+  paddingBottom: 'var(--safe-area-bottom)',
+  paddingLeft: 'var(--safe-area-left)',
 });
 
 /*

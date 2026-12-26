@@ -179,6 +179,74 @@ await callSuite((check) => {
     await view.sees(view.message(PIER));
   });
 
+  check('the bar keeps clear of the system’s own', inApp, async (view, call) => {
+    // How far Android's bars reach, as the app says it: gestures, three buttons, three buttons beside
+    // the page, and none of it below while the keyboard is open.
+    const EDGES = {
+      gestures: { bottom: 24, left: 0, right: 0 },
+      buttons: { bottom: 48, left: 0, right: 0 },
+      sideways: { bottom: 0, left: 32, right: 48 },
+      keyboard: { bottom: 0, left: 0, right: 0 },
+    };
+    const phone = phoneOf(view, call);
+    const { page } = view;
+    const { width, height } = page.viewportSize();
+    const stands = async (what, buttons) => {
+      /* eslint-disable no-restricted-syntax, no-await-in-loop */
+      for (const [name, edges] of Object.entries(EDGES)) {
+        await page.evaluate((sides) => {
+          Object.entries(sides).forEach(([side, size]) => {
+            // As the body sets them again for itself on Android.
+            document.documentElement.style.setProperty(`--safe-area-${side}`, `${size}px`);
+            document.body.style.setProperty(`--safe-area-${side}`, `${size}px`);
+          });
+        }, edges);
+        const boxes = await Promise.all(buttons.map((button) => button.boundingBox()));
+        boxes.forEach((box) => {
+          const told = `${what}, ${name}: ${JSON.stringify(box)}`;
+          assert.ok(box.y + box.height <= height - edges.bottom, `clear of the bottom: ${told}`);
+          assert.ok(box.x >= edges.left, `clear of the left: ${told}`);
+          assert.ok(box.x + box.width <= width - edges.right, `clear of the right: ${told}`);
+        });
+        // The room at the edge is taken once, by the bar, and not above it as well.
+        const layout = await page.getByTestId('client-layout').boundingBox();
+        const content = await page.getByTestId('client-content').evaluate((layer) => {
+          const { paddingBottom } = getComputedStyle(layer);
+          return parseFloat(paddingBottom);
+        });
+        assert.equal(content, 0, `${what}, ${name}: nothing is left free above the bar`);
+        const foot = await call.bar.boundingBox();
+        assert.equal(Math.round(layout.y + layout.height), Math.round(foot.y), `${what}, ${name}`);
+        assert.equal(Math.round(foot.y + foot.height), height, `${what}, ${name}: to the edge`);
+      }
+      /* eslint-enable no-restricted-syntax, no-await-in-loop */
+    };
+    await call.plan({ asks: true });
+    await call.start();
+    await view.button('Open Chat').tap();
+    await view.sees(view.message(PIER));
+    const buttons = ['Mute Microphone', 'End'].map((name) =>
+      call.bar.getByRole('button', { name, exact: true })
+    );
+    await stands('under the chat', buttons);
+    await phone.phoneCall(true);
+    await view.sees(phone.notice);
+    await stands('with the notice of a hold', [
+      phone.notice,
+      call.bar.getByRole('button', { name: 'End', exact: true }),
+    ]);
+    // Without a bar the page reaches down to the edge itself.
+    await call.bar.getByRole('button', { name: 'End', exact: true }).tap();
+    await call.over();
+    await page.evaluate(() => {
+      document.body.style.setProperty('--safe-area-bottom', '24px');
+    });
+    const left = await page
+      .getByTestId('client-content')
+      .evaluate((layer) => getComputedStyle(layer).paddingBottom);
+    assert.equal(left, '24px');
+  });
+
   check('a call rings on a phone', inHarbor, async (view, call) => {
     await call.calls('ring', ADA_CHAT, ADA);
     await view.sees(call.ring);
