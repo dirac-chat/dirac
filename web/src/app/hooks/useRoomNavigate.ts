@@ -107,7 +107,11 @@ export const useRoomNavigate = (parents?: RoomToParents) => {
       const path = space
         ? getSpaceRoomPath(named(space), named(roomId), eventId)
         : getHomeRoomPath(named(roomId), eventId);
-      go(path + rest, options);
+      // To a message of the room that is open: at once. Drawn when there is
+      // time, it would wait while the user types, and then take the view from
+      // the message they sent meanwhile.
+      const flushSync = latest.current.openRoom === roomId && !isPutRight(options?.state);
+      go(path + rest, { flushSync, ...options });
     };
 
     /** Opens the room in the space it most likely belongs to, once their people are known. */
