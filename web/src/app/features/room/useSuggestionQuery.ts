@@ -6,7 +6,9 @@ import {
   AutocompletePrefix,
   AutocompleteQuery,
   getAutocompleteQuery,
+  getHeldWord,
   getPrevWorldRange,
+  isChangeHeld,
 } from '../../components/editor';
 
 type Query = AutocompleteQuery<AutocompletePrefix>;
@@ -28,6 +30,11 @@ const mayAsk = ({ children, selection }: Editor): boolean => {
 };
 
 const wordAsking = (editor: Editor): Query | undefined => {
+  const held = getHeldWord(editor);
+  if (held) {
+    const prefix = AUTOCOMPLETE_PREFIXES.find((sign) => held.word.startsWith(sign));
+    return prefix && { range: held.range, prefix, text: held.word.slice(prefix.length) };
+  }
   const range = mayAsk(editor) ? getPrevWorldRange(editor) : undefined;
   return range && getAutocompleteQuery<AutocompletePrefix>(editor, range, AUTOCOMPLETE_PREFIXES);
 };
@@ -40,23 +47,34 @@ const isSame = (one: Query | undefined, other: Query | undefined): boolean =>
     one.text === other.text &&
     Range.equals(one.range, other.range));
 
+type Seen = Pick<Editor, 'children' | 'selection'> & { held: string | undefined };
+
+/** How soon to look again whether what the user wrote has reached the editor. */
+const HELD_CHECK_MS = 50;
+
 /**
  * The word in a message box that asks for suggestions. It is looked up as soon
- * as a key has changed the text, so that a Tab pressed before that key is let
- * go takes a suggestion for all that was typed; and as a key is let go, for
- * one that moved the caret and for keyboards that tell of no press. A text the
- * app itself puts in, such as a draft, asks for nothing.
+ * as the user has changed the text, so that a Tab pressed before its key is let
+ * go takes a suggestion for all that was typed; and as a key is let go, for one
+ * that moved the caret. That it was the user is told by a key pressed or by
+ * what the page says of writing: an on-screen keyboard may tell of no key, or
+ * let it go before the text has changed. A text the app itself puts in, such as
+ * a draft, asks for nothing.
  */
 export const useSuggestionQuery = (editor: Editor) => {
   const [query, setQuery] = useState<Query>();
   const pressed = useRef(false);
-  const seen = useRef<Pick<Editor, 'children' | 'selection'>>(undefined);
+  const writing = useRef(false);
+  const check = useRef<number>(undefined);
+  const seen = useRef<Seen>(undefined);
 
   const lookUp = useCallback(() => {
     const { children, selection } = editor;
-    // A key that changed nothing since asks for nothing new.
-    if (seen.current?.children === children && seen.current.selection === selection) return;
-    seen.current = { children, selection };
+    const held = getHeldWord(editor)?.word;
+    const last = seen.current;
+    // What changed nothing since asks for nothing new.
+    if (last?.children === children && last.selection === selection && last.held === held) return;
+    seen.current = { children, selection, held };
     const next = wordAsking(editor);
     setQuery((shown) => (isSame(shown, next) ? shown : next));
   }, [editor]);
@@ -74,14 +92,39 @@ export const useSuggestionQuery = (editor: Editor) => {
     };
   }, []);
 
+  /** The next change of the text is the user's only while one of theirs is on its way. */
+  const settle = useCallback(() => {
+    window.clearTimeout(check.current);
+    if (isChangeHeld(editor)) check.current = window.setTimeout(settle, HELD_CHECK_MS);
+    else writing.current = false;
+  }, [editor]);
+  useEffect(
+    () => () => {
+      window.clearTimeout(check.current);
+      writing.current = false;
+    },
+    [editor]
+  );
+
   /** For each key pressed in the box, before anything is done for it. */
   const onPress = useCallback((evt: KeyboardEvent) => {
     // Escape may change the text too, but never opens suggestions.
     pressed.current = !isKeyHotkey('escape', evt);
   }, []);
+  /** Before the user writes or deletes. */
+  const onBeforeWrite = useCallback(() => {
+    writing.current = true;
+    window.clearTimeout(check.current);
+    check.current = window.setTimeout(settle);
+  }, [settle]);
+  /** Once that is on the page. */
+  const onWritten = useCallback(() => {
+    lookUp();
+    settle();
+  }, [lookUp, settle]);
   /** For each change of the text, not of the caret alone. */
   const onTextChange = useCallback(() => {
-    if (!pressed.current) return;
+    if (!pressed.current && !writing.current) return;
     pressed.current = false;
     lookUp();
   }, [lookUp]);
@@ -92,5 +135,5 @@ export const useSuggestionQuery = (editor: Editor) => {
   }, [lookUp]);
   const close = useCallback(() => setQuery(undefined), []);
 
-  return { query, close, onPress, onTextChange, onRelease };
+  return { query, close, onPress, onBeforeWrite, onWritten, onTextChange, onRelease };
 };

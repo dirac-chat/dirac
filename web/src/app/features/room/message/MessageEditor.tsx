@@ -157,7 +157,8 @@ const EditBox = as<'div', MessageEditorProps>(
     }, [editor]);
     useLayoutEffect(() => openEditIn(editor), [editor]);
 
-    const { query, close, onPress, onTextChange, onRelease } = useSuggestionQuery(editor);
+    const { query, close, onPress, onBeforeWrite, onWritten, onTextChange, onRelease } =
+      useSuggestionQuery(editor);
     const closeSuggestions = useCallback(() => {
       close();
       ReactEditor.focus(editor);
@@ -237,6 +238,8 @@ const EditBox = as<'div', MessageEditorProps>(
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onChange={handleChange}
+          onBeforeWrite={onBeforeWrite}
+          onWritten={onWritten}
           bottom={
             <>
               <div className={css.Actions}>

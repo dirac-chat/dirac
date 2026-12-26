@@ -1,8 +1,26 @@
 diff --git a/node_modules/slate-react/dist/index.es.js b/node_modules/slate-react/dist/index.es.js
-index a847c87..984d9af 100644
+index a847c87..12a6095 100644
 --- a/node_modules/slate-react/dist/index.es.js
 +++ b/node_modules/slate-react/dist/index.es.js
-@@ -477,10 +477,7 @@ function createAndroidInputManager({
+@@ -328,6 +328,17 @@ function createAndroidInputManager({
+       flushingDeferredDiffs = false;
+     }
+   };
++  // Dirac patch: see `useAndroidInputManager`.
++  const flushNow = () => {
++    IS_COMPOSING.set(editor, false);
++    flush();
++    // Drawn before anything else changes: else what the keyboard wrote stays on
++    // the page, in its hands, when the text is taken away again at once.
++    ReactDOM.flushSync(() => {
++      var _EDITOR_TO_FORCE_RENDER;
++      (_EDITOR_TO_FORCE_RENDER = EDITOR_TO_FORCE_RENDER.get(editor)) === null || _EDITOR_TO_FORCE_RENDER === void 0 || _EDITOR_TO_FORCE_RENDER();
++    });
++  };
+   const handleCompositionEnd = _event => {
+     if (compositionEndTimeoutId) {
+       clearTimeout(compositionEndTimeoutId);
+@@ -477,10 +488,7 @@ function createAndroidInputManager({
      let [nativeTargetRange] = event.getTargetRanges();
      const targetOutsideEditor = !!nativeTargetRange && !ReactEditor.hasDOMNode(editor, nativeTargetRange.startContainer);
      if (nativeTargetRange && !isNodeMapDirty) {
@@ -14,7 +32,7 @@ index a847c87..984d9af 100644
      }
      // COMPAT: SelectionChange event is fired after the action is performed, so we
      // have to manually get the selection here to ensure it's up-to-date.
-@@ -488,10 +485,7 @@ function createAndroidInputManager({
+@@ -488,10 +496,7 @@ function createAndroidInputManager({
      const domSelection = window.getSelection();
      if (!targetRange && domSelection && !isNodeMapDirty) {
        nativeTargetRange = domSelection;
@@ -26,7 +44,28 @@ index a847c87..984d9af 100644
      }
      targetRange = targetRange !== null && targetRange !== void 0 ? targetRange : editor.selection;
      if (!targetRange) {
-@@ -3084,10 +3078,100 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -904,6 +909,7 @@ function createAndroidInputManager({
+   return {
+     flush,
+     flushDeferredDiffs,
++    flushNow,
+     scheduleFlush,
+     hasPendingDiffs,
+     hasPendingAction,
+@@ -973,7 +979,11 @@ const useAndroidInputManager = !IS_ANDROID ? () => null : _ref => {
+     editor
+   }, options)));
+   useMutationObserver(node, inputManager.handleDomMutations, MUTATION_OBSERVER_CONFIG$1);
+-  EDITOR_TO_SCHEDULE_FLUSH.set(editor, inputManager.scheduleFlush);
++  // Dirac patch: `now` ends the composing of a word before the app uses the
++  // text: the editor gets what was held back, and the page is drawn again.
++  EDITOR_TO_SCHEDULE_FLUSH.set(editor, Object.assign(inputManager.scheduleFlush, {
++    now: inputManager.flushNow
++  }));
+   EDITOR_TO_FLUSH_DEFERRED_DIFFS.set(editor, inputManager.flushDeferredDiffs);
+   if (isMounted) {
+     inputManager.flush();
+@@ -3084,10 +3094,100 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
      isDraggingInternally: false,
      isTabbing: false,
      pendingSelection: null,
@@ -127,7 +166,7 @@ index a847c87..984d9af 100644
    // The autoFocus TextareaHTMLAttribute doesn't do anything on a div, so it
    // needs to be manually focused.
    //
-@@ -3153,6 +3237,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3153,6 +3253,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        if (!domSelection) {
          return Transforms.deselect(editor);
        }
@@ -135,7 +174,7 @@ index a847c87..984d9af 100644
        const {
          anchorNode,
          focusNode
-@@ -3161,10 +3246,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3161,10 +3262,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        const focusNodeInEditor = ReactEditor.hasTarget(editor, focusNode);
        const isFocusInEditor = isDOMNode(activeElement) && _el.contains(activeElement);
        if (anchorNodeSelectable && focusNodeInEditor && (readOnly || isFocusInEditor || state.isBlurring)) {
@@ -147,7 +186,7 @@ index a847c87..984d9af 100644
          if (range) {
            if (!ReactEditor.isComposing(editor) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.hasPendingChanges()) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.isFlushing())) {
              const isCaretOutsideText = domSelection.isCollapsed && !isInSlateText(anchorNode);
-@@ -3172,6 +3254,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3172,6 +3270,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
                restoreDomSelection(editor, domSelection, state);
              } else {
                Transforms.select(editor, range);
@@ -155,7 +194,7 @@ index a847c87..984d9af 100644
              }
            } else {
              androidInputManager === null || androidInputManager === void 0 || androidInputManager.handleUserSelect(range);
-@@ -3186,6 +3269,9 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3186,6 +3285,9 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
    }, 100), [editor, readOnly, state]);
    const scheduleOnDOMSelectionChange = useMemo(() => debounce(onDOMSelectionChange, 0), [onDOMSelectionChange]);
    const flushDOMSelectionChange = useCallback(() => {
@@ -165,7 +204,7 @@ index a847c87..984d9af 100644
      const root = ReactEditor.toDOMNode(editor, editor).getRootNode();
      scheduleOnDOMSelectionChange.flush();
      if (!(IS_WEBKIT && root instanceof ShadowRoot)) {
-@@ -3219,11 +3305,16 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3219,11 +3321,16 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
      const scrollForNavigation = pendingNavigationScroll.current;
      pendingNavigationScroll.current = false;
      const selectionChangedByInput = (scrollForInput && previousChildren.current !== editor.children || scrollForNavigation) && !!selection && (!previousSelection.current || !Range.equals(previousSelection.current, selection));
@@ -183,7 +222,7 @@ index a847c87..984d9af 100644
        return;
      }
      const setDomSelection = forceChange => {
-@@ -3232,6 +3323,23 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3232,6 +3339,23 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        if (!selection && !hasDomSelection) {
          return;
        }
@@ -207,7 +246,7 @@ index a847c87..984d9af 100644
        // Get anchorNode and focusNode
        const focusNode = domSelection.focusNode;
        let anchorNode;
-@@ -3259,11 +3367,13 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3259,11 +3383,13 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        // If the DOM selection is in the editor and the editor selection is already correct, we're done.
        if (hasDomSelection && hasDomSelectionInEditor && selection && !forceChange) {
          var _anchorNode;
@@ -226,7 +265,7 @@ index a847c87..984d9af 100644
          });
          if (slateRange && Range.equals(slateRange, selection) && (!state.hasMarkPlaceholder || (_anchorNode = anchorNode) !== null && _anchorNode !== void 0 && (_anchorNode = _anchorNode.parentElement) !== null && _anchorNode !== void 0 && _anchorNode.hasAttribute('data-slate-mark-placeholder'))) {
            if (selectionChangedByInput) {
-@@ -3277,10 +3387,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3277,10 +3403,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        // but Slate's value is not being updated through any operation
        // and thus it doesn't transform selection on its own
        if (selection && !ReactEditor.hasRange(editor, selection)) {
@@ -238,7 +277,7 @@ index a847c87..984d9af 100644
          return;
        }
        const pending = state.pendingSelection;
-@@ -3327,6 +3434,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3327,6 +3450,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
            if (!el) {
              return;
            }
@@ -251,7 +290,7 @@ index a847c87..984d9af 100644
            el.focus();
            setDomSelection(forceChange);
          };
-@@ -3351,6 +3464,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3351,6 +3480,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        }
      };
    });
@@ -264,7 +303,7 @@ index a847c87..984d9af 100644
    // Listen on the native `beforeinput` event to get real "Level 2" events. This
    // is required because React's `beforeinput` is fake and never really attaches
    // to the real event sadly. (2019/11/01)
-@@ -3392,6 +3511,16 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3392,6 +3527,16 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        if (androidInputManagerRef.current) {
          return androidInputManagerRef.current.handleDOMBeforeInput(event);
        }
@@ -281,7 +320,7 @@ index a847c87..984d9af 100644
        // Some IMEs/Chrome extensions like e.g. Grammarly set the selection immediately before
        // triggering a `beforeinput` expecting the change to be applied to the immediately before
        // set selection.
-@@ -3482,10 +3611,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3482,10 +3627,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
          const [targetRange] = event.getTargetRanges();
          if (targetRange) {
            // Unresolvable ranges would throw out of the handler (#3556); suppress and fall back to synthetic handling.
@@ -293,7 +332,7 @@ index a847c87..984d9af 100644
            if (!range) {
              native = false;
            } else if (!selection || !Range.equals(selection, range)) {
-@@ -3695,10 +3821,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3695,10 +3837,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        if (!domSelection || !(ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) || ReactEditor.isTargetInsideNonReadonlyVoid(editor, domSelection.anchorNode)) || !ReactEditor.hasTarget(editor, domSelection.focusNode)) {
          return null;
        }
@@ -305,7 +344,7 @@ index a847c87..984d9af 100644
        return range ? {
          range,
          basedOn: editor.selection
-@@ -3911,28 +4034,29 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3911,28 +4050,29 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
        // and we can correctly compare DOM text values in components
        // to stop rendering, so that browser functions like autocorrect
        // and spellcheck work as expected.
@@ -356,7 +395,7 @@ index a847c87..984d9af 100644
          }
        }
        // COMPAT: Since `beforeinput` doesn't fully `preventDefault`,
-@@ -3948,7 +4072,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3948,7 +4088,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
          isEventHandled(event, attributes.onBlur);
          return;
        }
@@ -368,7 +407,7 @@ index a847c87..984d9af 100644
          return;
        }
        // COMPAT: If the current `activeElement` is still the previous
-@@ -4355,6 +4482,19 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -4355,6 +4498,19 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
          if (ReactEditor.isComposing(editor) && (nativeEvent.isComposing === false || isDeletingInVoid(editor, nativeEvent))) {
            setComposing(false);
          }
@@ -388,7 +427,7 @@ index a847c87..984d9af 100644
          if (isEventHandled(event, attributes.onKeyDown) || ReactEditor.isComposing(editor)) {
            return;
          }
-@@ -4471,10 +4611,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -4471,10 +4627,7 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
            const domSelection = getSelection(root);
            if (domSelection !== null && domSelection !== void 0 && domSelection.modify) {
              domSelection.modify('move', wordBackward ? 'left' : 'right', 'word');
@@ -400,7 +439,7 @@ index a847c87..984d9af 100644
              if (range) {
                Transforms.select(editor, range);
                return;
-@@ -4665,6 +4802,96 @@ const isInSlateText = node => {
+@@ -4665,6 +4818,96 @@ const isInSlateText = node => {
    var _node$parentElement2;
    return isDOMNode(node) && node.nodeType === node.TEXT_NODE && !!((_node$parentElement2 = node.parentElement) !== null && _node$parentElement2 !== void 0 && _node$parentElement2.closest('[data-slate-string], [data-slate-zero-width]'));
  };

@@ -638,6 +638,121 @@ await textEditorSuite((check) => {
     await editor.focused();
   });
 
+  // An on-screen keyboard that keeps the word in composition, as many do on
+  // Android: the page hears of no key.
+  for (const view of ['room', 'edit']) {
+    check(
+      `a word an on-screen keyboard is still composing brings its list in the ${view} box`,
+      { view, device: 'phone', chromium: 'composition as an input method does it' },
+      async (editor) => {
+        const devtools = await editor.context.newCDPSession(editor.page);
+        const compose = (text) =>
+          devtools.send('Input.imeSetComposition', {
+            text,
+            selectionStart: text.length,
+            selectionEnd: text.length,
+          });
+        const commit = (text) => devtools.send('Input.insertText', { text });
+        const take = async () => {
+          const row = editor.menu.getByRole('button').first();
+          // The list over the edit box has no room on this page.
+          if (view === 'room') await row.tap();
+          else await row.evaluate((button) => button.click());
+        };
+        for (const [word, heading, piece] of [
+          ['@bra', 'Mentions', '[mention @bram:example.org]'],
+          ['#gard', 'Rooms', '[mention #garden:example.org]'],
+          [':seedl', 'Emojis', '[emoji 🌱]'],
+          ['/shru', 'Commands', '[command shrug]'],
+        ]) {
+          // An edit cannot become a command.
+          if (view === 'edit' && word[0] === '/') continue;
+          for (const line of ['', 'one']) {
+            const before = line ? [['p', line]] : [];
+            // Slate takes a moment (25 ms) to be done with the word before.
+            await editor.page.waitForTimeout(100);
+            await editor.fill([...before, ['p', '']]);
+            for (let end = 1; end <= word.length; end += 1) {
+              await compose(word.slice(0, end));
+              await editor.offers(heading);
+            }
+            await eventually(async () => (await editor.names()).length, 1, word);
+            // Shorter again, and with nothing left of it.
+            await compose(word.slice(0, 1));
+            await eventually(async () => (await editor.names()).length > 1, true, 'all again');
+            await compose('');
+            await editor.offersNothing();
+            await compose(word);
+            await eventually(async () => (await editor.names()).length, 1, word);
+            await take();
+            await editor.has([...before, ['p', `${piece} `]]);
+            await editor.offersNothing();
+            // What is written next goes behind it.
+            await compose('so');
+            await commit('so ');
+            await editor.has([...before, ['p', `${piece} so `]]);
+            // And a second one behind that.
+            await compose(word);
+            await eventually(async () => (await editor.names()).length, 1, word);
+            await take();
+            await compose('on');
+            await commit('on');
+            await editor.has([...before, ['p', `${piece} so ${piece} on`]]);
+          }
+        }
+        // The space that ends the word closes the list.
+        await editor.page.waitForTimeout(100);
+        await editor.fill([['p', '']]);
+        await compose('@b');
+        await editor.offers('Mentions');
+        await commit('@b ');
+        await editor.offersNothing();
+        await editor.has([['p', '@b ']]);
+      }
+    );
+  }
+
+  check(
+    'a first word still being composed is told of, sent and kept',
+    { device: 'phone', chromium: 'composition as an input method does it' },
+    async (editor) => {
+      const devtools = await editor.context.newCDPSession(editor.page);
+      const compose = (text) =>
+        devtools.send('Input.imeSetComposition', {
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        });
+      await editor.fill([['p', '']]);
+      await compose('Hello');
+      await eventually(() => editor.call('typing'), [true], 'others see that something is written');
+      await editor.button('Send').tap();
+      assert.equal((await editor.sent(1))[0].body, 'Hello');
+      await editor.has([['p', '']]);
+      await devtools.send('Input.insertText', { text: 'Well ' });
+      await compose('done');
+      await editor.button('Send').tap();
+      assert.equal((await editor.sent(2))[1].body, 'Well done');
+      await editor.has([['p', '']]);
+      await eventually(() => editor.shownText(), '', 'nothing of it is left on the page');
+      // Written and deleted again, it is not there again.
+      await compose('no');
+      await compose('');
+      await editor.page.reload();
+      await editor.field.waitFor();
+      await editor.drawn();
+      await editor.has([['p', '']]);
+      await editor.call('focus');
+      await compose('@bra');
+      await editor.offers('Mentions');
+      await editor.page.reload();
+      await editor.field.waitFor();
+      await editor.has([['p', '@bra']]);
+      await editor.drawn();
+      await editor.offersNothing();
+    }
+  );
+
   check("a command's time is read", { view: 'plain' }, async (editor) => {
     const read = (text) =>
       editor.page.evaluate((value) => window.textEditor.parseTimestampFlag(value), text);
