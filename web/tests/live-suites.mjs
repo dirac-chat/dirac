@@ -74,6 +74,7 @@ const SUITES = {
   'dialog-escape': {},
   'home-list': {},
   'encrypted-first-message': {},
+  'plain-first-message': {},
   'media-outage': {},
   'web-update-tile': { minutes: 30, serve: 'dist' },
   spaces: {},
