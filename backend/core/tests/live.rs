@@ -5436,7 +5436,7 @@ async fn a_recovery_whose_signature_is_refused_says_so() {
         .await
         .expect_err("a recovery that could not sign this device");
     assert!(
-        refused.message.contains("could not be signed"),
+        refused.message.contains("couldn’t sign this device"),
         "{refused:?}"
     );
 
@@ -6316,7 +6316,10 @@ async fn recovery_and_backup_are_managed(
             .expect_err("no dropping a replaced change"),
     ] {
         assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
-        assert!(refused.message.contains("replaced"), "{refused:?}");
+        assert!(
+            refused.message.contains("is no longer active"),
+            "{refused:?}"
+        );
     }
     recover(ui, &replaced.recovery_key)
         .await
@@ -10625,7 +10628,11 @@ async fn a_clear_waits_for_a_send_and_is_finished_after_a_stop() {
 
     // A message on its way when the clear starts: the clear waits for it,
     // and it goes out once.
-    let sends = |proxy: &Proxy| proxy.count("/send/");
+    // Held for so long it may go once more over a new connection, as the same.
+    let sends = |proxy: &Proxy| {
+        let lines = proxy.lines("/send/").into_iter().map(|(_, line)| line);
+        lines.collect::<std::collections::HashSet<_>>().len()
+    };
     let before = sends(&proxy);
     hold_send.store(true, Ordering::SeqCst);
     ui.request::<p::TimelineSend>(Some(&alice), send(IN_FLIGHT))

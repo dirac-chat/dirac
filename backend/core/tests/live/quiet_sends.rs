@@ -100,7 +100,10 @@ async fn opened(name: &str) -> Option<Opened> {
                     }
                 }));
             }
-            let check = seen.method == "GET" && seen.path.contains("/state/m.room.encryption");
+            // Of a room this account just made the whole state is asked for.
+            let check = seen.method == "GET"
+                && (seen.path.contains("/state/m.room.encryption")
+                    || seen.path.ends_with("/state"));
             let refusal = || {
                 Verdict::Answer(
                     429,
