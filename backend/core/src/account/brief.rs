@@ -313,18 +313,24 @@ async fn follow_state<
     // wanted as soon as the account is restored.
     changes.mark_changed();
     loop {
-        let came_or_went = tokio::select! {
+        let mut came_or_went = tokio::select! {
             changed = background.changed() => {
                 if changed.is_err() {
                     return;
                 }
                 true
             }
-            // Never fails: the account holds the sender. The app may have
-            // come or gone at the same moment.
-            _ = changes.changed() => background.has_changed().unwrap_or(false),
+            // Never fails: the account holds the sender.
+            _ = changes.changed() => false,
         };
-        let away = *background.borrow_and_update();
+        // The app may have come or gone at the same moment. Seen in one look:
+        // a change between two would count as neither, and nothing would start
+        // the sync of an app that came back.
+        let away = {
+            let now = background.borrow_and_update();
+            came_or_went |= now.has_changed();
+            *now
+        };
         // The SDK stopped its sync, and whatever brings the session back
         // starts it.
         let over = ended();
@@ -899,6 +905,23 @@ mod tests {
         assert_eq!(rig.doing(), Doing::Front);
         drop(rig.background);
         rig.task.await.unwrap();
+    }
+
+    /// The app comes back at any moment around the end of the stop, also just
+    /// as the loop looks at what that end changed: the sync starts each time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_return_is_lost_as_the_stop_ends() {
+        let mut rig = Rig::new(false);
+        for n in 0..50_000 {
+            rig.background.send_replace(true);
+            assert_eq!(rig.next().await, Told::Left);
+            assert_eq!(rig.next().await, Told::Stop);
+            for _ in 0..n % 200 {
+                std::hint::spin_loop();
+            }
+            rig.background.send_replace(false);
+            assert_eq!(rig.next().await, FRONT, "round {n}");
+        }
     }
 
     /// The sync runs while a brief one is asked for, in the background only.
