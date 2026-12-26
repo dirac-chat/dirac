@@ -202,6 +202,13 @@ const looksRight = async (page) => {
   assert.ok(width > 90, `the frame is ${width} wide`);
   assert.equal(await frame.evaluate((one) => getComputedStyle(one).borderRadius), '25%');
   assert.deepEqual(await unevenButtons(page), []);
+  await boxIn(page).getByRole('heading', { name: 'Crop picture', exact: true }).waitFor();
+  await boxIn(page)
+    .getByRole('group', {
+      name: 'Picture. Use the arrow keys to move it, plus to zoom in, and minus to zoom out.',
+      exact: true,
+    })
+    .waitFor();
   const { innerWidth, innerHeight } = await page.evaluate(() => ({
     innerWidth: window.innerWidth,
     innerHeight: window.innerHeight,

@@ -18,10 +18,8 @@ export const useSquarePicture = (take: (file: File) => void) => {
     <CropBox
       frame={PICTURE}
       file={file}
-      // Placeholders, until the words are written: the title, what it is for a
-      // screen reader, and the button.
-      title="Picture"
-      stageLabel="Picture, moved with the arrow keys"
+      title="Crop picture"
+      stageLabel="Picture. Use the arrow keys to move it, plus to zoom in, and minus to zoom out."
       accept="Use picture"
       enter
       onAccept={({ file: cut }) => {
