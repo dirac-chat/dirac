@@ -62,6 +62,17 @@ const takes = (view, id, place) =>
     `${id} at the top of the list`
   );
 
+/** From now on the page's clock takes ten seconds for one. */
+const slowClock = (page) =>
+  page.evaluate(() => {
+    const { now } = Date;
+    const from = now();
+    const slow = () => from + Math.round((now() - from) / 10);
+    window.Date = new Proxy(Date, {
+      get: (target, key) => (key === 'now' ? slow : Reflect.get(target, key)),
+    });
+  });
+
 /** The search is asked once more; its rows stay until the answer, and what is new shows at the top. */
 const asksAgain = async (view, field, id, count, wait = 0) => {
   const before = await rows(view);
@@ -157,6 +168,8 @@ await mainViewSuite((check) => {
         await say(view, 'newest');
         await view.world('holdSearches');
         const asked = await asks(view);
+        // What comes soon does so by the page's clock, also on a slow machine.
+        if (!wait) await slowClock(page);
         await bar(view).click();
         await bar(view).press('Enter');
         await eventually(() => asks(view), asked + 2, 'both asked');
