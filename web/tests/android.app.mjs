@@ -2638,7 +2638,7 @@ const run = async () => {
     for (const color of [talkColor, friendColor]) {
       // eslint-disable-next-line no-await-in-loop
       await assert.rejects(
-        pictureDrawn({ serial: phone.serial() }, 'without a face', color, {
+        pictureDrawn({ ...screen, save: undefined }, 'without a face', color, {
           expand: true,
           timeout: 5_000,
         }),

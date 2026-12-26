@@ -120,6 +120,20 @@ try {
     assert.deepEqual(news(), []);
   });
 
+  await check('a picture that is opened brings no other', { path: GENERAL }, async (view) => {
+    const { app, page, news } = view;
+    await toStart(view);
+    const message = page.locator('[data-message-id="$photo"], [data-message-id="photo"]');
+    await app.press(message.getByRole('button', { name: 'View', exact: true }).first());
+    assert.deepEqual(news(), ['photo-marsh']);
+    await app.press('[alt="marsh.png"]');
+    await page.getByRole('button', { name: 'Zoom In', exact: true }).waitFor();
+    assert.deepEqual(
+      news().filter((name) => name !== 'photo-marsh'),
+      []
+    );
+  });
+
   await check('a sticker waits in its frame', { path: GENERAL }, async (view) => {
     const { app, page, news } = view;
     await toEnd(view);
@@ -142,8 +156,7 @@ try {
       const mark = () =>
         page.evaluate(() => {
           document.querySelectorAll('[data-message-id]').forEach((one) => {
-            // eslint-disable-next-line no-param-reassign
-            one.markedHere = true;
+            one.setAttribute('data-marked-here', '');
           });
         });
       /** The messages, each with its words, and whether it is the same element as before. */
@@ -151,7 +164,7 @@ try {
         page.evaluate(() =>
           Array.from(document.querySelectorAll('[data-message-id]'), (one) => ({
             id: one.dataset.messageId,
-            same: !!one.markedHere,
+            same: one.hasAttribute('data-marked-here'),
             bottom: Math.round(one.getBoundingClientRect().bottom),
           }))
         );
