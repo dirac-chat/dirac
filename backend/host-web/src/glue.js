@@ -255,9 +255,19 @@ export function firstScreenName(location) {
   return `${location}::first-screen`;
 }
 
+function firstScreenProtocol(head) {
+  try {
+    return JSON.parse(head).protocol;
+  } catch {
+    return null;
+  }
+}
+
 // Writes `head`, where there is one, and the rows of `rooms` (`[roomId, row]`, null for one that
 // went) in one transaction: all of it, or nothing. With `anew`, no row written
-// before stays but those of the rooms in `stay`. A page that reads meanwhile has the state before or after.
+// before stays but those of the rooms in `stay`, and not those either where
+// another version of the protocol wrote them. A page that reads meanwhile has
+// the state before or after.
 export async function firstScreenWrite(location, anew, stay, head, rooms) {
   const name = firstScreenName(location);
   const write = writeFirstScreen(name, anew, stay, head, rooms);
@@ -292,7 +302,12 @@ async function writeFirstScreen(name, anew, stay, head, rooms) {
         reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
       const rows = transaction.objectStore(FIRST_SCREEN_ROOMS);
       if (anew) {
-        const now = new Set([...stay, ...rooms.map(([roomId]) => roomId)]);
+        const now = new Set(rooms.map(([roomId]) => roomId));
+        const was = transaction.objectStore(FIRST_SCREEN_HEAD).get(FIRST_SCREEN_HEAD);
+        was.onsuccess = () => {
+          if (firstScreenProtocol(was.result) === firstScreenProtocol(head))
+            stay.forEach((roomId) => now.add(roomId));
+        };
         const before = rows.getAllKeys();
         before.onsuccess = () =>
           before.result.forEach((roomId) => {
