@@ -9,9 +9,18 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message sent just as you open a thread no longer goes to the room by mistake. If you switch back to the room and send right away, your message no longer lands in the thread.
 - When you choose "Reply in Thread", the thread opens as soon as you send your reply. Your next message goes there too, even if the reply is still sending.
 - If a thread reply fails, you can retry it in the thread. Removing or canceling it puts the text, quote and files back in the thread's message box.
+- When you create an unencrypted room or direct chat, messages, files and reactions usually go out right away. Previously, they could take 15 seconds, and calls you made during that time wouldn't ring.
+- A room or direct chat you just joined no longer turns back into an invitation and rejects your first message or file. Rooms you leave no longer reappear briefly.
 - If you send a message right after jumping to a mention, pinned message or search result in the same room, your new message stays in view.
 - After you press Retry, you can still delete an unsent message or cancel an edit while you wait.
 - Files you attach to your next message no longer cover the error or buttons for a previous one. You can scroll through all the files you picked, even with the keyboard open.
+
+### Writing on Android
+
+- Typing `@`, `#`, `:` or `/` at the start of a message or a new line now opens suggestions even on keyboards that underline the word you're typing. The list updates as you type or delete letters.
+- After you pick a suggestion, the next word no longer jumps in front of it.
+- You can now send a one-word message without adding a space at the end, even if your keyboard is still suggesting corrections.
+- Dirac now starts saving your draft and showing the typing indicator as soon as you type the first letter.
 
 ### Profile, room and space pictures
 
@@ -33,6 +42,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Other changes
 
+- If your connection is slow or drops briefly, Dirac keeps trying to ring the person you're calling. It stops if you hang up.
+- Fixed a problem that could make you miss a call or verification request sent just before you joined a room.
 - On Android phones, the call controls now sit above the phone's navigation bar.
 - After an update, Dirac explains when a browser tab will finish loading if another tab is still in a call or sending messages or files.
 - The Christmas theme is gone. If you had it on, Dirac is back to your usual theme.
