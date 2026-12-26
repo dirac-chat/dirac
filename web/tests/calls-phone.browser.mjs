@@ -235,6 +235,28 @@ await callSuite((check) => {
       phone.notice,
       call.bar.getByRole('button', { name: 'End', exact: true }),
     ]);
+    // Beside each other as well: on Android the root keeps the edge, on an iPad the bar does.
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.getByTestId('client-content').waitFor({ state: 'detached' });
+    const wide = async (what) => {
+      const end = await call.bar.getByRole('button', { name: 'End', exact: true }).boundingBox();
+      const rail = await page
+        .getByTestId('client-rail')
+        .evaluate((one) => getComputedStyle(one).paddingBottom);
+      assert.ok(end.y + end.height <= 700 - 24, `${what}: ${JSON.stringify(end)}`);
+      assert.equal(rail, '0px', `${what}: nothing is left free above the bar`);
+    };
+    await page.evaluate(() => {
+      document.body.style.setProperty('--safe-area-bottom', '24px');
+      document.body.dataset.platform = 'android';
+    });
+    await wide('a tablet');
+    await page.evaluate(() => {
+      delete document.body.dataset.platform;
+    });
+    await wide('an iPad');
+    await page.setViewportSize({ width, height });
+    await page.getByTestId('client-content').waitFor({ state: 'attached' });
     // Without a bar the page reaches down to the edge itself.
     await call.bar.getByRole('button', { name: 'End', exact: true }).tap();
     await call.over();
