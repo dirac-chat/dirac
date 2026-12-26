@@ -256,7 +256,7 @@ await mainViewSuite((check) => {
       await page.locator('form[data-create] button[type=submit]').click();
       await eventually(async () => (await view.asked('room.create')).length, 1, 'asked for');
       await resize(view, [TABLET]);
-      assert.match(decodeURIComponent(path(view)), /^\/!guild:example\.org\/lobby\/?$/);
+      await isAt(view, LOBBY);
       assert.equal(await name.inputValue(), 'Paper Boats');
       await view.world('release', 'room.create');
       await name.waitFor({ state: 'detached' });
