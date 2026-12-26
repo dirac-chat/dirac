@@ -204,6 +204,7 @@ function AboutPack({ editing, named }: { editing: PackEditing; named: boolean })
         of={name || 'the pack'}
         face={<PackFace image={face ? { url: face } : first?.image} size={64} />}
         has={!!face}
+        whole
         save={async (url) => set({ avatar_url: url })}
       />
       <Row title="Name" below>

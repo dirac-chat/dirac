@@ -1,15 +1,13 @@
 import { noteWebReloadRequired } from '../../state/webUpdate';
 import { MOVING_PIXELS, movesWithinLimits } from '../../utils/media/bannerMedia';
-import { BANNER_MAX } from '../../utils/media/avatarSource';
 import { PictureStart } from '../../utils/media/movingPicture';
 import { BANNER_BYTES } from '../../utils/media/readBanner';
 import type { MovingCutAnswer, MovingCutJob, MovingCutTry } from '../../workers/movingCut.types';
-import { BANNER_SHAPE, Cut, Rect, Size, isWhole } from './cut';
+import { BANNER, Cut, Frame, Rect, Size, isWhole } from './cut';
 
-/** What a moving banner should not be larger than: everyone who looks at it loads it. */
+/** What a moving picture should not be larger than: everyone who looks at it loads it. */
 const GOAL = 4 * 1024 * 1024;
-/** The widest it is made: it moves on a slow phone too, and is sharp on a card. */
-const WIDEST = 900;
+export const CANNOT_CUT = 'Dirac can’t crop this animation.';
 /** Each smaller than the one before, for a picture that is too large that way. */
 const STEPS = [
   { scale: 1, quality: 75 },
@@ -18,21 +16,25 @@ const STEPS = [
   { scale: 0.5, quality: 45 },
 ];
 
-/** Whether the file can go up as it is: nothing is cut off, and it is small enough. */
+/** Whether a banner's file can go up as it is: nothing is cut off, and it is small enough. */
 export const goesAsItIs = (size: Size, cut: Cut, bytes: number, start: PictureStart): boolean =>
   isWhole(cut) &&
   bytes <= GOAL &&
-  size.width <= BANNER_MAX &&
-  size.height <= BANNER_MAX / BANNER_SHAPE &&
+  size.width <= BANNER.widest &&
+  size.height <= BANNER.widest / BANNER.shape &&
   movesWithinLimits(bytes, start);
 
-/** The ways to encode a cut, never larger than it is, and within what a banner may have. */
-export const triesFor = (part: Size, frames: number): MovingCutTry[] => {
-  const within = Math.sqrt((MOVING_PIXELS * BANNER_SHAPE) / Math.max(1, frames));
-  const widest = Math.min(WIDEST, part.width, within);
+/** The ways to encode a cut, never larger than it is, and within what may move. */
+export const triesFor = (
+  { shape, widestMoving }: Frame,
+  part: Size,
+  frames: number
+): MovingCutTry[] => {
+  const within = Math.sqrt((MOVING_PIXELS * shape) / Math.max(1, frames));
+  const widest = Math.min(widestMoving, part.width, within);
   return STEPS.map(({ scale, quality }) => {
-    const height = Math.max(1, Math.floor((widest * scale) / BANNER_SHAPE));
-    return { width: height * BANNER_SHAPE, height, quality };
+    const height = Math.max(1, Math.floor((widest * scale) / shape));
+    return { width: height * shape, height, quality };
   });
 };
 
@@ -41,6 +43,7 @@ export const triesFor = (part: Size, frames: number): MovingCutTry[] => {
  * told how much of it is done; `signal` ends it at once.
  */
 export const cutMoving = (
+  frame: Frame,
   file: File,
   cut: Rect,
   frames: number,
@@ -70,7 +73,7 @@ export const cutMoving = (
     worker.onerror = () => {
       noteWebReloadRequired();
       end();
-      reject(new Error('Dirac can’t crop this animation.'));
+      reject(new Error(CANNOT_CUT));
     };
     worker.onmessage = ({ data }: MessageEvent<MovingCutAnswer>) => {
       if (data.t === 'progress') {
@@ -82,7 +85,7 @@ export const cutMoving = (
         return;
       }
       end();
-      if (data.t === 'failed') reject(new Error('Dirac can’t crop this animation.'));
+      if (data.t === 'failed') reject(new Error(CANNOT_CUT));
       else if (data.bytes.length > BANNER_BYTES) {
         reject(new Error('This animation is too long. Choose a shorter one.'));
       } else {
@@ -90,6 +93,6 @@ export const cutMoving = (
         resolve(new File([data.bytes], `${name}.webp`, { type: 'image/webp' }));
       }
     };
-    const job: MovingCutJob = { file, cut, most: GOAL, tries: triesFor(cut, frames) };
+    const job: MovingCutJob = { file, cut, most: GOAL, tries: triesFor(frame, cut, frames) };
     worker.postMessage(job);
   });

@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import { takeCut } from './support/takeCut.mjs';
 import {
   closeSettings,
   logOut,
@@ -118,6 +119,7 @@ const run = async (page) => {
     mimeType: 'image/png',
     buffer: png(64, [200, 80, 40]),
   });
+  await takeCut(page);
   const avatarUrl = await eventually(async () => (await profile()).avatar_url, PATIENCE);
   assert.match(avatarUrl, /^mxc:\/\//);
   await eventually(avatarLoaded, PATIENCE);

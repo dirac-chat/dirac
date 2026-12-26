@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { pasted } from './support/pasted.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { MIKA, preferencesSuite } from './support/preferencesSuite.mjs';
+import { takeCut } from './support/takeCut.mjs';
 
 const {
   asked,
@@ -180,6 +181,7 @@ check('a photo for a room or a role does not say where it was taken', async (vie
     settings.getByRole('button', { name: 'Change the picture of the room' }),
     photo
   );
+  await takeCut(page);
   await settings.getByRole('button', { name: 'Remove the picture of the room' }).waitFor();
   if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
   await settings.getByRole('button', { name: 'Permissions', exact: true }).click();
@@ -354,6 +356,7 @@ check('Overview: another picture, and none', async (view) => {
     settings.getByRole('button', { name: 'Change the picture of the room' }),
     'tests/fixtures/pack-media/small.png'
   );
+  await takeCut(page);
   // The size was the old picture's.
   await eventually(() => state(page, ASTRO, 'm.room.avatar'), {
     url: 'mxc://harbor.example/new-picture',

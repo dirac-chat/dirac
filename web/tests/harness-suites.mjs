@@ -42,6 +42,11 @@ const SUITES = {
   'preferences-kept': { prefix: 'PREFERENCES_KEPT', html: ['tests/preferences.html'] },
   'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'space-rooms': { prefix: 'SPACE_ROOMS', html: ['tests/space-rooms.html'] },
+  // Every place that asks for a square picture.
+  'crop-picture': {
+    prefix: 'CROP_PICTURE',
+    html: ['tests/space-rooms.html', 'tests/preferences.html', 'tests/pack-management.html'],
+  },
   // The box opens in the page of a space, which it shares its world with.
   'create-room': { prefix: 'CREATE_ROOM', html: ['tests/space-rooms.html'] },
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },

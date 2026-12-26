@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { useSquarePicture } from '../../components/crop';
 import { useAskUploadLimit } from '../../hooks/useAskUploadLimit';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useObjectURL } from '../../hooks/useObjectURL';
-import { selectFile } from '../../utils/dom';
 import { avatarGeneration } from '../../utils/media/avatarSession';
 import { seedAvatarMedia } from '../../utils/media/loadAvatarMedia';
 import { prepareAvatarMedia } from '../../utils/media/prepareAvatarMedia';
@@ -11,7 +11,8 @@ import { useUploader } from '../../utils/upload';
 /**
  * A picture for a room that is not there yet: it is shown at once and
  * uploaded only when the room is made. What was uploaded is not uploaded
- * again when making the room is tried once more.
+ * again when making the room is tried once more. `box` asks for the part of
+ * the picture to use, and stands beside the form.
  */
 export const useNewPicture = () => {
   const media = useMediaClient();
@@ -21,10 +22,7 @@ export const useNewPicture = () => {
   const shown = useObjectURL(file);
   const uploaded = useRef<{ file: File; mxc: string }>(undefined);
 
-  const choose = useCallback(async () => {
-    const chosen = await selectFile('image/*');
-    if (chosen) setFile(chosen);
-  }, []);
+  const { choose, box } = useSquarePicture(setFile);
   const remove = useCallback(() => setFile(undefined), []);
 
   const upload = useMemo(() => {
@@ -51,5 +49,5 @@ export const useNewPicture = () => {
     };
   }, [file, media, uploader, askLimit]);
 
-  return { shown, choose, remove, upload };
+  return { shown, choose, box, remove, upload };
 };
