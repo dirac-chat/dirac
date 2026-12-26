@@ -842,21 +842,25 @@ export function MergedSearch({
   // The first answer to a search a person started shows from its top, what is
   // new in sight; so does a later one that comes soon, while nobody touched
   // the list. Any other moves no row on screen.
-  const newAnswers = sides.flatMap((side, index) =>
-    on[index] && side.dataUpdatedAt > (start.current?.answered[index] ?? 0)
-      ? [side.dataUpdatedAt]
-      : []
-  );
+  // Told only in an effect: the search may have been started since the render,
+  // and the answer to the one before is none to it.
+  const newAnswers = () =>
+    sides.flatMap((side, index) =>
+      on[index] && side.dataUpdatedAt > (start.current?.answered[index] ?? 0)
+        ? [side.dataUpdatedAt]
+        : []
+    );
   useLayoutEffect(() => {
-    if (start.current && start.current.first === undefined && newAnswers.length > 0) {
-      start.current.first = Math.min(...newAnswers);
+    const came = newAnswers();
+    if (start.current && start.current.first === undefined && came.length > 0) {
+      start.current.first = Math.min(...came);
     }
   });
   const fromTop = (scroll: HTMLElement): boolean => {
     const search = start.current;
     if (!search || scroll.scrollTop > 8 || pointedRow.current) return false;
     return (
-      newAnswers.every((at) => at === search.first) ||
+      newAnswers().every((at) => at === search.first) ||
       (!search.touched && Date.now() - search.at <= START_MS)
     );
   };

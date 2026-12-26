@@ -63,7 +63,7 @@ const takes = (view, id, place) =>
   );
 
 /** The search is asked once more; its rows stay until the answer, and what is new shows at the top. */
-const asksAgain = async (view, field, id, count) => {
+const asksAgain = async (view, field, id, count, wait = 0) => {
   const before = await rows(view);
   const asked = await asks(view);
   await say(view, id);
@@ -73,6 +73,7 @@ const asksAgain = async (view, field, id, count) => {
   assert.deepEqual(await rows(view), before, 'the rows stay while it is asked');
   await counts(view, count - 1);
   const place = await firstPlace(view);
+  if (wait) await view.page.waitForTimeout(wait);
   await view.world('releaseSearches');
   await counts(view, count);
   await takes(view, id, place);
@@ -189,7 +190,8 @@ await mainViewSuite((check) => {
       await search(view, bar(view));
       await counts(view, 11);
       await asksAgain(view, bar(view), 'first', 12);
-      await asksAgain(view, bar(view), 'second', 13);
+      // Also from a slow homeserver the first answer shows from its top.
+      await asksAgain(view, bar(view), 'second', 13, 2_500);
     });
 
     check(`${who}: closed and searched again, it asks anew`, { at, world }, async (view) => {
