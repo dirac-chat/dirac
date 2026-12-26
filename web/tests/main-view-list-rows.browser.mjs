@@ -3,6 +3,7 @@
 // step, what is asked of the backend ahead of a room being opened, and which
 // place a list leads back to.
 import assert from 'node:assert/strict';
+import { stopClock } from './support/clock.mjs';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 
 const ADA = '@ada:example.org';
@@ -146,29 +147,57 @@ await mainViewSuite((check) => {
     await view.message('Boxes are upstairs').waitFor();
   });
 
-  check('a room one rests on is asked for ahead, once', {}, async (view) => {
-    const { page } = view;
-    await view.row('Attic').waitFor();
-    // Whether the homeserver has calls is known before any room is open.
-    await view.askedFor('call.transports', {});
-    assert.deepEqual(await view.asked('room.warm'), []);
-    const boxes = [];
-    for (const name of ['Attic', 'Harbor Plans', 'Notices']) {
-      const { x, y, height } = await view.row(name).boundingBox();
-      boxes.push([x + 60, y + height / 2]);
+  check(
+    'a room one rests on is asked for ahead, once',
+    { before: ({ page }) => page.clock.install() },
+    async (view) => {
+      const { page } = view;
+      await view.row('Attic').waitFor();
+      // Whether the homeserver has calls is known before any room is open.
+      await view.askedFor('call.transports', {});
+      assert.deepEqual(await view.asked('room.warm'), []);
+      // By the page's own clock: a slow machine rests on every row it passes.
+      await stopClock(page);
+      const options = page.getByRole('button', { name: 'Room options' });
+      const over = async (name) => {
+        const { x, y, height } = await view.row(name).boundingBox();
+        await page.mouse.move(x + 60, y + height / 2);
+        // The row under the pointer alone has its options, and its wait begins with them.
+        await eventually(async () => {
+          const at = await options.all();
+          const [box] = await Promise.all(at.map((one) => one.boundingBox()));
+          return at.length === 1 && Math.abs(box.y + box.height / 2 - y - height / 2) < 2;
+        }, true);
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              const { port1, port2 } = new MessageChannel();
+              port1.onmessage = resolve;
+              port2.postMessage(null);
+            })
+        );
+      };
+      // Rows that are only passed are not.
+      for (const name of ['Attic', 'Harbor Plans', 'Notices']) {
+        await over(name);
+        await page.clock.runFor(100);
+      }
+      assert.deepEqual(await view.asked('room.warm'), []);
+      await page.clock.runFor(30);
+      const notices = { roomId: NOTICES, showHidden: false };
+      await view.askedFor('room.warm', notices);
+      await away(view);
+      await eventually(() => options.count(), 0);
+      await over('Notices');
+      await page.clock.runFor(300);
+      await view.askedFor('room.warm', notices);
+      await view.row('Ledger').focus();
+      await eventually(() => options.count(), 2);
+      await page.clock.runFor(300);
+      await view.askedFor('room.warm', notices, { roomId: LEDGER, showHidden: false });
+      assert.equal((await view.asked('call.transports')).length, 1);
     }
-    // Rows that are only passed are not: all three moves come in one go.
-    await Promise.all(boxes.map(([x, y]) => page.mouse.move(x, y)));
-    const notices = { roomId: NOTICES, showHidden: false };
-    await view.askedFor('room.warm', notices);
-    await away(view);
-    await page.mouse.move(...boxes[2]);
-    await page.waitForTimeout(300);
-    await view.askedFor('room.warm', notices);
-    await view.row('Ledger').focus();
-    await view.askedFor('room.warm', notices, { roomId: LEDGER, showHidden: false });
-    assert.equal((await view.asked('call.transports')).length, 1);
-  });
+  );
 
   check('what Home stands for in a search leaves out the direct chats', {}, async (view) => {
     const { page } = view;
