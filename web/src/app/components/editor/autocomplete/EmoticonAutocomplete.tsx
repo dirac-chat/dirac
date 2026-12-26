@@ -44,7 +44,6 @@ function EmoticonPicture({ emoticon }: { emoticon: Emoticon }) {
   if (emoticon instanceof PackImageReader) {
     return (
       <PackMedia
-        asked
         interactive={false}
         mxc={emoticon.url}
         info={emoticon.info}

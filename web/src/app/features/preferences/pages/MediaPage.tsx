@@ -8,6 +8,11 @@ import { settings, useSetting, type SettingValue } from '../../../state/preferen
 import { usePrefetch } from '../usePrefetch';
 import { ShrinkSettings } from './ShrinkSettings';
 
+const WHAT_WAITS =
+  'When automatic loading is off, select pictures, videos, stickers and link previews in messages to load them. Profile pictures, banners and custom emoji still load automatically.';
+const WHAT_WIFI_IS =
+  '“On Wi-Fi” uses your phone’s data settings. If a hotspot counts toward your data limit, tap to load each picture or video.';
+
 function LoadingSettings() {
   const [load] = useSetting('mediaAutoLoad');
   const { offered, state } = usePrefetch();
@@ -22,15 +27,7 @@ function LoadingSettings() {
   const prefetches = state?.settings.enabled ? 'On' : 'Off';
   return (
     <Section title="Loading" mark={<Mark kind="device" />}>
-      <Row
-        s="autoLoad"
-        note={
-          tellsWifi
-            ? '“On Wi-Fi” uses your phone’s data settings. If a hotspot counts toward your data limit, tap to load each picture or video.'
-            : undefined
-        }
-        below
-      >
+      <Row s="autoLoad" note={tellsWifi ? `${WHAT_WAITS} ${WHAT_WIFI_IS}` : WHAT_WAITS} below>
         <Segments
           label="Load pictures and videos automatically"
           value={!tellsWifi && load === 'unmetered' ? 'always' : load}

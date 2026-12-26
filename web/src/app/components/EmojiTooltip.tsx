@@ -5,11 +5,10 @@ import * as css from './EmojiTooltip.css';
 
 type EmojiTooltipProps = {
   emoji: string;
-  roomId?: string;
   children: ReactNode;
 };
 
-export function EmojiTooltip({ emoji, roomId, children }: EmojiTooltipProps) {
+export function EmojiTooltip({ emoji, children }: EmojiTooltipProps) {
   return (
     <Tooltip className={css.Tooltip}>
       <Box
@@ -24,7 +23,6 @@ export function EmojiTooltip({ emoji, roomId, children }: EmojiTooltipProps) {
             interactive={false}
             className={css.Image}
             mxc={emoji}
-            roomId={roomId}
             size={96}
             style={{ height: '100%' }}
             alt=""

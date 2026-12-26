@@ -694,6 +694,22 @@ check(
 );
 
 check(
+  'what still loads by itself is said on every platform, before the note on Wi-Fi',
+  async (view) => {
+    const said = 'Profile pictures, banners and custom emoji still load automatically.';
+    for (const query of ['', 'app=android']) {
+      const at = await open(view, { at: 'settings=media', query });
+      const words = await at.row('autoLoad').innerText();
+      assert.ok(words.includes(said), words);
+      const wifi = words.indexOf('“On Wi-Fi” uses');
+      assert.ok(query ? wifi > words.indexOf(said) : wifi === -1, words);
+      await at.done();
+    }
+  },
+  ['wide', 'phone']
+);
+
+check(
   'Android offers Wi-Fi only, and nothing of the desktop',
   async (view) => {
     const at = await open(view, { at: 'settings=media', query: 'app=android' });

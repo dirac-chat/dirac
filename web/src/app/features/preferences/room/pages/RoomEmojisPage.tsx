@@ -71,7 +71,7 @@ function PackOfRoom({ pack, may }: { pack: RoomPack; may: boolean }) {
       {count > 0 && (
         <div className={packCss.Strip}>
           {pictures.slice(0, SHOWN).map(({ id, name: called, image }) => (
-            <PackFace key={id} image={image} name={called} roomId={roomId} />
+            <PackFace key={id} image={image} name={called} />
           ))}
         </div>
       )}
@@ -186,7 +186,6 @@ function OnePack({ stateKey }: { stateKey: string }) {
         packKey={packKey(who.account, roomId, stateKey)}
         content={pack.content}
         place={place}
-        roomId={roomId}
         named
         deleting={{
           title: 'Deleting',

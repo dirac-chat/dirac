@@ -9,13 +9,11 @@ export function PackFace({
   image,
   name,
   size = 44,
-  roomId,
 }: {
   image?: Pick<PackImage, 'url' | 'info'>;
   /** Said to a screen reader; without one the words beside it say what it is. */
   name?: string;
   size?: number;
-  roomId?: string;
 }) {
   const square = { width: toRem(size), height: toRem(size) };
   if (!image) {
@@ -32,10 +30,8 @@ export function PackFace({
         info={image.info}
         size={size}
         alt={name ?? ''}
-        roomId={roomId}
         style={{ ...square, objectFit: 'contain' }}
         interactive={false}
-        asked
       />
     </span>
   );

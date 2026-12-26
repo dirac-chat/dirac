@@ -245,7 +245,6 @@ function CompactedImageTile({
               <Menu>
                 {offers.react && (
                   <MessageQuickReactions
-                    roomId={roomId}
                     onReaction={(key, shortcode) => {
                       onReactionToggle(item.id, key, shortcode);
                       closeMenu();

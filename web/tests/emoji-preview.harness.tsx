@@ -290,7 +290,7 @@ function Harness() {
           />
         )}
         <div data-custom-test {...messageHold}>
-          <CustomEmoji mxc="mxc://example.invalid/test" roomId={roomId} alt="test_emoji" />
+          <CustomEmoji mxc="mxc://example.invalid/test" alt="test_emoji" />
         </div>
       </div>
       {messageMenu && (

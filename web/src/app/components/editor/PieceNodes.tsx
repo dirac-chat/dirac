@@ -123,7 +123,6 @@ function Emoticon({ attributes, element, children }: PieceProps<EmoticonElement>
           size={64}
           alt={element.shortcode}
           draggable={false}
-          asked
         />
       ) : (
         pieceWords(element)

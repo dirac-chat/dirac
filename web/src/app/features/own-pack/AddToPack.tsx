@@ -18,7 +18,7 @@ import * as css from './ownPack.css';
 function Face({ mxc, name }: { mxc: string; name: string }) {
   return (
     <span className={css.One}>
-      <PackMedia asked interactive={false} mxc={mxc} size={56} className={css.Face} alt="" />
+      <PackMedia interactive={false} mxc={mxc} size={56} className={css.Face} alt="" />
       <Text as="span" size="T200">
         {name}
       </Text>
