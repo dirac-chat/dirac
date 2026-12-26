@@ -516,7 +516,14 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
     notify('popup', () => screen('click', mac ? sender : 'popup')));
 
   const calls = `return !!document.querySelector('[data-testid="incoming-calls"]')`;
-  const ringing = () => mac ? textPresent('Decline') : session.execute(calls);
+  // The question about an unverified device comes once that has held for a
+  // while, and macOS tells of nothing under a dialog.
+  const ringing = async () => {
+    if (!mac) return session.execute(calls);
+    const [later] = await session.find(nativeButton('Continue for now'), 'xpath');
+    if (later) await session.click(later);
+    return textPresent('Decline');
+  };
   await stage('click the pop-up of a call', async () => {
     await away();
     await progress('/ring', 'POST');
