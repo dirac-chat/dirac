@@ -419,7 +419,7 @@ impl Active {
         // SDK's.
         let sent = http.admitted(&verb, &homeserver).await;
         let failed = |e| {
-            http.unanswered(&homeserver);
+            http.unanswered(&homeserver, sent);
             crate::error::from_reqwest(&e)
         };
         let response = crate::util::send_logged(request).await.map_err(failed)?;

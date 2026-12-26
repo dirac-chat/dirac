@@ -507,21 +507,23 @@ struct InView<'a>(&'a super::Active);
 
 impl<'a> InView<'a> {
     fn new(active: &'a super::Active) -> Self {
-        let mut windows = active.in_view.lock().unwrap();
-        *windows += 1;
-        active.client.set_sync_in_view(true);
+        active.in_view.send_modify(|windows| {
+            *windows += 1;
+            active.client.set_sync_in_view(true);
+        });
         Self(active)
     }
 }
 
 impl Drop for InView<'_> {
     fn drop(&mut self) {
-        let mut windows = self.0.in_view.lock().unwrap();
-        *windows -= 1;
-        self.0.client.set_sync_in_view(*windows > 0);
-        if *windows == 0 {
-            self.0.first_screen.hidden();
-        }
+        self.0.in_view.send_modify(|windows| {
+            *windows -= 1;
+            self.0.client.set_sync_in_view(*windows > 0);
+            if *windows == 0 {
+                self.0.first_screen.hidden();
+            }
+        });
     }
 }
 
@@ -966,11 +968,11 @@ mod tests {
         window(1);
         assert!(becomes(true).await, "one window");
         window(2);
-        while *active.in_view.lock().unwrap() < 2 {
+        while *active.in_view.borrow() < 2 {
             sleep(Duration::from_millis(10)).await;
         }
         conn.remove_sub(1);
-        while *active.in_view.lock().unwrap() > 1 {
+        while *active.in_view.borrow() > 1 {
             sleep(Duration::from_millis(10)).await;
         }
         assert!(active.client.sync_in_view(), "the other is still seen");

@@ -487,7 +487,7 @@ pub(crate) struct Active {
     pub(crate) briefly: Arc<brief::Briefly>,
     /// How many windows of the app can be seen, see
     /// `Active::in_view_stream`.
-    pub in_view: Mutex<usize>,
+    pub in_view: tokio::sync::watch::Sender<usize>,
     /// What a page shows first at the next start.
     first_screen: first_screen::FirstScreen,
     /// The rooms opening now, see `Active::note_opening`.

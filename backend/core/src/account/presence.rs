@@ -1520,7 +1520,7 @@ async fn send_admitted(
     }
     .bearer_auth(token);
     let failed = |e| {
-        http.unanswered(&gated);
+        http.unanswered(&gated, sent);
         crate::error::from_reqwest(&e)
     };
     let response = crate::util::send_logged(request).await.map_err(failed)?;
@@ -1546,7 +1546,7 @@ async fn send_admitted(
             || status == 429 && matrix.is_some_and(|m| m.errcode == "M_LIMIT_EXCEEDED")
     });
     if of_presence {
-        http.unanswered(&gated);
+        http.unanswered(&gated, sent);
     } else {
         http.answered(&gated, sent, status, retry_after.as_deref(), &bytes);
     }

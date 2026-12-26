@@ -110,12 +110,13 @@ const run = async (page) => {
     refusedOnes.forEach((entry) =>
       console.log(`BURST   ${at(entry) - refused} ${entry.method} ${entry.path.slice(0, 70)}`)
     );
-    const { chunk } = await me.get(`/rooms/${encodeURIComponent(room)}/messages?dir=b&limit=30`);
-    const times = chunk.filter((event) => event.content?.body === `${name}, going`).length;
-    assert.equal(times, 1, `${name}: what was written is there ${times} times`);
     const within = faults.retryAfter ? faults.retryAfter * 1_000 + SPREAD_MS : ASKED_AFTER_MS;
     measured.push({ name, requests: refusedOnes.length, askedAfter, within, shownAfter, outAfter });
     await sleep(6_000);
+    // Read only now: Synapse lists an event some tenths of a second late.
+    const { chunk } = await me.get(`/rooms/${encodeURIComponent(room)}/messages?dir=b&limit=30`);
+    const times = chunk.filter((event) => event.content?.body === `${name}, going`).length;
+    assert.equal(times, 1, `${name}: what was written is there ${times} times`);
   }
   measured.forEach(({ name, requests, askedAfter, within, shownAfter, outAfter }) => {
     assert.ok(requests <= REQUESTS, `${name}: ${requests} requests`);

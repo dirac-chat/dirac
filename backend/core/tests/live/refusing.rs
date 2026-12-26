@@ -283,9 +283,10 @@ async fn a_refused_question_about_encryption_is_not_asked_with_each_sync() {
 
 /// A homeserver that refuses only the syncs, while it serves everything else,
 /// is overloaded: it is asked no more by them for the rest showing that it is
-/// there, and less and less. `DIRAC_TEST_REFUSED_FOR`: for how many seconds.
+/// there, and it is noticed soon that it serves them again.
+/// `DIRAC_TEST_REFUSED_FOR`: for how many seconds it refuses.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_homeserver_that_refuses_only_the_syncs_is_asked_less_and_less() {
+async fn a_homeserver_that_refuses_only_the_syncs_is_asked_no_more_for_the_rest() {
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
@@ -334,10 +335,84 @@ async fn a_homeserver_that_refuses_only_the_syncs_is_asked_less_and_less() {
         }
     }
     eprintln!("SYNCS refused at {syncs:.0?}, versions asked at {versions:.0?}");
-    // 11 or 12 before anything asked for the versions.
-    assert!(within(60) <= 11, "{} requests in a minute", within(60));
+    // Had it served them again at any moment, the next sync would have shown it.
+    let noticed = |from: f64, to: f64| {
+        let times = syncs.iter().map(Duration::as_secs_f64);
+        let times: Vec<_> = times.filter(|at| (from..to).contains(at)).collect();
+        let gaps: Vec<_> = times.windows(2).map(|two| two[1] - two[0]).collect();
+        let worst = gaps.iter().copied().fold(0.0, f64::max);
+        let mean = gaps.iter().map(|gap| gap * gap / 2.0).sum::<f64>() / gaps.iter().sum::<f64>();
+        eprintln!("SYNCS noticed, {from} to {to} s: after {mean:.1} s, at worst {worst:.1} s");
+        worst
+    };
+    let worst = noticed(0.0, 120.0);
+    if lasts > 120 {
+        noticed(120.0, 600.0);
+    }
+    refuses.store(false, Ordering::SeqCst);
+    let back = Instant::now();
+    let next = ui
+        .until("a sync that is served", |_| {
+            proxy.times("/sync").into_iter().find(|at| *at >= back)
+        })
+        .await;
+    eprintln!("SYNCS back: the next after {:.1?}", next - back);
+    // 11 or 12, and nine seconds, before anything asked for the versions.
+    assert!(within(60) <= 12, "{} requests in a minute", within(60));
+    assert!(worst < 10.0, "noticed after {worst} s");
     // Once, and once more where a sync under way was still answered.
     assert!(versions.len() <= 2, "versions asked at {versions:?}");
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A question that settles nothing, as the page of the proxy turned from a
+/// refusal into something else, is asked less and less.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_settles_nothing_is_asked_less_and_less() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let (mine, _, _) = ours(&accounts, FLIGHT_ACCOUNTS);
+    let page: Arc<Mutex<Option<u16>>> = Arc::default();
+    let proxy = {
+        let page = page.clone();
+        Proxy::start(&homeserver, move |_| match *page.lock().unwrap() {
+            Some(status) => Verdict::Page(status, Vec::new(), "maintenance"),
+            None => Verdict::Forward,
+        })
+        .await
+    };
+    let dir = data_dir("settles-nothing");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, mine).await;
+    ui.window_in_use(&me).await;
+    ui.subscribe::<p::InViewStream>(Some(&me), Empty {}).await;
+    ui.pump_for(Duration::from_secs(5)).await;
+    // The long poll under way ends, and the next sync is refused.
+    let request = json!({ "name": "Settles nothing", "preset": "private_chat" });
+    ui.request::<p::RoomCreate>(Some(&me), CreateRoomParams { request })
+        .await;
+    *page.lock().unwrap() = Some(503);
+    ui.pump_for(Duration::from_secs(4)).await;
+    *page.lock().unwrap() = Some(500);
+    let from = Instant::now();
+    ui.pump_for(Duration::from_secs(40)).await;
+    let asked = proxy.times("/client/versions");
+    let asked: Vec<_> = asked
+        .into_iter()
+        .filter(|at| *at >= from)
+        .map(|at| at - from)
+        .collect();
+    eprintln!(
+        "SETTLES nothing: versions asked {} times in 40 s, at {asked:.0?}",
+        asked.len()
+    );
+    // Those of the syncs' own checks, every five seconds, and few before them.
+    assert!(asked.len() <= 13, "at {asked:?}");
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
