@@ -15,8 +15,8 @@ import { FocusTrap } from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
 import classNames from 'classnames';
 import { Icons, Scroll, toRem } from 'folds';
-import { useAccount, useReplica, useStreamItemsByKey } from '../../../backend/hooks';
-import { ImagePack, ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
+import { useReplica } from '../../../backend/hooks';
+import { ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
 import { emojiGroups, emojis } from '../../plugins/emoji-catalog';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
@@ -451,25 +451,6 @@ const arrows = (keys: string[]) => (evt: KeyboardEvent) =>
 const isForward = arrows(['arrowdown', 'arrowright']);
 const isBackward = arrows(['arrowup', 'arrowleft']);
 
-/**
- * Offers the emoji and the stickers the user can send, to pick one. Opened
- * for its pictures, it loads them whatever the setting says; one picked in it
- * shows from then on.
- */
-export function EmojiBoard({ onCustomEmojiSelect, ...props }: EmojiBoardProps) {
-  return (
-    <PicturesAsked>
-      <Board
-        {...props}
-        onCustomEmojiSelect={(mxc, shortcode) => {
-          askForPicture(mxc);
-          onCustomEmojiSelect?.(mxc, shortcode);
-        }}
-      />
-    </PicturesAsked>
-  );
-}
-
 function Board({
   tab = EmojiBoardTab.Emoji,
   requestClose,
@@ -521,5 +502,24 @@ function Board({
     >
       {board}
     </FocusTrap>
+  );
+}
+
+/**
+ * Offers the emoji and the stickers the user can send, to pick one. Opened
+ * for its pictures, it loads them whatever the setting says; one picked in it
+ * shows from then on.
+ */
+export function EmojiBoard({ onCustomEmojiSelect, ...props }: EmojiBoardProps) {
+  return (
+    <PicturesAsked>
+      <Board
+        {...props}
+        onCustomEmojiSelect={(mxc, shortcode) => {
+          askForPicture(mxc);
+          onCustomEmojiSelect?.(mxc, shortcode);
+        }}
+      />
+    </PicturesAsked>
   );
 }
