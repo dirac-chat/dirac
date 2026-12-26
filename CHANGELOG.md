@@ -9,6 +9,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message sent just as you open a thread no longer goes to the room by mistake. If you switch back to the room and send right away, your message no longer lands in the thread.
 - When you choose "Reply in Thread", the thread opens as soon as you send your reply. Your next message goes there too, even if the reply is still sending.
 - If a thread reply fails, you can retry it in the thread. Removing or canceling it puts the text, quote and files back in the thread's message box.
+- If a message gets stuck after you switch networks or lose your connection, the desktop and Android apps usually try again after about 3 seconds. Previously, the message could stay on "Sending" for nearly half a minute.
+- When your homeserver recovers from a brief overload or restart, Dirac reconnects sooner and sends any waiting messages.
 - When you create an unencrypted room or direct chat, messages, files and reactions usually go out right away. Previously, they could take 15 seconds, and calls you made during that time wouldn't ring.
 - A room or direct chat you just joined no longer turns back into an invitation and rejects your first message or file. Rooms you leave no longer reappear briefly.
 - If you send a message right after jumping to a mention, pinned message or search result in the same room, your new message stays in view.
@@ -32,6 +34,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Reading, searching and editing
 
 - When you repeat a search, you no longer have to scroll up to see new matches, even if the search takes a while.
+- On phones and tablets, opening a message to edit it keeps its line breaks, lists, quotes and code blocks. Canceling the edit restores your draft with its own formatting.
 - "Edit Message" now works in narrow desktop browser windows. If you leave the room or reload while a saved edit is waiting to send, the editor no longer reopens.
 - "Copy Text" now works on formatted messages that have no plain text version.
 - Bold text in Arabic, Hebrew and mixed-language messages stays in the right order, including in search results and pinned messages. Superscripts and subscripts stay readable even when nested.
