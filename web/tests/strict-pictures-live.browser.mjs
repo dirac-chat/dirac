@@ -100,7 +100,13 @@ const run = async (page) => {
     images: { tea: { url: tea, usage: ['emoticon'] }, bird: { url: bird, usage: ['sticker'] } },
   });
   await me.setState(hall, 'in.cinny.room.power_level_tags', '', {
-    100: { name: 'Keeper', icon: { key: await picture(me, 'the role') } },
+    50: { name: 'Warden', icon: { key: await picture(me, 'the role') } },
+  });
+  // Not one's own level: in newer rooms who made one stands above all levels.
+  const levels = await me.get(`/rooms/${encodeURIComponent(hall)}/state/m.room.power_levels`);
+  await me.setState(hall, 'm.room.power_levels', '', {
+    ...levels,
+    users: { ...levels.users, [friend.userId]: 50 },
   });
   const chat = await friend.createRoom({
     is_direct: true,
