@@ -4,6 +4,59 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.26] - 2026-12-25
+
+### Calls and the room list
+
+- On Android, making or answering a phone call puts your Dirac call on hold. You stay in the call, but no one in it can see or hear you, and you can't hear them. When the phone call ends, your Dirac call resumes automatically with your microphone and camera as you left them.
+- When you reopen Dirac in a browser, your rooms and spaces appear right away as you last saw them. You can open a room and start typing while messages load and unread counts catch up. After you sign in or clear the cache, the list still needs to load once.
+- On Android, Dirac could occasionally stop receiving new messages when you returned to the app. You no longer have to switch away and back again to get them.
+- You can now start and join calls on homeservers that publish their call servers only in the newer Matrix format.
+
+### Writing and editing messages
+
+- If a message changes on another device while you're editing it, Dirac warns you before you overwrite the newer version. Saving without changes no longer sends an edit.
+- You can now read and edit drafts that left the message box blank after you pasted text from another app.
+- Copying a list from the message box keeps each item on its own line. Custom emoji copied as plain text appear by name, like `:wave:`.
+- Keyboard shortcuts for bold, italic and other formatting now work on Russian, Greek and other keyboard layouts without Latin letters.
+- Mention suggestions now find people whose names start with `@` or contain a colon.
+- Editing preserves blank lines in code blocks and formatting within inline code. Lines that look like Markdown headings or lists no longer gain a backslash with each edit.
+- When you edit a message, Markdown links to `matrix.to` stay links. A room link with spaces around `@room` no longer triggers a room-wide mention.
+
+### Sending messages and commands
+
+- If you take back a message, edit or reaction while it's sending, Dirac now remembers to remove it even if you close the app before the server replies. If it appears in the room within 60 days, Dirac removes it for everyone.
+- When `/invite`, `/join`, `/leave` or `/unban` succeeds for only some people or rooms, Dirac shows which ones failed and leaves just those in the message box to retry. Repeated names count once.
+- If `/myroomavatar` can't restore your account picture, you keep your current picture in that room.
+
+### Signing in and resetting your password
+
+- Choose "Resend Email" to get another verification link when you register or reset your password. If you have to wait, Dirac shows how long. You can still use the link you already have.
+- Dirac explains why a password reset failed and what to do if the server didn't confirm whether your password changed.
+- If your homeserver rejects your email address during registration, you can correct it without starting over.
+- Sign-in, registration and password reset links can fill in the form even when they don't name a homeserver. A link for a homeserver you can't use here leaves the form empty.
+- You can now sign in with your full Matrix ID even if the homeserver name contains capital letters.
+
+### Reading and reacting
+
+- "Seen by" shows when it's checking who read a message. If a new message arrives and Dirac can't update the list, you'll see a note that the list is for an earlier message.
+- In the list of reactions to a message, use Left and Right to move between reactions or Home and End to jump to the first or last.
+- Profile banners and custom emoji in messages and reactions now appear even when automatic loading is off for pictures and videos.
+- If a profile banner is missing, Dirac checks again when you reopen the profile after two minutes. Previously, a new banner could take up to an hour to appear.
+- Tapping a sticker, custom emoji or reaction just as its picture loads now works on the first try.
+- On touchscreen computers, hovering over a message shows its buttons again after you close a menu you opened by touch.
+- On phones, long names and user IDs in replies no longer overlap the quoted text. Screen readers now announce "Seen by", "Select Text" and "Delete Message" by name.
+
+### Rooms and spaces
+
+- If Dirac can't load a room's name and topic on the join page, it tries again when you return to the window.
+- After a room upgrade, "Join Old Room" can now find the old room through other servers if your own doesn't know it. If joining fails, Dirac tells you why.
+- The Join button keeps keyboard focus while you join a room. On phones, Back stays available while a room you just created opens.
+- On tablets, you can start typing a room address as soon as the dialog opens. Resizing the window keeps the address you typed.
+- Jump to Time opens with the selected date and time in view. Use Left and Right to move between columns.
+- Dirac no longer offers to unban someone, delete their messages or end their polls when the room's permissions would prevent it.
+- You can unpin a deleted message, but the menu no longer offers to pin one.
+
 ## [v2.0.0-alpha.25] - 2026-12-25
 
 ### Calls on Android
