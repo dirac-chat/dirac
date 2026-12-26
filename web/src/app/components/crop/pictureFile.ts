@@ -1,8 +1,6 @@
-import { PreparedPackMedia, preparePackMedia } from '../../utils/media/preparePackMedia';
-import { BANNER_MAX } from '../../utils/media/avatarSource';
 import { PictureStart, firstFrameOf, startOf } from '../../utils/media/movingPicture';
 import { withoutPlace } from '../../utils/media/withoutPlace';
-import { Cut, Size, outputSize, rectOf } from './cut';
+import { Cut, Frame, Size, isAll, outputSize, rectOf } from './cut';
 import { cutMoving, goesAsItIs } from './cutMoving';
 
 const UNREADABLE = 'Dirac cannot read this picture. Choose another one.';
@@ -26,6 +24,8 @@ export const openPicture = async (file: File, still: boolean): Promise<OpenPictu
   image.src = src;
   try {
     await image.decode();
+    // A drawing may come without a size, and then has no part to cut out.
+    if (!image.naturalWidth || !image.naturalHeight) throw new Error(UNREADABLE);
   } catch {
     URL.revokeObjectURL(src);
     throw new Error(UNREADABLE);
@@ -39,9 +39,14 @@ export const openPicture = async (file: File, still: boolean): Promise<OpenPictu
 };
 
 /** The part of a picture that was cut out, as a file with nothing else of the first in it. */
-const drawCut = async ({ image, size }: OpenPicture, cut: Cut, from: File): Promise<File> => {
-  const part = rectOf(size, cut);
-  const canvas = Object.assign(document.createElement('canvas'), outputSize(part));
+const drawCut = async (
+  frame: Frame,
+  { image, size }: OpenPicture,
+  cut: Cut,
+  from: File
+): Promise<File> => {
+  const part = rectOf(frame, size, cut);
+  const canvas = Object.assign(document.createElement('canvas'), outputSize(frame, part));
   const { width, height } = canvas;
   const context = canvas.getContext('2d');
   if (!context) throw new Error(UNREADABLE);
@@ -57,8 +62,9 @@ const drawCut = async ({ image, size }: OpenPicture, cut: Cut, from: File): Prom
   return new File([blob], `${name}.${type === 'image/jpeg' ? 'jpg' : 'png'}`, { type });
 };
 
-/** The file to upload of a picture and its cut, moving when the picture does. */
+/** The file to use of a picture and its cut, moving when the picture does. */
 export const cutPicture = async (
+  frame: Frame,
   picture: OpenPicture,
   cut: Cut,
   file: File,
@@ -66,22 +72,10 @@ export const cutPicture = async (
   progress: (part: number) => void
 ): Promise<File> => {
   const { size, moving } = picture;
-  if (!moving) return drawCut(picture, cut, file);
-  if (goesAsItIs(size, cut, file.size, moving)) return withoutPlace(file);
-  return cutMoving(file, rectOf(size, cut), moving.frames, signal, progress);
+  // Of one that has the shape already and is taken whole nothing is made anew.
+  if (frame.name === 'picture' && isAll(frame, size, cut)) return file;
+  if (!moving) return drawCut(frame, picture, cut, file);
+  if (frame.name === 'banner' && goesAsItIs(size, cut, file.size, moving))
+    return withoutPlace(file);
+  return cutMoving(frame, file, rectOf(frame, size, cut), moving.frames, signal, progress);
 };
-
-/** Makes the file smaller where nothing is lost by it. One that moves is as small as it should be. */
-export const prepareBanner = async (
-  file: File,
-  moving: boolean,
-  signal: AbortSignal
-): Promise<Pick<PreparedPackMedia, 'file' | 'info'>> =>
-  moving
-    ? { file, info: { mimetype: file.type } }
-    : preparePackMedia(file, {
-        optimize: true,
-        signal,
-        targets: { original: BANNER_MAX, preview: BANNER_MAX },
-        generatePreview: false,
-      });

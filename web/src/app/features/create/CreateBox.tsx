@@ -84,21 +84,27 @@ function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: ()
   const label = kind === 'space' ? 'Create a space' : 'Create a room';
   if (!phone) {
     return (
-      <BoxWindow label={label} scope={SCOPE} onClose={onClose}>
-        {form}
-      </BoxWindow>
+      <>
+        <BoxWindow label={label} scope={SCOPE} onClose={onClose}>
+          {form}
+        </BoxWindow>
+        {picture.box}
+      </>
     );
   }
   return (
-    <FullScreenView
-      label={label}
-      scope={SCOPE}
-      requestClose={onClose}
-      variant="Surface"
-      escapeCloses={escapeCloses}
-    >
-      {form}
-    </FullScreenView>
+    <>
+      <FullScreenView
+        label={label}
+        scope={SCOPE}
+        requestClose={onClose}
+        variant="Surface"
+        escapeCloses={escapeCloses}
+      >
+        {form}
+      </FullScreenView>
+      {picture.box}
+    </>
   );
 }
 

@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { pasted } from './support/pasted.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { MIKA, OWL, flip, radio, preferencesSuite } from './support/preferencesSuite.mjs';
+import { takeCut } from './support/takeCut.mjs';
 
 const {
   ROOM,
@@ -865,6 +866,7 @@ check('Account: a picture is uploaded, tried again and removed', async (view) =>
   const chooser = page.waitForEvent('filechooser');
   await picture.getByRole('button', { name: 'Change the picture of Mika Arai' }).click();
   await (await chooser).setFiles('tests/fixtures/pack-media/small.png');
+  await takeCut(page);
   await picture.getByText('The homeserver is away').waitFor();
   await inWorld(
     page,
@@ -891,6 +893,7 @@ check('Account: a photo does not say where it was taken', async (view) => {
     row('picture').getByRole('button', { name: 'Change the picture of Mika Arai' }),
     { ...PLACED_PHOTO, mimeType: '' }
   );
+  await takeCut(page);
   await eventually(async () => (await asked(page, 'profile.setAvatar')).length, 1);
   assert.deepEqual(
     (await uploadsTell(page)).map(({ place }) => place),
