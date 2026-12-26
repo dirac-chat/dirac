@@ -133,6 +133,14 @@ const DOUBT_RETRIES: [Duration; 3] = [
     Duration::from_millis(100),
 ];
 
+/// How long after an answer about a room a doubt about it is asked about
+/// again. A homeserver whose sync lags behind a join brings the same
+/// invitation with one response after the other, up to 30 a second.
+#[cfg(not(test))]
+const AGAIN: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const AGAIN: Duration = Duration::from_millis(300);
+
 /// How long after the sync brought an invitation the homeserver is asked
 /// whether it still stands. One accepted on another device as it came can stay
 /// an invitation here: Continuwuity sends nothing about the join when it fell
@@ -149,6 +157,8 @@ pub(crate) struct Checks {
     running: HashSet<OwnedRoomId>,
     /// When the last question about each room began.
     last: HashMap<OwnedRoomId, Instant>,
+    /// When the last answer about each room was recorded.
+    answered: HashMap<OwnedRoomId, Instant>,
     /// Until when the homeserver asked not to be asked, after it limited a
     /// question or a list.
     limited_until: Option<Instant>,
@@ -200,6 +210,7 @@ impl Default for Checks {
         Self {
             running: HashSet::new(),
             last: HashMap::new(),
+            answered: HashMap::new(),
             limited_until: None,
             apart: APART,
             retrying: HashSet::new(),
@@ -238,6 +249,13 @@ impl Checks {
         self.running.insert(room_id.to_owned());
         self.last.insert(room_id.to_owned(), now);
         true
+    }
+
+    /// How long a doubt about a room waits for its question ([`AGAIN`]).
+    fn asked_again_in(&self, room_id: &RoomId) -> Duration {
+        self.answered.get(room_id).map_or(Duration::ZERO, |at| {
+            AGAIN.saturating_sub(self.now().duration_since(*at))
+        })
     }
 
     /// Notes the delay a homeserver asked for after limiting a request, or
@@ -589,6 +607,11 @@ impl Active {
             if !recorded {
                 continue;
             }
+            {
+                let mut checks = self.checks();
+                let now = checks.now();
+                checks.answered.insert(room_id.to_owned(), now);
+            }
             if before != after {
                 tracing::info!(room = %room_id, ?before, ?after, "recorded the account's membership");
                 self.search_membership_recorded(room_id.as_str(), after == RoomState::Joined)
@@ -814,8 +837,9 @@ impl Active {
 
     /// Asks about `room` while `open` says it needs it, again after a
     /// question that got no answer (an error, a limit, the account offline),
-    /// at most `DOUBT_RETRIES` more times. One such run per room: another
-    /// that would start meanwhile does nothing, as this one asks again.
+    /// at most `DOUBT_RETRIES` more times. Not right after an answer about
+    /// it ([`AGAIN`]). One such run per room: another that would start
+    /// meanwhile does nothing, as this one asks again.
     async fn settle_retrying(
         self: &Arc<Self>,
         room: &Room,
@@ -829,10 +853,16 @@ impl Active {
             checks: &self.membership_checks,
             room_id: room.room_id().to_owned(),
         };
+        let wait = self.checks().asked_again_in(room.room_id());
+        if !wait.is_zero() {
+            sleep(wait).await;
+        }
         let mut waits = DOUBT_RETRIES.iter();
         while open(room) {
             match self.settle(room, swept, false).await {
-                Ok(Settled::Recorded(..)) => return,
+                // A doubt that came once the answer was recorded is this
+                // run's too: another run found this one going.
+                Ok(Settled::Recorded(..)) if room.membership_doubt().is_none() => return,
                 Ok(_) => {}
                 Err(error) => {
                     tracing::debug!(room = %room.room_id(), %error.message, "could not settle the room's membership");
@@ -2810,6 +2840,100 @@ mod tests {
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         assert_eq!(asks.load(SeqCst), 1);
         assert_eq!(f.asked(), ["ask hall"]);
+        f.end().await;
+    }
+
+    /// A homeserver whose sync lags behind the join brings the invitation
+    /// with one response after the other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sync_that_keeps_lagging_costs_two_questions() {
+        let asks = Arc::new(AtomicUsize::new(0));
+        let counted = asks.clone();
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                counted.fetch_add(1, SeqCst);
+                joined(HALL, "$j")
+            },
+            |_| listing(&[HALL]),
+        )
+        .await;
+        let settled = || f.room(HALL).membership_doubt().is_none();
+        f.sync(HALL, invitation()).await;
+        until("the doubt to be settled", settled).await;
+        assert_eq!(asks.load(SeqCst), 1);
+        let answered = Instant::now();
+        while answered.elapsed() < AGAIN / 2 {
+            f.sync(HALL, invitation()).await;
+            assert_eq!(f.room(HALL).state(), RoomState::Joined);
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(asks.load(SeqCst), 1, "not asked again right away");
+        assert!(!settled());
+        until("the doubt that is left to be settled", settled).await;
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        assert_eq!(asks.load(SeqCst), 2);
+        f.end().await;
+    }
+
+    /// What a room held before the join is read while a sync that lags
+    /// behind the join puts it in doubt: it is handed on once the homeserver
+    /// said joined.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_doubt_during_the_read_after_a_join_only_holds_it_up() {
+        let (page, question) = (Arc::new(Gate::default()), Arc::new(Gate::default()));
+        let (held_page, held_question) = (page.clone(), question.clone());
+        let f = account_with(
+            &[HALL],
+            move |_| {
+                held_question.hold();
+                joined(HALL, "$j")
+            },
+            |_| listing(&[HALL]),
+            move |received| {
+                if !received.path.ends_with("/rooms/!hall:example.org/messages")
+                    && !received
+                        .path
+                        .ends_with("/rooms/%21hall%3Aexample.org/messages")
+                {
+                    return None;
+                }
+                held_page.hold();
+                let now = u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().0);
+                Some((
+                    200,
+                    json!({ "start": "t", "chunk": [
+                        { "type": "m.room.member", "state_key": ME, "sender": ME,
+                            "event_id": "$j", "origin_server_ts": now,
+                            "content": { "membership": "join" } },
+                        { "type": "m.rtc.notification", "sender": "@frank:example.org",
+                            "event_id": "$ring", "origin_server_ts": now,
+                            "content": { "m.relates_to": { "event_id": "$call" } } },
+                    ] }),
+                ))
+            },
+        )
+        .await;
+        // Handing the ring on begins with a look at the call it names.
+        let handed = || {
+            let log = f.log.lock().unwrap();
+            log.iter()
+                .any(|line| line.contains("/event/") && line.contains("call"))
+        };
+        f.active.read_after_join(
+            &RoomId::parse(HALL).unwrap(),
+            crate::account::joined::Join::Found { witnessed: false },
+        );
+        page.reached().await;
+        f.sync(HALL, invitation()).await;
+        question.reached().await;
+        page.open();
+        sleep(Duration::from_millis(500)).await;
+        assert!(f.room(HALL).membership_doubt().is_some());
+        assert!(!handed(), "not while the room is in doubt");
+        question.open();
+        until("the ring to be handed on", handed).await;
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
         f.end().await;
     }
 

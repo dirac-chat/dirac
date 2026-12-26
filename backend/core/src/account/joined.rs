@@ -36,8 +36,8 @@
 //! position or counts anything.
 //!
 //! Nothing is handed on once the room is no longer joined by this device's
-//! own rules (in doubt, left, kicked, banned, or left and joined again by
-//! this device meanwhile).
+//! own rules (left, kicked, banned, or left and joined again by this device
+//! meanwhile). While that is in doubt, it waits for the homeserver's answer.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -181,9 +181,26 @@ impl Active {
     /// this device's own rules, not in doubt, and not left or joined again
     /// by this device since.
     fn still_joined(&self, room: &Room, actions: &AtomicU64) -> bool {
+        room.membership_doubt().is_none() && self.joined_as_held(room, actions)
+    }
+
+    /// [`Self::still_joined`], in doubt or not.
+    fn joined_as_held(&self, room: &Room, actions: &AtomicU64) -> bool {
         room.state() == RoomState::Joined
-            && room.membership_doubt().is_none()
             && self.membership_actions(room.room_id()) == actions.load(Ordering::SeqCst)
+    }
+
+    /// [`Self::still_joined`], once a membership in doubt is settled, for
+    /// which it waits a while: a sync put together before the join leaves it
+    /// in doubt until the homeserver is asked, and one that lags behind the
+    /// join does so again and again.
+    async fn joined_once_settled(&self, room: &Room, actions: &AtomicU64) -> bool {
+        let mut waited = Duration::ZERO;
+        while room.membership_doubt().is_some() && waited < SETTLE {
+            matrix_sdk::sleep::sleep(SETTLE_STEP).await;
+            waited += SETTLE_STEP;
+        }
+        self.still_joined(room, actions)
     }
 
     async fn read_room_after_join(
@@ -198,15 +215,7 @@ impl Active {
         let Some(room) = self.client.get_room(room_id) else {
             return Ok(());
         };
-        // A join answered while a sync put together before it still carries
-        // the invitation leaves the membership in doubt until the homeserver
-        // is asked: the read waits for that, a while.
-        let mut waited = Duration::ZERO;
-        while room.membership_doubt().is_some() && waited < SETTLE {
-            matrix_sdk::sleep::sleep(SETTLE_STEP).await;
-            waited += SETTLE_STEP;
-        }
-        if !self.still_joined(&room, actions) {
+        if !self.joined_once_settled(&room, actions).await {
             tracing::debug!(
                 me = %self.user_id,
                 room = %room_id,
@@ -300,7 +309,7 @@ impl Active {
                     .await;
             }
         }
-        if !self.joins.claim(&join_id) || !self.still_joined(&room, actions) {
+        if !self.joined_once_settled(&room, actions).await || !self.joins.claim(&join_id) {
             tracing::debug!(
                 me = %self.user_id,
                 room = %room_id,
@@ -321,7 +330,8 @@ impl Active {
             .chain(since.iter().rev())
             .cloned()
             .collect();
-        let still = || self.still_joined(&room, actions);
+        // A doubt that comes from here on does not hold a request back.
+        let still = || self.joined_as_held(&room, actions);
         self.verifications
             .take_in_history(&self.client, &room, &events, &still)
             .await;
@@ -407,7 +417,7 @@ impl Active {
         actions: &AtomicU64,
     ) {
         let going = self.call_still_going(room, event).await;
-        let joined = self.still_joined(room, actions);
+        let joined = self.joined_once_settled(room, actions).await;
         tracing::debug!(
             me = %self.user_id,
             room = %room.room_id(),

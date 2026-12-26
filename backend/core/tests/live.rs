@@ -48,6 +48,9 @@ mod large_html;
 // What another of the user's devices did, and calls in rooms not opened here.
 #[path = "live/joined_elsewhere.rs"]
 mod joined_elsewhere;
+// A room this device has just joined.
+#[path = "live/just_joined.rs"]
+mod just_joined;
 // Someone who uses Dirac is never offline for it.
 #[path = "live/whereabouts.rs"]
 mod whereabouts;
