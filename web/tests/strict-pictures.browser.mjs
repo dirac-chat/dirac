@@ -79,10 +79,12 @@ const visit = async (screen, width, tell) => {
 };
 
 try {
-  await several(screens, async (screen) => {
-    const widths = screen.widths ?? [1440, 390, 820];
-    // One width each, turn about: every screen, and every width.
-    const width = widths[screens.indexOf(screen) % Math.min(widths.length, 2)];
+  const visits = screens.flatMap((screen) =>
+    [1440, 390]
+      .filter((width) => (screen.widths ?? [1440, 390]).includes(width))
+      .map((width) => ({ screen, width }))
+  );
+  await several(visits, async ({ screen, width }) => {
     await visit(screen, width, (name, state, asked, held) => {
       seen += 1;
       const allowed = held ? undefined : LOADS[`${name} ${state}`.trim()] ?? LOADS[name];

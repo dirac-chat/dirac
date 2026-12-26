@@ -8,6 +8,16 @@ This document describes how Dirac loads, caches, displays and uploads images. It
 
 The page loads media by URL from the homeserver's authenticated media endpoints. In a browser, a service worker adds the account's access token to those requests, so the page never holds the token; a file of a message that is not sent yet is answered from the account's worker, which holds it in the send queue (`web/src/sw-local.ts`). In the desktop and Android apps, the backend serves media itself from its `dirac-media` scheme, avatars included: from its media cache or the homeserver, with ranges for audio and video, and with encrypted attachments decrypted natively. On Linux, and on macOS for now, the system's media player cannot load from a scheme of its own, so audio and video are fetched from the scheme and handed to the player as a blob. `backend/README.md` ("Media" and "Saving files") describes the backend's side, including downloads.
 
+## What loads by itself
+
+- `mediaAutoLoad` has four values. `state/pictureLoading.ts` says what each lets load: what messages carry (`messageMediaLoads`), and what the app itself is made of (`appPicturesLoad`: the pictures of people, rooms, spaces and roles, banners, custom emoji).
+- With "nothing" ("Never, even for profiles" in Settings) no request for a picture leaves without a press. `state/hooks/picturesHeld.tsx` is the one place that decides it. Everything that loads pictures asks there, so a view that shows one through `UserAvatar`, `RoomAvatar`, `PackMedia`, `CustomEmoji` or `BannerPicture` needs nothing of its own.
+- A place that the user opens to see, choose or change pictures stands in `PicturesAsked`: the emoji board, the rows of the settings with a picture, a pack. A pressed emoji or sticker shows everywhere until the app is closed (`askForPicture`).
+- A picture the device already has is held back as well. One just picked on the device is shown.
+- `web/tests/support/pictureGuards.mjs` refuses a picture loaded or drawn anywhere else. It lists each place that does so, with the reason.
+- "nothing" is stored as `mediaAutoLoad: 'never'` with `mediaAutoLoadProfiles: false` beside it, because earlier versions read a value they do not know as "always".
+- Outside of the page: the Android app's notifier keeps the switch `pictures` and fetches none without it, and `CallBridge` refuses Element Call's downloads.
+
 ## Pack media display
 
 ### Required behavior
