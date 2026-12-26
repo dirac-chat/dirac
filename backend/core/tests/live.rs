@@ -19062,7 +19062,9 @@ async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
                     (504, json!({}))
                 }));
             }
-            if path.contains("/state/m.room.encryption") {
+            // A room this account just made is asked about by its whole state.
+            let whole_state = path.ends_with("/state");
+            if whole_state || path.contains("/state/m.room.encryption") {
                 if seen.method == "PUT" {
                     if kept.limit_next_write.remove(&room) {
                         return Verdict::Answer(
@@ -19100,6 +19102,19 @@ async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
                     .get(&room)
                     .is_some_and(|until| std::time::Instant::now() < *until)
                 {
+                    if whole_state {
+                        // Only what comes first: the creation and the join.
+                        return Verdict::Edit(Box::new(|status, mut body| {
+                            if let Some(events) = body.as_array_mut() {
+                                events.retain(|event| {
+                                    event["type"] == "m.room.create"
+                                        || event["type"] == "m.room.member"
+                                            && event["state_key"] == event["sender"]
+                                });
+                            }
+                            (status, body)
+                        }));
+                    }
                     return Verdict::Answer(
                         404,
                         json!({ "errcode": "M_NOT_FOUND", "error": "Event not found." }),

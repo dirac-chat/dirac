@@ -1,9 +1,287 @@
 use std::time::{Duration, Instant};
 
+use matrix_sdk::reqwest::Method;
+
 use super::{
-    Empty, OtherClient, RoomParams, Ui, data_dir, json, json_of, live, login, p, r_str,
-    send_text_with_txn, sent_event, start, tokio,
+    CreateRoomParams, Empty, JoinParams, OtherClient, Proxy, ReactParams, RoomParams, Ui, Verdict,
+    answer_to, attachment, data_dir, joined_in_list, json, json_of, live, live_timeline, login,
+    messages, p, r_str, send_text_with_txn, sent_event, some_bytes, start, start_with_host,
+    to_widget, tokio, urlencode,
 };
+use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
+use p::timeline::Focus;
+
+/// Rings the room as Element Call does: through the driver of a widget that
+/// joins the room's call. Returns the driver's answer.
+async fn ring_through_a_widget(ui: &mut Ui, account: &str, room_id: &str) -> serde_json::Value {
+    const WIDGET: &str = "live-ring";
+    const RING: &str = "org.matrix.msc4075.rtc.notification";
+    let call = ui
+        .subscribe::<p::Call>(
+            Some(account),
+            p::calls::CallParams {
+                room_id: room_id.to_owned(),
+                widget_id: WIDGET.to_owned(),
+                url: "https://call.example.org/".to_owned(),
+                answering: None,
+                launch: None,
+            },
+        )
+        .await;
+    let call_id = r_str(&ui.replica(call).values[0], "callId").to_owned();
+    let say = |message: serde_json::Value| p::calls::FromWidgetParams {
+        call_id: call_id.clone(),
+        message: message.to_string(),
+    };
+    let request = |id: &str, action: &str, data: serde_json::Value| {
+        json!({
+            "api": "fromWidget", "widgetId": WIDGET, "requestId": id,
+            "action": action, "data": data,
+        })
+    };
+    ui.request::<p::CallFromWidget>(
+        Some(account),
+        say(request("loaded", "content_loaded", json!({}))),
+    )
+    .await;
+    for (action, response) in [
+        (
+            "capabilities",
+            json!({ "capabilities": [format!("org.matrix.msc2762.send.event:{RING}")] }),
+        ),
+        ("notify_capabilities", json!({})),
+    ] {
+        let mut reply = ui
+            .wait(call, action, |r| {
+                to_widget(r)
+                    .into_iter()
+                    .find(|m| m["api"] == "toWidget" && m["action"] == action)
+            })
+            .await;
+        reply["response"] = response;
+        ui.request::<p::CallFromWidget>(Some(account), say(reply))
+            .await;
+    }
+    let now: u64 = MilliSecondsSinceUnixEpoch::now().get().into();
+    let ring = json!({
+        "type": RING,
+        "content": {
+            "sender_ts": now, "lifetime": 30_000, "notification_type": "ring",
+            "m.mentions": { "user_ids": [], "room": true },
+        },
+    });
+    ui.request::<p::CallFromWidget>(Some(account), say(request("ring", "send_event", ring)))
+        .await;
+    let answer = answer_to(ui, call, "ring").await;
+    ui.unsubscribe(call);
+    answer
+}
+
+/// What is sent into a room without encryption the moment it is there goes
+/// out at once: a call's ring, which its widget gives up after nine seconds,
+/// a text, a file and a reaction. In a room made here, one another device of
+/// the account's made, and one joined from an invitation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_plain_room_takes_what_is_sent_at_once() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
+    let elsewhere = OtherClient::login(&homeserver, &accounts[0]).await;
+    let friend = OtherClient::login(&homeserver, &accounts[1]).await;
+    let dir = data_dir("plain-at-once");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let direct = |with: &str| json!({ "preset": "trusted_private_chat", "is_direct": true, "invite": [with] });
+    let group = json!({ "preset": "private_chat", "name": "Open" });
+    // Without an invitation nothing shows here that another device's creation
+    // is over, and what is sent waits out the settle time.
+    let mut shared = group.clone();
+    shared["invite"] = json!([friend.user_id]);
+
+    let mut late = Vec::new();
+    let mut made = Vec::new();
+    for (case, request) in [
+        ("a direct chat made here", direct(&friend.user_id)),
+        ("a direct chat made elsewhere", direct(&friend.user_id)),
+        ("a direct chat one was invited to", direct(&me)),
+        ("a room made here", group),
+        ("a room made elsewhere", shared),
+    ] {
+        let begun = Instant::now();
+        let room_id = if case.ends_with("here") {
+            let request = CreateRoomParams { request };
+            ui.request::<p::RoomCreate>(Some(&me), request)
+                .await
+                .room_id
+        } else {
+            let maker = if case.ends_with("to") {
+                &friend
+            } else {
+                &elsewhere
+            };
+            let answer = maker.ask(Method::POST, "/createRoom", request).await;
+            r_str(&answer, "room_id").to_owned()
+        };
+        made.push(room_id.clone());
+        let mut hello = None;
+        if case.contains("direct") {
+            if case.ends_with("to") {
+                let params = JoinParams {
+                    id_or_alias: room_id.clone(),
+                    via: vec![],
+                };
+                ui.request::<p::RoomJoin>(Some(&me), params).await;
+            } else {
+                let join = format!("/rooms/{}/join", urlencode(&room_id));
+                friend.ask(Method::POST, &join, json!({})).await;
+            }
+            hello = Some(friend.say(&room_id, "Hello").await);
+        }
+        joined_in_list(&mut ui, &me, &room_id).await;
+        let there = begun.elapsed();
+        let questions = |part: &str| proxy.count_all(&["GET", part]);
+        let asked = questions("/state");
+
+        let mut took = Vec::new();
+        let started = Instant::now();
+        let ring = ring_through_a_widget(&mut ui, &me, &room_id).await;
+        took.push(("ring", started.elapsed(), ring["event_id"].is_string()));
+
+        let txn = dirac_core::util::random_id();
+        let started = Instant::now();
+        send_text_with_txn(&mut ui, &me, &room_id, "At once", &txn).await;
+        let text = sent_event(&mut ui, &me, &room_id, &txn).await;
+        took.push(("text", started.elapsed(), text["type"] == "m.room.message"));
+
+        host.put_file("at-once.png", some_bytes(1024, 7));
+        let mut file = attachment(
+            &room_id,
+            Focus::Live,
+            "at-once.png",
+            "at-once.png",
+            json!({}),
+        );
+        let txn = dirac_core::util::random_id();
+        file.txn_id = Some(txn.clone());
+        let started = Instant::now();
+        ui.request::<p::TimelineSendAttachment>(Some(&me), file)
+            .await;
+        let file = sent_event(&mut ui, &me, &room_id, &txn).await;
+        took.push(("file", started.elapsed(), file["type"] == "m.room.message"));
+
+        if let Some(hello) = hello {
+            let timeline = ui
+                .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+                .await;
+            let item_id = ui
+                .wait(timeline, "the friend's message", |r| {
+                    messages(&r.list)
+                        .iter()
+                        .find(|(item, _)| item["eventId"] == hello.as_str())
+                        .map(|(item, _)| r_str(item, "id").to_owned())
+                })
+                .await;
+            let started = Instant::now();
+            let react = ReactParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id,
+                key: "👍".to_owned(),
+                shortcode: None,
+                join: None,
+            };
+            ui.request::<p::TimelineReact>(Some(&me), react).await;
+            ui.wait(timeline, "the reaction to be sent", |r| {
+                messages(&r.list)
+                    .iter()
+                    .any(|(item, _)| item["reactions"][0]["senders"][0]["pending"] == false)
+                    .then_some(())
+            })
+            .await;
+            took.push(("reaction", started.elapsed(), true));
+            ui.unsubscribe(timeline);
+        }
+        eprintln!(
+            "{case}: there after {there:?}; {took:?}; {} questions about its state",
+            questions("/state") - asked
+        );
+        for (what, time, went) in took {
+            if !went || time > Duration::from_secs(8) {
+                late.push(format!("{what} in {case}: {time:?}, sent: {went}"));
+            }
+        }
+    }
+    assert!(late.is_empty(), "late or lost: {late:#?}");
+
+    for room_id in made {
+        ui.request::<p::RoomLeave>(Some(&me), RoomParams { room_id })
+            .await;
+    }
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Homeservers name a new room and invite to it after its initial state, as
+/// the specification has it: who sees either knows whether the room was made
+/// encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_rooms_initial_state_comes_before_its_name_and_invitations() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let maker = OtherClient::login(&homeserver, &accounts[0]).await;
+    let friend = OtherClient::login(&homeserver, &accounts[1]).await;
+    for preset in ["trusted_private_chat", "private_chat", "public_chat"] {
+        let request = json!({
+            "preset": preset, "name": "In order", "topic": "Order",
+            "invite": [friend.user_id],
+            "initial_state": [
+                { "type": "org.example.first", "state_key": "", "content": {} },
+                {
+                    "type": "m.room.encryption", "state_key": "",
+                    "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                },
+            ],
+        });
+        let answer = maker.ask(Method::POST, "/createRoom", request).await;
+        let room = urlencode(r_str(&answer, "room_id"));
+        let page = maker
+            .ask(
+                Method::GET,
+                &format!("/rooms/{room}/messages?dir=f&limit=50"),
+                json!({}),
+            )
+            .await;
+        let order: Vec<String> = page["chunk"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|event| {
+                let other = r_str(event, "type") == "m.room.member"
+                    && event["state_key"] == friend.user_id.as_str();
+                if other {
+                    "invite".to_owned()
+                } else {
+                    r_str(event, "type").to_owned()
+                }
+            })
+            .collect();
+        eprintln!("{preset}: {order:?}");
+        let at = |kind: &str| order.iter().position(|one| one == kind).expect(kind);
+        for later in ["m.room.name", "m.room.topic", "invite"] {
+            assert!(at("m.room.encryption") < at(later), "{later}: {order:?}");
+        }
+        maker
+            .ask(Method::POST, &format!("/rooms/{room}/leave"), json!({}))
+            .await;
+    }
+}
 
 /// Three accounts sync against the same homeserver. A fresh device learns
 /// the rooms of one account and sends each message with the right encryption.

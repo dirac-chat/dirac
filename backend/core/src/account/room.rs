@@ -466,6 +466,22 @@ pub(super) fn creates_encrypted(request: &Value) -> bool {
         })
 }
 
+/// What the `field` of a creation's body gives the room, if its initial state
+/// has no event of that `kind`: the homeserver writes it after the initial
+/// state (`Client::room_created_with`).
+fn given_after_initial_state(request: &Value, field: &str, kind: &str) -> Option<String> {
+    let given = request.get(field)?.as_str()?;
+    let in_state = request
+        .get("initial_state")
+        .and_then(Value::as_array)
+        .is_some_and(|state| {
+            state
+                .iter()
+                .any(|event| event.get("type").and_then(Value::as_str) == Some(kind))
+        });
+    (!in_state).then(|| given.to_owned())
+}
+
 fn state_key_of(event: &Value) -> Option<&str> {
     event.get("state_key").and_then(Value::as_str)
 }
@@ -1682,6 +1698,8 @@ impl Active {
                 Vec::new()
             };
         let encrypted = creates_encrypted(&params.request);
+        let name = given_after_initial_state(&params.request, "name", "m.room.name");
+        let topic = given_after_initial_state(&params.request, "topic", "m.room.topic");
         // Sent once; a lost answer is never sent again to find the room it
         // made, which could make a second room.
         let response = self
@@ -1706,6 +1724,7 @@ impl Active {
         // restart. Memory holds it either way, and stores it again before
         // each send.
         self.record_created_room(&id, encrypted).await?;
+        self.client.room_created_with(&id, name, topic);
         if !direct_with.is_empty()
             && let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await
         {

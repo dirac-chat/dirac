@@ -44,7 +44,7 @@ impl OtherClient {
     }
 
     /// Sends a message, which the homeserver took when this returns.
-    async fn say(&self, room_id: &str, text: &str) -> String {
+    pub(super) async fn say(&self, room_id: &str, text: &str) -> String {
         let path = format!(
             "/rooms/{}/send/m.room.message/{}",
             urlencode(room_id),
