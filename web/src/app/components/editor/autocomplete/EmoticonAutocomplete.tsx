@@ -37,17 +37,21 @@ const keyOf = (emoticon: Emoticon): string =>
 const packNamesOf = (
   packs: ImagePack[],
   names: (string | null)[]
-): Map<PackImageReader, string> => {
+): ((emoticon: PackImageReader) => string | undefined) => {
   const all = packs.flatMap((pack, at) =>
     pack.getImages(ImageUsage.Emoticon).map((image) => ({ image, name: names[at] }))
   );
   const times = new Map<string, number>();
   all.forEach(({ image: { shortcode } }) => times.set(shortcode, (times.get(shortcode) ?? 0) + 1));
-  return new Map(
-    all.flatMap(({ image, name }) =>
-      name && (times.get(image.shortcode) ?? 0) > 1 ? [[image, name] as const] : []
-    )
-  );
+  const named = new Map<PackImageReader | string, string>();
+  const addressOf = ({ shortcode, url }: PackImageReader) => `${shortcode} ${url}`;
+  all.forEach(({ image, name }) => {
+    if (!name || (times.get(image.shortcode) ?? 0) < 2) return;
+    named.set(image, name);
+    // One used before is known by its address and name alone.
+    if (!named.has(addressOf(image))) named.set(addressOf(image), name);
+  });
+  return (emoticon) => named.get(emoticon) ?? named.get(addressOf(emoticon));
 };
 
 /** Names each row for React. Two packs can have the same picture under the same name. */
@@ -130,7 +134,7 @@ export function EmoticonAutocomplete(props: EmoticonAutocompleteProps) {
           key={keys[index]}
           onTake={() => takeEmoticon(emoticon)}
           before={<EmoticonPicture emoticon={emoticon} />}
-          detail={emoticon instanceof PackImageReader ? packNames?.get(emoticon) : undefined}
+          detail={emoticon instanceof PackImageReader ? packNames?.(emoticon) : undefined}
         >
           :{emoticon.shortcode}:
         </Suggestion>

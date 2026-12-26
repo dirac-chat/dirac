@@ -215,7 +215,13 @@ try {
   await check('emoji of one name have that of their pack', { path: GENERAL }, async (view) => {
     const { app, page, news } = view;
     await app.press(COMPOSER);
-    await app.type(':avoc');
+    await app.type(':');
+    // Of those used most, which are known by name and address alone.
+    await page
+      .locator('[data-autocomplete-menu] button', { hasText: ':avocet:' })
+      .getByText('My emoji', { exact: true })
+      .waitFor();
+    await app.type('avoc');
     const rows = page.locator('[data-autocomplete-menu] button', { hasText: ':avocet:' });
     assert.deepEqual(
       (await rows.allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim()).sort(),

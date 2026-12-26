@@ -440,6 +440,20 @@ object DiracNotifications {
     style.messages.addAll(updated)
   }
 
+  /** Gives every message in `style` that has a picture the initial of who said it, drawn anew as in [pictured]. */
+  private fun withoutPictures(context: Context, account: String, style: NotificationCompat.MessagingStyle) {
+    val plain = style.messages.map { before ->
+      val by = before.person?.takeIf { before.extras.getString(EXTRA_PICTURE) != null } ?: return@map before
+      val icon = NotificationArtwork.initial(context, account, by.name?.toString().orEmpty())
+      NotificationCompat.MessagingStyle.Message(before.text, before.timestamp + 1, by.toBuilder().setIcon(icon).build()).also {
+        it.extras.putAll(before.extras)
+        it.extras.remove(EXTRA_PICTURE)
+      }
+    }
+    style.messages.clear()
+    style.messages.addAll(plain)
+  }
+
   /** Tells the sender's picture in `request` from another. */
   private fun mark(request: JSONObject) = request.optString("senderIcon").hashCode().toString()
 
@@ -781,11 +795,11 @@ object DiracNotifications {
     val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it.notification) }
       ?: NotificationCompat.MessagingStyle(me)
     val senderPicture = NotificationArtwork.picture(request.optString("senderIcon"))
-    // Until the picture comes, what the sender's messages show already; an
-    // initial where the user wants no pictures.
-    val earlier = style.messages
-      .lastOrNull { it.person?.key == request.optString("sender") }
-      .takeIf { request.optBoolean("pictures", true) }
+    // Where the user wants no pictures, those of messages shown before go too.
+    val pictures = request.optBoolean("pictures", true)
+    if (!pictures) withoutPictures(context, account, style)
+    // Until the picture comes, what the sender's messages show already.
+    val earlier = style.messages.lastOrNull { it.person?.key == request.optString("sender") }
     val senderIcon = senderPicture
       ?: earlier?.person?.icon
       ?: NotificationArtwork.initial(context, account, senderName)
@@ -839,7 +853,7 @@ object DiracNotifications {
         else conversation(context, account, room, title, conversationIcon, sender.takeIf { direct }),
       )
       .setLargeIcon(
-        if (older) previous?.notification?.getLargeIcon() else conversationIcon.toIcon(context),
+        if (older && pictures) previous?.notification?.getLargeIcon() else conversationIcon.toIcon(context),
       )
       .setContentTitle(title)
       .setContentText(text)

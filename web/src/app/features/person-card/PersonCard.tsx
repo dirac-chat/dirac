@@ -72,7 +72,7 @@ type Asked =
   | { t: 'role'; choice: RoleChoice; resign: boolean };
 
 /** Which of several accounts the card is looked at with. */
-function AccountPlate({ own }: { own: AccountSummary }) {
+function AccountPlate({ own, held }: { own: AccountSummary; held: boolean }) {
   const { account, displayName } = own;
   const name = displayName ?? getMxIdLocalPart(account) ?? account;
   return (
@@ -85,7 +85,7 @@ function AccountPlate({ own }: { own: AccountSummary }) {
       <Avatar className={css.PlateFace} radii="300">
         <UserAvatar
           userId={account}
-          src={own.avatarUrl}
+          src={held ? undefined : own.avatarUrl}
           alt=""
           renderFallback={() => <Text size="T200">{nameInitials(name)}</Text>}
         />
@@ -210,7 +210,8 @@ export function PersonCard({
   // --- Its pictures: where none load by themselves, a press shows both until it closes.
   const [shown, setShown] = useState(false);
   const banner = bannerAllowed ? bannerOf(profile) : undefined;
-  const waits = usePicturesHeld() && !shown && (!!picture || banner !== undefined);
+  const held = usePicturesHeld();
+  const waits = held && !shown && (!!picture || banner !== undefined);
   const show = () => setShown(true);
 
   // --- What it does.
@@ -378,7 +379,7 @@ export function PersonCard({
           {!waits && own && summary && profile && maySetBanner(capabilities) && (
             <BannerPlate own={summary} has={banner !== undefined} />
           )}
-          {!own && summary && accounts.length > 1 && <AccountPlate own={summary} />}
+          {!own && summary && accounts.length > 1 && <AccountPlate own={summary} held={held} />}
           <MoreMenu
             name={name}
             server={server}

@@ -30,7 +30,6 @@ export const PICTURE_PLACES = {
   ],
   'src/app/components/power/PowerIcon.tsx': [1, 'asks itself'],
   'src/app/features/person-card/Strip.tsx': [1, 'draws what useAvatarMedia gives, which asks'],
-  'src/app/hooks/useAvatarMedia.ts': [1, 'asks itself'],
   'src/app/hooks/useBanner.ts': [1, 'asks itself'],
   'src/app/hooks/useCachedMediaSrc.ts': [1, 'asks itself'],
   'src/app/hooks/usePictureNameColor.ts': [1, 'asks itself'],
@@ -41,12 +40,7 @@ export const PICTURE_PLACES = {
   ],
   'src/app/components/RenderMessageContent.tsx': [2, 'attachments: wait by useRoomMediaAutoLoad'],
   'src/app/components/media/Image.tsx': [1, 'attachments: wait by useRoomMediaAutoLoad'],
-  'src/app/components/message/content/FileContent.tsx': [1, 'a file that was pressed'],
   'src/app/components/message/content/ImageContent.tsx': [
-    1,
-    'attachments: wait by useRoomMediaAutoLoad',
-  ],
-  'src/app/components/message/content/usePicture.ts': [
     1,
     'attachments: wait by useRoomMediaAutoLoad',
   ],
@@ -59,15 +53,6 @@ export const PICTURE_PLACES = {
     1,
     'attachments: wait by useRoomMediaAutoLoad',
   ],
-  'src/app/components/url-preview/UrlPreviewCard.tsx': [
-    7,
-    'link previews: wait by useRoomMediaAutoLoad',
-  ],
-  'src/app/components/image-viewer/ImageViewer.tsx': [
-    2,
-    'a picture that was opened, and those beside it',
-  ],
-  'src/app/features/room/timelineImageViewer.tsx': [1, 'a picture that was opened'],
   'src/app/hooks/media/usePlayableFile.ts': [1, 'a video or sound that was pressed'],
   'src/app/hooks/useMediaDownload.ts': [3, 'a file that was saved'],
   'src/app/components/crop/CropBox.tsx': [1, 'a file just picked'],
@@ -86,16 +71,11 @@ export const PICTURE_PLACES = {
     "adding to the user's own pack, once pressed",
   ],
   'src/app/features/preferences/packs/usePackEditing.ts': [1, 'changing a pack'],
-  'src/app/features/preferences/banner/BannerRow.tsx': [
-    1,
-    'draws what useAvatarMedia gives, which asks',
-  ],
   'src/app/features/preferences/faces.tsx': [1, 'an invented person, drawn by the app'],
   'src/app/pages/auth/ProviderIcon.tsx': [
     2,
     'names a sign-in button, where there is no account yet',
   ],
-  'src/app/utils/matrix.ts': [3, 'the downloads themselves'],
   'src/app/utils/dom.ts': [1, 'reads the size of a file it is given'],
   'src/app/utils/media/avatarImages.ts': [1, 'decodes what loadAvatarMedia gave'],
   'src/app/utils/media/canvasReadback.ts': [1, 'decodes a file it is given'],
@@ -104,10 +84,66 @@ export const PICTURE_PLACES = {
   'src/app/utils/media/objectUrls.ts': [2, 'decodes a file it is given'],
   'src/app/utils/media/receivedMedia.ts': [2, 'decodes a file it is given'],
   'src/app/utils/media/validatePackMedia.ts': [1, 'decodes a file it is given'],
+  'src/app/components/avatar/AvatarViewer.tsx': [1, 'a profile picture that was opened'],
+  'src/app/components/banner/BannerBox.tsx': [1, 'asked: changing the banner'],
+  'src/app/components/emoji-board/EmojiBoard.tsx': [1, 'asked: opened to choose a picture'],
+  'src/app/components/image-viewer/ImageViewer.tsx': [
+    3,
+    'a picture that was opened, and those beside it that may load',
+  ],
+  'src/app/components/message/content/FileContent.tsx': [2, 'a file that was pressed'],
+  'src/app/components/message/content/usePicture.ts': [
+    2,
+    'attachments: wait by useRoomMediaAutoLoad',
+  ],
+  'src/app/components/url-preview/UrlPreviewCard.tsx': [
+    8,
+    'link previews: wait by useRoomMediaAutoLoad',
+  ],
+  'src/app/features/own-pack/AddToPack.tsx': [1, "asked: adding to the user's own pack"],
+  'src/app/features/person-card/PersonCard.tsx': [
+    1,
+    'asked: only once "Show pictures" was pressed',
+  ],
+  'src/app/features/preferences/PictureRow.tsx': [1, 'asked: changing a picture'],
+  'src/app/features/preferences/banner/BannerRow.tsx': [
+    2,
+    'asked: changing the banner; draws what useAvatarMedia gives',
+  ],
+  'src/app/features/preferences/packs/PackFace.tsx': [1, 'asked: changing a pack'],
+  'src/app/features/preferences/room/pages/RolesPage.tsx': [1, "asked: changing a role's picture"],
+  'src/app/features/room/timelineImageViewer.tsx': [
+    3,
+    'a picture that was opened, and those beside it that may load',
+  ],
+  'src/app/hooks/useAvatarMedia.ts': [3, 'asks itself; the plain fetch reads a file just picked'],
+  'src/app/pages/auth/providerIconFile.ts': [
+    1,
+    'names a sign-in button, where there is no account yet',
+  ],
+  'src/app/utils/matrix.ts': [4, 'the downloads themselves'],
+  'src/app/utils/media/loadAvatarMedia.ts': [1, 'behind the loaders above'],
+  'src/app/utils/media/mediaClient.ts': [6, 'the downloads themselves'],
+  'src/app/utils/media/packMediaResource.ts': [1, 'behind demandPackResource'],
+  'src/app/utils/media/packMediaTransfer.ts': [1, 'behind demandPackResource'],
+  'src/app/utils/media/readBanner.ts': [1, 'behind watchBanner'],
+  'src/app/utils/media/browserDownload.ts': [1, 'a file that was saved'],
+  'src/app/utils/desktop.ts': [1, 'a data address, turned into bytes'],
+  'src/app/components/ClientConfigLoader.tsx': [1, 'no picture: the configuration'],
+  'src/app/components/url-preview/twitterUrl.ts': [1, 'no picture: what a link preview says'],
+  'src/app/hooks/mentionScan.ts': [4, 'no picture: a function of its own, for messages'],
+  'src/app/host/ways.ts': [1, 'no picture: a command to the app'],
+  'src/app/perf/perf.ts': [1, 'no picture: measurements'],
+  'src/app/state/appRestart.ts': [1, 'no picture: whether the app answers'],
+  'src/app/state/webUpdate.ts': [1, 'no picture: the version of the web client'],
+  'src/backend/hostFile.ts': [1, 'a file that the host is asked for'],
+  'src/backend/tauriTransport.ts': [1, 'no picture: messages to the backend'],
+  'src/sw.ts': [2, 'passes on what the page asks for'],
 };
 
-const LOADERS =
-  '^(loadAvatarMedia|demandPackResource|watchBanner|downloadMedia|downloadMediaWithProgress|downloadEncryptedMedia)$';
+const NAMES =
+  'loadAvatarMedia|prepareAvatarImage|loadPackMediaDisplay|demandPackResource|watchBanner|downloadMedia|downloadMediaWithProgress|downloadEncryptedMedia|downloadDecryptedMedia|fetchNative|fetch';
+const LOADERS = `^(${NAMES})$`;
 const DRAWN = '^(img|image|Image|AvatarImage)$';
 
 export const pictureGuardConfig = {
@@ -121,6 +157,18 @@ export const pictureGuardConfig = {
       { selector: 'NewExpression[callee.name="Image"]', message: MESSAGE },
       {
         selector: 'CallExpression[callee.property.name="createElement"][arguments.0.value="img"]',
+        message: MESSAGE,
+      },
+      { selector: 'JSXAttribute[name.name="poster"]', message: MESSAGE },
+      // A loader under another name.
+      {
+        selector: `ImportSpecifier[imported.name=/${LOADERS}/]:not([local.name=/${LOADERS}/])`,
+        message: MESSAGE,
+      },
+      // The two ways to let pictures load whatever the setting says.
+      { selector: 'JSXOpeningElement[name.name="PicturesAsked"]', message: MESSAGE },
+      {
+        selector: 'CallExpression[callee.name="useAvatarMedia"] Property[key.name="original"]',
         message: MESSAGE,
       },
       // A picture behind a box is asked for as well.
@@ -145,9 +193,9 @@ const linter = () => {
 };
 
 const mayViolate = (text) =>
-  /<(?:img|image|Image|AvatarImage)\b|new Image\b|createElement\('img'|url\(|(?:loadAvatarMedia|demandPackResource|watchBanner|downloadMedia|downloadMediaWithProgress|downloadEncryptedMedia)\(/.test(
-    text
-  );
+  new RegExp(
+    `<(?:img|image|Image|AvatarImage|PicturesAsked)\\b|new Image\\b|createElement\\('img'|url\\(|poster=|original:|\\b(?:${NAMES})\\b`
+  ).test(text);
 
 const walk = (dir, out = []) => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

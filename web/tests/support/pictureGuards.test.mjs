@@ -16,6 +16,13 @@ test('a picture loaded around the setting is refused', async () => {
     'const stop = watchBanner(client, mxc, true, listener);',
     'demandPackResource(key, token, demand);',
     'const blob = await downloadMedia(media.mxcUrlToHttp(mxc));',
+    'const blob = await downloadDecryptedMedia(src, type, encInfo, token);',
+    'const answer = await fetchNative(media.mxcUrlToHttp(mxc));',
+    'const answer = await fetch(media.mxcUrlToHttp(mxc));',
+    "import { loadAvatarMedia as load } from './loadAvatarMedia';",
+    'const a = <video poster={src} />;',
+    'const a = <PicturesAsked><MemberList /></PicturesAsked>;',
+    'const { src } = useAvatarMedia(source, { original: true });',
   ]) {
     assert.ok((await pictureGuardText(code)).includes(MESSAGE), code);
   }

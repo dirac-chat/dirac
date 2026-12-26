@@ -2608,7 +2608,14 @@ const run = async () => {
     );
     await eventually(async () => (await roomNotification()) === undefined, { timeout: 30_000 });
     // In "Never, even for profiles" the backend fetches neither picture for a
-    // notification: it has initials.
+    // notification: it has initials, also for what was said before it was
+    // chosen, whose picture stands there already.
+    await back();
+    await eventually(async () => !(await inFront()), { timeout: 5_000 });
+    await mentionMe('with a face');
+    await pictureDrawn(screen, 'with a face', friendColor, { expand: true });
+    await reopen();
+    await row.waitFor(PATIENCE);
     const chooseLoading = (chosen) =>
       page.evaluate((next) => {
         const { mediaAutoLoadProfiles: past, ...rest } = JSON.parse(
