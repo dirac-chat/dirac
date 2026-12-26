@@ -7,6 +7,7 @@
 //! room more than the one they talk in, `file:5000` sends a file of so many
 //! kilobytes, `file-silence:5000` with nothing getting through for 40 seconds
 //! in the middle, and `file-lost:5000` with its connection lost there.
+//! `stale:3` loses the connections three times before a message is written.
 //! With `page:60`, everything leads to `DIRAC_TEST_TLS_PAGE` for a while, a
 //! server whose certificate nobody trusts, as on a Wi-Fi with a sign-in page.
 
@@ -554,6 +555,27 @@ impl Flight {
         self.report("page", &coming, &going, before);
     }
 
+    /// The connections carry nothing anymore, with no word of it, as after a
+    /// change of the network, and a message is written on board, `times` over.
+    async fn stale(&mut self, times: usize) -> Vec<Duration> {
+        self.link.be(Quality::GOOD);
+        let mut took = Vec::new();
+        for n in 0..times {
+            let (mut none, mut going) = (Trips::default(), Trips::default());
+            self.watch(Duration::from_secs(6), &mut none, &mut going)
+                .await;
+            let before = self.link.carried();
+            self.link.lose();
+            let air = format!("air stale {n}");
+            going.sent(&air);
+            self.write(&air).await;
+            self.until_whole(&mut none, &mut going, Duration::from_secs(90))
+                .await;
+            took.push(self.report("stale", &none, &going, before).going);
+        }
+        took
+    }
+
     /// The network is there for 20 seconds, then gone for 20, and so on.
     async fn flap(&mut self, times: usize) {
         let (mut coming, mut going) = (Trips::default(), Trips::default());
@@ -643,6 +665,7 @@ async fn a_flight() {
             "pictures" => flight.pictures(much as usize).await,
             "page" => flight.page(Duration::from_secs(much)).await,
             "flap" => flight.flap(much as usize).await,
+            "stale" => _ = flight.stale(much as usize).await,
             other => panic!("no such step: {other}"),
         }
     }
@@ -681,5 +704,19 @@ async fn a_file_goes_on_after_a_gap_in_a_bad_network() {
     let gone = Trouble::Silence(Duration::from_secs(35));
     let (_, up) = flight.file(300, gone).await;
     assert!(up < 1.6, "the file went up {up:.1} times");
+    flight.land().await;
+}
+
+/// A message written over connections that died unnoticed goes over a new one
+/// within seconds, also the first one in a room, whose key goes first; not
+/// only once the old ones are found out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_does_not_wait_for_a_connection_that_died() {
+    let Some(mut flight) = Flight::ready("died", 0).await else {
+        return;
+    };
+    for took in flight.stale(3).await {
+        assert!(took < Duration::from_secs(9), "out after {took:?}");
+    }
     flight.land().await;
 }

@@ -119,6 +119,10 @@ struct Watch {
     woke: Option<Instant>,
     /// What the last look said.
     reach: Reach,
+    /// Whether the homeserver refuses all requests for now, whichever found
+    /// that (`matrix_sdk::homeserver_refusing`). The syncs wait then without
+    /// being refused themselves.
+    refusing: bool,
 }
 
 /// What a look at the syncs calls for.
@@ -251,10 +255,12 @@ impl Watch {
             })
         };
         // One refused goes on asking by itself, as rarely as it was told to.
+        let refusing = self.refusing;
         let refused = |health: &SyncHealth| {
-            health
-                .refused
-                .is_some_and(|at| now.saturating_duration_since(at) < REFUSED_LATELY)
+            refusing
+                || health
+                    .refused
+                    .is_some_and(|at| now.saturating_duration_since(at) < REFUSED_LATELY)
         };
         // One that waits for an answer long in the making, or before it asks
         // again, does what it is to do: starting it again would only have the
@@ -272,7 +278,7 @@ impl Watch {
             let since = &mut self.troubled[index];
             let answered = since.is_some_and(|since| sync.answered.is_some_and(|at| at > since));
             let trouble = overdue[index]
-                || runs && sync.failed > 0
+                || runs && (sync.failed > 0 || refusing)
                 || self.unproven.is_some()
                 || still[index];
             if answered || !trouble {
@@ -539,6 +545,7 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
     let reach = active.reach.clone();
     let mut states = sync.state();
     let mut watch = Watch::default();
+    let refusing = matrix_sdk::homeserver_refusing(&client.homeserver());
     let mut address = own_address();
     // A device that never had one may only not know it.
     let mut had_address = address.is_some();
@@ -554,6 +561,9 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
         let unreachable = client.http_client().unreachable_since().is_some();
         // Made before the look, so that an answer right after it is heard.
         let answer = client.next_sync_response();
+        watch.refusing = refusing
+            .as_ref()
+            .is_some_and(|refusing| !refusing.borrow().is_nothing());
         let look = watch.look(&state, &sync.health(), unreachable, Instant::now());
         reach.set_if_not_eq(look.reach);
         let troubled = look.reach != Reach::Well;
@@ -788,6 +798,30 @@ mod tests {
             ..waiting(now + SECOND * 30)
         });
         let look = watch.look(&State::Running, &answered, false, now);
+        assert_eq!(look.reach, Reach::Well);
+    }
+
+    #[test]
+    fn syncs_that_wait_as_the_homeserver_refuses_others_are_told_after_a_minute() {
+        let start = Instant::now();
+        let mut watch = Watch::default();
+        // Answered before, and not sent since.
+        let health = both(SyncHealth {
+            answered: Some(start),
+            phase: SyncPhase::Waiting,
+            ..Default::default()
+        });
+        let look = looks(&mut watch, &health, start + SECOND, start + SECOND * 9);
+        assert_eq!(look.reach, Reach::Well);
+        watch.refusing = true;
+        for (until, reach) in [(68, Reach::Troubled), (71, Reach::Busy)] {
+            let from = watch.looked.expect("looked") + SECOND;
+            let look = looks(&mut watch, &health, from, start + SECOND * until);
+            assert_eq!((look.reach, look.stuck), (reach, false), "after {until} s");
+        }
+        // It takes requests again.
+        watch.refusing = false;
+        let look = watch.look(&State::Running, &health, false, start + SECOND * 72);
         assert_eq!(look.reach, Reach::Well);
     }
 

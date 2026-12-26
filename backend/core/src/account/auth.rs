@@ -4315,6 +4315,7 @@ impl Inner {
             self.host.clone(),
             self.slot.clone(),
         )));
+        active.keep(spawn(super::refused::watch(active.clone())));
         #[cfg(not(target_family = "wasm"))]
         active.keep(spawn(super::back::watch(
             active.clone(),

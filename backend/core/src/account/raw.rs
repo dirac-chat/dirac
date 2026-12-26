@@ -418,18 +418,17 @@ impl Active {
         // The homeserver's rate limit gate, shared with every request of the
         // SDK's.
         let sent = http.admitted(&verb, &homeserver).await;
-        let response = crate::util::send_logged(request)
-            .await
-            .map_err(|e| crate::error::from_reqwest(&e))?;
+        let failed = |e| {
+            http.unanswered(&homeserver);
+            crate::error::from_reqwest(&e)
+        };
+        let response = crate::util::send_logged(request).await.map_err(failed)?;
         let status = response.status();
         let retry_after = response
             .headers()
             .get("retry-after")
             .map(|value| value.as_bytes().to_vec());
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| crate::error::from_reqwest(&e))?;
+        let bytes = response.bytes().await.map_err(failed)?;
         http.answered(
             &homeserver,
             sent,
