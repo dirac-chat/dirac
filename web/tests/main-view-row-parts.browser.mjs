@@ -417,6 +417,121 @@ await mainViewSuite((check) => {
     );
   }
 
+  check('formatted words keep their order and can be read', { at }, async (view) => {
+    const formatted = (id, html) => ({
+      id,
+      sender: ADA,
+      body: {
+        t: 'message',
+        eventType: 'm.room.message',
+        content: {
+          msgtype: 'm.text',
+          body: 'x',
+          format: 'org.matrix.custom.html',
+          formatted_body: html,
+        },
+      },
+    });
+    const bold = (tag) => `Hello <${tag}>שלום</${tag}> - <${tag}>עולם</${tag}>!`;
+    const nested = (tag) => `<p>low ${`<${tag}>`.repeat(40)}far${`</${tag}>`.repeat(40)}</p>`;
+    await view.world(
+      'push',
+      HARBOR,
+      formatted('$b', bold('b')),
+      formatted('$strong', bold('strong')),
+      formatted('$sup', nested('sup')),
+      formatted('$sub', nested('sub')),
+      formatted('$mixed', `<p>low ${'<sup><sub>'.repeat(20)}far${'</sub></sup>'.repeat(20)}</p>`)
+    );
+    await rowOf(view, '$mixed').waitFor();
+    // Two words that run from the right, with a sign between them: as one sentence.
+    const order = (id, tag) =>
+      rowOf(view, id)
+        .locator(`[data-message-text] ${tag}`)
+        .evaluateAll(([first, second]) => {
+          const left = (/** @type {Element} */ one) => one.getBoundingClientRect().left;
+          return left(first) > left(second);
+        });
+    assert.equal(await order('$b', 'b'), true);
+    assert.equal(await order('$strong', 'strong'), true);
+    for (const id of ['$sup', '$sub', '$mixed']) {
+      const { size, height } = await rowOf(view, id).evaluate((row) => {
+        const letters = /** @type {Element} */ ([...row.querySelectorAll('sup, sub')].at(-1));
+        return {
+          size: parseFloat(getComputedStyle(letters).fontSize),
+          height: row.getBoundingClientRect().height,
+        };
+      });
+      assert.ok(size >= 9 && height < 75, `${id}: letters of ${size} px, ${height} px high`);
+    }
+    // Copied with the messages around it, a picture is not marked.
+    const face = rowOf(view, '$tides').getByRole('button', { name: /^Profile of/ });
+    assert.equal(
+      await face.evaluate((one) => {
+        const { userSelect, webkitUserSelect } = getComputedStyle(
+          /** @type {Element} */ (one.parentElement)
+        );
+        return userSelect || webkitUserSelect;
+      }),
+      'none'
+    );
+  });
+
+  check('a long homeserver leaves a reply some of the name', { at, phone: true }, async (view) => {
+    const far = '@ada:chat.long-harbor.example';
+    await view.message(PIER).waitFor();
+    await view.world('push', HARBOR, {
+      id: '$far',
+      sender: BRAM,
+      text: 'From far away',
+      inReplyTo: {
+        eventId: '$gone',
+        event: {
+          t: 'ready',
+          event: {
+            eventId: '$gone',
+            sender: far,
+            senderProfile: { userId: far, displayName: 'Alexandrina Wilhelmina' },
+            ts: 1,
+            local: false,
+            failed: false,
+            body: {
+              t: 'message',
+              eventType: 'm.room.message',
+              content: { msgtype: 'm.text', body: 'High tide is at noon, some say' },
+            },
+          },
+        },
+      },
+    });
+    await view.world('changeMember', HARBOR, far, {
+      displayName: 'Alexandrina Wilhelmina',
+      nameAmbiguous: true,
+    });
+    const line = rowOf(view, '$far').locator('[data-copy="reply"]');
+    await line.locator('[data-id-beside]').waitFor();
+    for (const width of [390, 360, 320]) {
+      await view.page.setViewportSize({ width, height: 800 });
+      await eventually(
+        () =>
+          line.evaluate((element) => {
+            const right = (/** @type {Element} */ one) => one.getBoundingClientRect().right;
+            const who = /** @type {Element} */ (element.firstElementChild);
+            const name = /** @type {Element} */ (element.querySelector('b')?.parentElement);
+            const server = /** @type {Element} */ (
+              element.querySelector('[data-id-beside]')?.lastElementChild
+            );
+            return {
+              name: name.getBoundingClientRect().width >= 24,
+              server: right(server) <= Math.min(right(who), right(element)) + 0.5,
+            };
+          }),
+        { name: true, server: true },
+        `at ${width}`
+      );
+    }
+  });
+
   check('a reaction is drawn as sent, and leaves no place when it goes', { at }, async (view) => {
     const { page } = view;
     const wide = await page.evaluate(() => {
