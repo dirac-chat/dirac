@@ -54,7 +54,7 @@ import {
   isEmptyEditor,
   getBeginCommand,
   trimCommand,
-  getHeldWord,
+  isBoxEmpty,
   getWrittenChildren,
   isChangeHeld,
   endComposing,
@@ -795,7 +795,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const boxFreeRef = useRef<(key: string) => boolean>(() => true);
     boxFreeRef.current = (key) =>
       !readingRef.current.get(key) &&
-      (key !== draftId || (!editing && isEmptyEditor(editor) && !isEditorLocked(editor)));
+      (key !== draftId || (!editing && isBoxEmpty(editor) && !isEditorLocked(editor)));
 
     // Earlier journal records only know the destination. A reply written in
     // the room opened its thread: there it goes back to the box one has there.
@@ -889,7 +889,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       // The editor holds a message being edited, and not the draft.
       if (edited !== undefined) keepLiveMsgDraft(key, stashed ?? []);
       // At once, so that a message just sent is not found here again.
-      else if (isEmptyEditor(editor) && !isChangeHeld(editor)) keepLiveMsgDraft(key, []);
+      else if (isBoxEmpty(editor)) keepLiveMsgDraft(key, []);
       else {
         live.timer = window.setTimeout(() => {
           if (live.key === key) keepLiveMsgDraft(key, getWrittenChildren(editor));
@@ -898,7 +898,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     }, [editor]);
     const handleEditorChange = useCallback(() => {
       if (editor.operations.some((operation) => operation.type !== 'set_selection')) {
-        setWordsInBox(!isEmptyEditor(editor));
+        setWordsInBox(!isBoxEmpty(editor));
         if (pageMayEndUnheard()) keepLiveDraft();
         editChanged();
         textChanged();
@@ -907,7 +907,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const showTyping = useCallback(() => {
       if (!canSend) return;
-      if (!hideActivity) sendTypingStatus(!isEmptyEditor(editor) || !!getHeldWord(editor));
+      if (!hideActivity) sendTypingStatus(!isBoxEmpty(editor));
       prepareToEncrypt();
     }, [canSend, editor, hideActivity, sendTypingStatus, prepareToEncrypt]);
     // An on-screen keyboard may tell of no key, and the word it is at can be on
@@ -916,11 +916,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const handleWritten = useCallback(() => {
       writtenForSuggestions();
       showTyping();
-      const isHeld = !!getHeldWord(editor);
+      const isHeld = isChangeHeld(editor);
       // Also as it is deleted again, which is no change to the editor either.
       if (!isHeld && !wordHeld.current) return;
       wordHeld.current = isHeld;
-      setWordsInBox(isHeld || !isEmptyEditor(editor));
+      setWordsInBox(!isBoxEmpty(editor));
       if (pageMayEndUnheard()) keepLiveDraft();
     }, [editor, keepLiveDraft, showTyping, writtenForSuggestions]);
 
@@ -931,10 +931,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       const parked = (): Descendant[] | undefined => {
         const state = editStateRef.current;
         const value = state.editKey === undefined ? getWrittenChildren(editor) : state.stashed;
-        if (
-          !value?.length ||
-          (state.editKey === undefined && isEmptyEditor(editor) && !getHeldWord(editor))
-        ) {
+        if (!value?.length || (state.editKey === undefined && isBoxEmpty(editor))) {
           return undefined;
         }
         // Its sign-in ended: nothing of it is kept.
@@ -983,8 +980,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       () =>
         onUpdateReload(() => {
           const state = editStateRef.current;
-          const value = state.editKey === undefined ? editor.children : state.stashed;
-          return value && (state.editKey !== undefined || !isEmptyEditor(editor))
+          const value = state.editKey === undefined ? getWrittenChildren(editor) : state.stashed;
+          return value && (state.editKey !== undefined || !isBoxEmpty(editor))
             ? {
                 draft: {
                   key: draftId,
@@ -1010,6 +1007,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       };
 
       if (editKey && editKey !== state.editKey && editItem) {
+        // A word still being composed belongs to what makes room, not to the edit.
+        endComposing(editor, false);
         if (state.editKey === undefined) {
           state.stashed = isEmptyEditor(editor)
             ? null
@@ -1404,7 +1403,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       const waiting = sendWhenReadyRef.current;
       if (!waiting || !canSend || readingRef.current.get(waiting.draftId)) return;
       sendWhenReadyRef.current = undefined;
-      if (waiting.draftId === draftId && waiting.children === editor.children) submit();
+      // A word still being composed is not in `children` yet.
+      const wroteOn = waiting.children !== editor.children || isChangeHeld(editor);
+      if (waiting.draftId === draftId && !wroteOn) submit();
     }, [selectedFiles, draftId, editor, canSend, submit]);
 
     const handleKeyDown: KeyboardEventHandler = useCallback(

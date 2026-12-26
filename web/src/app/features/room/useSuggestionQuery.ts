@@ -67,6 +67,8 @@ export const useSuggestionQuery = (editor: Editor) => {
   const writing = useRef(false);
   const check = useRef<number>(undefined);
   const seen = useRef<Seen>(undefined);
+  /** The held word whose list was closed: that it reaches the editor opens it no more. */
+  const closed = useRef<string>(undefined);
 
   const lookUp = useCallback(() => {
     const { children, selection } = editor;
@@ -76,6 +78,8 @@ export const useSuggestionQuery = (editor: Editor) => {
     if (last?.children === children && last.selection === selection && last.held === held) return;
     seen.current = { children, selection, held };
     const next = wordAsking(editor);
+    if (next && closed.current === next.prefix + next.text) return;
+    closed.current = undefined;
     setQuery((shown) => (isSame(shown, next) ? shown : next));
   }, [editor]);
 
@@ -102,6 +106,7 @@ export const useSuggestionQuery = (editor: Editor) => {
     () => () => {
       window.clearTimeout(check.current);
       writing.current = false;
+      closed.current = undefined;
     },
     [editor]
   );
@@ -133,7 +138,10 @@ export const useSuggestionQuery = (editor: Editor) => {
     pressed.current = false;
     lookUp();
   }, [lookUp]);
-  const close = useCallback(() => setQuery(undefined), []);
+  const close = useCallback(() => {
+    closed.current = getHeldWord(editor)?.word;
+    setQuery(undefined);
+  }, [editor]);
 
   return { query, close, onPress, onBeforeWrite, onWritten, onTextChange, onRelease };
 };

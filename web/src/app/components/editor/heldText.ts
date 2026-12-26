@@ -11,6 +11,7 @@ import {
   IS_COMPOSING,
   applyStringDiff,
 } from 'slate-dom';
+import { isEmptyEditor } from './utils';
 
 type HeldText = {
   path: Path;
@@ -30,6 +31,10 @@ const getHeldText = (editor: Editor): HeldText | undefined => {
   const { path, diff } = held;
   return { path, text: applyStringDiff(node.text, diff), end: diff.start + diff.text.length };
 };
+
+/** Whether nothing is written in the box, on the page either. */
+export const isBoxEmpty = (editor: Editor): boolean =>
+  isEmptyEditor(editor) && !getHeldText(editor)?.text;
 
 /** Whether something the user did has yet to reach the editor. */
 export const isChangeHeld = (editor: Editor): boolean =>
@@ -73,13 +78,16 @@ export const getWrittenChildren = (editor: Editor): Descendant[] => {
  * text: the editor gets what is held, and the page shows what the editor has
  * from here on. Slate leaves a composed word alone, and one that was replaced
  * or sent would stay in the box, with what is written next going into it.
- * Whether something was held.
+ * Whether something was held. Without `drawn`, for one that is called while the
+ * page is being drawn, the page follows as soon as that is done.
  */
-export const endComposing = (editor: Editor): boolean => {
+export const endComposing = (editor: Editor, drawn = true): boolean => {
   const held = !!EDITOR_TO_PENDING_DIFFS.get(editor)?.length;
   if (!held && !IS_COMPOSING.get(editor)) return false;
   // `now` is ours, and on Android alone: see the patch of slate-react.
-  const flush = EDITOR_TO_SCHEDULE_FLUSH.get(editor) as { now?: () => void } | undefined;
-  flush?.now?.();
+  const flush = EDITOR_TO_SCHEDULE_FLUSH.get(editor) as
+    | { now?: (drawn: boolean) => void }
+    | undefined;
+  flush?.now?.(drawn);
   return held;
 };

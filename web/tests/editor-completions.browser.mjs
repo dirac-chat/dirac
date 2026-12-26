@@ -753,6 +753,62 @@ await textEditorSuite((check) => {
     }
   );
 
+  check(
+    'a list closed over a word in composition stays closed as the word ends',
+    { device: 'phone', chromium: 'composition as an input method does it' },
+    async (editor) => {
+      const devtools = await editor.context.newCDPSession(editor.page);
+      const compose = (text) =>
+        devtools.send('Input.imeSetComposition', {
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        });
+      await editor.fill([['p', '']]);
+      await compose('@b');
+      await editor.offers('Mentions');
+      // A press beside the list, before the input method hears of it and ends
+      // the word; an Escape would be the input method's own.
+      await editor.page.evaluate(() => {
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      });
+      await editor.offersNothing();
+      await devtools.send('Input.insertText', { text: '@b' });
+      await editor.has([['p', '@b']]);
+      await editor.page.waitForTimeout(200);
+      await editor.offersNothing();
+      // The next letter asks again.
+      await compose('r');
+      await editor.offers('Mentions');
+    }
+  );
+
+  check(
+    'words still in composition make room for an edit, and come back',
+    { device: 'phone', chromium: 'composition as an input method does it' },
+    async (editor) => {
+      const devtools = await editor.context.newCDPSession(editor.page);
+      await editor.fill([['p', '']]);
+      // Dictation composes whole phrases, with the space behind them.
+      await devtools.send('Input.imeSetComposition', {
+        text: 'on my way ',
+        selectionStart: 10,
+        selectionEnd: 10,
+      });
+      await eventually(() => editor.call('typing'), [true]);
+      await editor.page.evaluate(() => window.startEdit());
+      await editor.has([['ul', 'one', 'two']]);
+      await editor.page.waitForTimeout(300);
+      await editor.has([['ul', 'one', 'two']]);
+      await editor.button('Cancel editing').tap();
+      // The words alone: the line keeps the kind of the one that was edited.
+      await eventually(
+        async () => (await editor.holds()).map((block) => block.slice(1)),
+        [['on my way ']]
+      );
+    }
+  );
+
   check("a command's time is read", { view: 'plain' }, async (editor) => {
     const read = (text) =>
       editor.page.evaluate((value) => window.textEditor.parseTimestampFlag(value), text);

@@ -3,7 +3,13 @@ export { CustomEditor, startEditorWith, useEditor } from './Editor';
 export { Toolbar } from './Toolbar';
 export { toggleKeyboardShortcut } from './keyboard';
 export { BlockType, MarkType } from './types';
-export { endComposing, getHeldWord, getWrittenChildren, isChangeHeld } from './heldText';
+export {
+  endComposing,
+  getHeldWord,
+  getWrittenChildren,
+  isBoxEmpty,
+  isChangeHeld,
+} from './heldText';
 export {
   createCommandElement,
   createEmoticonElement,

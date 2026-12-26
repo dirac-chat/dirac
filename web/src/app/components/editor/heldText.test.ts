@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { Editor } from 'slate';
 import { EDITOR_TO_PENDING_DIFFS } from 'slate-dom';
 import { editorWith, line } from '../../../../tests/support/slateEditor';
-import { getHeldWord, getWrittenChildren, isChangeHeld, endComposing } from './heldText';
+import {
+  getHeldWord,
+  getWrittenChildren,
+  isBoxEmpty,
+  isChangeHeld,
+  endComposing,
+} from './heldText';
 import { createMentionElement } from './utils';
 
 const hold = (editor: Editor, path: number[], text: string, start = 0, end = start) =>
@@ -29,6 +35,13 @@ test('the word held is the last one, at the place it will have', () => {
   assert.equal(isChangeHeld(editor), true);
   hold(editor, [1, 0], '@ada ');
   assert.equal(getHeldWord(editor), undefined);
+});
+
+test('a box is empty only when nothing is held either', () => {
+  const editor = editorWith(line(''));
+  assert.equal(isBoxEmpty(editor), true);
+  hold(editor, [0, 0], 'on my way ');
+  assert.equal(isBoxEmpty(editor), false);
 });
 
 test('a word goes on over a change of format, but not over a piece', () => {
