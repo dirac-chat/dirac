@@ -399,12 +399,24 @@ async fn a_question_that_settles_nothing_is_asked_less_and_less() {
     *page.lock().unwrap() = Some(503);
     ui.pump_for(Duration::from_secs(4)).await;
     *page.lock().unwrap() = Some(500);
-    let from = Instant::now();
-    ui.pump_for(Duration::from_secs(40)).await;
+    let turned = Instant::now();
+    // The first request to get that answer still waited for the refusals before
+    // it, for longer or shorter, and so did what was let go with it. What
+    // follows is counted: nothing is asked again sooner than half a second.
+    let from = ui
+        .until("a request that settles nothing", |_| {
+            proxy.times("").into_iter().find(|at| *at >= turned)
+        })
+        .await;
+    let let_go = from + Duration::from_millis(100);
+    ui.pump_for(Duration::from_secs(40).saturating_sub(from.elapsed()))
+        .await;
     let asked = proxy.times("/client/versions");
+    let together = asked.iter().filter(|at| (from..=let_go).contains(*at));
+    assert!(together.count() <= 2);
     let asked: Vec<_> = asked
         .into_iter()
-        .filter(|at| *at >= from)
+        .filter(|at| *at > let_go)
         .map(|at| at - from)
         .collect();
     eprintln!(
