@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use percent_encoding::percent_decode_str;
 use serde_json::Value;
 
 use super::{
@@ -26,6 +27,10 @@ use crate::{
 const PASSES: u8 = 0;
 const REFUSES: u8 = 1;
 const SLOW: u8 = 2;
+/// Answers the room list's sync at once and with the position it was asked
+/// with, as Synapse does for an open invitation while an older write is not
+/// done.
+const REPEATS: u8 = 3;
 
 /// How a sync's path ends.
 const SYNC: &str = "_msc3575/sync";
@@ -56,13 +61,14 @@ fn endpoint(line: &str) -> String {
 }
 
 /// One account with a room of two open, signed in through a proxy that
-/// passes, refuses or delays everything.
+/// passes, refuses or delays everything, or repeats itself.
 struct Opened {
     ui: Ui,
     reader: String,
     proxy: Proxy,
     how: Arc<AtomicU8>,
-    /// The connection of each sync request that was refused, in order.
+    /// The connection of each sync request that was refused or got a repeated
+    /// answer, in order.
     refused: Arc<Mutex<Vec<String>>>,
     timeline: u32,
     members: u32,
@@ -94,6 +100,20 @@ async fn opened(name: &str) -> Option<Opened> {
                 )
             }
             SLOW => Verdict::Hold(SLOW_BY),
+            REPEATS if request.path.ends_with(SYNC) && request.body["conn_id"] == "room-list" => {
+                let pos = request
+                    .query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("pos="));
+                match pos {
+                    Some(pos) => {
+                        refused.lock().unwrap().push("room-list".to_owned());
+                        let pos = percent_decode_str(pos).decode_utf8().unwrap();
+                        Verdict::Answer(200, json!({ "pos": pos, "lists": {}, "rooms": {} }))
+                    }
+                    None => Verdict::Forward,
+                }
+            }
             _ => Verdict::Forward,
         }
     })
@@ -180,14 +200,7 @@ impl Opened {
 
     /// A message written now is shown within `patience`.
     async fn hears(&mut self, body: &str, patience: Duration) {
-        self.writer
-            .get_room(&matrix_sdk::ruma::RoomId::parse(&self.room_id).unwrap())
-            .expect("the writer's room")
-            .send(
-                matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_plain(body),
-            )
-            .await
-            .expect("the message");
+        self.write(body).await;
         let timeline = self.timeline;
         self.ui
             .until_within(patience, body, |ui| {
@@ -197,6 +210,17 @@ impl Opened {
                     .then_some(())
             })
             .await;
+    }
+
+    async fn write(&self, body: &str) {
+        self.writer
+            .get_room(&matrix_sdk::ruma::RoomId::parse(&self.room_id).unwrap())
+            .expect("the writer's room")
+            .send(
+                matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_plain(body),
+            )
+            .await
+            .expect("the message");
     }
 
     async fn close(self) {
@@ -1411,4 +1435,54 @@ async fn a_room_with_many_threads_is_opened_with_few_questions() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A homeserver that answers the room list's sync at once and with nothing
+/// new, over and over, is asked a few times a second and not as fast as it
+/// answers. What it has to say afterwards is shown soon, and messages that
+/// come one after the other are never waited with.
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_answers_are_asked_for_slowly() {
+    let _one = ONE.lock().await;
+    let Some(mut open) = opened("repeated").await else {
+        return;
+    };
+    let patience = Duration::from_secs(20);
+    let mut took = Vec::new();
+    for n in 0..30 {
+        let sent = std::time::Instant::now();
+        open.hears(&format!("ordinary {n}"), patience).await;
+        took.push(sent.elapsed());
+    }
+    took.sort();
+    eprintln!(
+        "MEASURE an ordinary message is shown after {:.0?}, at most {:.0?}",
+        took[took.len() / 2],
+        took[took.len() - 1]
+    );
+
+    let lasts = Duration::from_secs(3);
+    open.how.store(REPEATS, SeqCst);
+    // Ends the long poll that is there. Whether it still shows depends on what
+    // else ended it.
+    open.write("the last news").await;
+    let refused = open.refused.clone();
+    open.ui
+        .until_within(patience, "a repeated answer", |_| {
+            (!refused.lock().unwrap().is_empty()).then_some(())
+        })
+        .await;
+    open.ui.pump_for(lasts).await;
+    let asked = open.refused.lock().unwrap().len();
+    open.how.store(PASSES, SeqCst);
+    let sent = std::time::Instant::now();
+    open.hears("the next news", patience).await;
+    let shown = sent.elapsed();
+    eprintln!("MEASURE {asked} requests in {lasts:.0?} of repeated answers, then news {shown:.0?}");
+    assert!(
+        (5..=20).contains(&asked),
+        "{asked} requests in {lasts:.0?} of repeated answers"
+    );
+    assert!(shown < Duration::from_secs(2), "the news took {shown:.0?}");
+    open.close().await;
 }

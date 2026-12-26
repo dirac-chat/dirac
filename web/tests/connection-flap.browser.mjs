@@ -20,10 +20,13 @@
 //   whose homeserver is down, for 90 seconds: nothing shows for the first
 //   minute, then the line that the homeserver is not answering normally,
 //   which stays without a gap and goes once a request is answered.
-//   "Connection lost." never shows.
+//   "Connection lost." never shows;
+// - the room list's sync is answered at once with nothing new for three
+//   seconds, over and over: it is asked for a few times a second, no banner
+//   shows, and the next message shows soon after.
 //
 // It needs what the `app` suite needs, and two accounts. `CONNECTION_FLAP_ONLY`
-// names the steps to run (refused, renewal, outage, refusing).
+// names the steps to run (refused, renewal, outage, refusing, repeating).
 
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -300,6 +303,43 @@ const run = async (page) => {
         `refusing ${kind.name}: line after ${shownAfter} ms, gone ${goneAfter} ms after the return`
       );
     }
+  }
+
+  if (runs('repeating')) {
+    await page.getByText('Breakwater', { exact: true }).first().click(PATIENCE);
+    await page.getByText('before the weather').waitFor(PATIENCE);
+    await banners(page);
+    /** How long a message takes from being sent to being shown. */
+    const shows = async (text) => {
+      const sent = Date.now();
+      await friend.send(room, text);
+      await page.getByText(text, { exact: true }).waitFor(PATIENCE);
+      return Date.now() - sent;
+    };
+    // Messages one after the other are news each time: none of them waits.
+    const took = [];
+    for (let n = 0; n < 20; n += 1) {
+      took.push(await shows(`ordinary ${n}`));
+    }
+    took.sort((a, b) => a - b);
+    const from = proxy.log.length;
+    proxy.faults = { repeatShare: 1 };
+    // Ends the long poll that is there. Whether it still shows depends on
+    // what else ended it.
+    await friend.send(room, 'the last news');
+    const repeated = (entry) => entry.fault === 'repeated';
+    await eventually(() => proxy.log.slice(from).some(repeated), PATIENCE);
+    await sleep(3_000);
+    const asked = proxy.log.slice(from).filter(repeated).length;
+    proxy.faults = {};
+    const next = await shows('the next news');
+    console.log(
+      `repeating: ${asked} requests in 3 s, the next message after ${next} ms, ` +
+        `an ordinary one after ${took[10]} ms (at most ${took[19]} ms)`
+    );
+    assert.ok(asked >= 5 && asked <= 20, `${asked} requests in 3 s of repeated answers`);
+    assert.ok(next < 2_000, `the next message showed after ${next} ms`);
+    assert.deepEqual(await banners(page), [], 'a banner for repeated answers');
   }
 };
 

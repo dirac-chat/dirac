@@ -31,6 +31,10 @@
 //                          `truncateTo` bytes (40) but ended cleanly, with a
 //                          Content-Length to match, as a proxy that passes
 //                          an upstream cut on as the end of the file does
+//   repeatShare            the share of the room list's syncs that is answered
+//                          at once with the position it was asked with and
+//                          nothing new, as Synapse does for an open
+//                          invitation while an older write is not done
 //   paths                  a RegExp the request path must match (all)
 //   spareRefresh           leave the refresh request alone (true)
 // `proxy.tokens` emulates MAS: `{ lifetimeMs, revokeOnRefresh }`. A token is
@@ -218,6 +222,13 @@ export const faultProxy = async (
       return done(0, 'gone');
     }
     let body = Buffer.concat(chunks);
+    const pos = target.searchParams.get('pos');
+    if (pos && /_msc3575\/sync$/.test(path) && roll(f.repeatShare)) {
+      if (JSON.parse(body.toString()).conn_id === 'room-list') {
+        json(outgoing, 200, { pos, lists: {}, rooms: {} });
+        return done(200, 'repeated');
+      }
+    }
     const headers = { ...incoming.headers, host: target.host };
     if (askRefresh && !preflight && /\/_matrix\/client\/[^/]+\/login$/.test(path)) {
       try {
