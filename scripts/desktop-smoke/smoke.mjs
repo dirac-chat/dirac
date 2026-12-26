@@ -64,7 +64,8 @@ const locators = {
     nativeText('Send a message...'),
   ],
   login: ['button[type="submit"]'],
-  settings: ['[data-testid="account-tab"]', nativeButton('Settings')],
+  // A button that stays pressed is not one of macOS's buttons.
+  settings: ['[data-testid="account-tab"]', nativeButton('Settings'), nativeText('Settings')],
   logout: ['', nativeButton('Log out'), nativeText('Log out')],
   send: ['button[aria-label="Send"]', nativeButton('Send')],
   call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
