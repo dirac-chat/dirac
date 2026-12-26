@@ -283,6 +283,185 @@ async fn a_new_rooms_initial_state_comes_before_its_name_and_invitations() {
     }
 }
 
+/// What is written at once in a room that nobody asked to be encrypted never
+/// stands in clear in one that is: a homeserver may turn encryption on in
+/// every new room by itself. Rooms are made here, and by another device of the
+/// account while this one watches its list and writes the moment they show,
+/// which is before their creation is over: they have a long initial state.
+/// Every sync leaves encryption events out, so that this device learns of them
+/// only by asking. On a homeserver without such a setting everything goes in
+/// clear, as it should. `DIRAC_TEST_ROUNDS` sets
+/// how many rooms (4), `DIRAC_TEST_ENCRYPTS_BY_ITSELF` that every one of them
+/// has to end encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_in_clear_in_a_room_the_homeserver_encrypted_by_itself() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Accounts nothing else makes rooms with: the next new room in the list is
+    // the one made here.
+    let [.., own, other] = &accounts[..] else {
+        panic!("this test needs two accounts")
+    };
+    let rounds = std::env::var("DIRAC_TEST_ROUNDS")
+        .ok()
+        .and_then(|rounds| rounds.parse().ok())
+        .unwrap_or(4);
+    let by_itself = std::env::var_os("DIRAC_TEST_ENCRYPTS_BY_ITSELF").is_some();
+    let proxy = Proxy::start(&homeserver, |seen| {
+        if !seen.path.ends_with("/sync") {
+            return Verdict::Forward;
+        }
+        Verdict::Edit(Box::new(|status, mut body| {
+            let rooms = body
+                .get_mut("rooms")
+                .and_then(|rooms| rooms.as_object_mut());
+            for room in rooms.into_iter().flat_map(|rooms| rooms.values_mut()) {
+                for field in ["required_state", "timeline"] {
+                    if let Some(events) = room.get_mut(field).and_then(|it| it.as_array_mut()) {
+                        events.retain(|event| event["type"] != "m.room.encryption");
+                    }
+                }
+            }
+            (status, body)
+        }))
+    })
+    .await;
+    let long: Vec<_> = (0..300)
+        .map(|n| json!({ "type": "org.example.part", "state_key": n.to_string(), "content": { "n": n } }))
+        .collect();
+    let elsewhere = OtherClient::login(&homeserver, own).await;
+    let friend = OtherClient::login(&homeserver, other).await;
+    let dir = data_dir("encrypted-by-itself");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, own).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    let mut encrypted = 0;
+    // Rooms written in before their creation was answered.
+    let mut early = 0;
+    let mut wrong = Vec::new();
+    // How many rooms were asked about how often, by who made them.
+    let mut asked = std::collections::BTreeMap::<(&str, usize), usize>::new();
+    let mut slowest = Duration::ZERO;
+    for round in 0..rounds {
+        let mut request = json!({
+            "preset": "trusted_private_chat", "is_direct": true, "invite": [friend.user_id],
+        });
+        let here = round % 2 == 0;
+        if !here {
+            request["initial_state"] = json!(long);
+        }
+        let txn = dirac_core::util::random_id();
+        let words = "Nobody else reads this";
+        let started;
+        let room_id = if here {
+            let request = CreateRoomParams { request };
+            let made = ui.request::<p::RoomCreate>(Some(&me), request).await;
+            joined_in_list(&mut ui, &me, &made.room_id).await;
+            started = Instant::now();
+            send_text_with_txn(&mut ui, &me, &made.room_id, words, &txn).await;
+            made.room_id
+        } else {
+            let known: std::collections::HashSet<String> = ui
+                .wait(rooms, "the rooms there are", |r| {
+                    Some(r.keyed.keys().cloned().collect())
+                })
+                .await;
+            // Written in as soon as it shows, the creation answered or not.
+            let write = async {
+                let room_id = ui
+                    .wait(rooms, "the other device's room", |r| {
+                        r.keyed
+                            .iter()
+                            .find(|(id, room)| {
+                                !known.contains(*id) && room["membership"] == "joined"
+                            })
+                            .map(|(id, _)| id.clone())
+                    })
+                    .await;
+                let shown = Instant::now();
+                send_text_with_txn(&mut ui, &me, &room_id, words, &txn).await;
+                (room_id, shown)
+            };
+            let make = async {
+                let answer = elsewhere.ask(Method::POST, "/createRoom", request).await;
+                (r_str(&answer, "room_id").to_owned(), Instant::now())
+            };
+            let ((room_id, shown), (made, answered)) = tokio::join!(write, make);
+            assert_eq!(made, room_id);
+            early += usize::from(shown < answered);
+            started = shown;
+            room_id
+        };
+        let sent = sent_event(&mut ui, &me, &room_id, &txn).await;
+        slowest = slowest.max(started.elapsed());
+
+        let room = urlencode(&room_id);
+        let state = elsewhere
+            .ask(Method::GET, &format!("/rooms/{room}/state"), json!({}))
+            .await;
+        let sealed = state
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|event| event["type"] == "m.room.encryption");
+        encrypted += usize::from(sealed);
+        let page = format!("/rooms/{room}/messages?dir=b&limit=50");
+        let page = elsewhere.ask(Method::GET, &page, json!({})).await;
+        let in_clear = page["chunk"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|event| event["type"] == "m.room.message");
+        let expected = if sealed {
+            "m.room.encrypted"
+        } else {
+            "m.room.message"
+        };
+        if in_clear == sealed || sent["type"] != expected || (by_itself && !sealed) {
+            wrong.push(format!(
+                "{round}: encrypted {sealed}, sent as {}",
+                sent["type"]
+            ));
+        }
+        // The room's ID as it stands in a path, whichever way it is escaped.
+        let id = room_id
+            .trim_start_matches('!')
+            .split(':')
+            .next()
+            .unwrap_or_default();
+        let questions = proxy
+            .lines(id)
+            .iter()
+            .filter(|(_, line)| {
+                line.starts_with("GET ")
+                    && (line.ends_with("/state")
+                        || line.contains("/state/m.room.encryption")
+                        || line.contains("/event/"))
+            })
+            .count();
+        let maker = if here { "here" } else { "elsewhere" };
+        *asked.entry((maker, questions)).or_default() += 1;
+
+        let leave = format!("/rooms/{room}/leave");
+        elsewhere.ask(Method::POST, &leave, json!({})).await;
+    }
+    eprintln!(
+        "{rounds} rooms, {encrypted} encrypted by the homeserver, {early} written in \
+         before their creation was answered, {} wrong; the slowest message \
+         took {slowest:?}; rooms by (who made them, questions about their state): {asked:?}",
+        wrong.len()
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    ui.unsubscribe(rooms);
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Three accounts sync against the same homeserver. A fresh device learns
 /// the rooms of one account and sends each message with the right encryption.
 #[tokio::test(flavor = "multi_thread")]
