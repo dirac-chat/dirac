@@ -10,7 +10,7 @@ import {
   roomIdToEditDraftsAtomFamily,
   signInOfDraft,
 } from '../../../state/room/roomInputDrafts';
-import { BlockType, isEmptyEditor } from '../../../components/editor';
+import { BlockType, getWrittenChildren, isEmptyEditor } from '../../../components/editor';
 import { isSignInRetired } from '../../../state/signIns';
 import { onUpdateReload } from '../../../state/updateCarry';
 import { pageMayEndUnheard } from '../../../host/ways';
@@ -188,13 +188,14 @@ export const useKeptEdit = ({
 
   const held = useCallback((): IEditDraft | undefined => {
     const { item: edited, isMarkdown: markdown, before } = latest.current;
-    if (editor.children === done.current) return undefined;
-    if (!edited || !changesMessage(account, edited, editor.children, markdown)) return undefined;
+    const children = getWrittenChildren(editor);
+    if (children === done.current) return undefined;
+    if (!edited || !changesMessage(account, edited, children, markdown)) return undefined;
     return {
       eventId: edited.eventId,
       txnId: edited.txnId,
       before,
-      text: JSON.parse(JSON.stringify(editor.children)) as Descendant[],
+      text: JSON.parse(JSON.stringify(children)) as Descendant[],
     };
   }, [account, editor]);
 

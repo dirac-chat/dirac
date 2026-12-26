@@ -11,6 +11,12 @@ import {
   Text,
   Transforms,
 } from 'slate';
+import {
+  EDITOR_TO_PENDING_ACTION,
+  EDITOR_TO_PENDING_DIFFS,
+  EDITOR_TO_PENDING_SELECTION,
+  IS_COMPOSING,
+} from 'slate-dom';
 import type {
   CommandElement,
   EmoticonElement,
@@ -123,13 +129,28 @@ const emptyLineOfCaret = (editor: Editor): boolean => {
   return true;
 };
 
+/**
+ * Forgets what a keyboard still composes and the editor does not have yet
+ * (`heldText.ts`): it would come into whatever the box holds by then.
+ */
+const forgetHeldText = (editor: Editor): boolean => {
+  if (!EDITOR_TO_PENDING_DIFFS.get(editor)?.length) return false;
+  EDITOR_TO_PENDING_DIFFS.set(editor, []);
+  EDITOR_TO_PENDING_ACTION.delete(editor);
+  EDITOR_TO_PENDING_SELECTION.delete(editor);
+  IS_COMPOSING.set(editor, false);
+  return true;
+};
+
 /** Leaves one empty paragraph with the caret in it, whatever the editor held. */
 export const resetEditor = (editor: Editor): void => {
   const { children, marks } = editor;
+  // Only another line takes such a word off the page: here nothing changes.
+  const wasHeld = forgetHeldText(editor);
   Editor.withoutNormalizing(editor, () => {
     // What is so already stays the same object: who compares it sees no change.
-    const isEmpty = children.length === 1 && isEmptyLine(children[0]);
-    if (!isEmpty && !emptyLineOfCaret(editor)) {
+    const isEmpty = !wasHeld && children.length === 1 && isEmptyLine(children[0]);
+    if (!isEmpty && (wasHeld || !emptyLineOfCaret(editor))) {
       for (let last = children.length - 1; last >= 0; last -= 1) {
         Transforms.removeNodes(editor, { at: [last] });
       }

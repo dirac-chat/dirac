@@ -10,7 +10,7 @@ import {
   isChangeHeld,
   endComposing,
 } from './heldText';
-import { createMentionElement } from './utils';
+import { createMentionElement, resetEditor } from './utils';
 
 const hold = (editor: Editor, path: number[], text: string, start = 0, end = start) =>
   EDITOR_TO_PENDING_DIFFS.set(editor, [{ id: 1, path, diff: { start, end, text } }]);
@@ -51,4 +51,14 @@ test('a word goes on over a change of format, but not over a piece', () => {
   const piece = editorWith(line(createMentionElement('@ada:example.org', '@Ada', false)));
   hold(piece, [0, 2], '@bram');
   assert.equal(getHeldWord(piece)?.word, '@bram');
+});
+
+test('emptying the box forgets what is held, and takes its line off the page', () => {
+  const editor = editorWith(line(''));
+  const [before] = editor.children;
+  hold(editor, [0, 0], 'secret');
+  resetEditor(editor);
+  assert.equal(isChangeHeld(editor), false);
+  assert.deepEqual(editor.children, [line('')]);
+  assert.notEqual(editor.children[0], before);
 });
