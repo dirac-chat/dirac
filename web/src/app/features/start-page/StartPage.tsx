@@ -10,7 +10,6 @@ import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomList } from '../../hooks/useRooms';
 import { roomUnread } from '../../state/rooms';
-import { WinterPage } from '../../styles/christmas.css';
 import { getMxIdLocalPart } from '../../utils/matrix';
 import * as frame from '../preferences/frame.css';
 import * as rows from '../preferences/rows.css';
@@ -167,7 +166,7 @@ export function StartPage() {
           <WhosePage phone={false} />
         </div>
       </PageHeader>
-      <div className={classNames(css.Under, fresh && WinterPage)}>
+      <div className={css.Under}>
         <Scroll hideTrack visibility="Hover">
           <div className={css.Body}>
             {inRooms && counted && <Rooms key={account} rooms={rooms} />}

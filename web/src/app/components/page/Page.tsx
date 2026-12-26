@@ -6,7 +6,6 @@ import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBack
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useMobileNavPortal } from '../../pages/client/ClientLayout';
 import { mobileNavWrapper } from '../../pages/client/MobileLayout.css';
-import { Garland } from '../../styles/christmas.css';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PanelErrorBoundary } from '../error-boundary';
 import * as css from './style.css';
@@ -86,7 +85,7 @@ function Header({ outlined = true, className, ...props }: HeaderProps) {
 }
 
 export function PageNavHeader({ className, ...props }: HeaderProps) {
-  return <Header className={classNames(css.navHeader, Garland, className)} {...props} />;
+  return <Header className={classNames(css.navHeader, className)} {...props} />;
 }
 
 type PageHeaderProps = HeaderProps & {
@@ -97,11 +96,7 @@ export function PageHeader({ balance, outlined = true, className, ...props }: Pa
   return (
     <Header
       outlined={outlined}
-      className={classNames(
-        balance ? css.balancedPageHeader : css.pageHeader,
-        outlined && Garland,
-        className
-      )}
+      className={classNames(balance ? css.balancedPageHeader : css.pageHeader, className)}
       {...props}
     />
   );

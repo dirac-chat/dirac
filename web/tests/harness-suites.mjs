@@ -99,7 +99,6 @@ const SUITES = {
   'composer-files': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-looks': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-sends': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
-  christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'settings-ways': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'settings-layout': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'icon-button-names': {

@@ -2,7 +2,6 @@ import React, { RefObject, useLayoutEffect, useRef } from 'react';
 import { Sidebar } from '../../components/sidebar';
 import { SidebarScroll } from '../../components/sidebar/Sidebar.css';
 import { AccountRail } from './sidebar/AccountRail';
-import { ChristmasTab } from './sidebar/ChristmasTab';
 import { RailTools } from './sidebar/RailTools';
 
 // Each account's client brings a rail of its own: it goes on where the one
@@ -66,7 +65,6 @@ export function SidebarNav() {
           <AccountRail scrollRef={scrollRef} />
         </div>
       </div>
-      <ChristmasTab />
     </Sidebar>
   );
 }

@@ -74,7 +74,7 @@ export const CompactBefore = style({
 
 // --- What stands in them
 
-/** Around a picture of 36 px, which begins 4 px below the top: the hats of Christmas count on both. */
+/** Around a picture of 36 px, which begins 4 px below the top. */
 export const AvatarBase = style({
   display: 'flex',
   alignSelf: 'flex-start',

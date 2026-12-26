@@ -13,7 +13,6 @@ import {
 import { useOpenCreateBox } from '../../state/createBox';
 import { allInvitesAtom } from '../../state/room-list/inviteList';
 import { waysToBeginAtom } from '../../state/waysToBegin';
-import { WinterLogo } from '../../styles/christmas.css';
 import { useCopyUserLink } from '../new-chat/useCopyUserLink';
 import { useOpenSettings } from '../preferences/useSettingsPlace';
 import { useJoinAddressPrompt } from '../room-nav';
@@ -73,9 +72,7 @@ export function Welcome() {
   return (
     <>
       <div className={css.Welcome}>
-        <span className={WinterLogo}>
-          <DiracMark size={56} label="Dirac" />
-        </span>
+        <DiracMark size={56} label="Dirac" />
         <Text as="h2" size="H3" className={css.WelcomeWords}>
           Welcome to Dirac
         </Text>

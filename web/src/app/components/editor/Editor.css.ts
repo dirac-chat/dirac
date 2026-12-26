@@ -5,7 +5,7 @@ import { DefaultReset, color, config, toRem } from 'folds';
 const TEXT_EDGE = toRem(1);
 const TEXT_ROOM = toRem(13);
 
-/** The message box. The snow lies on its upper edge, which it finds by this class. */
+/** The message box. */
 export const Editor = style([
   DefaultReset,
   {
