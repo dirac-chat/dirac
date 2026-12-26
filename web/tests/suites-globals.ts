@@ -126,6 +126,7 @@ declare global {
     autocompleteBlurs: any;
     avatarTests: any;
     bus: any;
+    busy: any;
     /**
      * Whether Home's Notifications showed a row, frame by frame, for the
      * message-details suite.

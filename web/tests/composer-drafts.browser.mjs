@@ -13,6 +13,7 @@ import {
   picture,
   words,
 } from './support/composer.mjs';
+import { inMacApp } from './support/mainView.mjs';
 
 const quote = (view) => view.button('Cancel reply');
 /** The other account of the same person, which is in the same rooms. */
@@ -183,6 +184,44 @@ composerSuite((check) => {
       assert.ok((await composer.files()).every(({ threadRoot }) => threadRoot === undefined));
     }
   );
+
+  // The apps write the words down as they are typed: they can end unheard.
+  for (const what of ['words', 'words behind a waiting message', 'words with a file']) {
+    const name = `in the apps, ${what} sent into a thread are not in the box of the room again`;
+    check(name, { ...inHarbor, before: inMacApp }, async (composer, view) => {
+      const { page } = composer;
+      const kept = () =>
+        page.evaluate(() =>
+          Object.entries(localStorage)
+            .filter(([key]) => key.startsWith('dirac.draft.text:'))
+            .map(([, value]) => value)
+            .join()
+        );
+      await composer.open('Harbor Plans');
+      if (what.includes('behind')) {
+        await view.world('hold', 'timeline.sendAttachment');
+        await composer.attach(words('a.txt'));
+        await composer.has('a.txt');
+        await composer.send();
+      }
+      await view.act('High tide is at noon', 'Reply in Thread');
+      await quote(view).waitFor();
+      if (what.includes('file')) {
+        await composer.attach(words('b.txt'));
+        await composer.has('b.txt');
+      }
+      await composer.write('For the thread');
+      await eventually(async () => (await kept()).includes('For the thread'), true, 'written down');
+      await composer.send();
+      await view.button('Back to the room').click();
+      await view.message('See you at the pier').first().waitFor();
+      await composer.holds('');
+      assert.equal((await kept()).includes('For the thread'), false, 'nothing is kept of it');
+      await page.reload();
+      await composer.open('Harbor Plans');
+      await composer.holds('');
+    });
+  }
 
   check('two accounts in one room share nothing', other, async (composer, view) => {
     await composer.open('Attic');

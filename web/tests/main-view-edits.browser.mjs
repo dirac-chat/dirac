@@ -1,7 +1,7 @@
 // An edit left open, in the whole app on the mock backend: it is kept like a
 // draft, and the message is open again with the words when its view is back.
 import assert from 'node:assert/strict';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, inMacApp, mainViewSuite } from './support/mainView.mjs';
 
 const HARBOR = '!harbor:example.org';
 const ME = '@robin:example.org';
@@ -78,16 +78,6 @@ const slowDown = async (page, times) => {
     }, 16);
   }, times - 1);
 };
-/** The page of the Mac app, which hears of nothing when the app quits. */
-const inMacApp = ({ context }) =>
-  context.addInitScript(() => {
-    Object.assign(window, { __TAURI__: {} });
-    Object.defineProperty(navigator, 'userAgent', {
-      value:
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
-    });
-    window.addEventListener('pagehide', (event) => event.stopImmediatePropagation(), true);
-  });
 const goByAddress = async (view, roomId, name) => {
   await view.page.evaluate((hash) => {
     window.location.hash = hash;

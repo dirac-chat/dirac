@@ -2,7 +2,9 @@
 // the rooms, what is unread in them, more of them page by page, and a thread
 // in the room's place, with its header and the ways back.
 import assert from 'node:assert/strict';
-import { NOW, eventually, mainViewSuite } from './support/mainView.mjs';
+import { fingerOn } from './support/touch.mjs';
+import { BesideList } from './support/besideList.mjs';
+import { NOW, eventually, keepsBusy, mainViewSuite } from './support/mainView.mjs';
 
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -12,6 +14,7 @@ const TRAIL = '!trail:example.org';
 const at = `/home/${HARBOR}`;
 const PIER = 'See you at the pier';
 const ORDER = 'I can order the planks';
+const BERTHS = 'Two berths need planks';
 
 /** The first words of the threads listed, from top to bottom. */
 const titles = (view) =>
@@ -23,6 +26,8 @@ const titles = (view) =>
   );
 const lists = (view, expected, what = 'the threads') =>
   eventually(() => titles(view), expected, what);
+/** From now on the page puts off what is drawn only when there is time. */
+const busy = (view, now = true) => view.page.evaluate((is) => window.busy(is), now);
 const thread = (view, rootId) => view.page.locator(`[data-thread-id="${rootId}"]`);
 const header = (view) => view.page.getByTestId('thread-header');
 
@@ -35,6 +40,85 @@ const withThreads = async (view) => {
   await view.message(PIER).waitFor();
   for (const reply of [ebb, nails, oak]) await view.world('push', HARBOR, reply);
   await lists(view, [ORDER, 'Two berths need planks', 'High tide is at noon']);
+};
+
+/** Where a message went. */
+const sentTo = async (view, text) => {
+  const sent = async () =>
+    (await view.asked('timeline.send')).find(({ content }) => content.body === text);
+  await eventually(async () => !!(await sent()), true, 'sent');
+  return (await sent()).focus;
+};
+/** Writes into the message box that is there and sends it. Says where it went, once it has. */
+const writes = async (view, text, phone, went = true) => {
+  await view.composer.click();
+  await view.page.keyboard.type(text);
+  if (phone) await view.button('Send').tap();
+  else await view.page.keyboard.press('Enter');
+  return went ? sentTo(view, text) : undefined;
+};
+/** Chooses to answer a message in a thread, from its menu. */
+const replyInThread = async (view, text, phone) => {
+  // Another message can quote it below.
+  const words = view.message(text).first();
+  if (!phone) {
+    await words.click({ button: 'right' });
+    await view.choose('Reply in Thread');
+    return;
+  }
+  const { x, y, height } = await words.boundingBox();
+  const touch = await fingerOn(view.page);
+  const sheet = view.page.getByRole('dialog');
+  await touch('touchStart', [x + 20, y + height / 2]);
+  const reply = sheet.getByRole('button', { name: 'Reply in Thread', exact: true });
+  await reply.waitFor();
+  await touch('touchEnd');
+  await view.page.waitForTimeout(400);
+  await reply.tap();
+  await sheet.waitFor({ state: 'detached' });
+};
+const inThread = (rootId) => ({ t: 'thread', rootId });
+const IN_ROOM = { t: 'live' };
+
+/** The ways into a thread from its room; the one at `ORDER`, if none is named. */
+const WAYS_IN = {
+  'from the list of threads': async (view, phone) => {
+    if (phone) await view.button('Back').tap();
+    await busy(view);
+    await thread(view, '$order').getByRole('button').click();
+  },
+  'from the line below its message': async (view) => {
+    await busy(view);
+    await view.button('1 reply').click();
+  },
+  'by a reply sent into it': async (view, phone) => {
+    await replyInThread(view, BERTHS, phone);
+    await busy(view);
+    assert.deepEqual(await writes(view, 'Pine it is', phone), inThread('$planks'));
+    return '$planks';
+  },
+  'from a mention in it': async (view, phone) => {
+    const list = new BesideList(view, 'Recent Mentions');
+    if (phone) {
+      await view.button('More options').tap();
+      await view.page.getByTestId('room-menu-mentions').tap();
+    } else {
+      await list.toggle.click();
+    }
+    await list.row('$oak').getByText('Oak or pine?').waitFor();
+    await busy(view);
+    await list.row('$oak').getByText('Oak or pine?').click();
+  },
+};
+
+/** The ways from the thread back into its room. */
+const WAYS_OUT = {
+  'by its own button': (view) => view.button('Back to the room').click(),
+  "from the room's row": async (view, phone) => {
+    if (phone) await view.button('Back').tap();
+    await view.link('Harbor Plans').click();
+  },
+  'by Back': (view) => view.page.goBack(),
 };
 
 await mainViewSuite((check) => {
@@ -136,6 +220,126 @@ await mainViewSuite((check) => {
       assert.equal(await search.inputValue(), 'oak', 'and is typed into');
     }
   );
+
+  for (const phone of [false, true]) {
+    const where = phone ? ' on a phone' : '';
+    const options = { at, phone, before: keepsBusy };
+    const start = async (view) => {
+      await view.message(PIER).waitFor();
+      await view.world('push', HARBOR, { ...oak, highlighted: true });
+      await view.world('patch', HARBOR, '$order', {
+        threadSummary: { count: 1, latest: { t: 'unavailable' } },
+      });
+      await view.button('1 reply').waitFor();
+    };
+
+    for (const [way, open] of Object.entries(WAYS_IN)) {
+      check(`a thread opened ${way}${where} takes what is typed next`, options, async (view) => {
+        await start(view);
+        const rootId = (await open(view, phone)) ?? '$order';
+        const opened = () => decodeURIComponent(view.page.url()).endsWith(`thread=${rootId}`);
+        await eventually(opened, true, 'its address');
+        assert.deepEqual(await writes(view, 'Pine then', phone), inThread(rootId));
+        await busy(view, false);
+        await header(view).waitFor();
+        await view.sees(view.message('Pine then'));
+      });
+    }
+
+    for (const [root, text, into] of [
+      ['$order', ORDER, 'a thread'],
+      ['$planks', BERTHS, 'a new thread'],
+    ]) {
+      const what = `what follows a reply into ${into} goes there before the reply is taken${where}`;
+      check(what, options, async (view) => {
+        await start(view);
+        await replyInThread(view, text, phone);
+        await view.world('hold', 'timeline.send');
+        await busy(view);
+        await writes(view, 'Pine it is', phone, false);
+        await writes(view, 'And nails', phone, false);
+        await view.page.keyboard.type('And glue');
+        await busy(view, false);
+        await header(view).waitFor();
+        assert.match(await view.composer.innerText(), /And glue/);
+        await view.world('release', 'timeline.send');
+        assert.deepEqual(await sentTo(view, 'Pine it is'), inThread(root));
+        assert.deepEqual(await sentTo(view, 'And nails'), inThread(root));
+        await view.sees(view.message('Pine it is'));
+        await view.sees(view.message('And nails'));
+        assert.match(await view.composer.innerText(), /And glue/);
+      });
+    }
+
+    check(
+      `a reply into a thread that is not taken stays in sight${where}`,
+      options,
+      async (view) => {
+        await start(view);
+        await view.world('refuse', 'timeline.send', 'No room on this device');
+        await replyInThread(view, ORDER, phone);
+        await writes(view, 'Pine it is', phone, false);
+        const card = view.page.locator('[data-outbox-entry]');
+        await header(view).waitFor();
+        await view.sees(card.getByText('Pine it is'));
+        await view.sees(card.getByText('Failed — No room on this device'));
+        assert.equal(await card.getByText('in main chat').count(), 0);
+        // Taken back, it is in the box below, and goes where it was meant to.
+        await card.getByRole('button', { name: 'Remove' }).click();
+        await card.waitFor({ state: 'detached' });
+        await eventually(async () => /Pine it is/.test(await view.composer.innerText()), true);
+        await view.world('allow', 'timeline.send');
+        await writes(view, ' then', phone, false);
+        assert.deepEqual(await sentTo(view, 'Pine it is then'), inThread('$order'));
+      }
+    );
+
+    for (const [way, leave] of Object.entries(WAYS_OUT)) {
+      check(`a thread left ${way}${where} takes nothing more`, options, async (view) => {
+        await start(view);
+        await view.button('1 reply').click();
+        await view.message('Oak or pine?').waitFor();
+        await busy(view);
+        await leave(view, phone);
+        await eventually(() => /thread=/.test(view.page.url()), false, 'the address');
+        assert.deepEqual(await writes(view, 'Mind the gulls', phone), IN_ROOM);
+        await busy(view, false);
+        await header(view).waitFor({ state: 'detached' });
+        await view.sees(view.message('Mind the gulls'));
+      });
+    }
+  }
+
+  for (const phone of [false, true]) {
+    const where = phone ? ' on a phone' : '';
+    const name = `Back after the room's row was pressed in a thread${where}`;
+    check(name, { at, phone }, async (view) => {
+      const { page } = view;
+      const press = () => WAYS_OUT["from the room's row"](view, phone);
+      await view.message(PIER).waitFor();
+      await view.world('push', HARBOR, ebb);
+      if (phone) await view.button('Back').tap();
+      await thread(view, '$tides').getByRole('button').click();
+      await view.message('And the ebb?').waitFor();
+      await press();
+      await header(view).waitFor({ state: 'detached' });
+      await view.sees(view.message(PIER));
+      // The room that is open already is no step of its own.
+      const steps = () => page.evaluate(() => window.history.length);
+      const before = await steps();
+      await press();
+      assert.equal(await steps(), before);
+      await page.goBack();
+      if (phone) {
+        // The room took the thread's place: before it is the room again.
+        await view.sees(view.message(PIER));
+        assert.equal(await header(view).count(), 0);
+      } else {
+        await view.message('And the ebb?').waitFor();
+        await header(view).waitFor();
+      }
+    });
+  }
 
   check('Back leads from a thread to where one was', { at }, async (view) => {
     const { page } = view;

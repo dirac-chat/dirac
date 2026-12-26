@@ -303,18 +303,19 @@ mainViewSuite((check) => {
     eventually(() => view.page.evaluate(() => document.documentElement.dataset.account), name);
   const wasInWren = async (view) => {
     await opened(view, 'Attic');
-    for (const [name, account] of [
-      ['Wren Vale', '@wren:example.org'],
-      ['Robin Vale', '@robin:example.org'],
-    ]) {
-      await view.page
+    const home = (name) =>
+      view.page
         .getByTestId('account-home')
         .and(view.page.getByLabel(`${name}: Home`))
         .click();
-      await inAccount(view, account);
-      await view.openRoom('Attic');
-      await opened(view, 'Attic');
-    }
+    await home('Wren Vale');
+    await inAccount(view, '@wren:example.org');
+    await view.openRoom('Attic');
+    await opened(view, 'Attic');
+    // Robin's Home leads to the room left there: one step from Wren's.
+    await home('Robin Vale');
+    await inAccount(view, '@robin:example.org');
+    await opened(view, 'Attic');
   };
   /** Counts from now on what covers the app: its loading screen, drawn even once. */
   const watchForSplash = (view) =>
@@ -333,8 +334,7 @@ mainViewSuite((check) => {
     await view.world('secondRooms', 'lost');
     // The page takes it in with its next frame, and asks again, in vain, after half a second.
     await page.waitForTimeout(700);
-    // Robin's list of rooms, then Wren's room.
-    await page.evaluate(() => window.history.go(-2));
+    await page.evaluate(() => window.history.back());
     await inAccount(view, '@wren:example.org');
     await opened(view, 'Attic');
     assert.equal(await splashes(view), 0, 'no loading screen');
@@ -350,7 +350,7 @@ mainViewSuite((check) => {
     await view.world('secondRooms', 'cleared');
     await view.world('setAccountPhase', '@wren:example.org', 'restoring');
     await page.waitForTimeout(700);
-    await page.evaluate(() => window.history.go(-2));
+    await page.evaluate(() => window.history.back());
     await page.waitForTimeout(300);
     // It runs again, and its rooms are not known yet: those from before are none.
     await view.world('setAccountPhase', '@wren:example.org', 'ready');
@@ -373,7 +373,7 @@ mainViewSuite((check) => {
     await inAccount(view, '@robin:example.org');
     await opened(view, 'Attic');
     await watchForSplash(view);
-    await page.evaluate(() => window.history.go(-2));
+    await page.evaluate(() => window.history.back());
     await page.waitForTimeout(500);
     await inAccount(view, '@robin:example.org');
     await opened(view, 'Attic');
