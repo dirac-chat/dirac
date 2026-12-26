@@ -42,16 +42,40 @@ const withThreads = async (view) => {
   await lists(view, [ORDER, 'Two berths need planks', 'High tide is at noon']);
 };
 
-/** Writes into the message box that is there and sends it. Says where it went. */
-const writes = async (view, text, phone) => {
-  await view.composer.click();
-  await view.page.keyboard.type(text);
-  if (phone) await view.button('Send').tap();
-  else await view.page.keyboard.press('Enter');
+/** Where a message went. */
+const sentTo = async (view, text) => {
   const sent = async () =>
     (await view.asked('timeline.send')).find(({ content }) => content.body === text);
   await eventually(async () => !!(await sent()), true, 'sent');
   return (await sent()).focus;
+};
+/** Writes into the message box that is there and sends it. Says where it went, once it has. */
+const writes = async (view, text, phone, went = true) => {
+  await view.composer.click();
+  await view.page.keyboard.type(text);
+  if (phone) await view.button('Send').tap();
+  else await view.page.keyboard.press('Enter');
+  return went ? sentTo(view, text) : undefined;
+};
+/** Chooses to answer a message in a thread, from its menu. */
+const replyInThread = async (view, text, phone) => {
+  // Another message can quote it below.
+  const words = view.message(text).first();
+  if (!phone) {
+    await words.click({ button: 'right' });
+    await view.choose('Reply in Thread');
+    return;
+  }
+  const { x, y, height } = await words.boundingBox();
+  const touch = await fingerOn(view.page);
+  const sheet = view.page.getByRole('dialog');
+  await touch('touchStart', [x + 20, y + height / 2]);
+  const reply = sheet.getByRole('button', { name: 'Reply in Thread', exact: true });
+  await reply.waitFor();
+  await touch('touchEnd');
+  await view.page.waitForTimeout(400);
+  await reply.tap();
+  await sheet.waitFor({ state: 'detached' });
 };
 const inThread = (rootId) => ({ t: 'thread', rootId });
 const IN_ROOM = { t: 'live' };
@@ -68,21 +92,7 @@ const WAYS_IN = {
     await view.button('1 reply').click();
   },
   'by a reply sent into it': async (view, phone) => {
-    if (phone) {
-      const message = view.message(BERTHS).last();
-      const box = await message.boundingBox();
-      const touch = await fingerOn(view.page);
-      const sheet = view.page.getByRole('dialog');
-      await touch('touchStart', [box.x + 20, box.y + box.height / 2]);
-      const reply = sheet.getByRole('button', { name: 'Reply in Thread', exact: true });
-      await reply.waitFor();
-      await touch('touchEnd');
-      await view.page.waitForTimeout(400);
-      await reply.tap();
-      await sheet.waitFor({ state: 'detached' });
-    } else {
-      await view.act(BERTHS, 'Reply in Thread');
-    }
+    await replyInThread(view, BERTHS, phone);
     await busy(view);
     assert.deepEqual(await writes(view, 'Pine it is', phone), inThread('$planks'));
     return '$planks';
@@ -235,6 +245,54 @@ await mainViewSuite((check) => {
         await view.sees(view.message('Pine then'));
       });
     }
+
+    for (const [root, text, into] of [
+      ['$order', ORDER, 'a thread'],
+      ['$planks', BERTHS, 'a new thread'],
+    ]) {
+      const what = `what follows a reply into ${into} goes there before the reply is taken${where}`;
+      check(what, options, async (view) => {
+        await start(view);
+        await replyInThread(view, text, phone);
+        await view.world('hold', 'timeline.send');
+        await busy(view);
+        await writes(view, 'Pine it is', phone, false);
+        await writes(view, 'And nails', phone, false);
+        await view.page.keyboard.type('And glue');
+        await busy(view, false);
+        await header(view).waitFor();
+        assert.match(await view.composer.innerText(), /And glue/);
+        await view.world('release', 'timeline.send');
+        assert.deepEqual(await sentTo(view, 'Pine it is'), inThread(root));
+        assert.deepEqual(await sentTo(view, 'And nails'), inThread(root));
+        await view.sees(view.message('Pine it is'));
+        await view.sees(view.message('And nails'));
+        assert.match(await view.composer.innerText(), /And glue/);
+      });
+    }
+
+    check(
+      `a reply into a thread that is not taken stays in sight${where}`,
+      options,
+      async (view) => {
+        await start(view);
+        await view.world('refuse', 'timeline.send', 'No room on this device');
+        await replyInThread(view, ORDER, phone);
+        await writes(view, 'Pine it is', phone, false);
+        const card = view.page.locator('[data-outbox-entry]');
+        await header(view).waitFor();
+        await view.sees(card.getByText('Pine it is'));
+        await view.sees(card.getByText('Failed — No room on this device'));
+        assert.equal(await card.getByText('in main chat').count(), 0);
+        // Taken back, it is in the box below, and goes where it was meant to.
+        await card.getByRole('button', { name: 'Remove' }).click();
+        await card.waitFor({ state: 'detached' });
+        await eventually(async () => /Pine it is/.test(await view.composer.innerText()), true);
+        await view.world('allow', 'timeline.send');
+        await writes(view, ' then', phone, false);
+        assert.deepEqual(await sentTo(view, 'Pine it is then'), inThread('$order'));
+      }
+    );
 
     for (const [way, leave] of Object.entries(WAYS_OUT)) {
       check(`a thread left ${way}${where} takes nothing more`, options, async (view) => {

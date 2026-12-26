@@ -432,9 +432,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         const navigate = () => {
           if (!editing && sendView.current === view) onSent?.(threadId);
         };
-        // A submission already waiting behind another entry can open its
-        // destination at once. A direct submission waits for queue acceptance.
-        const waiting = jotaiStore.get(roomOutboxAtomFamily(roomId)).some(isToBeSent);
+        // A reply into a thread opens it at once: what is typed next is meant
+        // for the thread, whose message box has the reply's card, should it
+        // not be taken. A submission waiting behind another entry can open its
+        // destination at once, too. Any other waits for queue acceptance.
+        const opens = threadId !== undefined && threadId !== threadRootId;
+        const atOnce = opens || jotaiStore.get(roomOutboxAtomFamily(roomId)).some(isToBeSent);
         setOutbox({
           type: 'ADD',
           entry: createTextOutboxEntry({
@@ -447,10 +450,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             content,
             replyTo: reply?.eventId,
             eventType,
-            onAccepted: waiting ? undefined : navigate,
+            onAccepted: atOnce ? undefined : navigate,
           }),
         });
-        if (waiting) queueMicrotask(navigate);
+        if (atOnce) queueMicrotask(navigate);
       },
       [jotaiStore, roomId, threadRootId, threadFor, showHidden, setOutbox, onSent, editing]
     );
@@ -788,13 +791,16 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       !readingRef.current.get(key) &&
       (key !== draftId || (!editing && isEmptyEditor(editor) && !isEditorLocked(editor)));
 
-    // Earlier journal records only know the destination.
+    // Earlier journal records only know the destination. A reply written in
+    // the room opened its thread: there it goes back to the box one has there.
     const draftOfEntry = useCallback(
       (entry: MediaOutboxEntry) => {
-        const origin = entry.draftThreadId === undefined ? entry.threadId : entry.draftThreadId;
+        const { draftThreadId, threadId } = entry;
+        const here = draftThreadId === undefined || threadId === threadRootId;
+        const origin = here ? threadId : draftThreadId;
         return draftKey(ownUserId, entry.roomId, origin ?? undefined, signIn);
       },
-      [ownUserId, signIn]
+      [ownUserId, signIn, threadRootId]
     );
     // A canceled message goes back to the view it was composed in. Answers
     // false when there is no room for it: something else is being written.

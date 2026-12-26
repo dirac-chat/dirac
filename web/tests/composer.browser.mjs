@@ -967,15 +967,24 @@ const run = async (page) => {
     return sent;
   };
 
-  // A local queue refusal stays in the outbox and keeps the original routing
-  // on Retry. Even if the next draft is already started, it is left intact.
-  await pickThreadReply();
-  await page.evaluate(() => window.held.add('timeline.send'));
-  await sendText('retry this thread reply');
-  await eventually(
-    async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1
-  );
-  assert.equal(await threadHeader.count(), 0, 'thread opened before queue acceptance');
+  // The thread opens before the queue takes the reply: what is typed next is
+  // for the thread. A local queue refusal stays in the outbox there and keeps
+  // the original routing on Retry. The next draft is left intact.
+  const heldInThread = async (text) => {
+    await pickThreadReply();
+    await page.evaluate(() => {
+      window.navigations.length = 0;
+      window.held.add('timeline.send');
+    });
+    await sendText(text);
+    await eventually(
+      async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1
+    );
+    await threadHeader.waitFor(PATIENCE);
+    const routes = await page.evaluate(() => window.navigations.splice(0));
+    assert.equal(routes.length, 1, JSON.stringify(routes));
+  };
+  await heldInThread('retry this thread reply');
   const refusedTxn = await page.evaluate(() => window.sendTxnIds.at(-1));
   assert.ok(refusedTxn, 'the direct submission has no transaction ID');
   await page.evaluate(() => window.refuse('timeline.send'));
@@ -985,26 +994,21 @@ const run = async (page) => {
   await failed.getByText('Failed — Test queue refusal').waitFor(PATIENCE);
   await composer.click();
   await page.keyboard.type('next draft');
-  const retried = await sendAndOpen(() => failed.getByRole('button', { name: 'Retry' }).click());
+  const retried = await nextSent(() => failed.getByRole('button', { name: 'Retry' }).click());
+  assertThreadReply(retried, asked);
   assert.equal(retried.content.body, 'retry this thread reply');
   assert.equal(await page.evaluate(() => window.sendTxnIds.at(-1)), refusedTxn);
-  await openMain();
+  assert.deepEqual(await page.evaluate(() => window.navigations), []);
   await draftContains('next draft');
   await clearDraft();
+  await backToTheRoom();
+  await openMain();
   done.directQueueRefusal = true;
 
-  // A late acceptance belongs to the view that sent it, even if the user
-  // switches to another thread in the meantime.
-  await pickThreadReply();
-  await page.evaluate(() => window.held.add('timeline.send'));
-  await sendText('accepted after leaving');
-  await eventually(
-    async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1
-  );
-  const leavingFor = page.url();
-  await page.locator(`[data-thread-id="${asked}"]`).click(PATIENCE);
-  await threadHeader.waitFor(PATIENCE);
-  assert.notEqual(page.url(), leavingFor);
+  // A late acceptance leaves the user, who went back to the room, there.
+  await heldInThread('accepted after leaving');
+  await backToTheRoom();
+  await openMain();
   await page.evaluate(() => {
     window.navigations.length = 0;
   });
@@ -1012,7 +1016,7 @@ const run = async (page) => {
   assertThreadReply(acceptedLater, asked);
   await page.locator('[data-outbox-entry="text"]').waitFor({ state: 'detached', ...PATIENCE });
   assert.deepEqual(await page.evaluate(() => window.navigations), []);
-  await openMain();
+  assert.equal(await threadHeader.count(), 0);
   done.directAcceptanceRespectsView = true;
 
   const threadRow = page.locator(`[data-thread-id="${asked}"]`);
@@ -1053,7 +1057,7 @@ const run = async (page) => {
   done.draftsByView = true;
 
   // Cancel the hand-off after the thread opens. The text and reply go
-  // back to the main timeline where they were composed.
+  // back into the box there, where the user sees them.
   await pickThreadReply();
   await composer.click();
   await page.keyboard.type('cancelled caption');
@@ -1069,21 +1073,23 @@ const run = async (page) => {
     .filter({ hasText: 'cancelled caption' });
   await outboxCard.getByRole('button', { name: 'Cancel message' }).click();
   await outboxCard.waitFor({ state: 'detached', ...PATIENCE });
-  assert.ok(!(await composer.innerText()).includes('cancelled caption'));
-  assert.equal(await quote.count(), 0);
-  await backToTheRoom();
-  await openMain();
   await draftContains('cancelled caption');
   await quote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  await board.getByText('cancelled.png').waitFor(PATIENCE);
+  await board.getByRole('button', { name: 'Remove', exact: true }).click();
   await quote.click();
   await clearDraft();
+  await backToTheRoom();
+  await openMain();
+  assert.ok(!(await composer.innerText()).includes('cancelled caption'));
+  assert.equal(await quote.count(), 0);
   // Reload after withdrawing the entry. The held hand-off never reached the backend.
   await page.reload();
   await starter.waitFor(PATIENCE);
-  done.outboxRestoresOrigin = true;
+  done.outboxRestoresInSight = true;
 
-  // A reply-only or files-only draft is occupied too. Cancel once while
-  // viewing the origin and once after parking its newly staged file.
+  // Back in the room, one that is canceled goes back into the room's box. A
+  // reply-only or files-only draft there is occupied too.
   const submitHeldAttachment = async (label) => {
     await pickThreadReply();
     await composer.click();
@@ -1117,9 +1123,7 @@ const run = async (page) => {
   const heldForFiles = await submitHeldAttachment('old caption for another file');
   await openMain();
   await attach('new-selection.png');
-  await openAsked();
   await cancelHeldAttachment(heldForFiles);
-  await openMain();
   await board.getByText('new-selection.png').waitFor(PATIENCE);
   assert.ok(!(await composer.innerText()).includes('old caption'));
   assert.equal(await quote.count(), 0);
@@ -1261,6 +1265,9 @@ const run = async (page) => {
   await eventually(
     async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1
   );
+  await threadHeader.waitFor(PATIENCE);
+  await backToTheRoom();
+  await openMain();
   await eventually(() =>
     page.evaluate(
       async ({ current, legacy, eventId }) => {
@@ -1901,7 +1908,7 @@ const run = async (page) => {
     await eventually(
       async () => (await mobile.evaluate(() => window.heldCount('timeline.send'))) === 1
     );
-    assert.equal(await mobileThreadHeader.count(), 0, 'thread opened before queue acceptance');
+    await mobileThreadHeader.waitFor(PATIENCE);
   };
   const releasePhoneSend = () =>
     nextSent(() => mobile.evaluate(() => window.release('timeline.send')));
@@ -1910,7 +1917,6 @@ const run = async (page) => {
   assertThreadReply(sentAfterEdit, asked);
   assert.ok(sentAfterEdit.content.body.includes(mobileDraft));
   assert.ok(sentAfterEdit.content.body.includes(queuedShare));
-  await mobileThreadHeader.waitFor(PATIENCE);
   assert.deepEqual(await mobile.evaluate(() => window.navigations), [new URL(mobile.url()).hash]);
   await mobile.getByRole('button', { name: 'Back to the room' }).click();
   await mobile.getByText('Jump to Latest', { exact: true }).click(PATIENCE);
@@ -1924,8 +1930,12 @@ const run = async (page) => {
   await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
   await mobileComposer.click();
   await mobile.keyboard.type('reply before editing');
-  const editRoute = mobile.url();
   await holdPhoneSend();
+  await mobile.getByRole('button', { name: 'Back to the room' }).click();
+  await mobileThreadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  await mobile.getByText('Jump to Latest', { exact: true }).click(PATIENCE);
+  await farRow.waitFor(PATIENCE);
+  const editRoute = mobile.url();
   await phoneMenu(farRow, 'Edit Message');
   await editingShown.waitFor(PATIENCE);
   await mobileComposer.click();
