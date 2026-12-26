@@ -1,5 +1,5 @@
 import { globalStyle, style } from '@vanilla-extract/css';
-import { CallStatus } from '../../features/call-status/styles.css';
+import { CallFoot } from '../../features/call-status/styles.css';
 import { diracColor } from '../../../colors.css';
 
 /*
@@ -11,7 +11,7 @@ import { diracColor } from '../../../colors.css';
 export const wideLayout = style({
   vars: { '--column-inset-bottom': 'var(--safe-area-bottom)' },
   selectors: {
-    [`body[data-platform='android'] &, &:has(+ ${CallStatus})`]: {
+    [`body[data-platform='android'] &, &:has(+ ${CallFoot})`]: {
       vars: { '--column-inset-bottom': '0px' },
     },
   },
@@ -21,8 +21,8 @@ globalStyle(`body:not([data-platform='android']) > #root:has(${wideLayout})`, {
   vars: { '--root-inset-bottom': '0px' },
 });
 
-globalStyle(`body:not([data-platform='android']) ${wideLayout} + ${CallStatus}`, {
-  paddingBottom: `calc(var(--safe-area-bottom) + 6px)`,
+globalStyle(`body:not([data-platform='android']) ${wideLayout} + ${CallFoot}`, {
+  paddingBottom: 'var(--safe-area-bottom)',
 });
 
 export const wideRail = style({

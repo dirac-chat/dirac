@@ -5,6 +5,7 @@ import { callChatAtom } from '../state/callEmbed';
 import { HeldNotice } from '../features/call/HeldNotice';
 import { RefusedDevicesNotice } from '../features/call/RefusedDevicesNotice';
 import { CallStatus } from '../features/call-status';
+import { CallFoot } from '../features/call-status/styles.css';
 import { ReplacedWhileCalling } from '../features/replaced-identity';
 import { goesOn } from '../plugins/call/ongoingCall';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
@@ -31,12 +32,12 @@ export function CallStatusRenderer() {
   // The call's own screen says it above its buttons, also beside its chat.
   const own = callEmbed.roomId === selectedRoom && !covered && screenSize !== ScreenSize.Mobile;
   return (
-    <>
+    <div className={CallFoot}>
       {!own && <ReplacedWhileCalling roomId={callEmbed.roomId} />}
       {!own && <RefusedDevicesNotice control={callEmbed.control} />}
       {/* Also between two attempts. Of one that failed for good nobody knows when the hold ends. */}
       {!own && goesOn(error, phase) && <HeldNotice control={callEmbed.control} short />}
       <CallStatus callEmbed={callEmbed} />
-    </>
+    </div>
   );
 }
