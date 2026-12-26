@@ -251,7 +251,7 @@ jobs:
           "$tools/node_modules/.bin/appium" driver install --source npm appium-mac2-driver@5.2.1
           echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
           echo "SMOKE_APPIUM=$tools/node_modules/.bin/appium" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: runner.os == 'macOS'
         id: go
         continue-on-error: true
