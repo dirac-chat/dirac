@@ -5,6 +5,7 @@ import { DIALOG_START, returnPlace } from '../../utils/dialogFocus';
 import { Act } from '../act';
 import { useInDrawer } from '../drawer/Drawer';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
+import { CANNOT_CUT } from './cutMoving';
 import { Cut, Frame, MAX_ZOOM, START, moved, rectOf, settled } from './cut';
 import { swallowHeldEnter } from './heldEnter';
 import { OpenPicture, cutPicture, openPicture } from './pictureFile';
@@ -260,6 +261,8 @@ function Box({
       setProblem(reasonOf(error));
       if (orWhole && picture.moving && !made.current) {
         made.current = { file, moving: true };
+        // Whatever the reason: no other file has to be chosen.
+        setProblem(CANNOT_CUT);
         // What shows of it then is its middle.
         setCut(START);
         setWhole(true);

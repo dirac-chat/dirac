@@ -619,6 +619,52 @@ check(
 );
 
 check(
+  'a cut that came out too large says so for a banner, and else offers the whole',
+  async (view) => {
+    const { page, row, choose, kept, done } = await settingsAt(view);
+    await page.evaluate(() => {
+      const { postMessage } = Worker.prototype;
+      Worker.prototype.postMessage = function answerMuch(job, ...rest) {
+        if (!job?.tries) {
+          postMessage.call(this, job, ...rest);
+          return;
+        }
+        const bytes = new Uint8Array(11 * 1024 * 1024);
+        const data = { t: 'done', bytes, width: 60, height: 60 };
+        setTimeout(() => this.onmessage?.(new MessageEvent('message', { data })));
+      };
+    });
+    await choose(MOVING.gif);
+    await opened(page);
+    await inBox(page, 'Use picture').click();
+    const says = boxIn(page).getByRole('alert');
+    await says.waitFor();
+    assert.equal(await says.innerText(), 'Dirac can’t crop this animation.');
+    await takeCut(page);
+    await eventually(kept, 1);
+
+    await chooseFiles(
+      page,
+      row('banner').getByRole('button', { name: 'Change the banner of Mika Arai' }),
+      MOVING.gif
+    );
+    const banner = page.getByTestId('banner-box');
+    await page.getByTestId('banner-stage').locator('> img').waitFor();
+    // Nearer, it does not go up as it is.
+    await banner.getByRole('slider', { name: 'Zoom' }).fill('0.5');
+    await banner.getByRole('button', { name: 'Save', exact: true }).click();
+    await banner.getByRole('alert').waitFor();
+    assert.equal(
+      await banner.getByRole('alert').innerText(),
+      'This animation is too long. Choose a shorter one.'
+    );
+    await banner.getByRole('button', { name: 'Try again', exact: true }).waitFor();
+    await done();
+  },
+  ['wide']
+);
+
+check(
   'a moving picture that cannot be cut can be taken whole',
   async (view) => {
     const { page, choose, kept, done } = await settingsAt(view);

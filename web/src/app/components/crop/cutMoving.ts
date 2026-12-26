@@ -7,6 +7,7 @@ import { BANNER, Cut, Frame, Rect, Size, isWhole } from './cut';
 
 /** What a moving picture should not be larger than: everyone who looks at it loads it. */
 const GOAL = 4 * 1024 * 1024;
+export const CANNOT_CUT = 'Dirac can’t crop this animation.';
 /** Each smaller than the one before, for a picture that is too large that way. */
 const STEPS = [
   { scale: 1, quality: 75 },
@@ -72,7 +73,7 @@ export const cutMoving = (
     worker.onerror = () => {
       noteWebReloadRequired();
       end();
-      reject(new Error('Dirac can’t crop this animation.'));
+      reject(new Error(CANNOT_CUT));
     };
     worker.onmessage = ({ data }: MessageEvent<MovingCutAnswer>) => {
       if (data.t === 'progress') {
@@ -84,7 +85,7 @@ export const cutMoving = (
         return;
       }
       end();
-      if (data.t === 'failed') reject(new Error('Dirac can’t crop this animation.'));
+      if (data.t === 'failed') reject(new Error(CANNOT_CUT));
       else if (data.bytes.length > BANNER_BYTES) {
         reject(new Error('This animation is too long. Choose a shorter one.'));
       } else {
