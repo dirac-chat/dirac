@@ -4,6 +4,13 @@ export { Toolbar } from './Toolbar';
 export { toggleKeyboardShortcut } from './keyboard';
 export { BlockType, MarkType } from './types';
 export {
+  endComposing,
+  getHeldWord,
+  getWrittenChildren,
+  isBoxEmpty,
+  isChangeHeld,
+} from './heldText';
+export {
   createCommandElement,
   createEmoticonElement,
   createMentionElement,

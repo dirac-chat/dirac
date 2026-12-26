@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { Descendant, Editor } from 'slate';
 import { useCommand } from '../../../../backend/hooks';
 import type { Edited, EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
+import { endComposing } from '../../../components/editor';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { EditAborted, saveMessageEdit } from './messageEdit';
 import { changesMessage, useKeptEdit } from './keptEdit';
@@ -121,6 +122,7 @@ export const useBoxSave = ({
 
   const save = useCallback(async () => {
     if (running.current) return;
+    endComposing(editor);
     const { children } = editor;
     const { item: edited } = latest.current;
     const controller = new AbortController();

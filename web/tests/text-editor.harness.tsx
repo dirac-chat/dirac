@@ -21,6 +21,7 @@ import {
 } from 'folds';
 import { getDefaultStore, useSetAtom } from 'jotai';
 import { Descendant, Editor, Range, Transforms } from 'slate';
+import { ELEMENT_TO_NODE } from 'slate-dom';
 import { ReactEditor } from 'slate-react';
 import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
@@ -192,8 +193,11 @@ backend.handle('room.via', async () => {
 
 const shown: { editor?: Editor; changes: number; renders: number } = { changes: 0, renders: 0 };
 const open = (): Editor => {
-  if (!shown.editor) throw new Error('No editor is shown');
-  return shown.editor;
+  // The box in which a message is edited keeps its editor to itself.
+  const field = document.querySelector<HTMLElement>('[data-slate-editor]');
+  const editor = shown.editor ?? (field && ELEMENT_TO_NODE.get(field));
+  if (!editor || !Editor.isEditor(editor)) throw new Error('No editor is shown');
+  return editor;
 };
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
@@ -298,6 +302,8 @@ const textEditor = {
     getDefaultStore()
       .get(outboxAtom)
       .map(({ text }) => clone(text?.content ?? {})),
+  /** Each time the room was told that the account writes, or no longer does. */
+  typing: () => backend.callsOf('room.setTyping').map(({ typing }) => typing),
   /** The presses of Escape that nothing used: each reads the room. */
   freeEscapes: () => freeEscapes,
   setRecency: (users: UserRecency[]) => recency.set(users),
