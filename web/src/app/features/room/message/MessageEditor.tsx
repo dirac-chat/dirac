@@ -1,29 +1,11 @@
-import React, {
-  KeyboardEventHandler,
-  MouseEventHandler,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react';
-import {
-  Box,
-  Chip,
-  Icon,
-  IconButton,
-  Icons,
-  Line,
-  RectCords,
-  Spinner,
-  Text,
-  as,
-  color,
-  config,
-} from 'folds';
-import { Editor, Transforms } from 'slate';
-import { ReactEditor } from 'slate-react';
+import React, { KeyboardEvent, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import classNames from 'classnames';
+import { Chip, Icon, IconButton, Icons, Line, Spinner, Text, as, color } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
+import { ReactEditor } from 'slate-react';
+import { useAccount, useRetainStream, useSignIn } from '../../../../backend/hooks';
+import type { EventItem, Focus } from '../../../../backend/protocol.gen';
+import { Announced } from '../../../components/Announced';
 import {
   AutocompletePrefix,
   CustomEditor,
@@ -36,432 +18,274 @@ import {
   startEditorWith,
   useEditor,
 } from '../../../components/editor';
-import { useSetting } from '../../../state/preferences';
-import { Announced } from '../../../components/Announced';
-import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
-import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './messageEdit';
-import { openEditIn, useKeptEdit } from './keptEdit';
-import { useSuggestionQuery } from '../useSuggestionQuery';
-import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
-import { useAccount, useCommand, useRetainStream, useSignIn } from '../../../../backend/hooks';
-import { mobileOrTablet } from '../../../utils/user-agent';
-import { isCancelledEdit, useEditSave } from './useEditSave';
-import { draftKey } from '../../../state/room/roomInputDrafts';
-import { usePushNotice } from '../../../hooks/useNotice';
-import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
+import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { useEscapeWhile } from '../../../hooks/useEscapeWhile';
+import { useSetting } from '../../../state/preferences';
+import { draftKey } from '../../../state/room/roomInputDrafts';
+import { mobileOrTablet } from '../../../utils/user-agent';
 import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
+import { useSuggestionQuery } from '../useSuggestionQuery';
+import { openEditIn } from './keptEdit';
+import { getMessageEditInitialValue } from './messageEdit';
+import { useBoxSave } from './useBoxSave';
+import * as css from './MessageEditor.css';
+
+const NAME = 'Edit message...';
+
+const SUGGESTIONS = {
+  [AutocompletePrefix.RoomMention]: RoomMentionAutocomplete,
+  [AutocompletePrefix.UserMention]: UserMentionAutocomplete,
+  [AutocompletePrefix.Emoticon]: EmoticonAutocomplete,
+  // Commands are for new messages.
+  [AutocompletePrefix.Command]: undefined,
+} as const;
+
+/** Whether suggestions are on screen: a word may ask for some and find none. */
+const suggestionsShown = (): boolean => !!document.querySelector('[data-autocomplete-menu]');
+
+type EmojiButtonProps = {
+  roomId: string;
+  onPick: (key: string, shortcode: string) => void;
+  /** The board has closed. */
+  onClosed: () => void;
+};
+function EmojiButton({ roomId, onPick, onClosed }: EmojiButtonProps) {
+  const [anchor, setAnchor] = useState<DOMRect>();
+  const close = () => {
+    setAnchor(undefined);
+    onClosed();
+  };
+  return (
+    <PopOut
+      wideSheet
+      anchor={anchor}
+      position="Top"
+      align="End"
+      alignOffset={-8}
+      content={
+        <EmojiBoard
+          roomId={roomId}
+          returnFocusOnDeactivate={false}
+          onEmojiSelect={onPick}
+          onCustomEmojiSelect={onPick}
+          requestClose={close}
+        />
+      }
+    >
+      <IconButton
+        variant="SurfaceVariant"
+        size="300"
+        radii="300"
+        aria-label="Emoji"
+        aria-pressed={!!anchor}
+        onClick={(evt) => setAnchor(evt.currentTarget.getBoundingClientRect())}
+      >
+        <Icon size="400" src={Icons.Smile} filled={!!anchor} />
+      </IconButton>
+    </PopOut>
+  );
+}
 
 type MessageEditorProps = {
   roomId: string;
   focus: Focus;
   showHidden: boolean;
   item: EventItem;
-  /** Whether an edit that opens with kept words may take the focus. */
+  /** Whether words that were left here before may take the keyboard. */
   mayTakeFocus?: () => boolean;
+  /** Called once the edit is over: saved, canceled or without a change. */
   onCancel: () => void;
 };
 
-/** How long a saved edit the send queue took waits for its message to show it. */
-const QUEUED_EDIT_WAIT = 3000;
-
-export const MessageEditor = as<'div', MessageEditorProps>(
-  ({ roomId, focus, showHidden, item, mayTakeFocus, onCancel, ...props }, ref) => {
-    const ownUserId = useAccount();
-    // Ready before "@" is typed, so that the suggestions open in their order.
-    useRetainStream('mentionRecency', { roomId }, ownUserId);
-    const editor = useEditor();
-    const [enterForNewline] = useSetting('enterForNewline');
-    const [globalToolbar] = useSetting('formattingToolbar');
-    const [isMarkdown] = useSetting('markdown');
-    const [toolbar, setToolbar] = useState(globalToolbar);
-    const isComposing = useComposingCheck();
-    const command = useCommand();
-    const { save: saveEdit, cancel: cancelPendingEdit } = useEditSave();
-    // Cancel can abort a reply lookup or a save waiting on its local echo.
-    // A save of a server event locks Cancel once handed to the backend.
-    const saveController = useRef<AbortController>(undefined);
-    const [handedOver, setHandedOver] = useState(false);
-    // What the message showed when an edit the send queue took was saved.
-    const shownBeforeSave = useRef<string>(undefined);
-    const handedOverRef = useRef(false);
-    const initializedKey = useRef<string>(undefined);
-    const pushNotice = usePushNotice();
+/** The box for one message: another message gets another. */
+const EditBox = as<'div', MessageEditorProps>(
+  (
+    {
+      as: Base = 'div',
+      className,
+      roomId,
+      focus,
+      showHidden,
+      item,
+      mayTakeFocus,
+      onCancel,
+      onKeyDown,
+      ...props
+    },
+    ref
+  ) => {
+    const account = useAccount();
     const signIn = useSignIn();
-    const stopSave = useCallback(() => {
-      if (!handedOverRef.current) saveController.current?.abort();
-    }, []);
-    const {
-      keptText,
-      changed,
-      end: endKeptEdit,
-      handOver,
-    } = useKeptEdit({
-      account: ownUserId,
-      draftId: draftKey(ownUserId, roomId, focus.t === 'thread' ? focus.rootId : undefined, signIn),
+    const editor = useEditor();
+    const [isMarkdown] = useSetting('markdown');
+    const [enterForNewline] = useSetting('enterForNewline');
+    const [formatsAtFirst] = useSetting('formattingToolbar');
+    const [formats, setFormats] = useState(formatsAtFirst);
+    const isComposing = useComposingCheck();
+    // The first suggestions have their order before they are asked for.
+    useRetainStream('mentionRecency', { roomId }, account);
+
+    const { keptText, changed, save, cancel, step, failed } = useBoxSave({
+      account,
+      roomId,
+      focus,
+      showHidden,
       item,
       editor,
+      draftId: draftKey(account, roomId, focus.t === 'thread' ? focus.rootId : undefined, signIn),
       isMarkdown,
-      onChangedElsewhere: stopSave,
+      onDone: onCancel,
     });
-    const handleCancel = useCallback(() => {
-      if (handedOverRef.current) return;
-      saveController.current?.abort();
-      cancelPendingEdit();
-      endKeptEdit();
-      onCancel();
-    }, [cancelPendingEdit, endKeptEdit, onCancel]);
-    const mounted = useRef(false);
-    useEffect(() => {
-      mounted.current = true;
-      return () => {
-        mounted.current = false;
-      };
-    }, []);
-    useEffect(
-      () => () => {
-        if (!handedOverRef.current) saveController.current?.abort();
-      },
-      []
-    );
+    const saving = step !== undefined;
 
-    const {
-      query: autocompleteQuery,
-      close: closeSuggestions,
-      onPress: keyPressed,
-      onTextChange: textChanged,
-      onRelease: keyReleased,
-    } = useSuggestionQuery(editor);
-    const handleChange = useCallback(() => {
-      changed();
-      if (editor.operations.some((operation) => operation.type !== 'set_selection')) textChanged();
-    }, [editor, changed, textChanged]);
+    // The words are there before anything is drawn, and are not read again:
+    // whatever becomes of the message, what is written here stays.
+    const [start] = useState(() => {
+      const kept = keptText(item);
+      startEditorWith(editor, kept ?? getMessageEditInitialValue(item, isMarkdown));
+      return { kept: !!kept, children: editor.children };
+    });
 
-    const [saveState, save] = useAsyncCallback(
-      useCallback(async () => {
-        const controller = new AbortController();
-        saveController.current = controller;
-        const { children } = editor;
-        let settled: ReturnType<typeof handOver> | undefined;
-        try {
-          await saveMessageEdit({
-            ownUserId,
-            item,
-            // What the editor holds when Save is pressed.
-            children,
-            isMarkdown,
-            signal: controller.signal,
-            fetchEvent: (eventId) => command('event.raw', { roomId, eventId }),
-            onHandOver: () => {
-              if (item.eventId) {
-                handedOverRef.current = true;
-                setHandedOver(true);
-                settled = handOver();
-              }
-            },
-            sendEdit: async (edit) => {
-              const edited = await saveEdit(
-                {
-                  roomId,
-                  focus,
-                  showHidden,
-                  itemId: item.id,
-                  content: edit.content as JsonValue,
-                  mentions: edit.mentions as JsonValue,
-                },
-                !item.eventId
-              );
-              // Taken by the send queue: the message shows the edit with
-              // its next update, which may come after this answer.
-              if (!edited.eventId) shownBeforeSave.current = JSON.stringify(item.body);
-              return edited;
-            },
-          });
-          // Emoji, formatting, or autocomplete can change Slate even while
-          // Editable is read-only. Keep any changes made after submission.
-          settled?.(false);
-          const saved = editor.children === children;
-          if (saved) endKeptEdit();
-          return saved;
-        } catch (error) {
-          settled?.(true);
-          // Nobody sees the editor say so any more.
-          if (settled && !mounted.current) pushNotice('Failed to save edit', 'error');
-          throw error;
-        } finally {
-          if (saveController.current === controller) saveController.current = undefined;
-          handedOverRef.current = false;
-          setHandedOver(false);
-        }
-      }, [
-        command,
-        saveEdit,
-        ownUserId,
-        editor,
-        roomId,
-        focus,
-        showHidden,
-        item,
-        isMarkdown,
-        handOver,
-        endKeptEdit,
-        pushNotice,
-      ])
-    );
-
-    useEscapeWhile(saveState.status === AsyncStatus.Loading && !handedOver, handleCancel);
-
-    const handleSave = useCallback(() => {
-      if (!saveController.current && saveState.status !== AsyncStatus.Loading) {
-        // `useAsyncCallback` rethrows so the caller can await it; nothing here
-        // does, and the failure is already reflected in `saveState`.
-        save().catch((error) => {
-          if (error instanceof EditAborted || isCancelledEdit(error)) return;
-          console.error('[MessageEditor] Failed to save edit:', error);
-        });
-      }
-    }, [saveState, save]);
-
-    const handleKeyDown: KeyboardEventHandler = useCallback(
-      (evt) => {
-        keyPressed(evt);
-        if (
-          (isKeyHotkey('mod+enter', evt) || (!enterForNewline && isKeyHotkey('enter', evt))) &&
-          !isComposing(evt)
-        ) {
-          evt.preventDefault();
-          handleSave();
-        }
-        if (isKeyHotkey('escape', evt)) {
-          evt.preventDefault();
-          // One press does one thing: the toolbar's menu takes it itself, then
-          // go the suggestions, then the edit, whatever the text ends in.
-          if (escapeTaken(evt.nativeEvent)) return;
-          takeEscape(evt.nativeEvent);
-          if (evt.repeat) return;
-          if (autocompleteQuery) {
-            const menuShown = !!document.querySelector('[data-autocomplete-menu]');
-            closeSuggestions();
-            if (menuShown) return;
-          }
-          handleCancel();
-        }
-      },
-      [
-        autocompleteQuery,
-        closeSuggestions,
-        keyPressed,
-        handleCancel,
-        handleSave,
-        enterForNewline,
-        isComposing,
-      ]
-    );
-
-    const handleKeyUp: KeyboardEventHandler = useCallback(
-      (evt) => {
-        if (isKeyHotkey('escape', evt)) {
-          evt.preventDefault();
-          return;
-        }
-
-        keyReleased();
-      },
-      [keyReleased]
-    );
-
-    const handleCloseAutocomplete = useCallback(() => {
+    // Before the first paint, so that no key pressed right after goes elsewhere.
+    const opening = useRef({ kept: start.kept, mayTakeFocus });
+    useLayoutEffect(() => {
+      const { kept, mayTakeFocus: mayTake } = opening.current;
+      if (mobileOrTablet() || (kept && mayTake?.() === false)) return;
       ReactEditor.focus(editor);
-      closeSuggestions();
-    }, [editor, closeSuggestions]);
+    }, [editor]);
+    useLayoutEffect(() => openEditIn(editor), [editor]);
 
-    const handleEmoticonSelect = (key: string, shortcode: string) => {
+    const { query, close, onPress, onTextChange, onRelease } = useSuggestionQuery(editor);
+    const closeSuggestions = useCallback(() => {
+      close();
+      ReactEditor.focus(editor);
+    }, [editor, close]);
+    // What was picked is drawn first: the caret goes behind it.
+    const focusSoon = useRef<number>(undefined);
+    useLayoutEffect(() => () => window.cancelAnimationFrame(focusSoon.current ?? 0), []);
+    const focusAgain = () => {
+      focusSoon.current = requestAnimationFrame(() => ReactEditor.focus(editor));
+    };
+    const Suggestions = query && SUGGESTIONS[query.prefix];
+
+    // A field that takes no keys tells of none.
+    useEscapeWhile(step === 'asked', cancel);
+    const handleRootKeyDown = (evt: KeyboardEvent<HTMLDivElement>) => {
+      onKeyDown?.(evt);
+      if (saving && isKeyHotkey('escape', evt) && evt.currentTarget.contains(evt.target as Node)) {
+        takeEscape(evt.nativeEvent);
+      }
+    };
+
+    const handleKeyDown = (evt: KeyboardEvent) => {
+      onPress(evt);
+      const asksToSave =
+        isKeyHotkey('mod+enter', evt) || (!enterForNewline && isKeyHotkey('enter', evt));
+      if (asksToSave && !isComposing(evt)) {
+        evt.preventDefault();
+        if (!evt.repeat) save();
+        return;
+      }
+      if (!isKeyHotkey('escape', evt)) return;
+      evt.preventDefault();
+      if (escapeTaken(evt.nativeEvent)) return;
+      takeEscape(evt.nativeEvent);
+      if (evt.repeat) return;
+      if (query) {
+        const shown = suggestionsShown();
+        close();
+        if (shown) return;
+      }
+      cancel();
+    };
+    const handleKeyUp = (evt: KeyboardEvent) => {
+      if (isKeyHotkey('escape', evt)) evt.preventDefault();
+      else onRelease();
+    };
+    const handleChange = () => {
+      if (editor.operations.every(({ type }) => type === 'set_selection')) return;
+      changed();
+      onTextChange();
+    };
+    const insertEmoji = (key: string, shortcode: string) => {
       editor.insertNode(createEmoticonElement(key, shortcode));
       moveCursor(editor);
     };
 
-    // The editor opens with the draft already in it, so it takes focus at
-    // once: what is typed right after it opens (the up arrow, then the
-    // text) lands in it, never in the field focused before.
-    const [{ startWith, again }] = useState(() => {
-      initializedKey.current = item.id;
-      const text = keptText(item);
-      startEditorWith(editor, text ?? getMessageEditInitialValue(item, isMarkdown));
-      return { startWith: editor.children, again: !!text };
-    });
-    useLayoutEffect(() => {
-      if (mobileOrTablet() || (again && mayTakeFocus?.() === false)) return;
-      ReactEditor.focus(editor);
-    }, [editor, again, mayTakeFocus]);
-    useEffect(() => openEditIn(editor), [editor]);
-    useEffect(() => {
-      // The item changes when its echo is confirmed; the draft is seeded
-      // once. Another message in the same editor starts its own.
-      if (initializedKey.current === item.id) return;
-      initializedKey.current = item.id;
-      Transforms.select(editor, {
-        anchor: Editor.start(editor, []),
-        focus: Editor.end(editor, []),
-      });
-      editor.insertFragment(keptText(item) ?? getMessageEditInitialValue(item, isMarkdown));
-      if (!mobileOrTablet()) ReactEditor.focus(editor);
-    }, [editor, item, isMarkdown, keptText]);
-
-    // An edit the send queue took closes once the message shows it, so the
-    // text it replaces never shows again in between; never later than
-    // QUEUED_EDIT_WAIT.
-    useEffect(() => {
-      if (saveState.status !== AsyncStatus.Success || !saveState.data) return undefined;
-      const before = shownBeforeSave.current;
-      if (before === undefined || before !== JSON.stringify(item.body)) {
-        shownBeforeSave.current = undefined;
-        onCancel();
-        return undefined;
-      }
-      const timer = setTimeout(() => {
-        shownBeforeSave.current = undefined;
-        onCancel();
-      }, QUEUED_EDIT_WAIT);
-      return () => clearTimeout(timer);
-    }, [saveState, onCancel, item.body]);
-
     return (
-      <div {...props} ref={ref}>
-        {autocompleteQuery?.prefix === AutocompletePrefix.RoomMention && (
-          <RoomMentionAutocomplete
+      <Base
+        {...props}
+        className={classNames(css.Box, className)}
+        onKeyDown={handleRootKeyDown}
+        ref={ref}
+      >
+        {query && Suggestions && (
+          <Suggestions
             roomId={roomId}
             editor={editor}
-            query={autocompleteQuery}
-            requestClose={handleCloseAutocomplete}
-          />
-        )}
-        {autocompleteQuery?.prefix === AutocompletePrefix.UserMention && (
-          <UserMentionAutocomplete
-            roomId={roomId}
-            editor={editor}
-            query={autocompleteQuery}
-            requestClose={handleCloseAutocomplete}
-          />
-        )}
-        {autocompleteQuery?.prefix === AutocompletePrefix.Emoticon && (
-          <EmoticonAutocomplete
-            roomId={roomId}
-            editor={editor}
-            query={autocompleteQuery}
-            requestClose={handleCloseAutocomplete}
+            query={query as never}
+            requestClose={closeSuggestions}
           />
         )}
         <CustomEditor
           editor={editor}
-          initialValue={startWith}
-          onChange={handleChange}
-          readOnly={saveState.status === AsyncStatus.Loading}
-          placeholder="Edit message..."
+          initialValue={start.children}
+          placeholder={NAME}
+          readOnly={saving}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
+          onChange={handleChange}
           bottom={
             <>
-              <Box
-                style={{ padding: config.space.S200, paddingTop: 0 }}
-                alignItems="End"
-                justifyContent="SpaceBetween"
-                gap="100"
-              >
-                <Box gap="Inherit" alignItems="Center">
+              <div className={css.Actions}>
+                <div className={css.Group}>
                   <Chip
-                    onClick={handleSave}
                     variant="Primary"
+                    fill="Soft"
                     radii="Pill"
-                    disabled={saveState.status === AsyncStatus.Loading}
                     outlined
+                    disabled={saving}
                     before={
-                      saveState.status === AsyncStatus.Loading ? (
-                        <Spinner variant="Primary" fill="Soft" size="100" />
-                      ) : undefined
+                      saving ? <Spinner variant="Primary" fill="Soft" size="100" /> : undefined
                     }
+                    onClick={save}
                   >
                     <Text size="B300">Save</Text>
                   </Chip>
                   <Chip
-                    onClick={handleCancel}
                     variant="SurfaceVariant"
+                    fill="Soft"
                     radii="Pill"
-                    disabled={handedOver}
+                    disabled={step === 'handedOver'}
+                    onClick={cancel}
                   >
                     <Text size="B300">Cancel</Text>
                   </Chip>
                   <Announced>
-                    {saveState.status === AsyncStatus.Error &&
-                      !(saveState.error instanceof EditAborted) && (
-                        // The editor stays open on failure, so the text is safe —
-                        // this only makes the failure visible instead of silent.
-                        <Text size="T200" style={{ color: color.Critical.Main }}>
-                          Failed to save edit
-                        </Text>
-                      )}
+                    {failed && (
+                      <Text as="span" size="T200" style={{ color: color.Critical.Main }}>
+                        Failed to save edit
+                      </Text>
+                    )}
                   </Announced>
-                </Box>
-                <Box gap="Inherit">
+                </div>
+                <div className={css.Group}>
                   <IconButton
                     variant="SurfaceVariant"
                     size="300"
                     radii="300"
-                    onClick={() => setToolbar(!toolbar)}
                     aria-label="Formatting"
-                    aria-expanded={toolbar}
+                    aria-expanded={formats}
+                    onClick={() => setFormats(!formats)}
                   >
-                    <Icon size="400" src={toolbar ? Icons.AlphabetUnderline : Icons.Alphabet} />
+                    <Icon size="400" src={formats ? Icons.AlphabetUnderline : Icons.Alphabet} />
                   </IconButton>
-                  <UseStateProvider initial={undefined}>
-                    {(anchor: RectCords | undefined, setAnchor) => (
-                      <PopOut
-                        wideSheet
-                        anchor={anchor}
-                        alignOffset={-8}
-                        position="Top"
-                        align="End"
-                        content={
-                          <EmojiBoard
-                            roomId={roomId}
-                            returnFocusOnDeactivate={false}
-                            onEmojiSelect={handleEmoticonSelect}
-                            onCustomEmojiSelect={handleEmoticonSelect}
-                            requestClose={() => {
-                              setAnchor((v) => {
-                                if (v) {
-                                  if (!mobileOrTablet()) ReactEditor.focus(editor);
-                                  return undefined;
-                                }
-                                return v;
-                              });
-                            }}
-                          />
-                        }
-                      >
-                        <IconButton
-                          aria-pressed={anchor !== undefined}
-                          onClick={
-                            ((evt) =>
-                              setAnchor(
-                                evt.currentTarget.getBoundingClientRect()
-                              )) as MouseEventHandler<HTMLButtonElement>
-                          }
-                          variant="SurfaceVariant"
-                          size="300"
-                          radii="300"
-                          aria-label="Emoji"
-                        >
-                          <Icon size="400" src={Icons.Smile} filled={anchor !== undefined} />
-                        </IconButton>
-                      </PopOut>
-                    )}
-                  </UseStateProvider>
-                </Box>
-              </Box>
-              {toolbar && (
+                  <EmojiButton roomId={roomId} onPick={insertEmoji} onClosed={focusAgain} />
+                </div>
+              </div>
+              {formats && (
                 <div>
                   <Line variant="SurfaceVariant" size="300" />
                   <Toolbar editing />
@@ -470,7 +294,12 @@ export const MessageEditor = as<'div', MessageEditorProps>(
             </>
           }
         />
-      </div>
+      </Base>
     );
   }
 );
+
+/** Edits a message in its own place. On touch the composer does that instead. */
+export const MessageEditor = as<'div', MessageEditorProps>((props, ref) => (
+  <EditBox key={props.item.id} {...props} ref={ref} />
+));

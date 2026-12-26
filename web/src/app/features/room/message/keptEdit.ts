@@ -176,6 +176,8 @@ export const useKeptEdit = ({
   const saving = useRef<object>(undefined);
   /** What was last saved from here: the message showing it is no news. */
   const sent = useRef<Descendant[]>(undefined);
+  /** What the box held when the backend had taken it: nothing of that is unfinished. */
+  const done = useRef<Descendant[]>(undefined);
   const timer = useRef<number>(undefined);
 
   /** The kept words of the message, for the editor that opens on it. */
@@ -186,6 +188,7 @@ export const useKeptEdit = ({
 
   const held = useCallback((): IEditDraft | undefined => {
     const { item: edited, isMarkdown: markdown, before } = latest.current;
+    if (editor.children === done.current) return undefined;
     if (!edited || !changesMessage(account, edited, editor.children, markdown)) return undefined;
     return {
       eventId: edited.eventId,
@@ -295,6 +298,20 @@ export const useKeptEdit = ({
     timer.current = window.setTimeout(writeLive, LIVE_EDIT_MS);
   }, [writeLive]);
 
+  /**
+   * The backend has taken `text`, though the message may not show it yet, as
+   * when it goes out later. Only what is written after that is kept.
+   */
+  const taken = useCallback(
+    (text: Descendant[]) => {
+      done.current = text;
+      sent.current = text;
+      window.clearTimeout(timer.current);
+      writeLive();
+    },
+    [writeLive]
+  );
+
   const end = useCallback(() => {
     ended.current = true;
   }, []);
@@ -321,5 +338,5 @@ export const useKeptEdit = ({
     };
   }, [held, keep, compare]);
 
-  return { keptText, changed, end, handOver };
+  return { keptText, changed, taken, end, handOver };
 };
