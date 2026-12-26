@@ -13,6 +13,7 @@ import type { BackendError, CommandName } from '../../src/backend/client';
 import type {
   AccountPhase,
   Commands,
+  DroppedSend,
   ErrorCode,
   EventItem,
   EventSummary,
@@ -2096,6 +2097,12 @@ export class World {
     session?.set({ ...session.get()!, roomListLoaded });
   }
 
+  /** What the account did and the homeserver did not take (`Session.dropped`). */
+  setDropped(dropped: DroppedSend[]) {
+    const session = this.backend.fixture('session', {});
+    session?.set({ ...session.get()!, dropped });
+  }
+
   /** Adds many rooms at once. */
   addRooms(rooms: SummaryFields[]) {
     rooms.forEach((summary) => this.add({ summary }));
@@ -2540,6 +2547,7 @@ export type WorldControl = Pick<
   | 'setRoomsLag'
   | 'setComing'
   | 'setRoomListLoaded'
+  | 'setDropped'
   | 'fail'
   | 'setPresence'
   | 'setAccountData'
@@ -2632,6 +2640,7 @@ export const controlOf = (world: World): WorldControl => ({
   setListLags: world.setListLags.bind(world),
   setRoomsLag: world.setRoomsLag.bind(world),
   setComing: world.setComing.bind(world),
+  setDropped: world.setDropped.bind(world),
   setRoomListLoaded: world.setRoomListLoaded.bind(world),
   fail: world.fail.bind(world),
   setPresence: world.setPresence.bind(world),

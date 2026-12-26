@@ -211,6 +211,16 @@ await mainViewSuite((check) => {
     assert.equal(await view.button('Report').count(), 0);
     await tiles.last().click({ button: 'right' });
     await view.button('Report').waitFor();
+    // A mouse leaves the focus alone; keys get it back where they were.
+    const options = tiles.last().getByRole('button', { name: 'Image options' });
+    await view.page.keyboard.press('Escape');
+    await view.button('Report').waitFor({ state: 'detached' });
+    await options.focus();
+    await view.page.keyboard.press('Enter');
+    await view.button('Report').waitFor();
+    await view.page.keyboard.press('Escape');
+    await view.button('Report').waitFor({ state: 'detached' });
+    await eventually(() => options.evaluate((one) => one === document.activeElement), true);
   });
 
   check(
@@ -354,6 +364,101 @@ await mainViewSuite((check) => {
     await row.getByRole('button', { name: 'Cancel upload' }).click();
     await eventually(async () => (await view.asked('timeline.cancel')).at(-1)?.itemId, 'going');
   });
+
+  check(
+    'a message is called back though sending it again is not answered',
+    { at },
+    async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      await view.world('push', HARBOR, {
+        id: 'fails',
+        eventId: null,
+        sender: ME,
+        text: 'Fails',
+        sendState: { t: 'failed', reason: { t: 'forbidden' }, error: '' },
+      });
+      await view.world('hold', 'timeline.retry');
+      const act = (name) => rowOf(view, 'fails').getByRole('button', { name, exact: true });
+      await act('Retry').click();
+      await act('Retry').click();
+      await act('Delete').click();
+      await eventually(async () => (await view.asked('timeline.cancel')).length, 1);
+      await page.waitForTimeout(100);
+      assert.equal((await view.asked('timeline.retry')).length, 1);
+      await view.world('release', 'timeline.retry');
+    }
+  );
+
+  check('formatted words are copied where there are no plain ones', { at }, async (view) => {
+    await view.world('push', HARBOR, {
+      id: '$bare',
+      sender: ADA,
+      body: {
+        t: 'message',
+        eventType: 'm.room.message',
+        content: {
+          msgtype: 'm.text',
+          body: '',
+          format: 'org.matrix.custom.html',
+          formatted_body: '<p>Only formatted</p>',
+        },
+      },
+    });
+    await view.act('Only formatted', 'Copy Text');
+    await view.copies('Only formatted');
+  });
+
+  check('what was refused twice is said once, and put away as one', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    const refused = (id) => ({
+      id,
+      what: 'reaction',
+      roomId: HARBOR,
+      eventId: '$tides',
+      gaveUp: false,
+      identityReplaced: false,
+    });
+    await view.world('setDropped', [refused(1), refused(2)]);
+    const said = rowOf(view, '$tides').locator('[data-dropped-sends]');
+    await said.waitFor();
+    await view.page.waitForTimeout(100);
+    assert.equal(await said.count(), 1);
+    await said.getByRole('button', { name: 'Dismiss' }).click();
+    await said.waitFor({ state: 'detached' });
+  });
+
+  check(
+    'in narrow columns on a phone, what stops a message stands under its words',
+    { at, phone: true, settings: { messageLayout: 1 } },
+    async (view) => {
+      const now = await view.page.evaluate(() => Date.now());
+      await view.message(PIER).waitFor();
+      await view.world('push', HARBOR, {
+        id: 'waits',
+        eventId: null,
+        sender: ME,
+        text: 'Waiting',
+        // Long enough for two lines.
+        sendState: {
+          t: 'waiting',
+          since: now - 60_000,
+          reason: { t: 'noConnection' },
+          until: now + 30_000,
+        },
+      });
+      const row = rowOf(view, 'waits');
+      const cancel = row.getByRole('button', { name: 'Cancel', exact: true });
+      await cancel.waitFor();
+      const left = (one) =>
+        one.evaluate((element) => {
+          const words = document.createRange();
+          words.selectNodeContents(element);
+          return Math.round(words.getBoundingClientRect().left);
+        });
+      assert.equal(await left(cancel), await left(row.getByText(/^Not sent yet/)));
+    }
+  );
 
   for (const phone of [false, true]) {
     check(
