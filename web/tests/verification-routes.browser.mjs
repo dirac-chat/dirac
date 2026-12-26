@@ -67,7 +67,8 @@ const open = async (address, { user, password }, config) => {
   await page.goto(`${address}/#/login/${encodeURIComponent(server)}/`);
   await page.locator('input[name="usernameInput"]').fill(user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(password);
-  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+  // As v1.9.3 calls it, or as it is called now.
+  await page.getByRole('button', { name: /^(Login|Sign In)$/ }).click();
   return page;
 };
 
