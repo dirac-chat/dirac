@@ -12,8 +12,8 @@
 //! has not run out, was not declined, is newer than the room's last ring and
 //! than the account's last answer there, is not a ring already taken in
 //! (the same notification read again: through another sync, on reconnect,
-//! or late), and its sender has not rung the room too often lately; nothing
-//! is done for any other. A ring dated with or a little before the room's
+//! or late), and its sender has not rung the room too often lately without an
+//! answer; nothing is done for any other. A ring dated with or a little before the room's
 //! last ring or answer is still a new attempt when it names a call
 //! membership no ring there named: homeserver dates may tie or step back.
 //! A ring is live while all of these hold: its lifetime has not run out; the room is still a
@@ -94,7 +94,8 @@ const CALL_GRACE_MS: u64 = 10_000;
 /// history.
 const CALLER_PATIENCE: Duration = Duration::from_secs(5);
 
-/// How many rings one sender may start in one room within `RING_WINDOW_MS`.
+/// How many rings one sender may start in one room within `RING_WINDOW_MS`
+/// that the account does not answer.
 const RING_LIMIT: usize = 3;
 const RING_WINDOW_MS: u64 = 600_000;
 
@@ -184,7 +185,8 @@ pub(crate) struct Rings {
     declined: Mutex<HashMap<OwnedEventId, u64>>,
     live: SharedObservable<Vec<IncomingCall>>,
     changed: Notify,
-    /// When each sender rang in each room lately.
+    /// When each sender rang in each room lately, since the account's last
+    /// answer there.
     rung: Mutex<HashMap<(OwnedRoomId, OwnedUserId), VecDeque<u64>>>,
     /// The rings taken in, each with until when it is kept (past that, the
     /// ring read again has run out anyway), its room and the call membership
@@ -459,6 +461,11 @@ impl Rings {
     /// is answered, and an older ring read later does not ring.
     fn answered(&self, room_id: &RoomId, origin_ts: u64, now: u64) {
         self.raise_floor(room_id, origin_ts, now);
+        // Whoever is answered may call again, as often as that goes on.
+        self.rung
+            .lock()
+            .unwrap()
+            .retain(|(room, _), _| room != room_id);
         self.candidates
             .lock()
             .unwrap()
@@ -1381,6 +1388,46 @@ mod tests {
             ring("$later", friend, "ring", later, later),
             later
         ));
+    }
+
+    /// Two people who call each other again and again: whoever is answered is
+    /// not held back, however often they call. Unanswered, they are.
+    #[test]
+    fn a_sender_who_is_answered_rings_again_as_often_as_they_call() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let me = "@me:example.org";
+        let mut at = MilliSecondsSinceUnixEpoch::now().get().into();
+        let mut calls = 0;
+        let mut call = |at: u64| {
+            calls += 1;
+            let ring = attempt(&format!("$r{calls}"), &format!("$call{calls}"), at);
+            observe(&rings, &room, ring, at)
+        };
+        for n in 0..10 {
+            assert!(call(at), "call {n}");
+            // Answered on a device of the account's.
+            let joined = json!({
+                "type": MEMBERSHIP,
+                "event_id": format!("$joined{n}"),
+                "sender": me,
+                "state_key": format!("_{me}_PHONE_m.call"),
+                "origin_server_ts": at + 1_000,
+                "content": {
+                    "application": "m.call", "call_id": "", "scope": "m.room",
+                    "device_id": "PHONE", "expires": 14_400_000,
+                    "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+                    "foci_preferred": [],
+                },
+            });
+            assert!(!observe(&rings, &room, joined, at + 1_000));
+            at += 5_000;
+        }
+        for n in 0..RING_LIMIT {
+            assert!(call(at), "unanswered {n}");
+            at += 5_000;
+        }
+        assert!(!call(at));
     }
 
     /// A ring of the call membership `call`, dated `origin` by its
