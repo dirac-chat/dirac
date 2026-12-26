@@ -138,12 +138,24 @@ test('nothing is read of an account whose list may not be shown', async () => {
 test('a record made anew keeps the rows it is told to, and no other', async () => {
   await registry([entry()]);
   await keep(AT, head(), [row('!a:example.org'), row('!b:example.org'), row('!c:example.org')]);
-  await glue.firstScreenWrite(AT, true, ['!b:example.org'], null, [row('!d:example.org')]);
+  await glue.firstScreenWrite(AT, true, ['!b:example.org'], head(), [row('!d:example.org')]);
   const start = await readKeptStart();
   assert.deepEqual(start?.kept[0].rooms.map(({ roomId }) => roomId).sort(), [
     '!b:example.org',
     '!d:example.org',
   ]);
+  await glue.deleteDatabases(AT, [], true);
+});
+
+test('rows of another version of the protocol do not stay under a new head', async () => {
+  await registry([entry()]);
+  await keep(AT, head({ protocol: PROTOCOL_VERSION - 1 }), [row('!a:example.org')]);
+  await glue.firstScreenWrite(AT, true, ['!a:example.org'], head(), [row('!b:example.org')]);
+  const start = await readKeptStart();
+  assert.deepEqual(
+    start?.kept[0].rooms.map(({ roomId }) => roomId),
+    ['!b:example.org']
+  );
   await glue.deleteDatabases(AT, [], true);
 });
 
