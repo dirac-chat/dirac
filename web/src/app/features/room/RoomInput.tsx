@@ -934,6 +934,15 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         window.clearTimeout(live.timer);
         const draft = parked();
         if (draft) jotaiStore.set(textDraftAtom, draft);
+        // What was written down as it was typed goes too: a message just sent
+        // can open its thread before the editor tells of its empty box.
+        else if (
+          pageMayEndUnheard() &&
+          !isSignInRetired(signIn) &&
+          textDraftAtom === roomIdToMsgDraftAtomFamily(draftId)
+        ) {
+          keepLiveMsgDraft(draftId, jotaiStore.get(textDraftAtom));
+        }
         editStateRef.current = { stashed: null };
         resetEditor(editor);
         resetEditorHistory(editor);

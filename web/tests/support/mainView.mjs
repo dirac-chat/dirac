@@ -431,6 +431,17 @@ const playsSound = async (browser) => {
   return plays;
 };
 
+/** The page of the Mac app, which hears of nothing when the app quits. */
+export const inMacApp = ({ context }) =>
+  context.addInitScript(() => {
+    Object.assign(window, { __TAURI__: {} });
+    Object.defineProperty(navigator, 'userAgent', {
+      value:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+    });
+    window.addEventListener('pagehide', (event) => event.stopImmediatePropagation(), true);
+  });
+
 /**
  * Lets the page put off what React draws only when there is time, as one does
  * that is busy with what is typed: `window.busy(true)` until `busy(false)`.
