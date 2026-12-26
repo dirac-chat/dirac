@@ -116,6 +116,23 @@ export const runSuites = async (
   const active = new Set();
   let needs;
   let stoppedBy;
+  /** Those planned that have not ended, for whatever reason. */
+  const unfinished = [...planned];
+  const failed = [];
+  /** Those of `failed` that passed when they ran again. */
+  const passedAgain = [];
+  const lost = () => failed.filter((name) => !passedAgain.includes(name));
+  /** The last line: only what ended without a failure passed. */
+  const tell = () =>
+    console.log(
+      `\n${planned.length - lost().length - unfinished.length} of ${
+        planned.length
+      } ${kind} suites passed` +
+        (lost().length > 0 ? `; failed: ${lost().join(', ')}` : '') +
+        (unfinished.length > 0 ? `; did not finish: ${unfinished.join(', ')}` : '') +
+        (passedAgain.length > 0 ? `; passed at the second try: ${passedAgain.join(', ')}` : '') +
+        note
+    );
   for (const name of ['SIGINT', 'SIGTERM']) {
     process.on(name, async () => {
       if (stoppedBy) return;
@@ -123,6 +140,7 @@ export const runSuites = async (
       console.log(`\nStopped by ${name}.`);
       await Promise.all([...active].map(stop));
       await needs?.close();
+      tell();
       process.exit(name === 'SIGINT' ? 130 : 143);
     });
   }
@@ -209,9 +227,6 @@ export const runSuites = async (
     return passed;
   };
 
-  const failed = [];
-  /** Those of `failed` that passed when they ran again. */
-  const passedAgain = [];
   needs = await start(planned);
   try {
     let next = 0;
@@ -220,7 +235,10 @@ export const runSuites = async (
         const name = planned[next];
         next += 1;
         // eslint-disable-next-line no-await-in-loop
-        if (!(await runAndTell(name, worker)) && !stoppedBy) failed.push(name);
+        const passed = await runAndTell(name, worker);
+        if (stoppedBy) return;
+        unfinished.splice(unfinished.indexOf(name), 1);
+        if (!passed) failed.push(name);
       }
     };
     await Promise.all(Array.from({ length: workers }, work));
@@ -238,16 +256,12 @@ export const runSuites = async (
     if (!stoppedBy) await needs.close();
   }
 
-  const lost = failed.filter((name) => !passedAgain.includes(name));
-  console.log(
-    `\n${planned.length - lost.length} of ${planned.length} ${kind} suites passed` +
-      (lost.length > 0 ? `; failed: ${lost.join(', ')}` : '') +
-      (passedAgain.length > 0 ? `; passed at the second try: ${passedAgain.join(', ')}` : '') +
-      note
-  );
+  // Whoever stopped it tells, once what still ran has ended.
+  if (stoppedBy) return;
+  tell();
   // On the run's page as well, where a job that passed is not looked into.
   if (process.env.GITHUB_ACTIONS && passedAgain.length > 0) {
     console.log(`::warning::Passed at the second try only: ${passedAgain.join(', ')}`);
   }
-  if (!stoppedBy) process.exit(lost.length > 0 ? 1 : 0);
+  process.exit(lost().length > 0 ? 1 : 0);
 };
