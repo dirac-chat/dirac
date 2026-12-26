@@ -4,6 +4,39 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Threads and sending messages
+
+- A message sent just as you open a thread no longer goes to the room by mistake. If you switch back to the room and send right away, your message no longer lands in the thread.
+- When you choose "Reply in Thread", the thread opens as soon as you send your reply. Your next message goes there too, even if the reply is still sending.
+- If a thread reply fails, you can retry it in the thread. Removing or canceling it puts the text, quote and files back in the thread's message box.
+- If you send a message right after jumping to a mention, pinned message or search result in the same room, your new message stays in view.
+- After you press Retry, you can still delete an unsent message or cancel an edit while you wait.
+- Files you attach to your next message no longer cover the error or buttons for a previous one. You can scroll through all the files you picked, even with the keyboard open.
+
+### Profile, room and space pictures
+
+- You can now crop your profile picture or the picture for a room or space before you upload it. Drag and zoom to fit the part you want inside the square, then choose "Use picture".
+- Use the arrow keys to move the picture, `+` and `-` to zoom, and Enter to accept. Escape keeps the previous picture.
+- Cropping preserves transparency and animation in GIF, WebP and PNG files. If Dirac can't crop an animation, you can still use the whole file and Dirac will show the center.
+- Photos taken with your phone turned sideways appear upright. If Dirac can't read a picture, it tells you before you upload it.
+
+### Reading, searching and editing
+
+- When you repeat a search, you no longer have to scroll up to see new matches, even if the search takes a while.
+- "Edit Message" now works in narrow desktop browser windows. If you leave the room or reload while a saved edit is waiting to send, the editor no longer reopens.
+- "Copy Text" now works on formatted messages that have no plain text version.
+- Bold text in Arabic, Hebrew and mixed-language messages stays in the right order, including in search results and pinned messages. Superscripts and subscripts stay readable even when nested.
+- When two people share a name, replies on narrow screens now show the start of the name and the end of the homeserver address to help you tell them apart.
+- In the Compact layout, scrolling through long conversations uses less processing power. On phones, Cancel now lines up with the unsent message above it.
+- The menu for one picture in a group now has the same spacing as the message menu. Closing it with the keyboard returns focus to its button.
+- If several reactions to the same message fail for the same reason, you only have to dismiss the error once.
+
+### Other changes
+
+- On Android phones, the call controls now sit above the phone's navigation bar.
+- After an update, Dirac explains when a browser tab will finish loading if another tab is still in a call or sending messages or files.
+- The Christmas theme is gone. If you had it on, Dirac is back to your usual theme.
+
 ## [v2.0.0-alpha.26] - 2026-12-25
 
 ### Calls and the room list
