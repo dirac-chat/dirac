@@ -349,7 +349,7 @@ function Sticker(props: ImageContentProps) {
     info,
     size: STICKER_KEPT_SIZE,
     previewAnimation: near,
-    autoLoad: autoPlay,
+    autoLoad: !!autoPlay,
   });
   const failed = wasBroken || error;
   let wait: PictureWait | undefined;

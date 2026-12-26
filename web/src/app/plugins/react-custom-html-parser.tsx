@@ -573,11 +573,11 @@ export const getHtmlParser = (
       const { src, alt, title, width, height } = attribs;
       // Its description shows in place of a picture that no server has.
       if (!context.mediaUrl(src)) return undefined;
-      const picture = { mxc: src, roomId, alt, title };
+      const picture = { mxc: src, alt, title };
       return attribs['data-mx-emoticon'] !== undefined ? (
         <CustomEmoji {...picture} size={EMOJI_SIZE} />
       ) : (
-        <InlinePicture key={src} {...picture} width={width} height={height} />
+        <InlinePicture key={src} {...picture} roomId={roomId} width={width} height={height} />
       );
     };
 

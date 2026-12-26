@@ -41,7 +41,7 @@ export function CustomEmoji({ title, alt, ...props }: PackMediaProps) {
       position="Top"
       tooltip={
         showTooltip && !touch ? (
-          <EmojiTooltip emoji={props.mxc} roomId={props.roomId}>
+          <EmojiTooltip emoji={props.mxc}>
             :<b>{shortcode}</b>:
           </EmojiTooltip>
         ) : null

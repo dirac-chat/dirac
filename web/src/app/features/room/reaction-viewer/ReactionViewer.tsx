@@ -86,7 +86,6 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
                     aria-selected={key === shownKey}
                     aria-controls={key === shownKey ? panelId : undefined}
                     tabIndex={key === shownKey ? 0 : -1}
-                    roomId={roomId}
                     reaction={key}
                     shortcode={group?.shortcode}
                     count={group?.senders.length ?? 0}
@@ -117,7 +116,7 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
           >
             <Scroll visibility="Hover" hideTrack size="300">
               <Box direction="Column" className={css.Body}>
-                <EmojiPreview emoji={shown.key} roomId={roomId} />
+                <EmojiPreview emoji={shown.key} />
                 {shown.key.startsWith('mxc://') && (
                   <AddToPack
                     key={shown.key}

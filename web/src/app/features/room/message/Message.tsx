@@ -116,12 +116,11 @@ import { nameInWords } from '../../../utils/nameInWords';
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 
 type MessageQuickReactionsProps = {
-  roomId?: string;
   onReaction: ReactionHandler;
 };
 /** Quick reaction shortcuts at the top of a message's menu. */
 export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
-  ({ onReaction, roomId, ...props }, ref) => {
+  ({ onReaction, ...props }, ref) => {
     const reactions = useQuickReactions(true);
 
     return (
@@ -150,9 +149,7 @@ export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
               >
                 {isCustom ? (
                   <PackMedia
-                    asked
                     interactive={false}
-                    roomId={roomId}
                     mxc={key}
                     size={32}
                     alt={emoji.shortcode}
@@ -1411,7 +1408,6 @@ export const Message = as<'div', MessageProps>(
               <Box gap="100">
                 {echoCanSendReaction && (
                   <ToolbarReactions
-                    roomId={roomId}
                     pointerOn={pointerOn}
                     held={isFocusVisible || !!menuAnchor || !!emojiBoardAnchor}
                     onReaction={(key, shortcode) => onReactionToggle(item.id, key, shortcode)}
@@ -1535,7 +1531,6 @@ export const Message = as<'div', MessageProps>(
                         )}
                         {offers.react && (
                           <MessageQuickReactions
-                            roomId={roomId}
                             onReaction={(key, shortcode) => {
                               onReactionToggle(item.id, key, shortcode);
                               closeMenu();

@@ -1,5 +1,6 @@
 import React, { CSSProperties, useMemo } from 'react';
 import { useCachedMediaSrc } from '../../hooks/useCachedMediaSrc';
+import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import * as css from '../../styles/CustomHtml.css';
 
 type InlinePictureProps = {
@@ -35,7 +36,7 @@ export const pictureSize = (width?: string | number, height?: string | number): 
  */
 export function InlinePicture({ mxc, roomId, alt, title, width, height }: InlinePictureProps) {
   const { src, ref, load, error, onError } = useCachedMediaSrc(mxc, {
-    roomId,
+    autoLoad: useRoomMediaAutoLoad(roomId ?? ''),
     size: css.IMG_MAX_WIDTH,
     persist: false,
   });

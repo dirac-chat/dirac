@@ -26,7 +26,7 @@ function WhoReacted({ roomId, group }: { roomId: string; group: ReactionGroup })
   const userIds = group.senders.map(({ userId }) => userId);
   const memberOf = useMembersOf(roomId, userIds);
   return (
-    <EmojiTooltip emoji={group.key} roomId={roomId}>
+    <EmojiTooltip emoji={group.key}>
       <ReactionTooltipMsg
         reaction={group.key}
         shortcode={group.shortcode}
@@ -85,7 +85,6 @@ function OneReaction({ roomId, item, group, canSendReaction, onReactionToggle }:
         data-reaction-key={key}
         aria-pressed={senders.some(({ userId }) => userId === account)}
         aria-disabled={!canSendReaction || undefined}
-        roomId={roomId}
         reaction={key}
         shortcode={shortcode}
         count={senders.length}

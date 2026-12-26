@@ -24,7 +24,6 @@ type ReactionProps = {
   /** What was sent: an emoji, the `mxc://` address of a picture, or any words. */
   reaction: string;
   shortcode?: string;
-  roomId?: string;
   /** A finger rested on it. */
   onInspect?: () => void;
 };
@@ -38,7 +37,6 @@ export const Reaction = as<'button', ReactionProps>(
       count,
       reaction,
       shortcode,
-      roomId,
       onInspect,
       onTouchStart,
       onContextMenuCapture,
@@ -80,13 +78,7 @@ export const Reaction = as<'button', ReactionProps>(
       >
         {reaction.startsWith('mxc://') ? (
           <Text as="span" size="T400" className={css.Picture}>
-            <PackMedia
-              mxc={reaction}
-              roomId={roomId}
-              size={32}
-              interactive={false}
-              alt={shortcode || 'emoji'}
-            />
+            <PackMedia mxc={reaction} size={32} interactive={false} alt={shortcode || 'emoji'} />
           </Text>
         ) : (
           <Text

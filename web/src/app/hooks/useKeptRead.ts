@@ -35,9 +35,10 @@ export type KeptReadOptions<T> = {
   retry?: boolean | number;
   /**
    * How long an answer is fresh, in milliseconds: a view mounted again
-   * within it reads nothing (by default every mount reads again).
+   * within it reads nothing (by default every mount reads again). It may
+   * depend on what the answer is.
    */
-  fresh?: number;
+  fresh?: number | ((answer: T) => number);
   /** How long the answer is held once no view shows it, in milliseconds (5 minutes by default). */
   held?: number;
 };
@@ -145,12 +146,17 @@ export const keptReadOptions = <T>(
 ): QueryObserverOptions<T, Error, T, T, QueryKey> => {
   ensureEvictionListener(client);
   const queryKey = keptReadKey(view, revision);
+  const staleTime =
+    typeof fresh === 'function'
+      ? ({ state }: { state: { data: T | undefined } }) =>
+          state.data === undefined ? 0 : fresh(state.data)
+      : fresh;
   return {
     queryKey,
     queryFn: () => read((part) => client.setQueryData<T>(queryKey, part)),
     enabled,
     retry,
-    ...(fresh !== undefined ? { staleTime: fresh } : {}),
+    ...(staleTime !== undefined ? { staleTime } : {}),
     ...(held !== undefined ? { gcTime: held } : {}),
     // What makes an answer old is its revision, not the window's focus.
     refetchOnWindowFocus: false,

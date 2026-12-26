@@ -115,11 +115,11 @@ A load the user asked for (pressing the placeholder, or a hover or focus preview
 ### Hidden and spoilered media
 
 - Automatic loading follows the `mediaAutoLoad` setting (`always`, `unmetered`, `never`) and a per-room switch. `unmetered` uses the metered-network signal on Android; elsewhere the network counts as unmetered.
-- When automatic loading is off, pack media is served from cache only. A miss shows the `:shortcode:` placeholder as a button, and pressing it loads that one image.
+- When automatic loading is off, a sticker in a message is served from cache only until it is pressed. Custom emoji, reactions and the pictures of packs are a part of the text or of the app and load whatever the setting says.
 - A cache-only consumer never causes a network request, and its miss never suppresses the load of another consumer that is allowed to use the network.
 - Attachments, stickers and link previews can be blurred for three reasons, resolved in this order: `spoiler` (set by the sender), `filtered` (the viewer filters media from that sender), `hidden` (the viewer hid that item).
 - Spoiler and filter are rules. Revealing an item records a separate reveal and "Re-hide" removes it; the rule itself is unchanged. A manual hide is a plain toggle and is not offered while a rule covers the item.
-- Avatars are identity, not attachments. They stay visible when automatic loading is off.
+- Avatars and profile banners are identity, not attachments. They load and stay visible when automatic loading is off.
 
 ### Identity
 

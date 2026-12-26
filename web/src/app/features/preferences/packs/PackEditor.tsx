@@ -122,15 +122,7 @@ function PictureFields({
   );
 }
 
-function PictureOfPack({
-  picture,
-  editing,
-  roomId,
-}: {
-  picture: Picture;
-  editing: PackEditing;
-  roomId?: string;
-}) {
+function PictureOfPack({ picture, editing }: { picture: Picture; editing: PackEditing }) {
   const editable = useEditable();
   const [open, setOpen] = useState(false);
   const { id, name, image, removed, outcome } = picture;
@@ -145,7 +137,7 @@ function PictureOfPack({
     <Row
       before={
         <span className={removed ? css.Going : undefined}>
-          <PackFace image={image} roomId={roomId} />
+          <PackFace image={image} />
         </span>
       }
       title={`:${name}:`}
@@ -252,7 +244,6 @@ export function PackEditor({
   packKey,
   content,
   place,
-  roomId,
   /** Whether it has to have a name, as others see it in a list. */
   named = false,
   deleting,
@@ -260,7 +251,6 @@ export function PackEditor({
   packKey: string;
   content: PackContent;
   place: PackPlace;
-  roomId?: string;
   named?: boolean;
   /** How the whole pack goes. */
   deleting: {
@@ -319,7 +309,7 @@ export function PackEditor({
           <UploadRow key={upload.id} upload={upload} />
         ))}
         {draft.pictures.map((picture) => (
-          <PictureOfPack key={picture.id} picture={picture} editing={editing} roomId={roomId} />
+          <PictureOfPack key={picture.id} picture={picture} editing={editing} />
         ))}
       </Section>
       {editable && staying.length + Object.keys(content.pack ?? {}).length > 0 && (

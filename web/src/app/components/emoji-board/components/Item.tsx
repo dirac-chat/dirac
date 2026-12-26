@@ -31,7 +31,6 @@ type PackPictureProps = {
 export function PackPicture({ mxc, info, alt, size, alone = false }: PackPictureProps) {
   return (
     <PackMedia
-      asked
       interactive={alone}
       mxc={mxc}
       info={info}

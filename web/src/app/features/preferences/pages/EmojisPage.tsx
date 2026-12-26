@@ -83,11 +83,7 @@ function RoomPackRow({
   return (
     <Row
       before={
-        content ? (
-          <PackFace image={face ? { url: face } : pictures[0]?.image} roomId={roomId} />
-        ) : (
-          <PackFace />
-        )
+        content ? <PackFace image={face ? { url: face } : pictures[0]?.image} /> : <PackFace />
       }
       title={title}
       note={note}
@@ -99,7 +95,7 @@ function RoomPackRow({
               <>
                 <div className={css.Strip}>
                   {pictures.map(({ id, name, image }) => (
-                    <PackFace key={id} image={image} name={name} roomId={roomId} />
+                    <PackFace key={id} image={image} name={name} />
                   ))}
                 </div>
                 <Act

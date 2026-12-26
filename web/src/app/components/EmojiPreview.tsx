@@ -6,19 +6,16 @@ import * as css from './EmojiPreview.css';
 type EmojiPreviewProps = {
   emoji: string;
   shortcode?: string;
-  roomId?: string;
 };
 
-export function EmojiPreview({ emoji, shortcode, roomId }: EmojiPreviewProps) {
+export function EmojiPreview({ emoji, shortcode }: EmojiPreviewProps) {
   return (
     <Box className={css.Preview} direction="Column" alignItems="Center" gap="300">
       <Box className={css.ImageSlot} alignItems="Center" justifyContent="Center" aria-hidden>
         {emoji.startsWith('mxc://') ? (
           <PackMedia
-            asked
             key={emoji}
             mxc={emoji}
-            roomId={roomId}
             size={160}
             style={{ width: '100%', height: '100%' }}
             className={css.Image}

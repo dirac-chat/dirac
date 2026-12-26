@@ -28,17 +28,12 @@ export const mayShowBanner = (person: {
   membership: Membership | undefined;
   blocked: boolean;
   mediaHidden: boolean;
-  /** Whether pictures load by themselves in the room. */
-  picturesLoad: boolean;
   /** Whether the account's homeserver has fields for one. */
   serverHasFields: boolean;
 }): boolean =>
   person.serverHasFields &&
   (person.own ||
-    (!person.blocked &&
-      !person.mediaHidden &&
-      person.picturesLoad &&
-      SHOWS_PICTURES.includes(person.membership)));
+    (!person.blocked && !person.mediaHidden && SHOWS_PICTURES.includes(person.membership)));
 
 /** Whether the first has more power than the second; creators have all of it, `Infinity`. */
 export const outranks = (own: number, theirs: number): boolean => own > theirs;

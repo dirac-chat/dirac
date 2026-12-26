@@ -30,11 +30,7 @@ import { getExploreServerPath, getHomeNewChatPath, withSearchParam } from '../..
 import { getMatrixToUser } from '../../plugins/matrix-to';
 import { loggedInAccounts } from '../../state/backend';
 import { hiddenUserMediaKey } from '../../state/hiddenMedia';
-import {
-  useIsMediaHidden,
-  useRoomMediaAutoLoad,
-  useSetMediaHidden,
-} from '../../state/hooks/hiddenMedia';
+import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import { nameInitials } from '../../utils/common';
 import { openExternalUrl } from '../../utils/desktop';
 import { copyToClipboard, selectFile } from '../../utils/dom';
@@ -193,7 +189,6 @@ export function PersonCard({
 
   // --- Who it is. The profile is asked for only where something of it shows:
   // the banner, or the name and picture of someone the room does not know.
-  const picturesLoad = useRoomMediaAutoLoad(roomId);
   const capabilities = useAccountCapabilities();
   const serverHasFields = hasProfileFields(capabilities);
   const bannerAllowed = mayShowBanner({
@@ -201,7 +196,6 @@ export function PersonCard({
     membership: member?.membership,
     blocked,
     mediaHidden,
-    picturesLoad,
     serverHasFields,
   });
   const unknown = !member && details !== undefined;

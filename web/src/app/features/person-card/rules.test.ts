@@ -35,7 +35,6 @@ test('a banner shows for those in the room, unless something hides it', () => {
     membership: 'joined' as const,
     blocked: false,
     mediaHidden: false,
-    picturesLoad: true,
     serverHasFields: true,
   };
   assert.equal(mayShowBanner(shown), true);
@@ -46,10 +45,9 @@ test('a banner shows for those in the room, unless something hides it', () => {
   assert.equal(mayShowBanner({ ...shown, membership: undefined }), false);
   assert.equal(mayShowBanner({ ...shown, blocked: true }), false);
   assert.equal(mayShowBanner({ ...shown, mediaHidden: true }), false);
-  assert.equal(mayShowBanner({ ...shown, picturesLoad: false }), false);
   assert.equal(mayShowBanner({ ...shown, serverHasFields: false }), false);
   const own = { ...shown, own: true };
-  assert.equal(mayShowBanner({ ...own, picturesLoad: false }), true, "one's own always");
+  assert.equal(mayShowBanner({ ...own, membership: 'left' }), true, "one's own always");
   assert.equal(mayShowBanner({ ...own, serverHasFields: false }), false);
 });
 

@@ -95,7 +95,7 @@ const api = {
     shown += 1;
     mount(
       <div key={shown} data-testid="view">
-        <PackMedia mxc={mxc} alt="wave" size={64} asked />
+        <PackMedia mxc={mxc} alt="wave" size={64} />
       </div>
     );
   },
