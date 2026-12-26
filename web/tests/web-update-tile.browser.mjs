@@ -624,7 +624,9 @@ try {
     await opened.goto(base);
     await opened
       .getByTestId('backend-start-wait')
-      .getByText(/when the other tab finishes sending messages and files/)
+      .getByText(
+        /This tab will finish loading when the other tab finishes sending messages and files/
+      )
       .waitFor(PATIENCE);
     await shot(opened, `desktop-${scheme}-8-newer-tab-waits-for-upload`);
     // The older tab moves while its user writes, and has something in hand
