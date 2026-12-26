@@ -1350,6 +1350,11 @@ const run = async (page) => {
     await pickThreadReply(opener, root);
     // eslint-disable-next-line no-await-in-loop
     await sendAndOpen(send, roomId, root);
+    // The new thread shows what it starts with, and what was sent into it.
+    // eslint-disable-next-line no-await-in-loop
+    await timeline.locator(`[data-message-id="${root}"]`).waitFor(PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await eventually(async () => (await timeline.locator('[data-message-id]').count()) === 2);
   }
   await openMain();
   done.threadReplyOpensOnce = true;
