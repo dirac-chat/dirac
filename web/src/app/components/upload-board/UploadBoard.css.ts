@@ -28,13 +28,17 @@ export const UploadBoardContainer = style([
 // changes there.
 const UPLOAD_BOARD_FLOOR_PX = 450;
 const UPLOAD_BOARD_TIMELINE_SHARE = 0.6;
+const UPLOAD_BOARD_WANTED = `max(${toRem(
+  UPLOAD_BOARD_FLOOR_PX
+)}, calc(var(--room-timeline-height, 0px) * ${UPLOAD_BOARD_TIMELINE_SHARE}))`;
+// Above a keyboard, or above the cards of messages that wait, there can be less
+// room than the floor: then it ends with the timeline, and what is in it scrolls.
+const UPLOAD_BOARD_ROOM = `max(${toRem(160)}, var(--room-timeline-height, 100vh))`;
 
 export const UploadBoard = style({
   maxWidth: toRem(400),
   width: '100%',
-  maxHeight: `max(${toRem(
-    UPLOAD_BOARD_FLOOR_PX
-  )}, calc(var(--room-timeline-height, 0px) * ${UPLOAD_BOARD_TIMELINE_SHARE}))`,
+  maxHeight: `min(${UPLOAD_BOARD_WANTED}, ${UPLOAD_BOARD_ROOM})`,
   height: '100%',
   backgroundColor: color.Surface.Container,
   color: color.Surface.OnContainer,
