@@ -252,6 +252,37 @@ await mainViewSuite((check) => {
     }
   }
 
+  for (const phone of [false, true]) {
+    const where = phone ? ' on a phone' : '';
+    const name = `Back after the room's row was pressed in a thread${where}`;
+    check(name, { at, phone }, async (view) => {
+      const { page } = view;
+      const press = () => WAYS_OUT["from the room's row"](view, phone);
+      await view.message(PIER).waitFor();
+      await view.world('push', HARBOR, ebb);
+      if (phone) await view.button('Back').tap();
+      await thread(view, '$tides').getByRole('button').click();
+      await view.message('And the ebb?').waitFor();
+      await press();
+      await header(view).waitFor({ state: 'detached' });
+      await view.sees(view.message(PIER));
+      // The room that is open already is no step of its own.
+      const steps = () => page.evaluate(() => window.history.length);
+      const before = await steps();
+      await press();
+      assert.equal(await steps(), before);
+      await page.goBack();
+      if (phone) {
+        // The room took the thread's place: before it is the room again.
+        await view.sees(view.message(PIER));
+        assert.equal(await header(view).count(), 0);
+      } else {
+        await view.message('And the ebb?').waitFor();
+        await header(view).waitFor();
+      }
+    });
+  }
+
   check('Back leads from a thread to where one was', { at }, async (view) => {
     const { page } = view;
     await withThreads(view);
