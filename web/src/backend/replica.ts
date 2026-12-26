@@ -2,6 +2,7 @@
 import { BackendClient, BackendError, StreamName } from './client';
 import { KeyedOp, ListOp, STREAMS, Streams } from './protocol.gen';
 import { keepAccounts } from './keptAccounts';
+import { keepCount } from './keptCount';
 import { keepDeviceTrust, keepSessionTrust } from './keptTrust';
 import { diagnostics, pseudonym } from '../app/utils/diagnostics';
 
@@ -645,7 +646,7 @@ export class Replica {
         const keyed = new KeyedStore(key, stream, params, account, meta.key, signIn);
         if (stream === 'accounts') {
           keyed.keep = keepAccounts((slot) => this.client.startsAnew(slot)) as typeof keyed.keep;
-        }
+        } else if (stream === 'rooms') keyed.keep = keepCount as typeof keyed.keep;
         store = keyed;
       } else store = new ListStore(key, stream, params, account, signIn);
       this.stores.set(key, store);

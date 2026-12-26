@@ -19,10 +19,14 @@ const setup = (state: DocumentVisibilityState, listed: AccountSummary[]) => {
     stage: () => Promise.reject(new Error('no files here')),
   };
   const listeners: (() => void)[] = [];
+  const ofWindow = new Map<string, () => void>();
   const page = {
     visibilityState: state,
     addEventListener: (type: string, listener: () => void) => {
       if (type === 'visibilitychange') listeners.push(listener);
+    },
+    defaultView: {
+      addEventListener: (type: string, listener: () => void) => ofWindow.set(type, listener),
     },
   };
   let now = listed;
@@ -43,6 +47,8 @@ const setup = (state: DocumentVisibilityState, listed: AccountSummary[]) => {
       page.visibilityState = next;
       listeners.forEach((tell) => tell());
     },
+    /** The window closes or reloads (`pagehide`), or is back (`pageshow`). */
+    tell: (type: string) => ofWindow.get(type)?.(),
     list: (next: AccountSummary[]) => {
       now = next;
       changed();
@@ -86,4 +92,13 @@ test('a window that starts hidden is not seen, and a later sign-in is told anew'
   assert.deepEqual(open(), [`inView ${ANN} s3`]);
   list([]);
   assert.deepEqual(open(), []);
+});
+
+test('a window that closes is out of view, whatever its visibility says', () => {
+  const { tell, open } = setup('visible', [summary(ANN, 'ready', 'a')]);
+  assert.equal(open().length, 1);
+  tell('pagehide');
+  assert.deepEqual(open(), []);
+  tell('pageshow');
+  assert.equal(open().length, 1);
 });

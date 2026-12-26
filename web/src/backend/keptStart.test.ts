@@ -14,7 +14,13 @@ type Glue = {
   kvRemove(key: string): Promise<void>;
   deleteDatabases(base: string, keep: string[], only: boolean): Promise<void>;
   deletesSettled(): Promise<void>;
-  firstScreenWrite(location: string, anew: boolean, head: string, rooms: Rows): Promise<void>;
+  firstScreenWrite(
+    location: string,
+    anew: boolean,
+    stay: string[],
+    head: string | null,
+    rooms: Rows
+  ): Promise<void>;
 };
 let glue: Glue;
 before(async () => {
@@ -55,7 +61,7 @@ const keep = (
   location = AT,
   made = head(),
   rooms = [row('!a:example.org'), row('!b:example.org')]
-) => glue.firstScreenWrite(location, true, made, rooms);
+) => glue.firstScreenWrite(location, true, [], made, rooms);
 const databases = async () => (await indexedDB.databases()).map(({ name }) => name);
 
 beforeEach(async () => {
@@ -74,7 +80,7 @@ beforeEach(async () => {
 test('the list of the account that opens is read as it was written', async () => {
   await registry([entry({ label: 'Work', attempt: 's1' })]);
   await keep();
-  await glue.firstScreenWrite(AT, false, head(), [
+  await glue.firstScreenWrite(AT, false, [], head(), [
     ['!b:example.org', null],
     row('!c:example.org', 'Quay "7"'),
   ]);
@@ -129,16 +135,28 @@ test('nothing is read of an account whose list may not be shown', async () => {
   assert.ok(!(await databases()).some((name) => name?.includes('first-screen')));
 });
 
+test('a record made anew keeps the rows it is told to, and no other', async () => {
+  await registry([entry()]);
+  await keep(AT, head(), [row('!a:example.org'), row('!b:example.org'), row('!c:example.org')]);
+  await glue.firstScreenWrite(AT, true, ['!b:example.org'], null, [row('!d:example.org')]);
+  const start = await readKeptStart();
+  assert.deepEqual(start?.kept[0].rooms.map(({ roomId }) => roomId).sort(), [
+    '!b:example.org',
+    '!d:example.org',
+  ]);
+  await glue.deleteDatabases(AT, [], true);
+});
+
 test('a deletion takes a record with it that is just being made', async () => {
   // Nothing of it is there yet, and nobody waits for the write.
-  const write = glue.firstScreenWrite(AT, true, head(), [['!a:example.org', '{}']]);
+  const write = glue.firstScreenWrite(AT, true, [], head(), [['!a:example.org', '{}']]);
   await glue.deleteDatabases(AT, [], true);
   await write;
   assert.ok(!(await databases()).some((name) => name?.includes('first-screen')));
 
   // The worker's lock is let go only once such a write is through.
   let through = false;
-  glue.firstScreenWrite(AT, true, head(), []).then(() => {
+  glue.firstScreenWrite(AT, true, [], head(), []).then(() => {
     through = true;
   });
   await glue.deletesSettled();

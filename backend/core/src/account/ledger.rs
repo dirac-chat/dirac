@@ -4285,6 +4285,8 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
         dot: !shown.muted && (activity || marked_unread),
         activity,
         provisional: counting.provisional,
+        // Only a joined room is counted.
+        uncounted: counting.pending && room.state() == RoomState::Joined,
         told: (counting.told > 0).then_some(counting.told),
     }
 }

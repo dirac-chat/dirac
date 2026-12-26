@@ -110,6 +110,8 @@ const SUITES = {
   'kept-acts': {},
   search: {},
   'kept-lists': {},
+  'kept-rows': {},
+  'kept-start': {},
   'time-zone': {},
   'switch-no-flash': {},
   devtools: {},

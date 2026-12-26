@@ -255,12 +255,12 @@ export function firstScreenName(location) {
   return `${location}::first-screen`;
 }
 
-// Writes `head` and the rows of `rooms` (`[roomId, row]`, null for one that
+// Writes `head`, where there is one, and the rows of `rooms` (`[roomId, row]`, null for one that
 // went) in one transaction: all of it, or nothing. With `anew`, no row written
-// before stays. A page that reads meanwhile has the state before or after.
-export async function firstScreenWrite(location, anew, head, rooms) {
+// before stays but those of the rooms in `stay`. A page that reads meanwhile has the state before or after.
+export async function firstScreenWrite(location, anew, stay, head, rooms) {
   const name = firstScreenName(location);
-  const write = writeFirstScreen(name, anew, head, rooms);
+  const write = writeFirstScreen(name, anew, stay, head, rooms);
   beingWritten.set(write, name);
   try {
     await write;
@@ -269,7 +269,7 @@ export async function firstScreenWrite(location, anew, head, rooms) {
   }
 }
 
-async function writeFirstScreen(name, anew, head, rooms) {
+async function writeFirstScreen(name, anew, stay, head, rooms) {
   const database = await new Promise((resolve, reject) => {
     const request = indexedDB.open(name, 1);
     request.onupgradeneeded = () => {
@@ -291,12 +291,19 @@ async function writeFirstScreen(name, anew, head, rooms) {
       transaction.onabort = () =>
         reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
       const rows = transaction.objectStore(FIRST_SCREEN_ROOMS);
-      if (anew) rows.clear();
+      if (anew) {
+        const now = new Set([...stay, ...rooms.map(([roomId]) => roomId)]);
+        const before = rows.getAllKeys();
+        before.onsuccess = () =>
+          before.result.forEach((roomId) => {
+            if (!now.has(roomId)) rows.delete(roomId);
+          });
+      }
       rooms.forEach(([roomId, row]) => {
         if (row === null) rows.delete(roomId);
         else rows.put(row, roomId);
       });
-      transaction.objectStore(FIRST_SCREEN_HEAD).put(head, FIRST_SCREEN_HEAD);
+      if (head) transaction.objectStore(FIRST_SCREEN_HEAD).put(head, FIRST_SCREEN_HEAD);
     });
   } finally {
     database.close();
