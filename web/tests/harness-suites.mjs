@@ -103,6 +103,7 @@ const SUITES = {
   'shell-accounts': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
   // Builds the worker it looks at, and serves it on a page of its own.
   'service-worker': { prefix: 'MAIN_VIEW', html: [] },
+  'composer-box': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-drafts': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-files': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-looks': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

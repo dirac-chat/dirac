@@ -27,13 +27,20 @@ const signInOfKey = (key: string): string | undefined => {
   return Array.isArray(parts) && typeof parts[2] === 'string' ? parts[2] : undefined;
 };
 
-export const shareText = (account: string, roomId: string, text: string) =>
+/** The account's sign-in, as any message box it had open tells it. */
+const signInOf = (account: string): string | undefined =>
+  [...roomIdToUploadItemsAtomFamily.getParams()]
+    .filter((key) => key.startsWith(`${JSON.stringify(account)} `))
+    .map(signInOfKey)
+    .find((signIn) => signIn !== undefined);
+
+export const shareText = (account: string, roomId: string, text: string, files: File[] = []) =>
   stageShareToRoom(
     getDefaultStore(),
     account,
     roomId,
-    { files: [], text },
-    signInOfKey(composerDraftKey(account, roomId))
+    { files, text },
+    signInOfKey(composerDraftKey(account, roomId)) ?? signInOf(account)
   );
 
 /** The smallest limit the settings keep, in bytes: 0.0001 MiB. */
