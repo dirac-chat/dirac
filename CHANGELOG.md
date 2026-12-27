@@ -16,6 +16,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When you open a message from a link, reply, search result, pin or mention, it now appears in the center of the screen and stays there as the surrounding messages load.
 - After an update, the message you were reading no longer shifts up or down as earlier messages load.
 
+### Sending files
+
+- If you leave a room and come back while an attachment is still loading, pressing Enter no longer sends your text without the file. Dirac waits and sends them together.
+- Previews of large animations no longer turn into still images if you leave the room right after sending them.
+
 ## [v2.0.0-alpha.28] - 2026-12-26
 
 ### Pictures and custom emoji
