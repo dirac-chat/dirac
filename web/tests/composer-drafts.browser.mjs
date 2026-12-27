@@ -305,6 +305,23 @@ composerSuite((check) => {
     await composer.sent([TRAIL, 'For the trail'], [ATTIC, 'attic.txt']);
   });
 
+  check('and are waited for by who is back in it by then', {}, async (composer) => {
+    await composer.open('Attic');
+    await composer.write('With it');
+    await composer.holdReading();
+    await composer.attach(words('attic.txt'));
+    await composer.open('Trail Notes');
+    await composer.open('Attic');
+    await composer.holds('With it');
+    await composer.send();
+    await composer.page.waitForTimeout(300);
+    assert.deepEqual(await composer.went(), []);
+    await composer.letRead();
+    await composer.sent([ATTIC, 'attic.txt']);
+    assert.equal((await composer.file(0)).content.body, 'With it');
+    await composer.holds('');
+  });
+
   check(
     'a picture is compressed on while its room is left',
     COMPRESSING,
