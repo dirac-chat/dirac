@@ -510,7 +510,7 @@ async fn only_a_signed_in_page_of_the_server_gets_in() {
     for path in [
         "/_dirac/session",
         "/_dirac/media/%40a%3Ab/download/b/c",
-        "/assets/index.js",
+        "/static/index.js",
     ] {
         let refused = client.get(running.url(path)).send().await.unwrap();
         assert_eq!(refused.status(), 401, "{path}");

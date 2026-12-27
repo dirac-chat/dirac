@@ -140,6 +140,7 @@ const SUITES = {
   'worker-gone': {},
   'held-message': {},
   'first-paint': { serve: 'dist' },
+  'start-again': { serve: 'dist' },
   frames: { serve: 'dist' },
   openers: { serve: 'dist' },
 };

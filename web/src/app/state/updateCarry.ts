@@ -13,24 +13,31 @@ import { getDefaultStore } from 'jotai';
 import { invoke } from '@tauri-apps/api/core';
 import type { Descendant } from 'slate';
 import {
-  filesBeingReadAtomFamily,
   roomIdToEditDraftsAtomFamily,
   roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
+  signInOfDraft,
   type IEditDraft,
   type IReplyDraft,
 } from './room/roomInputDrafts';
 import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
 import { callEmbedAtom } from './callEmbed';
+import { signInEndedOnDevice } from './signIns';
 import { mobileNavOpenAtom } from './mobileNav';
 
 const CARRY_KEY = 'dirac.updateCarry';
 const FILES_DB = 'dirac-update-carry';
 const FILES_STORE = 'files';
-/** A carry older than this belongs to some other load, not the one just started. */
-const CARRY_LIFETIME_MS = 60_000;
+/**
+ * A carry older than this belongs to some other load, not the one just
+ * started: that may come after several others that failed, and their pauses
+ * (`index.html`).
+ */
+const CARRY_LIFETIME_MS = 5 * 60_000;
+/** For how long after it is put back a carry says where a view was. */
+const VIEWS_LIFETIME_MS = 60_000;
 /** After this long waiting for messages being sent, the tile says what it waits for. */
 const SENDS_NOTICE_MS = 1_000;
 
@@ -113,9 +120,9 @@ export function collectCarry(store: Store, now = Date.now()): Carry {
 }
 
 let carriedPositions: CarriedPosition[] = [];
-let carriedAt = 0;
+let restoredAt = 0;
 let carriedNavOpen = false;
-const fresh = () => Date.now() - carriedAt < CARRY_LIFETIME_MS;
+const fresh = () => Date.now() - restoredAt < VIEWS_LIFETIME_MS;
 
 /** Puts a carry's drafts and edits back, for views that mount after it, and keeps its positions for theirs. */
 export function restoreCarry(store: Store, carry: Carry, now = Date.now()): number {
@@ -131,7 +138,7 @@ export function restoreCarry(store: Store, carry: Carry, now = Date.now()): numb
       store.set(roomIdToReplyDraftAtomFamily(key), reply);
     }
   });
-  carriedAt = carry.at;
+  restoredAt = now;
   (Array.isArray(carry.edits) ? carry.edits : []).forEach(({ key, edit }) => {
     if (typeof key !== 'string' || !Array.isArray(edit?.text)) return;
     // The page may have written it down as well when it went.
@@ -175,7 +182,8 @@ export function takeCarriedPosition(
   return fresh() && typeof position.top === 'number' ? position.top : undefined;
 }
 
-type CarriedFile = { key: string; file: File; spoiler: boolean };
+/** `handed`: given to a draft whose composer had not taken it in yet (a share). */
+type CarriedFile = { key: string; file: File; spoiler: boolean; handed?: boolean };
 
 const openFiles = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
@@ -185,11 +193,24 @@ const openFiles = (): Promise<IDBDatabase> =>
     request.onerror = () => reject(request.error);
   });
 
+/** How long a reload waits for a storage that does not answer. */
+const FILES_ANSWER_MS = 5_000;
+const inTime = <T>(answer: Promise<T>): Promise<T> => {
+  let limit: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    answer,
+    new Promise<never>((_, reject) => {
+      limit = setTimeout(() => reject(new Error('the storage does not answer')), FILES_ANSWER_MS);
+    }),
+  ]).finally(() => clearTimeout(limit));
+};
+
 const filesTransaction = async <T>(
   mode: IDBTransactionMode,
-  run: (store: IDBObjectStore) => IDBRequest<T>
+  run: (store: IDBObjectStore) => IDBRequest<T>,
+  open = openFiles
 ): Promise<T> => {
-  const db = await openFiles();
+  const db = await open();
   try {
     return await new Promise<T>((resolve, reject) => {
       const transaction = db.transaction(FILES_STORE, mode);
@@ -203,8 +224,8 @@ const filesTransaction = async <T>(
   }
 };
 
-/** Files attached to messages not yet sent, by draft, also those a message box has yet to take in. */
-export function collectFiles(store: Store): CarriedFile[] {
+/** Files attached to messages not yet sent, or waiting for their composer, by draft. */
+function collectFiles(store: Store): CarriedFile[] {
   const files: CarriedFile[] = [];
   Array.from(roomIdToUploadItemsAtomFamily.getParams()).forEach((key) => {
     store.get(roomIdToUploadItemsAtomFamily(key)).forEach((item) => {
@@ -212,18 +233,16 @@ export function collectFiles(store: Store): CarriedFile[] {
       if (file instanceof File) files.push({ key, file, spoiler: item.metadata.markedAsSpoiler });
     });
   });
-  Array.from(filesBeingReadAtomFamily.getParams()).forEach((key) => {
-    store.get(filesBeingReadAtomFamily(key)).forEach(({ file, spoiler }) => {
-      files.push({ key, file, spoiler });
-    });
-  });
   Array.from(roomIdToHandedFilesAtomFamily.getParams()).forEach((key) => {
     store.get(roomIdToHandedFilesAtomFamily(key)).forEach((file) => {
-      files.push({ key, file, spoiler: false });
+      files.push({ key, file, spoiler: false, handed: true });
     });
   });
   return files;
 }
+
+/** Nothing is kept of a sign-in that ended. */
+const notEnded = ({ key }: CarriedFile) => !signInEndedOnDevice(signInOfDraft(key));
 
 let carriedFiles: Promise<CarriedFile[]> = Promise.resolve([]);
 
@@ -261,6 +280,14 @@ const dropStaleFiles = async () => {
   });
 };
 
+/** Files that waited for their composer wait for it again. What is left was attached. */
+const giveHandedBack = (store: Store, files: CarriedFile[]): CarriedFile[] => {
+  files.forEach(({ key, file, handed }) => {
+    if (handed) store.set(roomIdToHandedFilesAtomFamily(key), (before) => [...before, file]);
+  });
+  return files.filter(({ handed }) => !handed);
+};
+
 /** Called once before the app mounts. */
 export function restoreCarriedOver() {
   let raw: string | null = null;
@@ -288,7 +315,10 @@ export function restoreCarriedOver() {
     request.onsuccess = () => store.delete(filesKey);
     return request;
   })
-    .then((files) => (Array.isArray(files) ? files : []))
+    .then((files) => {
+      const kept = Array.isArray(files) ? files.filter(notEnded) : [];
+      return giveHandedBack(getDefaultStore(), kept);
+    })
     .catch(() => []);
 }
 
@@ -355,23 +385,32 @@ export async function carryOverAndReload(restart = false) {
   setStage('reloading');
   await (restart ? waitForSendsAMoment() : waitForSends());
   const store = getDefaultStore();
-  const carry = collectCarry(store);
-  const files = collectFiles(store);
-  if (files.length) {
-    try {
-      const filesKey = `${carry.at}-${Math.random().toString(36).slice(2)}`;
-      await filesTransaction('readwrite', (db) => db.put(files, filesKey));
-      carry.files = filesKey;
-    } catch {
-      // Without IndexedDB the files cannot be kept; the composer says so
-      // nowhere after a reload, so the user is asked first.
-      // eslint-disable-next-line no-alert
-      if (!window.confirm('The attached files cannot be kept across the update. Reload anyway?')) {
-        setStage(false);
-        return;
-      }
+  let filesKey: string | undefined;
+  try {
+    // Of the update before, those whose room was not opened since. They may
+    // still be on their way back.
+    const left = await inTime(carriedFiles);
+    const files = [...left, ...collectFiles(store)].filter(notEnded);
+    if (files.length) {
+      const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      await filesTransaction(
+        'readwrite',
+        (db) => db.put(files, key),
+        () => inTime(openFiles())
+      );
+      filesKey = key;
+    }
+  } catch {
+    // Without IndexedDB the files cannot be kept; the composer says so
+    // nowhere after a reload, so the user is asked first.
+    // eslint-disable-next-line no-alert
+    if (!window.confirm('The attached files cannot be kept across the update. Reload anyway?')) {
+      setStage(false);
+      return;
     }
   }
+  // Last, with what was written during the waits.
+  const carry: Carry = { ...collectCarry(store), files: filesKey };
   try {
     window.sessionStorage.setItem(CARRY_KEY, JSON.stringify(carry));
   } catch {

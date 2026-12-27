@@ -6,7 +6,7 @@ dirac.domain.tld {
   # of this file that comes with the client when you update it.
   @client not path /public/element-call /public/element-call/*
   header @client {
-    Content-Security-Policy "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak=' 'sha256-VB8Mmbg37ze3ynceLyFzMc5PT7nPi8duHjcLjvtZOnI=' 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU=' 'sha256-g1L26j8c/vbN5VrILKhV49k76Fkon5ZfmBUE3YodTZI='; worker-src 'self' blob:; frame-src 'self' https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'"
+    Content-Security-Policy "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak=' 'sha256-XdTnZzIh6x1YXDJwjZtpYs0vZkAZCgTmxYaZOB6agMM=' 'sha256-VB8Mmbg37ze3ynceLyFzMc5PT7nPi8duHjcLjvtZOnI=' 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU=' 'sha256-g1L26j8c/vbN5VrILKhV49k76Fkon5ZfmBUE3YodTZI='; worker-src 'self' blob:; frame-src 'self' https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'"
     X-Frame-Options "DENY"
   }
   @call path /public/element-call /public/element-call/*
@@ -24,7 +24,7 @@ dirac.domain.tld {
   # Every address without a file is one of the client's own, but for the files
   # of another version, which are not there.
   @pages {
-    not path /assets/* /public/*
+    not path /static/* /assets/* /public/*
     not file {path}
   }
   rewrite @pages /index.html

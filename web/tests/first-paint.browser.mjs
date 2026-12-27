@@ -129,7 +129,13 @@ const open = async ({ os, settings = undefined, holdApp = false, stripBootstrap 
       },
     })
   );
-  if (holdApp) await context.route(/\/assets\/.*\.(js|wasm)$/, (route) => route.abort());
+  if (holdApp) {
+    await context.route(/\/static\/.*\.(js|wasm)$/, (route) => route.abort());
+    // Without it the page does not load itself again for the scripts it lost.
+    await context.addInitScript(() => {
+      Object.defineProperty(window, 'sessionStorage', { value: null });
+    });
+  }
   if (stripBootstrap) {
     await context.route(
       (url) => url.origin === app && !/\.\w+$/.test(url.pathname),

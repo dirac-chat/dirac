@@ -14,19 +14,14 @@ import './index.css';
 import './colors.css';
 import { inQuestionWindow } from './app/host/ways';
 import { installPageStorage } from './backend/pageStorage';
-import { appLoaded, nextReload } from './bootReload';
 import { showStartWaitNotice } from './startWaitNotice';
 
-const waited = showStartWaitNotice();
+/** What index.html loads the page again with, where its host lets that script run. */
+const { diracStart } = window as Window & {
+  diracStart?: { again: () => boolean; loaded: () => void };
+};
 
-/**
- * Whether the user goes elsewhere: Firefox and Safari then end what the page
- * still loads, which is no loss, and a load now would pull them back.
- */
-let leaving = false;
-window.addEventListener('beforeunload', () => {
-  leaving = true;
-});
+const waited = showStartWaitNotice();
 
 /**
  * In the app, what the page kept across a restart it asked for
@@ -65,16 +60,11 @@ const QUESTION_WAITS_MS = 1_500;
   })
   .finally(waited)
   .then(() => (questionWindow ? import('./questionWindow') : import('./index')))
-  .then(appLoaded)
+  .then(() => diracStart?.loaded())
   .catch((error: unknown) => {
     // The app's module did not load: the dev server bundled dependencies
     // again, a new deployment replaced it while the page loaded, or the
     // network went meanwhile. A load of the page gets the current one, and
     // some more with pauses follow where that fails too.
-    if (leaving) return;
-    const pause = nextReload();
-    if (pause === undefined) throw error;
-    setTimeout(() => {
-      if (!leaving) window.location.reload();
-    }, pause);
+    if (!diracStart?.again()) throw error;
   });

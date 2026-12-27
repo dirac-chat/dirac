@@ -2,6 +2,7 @@ import React, { RefObject, useEffect, useRef, useState } from 'react';
 import { color } from 'folds';
 import { PasswordInput } from '../../components/password-input';
 import { Field, fieldId, goTo } from './formParts';
+import * as css from './styles.css';
 
 /** How long the typing rests before two passwords that differ are marked. */
 const TYPING_RESTS_MS = 500;
@@ -69,6 +70,7 @@ export function NewPasswordFields({ fields, label, disabled, problem }: NewPassw
         <PasswordInput
           {...shared}
           ref={fields.password}
+          className={css.FieldBox}
           id={fieldId('passwordInput')}
           name="passwordInput"
         />
@@ -81,6 +83,7 @@ export function NewPasswordFields({ fields, label, disabled, problem }: NewPassw
         <PasswordInput
           {...shared}
           ref={fields.confirm}
+          className={css.FieldBox}
           id={fieldId('confirmPasswordInput')}
           name="confirmPasswordInput"
           // Its fill is a tint of its text.

@@ -34,6 +34,10 @@ if (process.env.MAIN_VIEW_TEST_BROWSER !== 'webkit') {
   SCREENS.push([', on an iPad', IPAD]);
   TRACKPADS.push([', on an iPad with a trackpad', IPAD_WITH_TRACKPAD]);
 }
+/** Goes further down, also at the moment the live timeline takes over, when no view is there to point at. */
+const scrollDown = (view) =>
+  view.page.evaluate(() => document.querySelector('[data-testid="timeline"]')?.scrollBy(0, 600));
+
 /** Turns the wheel towards a note of the long room until it is in sight. */
 const goToNote = (view, number) =>
   eventually(async () => {
@@ -56,6 +60,35 @@ const goToOlder = (view) =>
       return older.getBoundingClientRect().bottom > top + 20;
     });
   }, true);
+/** Notes every place the words of a message are seen at, from its first frame on. */
+const watchPlaces = (view, eventId) =>
+  view.page.evaluate((id) => {
+    /** @type {number[]} */
+    const places = [];
+    /** @type {any} */ (window).places = places;
+    const look = () => {
+      const row = document.querySelector(`[data-testid="timeline"] [data-message-id="${id}"]`);
+      const walker = row && document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      while (walker?.nextNode()) {
+        if (/ note \d+$/.test(walker.currentNode.nodeValue)) {
+          const words = document.createRange();
+          words.selectNode(walker.currentNode);
+          const box = words.getBoundingClientRect();
+          const frame = row.closest('[data-testid="timeline"]').getBoundingClientRect();
+          const off = Math.round((box.top + box.bottom) / 2 - (frame.top + frame.bottom) / 2);
+          if (places.at(-1) !== off) places.push(off);
+        }
+      }
+      requestAnimationFrame(look);
+    };
+    look();
+  }, eventId);
+const stoodInTheMiddle = async (view) => {
+  const places = await view.page.evaluate(() => /** @type {any} */ (window).places);
+  assert.equal(places.length, 1, `it stood ${places} px from the middle`);
+  // They have the sender's name above them.
+  assert.ok(Math.abs(places[0]) <= 20, `${places[0]} px from the middle`);
+};
 const live = (roomId) => ({ roomId, focus: { t: 'live' }, showHidden: false });
 
 await mainViewSuite((check) => {
@@ -328,6 +361,366 @@ await mainViewSuite((check) => {
         await view.button('Jump to Latest').click();
         await view.sees(view.message('Trail note 260'));
         assert.ok(!decodeURIComponent(page.url()).includes('$note-40'), 'the address follows');
+      }
+    );
+
+    // This device may have the message alone, or with few of those around it:
+    // it shows at once, and the homeserver's answer brings the others later.
+    // Also near the room's start, where there are not enough above it.
+    for (const { has, known, number } of [
+      { has: 'alone', known: 0, number: 100 },
+      { has: 'with its neighbors', known: 2, number: 100 },
+      { has: 'alone, near the start of the room', known: 0, number: 2 },
+    ])
+      check(
+        `a linked message that is here ${has} shows in the middle, and stays there${on}`,
+        { screen },
+        async (view) => {
+          await view.row('Trail Notes').waitFor();
+          await view.world('hold', 'timeline.paginate');
+          await view.world('knowsAround', known);
+          await watchPlaces(view, `$note-${number}`);
+          await view.page.evaluate((hash) => {
+            window.location.hash = hash;
+          }, `/home/${TRAIL}/$note-${number}`);
+          await view.sees(view.message(`Trail note ${number}`), 'the linked message');
+          await view.settled('Trail note');
+          await view.world('bringAround', TRAIL);
+          await view.message(`Trail note ${number + 12}`).waitFor({ state: 'attached' });
+          await view.settled('Trail note');
+          await view.world('release', 'timeline.paginate');
+          await view.settled('Trail note');
+          await view.page.waitForTimeout(1_200);
+          await stoodInTheMiddle(view);
+          // The room kept for them is gone with the next turn of the wheel.
+          await goToNote(view, number + 6);
+          const blank = await view.timeline.evaluate((scroll) =>
+            [...scroll.querySelectorAll('[data-room-above], [data-room-below]')].reduce(
+              (sum, element) => sum + element.getBoundingClientRect().height,
+              0
+            )
+          );
+          assert.equal(blank, 0);
+        }
+      );
+
+    // The live timeline takes over from the one around the message there. It has
+    // the newest message alone at first.
+    const late = (count) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `$late-${index + 1}`,
+        sender: '@ada:example.org',
+        text: `Late note ${index + 1}`,
+      }));
+    const openLinked = async (view, notes, number) => {
+      await view.row('Trail Notes').waitFor();
+      await view.world('history', TRAIL, notes, 1);
+      await view.world('hold', 'timeline.paginate');
+      await view.world('knowsAround', 0);
+      await watchPlaces(view, `$late-${number}`);
+      await view.page.evaluate((hash) => {
+        window.location.hash = hash;
+      }, `/home/${TRAIL}/$late-${number}`);
+      await view.sees(view.message(`Late note ${number}`), 'the linked message');
+      await view.world('bringAround', TRAIL);
+      await view.world('release', 'timeline.paginate');
+    };
+    const openNearNewest = async (view, notes, number) => {
+      await openLinked(view, notes, number);
+      await view.sees(view.message(`Late note ${notes.length}`), 'the newest message');
+    };
+    /** The live timeline is not kept any more once nothing has used it for 3 s. */
+    const openAwayFromNewest = async (view) => {
+      await openLinked(view, late(60), 40);
+      await view.sees(view.message('Late note 45'), 'a message below the linked one');
+      await view.page.waitForTimeout(3_500);
+    };
+    const isLive = (view) => view.timeline.evaluate((el) => el.hasAttribute('data-timeline-live'));
+    const fresh = { id: '$fresh', sender: '@bram:example.org', text: 'Fresh' };
+
+    const isRead = (view, eventId) =>
+      eventually(
+        async () => (await view.asked('timeline.markRead')).some(({ upTo }) => upTo === eventId),
+        true,
+        `${eventId} is read`
+      );
+    for (const { where, count, number } of [
+      { where: 'near the newest', count: 60, number: 57 },
+      { where: 'in a room of five messages', count: 5, number: 3 },
+    ])
+      check(
+        `a linked message ${where} stays where it is as the live timeline takes over${on}`,
+        { screen },
+        async (view) => {
+          await openNearNewest(view, late(count), number);
+          await eventually(() => isLive(view), true, 'the live timeline takes over');
+          await isRead(view, `$late-${count}`);
+          await view.world('push', TRAIL, fresh);
+          await view.sees(view.message('Fresh'), 'a message that arrives');
+          await isRead(view, '$fresh');
+          await view.world('remove', TRAIL, '$fresh');
+          await view.message('Fresh').waitFor({ state: 'detached' });
+          await view.page.waitForTimeout(1_000);
+          await stoodInTheMiddle(view);
+          // The user's own way to the end, which is followed again.
+          await view.button('Jump to Latest').click();
+          await view.button('Jump to Latest').waitFor({ state: 'detached' });
+          await view.world(
+            'push',
+            TRAIL,
+            ...late(30).map((note) => ({ ...note, id: `${note.id}b` }))
+          );
+          await view.sees(view.message('Late note 30').last(), 'the newest message');
+        }
+      );
+
+    check(
+      `a view made shorter below a linked message follows the room${on}`,
+      { screen },
+      async (view) => {
+        await openNearNewest(view, late(60), 57);
+        await eventually(() => isLive(view), true, 'the live timeline takes over');
+        const { width, height } = view.page.viewportSize();
+        // As a phone's keyboard does while one writes an answer.
+        await view.page.setViewportSize({ width, height: height - 320 });
+        await view.sees(view.message('Late note 60'), 'the newest message');
+        await view.world('push', TRAIL, ...late(4).map((note) => ({ ...note, id: `${note.id}b` })));
+        await view.sees(view.message('Late note 4').last(), 'the messages that arrive');
+        await view.button('Jump to Latest').waitFor({ state: 'detached' });
+      }
+    );
+
+    check(
+      `messages that come as the view gets shorter below a linked one are followed${on}`,
+      { screen },
+      async (view) => {
+        await openNearNewest(view, late(60), 57);
+        await eventually(() => isLive(view), true, 'the live timeline takes over');
+        const notes = late(4).map((note) => ({ ...note, id: `${note.id}b` }));
+        // Both before the page is told that the view is shorter.
+        await view.page.evaluate(
+          ({ roomId, added }) => {
+            const timeline = document.querySelector('[data-testid="timeline"]');
+            if (timeline instanceof HTMLElement) timeline.style.maxHeight = '350px';
+            /** @type {any} */ (window).world.push(roomId, ...added);
+          },
+          { roomId: TRAIL, added: notes }
+        );
+        await view.sees(view.message('Late note 4').last(), 'the messages that arrive');
+        await view.button('Jump to Latest').waitFor({ state: 'detached' });
+      }
+    );
+
+    check(
+      `messages below a linked one that were not seen are not passed as the view gets shorter${on}`,
+      { screen },
+      async (view) => {
+        await openNearNewest(view, late(60), 57);
+        await eventually(() => isLive(view), true, 'the live timeline takes over');
+        const notes = late(30).map((note) => ({ ...note, id: `${note.id}b` }));
+        await view.world('push', TRAIL, ...notes);
+        await view.message('Late note 30').last().waitFor({ state: 'attached' });
+        await view.page.waitForTimeout(300);
+        const { width, height } = view.page.viewportSize();
+        await view.page.setViewportSize({ width, height: height - 320 });
+        await view.page.waitForTimeout(500);
+        await view.sees(view.message('Late note 60'), 'the message that was the newest');
+        assert.equal(await view.inSight(view.message('Late note 30').last()), false);
+        await view.button('Jump to Latest').waitFor();
+      }
+    );
+
+    check(
+      `messages stay in view until the live timeline that takes over has its own${on}`,
+      { screen },
+      async (view) => {
+        await openAwayFromNewest(view);
+        // As on a slow phone: the live timeline is open, and its messages come late.
+        await view.world('holdTimelines', true);
+        await view.page.evaluate(() => {
+          const scope = /** @type {any} */ (window);
+          scope.least = Infinity;
+          const look = () => {
+            const area = document.querySelector('[data-testid="timeline-handoff"]')?.parentElement;
+            const view = area?.getBoundingClientRect();
+            const walker = area && document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
+            let shown = 0;
+            while (view && walker?.nextNode()) {
+              if (/^Late note \d+$/.test(walker.currentNode.nodeValue ?? '')) {
+                const words = document.createRange();
+                words.selectNode(walker.currentNode);
+                const box = words.getBoundingClientRect();
+                if (box.height && box.bottom > view.top && box.top < view.bottom) shown += 1;
+              }
+            }
+            scope.least = Math.min(scope.least, shown);
+            requestAnimationFrame(look);
+          };
+          look();
+        });
+        await eventually(async () => {
+          await scrollDown(view);
+          return isLive(view);
+        }, true);
+        await view.page.waitForTimeout(1_000);
+        await view.world('releaseTimelines');
+        await view.sees(view.message('Late note 60'), 'the newest message');
+        await view.page
+          .getByTestId('timeline-handoff')
+          .locator(':scope > *')
+          .waitFor({ state: 'detached' });
+        assert.ok((await view.page.evaluate(() => /** @type {any} */ (window).least)) > 5);
+      }
+    );
+
+    check(`a timeline that crashes after it took over says so${on}`, { screen }, async (view) => {
+      await openNearNewest(view, late(60), 57);
+      await eventually(() => isLive(view), true, 'the live timeline takes over');
+      await view.page.waitForTimeout(500);
+      await view.world('patch', TRAIL, '$late-59', { body: null });
+      const again = view.page.getByRole('button', { name: 'Try again' });
+      await again.waitFor();
+      await view.page.waitForTimeout(300);
+      const copy = view.page.getByTestId('timeline-handoff').locator(':scope > *');
+      assert.equal(await copy.count(), 0, 'nothing lies over it');
+      await view.world('remove', TRAIL, '$late-59');
+      await again.click();
+      await view.sees(view.message('Late note 60'), 'the newest message');
+    });
+
+    /** The live timeline has taken over and waits for its messages, as one still scrolls down. */
+    const openWaiting = async (view) => {
+      await openAwayFromNewest(view);
+      await view.world('holdTimelines', true);
+      await view.page.evaluate(async () => {
+        const timeline = () => document.querySelector('[data-testid="timeline"]');
+        // With pauses in the end, as a wheel is turned notch by notch, and slips sideways.
+        for (let after = 0; after < 8; ) {
+          const turn = { deltaX: after % 2 ? -40 : 0, deltaY: after % 2 ? 0 : 200, bubbles: true };
+          timeline()?.dispatchEvent(new WheelEvent('wheel', turn));
+          timeline()?.scrollBy(0, 200);
+          if (timeline()?.hasAttribute('data-timeline-live')) after += 1;
+          const pause = after > 4 ? 300 : 40;
+          await new Promise((resolve) => {
+            setTimeout(resolve, pause);
+          });
+        }
+      });
+      await view.page.keyboard.press('PageDown');
+      const copy = view.page.getByTestId('timeline-handoff').locator(':scope > *');
+      assert.equal(await copy.count(), 1, 'scrolling on down takes nothing away');
+      return copy;
+    };
+    for (const [act, does] of Object.entries({
+      'a wheel turned up': (view) => view.wheel(-300),
+      'a key that scrolls up': (view) => view.page.keyboard.press('PageUp'),
+    }))
+      check(
+        `${act} ends the messages that stay for the live timeline${on}`,
+        { screen },
+        async (view) => {
+          const copy = await openWaiting(view);
+          await does(view);
+          await copy.waitFor({ state: 'detached' });
+          await view.world('releaseTimelines');
+          await view.sees(view.message('Late note 60'), 'the newest message');
+        }
+      );
+
+    for (const { press = 'a press', below, id, gets = false, twice = false } of [
+      { below: 'the same message', id: '$late-55', gets: true },
+      { below: 'another message', id: '$late-20' },
+      { below: 'nothing' },
+      ...(screen?.hasTouch
+        ? []
+        : [{ press: 'a double click', below: 'another message', id: '$late-20', twice: true }]),
+    ])
+      check(
+        `${press} on a message that stays for the live timeline, with ${below} below it${on}`,
+        { screen },
+        async (view) => {
+          const copy = await openWaiting(view);
+          const box = await copy.getByText('Late note 55', { exact: true }).boundingBox();
+          await view.page.evaluate((messageId) => {
+            const scope = /** @type {any} */ (window);
+            scope.pressed = [];
+            const timeline = document.querySelector('[data-testid="timeline"]');
+            const row = document.createElement('a');
+            row.href = '#/pressed';
+            row.style.cssText = 'position: absolute; inset: 0;';
+            if (messageId) row.setAttribute('data-message-id', messageId);
+            timeline?.append(row);
+            ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'contextmenu'].forEach(
+              (type) =>
+                row.addEventListener(type, (event) => {
+                  // It is a link, and leads out of the check.
+                  if (type === 'click') event.preventDefault();
+                  scope.pressed.push(type);
+                })
+            );
+          }, id);
+          const at = [box.x + box.width / 2, box.y + box.height / 2];
+          if (screen?.hasTouch) await view.page.touchscreen.tap(...at);
+          else await view.page.mouse.click(...at, { clickCount: twice ? 2 : 1 });
+          await copy.waitFor({ state: 'detached' });
+          await view.page.waitForTimeout(100);
+          if (twice) {
+            const doubled = await view.page.evaluate(() => /** @type {any} */ (window).pressed);
+            assert.equal(doubled.filter((type) => type === 'click').length, 1, 'the second press');
+            assert.ok(!doubled.includes('dblclick'), 'which makes no double click');
+            return;
+          }
+          const pressed = await view.page.evaluate(() => /** @type {any} */ (window).pressed);
+          if (gets) assert.ok(pressed.includes('pointerdown'), `it gets the press: ${pressed}`);
+          else assert.deepEqual(pressed, []);
+          assert.ok(!view.page.url().includes('pressed'), 'and leads nowhere');
+          // The next press is as any other.
+          if (!gets) {
+            if (screen?.hasTouch) await view.page.touchscreen.tap(...at);
+            else await view.page.mouse.click(...at);
+            const next = await view.page.evaluate(() => /** @type {any} */ (window).pressed);
+            assert.ok(next.includes('click'), `the next press goes through: ${next}`);
+          }
+        }
+      );
+
+    check(
+      `messages that stay for the live timeline go with their room${on}`,
+      { screen },
+      async (view) => {
+        await openAwayFromNewest(view);
+        await view.world('holdTimelines', true);
+        await eventually(async () => {
+          await scrollDown(view);
+          return isLive(view);
+        }, true);
+        const copy = view.page.getByTestId('timeline-handoff').locator(':scope > *');
+        await copy.waitFor({ state: 'attached' });
+        await view.page.evaluate((hash) => {
+          window.location.hash = hash;
+        }, `/home/${HARBOR}/`);
+        await eventually(() => view.title.innerText(), 'Harbor Plans');
+        await copy.waitFor({ state: 'detached' });
+        await view.world('releaseTimelines');
+        await view.sees(view.message('See you at the pier'), 'the newest message there');
+      }
+    );
+
+    check(
+      `a linked reply of a thread stays as a message comes to the room${on}`,
+      { screen },
+      async (view) => {
+        const notes = late(60).map((note) =>
+          note.id === '$late-57' ? { ...note, threadRoot: '$late-10' } : note
+        );
+        await openNearNewest(view, notes, 57);
+        await view.world('push', TRAIL, fresh);
+        await view.page.waitForTimeout(1_500);
+        await view.sees(view.message('Late note 57'), 'the linked reply');
+        assert.equal(await isLive(view), false);
+        await stoodInTheMiddle(view);
+        await view.button('Jump to Latest').click();
+        await view.sees(view.message('Fresh'), 'the message that came');
       }
     );
 
@@ -784,9 +1177,17 @@ await mainViewSuite((check) => {
     });
     await view.openRoom('Trail Notes');
     await view.sees(view.message('As I said then'));
+    // This device has the message alone at first.
+    await view.world('hold', 'timeline.paginate');
+    await view.world('knowsAround', 0);
+    await watchPlaces(view, '$note-20');
     await view.button('Bram Tenfold Trail note 20').click();
     await view.sees(view.message('Trail note 20'), 'a message that was not loaded');
+    await view.world('bringAround', TRAIL);
     await view.message('Trail note 21').waitFor({ state: 'attached' });
+    await view.world('release', 'timeline.paginate');
+    await view.settled('Trail note');
+    await stoodInTheMiddle(view);
 
     await view.openRoom('Harbor Plans');
     await view.sees(view.message('See you at the pier'));

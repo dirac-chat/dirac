@@ -11,7 +11,11 @@ import { NoticeToasts } from './NoticeToasts';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { RoomTimeline, RoomTimelineHandle, TimelineLiveHandoff } from './RoomTimeline';
 import { MessageViewerProvider } from './message/MessageViewerRenderer';
-import { RoomTimelineHandoff, RoomTimelinePlaceholder } from './RoomTimelineHandoff';
+import {
+  RoomTimelineCrashed,
+  RoomTimelineHandoff,
+  RoomTimelinePlaceholder,
+} from './RoomTimelineHandoff';
 import { RoomViewTyping } from './RoomViewTyping';
 import { RoomTombstone } from './RoomTombstone';
 import { RoomInput } from './RoomInput';
@@ -414,10 +418,14 @@ export function RoomView({
             />
           )}
           <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-            <RoomTimelineHandoff>
+            <RoomTimelineHandoff stays={!!liveHandoff}>
               {(hold, ready) =>
                 details ? (
-                  <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
+                  <PanelErrorBoundary
+                    label="Timeline"
+                    resetKeys={[roomId, threadRootId]}
+                    fallbackContainer={RoomTimelineCrashed}
+                  >
                     <MessageViewerProvider key={timelineKey} timeline={shownTimeline}>
                       <PerfProfiler id="RoomTimeline">
                         <RoomTimeline

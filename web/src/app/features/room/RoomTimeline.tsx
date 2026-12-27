@@ -264,6 +264,8 @@ const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
 /** How long a thread's seek, at the thread's start, waits for the thread's
  * root before it shows the event in the room anyway. */
 const SEEK_SETTLE_MS = 3000;
+/** How long the place of the newest message is good for the live timeline that takes over. */
+const HANDED_PLACE_MS = 10_000;
 /** How far from the bottom, in pixels, still counts as being at the bottom. */
 const BOTTOM_SLACK = 48;
 /** How soon a covered timeline is looked at again, at first and at most. */
@@ -1006,6 +1008,11 @@ export type RoomTimelineHandle = {
 
 export type TimelineLiveHandoff = {
   highlight?: { eventId: string; until: number };
+  /**
+   * Where the newest message ended, from the top of the view, if room was left
+   * below it: it stays there, and with it the message a link led to.
+   */
+  newest?: { eventId: string; bottom: number; until: number };
 };
 
 type RoomTimelineProps = {
@@ -1526,9 +1533,20 @@ export function RoomTimeline({
   // rendered, and what asked for older events meanwhile was not heard.
   const [positioned, setPositioned] = useState(false);
   const placedLinkRef = useRef<string>(undefined);
-  /** Where an update's reload found the message, until it is there again. */
-  const carriedTopRef = useRef<{ eventId: string; top: number }>(undefined);
-  const eventAnchorRef = useRef<{ id: string; scrollTop: number } & RowPlace>(undefined);
+  const eventAnchorRef = useRef<
+    {
+      id: string;
+      scrollTop: number;
+      height: number;
+      collapse?: boolean;
+      /** The place is of the row as it is among the others, after an update's reload. */
+      keepsTop?: boolean;
+      /** The view's height as the live timeline took over with room below. */
+      viewThen?: number;
+      /** Messages that came since lie below the view: they are still to be seen. */
+      passed?: boolean;
+    } & RowPlace
+  >(undefined);
   // The message a jump went to, highlighted for a moment. Each jump is a new
   // value, so that its highlight lasts its own full time.
   const [highlight, setHighlight] = useState<{ id: string; until: number }>();
@@ -1678,36 +1696,84 @@ export function RoomTimeline({
     anchorRef.current = id ? { id, ...place.of(element) } : undefined;
   }, [place]);
 
-  const restorePosition = useCallback(() => {
-    const scroll = scrollRef.current;
-    const content = contentRef.current;
-    if (!scroll || !content) return;
-    if (followingRef.current) {
-      // Counted from the bottom the view stays there by itself, and a finger
-      // that begins to move it is not to be held up.
-      // Nor is a turn of the wheel up, which the browser can have begun before
-      // it tells the page.
-      const wheeledDown =
-        wheeledDownRef.current && performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS;
-      if (!(place.fromBottom && place.moving)) pinToBottom(scroll, !wheeledDown && !place.unsure);
-      return;
-    }
-    const eventAnchor = eventAnchorRef.current;
-    const anchor = eventAnchor ?? anchorRef.current;
-    if (!anchor) return;
-    const element = content.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(anchor.id)}"]`);
-    if (!element) return;
-    // A resize can make the original offset fall below the viewport.
-    const desiredTop = eventAnchor
-      ? Math.min(anchor.top, Math.max(0, scroll.clientHeight - element.offsetHeight))
-      : anchor.top;
-    const shift = place.movedSince(anchor, element) + anchor.top - desiredTop;
-    if (Math.abs(shift) >= 1) place.moveBack(shift);
-    if (eventAnchor) {
-      eventAnchor.scrollTop = scroll.scrollTop;
-      eventAnchor.laid = place.of(element).laid + anchor.top - desiredTop;
-    }
-  }, [pinToBottom, place]);
+  const newerToComeRef = useRef(false);
+  const restorePosition = useCallback(
+    (resized = false) => {
+      const scroll = scrollRef.current;
+      const content = contentRef.current;
+      if (!scroll || !content) return;
+      if (followingRef.current) {
+        // Counted from the bottom the view stays there by itself, and a finger
+        // that begins to move it is not to be held up.
+        // Nor is a turn of the wheel up, which the browser can have begun before
+        // it tells the page.
+        const wheeledDown =
+          wheeledDownRef.current && performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS;
+        if (!(place.fromBottom && place.moving)) pinToBottom(scroll, !wheeledDown && !place.unsure);
+        return;
+      }
+      const eventAnchor = eventAnchorRef.current;
+      const anchor = eventAnchor ?? anchorRef.current;
+      if (!anchor) return;
+      const element = content.querySelector<HTMLElement>(
+        `[data-item-id="${CSS.escape(anchor.id)}"]`
+      );
+      if (!element) return;
+      if (eventAnchor) {
+        // The message before it may be its sender's as well, and take the name
+        // and picture over: its words stay where they are.
+        const height = element.offsetHeight;
+        const collapse = allRowsRef.current.find((row) => row.item.id === anchor.id)?.collapse;
+        if (collapse !== eventAnchor.collapse && !eventAnchor.keepsTop) {
+          eventAnchor.top += eventAnchor.height - height;
+          eventAnchor.laid += eventAnchor.height - height;
+        }
+        eventAnchor.height = height;
+        eventAnchor.collapse = collapse;
+      }
+      // A resize can make the original offset fall below the viewport.
+      const desiredTop = eventAnchor
+        ? Math.min(anchor.top, Math.max(0, scroll.clientHeight - element.offsetHeight))
+        : anchor.top;
+      const shift = place.movedSince(anchor, element) + anchor.top - desiredTop;
+      if (Math.abs(shift) >= 1) place.moveBack(shift);
+      if (!eventAnchor) place.trimRoom();
+      if (eventAnchor) {
+        // What stands around it came or went, or is still to come. A view that got
+        // taller at the end of the rows shows more of those above instead. The live
+        // timeline makes no room below its newest row, it only takes it over.
+        if (!place.unsure && !place.moving) {
+          let below = Infinity;
+          if (!newerToComeRef.current && live && place.roomBelow === 0) below = 0;
+          else if (!newerToComeRef.current && resized) below = place.roomBelow;
+          place.putAt(element, desiredTop, Infinity, below);
+          // Messages that come as the view gets shorter are below the one held.
+          const heldEnd = scroll.clientHeight - desiredTop - element.offsetHeight;
+          const end = eventAnchor.passed ? place.aboveEnd() : Math.min(place.aboveEnd(), heldEnd);
+          if (
+            eventAnchor.viewThen !== undefined &&
+            scroll.clientHeight < eventAnchor.viewThen &&
+            place.roomBelow === 0 &&
+            !newerToComeRef.current &&
+            end < BOTTOM_SLACK
+          ) {
+            // The view got shorter, as a phone's keyboard opened, and has the newest
+            // message at its end: it follows the room from here.
+            eventAnchorRef.current = undefined;
+            setFollowingState(true);
+            pinToBottom(scroll);
+            return;
+          }
+          const { top } = place.of(element);
+          if (resized && top - desiredTop >= 1) eventAnchor.top = top;
+        }
+        eventAnchor.passed = place.aboveEnd() >= BOTTOM_SLACK;
+        eventAnchor.scrollTop = scroll.scrollTop;
+        eventAnchor.laid = place.of(element).laid + anchor.top - desiredTop;
+      }
+    },
+    [live, pinToBottom, place, setFollowingState]
+  );
 
   // Older events, once the window is within a page of the oldest loaded row:
   // a request for more, so that they are there before the view needs them.
@@ -1889,6 +1955,10 @@ export function RoomTimeline({
   const newerSide = useEdgeReached(params, items, -1);
   const { ask: askNewest, isAnswered: isNewestKnown } = newerSide;
   const atEnd = live || newerSide.joined;
+  // Whether more rows stand above and below the mounted ones.
+  const olderToCome = range.start > 0 || !startShown;
+  const newerToCome = range.end < allRows.length || !atEnd;
+  newerToComeRef.current = newerToCome;
   const loadingForwardRef = useRef<typeof params>(undefined);
 
   const loadNewer = useCallback(() => {
@@ -1985,10 +2055,22 @@ export function RoomTimeline({
       scroll.clientHeight > 0 &&
       rangeRef.current.end === allRowsRef.current.length &&
       !place.late &&
+      !(live && place.roomBelow > 0) &&
       place.aboveEnd() < slack,
-    [atEnd, place]
+    [atEnd, live, place]
   );
 
+  const newestPlace = useCallback((scroll: HTMLElement): TimelineLiveHandoff['newest'] => {
+    const item = allRowsRef.current[allRowsRef.current.length - 1]?.item;
+    if (!item?.eventId) return undefined;
+    const row = contentRef.current?.querySelector(`[data-item-id="${CSS.escape(item.id)}"]`);
+    if (!row) return undefined;
+    return {
+      eventId: item.eventId,
+      bottom: row.getBoundingClientRect().bottom - scroll.getBoundingClientRect().top,
+      until: performance.now() + HANDED_PLACE_MS,
+    };
+  }, []);
   // The live timeline takes the place of this one, so a message being
   // edited here would close with what was typed: it joins once the edit ends.
   const joinLiveAtEnd = useCallback(
@@ -2014,10 +2096,11 @@ export function RoomTimeline({
           highlight && highlighted?.kind === 'event' && highlighted.eventId
             ? { eventId: highlighted.eventId, until: highlight.until }
             : undefined,
+        newest: eventAnchorRef.current && place.roomBelow > 0 ? newestPlace(scroll) : undefined,
       });
       return true;
     },
-    [live, editId, atMountedEnd, onJump, highlight, focusedEventId]
+    [live, editId, atMountedEnd, onJump, highlight, focusedEventId, newestPlace, place]
   );
   const editingRef = useRef(!!editId);
   useEffect(() => {
@@ -2030,6 +2113,7 @@ export function RoomTimeline({
   const handleScroll = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll || !positionedRef.current || place.late) return;
+    place.trimRoom();
     if (joinLiveAtEnd(scroll)) return;
     if (eventAnchorRef.current?.scrollTop === scroll.scrollTop) {
       checkLoadOlder();
@@ -2108,6 +2192,47 @@ export function RoomTimeline({
     place,
   ]);
 
+  /** The view keeps this row where it is now, until the user scrolls. */
+  const holdAt = useCallback(
+    (
+      scroll: HTMLElement,
+      element: HTMLElement,
+      id: string,
+      more: { keepsTop?: boolean; viewThen?: number }
+    ) => {
+      eventAnchorRef.current = {
+        id,
+        ...place.of(element),
+        scrollTop: scroll.scrollTop,
+        height: element.offsetHeight,
+        collapse: allRowsRef.current.find((entry) => entry.item.id === id)?.collapse,
+        ...more,
+      };
+    },
+    [place]
+  );
+  /**
+   * Puts the newest message where the timeline this one takes over from had it.
+   * Its end is what stays: whether it has its sender's name above it depends on
+   * the message before it, which can be still to come.
+   */
+  const placeNewest = useCallback(
+    (scroll: HTMLElement) => {
+      const newest = liveHandoff?.newest;
+      if (!newest || newest.until <= performance.now()) return false;
+      const found = rowForEvent(itemsRef.current, allRowsRef.current, newest.eventId);
+      const id = found?.exact ? found.row.item.id : undefined;
+      const element =
+        id && contentRef.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`);
+      if (!element) return false;
+      setFollowingState(false);
+      place.putAt(element, newest.bottom - element.offsetHeight, Infinity, Infinity);
+      holdAt(scroll, element, id, { viewThen: scroll.clientHeight });
+      return true;
+    },
+    [liveHandoff, place, holdAt, setFollowingState]
+  );
+
   // Keep the address pending until its row has a viewport to scroll in.
   const placeLinked = useCallback(() => {
     const scroll = scrollRef.current;
@@ -2152,22 +2277,18 @@ export function RoomTimeline({
 
     const box = element.getBoundingClientRect();
     // Where an update's reload found the user reading: the same place, unmarked.
-    const taken = exact ? takeCarriedPosition(account, roomId, linkedId) : undefined;
-    if (taken !== undefined) carriedTopRef.current = { eventId: linkedId, top: taken };
-    const carried = revealJump ? undefined : carriedTopRef.current;
-    const carriedTop = exact && carried?.eventId === linkedId ? carried.top : undefined;
+    const carriedTop = exact ? takeCarriedPosition(account, roomId, linkedId) : undefined;
     if (carriedTop !== undefined) exact = false;
     let top = exact ? Math.max(0, (viewport.height - box.height) / 2) : 0;
     // Partly above the view, as the user left it, or within it.
     if (carriedTop !== undefined)
       top = Math.min(Math.max(-box.height, carriedTop), viewport.height - 1);
     place.halt();
-    scroll.scrollTop += box.top - viewport.top - top;
-    eventAnchorRef.current = {
-      id,
-      ...place.of(element),
-      scrollTop: scroll.scrollTop,
-    };
+    // The message can come before those around it: it goes to its place all the
+    // same, and stays there as they come.
+    const more = (side: boolean) => (side ? Infinity : 0);
+    place.putAt(element, top, more(olderToCome), more(newerToCome));
+    holdAt(scroll, element, id, { keepsTop: carriedTop !== undefined });
     positionedRef.current = true;
     setPositioned(true);
     const atBottom = live && atMountedEnd(scroll, 2);
@@ -2177,15 +2298,8 @@ export function RoomTimeline({
       pinToBottom(scroll);
     }
     setHighlight(exact ? { id, until: performance.now() + JUMP_HIGHLIGHT_MS } : undefined);
-    // The message can come before those around it, and cannot be scrolled to its
-    // place then: it goes there with them, unless the user scrolls first.
-    const waits =
-      carriedTop !== undefined &&
-      !live &&
-      !items.some((entry) => entry.kind === 'event' && entry.eventId !== linkedId);
-    if (!waits) carriedTopRef.current = undefined;
     if (revealJump) setReveal(undefined);
-    else if (!waits) placedLinkRef.current = linkedId;
+    else placedLinkRef.current = linkedId;
     recordAnchor();
     return true;
   }, [
@@ -2193,12 +2307,14 @@ export function RoomTimeline({
     linkedId,
     linkedJump,
     linkedRow,
-    items,
+    olderToCome,
+    newerToCome,
     allRows,
     live,
     atMountedEnd,
     pinToBottom,
     revealJump,
+    holdAt,
     recordAnchor,
     setFollowingState,
     showRowsAround,
@@ -2321,8 +2437,8 @@ export function RoomTimeline({
 
   // What stands above and below the rows comes and goes without them, as an
   // answer that there is nothing older can come before the last messages.
-  const showPlaceholders = status !== 'ready' || range.start > 0 || !startShown;
-  const showNewerPlaceholder = status === 'ready' && (range.end < allRows.length || !atEnd);
+  const showPlaceholders = status !== 'ready' || olderToCome;
+  const showNewerPlaceholder = status === 'ready' && newerToCome;
   const showOlderFailed = showPlaceholders && status === 'ready' && backFailedFor === params;
 
   // After every change to what is rendered, put the view back where it was: at
@@ -2339,7 +2455,7 @@ export function RoomTimeline({
       positionedRef.current = true;
       setPositioned(true);
       const divider = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
-      pinToBottom(scroll);
+      if (!placeNewest(scroll)) pinToBottom(scroll);
       const carried = liveHandoff?.highlight;
       if (carried && carried.until > performance.now()) {
         const item = items.find(
@@ -2386,6 +2502,7 @@ export function RoomTimeline({
     joinLiveAtEnd,
     live,
     liveHandoff,
+    placeNewest,
     visit,
     showPlaceholders,
     showNewerPlaceholder,
@@ -2412,7 +2529,7 @@ export function RoomTimeline({
 
   const restoreAfterResize = useCallback(() => {
     if (placeLinked() || !positionedRef.current) return;
-    restorePosition();
+    restorePosition(true);
     const scroll = scrollRef.current;
     if (scroll && joinLiveAtEnd(scroll)) return;
     recordAnchor();
@@ -3747,6 +3864,7 @@ export function RoomTimeline({
             shrink="No"
             style={{ minHeight: '100%', padding: `${config.space.S600} 0` }}
           >
+            <div ref={place.aboveRef} data-room-above />
             {!showPlaceholders && atRoomStart && !inThread && (
               <div
                 data-room-intro
@@ -3820,6 +3938,7 @@ export function RoomTimeline({
               </div>
             )}
             {!showNewerPlaceholder && spaceBelow}
+            <div ref={place.belowRef} data-room-below />
           </Box>
         </Scroll>
         {unreadTarget && focus.t === 'live' && (
