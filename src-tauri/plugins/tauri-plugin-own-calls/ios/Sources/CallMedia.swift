@@ -52,9 +52,9 @@ final class CallMedia: NSObject {
     /// What was published before LiveKit joins anew being taken back.
     private var withdrawing: Task<Void, Never>?
     private var closed = false
-    private let microphoneChanges = Changes()
-    private let cameraChanges = Changes()
-    private var sending: [Task<Void, Never>] = []
+    private let changes: AsyncStream<Void>
+    private let change: AsyncStream<Void>.Continuation
+    private var sending: Task<Void, Never>?
     private lazy var ears = Ears(self)
 
     init(server: UInt32, keys: CallKeys?, publishes: Bool, front: Bool, hears: Hears) {
@@ -63,6 +63,7 @@ final class CallMedia: NSObject {
         self.publishes = publishes
         self.front = front
         self.hears = hears
+        (changes, change) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         super.init()
         room = Room(
             delegate: ears,
@@ -90,13 +91,7 @@ final class CallMedia: NSObject {
                 state("connected")
                 hears.connected(server)
                 hears.changed()
-                if publishes {
-                    sending = [
-                        Task { [weak self] in await self?.sendVoice() },
-                        Task { [weak self] in await self?.sendPicture() },
-                    ]
-                    change()
-                }
+                if publishes { sending = Task { [weak self] in await self?.send() } }
             } catch {
                 guard !closed else { return }
                 // Without its text, which can name the address with the token.
@@ -119,35 +114,22 @@ final class CallMedia: NSObject {
             self.plays = plays
             admitAll()
         }
-        change()
+        change.yield()
     }
 
     /// The front camera or the back one; for one that is off, as it comes on.
     func setFront(_ front: Bool) {
         self.front = front
-        change()
+        change.yield()
     }
 
-    private func change() {
-        microphoneChanges.tell.yield()
-        cameraChanges.tell.yield()
-    }
-
-    // What is asked for meanwhile is seen in the next round. Neither waits for the other: LiveKit
-    // gives a microphone five seconds for its first sound, and a slow connection may need longer.
-
-    private func sendVoice() async {
-        for await _ in microphoneChanges.stream {
+    /// One after the other: what is asked for meanwhile is seen in the next round.
+    private func send() async {
+        change.yield()
+        for await _ in changes {
             await withdrawing?.value
             guard !closed else { return }
             await microphone()
-        }
-    }
-
-    private func sendPicture() async {
-        for await _ in cameraChanges.stream {
-            await withdrawing?.value
-            guard !closed else { return }
             await camera()
         }
     }
@@ -230,7 +212,7 @@ final class CallMedia: NSObject {
     private func failed(_ what: String, _ error: Error) {
         guard !closed else { return }
         state("\(what) failed: \((error as? LiveKitError)?.type.rawValue ?? -1)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.change() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.change.yield() }
     }
 
     // MARK: - The others
@@ -300,9 +282,8 @@ final class CallMedia: NSObject {
     func close() {
         guard !closed else { return }
         closed = true
-        microphoneChanges.tell.finish()
-        cameraChanges.tell.finish()
-        sending.forEach { $0.cancel() }
+        change.finish()
+        sending?.cancel()
         let (room, voice, picture) = (room!, voice, picture)
         Task {
             // Silent and dark at once, also what was never published.
@@ -354,7 +335,7 @@ final class CallMedia: NSObject {
                 try? await Task.sleep(nanoseconds: 150_000_000)
             }
         }
-        change()
+        change.yield()
         hears.changed()
     }
 
@@ -364,7 +345,7 @@ final class CallMedia: NSObject {
         }
         self.state("own \(publication.source) encryption: \(state.toString())")
         if state == .ok { secured.insert(publication.sid) } else { secured.remove(publication.sid) }
-        change()
+        change.yield()
     }
 
     fileprivate func subscribed(_ participant: RemoteParticipant, _ publication: RemoteTrackPublication) {
@@ -385,21 +366,13 @@ final class CallMedia: NSObject {
 
     fileprivate func otherwise() {
         guard !closed else { return }
-        change()
+        change.yield()
         hears.changed()
     }
 
     /// Longer than a tunnel lasts for the own one, which the call hangs on.
     private static let ownTries = 50
     private static let tries = 10
-}
-
-/// That something else is asked for, however often until somebody looks.
-private struct Changes {
-    let stream: AsyncStream<Void>
-    let tell: AsyncStream<Void>.Continuation
-
-    init() { (stream, tell) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1)) }
 }
 
 /// LiveKit calls on threads of its own; the call lives on the main one.
