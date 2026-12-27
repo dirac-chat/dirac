@@ -8,16 +8,7 @@ export const timelineJump = (target: string | undefined) => {
   };
 };
 
-/** The keys that scroll what has the focus. */
-export const scrollKeys = new Set([
-  'ArrowUp',
-  'ArrowDown',
-  'PageUp',
-  'PageDown',
-  'Home',
-  'End',
-  ' ',
-]);
+const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
 export const watchTimelineScrollInput = (
   scroll: HTMLElement,

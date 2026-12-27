@@ -544,52 +544,89 @@ await mainViewSuite((check) => {
       await view.sees(view.message('Late note 60'), 'the newest message');
     });
 
+    /** The live timeline has taken over and waits for its messages, as one still scrolls down. */
+    const openWaiting = async (view) => {
+      await openAwayFromNewest(view);
+      await view.world('holdTimelines', true);
+      await view.page.evaluate(async () => {
+        const timeline = () => document.querySelector('[data-testid="timeline"]');
+        // With pauses in the end, as a wheel is turned notch by notch, and slips sideways.
+        for (let after = 0; after < 8; ) {
+          const turn = { deltaX: after % 2 ? -40 : 0, deltaY: after % 2 ? 0 : 200, bubbles: true };
+          timeline()?.dispatchEvent(new WheelEvent('wheel', turn));
+          timeline()?.scrollBy(0, 200);
+          if (timeline()?.hasAttribute('data-timeline-live')) after += 1;
+          const pause = after > 4 ? 300 : 40;
+          await new Promise((resolve) => {
+            setTimeout(resolve, pause);
+          });
+        }
+      });
+      await view.page.keyboard.press('PageDown');
+      const copy = view.page.getByTestId('timeline-handoff').locator(':scope > *');
+      assert.equal(await copy.count(), 1, 'scrolling on down takes nothing away');
+      return copy;
+    };
     for (const [act, does] of Object.entries({
       'a wheel turned up': (view) => view.wheel(-300),
-      'a press': (view) => {
-        const { width, height } = view.page.viewportSize();
-        const at = [width * 0.7, height / 2];
-        return screen?.hasTouch ? view.page.touchscreen.tap(...at) : view.page.mouse.click(...at);
-      },
-      'a key that scrolls': (view) => view.page.keyboard.press('PageUp'),
+      'a key that scrolls up': (view) => view.page.keyboard.press('PageUp'),
     }))
       check(
-        `${act} on messages that stay for the live timeline reaches it${on}`,
+        `${act} ends the messages that stay for the live timeline${on}`,
         { screen },
         async (view) => {
-          await openAwayFromNewest(view);
-          await view.world('holdTimelines', true);
-          // One scroll down to the end, which goes on as the live timeline takes over.
-          await view.page.evaluate(async () => {
-            const timeline = () => document.querySelector('[data-testid="timeline"]');
-            let after = 0;
-            while (after < 12) {
-              timeline()?.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, bubbles: true }));
-              timeline()?.scrollBy(0, 200);
-              if (timeline()?.hasAttribute('data-timeline-live')) after += 1;
-              await new Promise((resolve) => {
-                setTimeout(resolve, 40);
-              });
-            }
-          });
-          const copy = view.page.getByTestId('timeline-handoff').locator(':scope > *');
-          assert.equal(await copy.count(), 1, 'the scroll that led there takes nothing away');
-          await view.page.waitForTimeout(300);
-          await view.page.evaluate(() => {
-            const scope = /** @type {any} */ (window);
-            scope.reached = [];
-            const timeline = document.querySelector('[data-testid="timeline"]');
-            ['wheel', 'pointerdown', 'click'].forEach((type) =>
-              timeline?.addEventListener(type, () => scope.reached.push(type))
-            );
-          });
+          const copy = await openWaiting(view);
           await does(view);
           await copy.waitFor({ state: 'detached' });
-          const reached = await view.page.evaluate(() => /** @type {any} */ (window).reached);
-          if (act === 'a wheel turned up') assert.ok(reached.includes('wheel'), 'the wheel');
-          if (act === 'a press') assert.ok(reached.includes('click'), 'the press');
           await view.world('releaseTimelines');
           await view.sees(view.message('Late note 60'), 'the newest message');
+        }
+      );
+
+    for (const [below, id, gets] of [
+      ['the same message', '$late-55', true],
+      ['another message', '$late-20', false],
+      ['nothing', undefined, false],
+    ])
+      check(
+        `a press on a message that stays for the live timeline, with ${below} below it${on}`,
+        { screen },
+        async (view) => {
+          const copy = await openWaiting(view);
+          const box = await copy.getByText('Late note 55', { exact: true }).boundingBox();
+          await view.page.evaluate((messageId) => {
+            const scope = /** @type {any} */ (window);
+            scope.pressed = [];
+            const timeline = document.querySelector('[data-testid="timeline"]');
+            const row = document.createElement('a');
+            row.href = '#/pressed';
+            row.style.cssText = 'position: absolute; inset: 0;';
+            if (messageId) row.setAttribute('data-message-id', messageId);
+            timeline?.append(row);
+            ['pointerdown', 'mousedown', 'touchstart', 'click', 'contextmenu'].forEach((type) =>
+              row.addEventListener(type, (event) => {
+                // It is a link, and leads out of the check.
+                if (type === 'click') event.preventDefault();
+                scope.pressed.push(type);
+              })
+            );
+          }, id);
+          const at = [box.x + box.width / 2, box.y + box.height / 2];
+          if (screen?.hasTouch) await view.page.touchscreen.tap(...at);
+          else await view.page.mouse.click(...at);
+          await copy.waitFor({ state: 'detached' });
+          await view.page.waitForTimeout(100);
+          const pressed = await view.page.evaluate(() => /** @type {any} */ (window).pressed);
+          if (gets) assert.ok(pressed.includes('pointerdown'), `it gets the press: ${pressed}`);
+          else assert.deepEqual(pressed, []);
+          assert.ok(!view.page.url().includes('pressed'), 'and leads nowhere');
+          // The next press is as any other.
+          if (!gets) {
+            if (screen?.hasTouch) await view.page.touchscreen.tap(...at);
+            else await view.page.mouse.click(...at);
+            const next = await view.page.evaluate(() => /** @type {any} */ (window).pressed);
+            assert.ok(next.includes('click'), `the next press goes through: ${next}`);
+          }
         }
       );
 

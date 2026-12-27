@@ -2,6 +2,7 @@ import React, {
   createContext,
   DragEventHandler,
   ReactNode,
+  SyntheticEvent,
   useCallback,
   useContext,
   useEffect,
@@ -12,12 +13,11 @@ import React, {
 import { Box, config } from 'folds';
 import { DefaultPlaceholder, MessageBase } from '../../components/message';
 import { dialogOpen, editableActiveElement } from '../../utils/dom';
-import { scrollKeys } from './timelineJump';
 import * as css from './RoomTimeline.css';
 
 const HOLD_MS = 150;
-/** Turns of a wheel, or of what coasts on after a flick, within this time are one scroll. */
-const SCROLL_PAUSE_MS = 200;
+/** The keys that scroll up. */
+const UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home']);
 
 // The room page listens for file drops outside the editor too. Intercept
 // drags before they can reach that listener while the outgoing room is shown.
@@ -61,12 +61,19 @@ export function RoomTimelineCrashed({ children }: { children: ReactNode }) {
   return children;
 }
 
+/** The message the copy shows there. */
+const messageSeenAt = (copy: Element, x: number, y: number): string | undefined =>
+  Array.from(copy.querySelectorAll<HTMLElement>('[data-copied-message]')).find((row) => {
+    const box = row.getBoundingClientRect();
+    return x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+  })?.dataset.copiedMessage;
+
 type HandoffProps = {
   /**
    * Whether the successor takes over by itself, in the same place: the copy
-   * stays until it has its messages, or the user does something with it: that
-   * goes to what is below. Where the user went somewhere else, what is still
-   * loading there shows after a moment.
+   * stays until it has its messages, or the user presses or scrolls up. Where
+   * the user went somewhere else, what is still loading there shows after a
+   * moment.
    */
   stays: boolean;
   children: (hold: (scroll: HTMLElement) => void, ready: () => void) => ReactNode;
@@ -86,19 +93,46 @@ export function RoomTimelineHandoff({ stays, children }: HandoffProps) {
     overlayRef.current?.replaceChildren();
   }, []);
   useLayoutEffect(() => clear, [clear]);
-  // The scroll that led to the end can go on while the timeline there takes over.
-  const wheelRef = useRef({ at: -Infinity, down: false });
-  const onWheel: WheelEventHandler = ({ timeStamp: at, deltaY }) => {
-    const before = wheelRef.current;
-    const down = deltaY > 0;
-    wheelRef.current = { at, down };
-    if (stays && (at - before.at > SCROLL_PAUSE_MS || down !== before.down)) clear();
+  // It takes over at its end, often while the user still scrolls down to it: more
+  // of that does nothing there. A scroll up is something the user wants of it.
+  const onWheel: WheelEventHandler = ({ deltaY }) => {
+    if (stays && deltaY < 0) clear();
+  };
+  // A press reaches what is below only where that is the message one sees.
+  const missedRef = useRef(false);
+  const onPress = (event: SyntheticEvent<HTMLElement, MouseEvent | TouchEvent>) => {
+    const { target, currentTarget, nativeEvent, type } = event;
+    if (!(target instanceof Element) || !currentTarget.contains(target)) return;
+    if (type === 'pointerdown') {
+      const copy = overlayRef.current?.firstElementChild;
+      const { clientX, clientY } = nativeEvent as PointerEvent;
+      const seen = copy && messageSeenAt(copy, clientX, clientY);
+      const below = target.closest('[data-message-id]')?.getAttribute('data-message-id');
+      missedRef.current = !!copy && (!seen || seen !== below);
+      clear();
+    }
+    // Not the click of a key, which no press came before.
+    if (!missedRef.current || (type === 'click' && nativeEvent.detail === 0)) return;
+    event.stopPropagation();
+    // A finger can still go on to scroll.
+    if (!type.startsWith('touch')) event.preventDefault();
+  };
+  const presses = stays && {
+    onPointerDownCapture: onPress,
+    onPointerUpCapture: onPress,
+    onMouseDownCapture: onPress,
+    onMouseUpCapture: onPress,
+    onTouchStartCapture: onPress,
+    onTouchEndCapture: onPress,
+    onClickCapture: onPress,
+    onAuxClickCapture: onPress,
+    onContextMenuCapture: onPress,
   };
   useEffect(() => {
     if (!stays) return undefined;
     const onKey = (event: KeyboardEvent) => {
-      if (event.repeat || !scrollKeys.has(event.key)) return;
-      if (!editableActiveElement() && !dialogOpen()) clear();
+      const up = UP_KEYS.has(event.key) || (event.key === ' ' && event.shiftKey);
+      if (up && !editableActiveElement() && !dialogOpen()) clear();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -132,6 +166,8 @@ export function RoomTimelineHandoff({ stays, children }: HandoffProps) {
           .forEach((el) => el.remove());
         copy.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
         copy.querySelectorAll('[data-item-id], [data-message-id], [data-testid]').forEach((el) => {
+          const messageId = el.getAttribute('data-message-id');
+          if (messageId) el.setAttribute('data-copied-message', messageId);
           el.removeAttribute('data-item-id');
           el.removeAttribute('data-message-id');
           el.removeAttribute('data-testid');
@@ -150,7 +186,7 @@ export function RoomTimelineHandoff({ stays, children }: HandoffProps) {
       direction="Column"
       style={{ position: 'relative', minHeight: 0 }}
       onWheelCapture={onWheel}
-      onPointerDownCapture={stays ? clear : undefined}
+      {...presses}
     >
       <TakeCopyAway.Provider value={clear}>{children(hold, clear)}</TakeCopyAway.Provider>
       <div
