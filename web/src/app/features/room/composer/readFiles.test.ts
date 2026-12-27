@@ -7,6 +7,7 @@ import {
   roomIdToUploadItemsAtomFamily,
   type TUploadItem,
 } from '../../../state/room/roomInputDrafts';
+import { anyFilesBeingRead } from '../../../utils/filesBeingRead';
 import { dropBeingReadAtom, readFilesFor, waitingSendAtomFamily } from './readFiles';
 
 const file = (name: string) => new File([name], name);
@@ -95,12 +96,14 @@ test('one whose reading never ends can be taken off, and holds up no other', asy
   read.finish('b');
   await new Promise(setImmediate);
   assert.deepEqual(board(), []);
+  assert.equal(anyFilesBeingRead(), true);
   const [stuck] = reading();
   store.set(dropBeingReadAtom, key, [stuck.id]);
   // It is not told of as one that could not be read.
   assert.deepEqual(await all, []);
   assert.deepEqual(board(), ['b']);
   assert.deepEqual(reading(), []);
+  assert.equal(anyFilesBeingRead(), false);
   // What was to be sent with it does not go by itself.
   assert.equal(store.get(waitingSendAtomFamily(key)), undefined);
   read.finish('stuck');

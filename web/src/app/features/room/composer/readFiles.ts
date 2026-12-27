@@ -9,6 +9,7 @@ import {
 } from '../../../state/room/roomInputDrafts';
 import { isSignInRetired } from '../../../state/signIns';
 import { getFileName } from '../../../utils/fileName';
+import { readingFiles } from '../../../utils/filesBeingRead';
 
 type Store = ReturnType<typeof createStore>;
 
@@ -96,15 +97,18 @@ export const readFilesFor = async (
   const reading = filesBeingReadAtomFamily(key);
   store.set(reading, (now) => [...now, ...given]);
 
-  const built = await Promise.all(
-    given.map((one) =>
-      Promise.race([
-        buildItems([one.file]).then(
-          ([item]) => item,
-          () => undefined
-        ),
-        takenOff(store, key, one),
-      ])
+  // One that is taken off is not being read any more, for a restart either.
+  const built = await readingFiles(
+    Promise.all(
+      given.map((one) =>
+        Promise.race([
+          buildItems([one.file]).then(
+            ([item]) => item,
+            () => undefined
+          ),
+          takenOff(store, key, one),
+        ])
+      )
     )
   );
 

@@ -47,7 +47,7 @@ import {
 } from '../../state/outbox/journal';
 import { MsgContent, buildOutboxSendContents } from '../../state/outbox/sends';
 import { anyFilesWaiting, TUploadItem } from '../../state/room/roomInputDrafts';
-import { reloadStage } from '../../state/updateCarry';
+import { goesAsAgreed, reloadStage } from '../../state/updateCarry';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
 import { noticePlace } from '../../state/notices';
@@ -743,6 +743,7 @@ export function OutboxManager() {
     document.addEventListener('visibilitychange', onVisible);
 
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (goesAsAgreed()) return;
       // An update's reload takes the files that wait to be sent along.
       if (!inHand() && (reloadStage() || !anyFilesWaiting(store))) return;
       event.preventDefault();
