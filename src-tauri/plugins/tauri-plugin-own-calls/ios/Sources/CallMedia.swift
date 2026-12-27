@@ -30,6 +30,8 @@ final class CallMedia: NSObject {
         func gotOut()
         /// Whether a connection that was torn before that is given up for a new one.
         func givesUp() -> Bool
+        /// Whether one is given up whose server has something otherwise than the user.
+        func quarrels() -> Bool
     }
 
     /// What somebody has on.
@@ -76,8 +78,8 @@ final class CallMedia: NSObject {
     private var sent = false
     /// What of it gets out since LiveKit last joined.
     private var out: Set<Gate.Kind> = []
-    /// Turned on while the line was away: the server is told once it is back.
-    private var late: Set<Gate.Kind> = []
+    private var told: [Gate.Kind: Told] = [.voice: Told(), .picture: Told()]
+    private var following: Task<Void, Never>?
     /// The camera being turned round: it starts anew for that.
     private var turning: Task<Void, Error>?
     /// How often in a row the microphone gave nothing at all.
@@ -140,6 +142,12 @@ final class CallMedia: NSObject {
                         }
                     }
                     sending = Task { [weak self] in await self?.send() }
+                    following = Task { [weak self] in
+                        while !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: 250_000_000)
+                            self?.follow()
+                        }
+                    }
                     watching = Task { [weak self] in
                         while !Task.isCancelled {
                             try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -167,9 +175,10 @@ final class CallMedia: NSObject {
         if room.isSignalled != signals {
             signals.toggle()
             state(signals ? "can be told things" : "cannot be told anything")
+            change.yield()
         }
         if lost { change.yield() }
-        guard ready else { return halfBack.anew() }
+        guard connected, !resumes else { return halfBack.anew() }
         // One that gives no sound says nothing of the connection.
         let missing = (sendsVoice && !isPublished(voice) && VoiceGate.shared.gave(within: 10) ? 1 : 0)
             + (sendsPicture && !isPublished(picture) ? 1 : 0)
@@ -180,13 +189,40 @@ final class CallMedia: NSObject {
 
     var connected: Bool { room.connectionState == .connected }
     /// Whether the line is there, and LiveKit not at taking it up again.
-    var ready: Bool { connected && !resumes }
+    var ready: Bool { connected && !resumes && room.isSignalled }
 
     /// Whether all that the user has on gets out.
     var getsOut: Bool { getsOut(.voice, sendsVoice, voice) && getsOut(.picture, sendsPicture, picture) }
 
     private func getsOut(_ kind: Gate.Kind, _ on: Bool, _ track: Track?) -> Bool {
-        !on || isPublished(track) && track?.isMuted == false && out.contains(kind) && !late.contains(kind)
+        !on || isPublished(track) && track?.isMuted == false && out.contains(kind)
+            && publication(of: track)?.isMutedAtServer == false
+    }
+
+    /// Told as often as it is, the server has something otherwise than the user.
+    var stubborn: Bool { told.values.contains(where: \.stubborn) }
+
+    /// Sees to it that the server has both as the user has them now. What is off
+    /// is silent and dark here in any case.
+    private func follow() {
+        guard !closed else { return }
+        let before = stubborn
+        for (kind, on, track) in [(Gate.Kind.voice, sendsVoice, voice as Track?), (.picture, sendsPicture, picture)] {
+            let mine = publication(of: track)
+            let differs = mine.map { $0.isMuted == on || $0.isMutedAtServer == on } ?? false
+            switch told[kind]?.look(signals: ready, differs: differs) {
+            case .tellAgain where mine != nil:
+                state("tells the server again: \(kind == .voice ? "microphone" : "camera") \(on ? "on" : "off")")
+                Task { try? await mine?.tellServer(muted: !on) }
+                change.yield()
+            case .giveUp where hears?.quarrels() == true:
+                state("is given up: the server has something otherwise")
+                hears?.lost(server)
+                return
+            default: break
+            }
+        }
+        if stubborn != before { hears?.changed() }
     }
 
     private func gotOut(_ kind: Gate.Kind) {
@@ -202,8 +238,6 @@ final class CallMedia: NSObject {
 
     /// What the user has on and off now.
     func setDevices(microphone: Bool, camera: Bool, plays: Bool) {
-        note(.voice, from: sendsVoice, to: microphone)
-        note(.picture, from: sendsPicture, to: camera)
         sendsVoice = microphone
         sendsPicture = camera
         // At once, whatever `send` is busy with.
@@ -219,10 +253,6 @@ final class CallMedia: NSObject {
             admitAll()
         }
         change.yield()
-    }
-
-    private func note(_ kind: Gate.Kind, from: Bool, to: Bool) {
-        if !to { late.remove(kind) } else if !from, !ready { late.insert(kind) }
     }
 
     /// The front camera or the back one; for one that is off, as it comes on.
@@ -447,13 +477,11 @@ final class CallMedia: NSObject {
         if again { try? await publication.tellSettings() }
     }
 
-    /// What LiveKit told the server while the line was away is lost, and it does
-    /// not know: a line can be dead for a while before anybody notices.
+    /// What LiveKit told the server of the others' pictures while the line was
+    /// away is lost, and it does not know: a line can be dead for a while before
+    /// anybody notices.
     private func tellAgain() async {
         lost = false
-        for one in listed {
-            do { try await one.tellMuted() } catch { lost = true }
-        }
         for participant in room.remoteParticipants.values {
             for publication in participant.trackPublications.values { await ask(participant, publication, again: true) }
         }
@@ -484,6 +512,7 @@ final class CallMedia: NSObject {
         change.finish()
         sending?.cancel()
         watching?.cancel()
+        following?.cancel()
         let (room, voice, picture, gate) = (room!, voice, picture, gate)
         Task {
             // The next connection's voice is none of its business.
@@ -520,7 +549,6 @@ final class CallMedia: NSObject {
         guard !closed else { return }
         state("is whole again")
         resumes = false
-        late = []
         // One that sends does so in between what it sends.
         if publishes { lost = true } else { Task { await tellAgain() } }
         change.yield()
@@ -580,7 +608,6 @@ final class CallMedia: NSObject {
         // The network is back, for the other connections too.
         if connection == .connected {
             resumes = false
-            late = []
             hears?.connected(server)
         } else { halfBack.anew() }
         if connection == .disconnected { return hears?.lost(server) ?? () }

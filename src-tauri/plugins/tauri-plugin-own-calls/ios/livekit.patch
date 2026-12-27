@@ -71,7 +71,7 @@ index fb83263..0dabb16 100644
      swiftLanguageModes: [.v5, .v6],
  )
 diff --git a/Sources/LiveKit/Core/Room+Engine.swift b/Sources/LiveKit/Core/Room+Engine.swift
-index 9225d58..3f5a6fc 100644
+index 9225d58..c6200bc 100644
 --- a/Sources/LiveKit/Core/Room+Engine.swift
 +++ b/Sources/LiveKit/Core/Room+Engine.swift
 @@ -16,6 +16,9 @@
@@ -95,7 +95,17 @@ index 9225d58..3f5a6fc 100644
      typealias ConditionEvalFunc = @Sendable (_ newState: State, _ oldState: State?) -> Bool
  
      // MARK: - Private
-@@ -594,6 +601,10 @@ extension Room {
+@@ -393,6 +400,9 @@ extension Room {
+             }
+ 
+             // Wait for transport...
++            guard isSignalled else {
++                throw LiveKitError(.network, message: "The signalling was lost while joining")
++            }
+             try await primaryTransportConnectedCompleter.wait(timeout: _state.connectOptions.primaryTransportConnectTimeout)
+             try Task.checkCancellation()
+ 
+@@ -594,6 +604,10 @@ extension Room {
                          try await fullReconnectSequence()
                          self.log("[Connect] Full reconnect succeeded for attempt \(currentAttempt)")
                      }
@@ -107,7 +117,7 @@ index 9225d58..3f5a6fc 100644
                      self.log("[Connect] Reconnect mode: \(mode) failed with error: \(error)", .error)
                      // Re-throw
 diff --git a/Sources/LiveKit/Core/Room+SignalClientDelegate.swift b/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
-index ed088b8..483937e 100644
+index ed088b8..4b5e73e 100644
 --- a/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
 +++ b/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
 @@ -16,6 +16,9 @@
@@ -115,12 +125,25 @@ index ed088b8..483937e 100644
  // swiftlint:disable file_length
  
 +// Changed for Dirac by Marduk Institute, LLC: a server can mute what this device sends,
-+// not unmute it.
++// not unmute it, and a line that is lost while joining ends that.
 +
  #if !COCOAPODS && !LK_XCFRAMEWORK
  import LiveKitNanopb
  #endif
-@@ -219,7 +222,7 @@ extension Room: SignalClientDelegate {
+@@ -43,6 +46,12 @@ extension Room: SignalClientDelegate {
+                     log("Failed calling startReconnect, error: \(error)", .error)
+                 }
+             }
++        } else if case .disconnected = connectionState, let disconnectError, !isSignalled,
++                  _state.connectionState == .connecting || _state.isReconnectingWithMode == .full
++        {
++            // While it joins: without the line its media never comes up, and the wait for that is
++            // long.
++            primaryTransportConnectedCompleter.reset(throwing: disconnectError)
+         }
+     }
+ 
+@@ -219,7 +228,7 @@ extension Room: SignalClientDelegate {
              if muted {
                  try await publication.mute()
              } else {
@@ -376,19 +399,37 @@ index 55d9921..e282996 100644
          guard let participantIdentity = participant.identity else { return }
          requestContinuation.yield(.attachRemote(publication, participantIdentity))
 diff --git a/Sources/LiveKit/Participant/LocalParticipant.swift b/Sources/LiveKit/Participant/LocalParticipant.swift
-index ba01bcc..c545125 100644
+index ba01bcc..624d8d6 100644
 --- a/Sources/LiveKit/Participant/LocalParticipant.swift
 +++ b/Sources/LiveKit/Participant/LocalParticipant.swift
-@@ -16,6 +16,8 @@
+@@ -16,6 +16,9 @@
  
  // swiftlint:disable file_length
  
-+// Changed for Dirac by Marduk Institute, LLC: a sender is encrypted as it is made.
++// Changed for Dirac by Marduk Institute, LLC: a sender is encrypted as it is made, and
++// what the server has muted is noted.
 +
  #if !COCOAPODS && !LK_XCFRAMEWORK
  import LiveKitNanopb
  #endif
-@@ -648,7 +650,7 @@ extension LocalParticipant {
+@@ -295,13 +298,14 @@ public class LocalParticipant: Participant, @unchecked Sendable {
+             let trackSid = Track.Sid(from: trackInfo.sid)
+             guard let publication = trackPublications[trackSid] as? LocalTrackPublication else { continue }
+ 
++            publication._state.mutate { $0.isMetadataMuted = trackInfo.muted }
+             let localMuted = publication.isMuted
+             if localMuted != trackInfo.muted {
+                 log("updating server mute state after reconcile, track: \(trackSid), muted: \(localMuted)", .debug)
+                 Task {
+                     do {
+-                        let room = try requireRoom()
+-                        try await room.signalClient.sendMuteTrack(trackSid: trackSid, muted: localMuted)
++                        // As it is by then: it can have changed meanwhile.
++                        try await publication.tellServer(muted: publication.isMuted)
+                     } catch {
+                         log("Failed to update server mute state after reconcile, error: \(error)", .error)
+                     }
+@@ -648,7 +652,7 @@ extension LocalParticipant {
  
          let sender = try await RTC.run {
              let startBitrateKbps = Transport.startBitrateKbps(for: encodings, isScreenShare: isScreenShare, connectionSetupTime: publisher.connectionSetupTime)
@@ -397,7 +438,7 @@ index ba01bcc..c545125 100644
              try transceiver.set(preferredVideoCodec: videoCodec)
              transceiver.sender.set(degradationPreference: degradationPreference)
              return RTCSender(transceiver.sender)
-@@ -888,7 +890,8 @@ extension LocalParticipant {
+@@ -888,7 +892,8 @@ extension LocalParticipant {
                          : nil
                      let transceiver = try publisher.addTransceiver(with: track.mediaTrack.raw,
                                                                     transceiverInit: transInit,
@@ -408,28 +449,31 @@ index ba01bcc..c545125 100644
                      if track is LocalVideoTrack {
                          let publishOptions = (options as? VideoPublishOptions) ?? room._state.roomOptions.defaultVideoPublishOptions
 diff --git a/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift b/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift
-index 4b3d697..d48ad29 100644
+index 4b3d697..63c50c8 100644
 --- a/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift
 +++ b/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift
 @@ -14,6 +14,9 @@
   * limitations under the License.
   */
  
-+// Changed for Dirac by Marduk Institute, LLC: can tell the server once more whether it is
-+// muted.
++// Changed for Dirac by Marduk Institute, LLC: knows whether the server has it muted, and
++// can tell it once more.
 +
  import Combine
  import Foundation
  
-@@ -58,6 +61,13 @@ public class LocalTrackPublication: TrackPublication, @unchecked Sendable {
+@@ -58,6 +61,16 @@ public class LocalTrackPublication: TrackPublication, @unchecked Sendable {
          try await track._unmute()
      }
  
-+    /// Tells the server whether this is muted, which it knows but for what was told while the
-+    /// line was away: that is lost, also where the connection is resumed.
-+    public func tellMuted() async throws {
++    /// Whether the server has this muted, as it last said.
++    public var isMutedAtServer: Bool { _state.isMetadataMuted }
++
++    /// Tells the server whether this is muted. What it is told while the line is away is lost, also
++    /// where the connection is resumed.
++    public func tellServer(muted: Bool) async throws {
 +        let room = try await requireParticipant().requireRoom()
-+        try await room.signalClient.sendMuteTrack(trackSid: sid, muted: isMuted)
++        try await room.signalClient.sendMuteTrack(trackSid: sid, muted: muted)
 +    }
 +
      @discardableResult

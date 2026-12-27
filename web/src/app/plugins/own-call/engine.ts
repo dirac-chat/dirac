@@ -46,6 +46,11 @@ export type EngineState = Devices & {
   ringing: boolean;
   /** It is, and the way to the media server is not there now. */
   reconnecting: boolean;
+  /**
+   * Something the user has on reaches nobody, as the connection is being taken up again; the
+   * others can still be heard. One that does not say so knows of none.
+   */
+  keptBack?: boolean;
   /** The front camera, rather than the back one. */
   front: boolean;
   /** Everybody, whoever came first at the front. */

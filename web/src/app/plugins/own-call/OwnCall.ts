@@ -22,6 +22,7 @@ export type Stage = {
   people: readonly Person[];
   /** By the person: what they react with now. */
   reactions: Readonly<Record<string, string>>;
+  /** The way to the media server is not there now, or not for what the user has on. */
   reconnecting: boolean;
   /** The other person of the direct chat was called, and nobody has come yet. */
   awaited: boolean;
@@ -215,14 +216,20 @@ export class OwnCall implements RunningCall {
   private heard(state: EngineState) {
     if (this.gone.signal.aborted || this.error) return;
     this.control.heard(state);
-    const { people, reconnecting } = state;
+    const { people, reconnecting, keptBack = false } = state;
     const other = people.find(({ own }) => !own);
     if (this.calls && other) this.stage = { ...this.stage, answeredBy: other.id };
     this.calls &&= !other;
     const awaited = this.calls && state.joined;
     // Away for longer, this device is taken out of the call, and nobody is rung any more.
     const ringing = awaited && state.ringing && !reconnecting;
-    this.stage = { ...this.stage, people, reconnecting, awaited, ringing };
+    this.stage = {
+      ...this.stage,
+      people,
+      reconnecting: reconnecting || keptBack,
+      awaited,
+      ringing,
+    };
     if (state.joined && !reconnecting && !this.connected) {
       this.connected = true;
       this.stopTimer('connect');

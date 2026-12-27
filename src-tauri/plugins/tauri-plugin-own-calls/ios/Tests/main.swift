@@ -148,8 +148,23 @@ do {
     var one = Torn()
     check("a call torn before anything got out is given up", (0 ..< 3).allSatisfy { _ in one.givesUp() })
     check("not without end", !one.givesUp() && !one.givesUp())
-    one.gotOut()
+    one.anew()
     check("what got out begins it anew", one.givesUp())
+}
+
+do {
+    func looks(_ told: inout Told, _ times: Int, signals: Bool = true, differs: Bool = true) -> [Told.Then] {
+        (0 ..< times).map { _ in told.look(signals: signals, differs: differs) }.filter { $0 != .nothing }
+    }
+    var one = Told()
+    check("an answer on its way is waited for", looks(&one, Told.first - 1).isEmpty && looks(&one, 1, differs: false).isEmpty)
+    check("nothing is told while the line is away", looks(&one, 50, signals: false).isEmpty)
+    check("at once when it is back", looks(&one, 1) == [.tellAgain])
+    check("nothing where the server knows", looks(&one, 500, differs: false).isEmpty)
+    check("it is told three times", looks(&one, Told.last) == [.tellAgain, .tellAgain, .tellAgain] && !one.stubborn)
+    check("then it is stubborn", looks(&one, 1).isEmpty && one.stubborn)
+    check("and given up, once", looks(&one, 5000) == [.giveUp])
+    check("what helps ends it", looks(&one, 1, differs: false).isEmpty && !one.stubborn)
 }
 
 do {

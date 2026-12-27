@@ -230,6 +230,37 @@ const press = (name) =>
     { ...PATIENCE, what: `the button ${name}` }
   );
 
+/** Asks the media server itself, as whoever runs it can. */
+const askMedia = async (method, body, video) => {
+  const [url, key, secret] = (process.env.LIVEKIT ?? '').split(',');
+  const answer = await fetch(`${url.replace(/^ws/, 'http')}/twirp/livekit.RoomService/${method}`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${roomToken({ key, secret, identity: 'observer', video })}`,
+    },
+    body: JSON.stringify(body),
+  });
+  return answer.json();
+};
+/** What the server has of somebody's microphone and camera: whether each is there and not muted. */
+const atServer = async (userId) => {
+  const { rooms = [] } = await askMedia('ListRooms', {}, { roomList: true });
+  const all = await Promise.all(
+    rooms.map(({ name: room }) =>
+      askMedia('ListParticipants', { room }, { room, roomAdmin: true }).then(
+        ({ participants = [] }) => participants
+      )
+    )
+  );
+  const tracks = all
+    .flat()
+    .filter(({ identity }) => identity.startsWith(userId))
+    .flatMap((one) => one.tracks ?? []);
+  const on = (source) => tracks.some((one) => one.source === source && !one.muted);
+  return { microphone: on('MICROPHONE'), camera: on('CAMERA') };
+};
+
 let code = 1;
 try {
   const users = await Promise.all(accounts.slice(0, 3).map((each) => device(homeserver, each)));
@@ -481,7 +512,7 @@ try {
     // not show it.
     const comesBack = (after) =>
       eventually(
-        () => line.seen.find(({ at, what }) => at > after && /^(joins|resumes)$/.test(what))?.at,
+        () => line.seen.find(({ at, what }) => at >= after && /^(joins|resumes)$/.test(what))?.at,
         { timeout: 60_000 * SLOW, interval: 50 }
       ).catch(() => Infinity);
     for (const way of ['torn again while it resumes', 'dead after it resumed']) {
@@ -508,7 +539,7 @@ try {
       const at = Date.now();
       await press('Mute Microphone');
       const told = await eventually(
-        () => line.seen.some((one) => one.at > at && one.what === '> mute'),
+        () => line.seen.some((one) => one.at > at && one.what.startsWith('> mute')),
         PATIENCE
       ).catch(() => false);
       note(`line ${way}`, back < 40_000 * SLOW && told, {
@@ -519,6 +550,80 @@ try {
           .map((one) => `${one.at - from} ${one.line} ${one.what}`),
       });
       await press('Unmute Microphone');
+      line.slow(0);
+      await out();
+    }
+    // What the user did last counts, whatever was lost of it on the way: here, at the server, and for
+    // the others. `on` or `muted` is how it begins; after each `;` the line is torn once more. `deaf`:
+    // the server hears of no mute, and the app has to take a new connection over it.
+    const buttons = {
+      mute: 'Mute Microphone',
+      unmute: 'Unmute Microphone',
+      'camera off': 'Turn Off Camera',
+      'camera on': 'Turn On Camera',
+    };
+    for (const acts of [
+      'on>mute',
+      'on>camera off',
+      'muted>unmute,camera on',
+      'on>mute,unmute,mute',
+      'on>mute;unmute',
+      'deaf>mute',
+    ]) {
+      const [begins, then] = acts.split('>');
+      const has = { microphone: begins !== 'muted', camera: begins !== 'muted' };
+      line.slow(300);
+      line.seen.length = 0;
+      await inTwo();
+      if (begins === 'muted') {
+        await press(buttons.mute);
+        await press(buttons['camera off']);
+        await pause(REST);
+      }
+      const from = Date.now();
+      if (begins === 'deaf') line.deafen(true);
+      let last = from;
+      for (const part of then.split(';')) {
+        if (begins !== 'deaf') line.tear(true);
+        for (const act of part.split(',')) {
+          await press(buttons[act]);
+          has[act.startsWith('camera') ? 'camera' : 'microphone'] = /^unmute$|on$/.test(act);
+          last = Date.now();
+        }
+        if (begins !== 'deaf') {
+          await pause(1_500);
+          line.tear(false);
+          await pause(1_500);
+        }
+      }
+      // Off is off at once, whatever the server knows.
+      const still = await stillDecoded([first], app, last + REST);
+      const early = (!has.microphone && still.sound) || (!has.camera && still.picture);
+      // As LiveKit's own server has it. What is not published there is off, too.
+      let there;
+      const agrees = await eventually(
+        async () => {
+          there = await atServer(users[0].userId);
+          return there.microphone === has.microphone && there.camera === has.camera;
+        },
+        { timeout: 60_000 * SLOW, interval: 500 }
+      ).catch(() => false);
+      const anew = line.seen.filter(({ at, what }) => at > from && what === 'joins').length;
+      line.deafen(false);
+      const at = Date.now();
+      await pause(4_000 * SLOW);
+      const { sound, picture } = await firstAfter(first, app, at);
+      const right = !!sound === has.microphone && !!picture === has.camera;
+      note(`torn, ${acts}`, !early && agrees && right && (begins !== 'deaf' || anew === 1), {
+        has,
+        there,
+        heard: { sound: !!sound, picture: !!picture },
+        still,
+        anew,
+        line: line.seen
+          .filter((one) => one.at > from && !/trickle/.test(one.what))
+          .map((one) => `${one.at - from} ${one.line} ${one.what}`),
+      });
       line.slow(0);
       await out();
     }

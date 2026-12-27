@@ -126,13 +126,15 @@ jobs:
     name: Calls, ${{ matrix.with }}
     needs: [web, app]
     runs-on: xcode-27
-    timeout-minutes: 105
+    timeout-minutes: 130
     strategy:
       fail-fast: false
+      # One Mac after the other: a job that gets none within 15 minutes is taken off.
+      max-parallel: 1
       matrix:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks.
-        with: [dirac, element, secret, torn]
+        with: [secret, torn, element, dirac]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,7 +186,7 @@ jobs:
             | tar -xz --strip-components=1 -C "$(mkdir -p web/dist && cd web/dist && pwd)"
           cp web/tests/own-call/element.config.json web/dist/config.json
       - name: Call
-        timeout-minutes: 75
+        timeout-minutes: 100
         env:
           # The others need a faster Mac: beside a third person, a turning screen or a change of
           # apps the browsers lose the call here.

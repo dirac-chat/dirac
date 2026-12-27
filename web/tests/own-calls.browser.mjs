@@ -251,6 +251,19 @@ await ownSuite((check) => {
     assert.equal(await own.pictured(ADA), true, 'with their last picture');
     await own.shell.does('change', { reconnecting: false });
     await eventually(() => own.notice.count(), 0);
+    // The same where only what the user has on gets nowhere, and from the one into the other.
+    await own.shell.does('change', { keptBack: true });
+    await view.page.waitForTimeout(400);
+    await own.shell.does('change', { keptBack: false });
+    await view.page.waitForTimeout(900);
+    assert.equal(await own.notice.count(), 0, 'a short one is not told');
+    await own.shell.does('change', { keptBack: true });
+    await own.notice.waitFor();
+    assert.equal(await own.pictured(ADA), true, 'with their last picture');
+    await own.shell.does('change', { keptBack: false, reconnecting: true });
+    assert.equal(await own.notice.count(), 1, 'it stays');
+    await own.shell.does('change', { reconnecting: false });
+    await eventually(() => own.notice.count(), 0);
     assert.deepEqual(await own.tiles(), before);
     assert.deepEqual(await own.unmarked(), []);
   });
@@ -572,6 +585,10 @@ await ownSuite((check) => {
     await view.page.getByText('Ringing…').waitFor({ state: 'detached' });
     await own.shell.does('change', { reconnecting: false });
     await called.getByText('Ringing…', { exact: true }).waitFor();
+    await own.shell.does('change', { keptBack: true });
+    await own.notice.waitFor();
+    assert.equal(await called.getByText('Ringing…', { exact: true }).count(), 1, 'it rings on');
+    await own.shell.does('change', { keptBack: false });
     await own.shell.does('change', { ringing: false });
     await view.page.getByText('Ringing…').waitFor({ state: 'detached' });
     await called.waitFor();

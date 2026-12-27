@@ -28,7 +28,7 @@ const SAID = {
   19: 'reconnect',
 };
 
-/** The messages in what a client sends, which is masked (RFC 6455). */
+/** What a client sends, frame by frame as it came, and the message in each, which is masked (RFC 6455). */
 const asked = (each) => {
   let rest = Buffer.alloc(0);
   return (chunk) => {
@@ -44,8 +44,12 @@ const asked = (each) => {
       const from = head + 4;
       if (rest.length < from + size) return;
       const mask = rest.subarray(head, from);
-      if (rest[0] === 0x82)
-        each(Buffer.from(rest.subarray(from, from + size).map((byte, at) => byte ^ mask[at % 4])));
+      each(
+        rest.subarray(0, from + size),
+        rest[0] === 0x82
+          ? Buffer.from(rest.subarray(from, from + size).map((byte, at) => byte ^ mask[at % 4]))
+          : undefined
+      );
       rest = rest.subarray(from + size);
     }
   };
@@ -61,6 +65,7 @@ export const slowLine = async ({ port, to, ms }) => {
   /** What passed, as it was sent: `{ at, line, what }`, `line` being the how manieth connection. */
   const seen = [];
   let torn = false;
+  let deaf = false;
   let slow = ms;
   let count = 0;
   const server = createServer((client) => {
@@ -74,6 +79,7 @@ export const slowLine = async ({ port, to, ms }) => {
     const note = (what) => seen.push({ at: Date.now(), line, what });
     const beyond = connect(to, '127.0.0.1');
     let alive = true;
+    let dead = false;
     const end = () => {
       if (!alive) return;
       alive = false;
@@ -82,23 +88,34 @@ export const slowLine = async ({ port, to, ms }) => {
       client.destroy();
       beyond.destroy();
     };
-    end.dead = false;
+    end.die = () => {
+      dead = true;
+    };
     open.add(end);
     const passes = (into, late) => (bytes) => {
-      setTimeout(() => alive && !end.dead && into.writable && into.write(bytes), late());
+      setTimeout(() => alive && !dead && into.writable && into.write(bytes), late());
     };
     const since = Date.now();
     // The first of it waits for the round trip in which a connection is made.
     const there = passes(beyond, () => Math.max(slow, since + 3 * slow - Date.now()));
     const back = passes(client, () => slow);
+    /** Of a `MuteTrackRequest`: which track, by the start of its name, and whether it is muted. */
+    const told = (name, message) => {
+      const mute = name === 'mute' && [5, 9].map((one) => fields(message).get(one)).find(Boolean);
+      if (!mute) return '';
+      return ` ${fields(mute).get(1)?.toString().slice(0, 6)} ${fields(mute, 0).get(2) ? 'on' : 'off'}`;
+    };
     const kinds = (names, side) => (message) => {
       [0, 2].forEach((kind) => {
         [...fields(message, kind).keys()].forEach((one) => {
-          if (names[one]) note(`${side} ${names[one]}`);
+          if (names[one]) note(`${side} ${names[one]}${told(names[one], message)}`);
         });
       });
     };
-    const reads = asked(kinds(ASKED, '>'));
+    const reads = asked((bytes, message) => {
+      if (message) kinds(ASKED, '>')(message);
+      if (!(deaf && message && fields(message).has(5))) there(bytes);
+    });
     const hears = frames((_, message) => message && kinds(SAID, '<')(message));
     /** The head of a request or an answer, and then what comes after it. */
     const after = (headed, then) => {
@@ -129,7 +146,7 @@ export const slowLine = async ({ port, to, ms }) => {
         },
         (bytes) => {
           if (websocket) reads(bytes);
-          there(bytes);
+          else there(bytes);
         }
       )
     );
@@ -160,12 +177,14 @@ export const slowLine = async ({ port, to, ms }) => {
       if (on) [...open].forEach((end) => end());
       return Date.now();
     },
-    /** What there is lets nothing arrive any more, and nobody notices; a new one works. */
+    /** Nothing arrives any more over what is open now, and nobody is told; a new one works. */
     die: () => {
-      open.forEach((end) => {
-        end.dead = true;
-      });
+      open.forEach((end) => end.die());
       return Date.now();
+    },
+    /** Has the server hear nothing of what is muted or not. */
+    deafen: (on) => {
+      deaf = on;
     },
     slow: (late) => {
       slow = late;
