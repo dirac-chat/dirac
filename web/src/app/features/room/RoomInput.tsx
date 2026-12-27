@@ -107,6 +107,7 @@ import {
   MediaOutboxEntry,
   createOutboxEntry,
   createTextOutboxEntry,
+  getOutboxThumbnailClient,
   isToBeSent,
   roomOutboxAtomFamily,
   outboxAtom,
@@ -685,10 +686,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     useEffect(
       () => () => {
-        animatedThumbnailClientRef.current?.terminate();
+        const client = animatedThumbnailClientRef.current;
+        // A message on its way still needs what is made of its pictures. The
+        // worker ends by itself some time after its last one.
+        const needed =
+          client &&
+          jotaiStore.get(outboxAtom).some(({ id }) => getOutboxThumbnailClient(id) === client);
+        if (!needed) client?.terminate();
+        animatedThumbnailClientRef.current = undefined;
         initializedAnimatedUploadsRef.current.clear();
       },
-      []
+      [jotaiStore]
     );
 
     useEffect(() => {
