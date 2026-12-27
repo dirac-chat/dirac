@@ -79,12 +79,15 @@ export const refusingProxy = (told) =>
     });
   });
 
-/** Has every context that `engines` open ask `proxy()` for any host but `own`. */
+/**
+ * Has every context that `engines` open ask `proxy()` for any host but `own`;
+ * `proxy(true)` for a profile on the disk, whose browser asks through it as well.
+ */
 export const keepToOwnHosts = (engines, proxy, own = ownHosts) => {
-  const guarded = async (options = {}) =>
+  const guarded = async (options = {}, profile = false) =>
     options.proxy
       ? options
-      : { ...options, proxy: { server: await proxy(), bypass: own.join(',') } };
+      : { ...options, proxy: { server: await proxy(profile), bypass: own.join(',') } };
   engines.forEach((engine) => {
     const opened = (context) => {
       if (engine.name() === 'webkit') giveConfigInPage(context);
@@ -107,7 +110,7 @@ export const keepToOwnHosts = (engines, proxy, own = ownHosts) => {
     });
     const persistent = engine.launchPersistentContext.bind(engine);
     engine.launchPersistentContext = async (folder, options) =>
-      opened(await persistent(folder, await guarded(options)));
+      opened(await persistent(folder, await guarded(options, true)));
   });
 };
 
@@ -127,13 +130,24 @@ export const answeredHosts = new Set();
  */
 const BROWSERS_OWN = new Set(['content-autofill.googleapis.com']);
 
+/**
+ * An installed Chrome with a profile on the disk also looks there for updates
+ * of its parts. With any other context that is not asked through the proxy.
+ */
+const CHROMES_UPDATES =
+  /^(?:(?:[a-z0-9-]+\.)*gvt1\.com|(?:update|optimizationguide-pa)\.googleapis\.com|clients\d?\.google\.com|www\.gstatic\.com)$/;
+
 const asked = new Set();
-/** @type {Promise<string> | undefined} */
-let proxy;
-keepToOwnHosts([chromium, firefox, webkit], () => {
-  proxy ??= refusingProxy((host) => {
-    if (!isReserved(host) && !answeredHosts.has(host) && !BROWSERS_OWN.has(host)) asked.add(host);
+/** @type {Map<boolean, Promise<string>>} */
+const proxies = new Map();
+keepToOwnHosts([chromium, firefox, webkit], (profile = false) => {
+  const known = proxies.get(profile);
+  if (known) return known;
+  const proxy = refusingProxy((host) => {
+    if (isReserved(host) || answeredHosts.has(host) || BROWSERS_OWN.has(host)) return;
+    if (!(profile && CHROMES_UPDATES.test(host))) asked.add(host);
   });
+  proxies.set(profile, proxy);
   return proxy;
 });
 process.on('exit', () => {
