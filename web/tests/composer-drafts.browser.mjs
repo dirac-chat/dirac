@@ -3,8 +3,13 @@
 // thread and the account they are for, through every way of leaving, and go
 // nowhere else.
 import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   ATTIC,
+  Composer,
   HARBOR,
   TRAIL,
   composerSuite,
@@ -94,10 +99,10 @@ composerSuite((check) => {
 
   // The app's way to its backend stopped answering, and its user has it restart.
   const banner = (view) => view.page.getByTestId('bridge-stopped');
-  const filesAndWords = async (composer, view) => {
+  const filesAndWords = async (composer, view, before = []) => {
     await composer.write('For the harbor');
     await composer.paste([words('harbor.txt'), picture('dock.png')]);
-    await composer.has('harbor.txt', 'dock.png');
+    await composer.has(...before, 'harbor.txt', 'dock.png');
     await composer.card('dock.png').getByRole('button', { name: 'Spoiler' }).click();
     await view.page.evaluate(() => {
       /** @type {any} */ (window).beforeRestart = true;
@@ -107,9 +112,9 @@ composerSuite((check) => {
   };
   const restarted = (view) =>
     view.page.waitForFunction(() => !(/** @type {any} */ (window).beforeRestart) && !!window.world);
-  const kept = async (composer) => {
+  const kept = async (composer, before = []) => {
     await composer.holds('For the harbor');
-    await composer.has('harbor.txt', 'dock.png');
+    await composer.has(...before, 'harbor.txt', 'dock.png');
     const spoiler = composer.card('dock.png').getByRole('button', { name: 'Spoiler' });
     assert.equal(await spoiler.getAttribute('aria-pressed'), 'true');
   };
@@ -130,6 +135,212 @@ composerSuite((check) => {
       await composer.has('attic.txt');
       await composer.send();
       await composer.sent([ATTIC, 'attic.txt']);
+    }
+  );
+
+  /** Has the app restart, and the next page starts only once the browser did, too. */
+  const newBrowser = async (view, meanwhile = async () => undefined) => {
+    await view.page.route('**/tests/main-view.html*', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<title>Between two pages</title>' })
+    );
+    await banner(view).getByRole('button', { name: 'Restart' }).click();
+    await view.page.waitForFunction(() => document.title === 'Between two pages');
+    await meanwhile();
+    return view.startAgain(
+      await view.page.evaluate(() => sessionStorage.getItem('dirac.updateCarry'))
+    );
+  };
+  /** Files on the disk, as a person picks them: of a few bytes and of many. */
+  const onDisk = async (run) => {
+    const folder = await mkdtemp(join(tmpdir(), 'picked-'));
+    const files = Object.entries({
+      'few.txt': Buffer.from('Few bytes'),
+      'many.bin': randomBytes(20_000_000),
+    });
+    try {
+      const paths = files.map(([name]) => join(folder, name));
+      await Promise.all(files.map(([, bytes], index) => writeFile(paths[index], bytes)));
+      await run(
+        paths,
+        Object.fromEntries(
+          files.map(([name, bytes]) => [name, createHash('sha256').update(bytes).digest('hex')])
+        )
+      );
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  };
+  const FEW_AND_MANY = ['few.txt', 'many.bin'];
+  const sentWhole = async (composer, view, sums) => {
+    await composer.send();
+    // The picture after them is taken last.
+    await composer.file(FEW_AND_MANY.length);
+    const taken = await view.world('attachmentSums');
+    assert.deepEqual(Object.fromEntries(FEW_AND_MANY.map((name) => [name, taken[name]])), sums);
+  };
+
+  check(
+    'after an update every byte of the files is there',
+    { ...inHarbor, files: true },
+    (composer, view) =>
+      onDisk(async (paths, sums) => {
+        await composer.open('Harbor Plans');
+        await composer.attach(...paths);
+        await composer.has(...FEW_AND_MANY);
+        await composer.attach(picture('dock.png'));
+        await composer.has(...FEW_AND_MANY, 'dock.png');
+        await view.page.evaluate(() => {
+          /** @type {any} */ (window).beforeRestart = true;
+          window.takeUpdate();
+        });
+        await restarted(view);
+        await composer.has(...FEW_AND_MANY, 'dock.png');
+        await sentWhole(composer, view, sums);
+      })
+  );
+
+  check(
+    'words go at once in another room though the storage does not give files back',
+    { ...inHarbor, files: true },
+    async (composer, view) => {
+      await composer.open('Harbor Plans');
+      await composer.attach(words('harbor.txt'));
+      await composer.has('harbor.txt');
+      await composer.write('For the harbor');
+      await view.page.addInitScript(() => {
+        const { open } = IDBFactory.prototype;
+        IDBFactory.prototype.open = function silent(name, ...rest) {
+          return name === 'dirac-update-carry'
+            ? /** @type {any} */ (new EventTarget())
+            : Reflect.apply(open, this, [name, ...rest]);
+        };
+      });
+      await view.page.evaluate(() => {
+        /** @type {any} */ (window).beforeRestart = true;
+        window.takeUpdate();
+      });
+      await restarted(view);
+      await composer.holds('For the harbor');
+      await composer.send();
+      await composer.open('Attic');
+      await composer.write('For the attic');
+      await composer.send();
+      await composer.sent([ATTIC, 'For the attic']);
+      // The words for the harbor wait there, and its file is named.
+      await composer.open('Harbor Plans');
+      await view.page.getByText('Dirac couldn’t read them. harbor.txt').waitFor();
+      await composer.holds('For the harbor');
+      await composer.sent([ATTIC, 'For the attic']);
+    }
+  );
+
+  for (const [end, whole, given] of /** @type {[string, boolean, string[]][]} */ ([
+    ['file still comes back go with it', true, ['harbor.txt']],
+    ['file still comes back wait if it is lost', false, ['harbor.txt']],
+    ['files still come back wait if one of them is lost', false, ['harbor.txt', 'tide.txt']],
+  ])) {
+    check(`words sent while their ${end}`, { ...inHarbor, files: true }, async (composer, view) => {
+      await composer.open('Harbor Plans');
+      await composer.attach(...given.map((name) => words(name)));
+      await composer.has(...given);
+      await composer.write('For the harbor');
+      // In the next page a file takes as long to copy as this suite wants.
+      const lost = whole ? undefined : words('harbor.txt').buffer.length;
+      await view.page.addInitScript((size) => {
+        const { arrayBuffer } = Blob.prototype;
+        const go = new Promise((resolve) => {
+          window.addEventListener('let-copy', resolve, { once: true });
+        });
+        Blob.prototype.arrayBuffer = async function read() {
+          await go;
+          if (this.size === size) throw new DOMException('gone', 'NotFoundError');
+          return arrayBuffer.call(this);
+        };
+      }, lost);
+      await view.page.evaluate(() => {
+        /** @type {any} */ (window).beforeRestart = true;
+        window.takeUpdate();
+      });
+      await restarted(view);
+      await composer.holds('For the harbor');
+      await composer.send();
+      await view.page.waitForTimeout(500);
+      assert.deepEqual(await composer.went(), []);
+      await view.page.evaluate(() => window.dispatchEvent(new Event('let-copy')));
+      if (whole) {
+        await composer.sent([HARBOR, 'harbor.txt']);
+        assert.equal((await composer.file(0)).content.body, 'For the harbor');
+        await composer.holds('');
+        return;
+      }
+      await view.page.getByText('Dirac couldn’t read them. harbor.txt').waitFor();
+      await composer.has(...given.slice(1));
+      await view.page.waitForTimeout(500);
+      await composer.holds('For the harbor');
+      assert.deepEqual(await composer.went(), []);
+    });
+  }
+
+  check(
+    'after a restart of the browser itself every byte of the files is there',
+    { ...inHarbor, files: 'over a new start' },
+    (composer, view) =>
+      onDisk(async (paths, sums) => {
+        await composer.open('Harbor Plans');
+        await composer.attach(...paths);
+        await composer.has(...FEW_AND_MANY);
+        await filesAndWords(composer, view, FEW_AND_MANY);
+        const next = await newBrowser(view);
+        const after = new Composer(next);
+        await kept(after, FEW_AND_MANY);
+        await sentWhole(after, next, sums);
+      })
+  );
+
+  check(
+    'a file that does not come back whole is named and not attached',
+    { ...inHarbor, files: 'over a new start' },
+    async (composer, view) => {
+      await composer.open('Harbor Plans');
+      await filesAndWords(composer, view);
+      const next = await newBrowser(view, () =>
+        view.page.evaluate(
+          () =>
+            new Promise((resolve, reject) => {
+              const opened = indexedDB.open('dirac-update-carry', 1);
+              opened.onerror = () => reject(opened.error);
+              opened.onsuccess = () => {
+                const change = opened.result.transaction('files', 'readwrite');
+                const files = change.objectStore('files');
+                const asked = files.openCursor();
+                asked.onsuccess = () => {
+                  const cursor = asked.result;
+                  if (!cursor) return;
+                  cursor.update(
+                    cursor.value.map((each) =>
+                      each.file.name === 'harbor.txt'
+                        ? { ...each, file: new File([], 'harbor.txt') }
+                        : each
+                    )
+                  );
+                };
+                change.oncomplete = () => {
+                  opened.result.close();
+                  resolve(undefined);
+                };
+                change.onabort = () => reject(change.error);
+              };
+            })
+        )
+      );
+      const after = new Composer(next);
+      await after.holds('For the harbor');
+      await after.has('dock.png');
+      await next.page
+        .getByText(
+          'Couldn’t attach these items. They’re folders or Dirac couldn’t read them. harbor.txt'
+        )
+        .waitFor();
     }
   );
 

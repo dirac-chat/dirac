@@ -243,6 +243,11 @@ type OpenTimeline = {
   behind?: number;
 };
 
+const sha256 = async (file: Blob): Promise<string> =>
+  Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+
 /** A file the backend took, with what it was to say of it. */
 export type Attachment = {
   account: string | undefined;
@@ -270,6 +275,8 @@ export class World {
 
   /** The files the backend took, in order. */
   private readonly taken: Attachment[] = [];
+
+  private readonly takenSums: Record<string, string> = {};
 
   readonly now = Date.now();
 
@@ -1220,6 +1227,7 @@ export class World {
       const txn = txnId ?? `txn-${this.nextId}`;
       const eventId = `$sent-${this.nextId}`;
       this.nextId += 1;
+      this.takenSums[filename] = await sha256(file);
       this.taken.push({
         account,
         roomId,
@@ -2521,6 +2529,11 @@ export class World {
     return clone(this.taken);
   }
 
+  /** The SHA-256 of each of them, by its name. */
+  attachmentSums(): Record<string, string> {
+    return clone(this.takenSums);
+  }
+
   /** The events of a room as the backend has them. */
   eventsOf(roomId: string): EventItem[] {
     return clone(this.room(roomId).events);
@@ -2619,6 +2632,7 @@ export type WorldControl = Pick<
   | 'resume'
   | 'uploaded'
   | 'attachments'
+  | 'attachmentSums'
   | 'eventsOf'
 > & {
   /** The arguments of every run of a command, in order. */
@@ -2715,6 +2729,7 @@ export const controlOf = (world: World): WorldControl => ({
   resume: world.resume.bind(world),
   uploaded: world.uploaded.bind(world),
   attachments: world.attachments.bind(world),
+  attachmentSums: world.attachmentSums.bind(world),
   eventsOf: world.eventsOf.bind(world),
   asked: (method) => clone(world.backend.callsOf(method)),
 });

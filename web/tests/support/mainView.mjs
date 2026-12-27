@@ -4,6 +4,9 @@
 // few places that have neither are found by their test ID, here only.
 
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { webkit } from 'playwright-core';
 import { listen } from './controls.mjs';
 import { isChromium, openHarnessBrowser } from './harnessBrowser.mjs';
@@ -75,6 +78,8 @@ class MainView {
     this.pictures = {};
     /** Those the app asked it for, each with how large. */
     this.fetched = [];
+    /** The browser ends and starts again, with what the last page wrote for the next. */
+    this.startAgain = async (_carry) => /** @type {MainView} */ (this);
     page.on('pageerror', (error) => this.errors.push(error.message));
     /** The open room's messages, and what stands between them. */
     this.timeline = page.getByTestId('timeline');
@@ -515,6 +520,7 @@ export async function mainViewSuite(define) {
         world = [],
         // The browser is to keep files over a reload. WebKit does only with a
         // profile on disk: one of Playwright's contexts is a private session.
+        // `'over a new start'`: in every browser, for `view.startAgain`.
         files = false,
       } = options;
       const opening = {
@@ -525,55 +531,78 @@ export async function mainViewSuite(define) {
         timezoneId: 'UTC',
         ...screen,
       };
-      const context =
-        files && browser.browserType().name() === 'webkit'
-          ? await webkit.launchPersistentContext('', opening)
-          : await browser.newContext(opening);
-      context.setDefaultTimeout(20_000);
-      context.setDefaultNavigationTimeout(40_000);
-      await context.addInitScript(startClock, now);
-      await context.addInitScript(keepCopies);
-      await context.addInitScript((world) => {
-        window.worldStart = world;
-      }, start);
-      await context.addInitScript((stored) => {
-        // A blank page between two apps stores nothing.
-        if (window.location.origin === 'null') return;
-        // A player in a frame of its own has no storage.
-        if (window !== window.top) return;
-        // Only a new app gets them: a reload finds what the last one stored.
-        if (localStorage.getItem('settings') === null) {
-          localStorage.setItem('settings', JSON.stringify(stored));
+      const profile = files === 'over a new start' && (await mkdtemp(join(tmpdir(), 'main-view-')));
+      const engine = browser.browserType();
+      const open = () => {
+        if (profile) return engine.launchPersistentContext(profile, opening);
+        return files && engine.name() === 'webkit'
+          ? webkit.launchPersistentContext('', opening)
+          : browser.newContext(opening);
+      };
+      /** A window of the app, not yet at its address. */
+      const newView = async () => {
+        const context = await open();
+        context.setDefaultTimeout(20_000);
+        context.setDefaultNavigationTimeout(40_000);
+        await context.addInitScript(startClock, now);
+        await context.addInitScript(keepCopies);
+        await context.addInitScript((world) => {
+          window.worldStart = world;
+        }, start);
+        await context.addInitScript((stored) => {
+          // A blank page between two apps stores nothing.
+          if (window.location.origin === 'null') return;
+          // A player in a frame of its own has no storage.
+          if (window !== window.top) return;
+          // Only a new app gets them: a reload finds what the last one stored.
+          if (localStorage.getItem('settings') === null) {
+            localStorage.setItem('settings', JSON.stringify(stored));
+          }
+        }, settings);
+        await context.addInitScript((changes) => {
+          window.worldAtStart = changes;
+        }, world);
+        const page = await context.newPage();
+        const view = new MainView(context, page);
+        // A suite with a server of its own for media asks that.
+        if (!start.homeserver) {
+          await context.route('**/_matrix/client/v1/media/**', (route) => {
+            const { pathname, search } = new URL(route.request().url());
+            const id = pathname.split('/').at(-1);
+            view.fetched.push(id + search);
+            const body = view.pictures[id];
+            return body ? route.fulfill({ body }) : route.fulfill({ status: 404, body: '{}' });
+          });
         }
-      }, settings);
-      await context.addInitScript((changes) => {
-        window.worldAtStart = changes;
-      }, world);
-      const page = await context.newPage();
-      const view = new MainView(context, page);
-      // A suite with a server of its own for media asks that.
-      if (!start.homeserver) {
-        await context.route('**/_matrix/client/v1/media/**', (route) => {
-          const { pathname, search } = new URL(route.request().url());
-          const id = pathname.split('/').at(-1);
-          view.fetched.push(id + search);
-          const body = view.pictures[id];
-          return body ? route.fulfill({ body }) : route.fulfill({ status: 404, body: '{}' });
-        });
-      }
-      view.pictures = { ...pictures };
+        view.pictures = { ...pictures };
+        return view;
+      };
+      const address = `${base}/tests/${file}.html${query}#${at}`;
+      let view = await newView();
+      view.startAgain = async (carry) => {
+        await view.context.close();
+        view = await newView();
+        await view.page.addInitScript((text) => {
+          if (sessionStorage.getItem('test:started')) return;
+          sessionStorage.setItem('test:started', '1');
+          sessionStorage.setItem('dirac.updateCarry', text);
+        }, carry);
+        await view.page.goto(address);
+        return view;
+      };
       const started = Date.now();
       try {
         await options.before?.(view);
-        await page.goto(`${base}/tests/${file}.html${query}#${at}`);
+        await view.page.goto(address);
         await run(view);
         await view.finish();
       } catch (error) {
         failed.push(name);
         console.error(`FAIL ${name}`, error);
-        if (screenshot) await page.screenshot({ path: screenshot });
+        if (screenshot) await view.page.screenshot({ path: screenshot });
       }
-      await context.close();
+      await view.context.close();
+      if (profile) await rm(profile, { recursive: true, force: true });
       if (failed.at(-1) !== name) console.log(`PASS ${name} (${Date.now() - started} ms)`);
     }
   } finally {

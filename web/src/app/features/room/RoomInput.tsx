@@ -134,7 +134,7 @@ import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './mess
 import { isCancelledEdit, useEditSave } from './message/useEditSave';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { isInstallingUpdate } from '../../utils/desktop';
-import { onUpdateReload, takeCarriedFiles } from '../../state/updateCarry';
+import { filesComeBack, onUpdateReload, takeCarriedFiles } from '../../state/updateCarry';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout, ThreadIndicator } from '../../components/message';
 import { useSenderLook } from '../../hooks/usePowerTags';
@@ -185,6 +185,12 @@ const LIVE: Focus = { t: 'live' };
  * room is known to take it. The box of the draft can be another one by then.
  */
 const filesBeingRead = new Map<string, number>();
+/** Counts files that are read for a draft, from `1` to `-1`: what is sent waits for them. */
+const countReading = (draftId: string, by: 1 | -1) => {
+  const count = (filesBeingRead.get(draftId) ?? 0) + by;
+  if (count > 0) filesBeingRead.set(draftId, count);
+  else filesBeingRead.delete(draftId);
+};
 const sendWhenReadyRef: { current?: { draftId: string; children: Descendant[] } } = {};
 
 interface RoomInputProps {
@@ -527,17 +533,20 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     });
 
     const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
+    const sayRefused = useCallback(
+      (names: string[]) => {
+        if (names.length === 0) return;
+        pushNotice(
+          `Couldn’t attach these items. They’re folders or Dirac couldn’t read them. ${names.join(
+            ', '
+          )}`,
+          'error'
+        );
+      },
+      [pushNotice]
+    );
     const handleFiles = useCallback(
       async (files: File[], folders: string[] = []) => {
-        const sayRefused = (names: string[]) => {
-          if (names.length === 0) return;
-          pushNotice(
-            `Couldn’t attach these items. They’re folders or Dirac couldn’t read them. ${names.join(
-              ', '
-            )}`,
-            'error'
-          );
-        };
         // Until the room lets the account send, they wait as a share does.
         if (!canSend) {
           jotaiStore.set(handedAtom, [...jotaiStore.get(handedAtom), ...files]);
@@ -545,11 +554,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
         setUploadBoard(true);
-        filesBeingRead.set(draftId, (filesBeingRead.get(draftId) ?? 0) + 1);
+        countReading(draftId, 1);
         const built = await buildUploadItems(files);
-        const others = (filesBeingRead.get(draftId) ?? 1) - 1;
-        if (others > 0) filesBeingRead.set(draftId, others);
-        else filesBeingRead.delete(draftId);
+        countReading(draftId, -1);
         const fileItems = built.filter((item) => item !== undefined);
         // The message was to go with a file that it does not get.
         if (fileItems.length === 0 && sendWhenReadyRef.current?.draftId === draftId) {
@@ -565,7 +572,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           ...files.filter((_, index) => !built[index]).map((file) => getFileName(file)),
         ]);
       },
-      [canSend, draftId, handedAtom, jotaiStore, setSelectedFiles, buildUploadItems, pushNotice]
+      [canSend, draftId, handedAtom, jotaiStore, setSelectedFiles, buildUploadItems, sayRefused]
     );
     // Files handed to this draft from outside (a share) or while the room was
     // loading are taken in as if they were picked here, once the room lets
@@ -581,10 +588,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // Files attached here before an update's reload are attached again.
     useEffect(() => {
       let cancelled = false;
-      takeCarriedFiles(draftId, () => cancelled).then(async (carried) => {
-        if (!carried.length) return;
-        setUploadBoard(true);
+      const counts = filesComeBack(draftId);
+      if (counts) countReading(draftId, 1);
+      takeCarriedFiles(draftId, () => cancelled).then(async (all) => {
+        const carried = all.filter(({ lost }) => !lost);
+        if (carried.length) setUploadBoard(true);
         const built = await buildUploadItems(carried.map(({ file }) => file));
+        if (counts) countReading(draftId, -1);
         const fileItems = built
           .map((item, index) =>
             item && carried[index]?.spoiler
@@ -592,8 +602,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               : item
           )
           .filter((item) => item !== undefined);
+        // The message was to go with a file that it does not get.
+        if (fileItems.length < all.length && sendWhenReadyRef.current?.draftId === draftId) {
+          sendWhenReadyRef.current = undefined;
+        }
         fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
-        setSelectedFiles({ type: 'PUT', item: fileItems });
+        if (fileItems.length) setSelectedFiles({ type: 'PUT', item: fileItems });
+        sayRefused(all.filter(({ lost }) => lost).map(({ file }) => file.name));
       });
       return () => {
         cancelled = true;

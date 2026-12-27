@@ -1,14 +1,15 @@
 /* eslint-disable no-console, no-await-in-loop, no-restricted-syntax, no-loop-func */
 // Permanent loss of replies, sends, or both. The automatic recovery suite
 // covers transient losses. Here the restart fallback must keep the draft and
-// the files not yet sent: one picked in the app and one shared to it, whose
-// bytes only the app has.
+// every byte of the files not yet sent: picked in the app, and shared to it,
+// whose bytes only the app has, each a small one and one of 20 MB.
 //
 //   DIRAC_TEST_HOMESERVER, DIRAC_TEST_ACCOUNTS (two), ANDROID_SERIAL,
 //   ANDROID_TEST_SCREENSHOTS (pictures), LINK_ONLY=a,b (some).
 import { rawSignIn } from './support/rawLink.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { _android as android } from 'playwright-core';
 import { device, png } from './support/homeserver.mjs';
@@ -211,49 +212,94 @@ log('signed in, the first room is open');
 const results = {};
 
 const board = () => page.getByTestId('upload-board');
-/** Attaches a file picked in the app and one shared to it in the room `name`. */
-const giveFiles = async (name, fault) => {
-  const picked = `picked-${fault}.txt`;
-  await page
-    .locator('[data-testid="room-composer"] [contenteditable="true"]')
-    .evaluate((box, file) => {
-      const given = new DataTransfer();
-      given.items.add(new File(['picked in the app'], file, { type: 'text/plain' }));
-      box.dispatchEvent(
-        new ClipboardEvent('paste', { clipboardData: given, bubbles: true, cancelable: true })
-      );
-    }, picked);
-  await board().getByText(picked).waitFor({ timeout: 20_000 });
-  const shared = `shared-${fault}-${Date.now()}.png`;
-  const path = `/sdcard/Pictures/${shared}`;
-  await phone.push(png(60, [30, 90, 160]), path);
+const MANY = 20_000_000;
+/** Where the app may read what is put there for it. */
+const PICKS = `/sdcard/Android/data/${pkg}/files/picks`;
+/** Attaches files on the phone's disk, as its file picker hands them to the page. */
+const pick = async (files) => {
+  shell(`mkdir -p ${PICKS}`);
+  for (const [name, bytes] of files) await phone.push(bytes, `${PICKS}/${name}`);
+  const cdp = await page.context().newCDPSession(page);
+  const { result } = await cdp.send('Runtime.evaluate', {
+    expression: `window.picker = Object.assign(document.createElement('input'), { type: 'file', multiple: true })`,
+  });
+  await cdp.send('DOM.setFileInputFiles', {
+    objectId: result.objectId,
+    files: files.map(([name]) => `${PICKS}/${name}`),
+  });
+  await cdp.detach();
+  await page.locator('[data-testid="room-composer"] [contenteditable="true"]').evaluate((box) => {
+    const given = new DataTransfer();
+    for (const file of /** @type {any} */ (window).picker.files) given.items.add(file);
+    box.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: given, bubbles: true, cancelable: true })
+    );
+  });
+  for (const [name] of files) await board().getByText(name).waitFor({ timeout: 60_000 });
+};
+/** Shares a file to the room `room` as another app does. */
+const share = async (room, name, bytes) => {
+  const isPicture = name.endsWith('.png');
+  const path = `/sdcard/${isPicture ? 'Pictures' : 'Download'}/${name}`;
+  const media = `content://media/external/${isPicture ? 'images/media' : 'file'}`;
+  await phone.push(bytes, path);
   shell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${path}`);
   const id = await until(
-    'the picture in the media store',
+    `${name} in the media store`,
     () =>
       /_id=(\d+)/.exec(
-        shell(
-          `content query --uri content://media/external/images/media --projection _id --where "_display_name='${shared}'"`
-        )
+        shell(`content query --uri ${media} --projection _id --where "_display_name='${name}'"`)
       )?.[1]
   );
-  const uri = `content://media/external/images/media/${id}`;
+  const uri = `${media}/${id}`;
+  const type = isPicture ? 'image/png' : 'application/octet-stream';
   shell(
-    `am start -a android.intent.action.SEND -d ${uri} -t image/png --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -p ${pkg}`
+    `am start -a android.intent.action.SEND -d ${uri} -t ${type} --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -p ${pkg}`
   );
   await page.getByText('Share', { exact: true }).first().waitFor({ timeout: 30_000 });
-  await page.getByText(name, { exact: true }).last().click();
-  await board().getByText(shared).waitFor({ timeout: 20_000 });
+  await page.getByText(room, { exact: true }).last().click();
+  await board().getByText(name).waitFor({ timeout: 60_000 });
   shell(`rm ${path}`);
-  return { picked, shared };
 };
-/** Whether both files are on the board, the shared picture drawn from the app's copy. */
-const hasFiles = async ({ picked, shared }) =>
-  (await board().getByText(picked).count()) > 0 &&
-  (await board().getByText(shared).count()) > 0 &&
-  (await board()
+/** Attaches all four in the room `name`: their bytes by their names. */
+const giveFiles = async (name, fault) => {
+  const at = `${fault}-${Date.now()}`;
+  /** @type {[string, Buffer][]} */
+  const picked = [
+    [`picked-${at}.txt`, Buffer.from('picked in the app')],
+    [`picked-many-${at}.bin`, randomBytes(MANY)],
+  ];
+  /** @type {[string, Buffer][]} */
+  const shared = [
+    [`shared-${at}.png`, png(60, [30, 90, 160])],
+    [`shared-many-${at}.bin`, randomBytes(MANY)],
+  ];
+  await pick(picked);
+  for (const [file, bytes] of shared) await share(name, file, bytes);
+  return new Map([...picked, ...shared]);
+};
+/** Whether all are on the board, the shared picture drawn from the app's copy. */
+const hasFiles = async (files) => {
+  for (const name of files.keys()) if ((await board().getByText(name).count()) === 0) return false;
+  return board()
     .getByTestId('upload-card-preview')
-    .evaluateAll((all) => all.some((img) => img.complete && img.naturalWidth === 60)));
+    .evaluateAll((all) => all.some((img) => img.complete && img.naturalWidth === 60));
+};
+/** What the other account got of each file. */
+const arrived = async (files) => {
+  const events = await other.latest(rooms.Start, 30);
+  const said = [];
+  for (const [name, bytes] of files) {
+    const content = events.find(
+      (event) => (event.content?.filename ?? event.content?.body) === name
+    )?.content;
+    if (!content) return undefined;
+    const [, server, media] = /^mxc:\/\/([^/]+)\/(.+)$/.exec(content.url);
+    const got = await other.downloadBytes(server, media);
+    said.push([name, bytes.length, got.length, got.equals(bytes) ? 'whole' : 'OTHER BYTES']);
+  }
+  return said;
+};
 
 const VERDICT = { a: 'channel', b: 'channel', d: 'send', e: 'nothing' };
 const banner = () => page.getByTestId('bridge-stopped');
@@ -327,16 +373,12 @@ for (const fault of FAULTS) {
   if (filesKept) {
     await page.getByLabel('Send', { exact: true }).click();
   }
-  const filesSent = await until(
-    'the files at the other account',
-    async () => {
-      const names = (await other.latest(rooms.Start, 20)).map(
-        ({ content }) => content?.filename ?? content?.body
-      );
-      return names.includes(files.picked) && names.includes(files.shared);
-    },
-    60_000
-  ).catch(() => false);
+  const got = await until('the files at the other account', () => arrived(files), 120_000).catch(
+    () => []
+  );
+  shell(`rm -r ${PICKS}`);
+  const filesSent = got.length === files.size && got.every(([, , , how]) => how === 'whole');
+  log('bytes sent and got:', JSON.stringify(got));
   const result = { bannerMs, verdict: verdicts.at(-1), opened, kept, filesKept, filesSent };
   results[fault] = result;
   log(`fault ${fault}:`, JSON.stringify(result));

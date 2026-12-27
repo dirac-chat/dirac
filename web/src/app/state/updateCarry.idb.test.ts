@@ -12,7 +12,7 @@ import {
 } from './room/roomInputDrafts';
 import { retireSignIn } from './signIns';
 import { HostFile, isHostFile } from '../../backend/hostFile';
-import { readingFiles } from '../utils/filesBeingRead';
+import { anyFilesBeingRead, readingFiles } from '../utils/filesBeingRead';
 import { followSendsInHand } from '../utils/updateHold';
 
 type UpdateCarry = typeof import('./updateCarry');
@@ -83,6 +83,9 @@ const update = async (carry: UpdateCarry, meanwhile?: () => void): Promise<Updat
   assert.equal(reloads, before + 1);
   return nextPage(meanwhile);
 };
+
+/** The app still has the copies of what was shared to it. */
+Object.assign(globalThis, { fetch: async () => ({ status: 206 }) });
 
 /** What the app was asked, and how it answers. */
 type Restarted = { carry: string; shares: string[] };
@@ -465,4 +468,242 @@ test('a restart that did not happen can be asked for again', async (t) => {
     [false, false, before + 2]
   );
   store.set(handedTo(waiting), []);
+});
+
+/** What is stored gets another key. */
+const underKey = (key: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const opened = indexedDB.open('dirac-update-carry', 1);
+    opened.onerror = () => reject(opened.error);
+    opened.onsuccess = () => {
+      const files = opened.result.transaction('files', 'readwrite').objectStore('files');
+      const all = files.getAll();
+      all.onsuccess = () => {
+        files.clear();
+        files.put(all.result[0], key);
+      };
+      files.transaction.oncomplete = () => {
+        opened.result.close();
+        resolve();
+      };
+    };
+  });
+
+test('a file is read whole before it is deleted from the storage', async (t) => {
+  const waiting = room('dune');
+  const bytes = new Uint8Array(20 * 1024 * 1024).map((_, at) => at % 251);
+  store.set(handedTo(waiting), [new File([bytes], 'long.bin', { type: 'x/y' })]);
+  // A stored file can be read for sure only while its record is there.
+  const there: number[] = [];
+  const { arrayBuffer } = Blob.prototype;
+  const read = t.mock.method(Blob.prototype, 'arrayBuffer', async function copy(this: Blob) {
+    there.push(await stored());
+    return arrayBuffer.call(this);
+  });
+  await (await load()).carryOverAndReload();
+  // The question before a restart was open for long: what is stored is older than its carry.
+  const old = `${Date.now() - 6 * 60_000}-old`;
+  await underKey(old);
+  held.set(
+    'dirac.updateCarry',
+    JSON.stringify({ ...JSON.parse(held.get('dirac.updateCarry') ?? ''), files: old })
+  );
+  await nextPage();
+  while (!store.get(handedTo(waiting)).length) {
+    // eslint-disable-next-line no-await-in-loop
+    await settled();
+  }
+  await settled();
+  read.mock.restore();
+  // Three reads for what proves it whole, before it is stored; then its three parts.
+  assert.deepEqual(there.slice(0, 6), [0, 0, 0, 1, 1, 1]);
+  const [back] = store.get(handedTo(waiting));
+  assert.deepEqual([back.name, back.type, back.size], ['long.bin', 'x/y', bytes.length]);
+  assert.deepEqual(Buffer.compare(Buffer.from(await back.arrayBuffer()), Buffer.from(bytes)), 0);
+  assert.equal(await stored(), 0);
+  store.set(handedTo(waiting), []);
+});
+
+/** Something else happens to what is stored before the next page starts. */
+const change = (how: (files: { file: File; proof?: unknown }[]) => unknown) => (): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const opened = indexedDB.open('dirac-update-carry', 1);
+    opened.onerror = () => reject(opened.error);
+    opened.onsuccess = () => {
+      const files = opened.result.transaction('files', 'readwrite').objectStore('files');
+      files.openCursor().onsuccess = ({ target }) => {
+        const cursor = (target as IDBRequest<IDBCursorWithValue | null>).result;
+        cursor?.update(how(cursor.value));
+      };
+      files.transaction.oncomplete = () => {
+        opened.result.close();
+        resolve();
+      };
+    };
+  });
+
+test('a file that does not come back whole is named, and never attached', async () => {
+  const board = room('reef');
+  const waiting = room('cape');
+  // One is empty now, one was cut, and one has as many bytes as before, but not its own.
+  const broken = (file: File) => {
+    if (file.name === 'gone.png') return new File([], file.name);
+    if (file.name === 'cut.png') return new File([file.slice(0, -1)], file.name);
+    return new File([new Uint8Array(file.size)], file.name);
+  };
+  const breakThem = change((files) =>
+    files.map((each) =>
+      /whole|there/.test(each.file.name) ? each : { ...each, file: broken(each.file) }
+    )
+  );
+  store.set(roomIdToUploadItemsAtomFamily(board), {
+    type: 'PUT',
+    item: ['gone.png', 'cut.png', 'whole.png'].map((name) => staged(picture(name))),
+  });
+  store.set(handedTo(waiting), [picture('gone-too.png'), picture('there.png')]);
+  await (await load()).carryOverAndReload();
+  await breakThem();
+  let page = await nextPage();
+  await settled();
+  assert.deepEqual(named(store.get(handedTo(waiting))), ['there.png']);
+  const seen = async (key: string) =>
+    (await page.takeCarriedFiles(key, () => false)).map(({ file, lost }) => [file.name, !!lost]);
+  assert.deepEqual(await seen(waiting), [['gone-too.png', true]]);
+  // It is still said if another update comes before its room is opened.
+  page = await update(page);
+  assert.deepEqual(await seen(board), [
+    ['gone.png', true],
+    ['cut.png', true],
+    ['whole.png', false],
+  ]);
+  store.set(handedTo(waiting), []);
+
+  // Kept by a version that did not write the size down.
+  store.set(handedTo(waiting), [picture('older.png')]);
+  await (await load()).carryOverAndReload();
+  await change((files) => files.map((each) => ({ ...each, proof: undefined })))();
+  await nextPage();
+  await settled();
+  assert.deepEqual(named(store.get(handedTo(waiting))), ['older.png']);
+  store.set(handedTo(waiting), []);
+});
+
+test('a shared file whose copy the app no longer has to its end is named', async (t) => {
+  const waiting = room('islet');
+  const copy = (id: string, size: number) =>
+    new HostFile(id, `http://gone.localhost/share/${id}`, `${id}.mp4`, 'video/mp4', size);
+  store.set(handedTo(waiting), [
+    copy('whole', 900),
+    copy('cut', 901),
+    copy('none', 5),
+    copy('late', 6),
+  ]);
+  const asked: string[] = [];
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (url: string, { headers }: { headers: { Range: string } }) => {
+      const id = url.slice(url.lastIndexOf('/') + 1);
+      asked.push(`${id} ${headers.Range}`);
+      if (id === 'late') throw new TypeError('Failed to fetch');
+      return { status: id === 'whole' ? 206 : (id === 'cut' && 416) || 404 };
+    }
+  );
+  const page = await restart(await load());
+  await settled();
+  assert.deepEqual(asked, [
+    'whole bytes=899-899',
+    'cut bytes=900-900',
+    'none bytes=4-4',
+    'late bytes=5-5',
+  ]);
+  assert.deepEqual(named(store.get(handedTo(waiting))), ['whole.mp4', 'late.mp4']);
+  assert.deepEqual(
+    (await page.takeCarriedFiles(waiting, () => false)).map(({ file, lost }) => [file.name, lost]),
+    [
+      ['cut.mp4', true],
+      ['none.mp4', true],
+    ]
+  );
+  store.set(handedTo(waiting), []);
+});
+
+test('a place whose files are still copied waits for them, and no other', async (t) => {
+  const board = room('marsh');
+  store.set(roomIdToUploadItemsAtomFamily(board), {
+    type: 'PUT',
+    item: [staged(picture('slow.png'))],
+  });
+  await (await load()).carryOverAndReload();
+  const { arrayBuffer } = Blob.prototype;
+  let go: () => void = () => undefined;
+  const hold = new Promise<void>((resolve) => {
+    go = resolve;
+  });
+  t.mock.method(Blob.prototype, 'arrayBuffer', async function copy(this: Blob) {
+    await hold;
+    return arrayBuffer.call(this);
+  });
+  const page = await nextPage();
+  let came: { file: File }[] | undefined;
+  page
+    .takeCarriedFiles(board, () => false)
+    .then((files) => {
+      came = files;
+    });
+  await settled();
+  assert.deepEqual([came, anyFilesBeingRead(), await stored()], [undefined, true, 1]);
+  assert.deepEqual([page.filesComeBack(board), page.filesComeBack(room('heath'))], [true, false]);
+  go();
+  await settled();
+  assert.deepEqual(
+    [named((came ?? []).map(({ file }) => file)), anyFilesBeingRead()],
+    [['slow.png'], false]
+  );
+  assert.deepEqual([page.filesComeBack(board), await stored()], [false, 0]);
+});
+
+test('files the storage does not give back are named, and nothing waits for ever', async (t) => {
+  const board = room('delta');
+  const silent = async (how: () => void) => {
+    store.set(roomIdToUploadItemsAtomFamily(board), {
+      type: 'PUT',
+      item: [staged(picture('mute.png'))],
+    });
+    await (await load()).carryOverAndReload();
+    how();
+    return nextPage();
+  };
+  const lost = async (page: UpdateCarry) => {
+    const files = await page.takeCarriedFiles(board, () => false);
+    assert.equal(page.filesComeBack(board), false);
+    return files.map(({ file, lost: gone }) => [file.name, gone]);
+  };
+
+  // It never answers.
+  const page = await silent(() => {
+    t.mock.method(indexedDB, 'open', () => ({}));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+  });
+  assert.deepEqual([page.filesComeBack(board), page.filesComeBack(room('fen'))], [true, false]);
+  const said = lost(page);
+  t.mock.timers.tick(15_000);
+  assert.deepEqual(await said, [['mute.png', true]]);
+  t.mock.timers.reset();
+  t.mock.restoreAll();
+
+  // It has them no more.
+  const other = await silent(() => {
+    const carry = JSON.parse(held.get('dirac.updateCarry') ?? '');
+    held.set('dirac.updateCarry', JSON.stringify({ ...carry, files: `${Date.now()}-none` }));
+  });
+  assert.deepEqual(await lost(other), [['mute.png', true]]);
+
+  // A carry of an older version names none, and nothing waits for it.
+  const older = await silent(() => {
+    const carry = JSON.parse(held.get('dirac.updateCarry') ?? '');
+    held.set('dirac.updateCarry', JSON.stringify({ ...carry, filesOf: undefined }));
+  });
+  assert.equal(older.filesComeBack(board), false);
+  assert.deepEqual(await lost(older), [['mute.png', undefined]]);
 });
