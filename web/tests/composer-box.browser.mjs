@@ -369,18 +369,23 @@ composerSuite((check) => {
       await view.button('Attach').and(page.locator(':enabled')).waitFor();
       const field = around(view).getByPlaceholder('Search');
       const emoji = around(view).getByLabel('Emoji', { exact: true });
-      /** How long the board is there after `close`, in milliseconds. */
+      /** How long the board is there after `close` reached the page, in milliseconds. */
       const stays = async (close) => {
         await field.waitFor();
         await page.evaluate(() => {
-          const began = performance.now();
-          const look = () => {
-            if (document.querySelector('[data-room-composer] input[placeholder="Search"]')) {
-              requestAnimationFrame(look);
-            } else document.documentElement.dataset.stayed = String(performance.now() - began);
+          let began = 0;
+          const start = () => {
+            began ||= performance.now();
           };
+          window.addEventListener('focusin', start, { capture: true, once: true });
+          window.addEventListener('keydown', start, { capture: true, once: true });
           delete document.documentElement.dataset.stayed;
-          look();
+          const watch = new MutationObserver(() => {
+            if (document.querySelector('[data-room-composer] input[placeholder="Search"]')) return;
+            watch.disconnect();
+            document.documentElement.dataset.stayed = String(performance.now() - began);
+          });
+          watch.observe(document.body, { childList: true, subtree: true });
         });
         await close();
         await field.waitFor({ state: 'detached' });
