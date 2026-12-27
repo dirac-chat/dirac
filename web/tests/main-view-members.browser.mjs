@@ -697,6 +697,30 @@ await mainViewSuite((check) => {
     }
   );
 
+  check('a last name is found as a word, and a name without its spaces', { at }, async (view) => {
+    const field = view.page.getByPlaceholder('Type name...');
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    await view.world('changeMember', HARBOR, '@x-1:example.org', { displayName: 'Marshall' });
+    await view.world('changeMember', HARBOR, '@x-2:example.org', { displayName: 'Ina Cleomarsh' });
+    await view.button('Find a member').click();
+    await field.fill('marsh');
+    const found = ['Member — 3', 'Cleo Marsh', 'Marshall', 'Ina Cleomarsh'];
+    await reads(view, ['3 Results', 'Joined', 'A to Z', ...found]);
+    // Whose name has the words with a space between them comes after the others.
+    await field.fill('cleomarsh');
+    const without = ['Member — 2', 'Ina Cleomarsh', 'Cleo Marsh'];
+    await reads(view, ['2 Results', 'Joined', 'A to Z', ...without]);
+    await field.fill('cleo mar sh');
+    await reads(view, [
+      '2 Results',
+      'Joined',
+      'A to Z',
+      'Member — 2',
+      'Cleo Marsh',
+      'Ina Cleomarsh',
+    ]);
+  });
+
   check('the order lasts, the filter and a search do not', { at }, async (view) => {
     const { page } = view;
     await view.button('Sort: A to Z').click();
@@ -755,12 +779,35 @@ await mainViewSuite((check) => {
     await view.message('Boxes are upstairs').waitFor();
     const { length } = await members(view).locator('[data-user-id]').all();
     await view.world('crowd', ATTIC, 1200 - length);
-    await members(view).getByRole('heading', { name: '1.2K Members', exact: true }).waitFor();
+    const count = members(view).getByRole('heading', { name: '1.2K Members', exact: true });
+    await eventually(() => count.getAttribute('title'), '1200 Members', 'beside the room');
     await page.setViewportSize({ width: 900, height: 800 });
     await view.button('Members').click();
     const title = members(view).getByRole('heading', { name: '1.2K Members', exact: true });
     await eventually(() => title.getAttribute('title'), '1200 Members', 'in full on pointing');
   });
+
+  check(
+    'over the room a long list is scrolled to its very end',
+    { at: `/home/${ATTIC}`, screen: { viewport: { width: 900, height: 800 } } },
+    async (view) => {
+      const { page } = view;
+      await view.message('Boxes are upstairs').waitFor();
+      await view.world('crowd', ATTIC, 60);
+      await view.button('Members').click();
+      const { x, y } = await view.atRest(row(view, 'Guest 0003'));
+      await page.mouse.move(x + 20, y + 10);
+      await page.mouse.wheel(0, 20_000);
+      await view.sees(row(view, 'Guest 0060'));
+      await view.atRest(row(view, 'Guest 0060'));
+      // All of it, down to its lower edge.
+      const whole = await row(view, 'Guest 0060').evaluate((one) => {
+        const { left, bottom } = one.getBoundingClientRect();
+        return one.contains(document.elementFromPoint(left + 60, bottom - 2));
+      });
+      assert.ok(whole, 'nothing of the last row is cut off');
+    }
+  );
 
   check('somebody alone in a room is one member', { at }, async (view) => {
     const { page } = view;
@@ -980,6 +1027,28 @@ await mainViewSuite((check) => {
       assert.equal(await height(), before, 'as high as before');
       await view.button('Scroll to Top').click();
       await view.sees(page.getByText('Guest 001', { exact: true }));
+    }
+  );
+
+  check(
+    'a screen reader is told how long the list is, and where in it somebody stands',
+    { at: `/home/${ATTIC}` },
+    async (view) => {
+      const { page } = view;
+      await view.message('Boxes are upstairs').waitFor();
+      const { length } = await members(view).locator('[data-user-id]').all();
+      await view.world('crowd', ATTIC, 300);
+      const place = (name) =>
+        members(view)
+          .getByRole('listitem')
+          .filter({ has: page.getByRole('button', { name, exact: true }) })
+          .evaluate((one) => [one.ariaPosInSet, one.ariaSetSize].map(Number));
+      const all = length + 300;
+      await eventually(() => place('Guest 0003'), [length + 3, all]);
+      const { x, y } = await view.atRest(row(view, 'Guest 0003'));
+      await page.mouse.move(x + 20, y + 10);
+      await page.mouse.wheel(0, 40_000);
+      await eventually(() => place('Guest 0300'), [all, all]);
     }
   );
 });
