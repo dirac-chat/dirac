@@ -1,15 +1,8 @@
 import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
-import { getDefaultStore } from 'jotai';
 
 import { changeCompressKind, useCompressSettings } from '../../state/hooks/compressSettings';
 import { safeFile } from '../../utils/mimeTypes';
-import { TUploadContent } from '../../utils/matrix';
-import {
-  TUploadCompression,
-  TUploadItem,
-  roomUploadAtomFamily,
-} from '../../state/room/roomInputDrafts';
-import { UploadStatus } from '../../state/upload';
+import { TUploadCompression, TUploadItem } from '../../state/room/roomInputDrafts';
 import { classifyImage } from '../../utils/media/compression/classifyImage';
 import { sniffIsHeicFile } from '../../utils/media/codecs/heicCodec';
 import { withoutPlace } from '../../utils/media/withoutPlace';
@@ -58,14 +51,7 @@ export const useImageCompression = ({
   // Decisions made before a trial finishes are finalized when it completes.
   const acceptOnReadyRef = useRef(new Set<string>());
 
-  const cancelUploadFor = useCallback((file: TUploadContent) => {
-    const store = getDefaultStore();
-    const upload = store.get(roomUploadAtomFamily(file));
-    if (upload.status === UploadStatus.Loading) upload.task.cancel();
-    roomUploadAtomFamily.remove(file);
-  }, []);
-
-  // Stage the chosen variant as the active upload (and stop holding it).
+  // Stage the chosen variant (and stop holding it).
   const activateVariant = useCallback(
     (id: string, variant: 'original' | 'compressed') => {
       const item = findItem(id);
@@ -73,23 +59,23 @@ export const useImageCompression = ({
       if (!item || !comp) return;
       const blob = variant === 'compressed' ? comp.compressedBlob : comp.originalBlob;
       if (!blob) return;
-      if (item.file !== comp.originalBlob || item.encInfo) {
-        // a previous variant may already be uploading — cancel it
-        cancelUploadFor(item.file);
-      }
       replaceUploadItem(id, (it) =>
         it.compression
           ? {
               ...it,
               file: blob,
               originalFile: blob,
-              encInfo: undefined,
+              // What was found out about the other variant does not hold for this one.
+              ...(it.file !== blob && {
+                animatedImage: undefined,
+                animatedThumbnail: idleAnimatedThumbnail(),
+              }),
               compression: { ...it.compression, variant, held: false },
             }
           : it
       );
     },
-    [findItem, replaceUploadItem, cancelUploadFor]
+    [findItem, replaceUploadItem]
   );
 
   // ask-zone items wait for the dialog; auto/skip resolve as soon as possible.
@@ -249,7 +235,6 @@ export const useImageCompression = ({
             id: baseId,
             file: strippedOriginal,
             originalFile: strippedOriginal,
-            encInfo: undefined,
             metadata: { markedAsSpoiler: false },
             animatedThumbnail: idleAnimatedThumbnail(),
             compression,
@@ -266,7 +251,6 @@ export const useImageCompression = ({
             id: baseId,
             file: stripped,
             originalFile: stripped,
-            encInfo: undefined,
             metadata: { markedAsSpoiler: false },
             animatedThumbnail: idleAnimatedThumbnail(),
           };
@@ -316,7 +300,6 @@ export const useImageCompression = ({
             id: baseId,
             file: stripped,
             originalFile: stripped,
-            encInfo: undefined,
             metadata: { markedAsSpoiler: false },
             animatedThumbnail: idleAnimatedThumbnail(),
           };
@@ -338,7 +321,6 @@ export const useImageCompression = ({
           id: baseId,
           file: stripped,
           originalFile: stripped,
-          encInfo: undefined,
           metadata: { markedAsSpoiler: false },
           animatedThumbnail: idleAnimatedThumbnail(),
           compression,
