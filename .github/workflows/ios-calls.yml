@@ -92,7 +92,7 @@ jobs:
           npm ci --prefix web
           xcodebuild -version
       - name: Check the scripts
-        run: node --test scripts/prepare-ios.test.mjs scripts/calls-build.test.mjs scripts/ios-calls-stand.test.mjs
+        run: node --test scripts/prepare-ios.test.mjs scripts/calls-build.test.mjs scripts/ios-calls-stand.test.mjs scripts/bad-media-server.test.mjs
       - name: Check the rules of a call
         working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
         run: |
@@ -126,7 +126,7 @@ jobs:
     name: Calls, ${{ matrix.with }}
     needs: [web, app]
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 105
     strategy:
       fail-fast: false
       matrix:
@@ -183,7 +183,7 @@ jobs:
             | tar -xz --strip-components=1 -C "$(mkdir -p web/dist && cd web/dist && pwd)"
           cp web/tests/own-call/element.config.json web/dist/config.json
       - name: Call
-        timeout-minutes: 60
+        timeout-minutes: 75
         env:
           # The others need a faster Mac: beside a third person, a turning screen or a change of
           # apps the browsers lose the call here.
@@ -224,16 +224,17 @@ jobs:
             env "$@" APPIUM_URL=http://127.0.0.1:4723 SHOTS="$shots" \
               IOS_TEST_UDID="$udid" IOS_TEST_APP="$RUNNER_TEMP/app/Dirac Dev.app" \
               IOS_TEST_DERIVED_DATA="$RUNNER_TEMP/wda" HEADLESS=1 \
-              node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/stand$#" -- node web/tests/own-call/ios.mjs
+              node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/stand-$*" -- node web/tests/own-call/ios.mjs
           }
           if [ "$WITH" = secret ]; then
             npm install --prefix "$RUNNER_TEMP/observer" --no-audit --no-fund livekit-client@2.26.3
-            export CASES=secret BAD_MEDIA=1
+            export CASES=secret
             export OBSERVER="$RUNNER_TEMP/observer/node_modules/livekit-client/dist/livekit-client.umd.js"
             # First that the listener would notice.
-            calls UNGATED=1 || code=$?
-            calls || code=$?
+            calls UNENCRYPTED=1 || code=$?
+            calls BAD_MEDIA=1 || code=$?
             calls BAD_MEDIA=plain || code=$?
+            calls BAD_MEDIA=disguised || code=$?
           else
             calls || code=$?
           fi

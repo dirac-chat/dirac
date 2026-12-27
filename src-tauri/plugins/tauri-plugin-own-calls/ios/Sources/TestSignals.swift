@@ -12,12 +12,11 @@ import WebKit
 final class TestSignals {
     #if targetEnvironment(simulator)
     static let shared: TestSignals? = ProcessInfo.processInfo.environment["DIRAC_CALL_SIGNALS"] == nil ? nil : TestSignals()
-    /// Leaves out what keeps sound and pictures here until they are encrypted, so that a test can
-    /// show that it would notice.
-    nonisolated static let ungated = ProcessInfo.processInfo.environment["DIRAC_CALL_SIGNALS"] == "ungated"
+    /// Leaves out the encryption, so that a test can show that it would notice.
+    static let plain = ProcessInfo.processInfo.environment["DIRAC_CALL_SIGNALS"] == "plain"
     #else
     static let shared: TestSignals? = nil
-    nonisolated static let ungated = false
+    static let plain = false
     #endif
 
     nonisolated static let ownTone = 700.0

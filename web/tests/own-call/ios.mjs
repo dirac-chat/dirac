@@ -21,13 +21,15 @@
 //   PLAIN=1                 in a room that is not encrypted
 //   BAD_MEDIA=1             for `secret`: whoever runs this put a media server before the app that means harm
 //                           (scripts/bad-media-server.mjs); what it does is said in FREEZE_FILE.
-//                           BAD_MEDIA=plain: it calls the app's tracks unencrypted, and nobody hears them
-//   UNGATED=1               for `secret`: the app sends without waiting for its encryption, which must be heard
+//                           BAD_MEDIA=plain: it calls the app's tracks unencrypted, too;
+//                           BAD_MEDIA=disguised: and its microphone a screen
+//   UNENCRYPTED=1           for `secret`: the app sends without encryption, which must be heard. That shows
+//                           that the listener hears, not what keeps it from hearing otherwise
 //   OBSERVER                LiveKit's client for browsers (livekit-client.umd.js), for the case `secret`
 //   LIVEKIT                 the media server's address, key and secret, separated by commas
 //   SHOTS                   a folder for pictures of the simulator's screen
 
-import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
 import { iosApp } from '../support/iosApp.mjs';
@@ -95,7 +97,7 @@ const it = await iosApp({
   port: Number(process.env.IOS_TEST_PORT ?? 8111),
   app: process.env.IOS_TEST_APP,
   derivedData: process.env.IOS_TEST_DERIVED_DATA,
-  env: { DIRAC_CALL_SIGNALS: process.env.UNGATED ? 'ungated' : '1' },
+  env: { DIRAC_CALL_SIGNALS: process.env.UNENCRYPTED ? 'plain' : '1' },
   acceptAlerts: true,
   headless: !!process.env.HEADLESS,
 });
@@ -171,7 +173,7 @@ const tileColors = async () => {
 const allOf = (color) => (seen) =>
   seen !== undefined && seen.split(' ').every((one) => one === color);
 
-/** Has whoever runs this `restart` the media server, or a harmful one do as it is told. */
+/** Has whoever runs this `restart` the media server, or a harmful one do as it is told: what that came to. */
 const toMedia = async (word) => {
   const { FREEZE_FILE: file } = process.env;
   if (!file) throw new Error(`for the media server to ${word} FREEZE_FILE is needed`);
@@ -179,6 +181,7 @@ const toMedia = async (word) => {
   writeFileSync(`${file}.new`, word);
   renameSync(`${file}.new`, file);
   await eventually(() => !existsSync(file), { timeout: 30_000, interval: 50 });
+  return existsSync(`${file}.said`) ? Number(readFileSync(`${file}.said`, 'utf8')) : undefined;
 };
 
 const signIn = async (account, userId) => {
@@ -452,52 +455,67 @@ try {
       // There before the app is, so that nothing of its first moments is missed.
       await eventually(observe, { timeout: 30_000, interval: 300 });
       const from = await enter();
-      const appHears = (after) =>
-        eventually(async () => (await firstAfter(app, first, after)).sound, {
-          ...PATIENCE,
-          what: 'the app to hear the browser',
-        });
+      if (process.env.UNENCRYPTED) {
+        // It must notice what leaves without encryption, or it proves nothing.
+        const heard = {};
+        await eventually(
+          async () => {
+            Object.assign(heard, await heardBy(from));
+            return heard.sound >= 5 && heard.picture >= 5;
+          },
+          { ...PATIENCE, interval: 1_000 }
+        ).catch(() => {});
+        note(`secret, unencrypted ${run}`, heard.sound >= 5 && heard.picture >= 5, heard);
+        await out();
+        continue;
+      }
       if (process.env.BAD_MEDIA) {
-        // A track is told of long after it could be sent: whoever listens without the key is
-        // there for all of it. Those with the key hear nothing of the app then either: before
-        // it is encrypted it sends silence, and for that LiveKit's browsers give up its key.
-        await appHears(from);
-        await pause(10_000);
-        const heard = { begins: await heardBy(from) };
-        const { sound, picture } = heard.begins;
-        if (process.env.UNGATED) {
-          // It must notice what leaves without encryption, or it proves nothing.
-          note(`secret, ungated ${run}`, sound > 0 && picture > 0, heard);
-        } else {
-          for (const word of ['move', 'rejoin']) {
-            const at = Date.now();
-            await toMedia(word);
-            await appHears(at + 3_000);
-            await pause(10_000);
-            heard[word] = await heardBy(at);
-          }
-          const silent = Object.values(heard).every((one) => one.sound + one.picture === 0);
-          if (process.env.BAD_MEDIA === 'plain') {
-            const others = await firstAfter(first, app, from);
-            const none = silent && !others.sound && !others.picture;
-            note(`secret, plain ${run}`, none, { heard, others });
-          } else {
-            // And with a server that tells of it nearly at once the call is one.
-            await toMedia('gently');
-            await first.leave();
-            await pause(2_000);
-            const at = Date.now();
-            await toMedia('rejoin');
-            const met = await orAgain(await everyoneDecodes(pair, await first.join()));
-            await pause(4_000);
-            heard.gently = await heardBy(at);
-            const still = heard.gently.sound + heard.gently.picture === 0;
-            note(`secret, bad server ${run}`, silent && still && met.worst < Infinity, {
-              heard,
-              met: met.times,
-            });
-          }
+        // Those with the key hear and see the app, also while the server keeps from it that its
+        // tracks are published, and whatever it says of them; who has none never does.
+        const heard = {};
+        const met = {};
+        const listen = async (name, since) => {
+          met[name] = await everyoneDecodes(pair, since);
+          await pause(5_000);
+          heard[name] = await heardBy(from);
+        };
+        await listen('begins', from);
+        for (const word of ['move', 'rejoin']) {
+          const at = Date.now();
+          await toMedia(word);
+          await listen(word, at + 3_000);
         }
+        // What is off stays off, for everybody.
+        await press('Mute Microphone');
+        await press('Turn Off Camera');
+        await pause(REST);
+        const off = Date.now();
+        const unmuted = await toMedia('unmute');
+        const still = await stillDecoded([first], app, off, 5_000);
+        const on = Date.now();
+        await press('Turn On Camera');
+        await press('Unmute Microphone');
+        // Only what is on does LiveKit's client then publish again by itself.
+        await listen('on', on);
+        const before = await toMedia('republished');
+        const at = Date.now();
+        await toMedia('nowhere');
+        const republished = await eventually(
+          async () => (await toMedia('republished')) - before || undefined,
+          { ...PATIENCE, interval: 500 }
+        ).catch(() => 0);
+        await listen('nowhere', at + 3_000);
+        const silent = Object.values(heard).every((one) => one.sound + one.picture === 0);
+        const whole = Object.values(met).every(({ worst }) => worst < Infinity);
+        const dark = !still.sound && !still.picture;
+        const tried = unmuted >= 2 && republished >= 1;
+        note(`secret, ${process.env.BAD_MEDIA} ${run}`, silent && whole && dark && tried, {
+          heard,
+          still,
+          unmuted,
+          republished,
+          met: Object.fromEntries(Object.entries(met).map(([name, { times }]) => [name, times])),
+        });
         await out();
         continue;
       }

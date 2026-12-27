@@ -7,10 +7,12 @@
 //   - that a track is published is told late (`hold` ms), after the answer by
 //     which the track can be sent already;
 //   - then the server unmutes that track, again and again for as long;
-//   - `move()` says that the server took everybody to another room;
+//   - `move()` says that the server took everybody to another room, and
+//     `move({ named: false })` says so without a room;
 //   - `rejoin()` has everybody join anew, and `unmute(kind)` unmutes what they
 //     published last, once;
-//   - with `plain` it says that a track it was given encrypted is not.
+//   - with `plain` it says that a track it was given encrypted is not, and with
+//     `disguised` that a microphone is an unencrypted screen as well.
 //
 // Whoever listens at the server without the key must hear and see nothing of it.
 
@@ -67,7 +69,10 @@ export const left = () => field(LEAVE, [0x08, 1, 0x18, 2]);
 /** The same track, whose `encryption` (16) is said once more, as NONE: the last counts. */
 export const unencrypted = (published) =>
   field(TRACK_PUBLISHED, Buffer.concat([published, field(2, [0x80, 1, 0])]));
-export const moved = () => field(ROOM_MOVED, field(1, field(2, 'elsewhere')));
+/** The same track, whose `type` (2) is said to be VIDEO, and its `source` (9) SCREEN_SHARE; unencrypted too. */
+export const disguisedAsScreen = (published) =>
+  unencrypted(Buffer.concat([published, field(2, [0x10, 1, 0x48, 3])]));
+export const moved = (named = true) => field(ROOM_MOVED, named ? field(1, field(2, 'elsewhere')) : '');
 
 /** A whole message as a server sends it (RFC 6455), without a mask. */
 export const frame = (data) => {
@@ -104,12 +109,14 @@ export const frames = (each) => {
 /**
  * The proxy to the LiveKit server at `port` of this machine; it listens where its `server` is told to.
  *
- * @param {{ port: number, hold?: number, plain?: boolean, nags?: boolean, comes?: (room: string) => Promise<unknown> }} given
+ * @param {{ port: number, hold?: number, plain?: boolean, disguised?: boolean, nags?: boolean, comes?: (room: string) => Promise<unknown> }} given
  *   without `nags` it unmutes only when told to; `comes` is waited for before somebody who joins gets through
  */
-export const badMediaServer = ({ port, hold: first = 3_000, plain = false, nags = true, comes }) => {
+export const badMediaServer = ({ port, hold: first = 3_000, plain = false, disguised = false, nags = true, comes }) => {
   const open = new Set();
   let hold = first;
+  let known = false;
+  let republished = 0;
   const server = http.createServer((request, response) => {
     const { method, url: path, headers } = request;
     const to = http.request({ host: '127.0.0.1', port, method, path, headers }, (answer) => {
@@ -138,6 +145,7 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, nags 
     };
     const tell = (data) => client.writable && client.write(data);
     const sids = {};
+    const names = new Set();
     const one = {
       tell: (data) => tell(frame(data)),
       // As the server does, which closes the connection once it has said so.
@@ -155,8 +163,8 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, nags 
     };
     [client, target].forEach((side) => side.on('close', end).on('error', end));
     // Compressed messages could not be read.
-    const names = request.rawHeaders.filter((_, at) => at % 2 === 0);
-    const lines = names.map((name, at) => `${name}: ${request.rawHeaders[at * 2 + 1]}`);
+    const headers = request.rawHeaders.filter((_, at) => at % 2 === 0);
+    const lines = headers.map((name, at) => `${name}: ${request.rawHeaders[at * 2 + 1]}`);
     const readable = lines.filter((line) => !/^sec-websocket-extensions:/i.test(line));
     target.write(`${request.method} ${request.url} HTTP/1.1\r\n${readable.join('\r\n')}\r\n\r\n`);
     if (first.length > 0) target.write(first);
@@ -170,13 +178,21 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, nags 
       }
       const track = fields(published).get(2) ?? Buffer.alloc(0);
       const sid = fields(track).get(1) ?? Buffer.alloc(0);
-      const says = plain ? frame(unencrypted(published)) : whole;
+      // AUDIO is 0, which is left out.
+      const kind = fields(track, 0).get(2) ? 'video' : 'audio';
+      let says = plain ? frame(unencrypted(published)) : whole;
+      if (disguised && kind === 'audio') says = frame(disguisedAsScreen(published));
+      // A client that publishes a track once more calls it the same.
+      const name = String(fields(published).get(1));
+      const again = names.has(name);
+      names.add(name);
+      if (again) republished += 1;
+      const late = again || !known ? hold : 0;
       later(() => {
-        // AUDIO is 0, which is left out.
-        sids[fields(track, 0).get(2) ? 'video' : 'audio'] = sid;
+        sids[kind] = sid;
         tell(says);
-      }, hold);
-      for (let at = hold + 5; nags && at < 2 * hold; at += 200) later(() => tell(frame(unmuted(sid))), at);
+      }, late);
+      for (let at = late + 5; nags && at < 2 * late; at += 200) later(() => tell(frame(unmuted(sid))), at);
     });
     let head = Buffer.alloc(0);
     target.on('data', (chunk) => {
@@ -201,13 +217,19 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, nags 
   };
   return {
     server,
-    move: () => all((one) => one.tell(moved())),
+    move: ({ named = true } = {}) => all((one) => one.tell(moved(named))),
     rejoin: () => all((one) => one.rejoin()),
     /** @param {'audio' | 'video'} kind */
     unmute: (kind) => all((one) => one.unmute(kind)),
-    /** @param {number} ms by which what is published from now on is told late */
-    hold: (ms) => {
+    /**
+     * @param {number} ms by which what is published from now on is told late
+     * @param {{ known?: boolean }} [which] `known`: only what its client had published before; the rest at once
+     */
+    hold: (ms, which = {}) => {
       hold = ms;
+      known = which.known ?? false;
     },
+    /** How many tracks a client published once more by the same connection. */
+    republished: () => republished,
   };
 };

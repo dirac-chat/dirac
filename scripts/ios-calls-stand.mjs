@@ -12,9 +12,12 @@
 // the file FREEZE_FILE, which the command is told of, is there, the media
 // server stands still; where it says `restart`, that server starts anew. With
 // BAD_MEDIA=1 the first account reaches the media server through one that means
-// harm (bad-media-server.mjs), which the file has `move` the room or have all
-// `rejoin`; from `gently` on it tells of a track nearly at once. With
-// BAD_MEDIA=plain it calls the tracks unencrypted as well.
+// harm (bad-media-server.mjs), which the file has `move` the room, also to
+// `nowhere`, have all `rejoin`, or `unmute` what they published. With
+// BAD_MEDIA=plain it calls the tracks unencrypted as well, and with
+// BAD_MEDIA=disguised a microphone a screen, too. How many it did it to is then
+// in the file FREEZE_FILE.said; `republished` only asks how many tracks the app
+// published once more.
 // LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -158,7 +161,16 @@ const run = async ([folder, separator, ...command]) => {
   };
   const freeze = join(data, 'freeze');
   let watch;
-  const bad = process.env.BAD_MEDIA ? badMediaServer({ port: LIVEKIT, plain: process.env.BAD_MEDIA === 'plain' }) : undefined;
+  const { BAD_MEDIA: harmful } = process.env;
+  const bad = harmful
+    ? badMediaServer({
+        port: LIVEKIT,
+        // LiveKit's client waits ten seconds for it.
+        hold: 6_000,
+        plain: harmful === 'plain',
+        disguised: harmful === 'disguised',
+      })
+    : undefined;
   const accounts = [];
   const service = callService({
     homeserver: `http://127.0.0.1:${HOMESERVER}`,
@@ -179,9 +191,24 @@ const run = async ([folder, separator, ...command]) => {
         rmSync(freeze);
       }
       const word = bad && !still && existsSync(freeze) ? readFileSync(freeze, 'utf8') : '';
-      const harm = { move: () => bad.move(), rejoin: () => bad.rejoin(), gently: () => bad.hold(100) }[word];
+      const harm = {
+        move: () => bad.move(),
+        nowhere: () => {
+          // What LiveKit publishes by itself is told of after all else.
+          bad.hold(6_000, { known: true });
+          return bad.move({ named: false });
+        },
+        rejoin: () => {
+          bad.hold(6_000);
+          return bad.rejoin();
+        },
+        unmute: () => bad.unmute('audio') + bad.unmute('video'),
+        republished: () => bad.republished(),
+      }[word];
       if (harm) {
-        console.log(`the media server was told to ${word}: ${harm() ?? 'done'}`);
+        const many = harm();
+        console.log(`the media server was told: ${word}, ${many}`);
+        writeFileSync(`${freeze}.said`, String(many));
         rmSync(freeze);
       }
       if (existsSync(freeze) === still) return;

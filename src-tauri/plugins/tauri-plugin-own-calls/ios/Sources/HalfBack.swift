@@ -2,7 +2,8 @@
 /// and nothing this device publishes reaches the server any more, for as long
 /// as it is kept. As Android's `HalfBack.kt`, but for the signalling, which
 /// LiveKit for iOS does not show: a loss of that is noticed by what cannot be
-/// published.
+/// published. A microphone that gives nothing cannot be published either, and
+/// is no fault of the connection: whoever asks leaves it out.
 struct HalfBack {
     private var last = 0
     private var times = 0

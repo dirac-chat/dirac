@@ -1,0 +1,349 @@
+diff --git a/Package.swift b/Package.swift
+index fb83263..0dabb16 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -1,6 +1,9 @@
+ // swift-tools-version:6.2
+ // (Xcode26.0+)
+ 
++// Changed for Dirac by Marduk Institute, LLC: without its tests and
++// documentation, and what only those need.
++
+ import PackageDescription
+ 
+ let package = Package(
+@@ -22,10 +25,6 @@ let package = Package(
+         // LK-Prefixed Dynamic WebRTC XCFramework
+         .package(url: "https://github.com/livekit/webrtc-xcframework.git", exact: "150.7871.10"),
+         .package(url: "https://github.com/livekit/livekit-ffi-xcframework.git", exact: "0.13.4"),
+-        // Test-only: conformance oracle for the nanopb facades.
+-        .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.31.0"),
+-        // Only used for DocC generation
+-        .package(url: "https://github.com/apple/swift-docc-plugin.git", from: "1.3.0"),
+     ],
+     targets: [
+         .target(
+@@ -62,46 +61,6 @@ let package = Package(
+                 .process("PrivacyInfo.xcprivacy"),
+             ],
+         ),
+-        .testTarget(
+-            // SwiftProtobuf is a test-only conformance oracle here: the same
+-            // protos are compiled with protoc-gen-swift so every nanopb-encoded
+-            // payload can be verified against a second, independent implementation.
+-            name: "LiveKitNanopbTests",
+-            dependencies: [
+-                "LiveKit",
+-                "LiveKitNanopb",
+-                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
+-            ],
+-        ),
+-        .target(
+-            name: "LiveKitTestSupport",
+-            dependencies: [
+-                "LiveKit",
+-            ],
+-            path: "Tests/LiveKitTestSupport",
+-        ),
+-        .testTarget(
+-            name: "LiveKitCoreTests",
+-            dependencies: [
+-                "LiveKit",
+-                "LiveKitTestSupport",
+-                .product(name: "LiveKitFFI", package: "livekit-ffi-xcframework"),
+-            ],
+-        ),
+-        .testTarget(
+-            name: "LiveKitAudioTests",
+-            dependencies: [
+-                "LiveKit",
+-                "LiveKitTestSupport",
+-            ],
+-        ),
+-        .testTarget(
+-            name: "LiveKitObjCTests",
+-            dependencies: [
+-                "LiveKit",
+-                "LiveKitTestSupport",
+-            ],
+-        ),
+     ],
+     swiftLanguageModes: [.v5, .v6],
+ )
+diff --git a/Sources/LiveKit/Core/Room+SignalClientDelegate.swift b/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
+index ed088b8..483937e 100644
+--- a/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
++++ b/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
+@@ -16,6 +16,9 @@
+ 
+ // swiftlint:disable file_length
+ 
++// Changed for Dirac by Marduk Institute, LLC: a server can mute what this device sends,
++// not unmute it.
++
+ #if !COCOAPODS && !LK_XCFRAMEWORK
+ import LiveKitNanopb
+ #endif
+@@ -219,7 +222,7 @@ extension Room: SignalClientDelegate {
+             if muted {
+                 try await publication.mute()
+             } else {
+-                try await publication.unmute()
++                log("The server cannot unmute what this device sends", .warning)
+             }
+         } catch {
+             log("Failed to update mute for publication, error: \(error)", .error)
+diff --git a/Sources/LiveKit/Core/Transport.swift b/Sources/LiveKit/Core/Transport.swift
+index e9c6b0d..5929d58 100644
+--- a/Sources/LiveKit/Core/Transport.swift
++++ b/Sources/LiveKit/Core/Transport.swift
+@@ -16,6 +16,8 @@
+ 
+ // swiftlint:disable file_length
+ 
++// Changed for Dirac by Marduk Institute, LLC: a sender is encrypted as it is made.
++
+ internal import LiveKitWebRTC
+ import Foundation
+ 
+@@ -870,9 +872,13 @@ extension Transport {
+     /// against the new sender here, before returning, so the offer libwebrtc asks for in
+     /// response to this call cannot be created without it. It only matters until the
+     /// connection-level hint has been written once (``mungeVideoStartBitrate(_:kbpsBySenderId:)``).
++    ///
++    /// Where `room` is one with encryption the sender has it before this returns, and so before any
++    /// offer can name it. A sender that cannot be encrypted is none.
+     func addTransceiver(with track: LKRTCMediaStreamTrack,
+                         transceiverInit: LKRTCRtpTransceiverInit,
+-                        startBitrateKbps: Int? = nil) throws -> LKRTCRtpTransceiver
++                        startBitrateKbps: Int? = nil,
++                        room: Room) throws -> LKRTCRtpTransceiver
+     {
+         guard !_isClosed else {
+             throw LiveKitError(.invalidState, message: "Transport is closed")
+@@ -882,6 +888,22 @@ extension Transport {
+             throw LiveKitError(.webRTC, message: "Failed to add transceiver")
+         }
+ 
++        let options = room._state.roomOptions
++        if options.e2eeOptions != nil || options.encryptionOptions != nil {
++            do {
++                // It is gone already where the connection ends at this moment.
++                guard let e2eeManager = room.e2eeManager else {
++                    throw LiveKitError(.encryptionFailed, message: "There is nothing to encrypt with")
++                }
++                try e2eeManager.encrypt(sender: transceiver.sender,
++                                        participantIdentity: room.localParticipant.identity)
++            } catch {
++                transceiver.sender.track = nil
++                transceiver.stopInternal()
++                throw error
++            }
++        }
++
+         if let startBitrateKbps {
+             _startBitrateKbpsBySenderId[transceiver.sender.senderId] = startBitrateKbps
+         }
+diff --git a/Sources/LiveKit/E2EE/E2EEManager.swift b/Sources/LiveKit/E2EE/E2EEManager.swift
+index 55d9921..e282996 100644
+--- a/Sources/LiveKit/E2EE/E2EEManager.swift
++++ b/Sources/LiveKit/E2EE/E2EEManager.swift
+@@ -14,6 +14,9 @@
+  * limitations under the License.
+  */
+ 
++// Changed for Dirac by Marduk Institute, LLC: what this device sends is encrypted from
++// the moment its sender is made, whatever the server says of it.
++
+ internal import LiveKitWebRTC
+ import Combine
+ import Foundation
+@@ -75,6 +78,9 @@ public class E2EEManager: NSObject, @unchecked Sendable, ObservableObject, Logga
+         var enabled: Bool = true
+         var frameCryptors = [CryptorKey: LKRTCFrameCryptor]()
+         var trackPublications = [LKRTCFrameCryptor: TrackPublication]()
++        /// Of all that this device sends, as long as the connection lasts. Never turned off: one
++        /// that is off lets everything through as it is.
++        var senderCryptors = [LKRTCFrameCryptor: Track.Kind]()
+         var dataCryptor: LKRTCDataPacketCryptor?
+         var keyIndexGeneration: UInt64 = 0
+     }
+@@ -86,7 +92,6 @@ public class E2EEManager: NSObject, @unchecked Sendable, ObservableObject, Logga
+     /// one at a time in the order they arrived, which is what keeps a detach from overtaking the
+     /// attach it belongs to.
+     private enum Request: Sendable {
+-        case attach(LocalTrackPublication, Participant.Identity)
+         case attachRemote(RemoteTrackPublication, Participant.Identity)
+         case detach(CryptorKey)
+     }
+@@ -142,7 +147,7 @@ public class E2EEManager: NSObject, @unchecked Sendable, ObservableObject, Logga
+     private static func apply(_ index: Int32, generation: UInt64, to state: inout State) {
+         guard generation > state.keyIndexGeneration else { return }
+         state.keyIndexGeneration = generation
+-        for (frameCryptor, publication) in state.trackPublications where publication is LocalTrackPublication {
++        for frameCryptor in state.senderCryptors.keys {
+             frameCryptor.keyIndex = index
+         }
+     }
+@@ -153,18 +158,11 @@ public class E2EEManager: NSObject, @unchecked Sendable, ObservableObject, Logga
+             $0.frameCryptors[[participantIdentity: publication.sid]] = frameCryptor
+             $0.trackPublications[frameCryptor] = publication
+             frameCryptor.enabled = $0.enabled
+-            if publication is LocalTrackPublication {
+-                let current = keyProvider.currentKeyIndexWithGeneration()
+-                frameCryptor.keyIndex = current.index
+-                Self.apply(current.index, generation: current.generation, to: &$0)
+-            }
+         }
+     }
+ 
+     private func apply(_ request: Request) async {
+         switch request {
+-        case let .attach(publication, participantIdentity):
+-            await addRtpSender(publication: publication, participantIdentity: participantIdentity)
+         case let .attachRemote(publication, participantIdentity):
+             await addRtpReceiver(publication: publication, participantIdentity: participantIdentity)
+         case let .detach(key):
+@@ -187,14 +185,6 @@ public class E2EEManager: NSObject, @unchecked Sendable, ObservableObject, Logga
+ 
+         room.add(delegate: self)
+ 
+-        let localPublications = room.localParticipant.trackPublications.values.compactMap { $0 as? LocalTrackPublication }
+-
+-        for publication in localPublications {
+-            if let participantIdentity = room.localParticipant.identity {
+-                requestContinuation.yield(.attach(publication, participantIdentity))
+-            }
+-        }
+-
+         for remoteParticipant in room.remoteParticipants.values {
+             let remotePublications = remoteParticipant.trackPublications.values.compactMap { $0 as? RemoteTrackPublication }
+ 
+@@ -217,31 +207,35 @@ public class E2EEManager: NSObject, @unchecked Sendable, ObservableObject, Logga
+         }
+     }
+ 
+-    func addRtpSender(publication: LocalTrackPublication, participantIdentity: Participant.Identity) async {
+-        guard publication.encryptionType != .none else {
+-            log("encryptionType is .none, skipping creating frame cryptor...", .warning)
+-            return
+-        }
++    /// Tells who builds with this package that it is this one.
++    public static let encryptsBeforeOffer = true
+ 
+-        guard let sender = publication.track?._state.rtpSender else {
+-            log("sender is nil, skipping creating frame cryptor...", .warning)
+-            return
+-        }
++    /// How the encryption of what this device sends fares, on any thread. To be set before
++    /// anything is published.
++    public var senderStateDidChange: (@Sendable (Track.Kind, E2EEState) -> Void)?
+ 
+-        // The raw sender is `@RTC`-confined and `LKRTCFrameCryptor` is not `Sendable`, so build
+-        // and install it entirely on the RTC executor.
+-        await RTC.run {
+-            guard let frameCryptor = LKRTCFrameCryptor(factory: RTC.peerConnectionFactory,
+-                                                       rtpSender: sender.raw,
+-                                                       participantId: participantIdentity.stringValue,
+-                                                       algorithm: .aesGcm,
+-                                                       keyProvider: keyProvider.rtcKeyProvider)
+-            else {
+-                log("frameCryptor is nil, skipping creating frame cryptor...", .warning)
+-                return
+-            }
++    /// Encrypts what `sender` sends. To be called before the sender is part of any offer: until
++    /// one is answered WebRTC sends nothing. Without a key nothing is sent either.
++    @RTC
++    func encrypt(sender: LKRTCRtpSender, participantIdentity: Participant.Identity?) throws {
++        guard let participantIdentity,
++              let frameCryptor = LKRTCFrameCryptor(factory: RTC.peerConnectionFactory,
++                                                   rtpSender: sender,
++                                                   participantId: participantIdentity.stringValue,
++                                                   algorithm: .aesGcm,
++                                                   keyProvider: keyProvider.rtcKeyProvider)
++        else {
++            throw LiveKitError(.encryptionFailed, message: "A sender cannot be encrypted")
++        }
+ 
+-            install(frameCryptor: frameCryptor, for: publication, participantIdentity: participantIdentity)
++        let kind: Track.Kind = sender.track?.kind == kLKRTCMediaStreamTrackKindAudio ? .audio : .video
++        frameCryptor.delegate = delegateAdapter
++        _state.mutate {
++            $0.senderCryptors[frameCryptor] = kind
++            let current = keyProvider.currentKeyIndexWithGeneration()
++            frameCryptor.keyIndex = current.index
++            Self.apply(current.index, generation: current.generation, to: &$0)
++            frameCryptor.enabled = true
+         }
+     }
+ 
+@@ -289,6 +283,8 @@ public class E2EEManager: NSObject, @unchecked Sendable, ObservableObject, Logga
+                 frameCryptor.delegate = nil
+             }
+             $0.frameCryptors.removeAll()
++            // Their senders go on encrypting: only a new key does not reach them any more.
++            $0.senderCryptors.removeAll()
+             $0.trackPublications.removeAll()
+             // The data cryptor is key-provider-scoped (not bound to a transport), and its users —
+             // encrypted data payloads and the data-track subsystem — survive a full reconnect, so
+@@ -304,6 +300,11 @@ public class E2EEManager: NSObject, @unchecked Sendable, ObservableObject, Logga
+ 
+ extension E2EEManager {
+     func frameCryptor(_ frameCryptor: LKRTCFrameCryptor, didStateChangeWithParticipantId participantId: String, with state: LKRTCFrameCryptorState) {
++        if let kind = _state.read({ $0.senderCryptors[frameCryptor] }) {
++            senderStateDidChange?(kind, state.toLKType())
++            return
++        }
++
+         guard let room = _room else {
+             log("room is nil", .warning)
+             return
+@@ -323,16 +324,6 @@ extension E2EEManager {
+ }
+ 
+ extension E2EEManager: RoomDelegate {
+-    public func room(_: Room, participant: LocalParticipant, didPublishTrack publication: LocalTrackPublication) {
+-        guard let participantIdentity = participant.identity else { return }
+-        requestContinuation.yield(.attach(publication, participantIdentity))
+-    }
+-
+-    public func room(_: Room, participant: LocalParticipant, didUnpublishTrack publication: LocalTrackPublication) {
+-        guard let participantIdentity = participant.identity else { return }
+-        requestContinuation.yield(.detach([participantIdentity: publication.sid]))
+-    }
+-
+     public func room(_: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
+         guard let participantIdentity = participant.identity else { return }
+         requestContinuation.yield(.attachRemote(publication, participantIdentity))
+diff --git a/Sources/LiveKit/Participant/LocalParticipant.swift b/Sources/LiveKit/Participant/LocalParticipant.swift
+index ba01bcc..c545125 100644
+--- a/Sources/LiveKit/Participant/LocalParticipant.swift
++++ b/Sources/LiveKit/Participant/LocalParticipant.swift
+@@ -16,6 +16,8 @@
+ 
+ // swiftlint:disable file_length
+ 
++// Changed for Dirac by Marduk Institute, LLC: a sender is encrypted as it is made.
++
+ #if !COCOAPODS && !LK_XCFRAMEWORK
+ import LiveKitNanopb
+ #endif
+@@ -648,7 +650,7 @@ extension LocalParticipant {
+ 
+         let sender = try await RTC.run {
+             let startBitrateKbps = Transport.startBitrateKbps(for: encodings, isScreenShare: isScreenShare, connectionSetupTime: publisher.connectionSetupTime)
+-            let transceiver = try publisher.addTransceiver(with: track.mediaTrack.raw, transceiverInit: transInit, startBitrateKbps: startBitrateKbps)
++            let transceiver = try publisher.addTransceiver(with: track.mediaTrack.raw, transceiverInit: transInit, startBitrateKbps: startBitrateKbps, room: room)
+             try transceiver.set(preferredVideoCodec: videoCodec)
+             transceiver.sender.set(degradationPreference: degradationPreference)
+             return RTCSender(transceiver.sender)
+@@ -888,7 +890,8 @@ extension LocalParticipant {
+                         : nil
+                     let transceiver = try publisher.addTransceiver(with: track.mediaTrack.raw,
+                                                                    transceiverInit: transInit,
+-                                                                   startBitrateKbps: startBitrateKbps)
++                                                                   startBitrateKbps: startBitrateKbps,
++                                                                   room: room)
+ 
+                     if track is LocalVideoTrack {
+                         let publishOptions = (options as? VideoPublishOptions) ?? room._state.roomOptions.defaultVideoPublishOptions

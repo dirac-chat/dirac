@@ -1,14 +1,5 @@
 {
-  "originHash" : "f23dc9251b30242b9d104cd8d1c7e5c16c31c611a03561a7fa74a136843469d9",
   "pins" : [
-    {
-      "identity" : "client-sdk-swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/livekit/client-sdk-swift.git",
-      "state" : {
-        "revision" : "d7fa66c27009e15b04ccec7807fbd928a2e473ff"
-      }
-    },
     {
       "identity" : "livekit-ffi-xcframework",
       "kind" : "remoteSourceControl",
@@ -28,5 +19,5 @@
       }
     }
   ],
-  "version" : 3
+  "version" : 2
 }

@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
+  HAS_LIVEKIT,
   iconSource,
   LIVEKIT,
   pngInfo,
   prepareIos,
+  prepareLiveKit,
   pushEntitlement,
   withOwnCalls,
 } from './prepare-ios.mjs';
@@ -117,7 +120,7 @@ test("an app with Dirac's own calls gets LiveKit at one commit, and its Swift pa
   assert.match(described, /embed: false\n      - package: LiveKit\n/);
   assert.match(described, /- path: \.\.\/\.\.\/plugins\/tauri-plugin-own-calls\/ios\/Sources\n/);
   assert.match(described, /SWIFT_OBJC_BRIDGING_HEADER: .*OwnCalls\.h\n/);
-  assert.match(described, /\npackages:\n  LiveKit:\n    url: \S+\n    revision: [0-9a-f]{40}\n$/);
+  assert.match(described, /\npackages:\n  LiveKit:\n    path: LiveKit\n$/);
   assert.equal(withOwnCalls(described), described);
   assert.throws(() => withOwnCalls('name: dirac\n'), /no place/);
 });
@@ -131,11 +134,56 @@ test('a project has the calls the build is to have, or is refused', (t) => {
   let made = 0;
   const makeAnew = () => {
     made += 1;
-    writeFileSync(file, `${readFileSync(file, 'utf8')};\nrepositoryURL = "${LIVEKIT.url}"`);
+    writeFileSync(file, `${readFileSync(file, 'utf8')};\n${HAS_LIVEKIT}`);
   };
-  prepareIos(own, { calls: 'own', makeAnew });
-  prepareIos(own, { calls: 'own', makeAnew });
-  prepareIos(own, { calls: 'own' });
+  let added = 0;
+  const addLiveKit = () => {
+    added += 1;
+  };
+  prepareIos(own, { calls: 'own', makeAnew, addLiveKit });
+  prepareIos(own, { calls: 'own', makeAnew, addLiveKit });
+  const before = added;
+  prepareIos(own, { calls: 'own', addLiveKit });
   assert.equal(made, 1);
+  assert.equal(added, before + 1);
   assert.throws(() => prepareIos(own, { calls: 'element' }), /has Dirac's own calls/);
+  writeFileSync(file, `${readFileSync(file, 'utf8')};\nrepositoryURL = "${LIVEKIT.url}"`);
+  assert.throws(() => prepareIos(own, { calls: 'own', addLiveKit }), /without Dirac's change/);
+});
+
+test("LiveKit's package comes at its commit with Dirac's change, and anew when that is another", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'livekit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const url = join(dir, 'theirs');
+  const git = (...args) =>
+    execFileSync(
+      'git',
+      ['-C', url, '-c', 'user.name=a', '-c', 'user.email=a@example.org', '-c', 'core.hooksPath=/dev/null', ...args],
+      { encoding: 'utf8' }
+    ).trim();
+  mkdirSync(url);
+  git('init', '--quiet');
+  writeFileSync(join(url, 'a.swift'), 'one\n');
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'one');
+  const revision = git('rev-parse', 'HEAD');
+  const patch = join(dir, 'a.patch');
+  const change = (to) => {
+    writeFileSync(join(url, 'a.swift'), `${to}\n`);
+    writeFileSync(patch, `${git('diff', '--no-ext-diff')}\n`);
+  };
+  const gen = join(dir, 'gen');
+  const got = () => readFileSync(join(gen, 'LiveKit/a.swift'), 'utf8');
+  change('two');
+  prepareLiveKit(gen, { url, revision }, patch);
+  assert.equal(got(), 'two\n');
+  assert.ok(!existsSync(join(gen, 'LiveKit/.git')));
+  writeFileSync(join(gen, 'LiveKit/a.swift'), 'kept\n');
+  prepareLiveKit(gen, { url, revision }, patch);
+  assert.equal(got(), 'kept\n');
+  change('three');
+  prepareLiveKit(gen, { url, revision }, patch);
+  assert.equal(got(), 'three\n');
+  writeFileSync(patch, readFileSync(patch, 'utf8').replace('-one', '-other'));
+  assert.throws(() => prepareLiveKit(gen, { url, revision }, patch), /git apply failed/);
 });

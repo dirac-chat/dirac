@@ -113,58 +113,35 @@ do {
     check("a connection that ends takes its own along", given.drop(2) && given["eve"] == nil && given["bob"] === one)
 }
 
-/// What LiveKit has published, as the gate asks for it.
-final class Shelf: @unchecked Sendable {
-    var all: [Gate.Kind: [AnyObject]] = [:]
-    func gate(encrypted: Bool = true) -> Gate { Gate(encrypted: encrypted) { self.all[$0] ?? [] } }
-}
-
 do {
-    let (shelf, old, new) = (Shelf(), Picture(), Picture())
-    let gate = shelf.gate()
+    let gate = Gate()
+    check("what is off is closed", Gate.Kind.allCases.allSatisfy { !gate.isOpen($0) })
     gate.turn(.voice, true)
-    check("nothing leaves before it is published", !gate.isOpen(.voice))
-    shelf.all[.voice] = [old]
-    check("nothing leaves before its encryption works", !gate.isOpen(.voice))
-    gate.secure(old, true)
-    check("then it does, and nothing else", gate.isOpen(.voice) && !gate.isOpen(.picture))
-    shelf.all[.voice] = []
-    check("what LiveKit takes back is closed with no word of it", !gate.isOpen(.voice))
-    shelf.all[.voice] = [new]
-    check("what it publishes anew by itself stays closed", !gate.isOpen(.voice))
-    shelf.all[.voice] = [new, old]
-    check("one that is not encrypted closes all", !gate.isOpen(.voice))
-    shelf.all[.voice] = [new]
-    gate.secure(new, true)
-    check("until its own encryption works", gate.isOpen(.voice))
-    gate.secure(new, false)
-    check("and as soon as that ends", !gate.isOpen(.voice))
-}
-
-do {
-    let (shelf, one) = (Shelf(), Picture())
-    let gate = shelf.gate()
-    shelf.all = [.voice: [one], .picture: [one]]
-    gate.secure(one, true)
-    check("what is off is closed", !gate.isOpen(.voice) && !gate.isOpen(.picture))
-    gate.turn(.voice, true)
+    check("what is on is open, and nothing else", gate.isOpen(.voice) && !gate.isOpen(.picture))
     gate.turn(.picture, true)
-    check("what is on is open", gate.isOpen(.voice) && gate.isOpen(.picture))
     gate.turn(.voice, false)
     check("off counts at once, for that one", !gate.isOpen(.voice) && gate.isOpen(.picture))
     gate.close()
     gate.turn(.voice, true)
-    gate.secure(one, true)
     check("after the end it never opens", Gate.Kind.allCases.allSatisfy { !gate.isOpen($0) })
 }
 
 do {
-    let shelf = Shelf()
-    let gate = shelf.gate(encrypted: false)
-    gate.turn(.voice, true)
-    check("without encryption too only what is published", !gate.isOpen(.voice))
-    shelf.all[.voice] = [Picture()]
-    check("needs no encryption where the room has none", gate.isOpen(.voice))
+    let (all, old, new) = (OneVoice(), Gate(), Gate())
+    check("a microphone nobody asked for is silent", !all.isOpen)
+    all.enter(old)
+    check("also for one that has it off", !all.isOpen)
+    old.turn(.voice, true)
+    check("one that has it on is heard", all.isOpen)
+    all.enter(new)
+    new.turn(.voice, true)
+    check("two at once are not", !all.isOpen)
+    old.close()
+    check("nor while the old one ends, which would carry the voice too", !all.isOpen)
+    check("once it is gone the new one is", all.leave(old) && all.isOpen)
+    check("which is told once", !all.leave(old))
+    new.turn(.voice, false)
+    check("and it alone says when", !all.isOpen)
 }
 
 do {

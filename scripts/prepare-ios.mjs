@@ -4,8 +4,8 @@
 // it is changed here. `before-build.mjs` runs this before every iOS build.
 //
 // An app with Dirac's own calls (DIRAC_CALLS=own, `calls-build.mjs`) also gets
-// LiveKit's Swift package and the Swift part of tauri-plugin-own-calls. Those
-// go into the project's description, which XcodeGen has to make a project of:
+// LiveKit's Swift package, with Dirac's change to it (`livekit.patch` there),
+// and the Swift part of tauri-plugin-own-calls. Those go into the project's description, which XcodeGen has to make a project of:
 // run this script once, with that variable, right after `tauri ios init`.
 //
 // What Tauri itself puts in from committed files needs nothing here: the
@@ -13,6 +13,7 @@
 // (src-tauri/Info.plist and Info.ios.plist).
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -115,8 +116,11 @@ export const LIVEKIT = {
   // 2.21.0
   revision: 'd7fa66c27009e15b04ccec7807fbd928a2e473ff',
 };
+/** How a project that has it says so. */
+export const HAS_LIVEKIT = 'productName = LiveKit;';
 const ownCalls = 'src-tauri/plugins/tauri-plugin-own-calls/ios';
 const ownCallsResolved = join(repoRoot, ownCalls, 'Package.resolved');
+const livekitPatch = join(repoRoot, ownCalls, 'livekit.patch');
 /** The place in the generated description after which the app's parts go. */
 const APP_PARTS = /^( +)- framework: libapp\.a\n +embed: false\n/m;
 /** The app's sources, and the settings of the app alone. */
@@ -146,9 +150,35 @@ export function withOwnCalls(project) {
   return `${app.trimEnd()}
 packages:
   LiveKit:
-    url: ${LIVEKIT.url}
-    revision: ${LIVEKIT.revision}
+    path: LiveKit
 `;
+}
+
+/**
+ * Puts LiveKit's package beside the project, with Dirac's change: nothing this
+ * device sends goes out before it is encrypted, whatever a media server says.
+ * What is there already stays while it is the same.
+ */
+export function prepareLiveKit(genDir, { url, revision } = LIVEKIT, patch = livekitPatch) {
+  const to = join(genDir, 'LiveKit');
+  const stamp = join(to, '.dirac');
+  const is = `${revision} ${createHash('sha256').update(readFileSync(patch)).digest('hex')}\n`;
+  if (existsSync(stamp) && readFileSync(stamp, 'utf8') === is) return;
+  rmSync(to, { recursive: true, force: true });
+  mkdirSync(to, { recursive: true });
+  const git = (...args) => {
+    const done = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', ...args], {
+      cwd: to,
+      stdio: ['ignore', 'inherit', 'inherit'],
+    });
+    if (done.status !== 0) throw new Error(`LiveKit's package could not be prepared: git ${args[0]} failed`);
+  };
+  git('init', '--quiet');
+  git('fetch', '--quiet', '--depth', '1', url, revision);
+  git('checkout', '--quiet', '--detach', revision);
+  git('apply', patch);
+  rmSync(join(to, '.git'), { recursive: true });
+  writeFileSync(stamp, is);
 }
 
 /** Has XcodeGen, with which Tauri made the project, make it anew. */
@@ -178,7 +208,11 @@ function addOwnCalls(genDir, makeAnew) {
 /** Refuses a project whose calls are not those the build is to have, and holds LiveKit's own packages. */
 function checkCalls(genDir, calls) {
   const project = readdirSync(genDir).find((name) => name.endsWith('.xcodeproj'));
-  const has = readFileSync(join(genDir, project, 'project.pbxproj'), 'utf8').includes(LIVEKIT.url);
+  const description = readFileSync(join(genDir, project, 'project.pbxproj'), 'utf8');
+  if (description.includes(LIVEKIT.url)) {
+    throw new Error("the Xcode project has LiveKit without Dirac's change: delete src-tauri/gen/apple and run tauri ios init again");
+  }
+  const has = description.includes(HAS_LIVEKIT);
   if (has !== (calls === 'own')) {
     throw new Error(
       has
@@ -199,15 +233,21 @@ function checkCalls(genDir, calls) {
  */
 export function prepareIos(
   genDir = join(repoRoot, 'src-tauri/gen/apple'),
-  { calls = callsOf(), makeAnew = undefined } = {}
+  { calls = callsOf(), makeAnew = undefined, addLiveKit = prepareLiveKit } = {}
 ) {
   if (!existsSync(join(genDir, 'project.yml'))) {
     throw new Error(`no generated Xcode project in ${genDir}: run tauri ios init first`);
   }
   checkProject(genDir);
-  if (calls === 'own' && makeAnew) addOwnCalls(genDir, makeAnew);
+  if (calls === 'own' && makeAnew) {
+    // XcodeGen looks for it in its place.
+    addLiveKit(genDir);
+    addOwnCalls(genDir, makeAnew);
+  }
   const settings = checkProject(genDir);
   checkCalls(genDir, calls);
+  // Dirac's change to it can be another one by now.
+  if (calls === 'own') addLiveKit(genDir);
   prepareIcon(genDir);
   prepareEntitlements(genDir, settings);
 }
