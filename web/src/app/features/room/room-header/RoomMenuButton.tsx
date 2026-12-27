@@ -43,6 +43,9 @@ export function RoomMenuButton({ room, canInvite, beside }: RoomMenuButtonProps)
           <FocusTrap
             focusTrapOptions={{
               initialFocus: false,
+              // `PopOut` gives it back to who works with keys. After the mouse
+              // one goes on writing.
+              returnFocusOnDeactivate: false,
               onDeactivate: closeMenu,
               clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
               allowOutsideClick: drawerAwareAllowOutsideClick,
