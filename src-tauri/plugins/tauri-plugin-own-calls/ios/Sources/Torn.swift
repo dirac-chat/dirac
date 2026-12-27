@@ -24,13 +24,17 @@ struct Told {
 
     /// Looks in a row at which the server had it otherwise.
     private var times = 0
+    private var wasOn = false
 
     /// It was told as often as it is, and still has it otherwise.
     var stubborn: Bool { times > Self.last }
 
-    /// Four times a second: whether it can be told anything, and whether it has
-    /// it otherwise.
-    mutating func look(signals: Bool, differs: Bool) -> Then {
+    /// Four times a second: whether it can be told anything, whether the user has
+    /// it on, and whether the server has it otherwise.
+    mutating func look(signals: Bool, on: Bool, differs: Bool) -> Then {
+        // What the user just did the server is only being told.
+        if on != wasOn { times = 0 }
+        wasOn = on
         // At once when the line is back; else its answer may only be on its way.
         guard signals else {
             times = Self.first - 1
@@ -38,7 +42,9 @@ struct Told {
         }
         times = differs ? times + 1 : 0
         if [Self.first, Self.second, Self.last].contains(times) { return .tellAgain }
-        return times == Self.over ? .giveUp : .nothing
+        if times == Self.over { return .giveUp }
+        // Where that is not to be, the server may still listen later.
+        return times > Self.over && (times - Self.over) % Self.later == 0 ? .tellAgain : .nothing
     }
 
     // After 1, 3 and 6 seconds, and 4 more for an answer on a slow network.
@@ -46,6 +52,7 @@ struct Told {
     static let second = 12
     static let last = 24
     static let over = 40
+    static let later = 40
 }
 
 /// Whether something the user has on reaches nobody since the line was away.

@@ -199,8 +199,11 @@ final class CallMedia: NSObject {
             && publication(of: track)?.isMutedAtServer == false
     }
 
-    /// Told as often as it is, the server has something otherwise than the user.
-    var stubborn: Bool { told.values.contains(where: \.stubborn) }
+    /// Told as often as it is, the server still has something as off that the user
+    /// has on. What is off holds nothing back, whatever the server has.
+    var stubborn: Bool {
+        sendsVoice && told[.voice]?.stubborn == true || sendsPicture && told[.picture]?.stubborn == true
+    }
 
     /// Sees to it that the server has both as the user has them now. What is off
     /// is silent and dark here in any case.
@@ -210,7 +213,7 @@ final class CallMedia: NSObject {
         for (kind, on, track) in [(Gate.Kind.voice, sendsVoice, voice as Track?), (.picture, sendsPicture, picture)] {
             let mine = publication(of: track)
             let differs = mine.map { $0.isMuted == on || $0.isMutedAtServer == on } ?? false
-            switch told[kind]?.look(signals: ready, differs: differs) {
+            switch told[kind]?.look(signals: ready, on: on, differs: differs) {
             case .tellAgain where mine != nil:
                 state("tells the server again: \(kind == .voice ? "microphone" : "camera") \(on ? "on" : "off")")
                 Task { try? await mine?.tellServer(muted: !on) }

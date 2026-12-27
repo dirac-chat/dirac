@@ -153,8 +153,8 @@ do {
 }
 
 do {
-    func looks(_ told: inout Told, _ times: Int, signals: Bool = true, differs: Bool = true) -> [Told.Then] {
-        (0 ..< times).map { _ in told.look(signals: signals, differs: differs) }.filter { $0 != .nothing }
+    func looks(_ told: inout Told, _ times: Int, signals: Bool = true, on: Bool = true, differs: Bool = true) -> [Told.Then] {
+        (0 ..< times).map { _ in told.look(signals: signals, on: on, differs: differs) }.filter { $0 != .nothing }
     }
     var one = Told()
     check("an answer on its way is waited for", looks(&one, Told.first - 1).isEmpty && looks(&one, 1, differs: false).isEmpty)
@@ -163,7 +163,10 @@ do {
     check("nothing where the server knows", looks(&one, 500, differs: false).isEmpty)
     check("it is told three times", looks(&one, Told.last) == [.tellAgain, .tellAgain, .tellAgain] && !one.stubborn)
     check("then it is stubborn", looks(&one, 1).isEmpty && one.stubborn)
-    check("and given up, once", looks(&one, 5000) == [.giveUp])
+    check("and given up, once", looks(&one, Told.over - Told.last - 1) == [.giveUp])
+    check("then told every ten seconds", looks(&one, 2 * Told.later) == [.tellAgain, .tellAgain])
+    check("what the user does begins it anew", looks(&one, Told.first - 1, on: false).isEmpty && !one.stubborn)
+    check("also where it is then told again", looks(&one, 1, on: false) == [.tellAgain])
     check("what helps ends it", looks(&one, 1, differs: false).isEmpty && !one.stubborn)
 }
 

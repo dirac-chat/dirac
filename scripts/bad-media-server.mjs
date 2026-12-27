@@ -30,12 +30,22 @@ const ROOM_MOVED = 24;
 export const unmuted = (sid) => field(MUTE, field(1, sid));
 /** A `LeaveRequest` that asks to come again: `can_reconnect`, and the action RECONNECT. */
 export const left = () => field(LEAVE, [0x08, 1, 0x18, 2]);
-/** The same track, whose `encryption` (16) is said once more, as NONE: the last counts. */
-export const unencrypted = (published) =>
-  field(TRACK_PUBLISHED, Buffer.concat([published, field(2, [0x80, 1, 0])]));
-/** The same track, whose `type` (2) is said to be VIDEO, and its `source` (9) SCREEN_SHARE; unencrypted too. */
-export const disguisedAsScreen = (published) =>
-  unencrypted(Buffer.concat([published, field(2, [0x10, 1, 0x48, 3])]));
+/**
+ * The same answer, with numbers of its track said once more: the last counts. All in one piece, as
+ * LiveKit for iOS reads only the last of a message that comes in several.
+ */
+const otherwise = (published, numbers) =>
+  field(
+    TRACK_PUBLISHED,
+    Buffer.concat([
+      field(1, fields(published).get(1) ?? ''),
+      field(2, Buffer.concat([fields(published).get(2) ?? Buffer.alloc(0), Buffer.from(numbers)])),
+    ])
+  );
+/** Its `encryption` (16) is NONE. */
+export const unencrypted = (published) => otherwise(published, [0x80, 1, 0]);
+/** Its `type` (2) is VIDEO and its `source` (9) SCREEN_SHARE; unencrypted too. */
+export const disguisedAsScreen = (published) => otherwise(published, [0x10, 1, 0x48, 3, 0x80, 1, 0]);
 export const moved = (named = true) => field(ROOM_MOVED, named ? field(1, field(2, 'elsewhere')) : '');
 
 /**

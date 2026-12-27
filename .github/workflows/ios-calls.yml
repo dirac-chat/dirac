@@ -134,7 +134,7 @@ jobs:
       matrix:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks.
-        with: [secret, torn, element, dirac]
+        with: [element, secret, dirac, torn]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,7 +231,7 @@ jobs:
             ended=$?
             # The app's own log, which names no server, room or person. The next call begins it anew.
             cp "$(xcrun simctl get_app_container "$udid" chat.dirac.dev data)/Library/Caches/dirac.log" \
-              "$shots/dirac-${*:-calls}.log" || true
+              "$shots/dirac-$(echo "${*:-calls}" | tr -c "A-Za-z0-9\n" -).log" || true
             return $ended
           }
           if [ "$WITH" = secret ]; then

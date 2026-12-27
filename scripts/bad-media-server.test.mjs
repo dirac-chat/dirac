@@ -30,23 +30,20 @@ test('what the server never said is as LiveKit writes it', () => {
   assert.deepEqual(left(), wrap(8, bytes(8, 1, 24, 2)));
 });
 
-test('a track said to be unencrypted is the same one but for that', () => {
-  const said = fields(unencrypted(fields(published).get(6))).get(6);
-  assert.equal(fields(said).get(1).toString(), 'mine');
-  // A message that comes twice is one, of both (protobuf's rule); the reader here keeps the last.
-  assert.equal(fields(fields(said).get(2), 0).get(16), 0);
-});
-
-test('a microphone said to be a screen is one, unencrypted', () => {
-  const said = fields(disguisedAsScreen(fields(published).get(6))).get(6);
-  // Each part that comes again adds to the one before.
-  const tracks = [];
-  for (let at = 0; at < said.length; at += 2 + said[at + 1]) {
-    if (said[at] === 0x12) tracks.push(said.subarray(at + 2, at + 2 + said[at + 1]));
+test('a track said to be something else is the same one but for that, in one piece', () => {
+  const [plain, screen] = [unencrypted, disguisedAsScreen].map((as) =>
+    fields(as(fields(published).get(6))).get(6)
+  );
+  for (const said of [plain, screen]) {
+    // The client's name, and one track: nothing comes twice, which not every client would put together.
+    const parts = [];
+    for (let at = 0; at < said.length; at += 2 + said[at + 1]) parts.push(said[at] >> 3);
+    assert.deepEqual(parts, [1, 2]);
+    assert.equal(fields(said).get(1).toString(), 'mine');
+    assert.equal(fields(fields(said).get(2)).get(1).toString(), 'TR_a');
+    assert.equal(fields(fields(said).get(2), 0).get(16), 0);
   }
-  const track = Buffer.concat(tracks);
-  assert.equal(fields(track).get(1).toString(), 'TR_a');
-  assert.deepEqual([2, 9, 16].map((one) => fields(track, 0).get(one)), [1, 3, 0]);
+  assert.deepEqual([2, 9].map((one) => fields(fields(screen).get(2), 0).get(one)), [1, 3]);
 });
 
 /** A server that says `all` to whoever connects, and what is heard of it through a harmful one. */
