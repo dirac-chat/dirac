@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Finding your place in a room
 
 - When you open a message from a link, reply, search result, pin or mention, it now appears in the center of the screen and stays there as the surrounding messages load.
+- After you open an older message, the room no longer goes blank for a moment as you scroll down to the latest messages.
 - After an update, the message you were reading no longer shifts up or down as earlier messages load.
 
 ### Sending files
