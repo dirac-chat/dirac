@@ -425,18 +425,41 @@ await mainViewSuite((check) => {
     const isLive = (view) => view.timeline.evaluate((el) => el.hasAttribute('data-timeline-live'));
     const fresh = { id: '$fresh', sender: '@bram:example.org', text: 'Fresh' };
 
-    check(
-      `the live timeline takes over from a linked message near the newest${on}`,
-      { screen },
-      async (view) => {
-        await openNearNewest(view, late(60), 57);
-        await eventually(() => isLive(view), true, 'the live timeline takes over');
-        await view.sees(view.message('Late note 57'), 'the linked message');
-        await view.world('push', TRAIL, fresh);
-        await view.sees(view.message('Fresh'), 'a message that arrives');
-        await view.button('Jump to Latest').waitFor({ state: 'detached' });
-      }
-    );
+    const isRead = (view, eventId) =>
+      eventually(
+        async () => (await view.asked('timeline.markRead')).some(({ upTo }) => upTo === eventId),
+        true,
+        `${eventId} is read`
+      );
+    for (const { where, count, number } of [
+      { where: 'near the newest', count: 60, number: 57 },
+      { where: 'in a room of five messages', count: 5, number: 3 },
+    ])
+      check(
+        `a linked message ${where} stays where it is as the live timeline takes over${on}`,
+        { screen },
+        async (view) => {
+          await openNearNewest(view, late(count), number);
+          await eventually(() => isLive(view), true, 'the live timeline takes over');
+          await isRead(view, `$late-${count}`);
+          await view.world('push', TRAIL, fresh);
+          await view.sees(view.message('Fresh'), 'a message that arrives');
+          await isRead(view, '$fresh');
+          await view.world('remove', TRAIL, '$fresh');
+          await view.message('Fresh').waitFor({ state: 'detached' });
+          await view.page.waitForTimeout(1_000);
+          await stoodInTheMiddle(view);
+          // The user's own way to the end, which is followed again.
+          await view.button('Jump to Latest').click();
+          await view.button('Jump to Latest').waitFor({ state: 'detached' });
+          await view.world(
+            'push',
+            TRAIL,
+            ...late(30).map((note) => ({ ...note, id: `${note.id}b` }))
+          );
+          await view.sees(view.message('Late note 30').last(), 'the newest message');
+        }
+      );
 
     check(
       `a linked reply of a thread stays as a message comes to the room${on}`,
