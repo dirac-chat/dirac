@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useAtomValue, useStore } from 'jotai';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { roomIdToHandedFilesAtomFamily } from '../../../state/room/roomInputDrafts';
-import { takeCarriedFiles } from '../../../state/updateCarry';
+import { filesComeBack, takeCarriedFiles } from '../../../state/updateCarry';
 import { readFilesFor, readReturningFiles, type BuildItems, type GivenFile } from './readFiles';
 
 type GivenFilesOptions = {
@@ -87,8 +87,9 @@ export const useGivenFiles = ({ draftId, isOpen, buildItems, onGiven }: GivenFil
 
   useEffect(() => {
     if (!isOpen) return;
+    const someCome = filesComeBack(draftId);
     const returning = takeCarriedFiles(draftId, () => open.current !== draftId);
-    readReturningFiles(store, draftId, returning, buildItems, onGiven).then(tellOf);
+    readReturningFiles(store, draftId, returning, someCome, buildItems, onGiven).then(tellOf);
   }, [isOpen, draftId, store, buildItems, onGiven, tellOf]);
 
   return give;

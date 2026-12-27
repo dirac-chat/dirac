@@ -158,7 +158,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const items = useAtomValue(files.itemsAtom);
     const reading = useAtomValue(filesBeingReadAtomFamily(draftId));
     const isComingBack = useAtomValue(filesComingBackAtomFamily(draftId)) > 0;
-    const isAwaited = useAtomValue(waitingSendAtomFamily(draftId)) !== undefined;
+    const waitingSend = useAtomValue(waitingSendAtomFamily(draftId));
 
     /** The place whose board was closed: it is open in every place one comes to. */
     const [closedIn, setClosedIn] = useState<string>();
@@ -299,7 +299,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       writing,
       limit,
       isReading: reading.length > 0 || isComingBack,
-      isAwaited,
+      waitingSend,
       isEditing,
       onSaveEdit: edit.save,
       onHeldBack: openBoard,
@@ -371,7 +371,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             <FileBoard
               items={items}
               reading={reading}
-              isAwaited={isAwaited}
+              isAwaited={waitingSend !== undefined}
               limit={limit}
               isOpen={closedIn === undefined}
               onOpenChange={(open) => setClosedIn(open ? undefined : draftId)}

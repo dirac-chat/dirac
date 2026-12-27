@@ -11,7 +11,6 @@ import { anyFilesBeingRead } from '../../../utils/filesBeingRead';
 import {
   awaitsFiles,
   dropBeingReadAtom,
-  goesByItself,
   readFilesFor,
   readReturningFiles,
   waitingSendAtomFamily,
@@ -88,23 +87,19 @@ test('files come to the board together, in the order they were given', async () 
 
 test('one that cannot be read is named, and the others come', async () => {
   const { given, read, board, store, key } = setUp();
-  store.set(waitingSendAtomFamily(key), { words: '[]', gotFile: false, missedFile: false });
+  store.set(waitingSendAtomFamily(key), { words: '[]', gotFile: false });
   const all = given('a', 'b');
   read.fail('a');
   read.finish('b');
   assert.deepEqual(await all, ['a']);
   assert.deepEqual(board(), ['b']);
-  assert.deepEqual(store.get(waitingSendAtomFamily(key)), {
-    words: '[]',
-    gotFile: true,
-    missedFile: true,
-  });
+  assert.deepEqual(store.get(waitingSendAtomFamily(key)), { words: '[]', gotFile: true });
 });
 
 test('one whose reading never ends can be taken off, and holds up no other', async () => {
   const { given, read, board, reading, store, key } = setUp();
   const all = given('stuck', 'b');
-  store.set(waitingSendAtomFamily(key), { words: '[]', gotFile: false, missedFile: false });
+  store.set(waitingSendAtomFamily(key), { words: '[]', gotFile: false });
   read.finish('b');
   await new Promise(setImmediate);
   assert.deepEqual(board(), []);
@@ -132,9 +127,9 @@ test('a file carried over a reload is still behind its spoiler', async () => {
   assert.equal(item.metadata.markedAsSpoiler, true);
 });
 
-const waitingSend = { words: '[]', gotFile: false, missedFile: false };
+const waitingSend = { words: '[]', gotFile: false };
 /** A place whose files of before a reload come back once they are let. */
-const returning = () => {
+const returning = (someCome = true) => {
   const place = setUp();
   const { store, key, read } = place;
   let come: (files: ReturningFile[]) => void = () => undefined;
@@ -142,7 +137,7 @@ const returning = () => {
     come = resolve;
   });
   let told = 0;
-  const all = readReturningFiles(store, key, answer, read.build, () => {
+  const all = readReturningFiles(store, key, answer, someCome, read.build, () => {
     told += 1;
   });
   store.set(waitingSendAtomFamily(key), waitingSend);
@@ -152,7 +147,7 @@ const returning = () => {
     come,
     told: () => told,
     awaits: () => awaitsFiles(store, key),
-    goes: () => goesByItself(store.get(waitingSendAtomFamily(key)) ?? waitingSend),
+    goes: () => store.get(waitingSendAtomFamily(key))?.gotFile,
   };
 };
 
@@ -171,13 +166,17 @@ test('files that come back are awaited from the start until they are on the boar
   assert.equal(goes(), true);
 });
 
-test('words go where no files were to come back', async () => {
-  const { all, come, awaits, goes, told } = returning();
-  come([]);
+test('nothing waits where no files are to come back', async () => {
+  const { all, come, awaits, told, read, board } = returning(false);
+  assert.equal(awaits(), false);
+  // One that comes all the same is taken in.
+  come([{ file: file('a') }]);
+  await new Promise(setImmediate);
+  assert.equal(told(), 1);
+  read.finish('a');
   assert.deepEqual(await all, []);
   assert.equal(awaits(), false);
-  assert.equal(told(), 0);
-  assert.equal(goes(), true);
+  assert.deepEqual(board(), ['a']);
 });
 
 test('one that did not come back whole is named and stays off the board', async () => {

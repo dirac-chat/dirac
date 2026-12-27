@@ -9,7 +9,7 @@ import {
 import { isInstallingUpdate } from '../../../utils/desktop';
 import { endComposing } from '../../../components/editor';
 import { wordsIn } from './boxText';
-import { awaitsFiles, goesByItself, waitingSendAtomFamily } from './readFiles';
+import { awaitsFiles, waitingSendAtomFamily, type WaitingSend } from './readFiles';
 import type { Writing } from './useWriting';
 
 type SubmitOptions = {
@@ -20,8 +20,8 @@ type SubmitOptions = {
   limit: number | undefined;
   /** Whether files are still on their way to the board. */
   isReading: boolean;
-  /** Whether a message waits for them. */
-  isAwaited: boolean;
+  /** The message that waits for them. */
+  waitingSend: WaitingSend | undefined;
   isEditing: boolean;
   onSaveEdit: () => void;
   /** Shows why the files on the board cannot go yet. */
@@ -40,7 +40,7 @@ export const useSubmit = ({
   writing,
   limit,
   isReading,
-  isAwaited,
+  waitingSend,
   isEditing,
   onSaveEdit,
   onHeldBack,
@@ -69,7 +69,6 @@ export const useSubmit = ({
       store.set(waitingSendAtomFamily(draftId), (now) => ({
         words,
         gotFile: now?.gotFile ?? false,
-        missedFile: now?.missedFile ?? false,
       }));
       onHeldBack();
       return;
@@ -99,13 +98,13 @@ export const useSubmit = ({
     // Some that were handed to the place are only taken in after this.
     if (store.get(roomIdToHandedFilesAtomFamily(draftId)).length > 0) return;
     store.set(waitingAtom, undefined);
-    if (goesByItself(waiting) && !isEditing && JSON.stringify(wordsIn(editor)) === waiting.words) {
+    if (waiting.gotFile && !isEditing && JSON.stringify(wordsIn(editor)) === waiting.words) {
       submit();
     }
   });
   useEffect(() => {
-    if (isAwaited && !isReading) goWhenRead();
-  }, [isAwaited, isReading]);
+    if (waitingSend && !isReading) goWhenRead();
+  }, [waitingSend, isReading]);
 
   const goWhenOpen = useEffectEvent(() => {
     const sent = early.current;

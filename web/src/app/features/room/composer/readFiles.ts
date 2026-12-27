@@ -22,8 +22,8 @@ export type GivenFile = { file: File; spoiler?: boolean };
 export type ReturningFile = GivenFile & { lost?: boolean };
 
 /**
- * How often a place asked for its files of before a reload and has no answer
- * yet. They count as files being read, but are not known before they come.
+ * For how many answers a place waits that bring its files of before a reload.
+ * They count as files being read, but are not known before they come.
  */
 export const filesComingBackAtomFamily = atomFamily<string, PrimitiveAtom<number>>(() => atom(0));
 
@@ -39,14 +39,9 @@ export const awaitsFiles = (store: Pick<Store, 'get'>, key: string): boolean =>
 export type WaitingSend = {
   /** The words it was sent with. */
   words: string;
-  /** Whether any file came to the board since. */
+  /** Whether any file came to the board since. Without one its words do not go. */
   gotFile: boolean;
-  /** Whether any did not, as it could not be read. */
-  missedFile: boolean;
 };
-/** If none of its files could be read it stays: its words alone are not what was sent. */
-export const goesByItself = ({ gotFile, missedFile }: WaitingSend): boolean =>
-  gotFile || !missedFile;
 /** It belongs to the place: who leaves and comes back in time finds it waiting still. */
 export const waitingSendAtomFamily = atomFamily<string, PrimitiveAtom<WaitingSend | undefined>>(
   () => atom<WaitingSend | undefined>(undefined)
@@ -64,12 +59,7 @@ const putOnBoardAtom = atom(
     if (items.length > 0) set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item: items });
     set(
       waitingSendAtomFamily(key),
-      (now) =>
-        now && {
-          ...now,
-          gotFile: now.gotFile || items.length > 0,
-          missedFile: now.missedFile || items.length < given.length,
-        }
+      (now) => now && { ...now, gotFile: now.gotFile || items.length > 0 }
     );
   }
 );
@@ -152,34 +142,34 @@ export const readFilesFor = async (
 };
 
 /**
- * Takes in the files a place had before a reload, once they are there. Answers
- * the names of those that did not come back whole or could not be read.
+ * Takes in the files a place had before a reload, once they are there, and has
+ * messages wait for them if some are to come. Answers the names of those that
+ * did not come back whole or could not be read.
  */
 export const readReturningFiles = async (
   store: Store,
   key: string,
   returning: Promise<ReturningFile[]>,
+  someCome: boolean,
   buildItems: BuildItems,
   onGiven: () => void
 ): Promise<string[]> => {
+  const awaited = someCome ? 1 : 0;
   const coming = filesComingBackAtomFamily(key);
-  store.set(coming, (now) => now + 1);
+  store.set(coming, (now) => now + awaited);
   let reading: Promise<string[]> = Promise.resolve([]);
   let lost: ReturningFile[] = [];
   try {
     const files = await returning;
     lost = files.filter((one) => one.lost);
     const whole = files.filter((one) => !one.lost);
-    if (lost.length > 0) {
-      store.set(waitingSendAtomFamily(key), (now) => now && { ...now, missedFile: true });
-    }
     if (whole.length > 0) {
       onGiven();
       reading = readFilesFor(store, key, whole, buildItems);
     }
   } finally {
     // Not before the others count as being read: a message may wait for them.
-    store.set(coming, (now) => now - 1);
+    store.set(coming, (now) => now - awaited);
   }
   return [...lost.map(({ file }) => file.name), ...(await reading)];
 };
