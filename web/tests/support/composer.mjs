@@ -40,7 +40,7 @@ const given = (files) =>
   }));
 
 /** The composer of the room that is open. */
-class Composer {
+export class Composer {
   constructor(view) {
     this.view = view;
     this.page = view.page;

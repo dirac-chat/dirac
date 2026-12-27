@@ -127,7 +127,7 @@ export const Message = as<'div', MessageProps>(
     const editsHere = edit && !mobileOrTablet();
 
     const content = (
-      <div className={editsHere ? undefined : css.Body}>
+      <div className={editsHere ? undefined : css.Body} data-message-body>
         {reply}
         {editsHere ? (
           <MessageEditor
