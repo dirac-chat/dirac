@@ -166,6 +166,23 @@ class ShareCopyTest {
     }
 
     @Test
+    fun a_start_removes_the_copies_before_it_but_those_a_restart_named() {
+        val dir = dir()
+        val kept = File(dir.parentFile, "${dir.name}-kept")
+        val start = 10_000_000L
+        for ((name, age) in listOf("film" to 5000, "sent" to 5000, "sent.part" to 5000, "new" to -5000)) {
+            File(dir, name).apply { writeText(name); setLastModified(start - age) }
+        }
+        kept.writeText("film\ngone")
+        ShareCopy.dropLeftovers(dir, kept, start)
+        assertEquals(setOf("film", "new"), dir.list()!!.toSet())
+        assertFalse(kept.exists())
+        // The next start keeps only what is named again.
+        ShareCopy.dropLeftovers(dir, kept, start)
+        assertEquals(setOf("new"), dir.list()!!.toSet())
+    }
+
+    @Test
     fun a_copy_still_being_written_is_left_alone() {
         val dir = dir()
         val now = 10_000_000L

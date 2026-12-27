@@ -4,6 +4,7 @@
 // few places that have neither are found by their test ID, here only.
 
 import assert from 'node:assert/strict';
+import { webkit } from 'playwright-core';
 import { listen } from './controls.mjs';
 import { isChromium, openHarnessBrowser } from './harnessBrowser.mjs';
 import { sound } from './mediaFiles.mjs';
@@ -512,15 +513,22 @@ export async function mainViewSuite(define) {
         pictures = {},
         query = '',
         world = [],
+        // The browser is to keep files over a reload. WebKit does only with a
+        // profile on disk: one of Playwright's contexts is a private session.
+        files = false,
       } = options;
-      const context = await browser.newContext({
+      const opening = {
         ...(phone ? PHONE : DESKTOP),
         // Firefox has no such mode, only the size and the touches.
         ...(phone && browser.browserType().name() === 'firefox' ? { isMobile: undefined } : {}),
         locale: 'en-US',
         timezoneId: 'UTC',
         ...screen,
-      });
+      };
+      const context =
+        files && browser.browserType().name() === 'webkit'
+          ? await webkit.launchPersistentContext('', opening)
+          : await browser.newContext(opening);
       context.setDefaultTimeout(20_000);
       context.setDefaultNavigationTimeout(40_000);
       await context.addInitScript(startClock, now);

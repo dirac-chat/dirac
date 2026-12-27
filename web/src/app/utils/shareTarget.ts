@@ -87,6 +87,16 @@ const fallbackNameForMime = (mime?: string | null): string => {
   return 'shared-file';
 };
 
+/** A copy in the app's cache as the page knows it. */
+export type SharedCopy = { id: string; name: string; type: string; size: number };
+
+/** The `File` that stands for a copy, unless the app shows none here. */
+export const sharedCopyFile = ({ id, name, type, size }: SharedCopy): HostFile | undefined => {
+  const base = nativeMediaBase();
+  if (!base) return undefined;
+  return new HostFile(id, `${base}share/${encodeURIComponent(id)}`, name, type, size);
+};
+
 /**
  * Copy a shared stream into the app's cache, and answer with a `File` that
  * stands for the copy, ready to feed cinny's normal attachment-upload
@@ -101,9 +111,9 @@ export const readSharedFile = async (item: ShareItem): Promise<File> => {
   );
   const type = item.mime ?? 'application/octet-stream';
   const name = item.name || fallbackNameForMime(item.mime);
-  const base = nativeMediaBase();
-  if (!base) throw new Error('the app shows no shared files here');
-  return new HostFile(item.id, `${base}share/${encodeURIComponent(item.id)}`, name, type, size);
+  const file = sharedCopyFile({ id: item.id, name, type, size });
+  if (!file) throw new Error('the app shows no shared files here');
+  return file;
 };
 
 /** What the user is told of a file that could not be read: what the share target said. */

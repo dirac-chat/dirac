@@ -5,7 +5,9 @@
  * composers, the messages they answer and a message being edited (in the
  * tab's session storage, before the app mounts), and where the room was
  * scrolled to (when its timeline comes back), and files attached to a
- * message not yet sent (in IndexedDB, as session storage takes no files).
+ * message not yet sent (in IndexedDB, as session storage takes no files; of
+ * one shared to the app only which copy it is). A restart of the app takes
+ * the same along.
  * Messages already sent are the send queue's: it keeps them across a reload
  * itself, and the reload waits until it has.
  */
@@ -22,6 +24,8 @@ import {
   type IEditDraft,
   type IReplyDraft,
 } from './room/roomInputDrafts';
+import { isHostFile } from '../../backend/hostFile';
+import { sharedCopyFile, type SharedCopy } from '../utils/shareTarget';
 import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
 import { callEmbedAtom } from './callEmbed';
 import { signInEndedOnDevice } from './signIns';
@@ -184,6 +188,19 @@ export function takeCarriedPosition(
 
 /** `handed`: given to a draft whose composer had not taken it in yet (a share). */
 type CarriedFile = { key: string; file: File; spoiler: boolean; handed?: boolean };
+/** As stored: of a file whose bytes the app has, its copy's ID and what the page knows of it. */
+type StoredFile = Omit<CarriedFile, 'file'> & { file?: File; shared?: SharedCopy };
+
+const toStore = ({ file, ...rest }: CarriedFile): StoredFile => {
+  if (!isHostFile(file)) return { ...rest, file };
+  if (!file.whole) throw new Error('a part of a shared file is not kept');
+  const { share, name, type, size } = file;
+  return { ...rest, shared: { id: share, name, type, size } };
+};
+const fromStore = ({ shared, file: stored, ...rest }: StoredFile): CarriedFile[] => {
+  const file = shared ? sharedCopyFile(shared) : stored;
+  return file ? [{ ...rest, file }] : [];
+};
 
 const openFiles = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
@@ -305,21 +322,27 @@ export function restoreCarriedOver() {
     // A carry that cannot be read is dropped, as a reload without one is.
     carry = undefined;
   }
-  const filesKey = carry?.files;
-  if (typeof filesKey !== 'string' || !fresh()) {
-    if (typeof indexedDB !== 'undefined') dropStaleFiles().catch(() => undefined);
-    return;
+  if (typeof indexedDB !== 'undefined') {
+    dropStaleFiles().catch(() => undefined);
+    // Later also those no start came for: until then another tab may.
+    window.setTimeout(() => dropStaleFiles().catch(() => undefined), CARRY_LIFETIME_MS + 1_000);
   }
-  carriedFiles = filesTransaction<CarriedFile[] | undefined>('readwrite', (store) => {
+  const filesKey = carry?.files;
+  if (typeof filesKey !== 'string' || !fresh()) return;
+  carriedFiles = filesTransaction<StoredFile[] | undefined>('readwrite', (store) => {
     const request = store.get(filesKey);
     request.onsuccess = () => store.delete(filesKey);
     return request;
   })
     .then((files) => {
-      const kept = Array.isArray(files) ? files.filter(notEnded) : [];
+      const kept = Array.isArray(files) ? files.flatMap(fromStore).filter(notEnded) : [];
       return giveHandedBack(getDefaultStore(), kept);
     })
-    .catch(() => []);
+    .catch(() => {
+      // Read or not, they do not stay behind: a read that failed left them there.
+      filesTransaction('readwrite', (store) => store.delete(filesKey)).catch(() => undefined);
+      return [];
+    });
 }
 
 // The indicator shows the reload under way, from the click until the page
@@ -363,17 +386,39 @@ const waitForSends = async () => {
   }
 };
 
+/** How long the reload after a restart of the desktop app waits for messages it broke off. */
+const BROKEN_SENDS_MS = 1_500;
 /** How long a restart waits for messages being sent: the way to the backend may be dead. */
-const RESTART_SENDS_MS = 1_500;
+const RESTART_SENDS_MS = 5_000;
 
 /** Waits for messages being sent, but not for one that nothing carries any more. */
-const waitForSendsAMoment = (): Promise<unknown> =>
+const waitForSendsAMoment = (limit: number): Promise<unknown> =>
   Promise.race([
     waitForSends().catch(() => undefined),
     new Promise((resolve) => {
-      setTimeout(resolve, RESTART_SENDS_MS);
+      setTimeout(resolve, limit);
     }),
   ]);
+
+/**
+ * Writes the files not yet sent where the next page finds them, and answers
+ * under which key, and which of them are copies the app has. Fails if they
+ * cannot be kept.
+ */
+const keepFiles = async (store: Store): Promise<{ key?: string; shares: string[] }> => {
+  // Of the update before, those whose room was not opened since. They may
+  // still be on their way back.
+  const left = await inTime(carriedFiles);
+  const files = [...left, ...collectFiles(store)].filter(notEnded).map(toStore);
+  if (!files.length) return { shares: [] };
+  const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  await filesTransaction(
+    'readwrite',
+    (db) => db.put(files, key),
+    () => inTime(openFiles())
+  );
+  return { key, shares: files.flatMap(({ shared }) => (shared ? [shared.id] : [])) };
+};
 
 /**
  * Reloads this tab into the deployed build, keeping what the user had open,
@@ -383,23 +428,11 @@ const waitForSendsAMoment = (): Promise<unknown> =>
 export async function carryOverAndReload(restart = false) {
   if (reloading) return;
   setStage('reloading');
-  await (restart ? waitForSendsAMoment() : waitForSends());
+  await (restart ? waitForSendsAMoment(BROKEN_SENDS_MS) : waitForSends());
   const store = getDefaultStore();
   let filesKey: string | undefined;
   try {
-    // Of the update before, those whose room was not opened since. They may
-    // still be on their way back.
-    const left = await inTime(carriedFiles);
-    const files = [...left, ...collectFiles(store)].filter(notEnded);
-    if (files.length) {
-      const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      await filesTransaction(
-        'readwrite',
-        (db) => db.put(files, key),
-        () => inTime(openFiles())
-      );
-      filesKey = key;
-    }
+    filesKey = (await keepFiles(store)).key;
   } catch {
     // Without IndexedDB the files cannot be kept; the composer says so
     // nowhere after a reload, so the user is asked first.
@@ -449,16 +482,28 @@ export async function followUpdate() {
 
 /**
  * Starts the window again when its way to the backend stopped answering
- * (`bridgeHealth`), keeping what the user had open and typed as an update's
- * reload does: the whole app (`wholeApp`; the app keeps the carry for its
- * next start), or only the page. Messages being sent get a moment, not an
- * answer the dead way may never bring; nothing is sent again.
+ * (`bridgeHealth`), keeping what the user had open, typed and attached as an
+ * update's reload does: the whole app (`wholeApp`; the app keeps the carry
+ * for its next start, and the copies of the files shared to it), or only the
+ * page. Messages being sent get some seconds, not an answer the dead way may
+ * never bring; nothing is sent again. If the files cannot be kept, `goOn`
+ * asks whether to restart without them.
  */
-export async function carryOverAndRestart(wholeApp: boolean) {
+export async function carryOverAndRestart(wholeApp: boolean, goOn: () => Promise<boolean>) {
   if (reloading) return;
   setStage('reloading');
-  await waitForSendsAMoment();
-  const carry = JSON.stringify(collectCarry(getDefaultStore()));
+  await waitForSendsAMoment(RESTART_SENDS_MS);
+  const store = getDefaultStore();
+  let files: { key?: string; shares: string[] } = { shares: [] };
+  try {
+    files = await keepFiles(store);
+  } catch {
+    if (!(await goOn())) {
+      setStage(false);
+      return;
+    }
+  }
+  const carry = JSON.stringify({ ...collectCarry(store), files: files.key });
   try {
     window.sessionStorage.setItem(CARRY_KEY, carry);
   } catch {
@@ -468,5 +513,7 @@ export async function carryOverAndRestart(wholeApp: boolean) {
     window.location.reload();
     return;
   }
-  invoke('plugin:dirac-host-tauri|restart', { carry }).catch(() => window.location.reload());
+  invoke('plugin:dirac-host-tauri|restart', { carry, shares: files.shares }).catch(() =>
+    window.location.reload()
+  );
 }

@@ -18,6 +18,7 @@ import {
 import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
 import '../src/index.css';
+import { setBridgeFault } from '../src/backend/bridgeHealth';
 import { BackendProvider } from '../src/backend/hooks';
 import { AppBackendProvider } from '../src/app/components/BackendLoader';
 import { AppErrorBoundary } from '../src/app/components/error-boundary';
@@ -26,7 +27,9 @@ import { ClientConfig, ClientConfigProvider } from '../src/app/hooks/useClientCo
 import { useCompositionEndTracking } from '../src/app/hooks/useComposingCheck';
 import { ScreenSizeProvider, useScreenSize } from '../src/app/hooks/useScreenSize';
 import { createRouter } from '../src/app/pages/Router';
+import { BridgeStatus } from '../src/app/pages/client/SyncStatus';
 import { queryClient } from '../src/app/state/queryClient';
+import { restoreCarriedOver } from '../src/app/state/updateCarry';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
 import { openMenusUnderPointer } from '../src/app/utils/menuUnderPointer';
 import { exposeMockBackend } from './support/mockBackend';
@@ -37,6 +40,8 @@ declare global {
   interface Window {
     world: WorldControl;
     calls: CallControl;
+    /** The app's way to its backend stopped answering, or answers again. */
+    bridgeFault: typeof setBridgeFault;
   }
 }
 
@@ -48,6 +53,9 @@ const config: ClientConfig = {
 const world = new World(window.worldStart);
 exposeMockBackend(world.backend);
 window.world = controlOf(world);
+window.bridgeFault = setBridgeFault;
+// As the app does as it starts, before it mounts.
+restoreCarriedOver();
 // `?calls` gives the homeserver a call server and the world a voice room;
 // `?calls=none` the room alone, and with `?calls=unreachable` nobody can say.
 window.calls = callControlOf(
@@ -73,6 +81,7 @@ function MainView() {
             <ClientConfigProvider value={config}>
               <QueryClientProvider client={queryClient}>
                 <JotaiProvider store={getDefaultStore()}>
+                  <BridgeStatus />
                   <BelowTopBanner>
                     <AppBackendProvider value={world.backend.app}>
                       <BackendProvider replica={world.backend.replica}>

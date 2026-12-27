@@ -9,6 +9,7 @@ import React, {
 import { useSetAtom } from 'jotai';
 import { sessionsKeptBy } from '../../host/ways';
 import { TopBanner, TopBannerPlace } from '../../components/TopBanner';
+import { RestartWithoutFiles } from '../../components/RestartWithoutFiles';
 import { ReadFailuresContext } from '../../features/room/NoticeToasts';
 import { useAccount, useReplica, useSignIn, useStreamValue } from '../../../backend/hooks';
 import { unreachableText } from './unreachable';
@@ -76,23 +77,36 @@ export function useDownForAWhile(down: boolean, waited = false, hideAfter = 0): 
 /** Also available while startup is waiting for the first accounts snapshot. */
 export function BridgeStatus() {
   const fault = useSyncExternalStore(onBridgeFault, bridgeFault, () => undefined);
+  const [question, setQuestion] = useState<{ answer: (goOn: boolean) => void }>();
+  const goOnWithoutFiles = () =>
+    new Promise<boolean>((resolve) => {
+      setQuestion({
+        answer: (goOn) => {
+          setQuestion(undefined);
+          resolve(goOn);
+        },
+      });
+    });
   return (
-    <TopBannerPlace>
-      {fault ? (
-        <TopBanner
-          variant="Critical"
-          data-testid="bridge-stopped"
-          action={{
-            label: 'Restart',
-            onClick: () => {
-              carryOverAndRestart(isAndroid() || fault === 'nothing');
-            },
-          }}
-        >
-          Dirac is waiting for a reply. Retrying automatically…
-        </TopBanner>
-      ) : null}
-    </TopBannerPlace>
+    <>
+      <TopBannerPlace>
+        {fault ? (
+          <TopBanner
+            variant="Critical"
+            data-testid="bridge-stopped"
+            action={{
+              label: 'Restart',
+              onClick: () => {
+                carryOverAndRestart(isAndroid() || fault === 'nothing', goOnWithoutFiles);
+              },
+            }}
+          >
+            Dirac is waiting for a reply. Retrying automatically…
+          </TopBanner>
+        ) : null}
+      </TopBannerPlace>
+      {question && <RestartWithoutFiles answer={question.answer} />}
+    </>
   );
 }
 

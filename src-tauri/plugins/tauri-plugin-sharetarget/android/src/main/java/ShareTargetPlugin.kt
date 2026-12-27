@@ -108,12 +108,11 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
     override fun load(webView: WebView) {
         super.load(webView)
         // Nothing copied before this run can still be on its way to the
-        // backend.
+        // backend, but for what a restart named as still waiting.
         val leftovers = sharesDir
+        val kept = File(activity.cacheDir, "shares-kept")
         val loadedAt = System.currentTimeMillis()
-        Thread {
-            leftovers.listFiles()?.filter { it.lastModified() < loadedAt }?.forEach { it.delete() }
-        }.start()
+        Thread { ShareCopy.dropLeftovers(leftovers, kept, loadedAt) }.start()
         // Diagnostic only — the launch intent is consumed lazily in
         // popShareQueue, not here (JS may not be ready at load time).
         Log.i(TAG, "load: launch action=${activity.intent?.action}")

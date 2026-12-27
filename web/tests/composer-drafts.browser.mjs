@@ -92,6 +92,80 @@ composerSuite((check) => {
     assert.equal((await composer.file(2)).content.body, 'For the attic');
   });
 
+  // The app's way to its backend stopped answering, and its user has it restart.
+  const banner = (view) => view.page.getByTestId('bridge-stopped');
+  const filesAndWords = async (composer, view) => {
+    await composer.write('For the harbor');
+    await composer.attach(words('harbor.txt'), picture('dock.png'));
+    await composer.has('harbor.txt', 'dock.png');
+    await composer.card('dock.png').getByRole('button', { name: 'Spoiler' }).click();
+    await view.page.evaluate(() => {
+      window.beforeRestart = true;
+      window.bridgeFault('channel');
+    });
+    await banner(view).waitFor();
+  };
+  const restarted = (view) =>
+    view.page.waitForFunction(() => !window.beforeRestart && !!window.world);
+  const kept = async (composer) => {
+    await composer.holds('For the harbor');
+    await composer.has('harbor.txt', 'dock.png');
+    const spoiler = composer.card('dock.png').getByRole('button', { name: 'Spoiler' });
+    assert.equal(await spoiler.getAttribute('aria-pressed'), 'true');
+  };
+
+  check(
+    'words and files are there again after a restart',
+    { ...inHarbor, files: true },
+    async (composer, view) => {
+      await composer.open('Attic');
+      await composer.attach(words('attic.txt'));
+      await composer.has('attic.txt');
+      await composer.open('Harbor Plans');
+      await filesAndWords(composer, view);
+      await banner(view).getByRole('button', { name: 'Restart' }).click();
+      await restarted(view);
+      await kept(composer);
+      await composer.open('Attic');
+      await composer.has('attic.txt');
+      await composer.send();
+      await composer.sent([ATTIC, 'attic.txt']);
+    }
+  );
+
+  for (const phone of [false, true]) {
+    check(
+      `a restart that cannot keep the files asks first${phone ? ', on a phone' : ''}`,
+      { ...inHarbor, phone },
+      async (composer, view) => {
+        await filesAndWords(composer, view);
+        await view.page.evaluate(() => {
+          IDBFactory.prototype.open = () => {
+            throw new DOMException('no space', 'QuotaExceededError');
+          };
+        });
+        const restart = banner(view).getByRole('button', { name: 'Restart' });
+        const question = view.page.getByRole('alertdialog');
+        await restart.click();
+        await question
+          .getByText(
+            'If you restart, Dirac will keep what you typed, but you’ll need to attach or share unsent files again.'
+          )
+          .waitFor();
+        await question.getByRole('button', { name: 'Keep waiting' }).click();
+        await question.waitFor({ state: 'detached' });
+        await kept(composer);
+        assert.equal(await view.page.evaluate(() => window.beforeRestart), true);
+
+        await restart.click();
+        await question.getByRole('button', { name: 'Restart anyway' }).click();
+        await restarted(view);
+        await composer.holds('For the harbor');
+        assert.equal(await composer.board.count(), 0);
+      }
+    );
+  }
+
   check('a thread and its room have their own', inHarbor, async (composer, view) => {
     await composer.open('Harbor Plans');
     await composer.write('In the room');

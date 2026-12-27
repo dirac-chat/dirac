@@ -11,11 +11,15 @@ import {
   type TUploadItem,
 } from './room/roomInputDrafts';
 import { retireSignIn } from './signIns';
+import { HostFile, isHostFile } from '../../backend/hostFile';
+import { followSendsInHand } from '../utils/updateHold';
 
 type UpdateCarry = typeof import('./updateCarry');
 
 const held = new Map<string, string>();
 let reloads = 0;
+/** What a page does once its start is long over. */
+const later: (() => void)[] = [];
 let confirm = (): boolean => assert.fail('the files can be kept');
 Object.defineProperty(globalThis, 'window', {
   configurable: true,
@@ -32,6 +36,7 @@ Object.defineProperty(globalThis, 'window', {
       },
     },
     confirm: () => confirm(),
+    setTimeout: (run: () => void) => later.push(run),
   },
 });
 
@@ -57,14 +62,8 @@ const staged = (file: File, spoiler = false) =>
     metadata: { markedAsSpoiler: spoiler },
   } as TUploadItem);
 
-/** The page goes, with all it has in memory, and the next one starts. */
-const update = async (
-  carry: UpdateCarry,
-  meanwhile: () => void = () => undefined
-): Promise<UpdateCarry> => {
-  const before = reloads;
-  await carry.carryOverAndReload();
-  assert.equal(reloads, before + 1);
+/** The page went, with all it had in memory; the next one starts. */
+const nextPage = async (meanwhile: () => void = () => undefined): Promise<UpdateCarry> => {
   Array.from(roomIdToHandedFilesAtomFamily.getParams()).forEach((key) =>
     store.set(handedTo(key), [])
   );
@@ -77,6 +76,47 @@ const update = async (
   next.restoreCarriedOver();
   return next;
 };
+const update = async (carry: UpdateCarry, meanwhile?: () => void): Promise<UpdateCarry> => {
+  const before = reloads;
+  await carry.carryOverAndReload();
+  assert.equal(reloads, before + 1);
+  return nextPage(meanwhile);
+};
+
+/** What the app was asked, and how it answers. */
+type Restarted = { carry: string; shares: string[] };
+const restarts: Restarted[] = [];
+Object.assign(window, {
+  __TAURI_INTERNALS__: {
+    convertFileSrc: (path: string, scheme: string) => `http://${scheme}.localhost/${path}`,
+    invoke: async (command: string, args: Restarted) => {
+      assert.equal(command, 'plugin:dirac-host-tauri|restart');
+      restarts.push(args);
+    },
+  },
+});
+/** The app starts again as a whole: only what it was given is there. */
+const restart = async (carry: UpdateCarry): Promise<UpdateCarry> => {
+  await carry.carryOverAndRestart(true, () => assert.fail('the files can be kept'));
+  const given = restarts[restarts.length - 1];
+  assert.ok(given);
+  held.clear();
+  held.set('dirac.updateCarry', given.carry);
+  return nextPage();
+};
+/** How many carries lie in the storage. */
+const stored = () =>
+  new Promise<number>((resolve, reject) => {
+    const opened = indexedDB.open('dirac-update-carry', 1);
+    opened.onerror = () => reject(opened.error);
+    opened.onsuccess = () => {
+      const count = opened.result.transaction('files').objectStore('files').count();
+      count.onsuccess = () => {
+        opened.result.close();
+        resolve(count.result);
+      };
+    };
+  });
 /** Until what a page reads as it starts is here. */
 const settled = () =>
   new Promise((resolve) => {
@@ -208,4 +248,134 @@ test('a storage that never opens does not hold the update', async (t) => {
   assert.deepEqual(JSON.parse(held.get('dirac.updateCarry') ?? '').drafts, [
     { key: waiting, text: words },
   ]);
+});
+
+test('files wait again after the app restarts, shared ones by their copies', async () => {
+  const shared = room('jetty');
+  const board = room('lighthouse');
+  const film = new HostFile(
+    '4f0c-film',
+    'http://gone.localhost/share/4f0c-film',
+    'film.mp4',
+    'video/mp4',
+    7_000_000
+  );
+  const photo = new HostFile(
+    '4f0c-photo',
+    'http://gone.localhost/share/x',
+    'a.jpg',
+    'image/jpeg',
+    9
+  );
+  store.set(handedTo(shared), [film, picture('picked.png')]);
+  store.set(roomIdToUploadItemsAtomFamily(board), { type: 'PUT', item: [staged(photo, true)] });
+
+  const page = await restart(await load());
+  await settled();
+  assert.deepEqual([...(restarts[restarts.length - 1]?.shares ?? [])].sort(), [
+    '4f0c-film',
+    '4f0c-photo',
+  ]);
+  const [again, picked] = store.get(handedTo(shared));
+  assert.ok(isHostFile(again));
+  assert.deepEqual(
+    [again.share, again.name, again.type, again.size, again.whole, again.url],
+    [
+      '4f0c-film',
+      'film.mp4',
+      'video/mp4',
+      7_000_000,
+      true,
+      'http://dirac-media.localhost/share/4f0c-film',
+    ]
+  );
+  assert.equal(await picked.text(), 'picked.png');
+  const [back] = await page.takeCarriedFiles(board, () => false);
+  assert.ok(isHostFile(back.file));
+  assert.deepEqual([back.file.share, back.spoiler], ['4f0c-photo', true]);
+  // Nothing of them stays behind.
+  assert.equal(await stored(), 0);
+  store.set(handedTo(shared), []);
+});
+
+test('files that cannot be kept are asked about before a restart', async (t) => {
+  const waiting = room('mill');
+  store.set(handedTo(waiting), [picture('large.png')]);
+  const page = await load();
+  t.mock.method(indexedDB, 'open', () => {
+    throw new DOMException('no space', 'QuotaExceededError');
+  });
+  const before = restarts.length;
+  let asked = 0;
+  const answer = (yes: boolean) => async () => {
+    asked += 1;
+    return yes;
+  };
+  await page.carryOverAndRestart(true, answer(false));
+  assert.deepEqual([asked, restarts.length, page.reloadStage()], [1, before, false]);
+  assert.deepEqual(named(store.get(handedTo(waiting))), ['large.png']);
+  await page.carryOverAndRestart(true, answer(true));
+  assert.deepEqual([asked, restarts.length], [2, before + 1]);
+  assert.deepEqual(restarts[restarts.length - 1]?.shares, []);
+  assert.equal(JSON.parse(restarts[restarts.length - 1]?.carry ?? '').files, undefined);
+  store.set(handedTo(waiting), []);
+});
+
+test('files the next start cannot use do not stay in the storage', async (t) => {
+  const waiting = room('quarry');
+  const keep = async () => {
+    store.set(handedTo(waiting), [picture('left.png')]);
+    await (await load()).carryOverAndReload();
+    assert.equal(await stored(), 1);
+  };
+  // The start cannot read them.
+  await keep();
+  const get = t.mock.method(IDBObjectStore.prototype, 'get', () => {
+    throw new DOMException('cannot be read', 'DataError');
+  });
+  await nextPage();
+  await settled();
+  get.mock.restore();
+  assert.deepEqual(store.get(handedTo(waiting)), []);
+  assert.equal(await stored(), 0);
+
+  // The start knows nothing of them: once no other page can be on its way to them.
+  await keep();
+  held.clear();
+  await nextPage();
+  await settled();
+  assert.equal(await stored(), 1);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6 * 60_000 });
+  later[later.length - 1]();
+  await settled();
+  assert.equal(await stored(), 0);
+});
+
+test('a restart waits for a message on its way, but not for ever', async (t) => {
+  const page = await load();
+  let inHand = true;
+  t.after(followSendsInHand(() => inHand));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const seconds = async (count: number) => {
+    for (let half = 0; half < count * 2; half += 1) {
+      t.mock.timers.tick(500);
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+  };
+  const never = () => assert.fail('no file waits');
+  const before = restarts.length;
+  page.carryOverAndRestart(true, never);
+  await seconds(4);
+  assert.equal(restarts.length, before);
+  inHand = false;
+  await seconds(1);
+  assert.equal(restarts.length, before + 1);
+
+  inHand = true;
+  (await load()).carryOverAndRestart(true, never);
+  await seconds(6);
+  assert.equal(restarts.length, before + 2);
 });
