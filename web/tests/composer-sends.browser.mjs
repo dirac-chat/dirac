@@ -828,6 +828,8 @@ composerSuite((check) => {
       });
       await view.act('High tide is at noon', 'Reply in Thread');
       await quote(view).waitFor();
+      // The board gives way to the text, which gets the focus for the reply.
+      await view.ready();
       const box = page.locator('[data-room-composer]');
       await box.getByRole('button', { name: 'Stickers', exact: true }).click();
       await box.getByRole('button', { name: /gull/i }).first().click();

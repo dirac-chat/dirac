@@ -349,7 +349,9 @@ composerSuite((check) => {
     await composer.page.evaluate(() => {
       const { preventDefault } = Event.prototype;
       Event.prototype.preventDefault = function prevent() {
-        if (this.type === 'keydown') document.documentElement.dataset.prevented = this.key;
+        if (this instanceof KeyboardEvent && this.type === 'keydown') {
+          document.documentElement.dataset.prevented = this.key;
+        }
         preventDefault.call(this);
       };
     });
