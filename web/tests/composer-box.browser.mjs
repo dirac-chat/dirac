@@ -264,6 +264,37 @@ composerSuite((check) => {
     assert.ok(asked.length > 0 && asked.every(({ roomId }) => roomId === ATTIC));
   });
 
+  check('who writes while the room opens is heard once it is open', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('holdRoom', TRAIL);
+    await view.openRoom('Trail Notes');
+    await eventually(() => view.title.innerText(), 'Trail Notes');
+    const prepared = async () =>
+      (await view.asked('room.prepareToEncrypt')).filter(({ roomId }) => roomId === TRAIL).length;
+    await composer.box.focus();
+    await composer.keys.insertText('Early');
+    await composer.page.waitForTimeout(100);
+    assert.deepEqual([await told(view), await prepared()], [[], 0]);
+    await view.world('releaseRoom', TRAIL);
+    // Without another key.
+    await eventually(prepared, 1);
+    await eventually(() => told(view), [[TRAIL, true]]);
+  });
+
+  check('and has its key asked for with the focus alone', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('holdRoom', TRAIL);
+    await view.openRoom('Trail Notes');
+    await eventually(() => view.title.innerText(), 'Trail Notes');
+    await composer.box.focus();
+    await view.world('releaseRoom', TRAIL);
+    await eventually(
+      async () => (await view.asked('room.prepareToEncrypt')).some((one) => one.roomId === TRAIL),
+      true
+    );
+    assert.deepEqual(await told(view), []);
+  });
+
   check(
     'unless that is not to be told',
     { settings: { hideActivity: true } },
@@ -311,6 +342,44 @@ composerSuite((check) => {
     await composer.holds('Still here');
     assert.equal(await view.button('Cancel reply').count(), 1);
   });
+
+  check('an Escape with nothing to do is not left to the browser', {}, async (composer) => {
+    await composer.open('Attic');
+    await composer.box.click();
+    await composer.page.evaluate(() => {
+      const { preventDefault } = Event.prototype;
+      Event.prototype.preventDefault = function prevent() {
+        if (this.type === 'keydown') document.documentElement.dataset.prevented = this.key;
+        preventDefault.call(this);
+      };
+    });
+    await composer.keys.press('Escape');
+    assert.equal(
+      await composer.page.evaluate(() => document.documentElement.dataset.prevented),
+      'Escape'
+    );
+  });
+
+  check(
+    'Escape closes a dialog over the board on a phone, then the board',
+    { ...inHarbor, phone: true },
+    async (composer, view) => {
+      const { page } = composer;
+      await view.button('Attach').and(page.locator(':enabled')).waitFor();
+      const field = around(view).getByPlaceholder('Search');
+      await around(view).getByLabel('Emoji', { exact: true }).tap();
+      await field.waitFor();
+      await view.button('Attach').tap();
+      await page.getByText('Create poll', { exact: true }).tap();
+      const dialog = page.locator('[data-dialog-frame]').filter({ hasText: /poll/i });
+      await dialog.waitFor();
+      await composer.keys.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      await view.sees(field, 'the board stays');
+      await composer.keys.press('Escape');
+      await field.waitFor({ state: 'detached' });
+    }
+  );
 
   check(
     'on a phone the board stands in place of the keyboard',

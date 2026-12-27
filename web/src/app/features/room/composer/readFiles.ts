@@ -8,6 +8,7 @@ import {
   type TUploadItem,
 } from '../../../state/room/roomInputDrafts';
 import { isSignInRetired } from '../../../state/signIns';
+import { filesComeBack } from '../../../state/updateCarry';
 import { getFileName } from '../../../utils/fileName';
 import { readingFiles } from '../../../utils/filesBeingRead';
 
@@ -31,6 +32,10 @@ export const filesComingBackAtomFamily = atomFamily<string, PrimitiveAtom<number
 export const awaitsFiles = (store: Pick<Store, 'get'>, key: string): boolean =>
   store.get(filesBeingReadAtomFamily(key)).length > 0 ||
   store.get(filesComingBackAtomFamily(key)) > 0;
+
+/** The same also for a place that was not opened since the reload its files come back after. */
+export const filesOnTheWay = (store: Pick<Store, 'get'>, key: string): boolean =>
+  awaitsFiles(store, key) || filesComeBack(key);
 
 /**
  * A message that was sent while its files were still being read. It goes once

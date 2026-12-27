@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import type { RectCords } from 'folds';
+import { isKeyHotkey } from 'is-hotkey';
 import { Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import { createEmoticonElement, endComposing, moveCursor } from '../../../components/editor';
@@ -19,6 +20,7 @@ import { useModalHistoryClose } from '../../../hooks/useModalHistoryClose';
 import { takeEscape } from '../../../utils/escapeTaken';
 import { belongsToComposing } from '../../../utils/keyboard';
 import { pointerInput } from '../../../utils/pointerInput';
+import { isInLayer } from './layers';
 
 /** How long the board waits for the keyboard that takes its place. */
 const KEYBOARD_WAIT_MS = 500;
@@ -114,7 +116,7 @@ export const useEmojiBoard = ({
   useEffect(() => {
     if (!isOpenInline) return undefined;
     const onKeyDown = (evt: KeyboardEvent) => {
-      if (evt.key !== 'Escape' || belongsToComposing(evt)) return;
+      if (!isKeyHotkey('escape', evt) || belongsToComposing(evt) || isInLayer(evt.target)) return;
       takeEscape(evt);
       evt.preventDefault();
       evt.stopPropagation();

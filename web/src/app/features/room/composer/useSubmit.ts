@@ -9,7 +9,7 @@ import {
 import { isInstallingUpdate } from '../../../utils/desktop';
 import { endComposing } from '../../../components/editor';
 import { wordsIn } from './boxText';
-import { awaitsFiles, waitingSendAtomFamily, type WaitingSend } from './readFiles';
+import { awaitsFiles, filesOnTheWay, waitingSendAtomFamily, type WaitingSend } from './readFiles';
 import type { Writing } from './useWriting';
 
 type SubmitOptions = {
@@ -55,7 +55,9 @@ export const useSubmit = ({
     endComposing(editor);
     if (writing === 'opening') {
       const words = wordsIn(editor);
-      const hasFiles = store.get(roomIdToHandedFilesAtomFamily(draftId)).length > 0;
+      const hasFiles =
+        store.get(roomIdToHandedFilesAtomFamily(draftId)).length > 0 ||
+        filesOnTheWay(store, draftId);
       early.current =
         words.length > 0 || hasFiles ? { draftId, words: JSON.stringify(words) } : undefined;
       return;

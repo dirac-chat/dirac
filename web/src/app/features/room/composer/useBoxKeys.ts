@@ -48,15 +48,12 @@ export const useBoxKeys = ({
 
   return useCallback(
     (evt: KeyboardEvent) => {
-      if (evt.key === 'Escape') {
-        if (escapeTaken(evt.nativeEvent)) {
-          evt.preventDefault();
-          return;
-        }
-        // Held, it does no more than the first press did.
-        if (!evt.repeat && !stepBack(evt)) return;
-        takeEscape(evt.nativeEvent);
+      if (isKeyHotkey('escape', evt)) {
+        // Never the browser's: it may leave full screen for it.
         evt.preventDefault();
+        if (escapeTaken(evt.nativeEvent)) return;
+        // Held, it does no more than the first press did.
+        if (evt.repeat || stepBack(evt)) takeEscape(evt.nativeEvent);
         return;
       }
       const isEnter = isKeyHotkey('enter', evt);

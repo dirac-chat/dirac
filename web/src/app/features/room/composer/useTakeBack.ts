@@ -13,6 +13,7 @@ import {
   type TUploadItem,
 } from '../../../state/room/roomInputDrafts';
 import { getEventDisplayBody } from '../../../utils/room';
+import { filesOnTheWay } from './readFiles';
 
 const linesOf = (text: string): Descendant[] =>
   text.split('\n').map((line) => ({ type: BlockType.Paragraph, children: [{ text: line }] }));
@@ -110,6 +111,8 @@ export const useTakeBack = (
       // A sticker was never written.
       if (entry.text?.eventType === 'm.sticker') return true;
       const key = draftOf(entry);
+      // They are for what else was written there: not for this.
+      if (filesOnTheWay(store, key)) return false;
       const reply = replyLeft(entry);
       const files = filesLeft(entry);
       if (!store.set(restoreRoomInputDraftAtom, key, writtenIn(entry), reply, files)) return false;

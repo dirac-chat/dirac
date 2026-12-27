@@ -23,6 +23,7 @@ import {
 import { POLL_REFUSED } from '../../../components/poll-create/pollPermission';
 import { Command } from '../../../hooks/commands/descriptions';
 import { copyOf } from './boxText';
+import { filesOnTheWay } from './readFiles';
 import {
   captionOf,
   commandFragment,
@@ -162,7 +163,8 @@ export const useSending = (options: SendingOptions) => {
       });
       if (reason === undefined) return;
       const back = left === undefined ? fragment : commandFragment(command, left);
-      if (store.set(restoreDraftWordsAtom, draftId, back)) pushNotice(reason, 'error');
+      const isFree = !filesOnTheWay(store, draftId);
+      if (isFree && store.set(restoreDraftWordsAtom, draftId, back)) pushNotice(reason, 'error');
       else {
         const typed = typedCommand(command, left ?? words);
         pushNotice(`${reason}. You typed: ${typed}`, 'error', { stays: true });
@@ -207,7 +209,7 @@ export const useSending = (options: SendingOptions) => {
 
     if (content || items.length > 0) {
       composerSent(account, threadRootId === undefined ? roomId : undefined, typed);
-      store.set(replyAtom, undefined);
+      if (reply) store.set(replyAtom, undefined);
     }
     onEmptied();
     // Only now: it may lead to another place at once, to which nothing of this may come.
@@ -234,13 +236,16 @@ export const useSending = (options: SendingOptions) => {
     run,
   ]);
 
-  /** Sends a sticker by itself. `reply` is what it answers, if anything. */
+  /**
+   * Sends a sticker by itself. `reply` is what it answers, if anything. The
+   * room is only told of it with `isTold`.
+   */
   const sendSticker = useCallback(
-    (sticker: Sticker, reply: IReplyDraft | undefined) => {
+    (sticker: Sticker, reply: IReplyDraft | undefined, isTold: boolean) => {
       sendText(
         { content: buildStickerSend(sticker, reply, account), eventType: 'm.sticker' },
         reply,
-        true
+        isTold
       );
       if (reply) store.set(replyAtom, undefined);
     },

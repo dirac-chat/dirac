@@ -812,6 +812,32 @@ composerSuite((check) => {
     await composer.has('a.txt');
   });
 
+  check(
+    'one that opens a thread closes the board, also with a mouse on a tablet',
+    {
+      ...inHarbor,
+      phone: true,
+      screen: { viewport: { width: 1024, height: 768 }, isMobile: false, hasTouch: false },
+    },
+    async (composer, view) => {
+      const { page } = composer;
+      await composer.open('Harbor Plans');
+      await view.world('setAccountData', 'im.ponies.user_emotes', {
+        pack: { display_name: 'Mine', usage: ['sticker'] },
+        images: { gull: { url: 'mxc://example.org/gull', body: 'A gull', info: { w: 64, h: 64 } } },
+      });
+      await view.act('High tide is at noon', 'Reply in Thread');
+      await quote(view).waitFor();
+      const box = page.locator('[data-room-composer]');
+      await box.getByRole('button', { name: 'Stickers', exact: true }).click();
+      await box.getByRole('button', { name: /gull/i }).first().click();
+      await eventually(async () => (await texts(composer)).length, 1);
+      assert.equal(relatesTo((await texts(composer))[0]).threadRoot, '$tides');
+      await quote(view).waitFor({ state: 'detached' });
+      await box.getByPlaceholder('Search').waitFor({ state: 'detached' });
+    }
+  );
+
   check('an animated picture keeps moving in its small one', {}, async (composer) => {
     await composer.open('Attic');
     const moving = (name, mimeType) => ({

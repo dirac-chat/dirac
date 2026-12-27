@@ -85,15 +85,15 @@ const goByAddress = async (view, roomId, name) => {
   await opened(view, name);
 };
 /** On a phone, a message is edited in the message box. */
-const pickOnPhone = async (view) => {
+const pickOnPhone = async (view, text = PIER) => {
   const sheet = view.page.getByRole('dialog');
-  await view.message(PIER).last().dispatchEvent('contextmenu');
+  await view.message(text).last().dispatchEvent('contextmenu');
   await sheet.getByRole('button', { name: 'Edit Message', exact: true }).click();
   await sheet.waitFor({ state: 'detached' });
   await view.page.getByText('Editing Message').waitFor();
 };
-const startPhoneEdit = async (view, more) => {
-  await pickOnPhone(view);
+const startPhoneEdit = async (view, more, text = PIER) => {
+  await pickOnPhone(view, text);
   await eventually(() => wordsIn(view.composer), PIER);
   await view.composer.tap();
   await view.page.keyboard.press('End');
@@ -548,6 +548,102 @@ mainViewSuite((check) => {
     await view.page.waitForTimeout(300);
     assert.equal(await told(view).count(), 0);
     assert.deepEqual(await edits(view), [['$pier', `${PIER} at two`]]);
+  });
+
+  /** On a phone, a save that waits for the message it answers (`event.raw`). */
+  const heldSave = async (view) => {
+    await opened(view, 'Harbor Plans');
+    await view.world('patch', HARBOR, '$pier', {
+      inReplyTo: { eventId: '$tides', event: { t: 'unavailable' } },
+    });
+    await changeElsewhere(view, PIER, { 'm.mentions': { user_ids: ['@ada:example.org'] } });
+    await view.world('hold', 'event.raw');
+    await startPhoneEdit(view, ' at two', `${PIER} (edited)`);
+  };
+  const saves = (view) =>
+    eventually(async () => (await view.asked('event.raw')).length, 1, 'the save is under way');
+
+  check('nothing shows of what is typed while it is saved', { at, phone: true }, async (view) => {
+    const { page } = view;
+    await heldSave(view);
+    await view.button('Send').tap();
+    await saves(view);
+    await page.keyboard.type('xyz');
+    await page.waitForTimeout(200);
+    assert.equal(await wordsIn(view.composer), `${PIER} at two`);
+    await view.world('release', 'event.raw');
+    await page.getByText('Editing Message').waitFor({ state: 'detached' });
+    assert.deepEqual(await edits(view), [['$pier', `${PIER} at two`]]);
+    await eventually(() => wordsIn(view.composer), '');
+  });
+
+  for (const [from, press] of /** @type {[string, (view: any) => Promise<void>][]} */ ([
+    ['the text', (view) => view.page.keyboard.press('Enter')],
+    [
+      'Send',
+      async (view) => {
+        await view.button('Send').focus();
+        await view.page.keyboard.press('Enter');
+      },
+    ],
+  ])) {
+    check(`Escape calls a save off from ${from}`, { at, phone: true }, async (view) => {
+      const { page } = view;
+      await heldSave(view);
+      await press(view);
+      await saves(view);
+      await page.keyboard.press('Escape');
+      await page.getByText('Editing Message').waitFor({ state: 'detached' });
+      await eventually(() => focused(view), 'RoomInput');
+      await view.world('release', 'event.raw');
+      await page.keyboard.type('On');
+      await page.waitForTimeout(300);
+      assert.deepEqual(await edits(view), []);
+      await eventually(() => wordsIn(view.composer), 'On');
+    });
+  }
+
+  check('a sticker sent meanwhile leaves the view alone', { at, phone: true }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await view.world('setAccountData', 'im.ponies.user_emotes', {
+      pack: { display_name: 'Mine', usage: ['sticker'] },
+      images: { gull: { url: 'mxc://example.org/gull', body: 'A gull', info: { w: 64, h: 64 } } },
+    });
+    const more = Array.from({ length: 40 }, (_, index) => ({
+      id: `$later-${index}`,
+      sender: '@bram:example.org',
+      text: `Later ${index}`,
+    }));
+    const events = await page.evaluate(
+      (roomId) =>
+        /** @type {any} */ (window).world
+          .eventsOf(roomId)
+          .map(({ id, sender, isOwn, body, ts }) => ({ id, sender, isOwn, body, ts })),
+      HARBOR
+    );
+    await view.world('history', HARBOR, [...events, ...more]);
+    await view.sees(view.message('Later 39'));
+    const mine = 'I can order the planks';
+    const scrolled = () => view.timeline.evaluate((timeline) => timeline.scrollTop);
+    // As a finger does it.
+    await view.timeline.evaluate((timeline) => {
+      timeline.scrollTop = 0;
+    });
+    await view.sees(view.message(mine));
+    await pickOnPhone(view, mine);
+    const box = page.locator('[data-room-composer]');
+    await box.getByLabel('Emoji', { exact: true }).tap();
+    await box.getByPlaceholder('Search').waitFor();
+    await box.getByRole('button', { name: 'Sticker', exact: true }).tap();
+    const gull = box.getByRole('button', { name: /gull/i }).first();
+    await gull.waitFor();
+    await page.waitForTimeout(300);
+    const before = await scrolled();
+    await gull.tap();
+    await eventually(async () => (await view.asked('timeline.send')).length, 1);
+    await page.waitForTimeout(500);
+    assert.ok(Math.abs((await scrolled()) - before) < 5, 'the view stays');
   });
 
   const deleted = { body: { t: 'redacted' }, editable: false, canReply: false, reactions: [] };

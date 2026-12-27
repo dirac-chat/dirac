@@ -4,6 +4,7 @@ import React, {
   forwardRef,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -213,6 +214,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       editor,
       draftId,
       isMarkdown,
+      zoneRef: fileDropContainerRef,
       onDone: useCallback(() => onEdit?.(), [onEdit]),
     });
     const words = useBoxWords({ editor, draftId, editId: editItem?.id, editText: edit.text });
@@ -234,11 +236,20 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       const byPerson = words.changed() || isWritten;
       if (!byPerson) return;
       if (isEditing) edit.changed();
-      if (writing === 'drafts') return;
+      if (!isAllowed) return;
       const isEmpty = isBoxEmpty(editor);
       if (activity) tellTyping(!isEmpty);
-      if (isAllowed && !isEmpty) prepareToEncrypt();
+      if (!isEmpty) prepareToEncrypt();
     };
+    // Who came to the box, or wrote, before that was allowed does so from now on.
+    const goOnWriting = useEffectEvent(() => {
+      const isWritten = words.isWritten();
+      if (isWritten && activity) tellTyping(true);
+      if (isWritten || ReactEditor.isFocused(editor)) prepareToEncrypt();
+    });
+    useEffect(() => {
+      if (isAllowed) goOnWriting();
+    }, [isAllowed, prepareToEncrypt]);
     const handleChange = () => {
       if (editor.operations.every(({ type }) => type === 'set_selection')) return;
       follow(false);
@@ -302,7 +313,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       isReading: reading.length > 0 || isComingBack,
       waitingSend,
       isEditing,
-      onSaveEdit: edit.save,
+      onSaveEdit: () => {
+        // Nothing is completed in a text that cannot be changed.
+        closeQuery();
+        edit.save();
+      },
       onHeldBack: openBoard,
       onSend: send,
     });
@@ -342,12 +357,15 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       const sticker = { url, body: image?.body ?? (label || shortcode), info: image?.info ?? {} };
       const isLeaving = (threadOfReply(answered) ?? threadRootId) !== threadRootId;
       if (!isTouch || !isLeaving) {
-        sendSticker(sticker, answered);
+        // Whoever edits a message stays where it is.
+        sendSticker(sticker, answered, !isEditing);
         return false;
       }
       // The step of the board in the browser's history goes before the thread opens.
       navigateAfterModalHistory(() => {
-        if (latestVisit.current === visit) sendSticker(sticker, answered);
+        // Where it had no such step, nothing else has closed it.
+        board.shut();
+        if (latestVisit.current === visit) sendSticker(sticker, answered, true);
       });
       return true;
     };
@@ -390,7 +408,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               onRestoreEntry={takeBack}
               draftOf={draftOf}
               openDraft={draftId}
-              openDraftBusy={isInUse}
+              // Files that come back after a reload are for what else was written here.
+              openDraftBusy={isInUse || isComingBack}
               onCardsChanged={onOutboxCardsChanged}
             />
             <Suggestions
@@ -407,8 +426,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           editor={editor}
           initialValue={words.initial}
           placeholder={writing === 'drafts' ? 'Write a draft...' : 'Send a message...'}
-          // Until then it keeps the focus, as Escape still calls the save off.
-          readOnly={!edit.canCancel}
+          readOnly={edit.isSaving}
           focusOnInlineVoidTap={!board.isOpenInline}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
