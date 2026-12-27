@@ -88,6 +88,9 @@ class DiracPeer {
 
   /** Joins; when the last press for it was. */
   async join() {
+    // What came up meanwhile lies over the page.
+    const done = this.page.getByRole('button', { name: 'Done', exact: true });
+    if (await done.isVisible()) await done.click();
     const at = Date.now();
     await this.page.getByTestId('room-call').click(PATIENCE);
     return at;

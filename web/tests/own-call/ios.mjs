@@ -250,11 +250,19 @@ try {
     });
   };
 
+  const pair = [app, first];
+  /** On a slow machine a browser may say that it could not connect: once more, as it asks. */
+  const orAgain = async (met) => {
+    if (met.worst < Infinity || SLOW === 1 || !(await first.gaveUp())) return met;
+    step('the browser did not get into the call, and tries again');
+    return everyoneDecodes(pair, await first.join());
+  };
+
   if (cases.includes('join')) {
     for (let run = 1; run <= runs; run += 1) {
       const from = await enter();
       const at = await first.join();
-      const { worst, times } = await everyoneDecodes([app, first], at);
+      const { worst, times } = await orAgain(await everyoneDecodes(pair, at));
       note(`join ${run}`, worst < LIMIT, { ...times, pressedBefore: at - from });
       await pause(1_500);
       await shot(`join-${run}`);
@@ -282,14 +290,9 @@ try {
     await first.leave();
     await pause(2_000);
   }
-  const pair = [app, first];
   const inTwo = async () => {
     await first.join();
-    const met = await everyoneDecodes(pair, await enter());
-    if (met.worst < Infinity || SLOW === 1 || !(await first.gaveUp())) return met;
-    // A slow machine's browser said that it could not connect: once more, as it asks.
-    step('the browser did not get into the call, and tries again');
-    return everyoneDecodes(pair, await first.join());
+    return orAgain(await everyoneDecodes(pair, await enter()));
   };
   const out = async () => {
     await first.leave();
