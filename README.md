@@ -64,7 +64,7 @@ To check the file first, compare its SHA-256 with the one GitHub shows beside it
 - Captions on images and videos, editable after sending.
 - Thumbnails for images, including animated thumbnails for animated images. Received HEIC images are decoded for display.
 - Image metadata can be inspected in the viewer: generation parameters and character card data, with buttons to copy them.
-- Media Auto Load has three settings (always, Wi-Fi only, never) and can be set per room. With auto-load off, each item has a View button.
+- Choose when pictures and videos load automatically on each device ("Always", "On Wi-Fi" on Android, "Never in messages" or "Never, even for profiles"), or choose "Load media manually" in a room to see a View button on each item.
 - Videos shorter than 5 minutes loop, videos of 15 seconds or less play muted on their own when auto-load is on, and videos remember the volume and mute state you chose.
 - Avatars, custom emoji and stickers are cached on the device. Decrypted media is shared in memory between the timeline and the viewer.
 - Downloads show progress and use predictable file names. Desktop asks where to save, and Android downloads natively.

@@ -4,6 +4,20 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Pictures and custom emoji
+
+- In Settings > Media > Loading, choose "Never, even for profiles" to load pictures and videos in messages manually. This also hides profile, room and space pictures, banners and role icons, even those already on your device. Notifications and new calls show initials.
+- On a profile, "Show pictures" reveals the picture and banner until you close it.
+- Custom emoji appear as names, like `:tea:`. Tap or click a name to show that emoji everywhere until you close Dirac.
+- With this setting, quick reactions use only standard emoji. When you type `:`, suggestions show the pack name beside custom emoji that share a name.
+- "Never" is now called "Never in messages". If you used it, you keep the same setting.
+- Stickers waiting to load now have a frame, and the View button on link previews sits in the center.
+
+### Calls and encrypted messages
+
+- Answering a call now resets the limit of three unanswered calls in ten minutes from the same person in the same chat. Previously, a fourth call could come in silently even if you answered the first three.
+- If you signed in with alpha.6 through alpha.26, you now get the fix for unreadable encrypted messages without signing in again. The fix applies only to new messages.
+
 ## [v2.0.0-alpha.27] - 2026-12-26
 
 ### Threads and sending messages
