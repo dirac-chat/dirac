@@ -103,21 +103,29 @@ export const AddAccountContent = style({
 });
 
 /*
- * The fields of these pages, on a page of their own and in Add Account, are
- * told by their IDs: a faint fill of their text's own color, and a thin line.
+ * The fields of these pages, on a page of their own and in Add Account: a
+ * faint fill of their text's own color, and a thin line.
  */
 const fieldFill = createVar();
 const fieldLine = createVar();
 globalStyle(`:root.${lightTheme}`, { vars: { [fieldFill]: '7%', [fieldLine]: '#C9C9C9' } });
-globalStyle('div:has(> input[id^="auth-"])', {
-  backgroundColor: `color-mix(in srgb, currentColor ${fallbackVar(fieldFill, '5%')}, transparent)`,
-  boxShadow: `inset 0 0 0 ${config.borderWidth.B300} ${fallbackVar(
-    fieldLine,
-    color.Background.ContainerLine
-  )}`,
+export const FieldBox = style({
+  selectors: {
+    // Before the fill and the line of the design system's own fields.
+    '&&': {
+      backgroundColor: `color-mix(in srgb, currentColor ${fallbackVar(
+        fieldFill,
+        '5%'
+      )}, transparent)`,
+      boxShadow: `inset 0 0 0 ${config.borderWidth.B300} ${fallbackVar(
+        fieldLine,
+        color.Background.ContainerLine
+      )}`,
+    },
+  },
 });
 // Their buttons lie on that fill, and have one of their own only while in use.
-globalStyle('div:has(> input[id^="auth-"]) button:not(:hover, :active, :focus-visible)', {
+globalStyle(`${FieldBox}${FieldBox} button:not(:hover, :active, :focus-visible)`, {
   backgroundColor: 'transparent',
 });
 

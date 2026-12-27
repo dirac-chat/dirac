@@ -10,7 +10,7 @@ export const AS_TYPED = {
   spellCheck: false,
 } as const;
 
-/** The ID of a field, by which it has its looks (`styles.css.ts`). */
+/** The ID of a field, by which its label names it. */
 export const fieldId = (name: string): string => `auth-${name}`;
 
 /** Why something did not go through, under the field it is about or above the button. */
@@ -73,7 +73,15 @@ type TextFieldProps = Omit<FieldProps, 'children' | 'beside'> &
 export function TextField({ name, label, problem, note, ...input }: TextFieldProps) {
   return (
     <Field name={name} label={label} problem={problem} note={note}>
-      <Input {...input} id={fieldId(name)} name={name} variant="Background" size="500" outlined />
+      <Input
+        {...input}
+        className={css.FieldBox}
+        id={fieldId(name)}
+        name={name}
+        variant="Background"
+        size="500"
+        outlined
+      />
     </Field>
   );
 }

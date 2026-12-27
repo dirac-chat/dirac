@@ -21,6 +21,7 @@ import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { belongsToComposing, stopPropagation } from '../../utils/keyboard';
 import { AS_TYPED, Field, fieldId } from './formParts';
 import { serverFromInput } from './serverAddress';
+import * as css from './styles.css';
 
 /** How long the typing rests before a name is taken for a homeserver's. */
 const TYPING_RESTS_MS = 700;
@@ -170,6 +171,7 @@ export function ServerPicker({
         <Input
           {...AS_TYPED}
           ref={field}
+          className={css.FieldBox}
           id={fieldId('server')}
           variant="Background"
           size="500"
