@@ -42,7 +42,7 @@ test('Tauri still adds the hashes of inline scripts, and nothing loosens script-
   assert.ok(!scripts.includes("'unsafe-eval'"));
   const inlineScripts = page.match(/<script(?![^>]*\ssrc=)[^>]*>/g) ?? [];
   assert.equal(scripts.filter((source) => source.startsWith("'sha256-")).length >= 2, true);
-  assert.equal(inlineScripts.length, 2);
+  assert.equal(inlineScripts.length, 3);
   assert.equal(parseCsp(security.csp).get('object-src')?.join(' '), "'none'");
 });
 
