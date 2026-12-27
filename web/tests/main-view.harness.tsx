@@ -29,7 +29,7 @@ import { ScreenSizeProvider, useScreenSize } from '../src/app/hooks/useScreenSiz
 import { createRouter } from '../src/app/pages/Router';
 import { BridgeStatus } from '../src/app/pages/client/SyncStatus';
 import { queryClient } from '../src/app/state/queryClient';
-import { restoreCarriedOver } from '../src/app/state/updateCarry';
+import { carryOverAndReload, restoreCarriedOver } from '../src/app/state/updateCarry';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
 import { openMenusUnderPointer } from '../src/app/utils/menuUnderPointer';
 import { shareText } from './support/composerFixtures';
@@ -40,6 +40,8 @@ import { ME, World, WorldControl, controlOf } from './support/world';
 declare global {
   interface Window {
     world: WorldControl;
+    /** Takes an update, as its button does. */
+    takeUpdate: () => void;
     calls: CallControl;
     /** Hands a room what another app shared to it: words, and files named so. */
     share: (roomId: string, text: string, files?: string[]) => void;
@@ -57,6 +59,7 @@ const world = new World(window.worldStart);
 exposeMockBackend(world.backend);
 window.world = controlOf(world);
 window.bridgeFault = setBridgeFault;
+window.takeUpdate = () => carryOverAndReload();
 // As the app does as it starts, before it mounts.
 restoreCarriedOver();
 // `?calls` gives the homeserver a call server and the world a voice room;

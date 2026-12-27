@@ -84,6 +84,9 @@ const update = async (carry: UpdateCarry, meanwhile?: () => void): Promise<Updat
   return nextPage(meanwhile);
 };
 
+/** The app still has the copies of what was shared to it. */
+Object.assign(globalThis, { fetch: async () => ({ status: 206 }) });
+
 /** What the app was asked, and how it answers. */
 type Restarted = { carry: string; shares: string[] };
 const restarts: Restarted[] = [];
@@ -463,6 +466,132 @@ test('a restart that did not happen can be asked for again', async (t) => {
   assert.deepEqual(
     [page.reloadStage(), page.goesAsAgreed(), restarts.length],
     [false, false, before + 2]
+  );
+  store.set(handedTo(waiting), []);
+});
+
+test('a file is read whole before it is deleted from the storage', async (t) => {
+  const waiting = room('dune');
+  const bytes = new Uint8Array(20 * 1024 * 1024).map((_, at) => at % 251);
+  store.set(handedTo(waiting), [new File([bytes], 'long.bin', { type: 'x/y' })]);
+  // A stored file can be read for sure only while its record is there.
+  const there: number[] = [];
+  const { arrayBuffer } = Blob.prototype;
+  const read = t.mock.method(Blob.prototype, 'arrayBuffer', async function copy(this: Blob) {
+    there.push(await stored());
+    return arrayBuffer.call(this);
+  });
+  await update(await load());
+  while (!store.get(handedTo(waiting)).length) {
+    // eslint-disable-next-line no-await-in-loop
+    await settled();
+  }
+  await settled();
+  read.mock.restore();
+  // Three reads for what proves it whole, before it is stored; then its three parts.
+  assert.deepEqual(there.slice(0, 6), [0, 0, 0, 1, 1, 1]);
+  const [back] = store.get(handedTo(waiting));
+  assert.deepEqual([back.name, back.type, back.size], ['long.bin', 'x/y', bytes.length]);
+  assert.deepEqual(Buffer.compare(Buffer.from(await back.arrayBuffer()), Buffer.from(bytes)), 0);
+  assert.equal(await stored(), 0);
+  store.set(handedTo(waiting), []);
+});
+
+/** Something else happens to what is stored before the next page starts. */
+const change = (how: (files: { file: File; proof?: unknown }[]) => unknown) => (): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const opened = indexedDB.open('dirac-update-carry', 1);
+    opened.onerror = () => reject(opened.error);
+    opened.onsuccess = () => {
+      const files = opened.result.transaction('files', 'readwrite').objectStore('files');
+      files.openCursor().onsuccess = ({ target }) => {
+        const cursor = (target as IDBRequest<IDBCursorWithValue | null>).result;
+        cursor?.update(how(cursor.value));
+      };
+      files.transaction.oncomplete = () => {
+        opened.result.close();
+        resolve();
+      };
+    };
+  });
+
+test('a file that does not come back whole is named, and never attached', async () => {
+  const board = room('reef');
+  const waiting = room('cape');
+  // One is empty now, one was cut, and one has as many bytes as before, but not its own.
+  const broken = (file: File) => {
+    if (file.name === 'gone.png') return new File([], file.name);
+    if (file.name === 'cut.png') return new File([file.slice(0, -1)], file.name);
+    return new File([new Uint8Array(file.size)], file.name);
+  };
+  const breakThem = change((files) =>
+    files.map((each) =>
+      /whole|there/.test(each.file.name) ? each : { ...each, file: broken(each.file) }
+    )
+  );
+  store.set(roomIdToUploadItemsAtomFamily(board), {
+    type: 'PUT',
+    item: ['gone.png', 'cut.png', 'whole.png'].map((name) => staged(picture(name))),
+  });
+  store.set(handedTo(waiting), [picture('gone-too.png'), picture('there.png')]);
+  await (await load()).carryOverAndReload();
+  await breakThem();
+  let page = await nextPage();
+  await settled();
+  assert.deepEqual(named(store.get(handedTo(waiting))), ['there.png']);
+  const seen = async (key: string) =>
+    (await page.takeCarriedFiles(key, () => false)).map(({ file, lost }) => [file.name, !!lost]);
+  assert.deepEqual(await seen(waiting), [['gone-too.png', true]]);
+  // It is still said if another update comes before its room is opened.
+  page = await update(page);
+  assert.deepEqual(await seen(board), [
+    ['gone.png', true],
+    ['cut.png', true],
+    ['whole.png', false],
+  ]);
+  store.set(handedTo(waiting), []);
+
+  // Kept by a version that did not write the size down.
+  store.set(handedTo(waiting), [picture('older.png')]);
+  await (await load()).carryOverAndReload();
+  await change((files) => files.map((each) => ({ ...each, proof: undefined })))();
+  await nextPage();
+  await settled();
+  assert.deepEqual(named(store.get(handedTo(waiting))), ['older.png']);
+  store.set(handedTo(waiting), []);
+});
+
+test('a shared file whose copy the app no longer has to its end is named', async (t) => {
+  const waiting = room('islet');
+  const copy = (id: string, size: number) =>
+    new HostFile(id, `http://gone.localhost/share/${id}`, `${id}.mp4`, 'video/mp4', size);
+  store.set(handedTo(waiting), [
+    copy('whole', 900),
+    copy('cut', 901),
+    copy('none', 5),
+    copy('late', 6),
+  ]);
+  const asked: string[] = [];
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (url: string, { headers }: { headers: { Range: string } }) => {
+      const id = url.slice(url.lastIndexOf('/') + 1);
+      asked.push(`${id} ${headers.Range}`);
+      if (id === 'late') throw new TypeError('Failed to fetch');
+      return { status: id === 'whole' ? 206 : (id === 'cut' && 416) || 404 };
+    }
+  );
+  const page = await restart(await load());
+  await settled();
+  assert.deepEqual(asked, ['whole bytes=899-', 'cut bytes=900-', 'none bytes=4-', 'late bytes=5-']);
+  assert.deepEqual(named(store.get(handedTo(waiting))), ['whole.mp4', 'late.mp4']);
+  assert.deepEqual(
+    (await page.takeCarriedFiles(waiting, () => false)).map(({ file, lost }) => [file.name, lost]),
+    [
+      ['cut.mp4', true],
+      ['none.mp4', true],
+    ]
   );
   store.set(handedTo(waiting), []);
 });

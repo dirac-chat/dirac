@@ -527,17 +527,20 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     });
 
     const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
+    const sayRefused = useCallback(
+      (names: string[]) => {
+        if (names.length === 0) return;
+        pushNotice(
+          `Couldn’t attach these items. They’re folders or Dirac couldn’t read them. ${names.join(
+            ', '
+          )}`,
+          'error'
+        );
+      },
+      [pushNotice]
+    );
     const handleFiles = useCallback(
       async (files: File[], folders: string[] = []) => {
-        const sayRefused = (names: string[]) => {
-          if (names.length === 0) return;
-          pushNotice(
-            `Couldn’t attach these items. They’re folders or Dirac couldn’t read them. ${names.join(
-              ', '
-            )}`,
-            'error'
-          );
-        };
         // Until the room lets the account send, they wait as a share does.
         if (!canSend) {
           jotaiStore.set(handedAtom, [...jotaiStore.get(handedAtom), ...files]);
@@ -565,7 +568,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           ...files.filter((_, index) => !built[index]).map((file) => getFileName(file)),
         ]);
       },
-      [canSend, draftId, handedAtom, jotaiStore, setSelectedFiles, buildUploadItems, pushNotice]
+      [canSend, draftId, handedAtom, jotaiStore, setSelectedFiles, buildUploadItems, sayRefused]
     );
     // Files handed to this draft from outside (a share) or while the room was
     // loading are taken in as if they were picked here, once the room lets
@@ -581,7 +584,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // Files attached here before an update's reload are attached again.
     useEffect(() => {
       let cancelled = false;
-      takeCarriedFiles(draftId, () => cancelled).then(async (carried) => {
+      takeCarriedFiles(draftId, () => cancelled).then(async (all) => {
+        sayRefused(all.filter(({ lost }) => lost).map(({ file }) => file.name));
+        const carried = all.filter(({ lost }) => !lost);
         if (!carried.length) return;
         setUploadBoard(true);
         const built = await buildUploadItems(carried.map(({ file }) => file));
