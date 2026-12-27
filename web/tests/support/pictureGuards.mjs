@@ -58,7 +58,7 @@ export const PICTURE_PLACES = {
   'src/app/components/crop/CropBox.tsx': [1, 'a file just picked'],
   'src/app/components/crop/pictureFile.ts': [1, 'a file just picked'],
   'src/app/components/file-preview/FilePreviewTile.tsx': [1, 'a file just picked'],
-  'src/app/components/upload-card/UploadCardRenderer.tsx': [1, 'a file just picked'],
+  'src/app/components/upload-card/FilePicture.tsx': [1, 'a file just picked'],
   'src/app/features/create/PictureButton.tsx': [1, 'a file just picked'],
   'src/app/features/outbox/RoomOutboxTray.tsx': [1, 'a file just picked'],
   'src/app/features/message-search/filters/pictures.tsx': [

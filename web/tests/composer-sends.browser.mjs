@@ -97,6 +97,34 @@ composerSuite((check) => {
     await composer.sent([ATTIC, 'a.txt'], [ATTIC, 'b.txt']);
   });
 
+  check('a file whose reading never ends can be taken off', {}, async (composer, view) => {
+    const { page } = composer;
+    await composer.open('Attic');
+    await composer.write('Without it');
+    await composer.holdReading();
+    await composer.attach(words('a.txt'));
+    // It shows that the message waits for it.
+    await composer.has('a.txt');
+    assert.equal(
+      await composer.board.getByRole('group', { name: 'a.txt' }).getAttribute('aria-busy'),
+      'true'
+    );
+    await composer.send();
+    await page.waitForTimeout(200);
+    assert.deepEqual(await composer.went(), []);
+    await view.button('Cancel Upload').click();
+    await composer.board.waitFor({ state: 'detached' });
+    // The message is another one now: it goes when it is sent again.
+    await page.waitForTimeout(200);
+    await composer.holds('Without it');
+    assert.deepEqual(await composer.went(), []);
+    await composer.send();
+    await composer.sent([ATTIC, 'Without it']);
+    await composer.letRead();
+    await page.waitForTimeout(400);
+    assert.equal(await composer.board.count(), 0);
+  });
+
   check('and after several files as a message of their own', {}, async (composer) => {
     await composer.open('Attic');
     await composer.attach(words('a.txt'), words('b.txt'));
@@ -325,6 +353,8 @@ composerSuite((check) => {
         await composer.paste(
           ['d.txt', 'e.txt', 'f.txt', 'g.txt', 'h.txt'].map((name) => words(name))
         );
+        // The board goes to the newest files as they come.
+        await composer.has('b.txt', 'c.txt', 'd.txt', 'e.txt', 'f.txt', 'g.txt', 'h.txt');
         await page.setViewportSize({ width, height: 460 });
         await composer.board.getByText('b.txt').scrollIntoViewIfNeeded();
         await view.sees(composer.board.getByText('b.txt'));
@@ -782,6 +812,34 @@ composerSuite((check) => {
     await composer.has('a.txt');
   });
 
+  check(
+    'one that opens a thread closes the board, also with a mouse on a tablet',
+    {
+      ...inHarbor,
+      phone: true,
+      screen: { viewport: { width: 1024, height: 768 }, isMobile: false, hasTouch: false },
+    },
+    async (composer, view) => {
+      const { page } = composer;
+      await composer.open('Harbor Plans');
+      await view.world('setAccountData', 'im.ponies.user_emotes', {
+        pack: { display_name: 'Mine', usage: ['sticker'] },
+        images: { gull: { url: 'mxc://example.org/gull', body: 'A gull', info: { w: 64, h: 64 } } },
+      });
+      await view.act('High tide is at noon', 'Reply in Thread');
+      await quote(view).waitFor();
+      // The board gives way to the text, which gets the focus for the reply.
+      await view.ready();
+      const box = page.locator('[data-room-composer]');
+      await box.getByRole('button', { name: 'Stickers', exact: true }).click();
+      await box.getByRole('button', { name: /gull/i }).first().click();
+      await eventually(async () => (await texts(composer)).length, 1);
+      assert.equal(relatesTo((await texts(composer))[0]).threadRoot, '$tides');
+      await quote(view).waitFor({ state: 'detached' });
+      await box.getByPlaceholder('Search').waitFor({ state: 'detached' });
+    }
+  );
+
   check('an animated picture keeps moving in its small one', {}, async (composer) => {
     await composer.open('Attic');
     const moving = (name, mimeType) => ({
@@ -818,6 +876,19 @@ composerSuite((check) => {
     await composer.has(name);
     await composer.send();
     await composer.open('Trail Notes');
+    const { thumbnail } = await composer.file(0);
+    assert.equal(thumbnail.mimeType, 'image/webp');
+  });
+
+  check('also when it is sent before it was read', {}, async (composer) => {
+    await composer.open('Attic');
+    const name = 'huge-animation.webp';
+    const buffer = readFileSync(new URL(`./fixtures/pack-media/${name}`, import.meta.url));
+    await composer.holdReading();
+    await composer.attach({ name, mimeType: 'image/webp', buffer });
+    await composer.has(name);
+    await composer.send();
+    await composer.letRead();
     const { thumbnail } = await composer.file(0);
     assert.equal(thumbnail.mimeType, 'image/webp');
   });

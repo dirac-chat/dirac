@@ -46,13 +46,8 @@ import {
   takeJournalRecords,
 } from '../../state/outbox/journal';
 import { MsgContent, buildOutboxSendContents } from '../../state/outbox/sends';
-import {
-  anyFilesWaiting,
-  roomUploadAtomFamily,
-  TUploadItem,
-} from '../../state/room/roomInputDrafts';
+import { anyFilesWaiting, TUploadItem } from '../../state/room/roomInputDrafts';
 import { goesAsAgreed, reloadStage } from '../../state/updateCarry';
-import type { TUploadContent } from '../../utils/matrix';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
 import { noticePlace } from '../../state/notices';
@@ -183,7 +178,6 @@ const entryOf = (record: JournalRecord): MediaOutboxEntry => ({
       file: named,
       originalFile: named,
       metadata: file.metadata,
-      encInfo: undefined,
       animatedThumbnail: { status: 'idle' },
     };
   }),
@@ -227,9 +221,9 @@ export function OutboxManager() {
     let recovered = false;
     // Entries being worked on, by ID.
     const running = new Set<string>();
-    // The item IDs and files of every entry seen, for releasing their
-    // animated-thumbnail jobs and upload-family entries once the entry is gone.
-    const known = new Map<string, Array<{ id: string; file: TUploadContent }>>();
+    // The item IDs of every entry seen, for releasing their
+    // animated-thumbnail jobs once the entry is gone.
+    const known = new Map<string, string[]>();
     // The journal writes of each entry, one after the other.
     const writes = new Map<string, Promise<void>>();
     // Entries whose record is not to be kept, from the moment they leave.
@@ -247,16 +241,15 @@ export function OutboxManager() {
 
     /**
      * The entry owned its items' animated-thumbnail jobs from submit onwards
-     * (`RoomInput.handleRemoveUpload` does the same for staged items it drops),
+     * (`useMovingPictures` does the same for staged items that are dropped),
      * so nothing else will ever cancel an unfinished job or drop a finished
      * result from the worker client.
      */
     const release = (entryId: string) => {
       const client = getOutboxThumbnailClient(entryId);
-      (known.get(entryId) ?? []).forEach(({ id, file }) => {
+      (known.get(entryId) ?? []).forEach((id) => {
         client?.cancel(id);
         client?.forget(id);
-        roomUploadAtomFamily.remove(file);
       });
       known.delete(entryId);
       dropOutboxThumbnailClient(entryId);
@@ -674,7 +667,7 @@ export function OutboxManager() {
         if (!known.has(entry.id) && entry.journal === 'pending') journal(entry);
         known.set(
           entry.id,
-          entry.items.map((item) => ({ id: item.id, file: item.file }))
+          entry.items.map(({ id }) => id)
         );
         if (!isToBeSent(entry)) takeBack(entry.id);
         if (!recovered || entry.status !== 'preparing' || running.has(entry.id)) return;

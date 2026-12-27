@@ -264,6 +264,37 @@ composerSuite((check) => {
     assert.ok(asked.length > 0 && asked.every(({ roomId }) => roomId === ATTIC));
   });
 
+  check('who writes while the room opens is heard once it is open', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('holdRoom', TRAIL);
+    await view.openRoom('Trail Notes');
+    await eventually(() => view.title.innerText(), 'Trail Notes');
+    const prepared = async () =>
+      (await view.asked('room.prepareToEncrypt')).filter(({ roomId }) => roomId === TRAIL).length;
+    await composer.box.focus();
+    await composer.keys.insertText('Early');
+    await composer.page.waitForTimeout(100);
+    assert.deepEqual([await told(view), await prepared()], [[], 0]);
+    await view.world('releaseRoom', TRAIL);
+    // Without another key.
+    await eventually(prepared, 1);
+    await eventually(() => told(view), [[TRAIL, true]]);
+  });
+
+  check('and has its key asked for with the focus alone', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('holdRoom', TRAIL);
+    await view.openRoom('Trail Notes');
+    await eventually(() => view.title.innerText(), 'Trail Notes');
+    await composer.box.focus();
+    await view.world('releaseRoom', TRAIL);
+    await eventually(
+      async () => (await view.asked('room.prepareToEncrypt')).some((one) => one.roomId === TRAIL),
+      true
+    );
+    assert.deepEqual(await told(view), []);
+  });
+
   check(
     'unless that is not to be told',
     { settings: { hideActivity: true } },
@@ -312,6 +343,46 @@ composerSuite((check) => {
     assert.equal(await view.button('Cancel reply').count(), 1);
   });
 
+  check('an Escape with nothing to do is not left to the browser', {}, async (composer) => {
+    await composer.open('Attic');
+    await composer.box.click();
+    await composer.page.evaluate(() => {
+      const { preventDefault } = Event.prototype;
+      Event.prototype.preventDefault = function prevent() {
+        if (this instanceof KeyboardEvent && this.type === 'keydown') {
+          document.documentElement.dataset.prevented = this.key;
+        }
+        preventDefault.call(this);
+      };
+    });
+    await composer.keys.press('Escape');
+    assert.equal(
+      await composer.page.evaluate(() => document.documentElement.dataset.prevented),
+      'Escape'
+    );
+  });
+
+  check(
+    'Escape closes a dialog over the board on a phone, then the board',
+    { ...inHarbor, phone: true },
+    async (composer, view) => {
+      const { page } = composer;
+      await view.button('Attach').and(page.locator(':enabled')).waitFor();
+      const field = around(view).getByPlaceholder('Search');
+      await around(view).getByLabel('Emoji', { exact: true }).tap();
+      await field.waitFor();
+      await view.button('Attach').tap();
+      await page.getByText('Create poll', { exact: true }).tap();
+      const dialog = page.locator('[data-dialog-frame]').filter({ hasText: /poll/i });
+      await dialog.waitFor();
+      await composer.keys.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      await view.sees(field, 'the board stays');
+      await composer.keys.press('Escape');
+      await field.waitFor({ state: 'detached' });
+    }
+  );
+
   check(
     'on a phone the board stands in place of the keyboard',
     { ...inHarbor, phone: true },
@@ -358,6 +429,48 @@ composerSuite((check) => {
       await board.waitFor({ state: 'detached' });
       assert.ok(await writes(composer));
       assert.match(await composer.written(), /^Look /);
+    }
+  );
+
+  check(
+    'the board stays a moment for the keyboard that takes its place',
+    { ...inHarbor, phone: true },
+    async (composer, view) => {
+      const { page } = composer;
+      await view.button('Attach').and(page.locator(':enabled')).waitFor();
+      const field = around(view).getByPlaceholder('Search');
+      const emoji = around(view).getByLabel('Emoji', { exact: true });
+      /** How long the board is there after `close` reached the page, in milliseconds. */
+      const stays = async (close) => {
+        await field.waitFor();
+        await page.evaluate(() => {
+          let began = 0;
+          const start = () => {
+            began ||= performance.now();
+          };
+          window.addEventListener('focusin', start, { capture: true, once: true });
+          window.addEventListener('keydown', start, { capture: true, once: true });
+          delete document.documentElement.dataset.stayed;
+          const watch = new MutationObserver(() => {
+            if (document.querySelector('[data-room-composer] input[placeholder="Search"]')) return;
+            watch.disconnect();
+            document.documentElement.dataset.stayed = String(performance.now() - began);
+          });
+          watch.observe(document.body, { childList: true, subtree: true });
+        });
+        await close();
+        await field.waitFor({ state: 'detached' });
+        assert.ok(await writes(composer));
+        return page.evaluate(() => Number(document.documentElement.dataset.stayed));
+      };
+      // The text can get the focus by itself, as when a reply is begun.
+      const write = () => composer.box.evaluate((box) => box.focus());
+      await emoji.tap();
+      assert.ok((await stays(write)) >= 450, 'after a finger');
+      await emoji.click();
+      assert.ok((await stays(write)) >= 450, 'after a mouse');
+      await emoji.tap();
+      assert.ok((await stays(() => page.keyboard.press('Escape'))) < 450, 'by Escape');
     }
   );
 

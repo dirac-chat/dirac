@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In Safari and the Mac and Linux apps, an older message no longer slides down if its link preview fails to load.
 - When you're the only person in a room, the member list now says "1 Member".
 - When chat is open beside a call, the Members button no longer looks selected. Press it to replace the chat with the member list.
+- If an attachment takes a while to load, it now appears above the message box with a spinner. You can remove it and send your message without it, even if you’ve already pressed Enter.
 
 ## [v2.0.0-alpha.29] - 2026-12-27
 

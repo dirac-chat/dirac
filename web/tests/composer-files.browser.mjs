@@ -616,6 +616,19 @@ composerSuite((check) => {
   );
 
   check(
+    'a homeserver that names 0 as its limit takes any file',
+    { start: { uploadLimit: 0 } },
+    async (composer) => {
+      await composer.open('Attic');
+      await composer.attach(words('any.txt'));
+      await composer.has('any.txt');
+      assert.equal(await composer.board.getByText(/The upload limit is/).count(), 0);
+      await composer.send();
+      await composer.sent(['!attic:example.org', 'any.txt']);
+    }
+  );
+
+  check(
     'a picture over the limit can be compressed to fit',
     { ...compressing(), start: { uploadLimit: 800_000 } },
     async (composer, view) => {

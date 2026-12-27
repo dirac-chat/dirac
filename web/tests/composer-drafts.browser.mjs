@@ -63,7 +63,69 @@ const senders = async (composer) =>
     params.filename ?? params.content.body,
   ]);
 
+/** The same app in a second tab, in the room that is open. */
+const secondTab = async (view) => {
+  const page = await view.context.newPage();
+  const next = new view.constructor(view.context, page);
+  await page.goto(view.page.url());
+  return new Composer(next);
+};
+
 composerSuite((check) => {
+  check('a room has what another tab left in it', {}, async (composer) => {
+    await composer.open('Attic');
+    await composer.open('Trail Notes');
+    const tab = await secondTab(composer.view);
+    await tab.open('Attic');
+    await tab.write('Long thoughts');
+    await tab.open('Trail Notes');
+    await tab.page.close();
+    await composer.page.bringToFront();
+    await composer.open('Attic');
+    await composer.holds('Long thoughts');
+    await composer.write(' of mine');
+    await composer.open('Trail Notes');
+    await composer.page.reload();
+    await composer.open('Attic');
+    await composer.holds('Long thoughts of mine');
+  });
+
+  check('and no more what was sent from there', inHarbor, async (composer, view) => {
+    await composer.open('Harbor Plans');
+    await view.press('High tide is at noon', 'Reply');
+    await quote(view).waitFor();
+    await composer.write('Aye');
+    await composer.open('Attic');
+    const tab = await secondTab(view);
+    await tab.open('Harbor Plans');
+    await tab.holds('Aye');
+    await quote(tab.view).waitFor();
+    await tab.send();
+    await tab.sent([HARBOR, 'Aye']);
+    await composer.page.bringToFront();
+    await composer.open('Harbor Plans');
+    await composer.page.waitForTimeout(200);
+    await composer.holds('');
+    assert.equal(await quote(view).count(), 0);
+  });
+
+  check('words written in two tabs at once are both kept', {}, async (composer) => {
+    await composer.open('Attic');
+    await composer.write('In the first');
+    const tab = await secondTab(composer.view);
+    await tab.open('Attic');
+    await tab.holds('');
+    await tab.write('In the second');
+    await tab.open('Trail Notes');
+    await tab.page.close();
+    await composer.page.bringToFront();
+    // It is not put into the box one writes in.
+    await composer.holds('In the first');
+    await composer.open('Trail Notes');
+    await composer.open('Attic');
+    await composer.holds('In the second\nIn the first');
+  });
+
   check('words, reply and files wait in their room', inHarbor, async (composer, view) => {
     await composer.open('Harbor Plans');
     await view.press('High tide is at noon', 'Reply');
@@ -280,6 +342,81 @@ composerSuite((check) => {
       assert.deepEqual(await composer.went(), []);
     });
   }
+
+  /** In the next page a file is only copied once the suite lets it (`let-copy`). */
+  const holdCopying = (page) =>
+    page.addInitScript(() => {
+      const { arrayBuffer } = Blob.prototype;
+      const go = new Promise((resolve) => {
+        window.addEventListener('let-copy', resolve, { once: true });
+      });
+      Blob.prototype.arrayBuffer = async function read() {
+        await go;
+        return arrayBuffer.call(this);
+      };
+    });
+  const letCopy = (page) => page.evaluate(() => window.dispatchEvent(new Event('let-copy')));
+  const update = async (view) => {
+    await view.page.evaluate(() => {
+      /** @type {any} */ (window).beforeRestart = true;
+      window.takeUpdate();
+    });
+    await restarted(view);
+  };
+
+  check(
+    'a canceled message does not go back among files that still come back',
+    { files: true },
+    async (composer, view) => {
+      await composer.open('Attic');
+      await view.world('hold', 'timeline.sendAttachment');
+      await composer.attach(words('a.txt'), words('b.txt'));
+      await composer.has('a.txt', 'b.txt');
+      await composer.write('The first');
+      await composer.send();
+      await composer.attach(words('c.txt'));
+      await composer.has('c.txt');
+      await view.button('Cancel message').click();
+      const back = view.button('Put back');
+      await back.waitFor();
+      await holdCopying(view.page);
+      await update(view);
+      await back.waitFor();
+      await eventually(() => back.getAttribute('aria-disabled'), 'true');
+      await back.click({ force: true });
+      await view.page.waitForTimeout(200);
+      await composer.holds('');
+      await letCopy(view.page);
+      await composer.has('c.txt');
+      await composer.holds('');
+      await composer.board.getByRole('button', { name: 'Cancel Upload' }).click();
+      await eventually(async () => (await back.getAttribute('aria-disabled')) === 'true', false);
+      await back.click();
+      await composer.holds('The first');
+    }
+  );
+
+  check(
+    'Enter as the room opens sends files that still come back',
+    { files: true },
+    async (composer, view) => {
+      await composer.open('Trail Notes');
+      await composer.attach(words('a.txt'));
+      await composer.has('a.txt');
+      await holdCopying(view.page);
+      await view.page.addInitScript((room) => {
+        /** @type {any} */ (window).worldAtStart = [['holdRoom', room]];
+      }, TRAIL);
+      await update(view);
+      await composer.box.focus();
+      await composer.keys.press('Enter');
+      await view.world('releaseRoom', TRAIL);
+      await view.page.waitForTimeout(200);
+      assert.deepEqual(await composer.went(), []);
+      await letCopy(view.page);
+      await composer.sent([TRAIL, 'a.txt']);
+    }
+  );
 
   check(
     'after a restart of the browser itself every byte of the files is there',
