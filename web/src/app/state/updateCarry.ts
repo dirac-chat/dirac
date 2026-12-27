@@ -13,7 +13,9 @@ import { getDefaultStore } from 'jotai';
 import { invoke } from '@tauri-apps/api/core';
 import type { Descendant } from 'slate';
 import {
+  filesBeingReadAtomFamily,
   roomIdToEditDraftsAtomFamily,
+  roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -201,13 +203,23 @@ const filesTransaction = async <T>(
   }
 };
 
-/** Files attached to messages not yet sent, by draft. */
-function collectFiles(store: Store): CarriedFile[] {
+/** Files attached to messages not yet sent, by draft, also those a message box has yet to take in. */
+export function collectFiles(store: Store): CarriedFile[] {
   const files: CarriedFile[] = [];
   Array.from(roomIdToUploadItemsAtomFamily.getParams()).forEach((key) => {
     store.get(roomIdToUploadItemsAtomFamily(key)).forEach((item) => {
       const file = item.originalFile ?? item.file;
       if (file instanceof File) files.push({ key, file, spoiler: item.metadata.markedAsSpoiler });
+    });
+  });
+  Array.from(filesBeingReadAtomFamily.getParams()).forEach((key) => {
+    store.get(filesBeingReadAtomFamily(key)).forEach(({ file, spoiler }) => {
+      files.push({ key, file, spoiler });
+    });
+  });
+  Array.from(roomIdToHandedFilesAtomFamily.getParams()).forEach((key) => {
+    store.get(roomIdToHandedFilesAtomFamily(key)).forEach((file) => {
+      files.push({ key, file, spoiler: false });
     });
   });
   return files;

@@ -8,13 +8,16 @@ import {
   callOver,
   carriedPositionIn,
   collectCarry,
+  collectFiles,
   onUpdateReload,
   restoreCarry,
   takeCarriedPosition,
 } from './updateCarry';
 import {
   draftKey,
+  filesBeingReadAtomFamily,
   roomIdToEditDraftsAtomFamily,
+  roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
 } from './room/roomInputDrafts';
@@ -102,4 +105,17 @@ test('an update reload keeps an edit for its view and the reading position for i
   assert.equal(carriedPositionIn(account, room), '$older');
   assert.equal(takeCarriedPosition(account, room, '$older'), 120);
   assert.equal(carriedPositionIn(account, room), undefined);
+});
+
+test('an update reload carries the files that no message box has taken in yet', () => {
+  const store = createStore();
+  const shared = draftKey('@avery:example.org', '!shared:example.org', undefined, 'sign-in-1');
+  const slow = draftKey('@avery:example.org', '!slow:example.org', undefined, 'sign-in-1');
+  const [photo, film] = [new File(['a'], 'photo.jpg'), new File(['b'], 'film.mp4')];
+  store.set(roomIdToHandedFilesAtomFamily(shared), [photo]);
+  store.set(filesBeingReadAtomFamily(slow), [{ id: 'one', file: film, spoiler: true }]);
+  assert.deepEqual(collectFiles(store), [
+    { key: slow, file: film, spoiler: true },
+    { key: shared, file: photo, spoiler: false },
+  ]);
 });
