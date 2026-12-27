@@ -12,7 +12,7 @@ import {
 } from './room/roomInputDrafts';
 import { retireSignIn } from './signIns';
 import { HostFile, isHostFile } from '../../backend/hostFile';
-import { readingFiles } from '../utils/filesBeingRead';
+import { anyFilesBeingRead, readingFiles } from '../utils/filesBeingRead';
 import { followSendsInHand } from '../utils/updateHold';
 
 type UpdateCarry = typeof import('./updateCarry');
@@ -470,6 +470,25 @@ test('a restart that did not happen can be asked for again', async (t) => {
   store.set(handedTo(waiting), []);
 });
 
+/** What is stored gets another key. */
+const underKey = (key: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const opened = indexedDB.open('dirac-update-carry', 1);
+    opened.onerror = () => reject(opened.error);
+    opened.onsuccess = () => {
+      const files = opened.result.transaction('files', 'readwrite').objectStore('files');
+      const all = files.getAll();
+      all.onsuccess = () => {
+        files.clear();
+        files.put(all.result[0], key);
+      };
+      files.transaction.oncomplete = () => {
+        opened.result.close();
+        resolve();
+      };
+    };
+  });
+
 test('a file is read whole before it is deleted from the storage', async (t) => {
   const waiting = room('dune');
   const bytes = new Uint8Array(20 * 1024 * 1024).map((_, at) => at % 251);
@@ -481,7 +500,15 @@ test('a file is read whole before it is deleted from the storage', async (t) => 
     there.push(await stored());
     return arrayBuffer.call(this);
   });
-  await update(await load());
+  await (await load()).carryOverAndReload();
+  // The question before a restart was open for long: what is stored is older than its carry.
+  const old = `${Date.now() - 6 * 60_000}-old`;
+  await underKey(old);
+  held.set(
+    'dirac.updateCarry',
+    JSON.stringify({ ...JSON.parse(held.get('dirac.updateCarry') ?? ''), files: old })
+  );
+  await nextPage();
   while (!store.get(handedTo(waiting)).length) {
     // eslint-disable-next-line no-await-in-loop
     await settled();
@@ -584,7 +611,12 @@ test('a shared file whose copy the app no longer has to its end is named', async
   );
   const page = await restart(await load());
   await settled();
-  assert.deepEqual(asked, ['whole bytes=899-', 'cut bytes=900-', 'none bytes=4-', 'late bytes=5-']);
+  assert.deepEqual(asked, [
+    'whole bytes=899-899',
+    'cut bytes=900-900',
+    'none bytes=4-4',
+    'late bytes=5-5',
+  ]);
   assert.deepEqual(named(store.get(handedTo(waiting))), ['whole.mp4', 'late.mp4']);
   assert.deepEqual(
     (await page.takeCarriedFiles(waiting, () => false)).map(({ file, lost }) => [file.name, lost]),
@@ -594,4 +626,84 @@ test('a shared file whose copy the app no longer has to its end is named', async
     ]
   );
   store.set(handedTo(waiting), []);
+});
+
+test('a place whose files are still copied waits for them, and no other', async (t) => {
+  const board = room('marsh');
+  store.set(roomIdToUploadItemsAtomFamily(board), {
+    type: 'PUT',
+    item: [staged(picture('slow.png'))],
+  });
+  await (await load()).carryOverAndReload();
+  const { arrayBuffer } = Blob.prototype;
+  let go: () => void = () => undefined;
+  const hold = new Promise<void>((resolve) => {
+    go = resolve;
+  });
+  t.mock.method(Blob.prototype, 'arrayBuffer', async function copy(this: Blob) {
+    await hold;
+    return arrayBuffer.call(this);
+  });
+  const page = await nextPage();
+  let came: { file: File }[] | undefined;
+  page
+    .takeCarriedFiles(board, () => false)
+    .then((files) => {
+      came = files;
+    });
+  await settled();
+  assert.deepEqual([came, anyFilesBeingRead(), await stored()], [undefined, true, 1]);
+  assert.deepEqual([page.filesComeBack(board), page.filesComeBack(room('heath'))], [true, false]);
+  go();
+  await settled();
+  assert.deepEqual(
+    [named((came ?? []).map(({ file }) => file)), anyFilesBeingRead()],
+    [['slow.png'], false]
+  );
+  assert.deepEqual([page.filesComeBack(board), await stored()], [false, 0]);
+});
+
+test('files the storage does not give back are named, and nothing waits for ever', async (t) => {
+  const board = room('delta');
+  const silent = async (how: () => void) => {
+    store.set(roomIdToUploadItemsAtomFamily(board), {
+      type: 'PUT',
+      item: [staged(picture('mute.png'))],
+    });
+    await (await load()).carryOverAndReload();
+    how();
+    return nextPage();
+  };
+  const lost = async (page: UpdateCarry) => {
+    const files = await page.takeCarriedFiles(board, () => false);
+    assert.equal(page.filesComeBack(board), false);
+    return files.map(({ file, lost: gone }) => [file.name, gone]);
+  };
+
+  // It never answers.
+  const page = await silent(() => {
+    t.mock.method(indexedDB, 'open', () => ({}));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+  });
+  assert.deepEqual([page.filesComeBack(board), page.filesComeBack(room('fen'))], [true, false]);
+  const said = lost(page);
+  t.mock.timers.tick(15_000);
+  assert.deepEqual(await said, [['mute.png', true]]);
+  t.mock.timers.reset();
+  t.mock.restoreAll();
+
+  // It has them no more.
+  const other = await silent(() => {
+    const carry = JSON.parse(held.get('dirac.updateCarry') ?? '');
+    held.set('dirac.updateCarry', JSON.stringify({ ...carry, files: `${Date.now()}-none` }));
+  });
+  assert.deepEqual(await lost(other), [['mute.png', true]]);
+
+  // A carry of an older version names none, and nothing waits for it.
+  const older = await silent(() => {
+    const carry = JSON.parse(held.get('dirac.updateCarry') ?? '');
+    held.set('dirac.updateCarry', JSON.stringify({ ...carry, filesOf: undefined }));
+  });
+  assert.equal(older.filesComeBack(board), false);
+  assert.deepEqual(await lost(older), [['mute.png', undefined]]);
 });

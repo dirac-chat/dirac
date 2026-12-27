@@ -71,6 +71,18 @@ export class HostFile extends File {
     );
   }
 
+  private ask(first: number, last: number): Promise<Response> {
+    return fetch(this.url, { headers: { Range: `bytes=${first}-${last}` } });
+  }
+
+  /** Whether the backend still has the bytes to their end, by the last of them. */
+  async isWhole(): Promise<boolean> {
+    if (this.length === 0) return true;
+    const last = this.offset + this.length - 1;
+    const { status } = await this.ask(last, last);
+    return status !== 404 && status !== 416;
+  }
+
   /** Reads the bytes from the backend, a range at a time. */
   override async arrayBuffer(): Promise<ArrayBuffer> {
     const bytes = new Uint8Array(this.length);
@@ -79,7 +91,7 @@ export class HostFile extends File {
       const first = this.offset + read;
       const last = first + Math.min(HOST_PART, this.length - read) - 1;
       // eslint-disable-next-line no-await-in-loop
-      const response = await fetch(this.url, { headers: { Range: `bytes=${first}-${last}` } });
+      const response = await this.ask(first, last);
       if (response.status !== 206) {
         throw new Error(
           response.status === 404

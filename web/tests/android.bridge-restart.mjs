@@ -237,23 +237,24 @@ const pick = async (files) => {
   });
   for (const [name] of files) await board().getByText(name).waitFor({ timeout: 60_000 });
 };
-/** Shares a picture to the room `room` as another app does. */
+/** Shares a file to the room `room` as another app does. */
 const share = async (room, name, bytes) => {
-  const path = `/sdcard/Pictures/${name}`;
+  const isPicture = name.endsWith('.png');
+  const path = `/sdcard/${isPicture ? 'Pictures' : 'Download'}/${name}`;
+  const media = `content://media/external/${isPicture ? 'images/media' : 'file'}`;
   await phone.push(bytes, path);
   shell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${path}`);
   const id = await until(
-    'the picture in the media store',
+    `${name} in the media store`,
     () =>
       /_id=(\d+)/.exec(
-        shell(
-          `content query --uri content://media/external/images/media --projection _id --where "_display_name='${name}'"`
-        )
+        shell(`content query --uri ${media} --projection _id --where "_display_name='${name}'"`)
       )?.[1]
   );
-  const uri = `content://media/external/images/media/${id}`;
+  const uri = `${media}/${id}`;
+  const type = isPicture ? 'image/png' : 'application/octet-stream';
   shell(
-    `am start -a android.intent.action.SEND -d ${uri} -t image/png --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -p ${pkg}`
+    `am start -a android.intent.action.SEND -d ${uri} -t ${type} --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -p ${pkg}`
   );
   await page.getByText('Share', { exact: true }).first().waitFor({ timeout: 30_000 });
   await page.getByText(room, { exact: true }).last().click();
@@ -263,29 +264,26 @@ const share = async (room, name, bytes) => {
 /** Attaches all four in the room `name`: their bytes by their names. */
 const giveFiles = async (name, fault) => {
   const at = `${fault}-${Date.now()}`;
-  const picture = png(60, [30, 90, 160]);
   /** @type {[string, Buffer][]} */
   const picked = [
     [`picked-${at}.txt`, Buffer.from('picked in the app')],
     [`picked-many-${at}.bin`, randomBytes(MANY)],
   ];
-  // What follows the end of a picture belongs to the file, not to the picture.
   /** @type {[string, Buffer][]} */
   const shared = [
-    [`shared-${at}.png`, picture],
-    [`shared-many-${at}.png`, Buffer.concat([picture, randomBytes(MANY)])],
+    [`shared-${at}.png`, png(60, [30, 90, 160])],
+    [`shared-many-${at}.bin`, randomBytes(MANY)],
   ];
   await pick(picked);
   for (const [file, bytes] of shared) await share(name, file, bytes);
   return new Map([...picked, ...shared]);
 };
-/** Whether all are on the board, the shared pictures drawn from the app's copies. */
+/** Whether all are on the board, the shared picture drawn from the app's copy. */
 const hasFiles = async (files) => {
   for (const name of files.keys()) if ((await board().getByText(name).count()) === 0) return false;
-  const drawn = await board()
+  return board()
     .getByTestId('upload-card-preview')
-    .evaluateAll((all) => all.filter((img) => img.complete && img.naturalWidth === 60).length);
-  return drawn === 2;
+    .evaluateAll((all) => all.some((img) => img.complete && img.naturalWidth === 60));
 };
 /** What the other account got of each file. */
 const arrived = async (files) => {
