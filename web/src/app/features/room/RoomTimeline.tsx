@@ -1527,7 +1527,14 @@ export function RoomTimeline({
   const [positioned, setPositioned] = useState(false);
   const placedLinkRef = useRef<string>(undefined);
   const eventAnchorRef = useRef<
-    { id: string; scrollTop: number; height: number; collapse?: boolean } & RowPlace
+    {
+      id: string;
+      scrollTop: number;
+      height: number;
+      collapse?: boolean;
+      /** The place is of the row as it is among the others, after an update's reload. */
+      keepsTop?: boolean;
+    } & RowPlace
   >(undefined);
   // The message a jump went to, highlighted for a moment. Each jump is a new
   // value, so that its highlight lasts its own full time.
@@ -1706,7 +1713,7 @@ export function RoomTimeline({
         // and picture over: its words stay where they are.
         const height = element.offsetHeight;
         const collapse = allRowsRef.current.find((row) => row.item.id === anchor.id)?.collapse;
-        if (collapse !== eventAnchor.collapse) {
+        if (collapse !== eventAnchor.collapse && !eventAnchor.keepsTop) {
           eventAnchor.top += eventAnchor.height - height;
           eventAnchor.laid += eventAnchor.height - height;
         }
@@ -2204,6 +2211,7 @@ export function RoomTimeline({
       scrollTop: scroll.scrollTop,
       height: element.offsetHeight,
       collapse: allRows.find((entry) => entry.item.id === id)?.collapse,
+      keepsTop: carriedTop !== undefined,
     };
     positionedRef.current = true;
     setPositioned(true);
