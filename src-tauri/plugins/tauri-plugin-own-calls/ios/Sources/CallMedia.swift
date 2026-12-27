@@ -6,9 +6,10 @@ import LiveKit
 ///
 /// LiveKit 2.21 puts the encryption on a track only after it has begun to send
 /// it. So each track is published muted, which sends silence or black, and is
-/// opened once its encryption says that it works. LiveKit publishes again what
-/// is not muted when it joins anew, so all is muted before that, and
-/// published again from here.
+/// opened once its encryption says that it works. When LiveKit joins anew it
+/// takes back and publishes again whatever is published by then, at the same
+/// moment as this would. So all is taken back before that, and there is
+/// nothing for it to do.
 @MainActor
 final class CallMedia: NSObject {
     @MainActor
@@ -47,6 +48,8 @@ final class CallMedia: NSObject {
     private var picture: LocalVideoTrack?
     /// The tracks whose encryption works, by their number at the server.
     private var secured: Set<Track.Sid> = []
+    /// What was published before LiveKit joins anew being taken back.
+    private var withdrawing: Task<Void, Never>?
     private var closed = false
     private let changes: AsyncStream<Void>
     private let change: AsyncStream<Void>.Continuation
@@ -66,6 +69,10 @@ final class CallMedia: NSObject {
             connectOptions: ConnectOptions(reconnectAttempts: publishes ? Self.ownTries : Self.tries, reconnectMaxDelay: 1.2),
             roomOptions: RoomOptions(
                 defaultVideoPublishOptions: VideoPublishOptions(simulcast: true),
+                // What is taken back in time is published again as it is.
+                stopLocalTrackOnUnpublish: false,
+                // Off the screen the camera is off by `CallDevices` already.
+                suspendLocalVideoTracksInBackground: false,
                 // Not `EncryptionOptions`, which encrypts data too: others' clients do not.
                 e2eeOptions: keys.map { E2EEOptions(keyProvider: $0.provider) },
                 // As on Android, until it is known to be sound against older servers too.
@@ -121,6 +128,7 @@ final class CallMedia: NSObject {
     private func send() async {
         change.yield()
         for await _ in changes {
+            await withdrawing?.value
             guard !closed else { return }
             await microphone()
             await camera()
@@ -270,18 +278,42 @@ final class CallMedia: NSObject {
         let (room, voice, picture) = (room!, voice, picture)
         Task {
             // Silent and dark at once, also what was never published.
-            try? await voice?.mute()
-            try? await picture?.mute()
+            try? await voice?.stop()
+            try? await picture?.stop()
             await room.disconnect()
         }
     }
 
     // MARK: - What LiveKit tells
 
-    fileprivate func joinsAnew() async {
+    fileprivate func joinsAnew() {
+        guard !closed else { return }
         state("joins anew")
-        try? await voice?.mute()
-        try? await picture?.mute()
+        secured = []
+        let before = withdrawing
+        withdrawing = Task {
+            await before?.value
+            await withdraw()
+        }
+    }
+
+    private func withdraw() async {
+        for publication in room.localParticipant.trackPublications.values.compactMap({ $0 as? LocalTrackPublication }) {
+            do {
+                try await room.localParticipant.unpublish(publication: publication)
+            } catch {
+                // The connection was gone before it was taken back. LiveKit
+                // then holds the track for published: another one follows.
+                state("\(publication.source) not taken back")
+                if publication.source == .camera {
+                    try? await picture?.stop()
+                    picture = nil
+                } else {
+                    try? await voice?.stop()
+                    voice = nil
+                }
+            }
+        }
     }
 
     fileprivate func moved(to connection: ConnectionState) {
@@ -290,6 +322,13 @@ final class CallMedia: NSObject {
         // The network is back, for the other connections too.
         if connection == .connected { hears.connected(server) }
         if connection == .disconnected { return hears.lost(server) }
+        if connection == .connected, let before = withdrawing {
+            // LiveKit looks for what to publish again at this very moment.
+            withdrawing = Task {
+                await before.value
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+        }
         change.yield()
         hears.changed()
     }
@@ -350,7 +389,7 @@ private final class Ears: NSObject, RoomDelegate, @unchecked Sendable {
     func room(_: Room, didUpdateReconnectMode mode: ReconnectMode) { anew(mode) }
 
     private func anew(_ mode: ReconnectMode) {
-        if mode == .full { tell { media in Task { await media.joinsAnew() } } }
+        if mode == .full { tell { $0.joinsAnew() } }
     }
 
     func room(_: Room, participantDidConnect _: RemoteParticipant) { tell { $0.otherwise() } }

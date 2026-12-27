@@ -53,6 +53,17 @@ do {
 
 do {
     var one = devices(camera: true)
+    one.away = true
+    check("off the screen the camera alone is off", are(one, true, false, true) && one.chosen(.camera))
+    one.held = true
+    one.away = false
+    check("a hold goes on when the app is back", are(one, false, false, false))
+    one.held = false
+    check("and then all is as chosen", are(one, true, true, true))
+}
+
+do {
+    var one = devices(camera: true)
     one.choose(.camera, false)
     one.refuse(.camera, .unavailable)
     check("what is off is not refused", one.refused.isEmpty)

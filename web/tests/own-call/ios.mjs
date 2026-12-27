@@ -9,15 +9,19 @@
 //   APPIUM_URL              Appium with its XCUITest driver, on the simulator's Mac
 //   IOS_TEST_UDID, IOS_TEST_APP, IOS_TEST_BUNDLE, IOS_TEST_DERIVED_DATA, IOS_TEST_PORT
 //   PEER, PEER_URL          who the others are, and where the client is
-//   CASES                   join, again (default: both)
+//   CASES                   join, again, screen, devices, hold, away, freeze, restart (default: all)
+//   FREEZE_FILE             while this file is there, whoever runs this has the media server stand
+//                           still; where it says `restart`, that server starts anew and the file goes
+//   FREEZE_SECONDS          for how long, in the case `freeze` (default 40)
 //   RUNS                    how often each runs (default 3)
 //   PLAIN=1                 in a room that is not encrypted
 //   SHOTS                   a folder for pictures of the simulator's screen
 
-import { writeFileSync } from 'node:fs';
+import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
 import { iosApp } from '../support/iosApp.mjs';
+import { decodePng } from '../support/png.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
 import { SIGNALS } from './signals.mjs';
@@ -33,7 +37,9 @@ if (!homeserver || accounts.length < 3 || !udid) {
   );
   process.exit(1);
 }
-const cases = (process.env.CASES ?? 'join,again').split(',');
+// A simulator can play what it hears through the Mac's speakers.
+process.env.SIGNAL_LEVEL ??= '0.004';
+const cases = (process.env.CASES ?? 'join,again,screen,devices,hold,away,freeze,restart').split(',');
 const runs = Number(process.env.RUNS ?? 3);
 const PATIENCE = { timeout: 60_000 };
 const LIMIT = 8_000;
@@ -51,7 +57,18 @@ const HEAR = `
     all[what] = [...(all[what] ?? []), ...at];
   }));
   invoke('plugin:own-calls|register_listener', { event: 'signals', handler: '__CHANNEL__:' + id });
+  const state = transformCallback(({ message }) => { if (message?.call) window.__call = message.call; });
+  invoke('plugin:own-calls|register_listener', { event: 'state', handler: '__CHANNEL__:' + state });
   return true;`;
+/** Asks the native part of the running call something, as the page does when a phone call comes. */
+const ask = async (what, on) => {
+  await it.js(
+    `window.__TAURI_INTERNALS__.invoke('plugin:own-calls|ask', { call: window.__call, what: arguments[0], on: arguments[1] })`,
+    what,
+    on
+  );
+  return Date.now();
+};
 
 const it = await iosApp({
   url: process.env.APPIUM_URL ?? 'http://127.0.0.1:4723',
@@ -101,9 +118,48 @@ const everyoneDecodes = async (sides, from, timeout = 30_000) => {
   return { worst: all.every(Boolean) ? Math.max(...all) : Infinity, times };
 };
 
-const signIn = async (account) => {
+/** What of `of` each of `sides` still decodes within `ms` from `after` on. */
+const stillDecoded = async (sides, of, after, ms = 4_000) => {
+  await pause(Math.max(0, after + ms - Date.now()));
+  const all = await Promise.all(sides.map((by) => firstAfter(by, of, after)));
+  return { sound: all.some(({ sound }) => sound), picture: all.some(({ picture }) => picture) };
+};
+
+/** The color in the middle of each tile as the simulator shows it, from the largest tile down. */
+const tileColors = async () => {
+  const [tiles, width] = await it.js(`return [
+    [...document.querySelectorAll('[data-call-tile]')].map((one) => one.getBoundingClientRect())
+      .map(({ x, y, width, height }) => ({ x, y, width, height })), window.innerWidth]`);
+  const { width: wide, channels, data } = decodePng(Buffer.from(await it.screenshot()));
+  const scale = wide / width;
+  return tiles
+    .sort((a, b) => b.width * b.height - a.width * a.height)
+    .map((tile) => {
+      // Above the middle, where neither a name nor another tile is; the bar that wanders is white.
+      const seen = [0.2, 0.35, 0.5, 0.65, 0.8].map((part) => {
+        const x = Math.round((tile.x + tile.width * part) * scale);
+        const y = Math.round((tile.y + tile.height * 0.3) * scale);
+        const [red, green, blue] = data.subarray((y * wide + x) * channels);
+        // Also at the soft edge of the bar.
+        if (red > 150 && red - green > 60 && red - blue > 60) return 'red';
+        if (blue > 150 && blue - red > 60 && blue - green > 60) return 'blue';
+        return red > 200 && green > 200 && blue > 200 ? 'white' : `${red},${green},${blue}`;
+      });
+      return seen.filter((one) => one !== 'white').join(' ') || 'white';
+    });
+};
+const allOf = (color) => (seen) =>
+  seen !== undefined && seen.split(' ').every((one) => one === color);
+
+const signIn = async (account, userId) => {
   await it.toPage();
   await it.waitFor('input[name="usernameInput"]', 'the first login page');
+  // As the user left it before a call: one with the camera on.
+  await it.js(
+    'window.localStorage.setItem(arguments[0], arguments[1])',
+    `callPreferences${userId}`,
+    JSON.stringify({ microphone: true, video: true, sound: true })
+  );
   await it.js('window.location.hash = arguments[0]', `#/login/${encodeURIComponent(homeserver)}/`);
   await eventually(
     () =>
@@ -138,7 +194,10 @@ let code = 1;
 try {
   const users = await Promise.all(accounts.slice(0, 3).map((each) => device(homeserver, each)));
   const room = await callRoom(users[0], users.slice(1), { plain: !!process.env.PLAIN });
-  await signIn(accounts[0]);
+  await signIn(accounts[0], users[0].userId);
+  if ((await it.js('return typeof AudioContext')) !== 'undefined') {
+    throw new Error("the app's page can make sounds: not run beside anybody");
+  }
   await it.waitFor(`[data-room-id="${room}"]`, 'the room in the list');
   await it.js(HEAR);
   const app = { name: 'phone', decoded: () => it.js('return window.__decoded') };
@@ -150,15 +209,9 @@ try {
   await Promise.all([first.open(room), second.open(room)]);
   await shot('room');
 
-  let camera = false;
   const enter = async () => {
     const from = Date.now();
     await it.click('[data-testid="room-call"]');
-    if (!camera) {
-      // The app keeps the choice for the next call.
-      await press('Turn On Camera');
-      camera = true;
-    }
     return from;
   };
   const leave = async () => {
@@ -197,6 +250,114 @@ try {
       await second.leave();
       await leave();
       await pause(2_000);
+    }
+    await first.leave();
+    await pause(2_000);
+  }
+  const pair = [app, first];
+  const inTwo = async () => {
+    await first.join();
+    return everyoneDecodes(pair, await enter());
+  };
+  const out = async () => {
+    await first.leave();
+    await leave();
+    await pause(2_000);
+  };
+
+  if (cases.includes('screen')) {
+    await inTwo();
+    const shown = {};
+    for (const way of ['PORTRAIT', 'LANDSCAPE']) {
+      await it.turn(way);
+      await pause(2_500);
+      const [other, own] = await tileColors();
+      shown[way] = { other, own };
+      await shot(`screen-${way.toLowerCase()}`);
+    }
+    await it.turn('PORTRAIT');
+    const right = Object.values(shown).every(
+      ({ other, own }) => allOf('red')(other) && allOf('blue')(own)
+    );
+    note('screen', right, shown);
+    await out();
+  }
+  if (cases.includes('devices')) {
+    await inTwo();
+    await press('Mute Microphone');
+    const muted = await stillDecoded([first], app, Date.now() + 1_000);
+    await press('Turn Off Camera');
+    const dark = await stillDecoded([first], app, Date.now() + 1_000);
+    const from = Date.now();
+    await press('Turn On Camera');
+    await press('Unmute Microphone');
+    const back = await everyoneDecodes(pair, from);
+    note(
+      'devices',
+      !muted.sound && muted.picture && !dark.sound && !dark.picture && back.worst < LIMIT,
+      { muted, dark, back: back.times }
+    );
+    await out();
+  }
+  if (cases.includes('hold')) {
+    await inTwo();
+    const held = await stillDecoded([first], app, (await ask('hold', true)) + 1_000);
+    const heard = await firstAfter(app, first, Date.now() - 2_000);
+    const back = await everyoneDecodes(pair, await ask('hold', false));
+    for (let time = 0; time < 5; time += 1) {
+      await ask('hold', true);
+      await ask('hold', false);
+    }
+    const after = await everyoneDecodes(pair, Date.now() + 1_000);
+    note(
+      'hold',
+      !held.sound && !held.picture && !heard.sound && back.worst < LIMIT && after.worst < LIMIT,
+      { held, heard: !!heard.sound, back: back.times, after: after.times }
+    );
+    await out();
+  }
+  if (cases.includes('away')) {
+    await inTwo();
+    let gone;
+    await it.leaveFor(async () => {
+      gone = await stillDecoded([first], app, Date.now() + 2_000, 8_000);
+    });
+    const back = await everyoneDecodes(pair, Date.now());
+    note('away', gone.sound && !gone.picture && back.worst < LIMIT, { gone, back: back.times });
+    await out();
+  }
+  for (const name of ['freeze', 'restart'].filter((one) => cases.includes(one))) {
+    const { FREEZE_FILE: file, FREEZE_SECONDS: seconds = '40' } = process.env;
+    if (!file) throw new Error(`the case ${name} needs FREEZE_FILE`);
+    // The two others show what their own client makes of it.
+    const all = [app, first, second];
+    for (let run = 1; run <= runs; run += 1) {
+      await inTwo();
+      await everyoneDecodes(all, await second.join());
+      let silent = true;
+      if (name === 'freeze') {
+        writeFileSync(file, '');
+        await pause(Number(seconds) * 1_000);
+        silent = !(await firstAfter(first, app, Date.now() - 2_000)).sound;
+        rmSync(file);
+      } else {
+        // There with its word at once.
+        writeFileSync(`${file}.new`, 'restart');
+        renameSync(`${file}.new`, file);
+        await eventually(() => !existsSync(file), { timeout: 30_000, interval: 50 });
+      }
+      // What was still on its way is not what comes back.
+      const back = await everyoneDecodes(all, Date.now() + 500, 60_000);
+      await pause(8_000);
+      const stays = await everyoneDecodes(all, Date.now(), 5_000);
+      note(`${name} ${run}`, silent && back.worst < 30_000 && Number.isFinite(stays.worst), {
+        silent,
+        back: back.times,
+        stays: stays.times,
+      });
+      await shot(`${name}-${run}`);
+      await second.leave();
+      await out();
     }
   }
   code = results.length > 0 && results.every(Boolean) ? 0 : 1;

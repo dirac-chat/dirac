@@ -8,12 +8,14 @@
 //   node scripts/ios-calls-stand.mjs <folder> -- <command> [arguments]
 //
 // starts all of it, runs the command with DIRAC_TEST_HOMESERVER and
-// DIRAC_TEST_ACCOUNTS (three), and ends with what the command ended with.
+// DIRAC_TEST_ACCOUNTS (three), and ends with what the command ended with. While
+// the file FREEZE_FILE, which the command is told of, is there, the media
+// server stands still; where it says `restart`, that server starts anew.
 // LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -162,8 +164,12 @@ const run = async ([folder, separator, ...command]) => {
   const running = [];
   const start = (name, program, args) => {
     const log = openSync(join(data, `${name}.log`), 'w', 0o600);
-    running.push(spawn(program, args, { cwd: data, stdio: ['ignore', log, log] }));
+    const one = spawn(program, args, { cwd: data, stdio: ['ignore', log, log] });
+    running.push(one);
+    return one;
   };
+  const freeze = join(data, 'freeze');
+  let watch;
   const service = callService({
     homeserver: `http://127.0.0.1:${HOMESERVER}`,
     livekit: `ws://127.0.0.1:${LIVEKIT}`,
@@ -172,7 +178,19 @@ const run = async ([folder, separator, ...command]) => {
   });
   try {
     start('synapse', python, [...synapse, '-c', join(data, 'calls.yaml')]);
-    start('livekit', livekit, ['--config', join(data, 'livekit.yaml')]);
+    const serve = () => start('livekit', livekit, ['--config', join(data, 'livekit.yaml')]);
+    let media = serve();
+    let still = false;
+    watch = setInterval(() => {
+      if (!still && existsSync(freeze) && readFileSync(freeze, 'utf8') === 'restart') {
+        media.kill('SIGKILL');
+        media = serve();
+        rmSync(freeze);
+      }
+      if (existsSync(freeze) === still) return;
+      still = !still;
+      media.kill(still ? 'SIGSTOP' : 'SIGCONT');
+    }, 200);
     service.listen(SERVICE, '127.0.0.1');
     await answers(`http://127.0.0.1:${HOMESERVER}/_matrix/client/versions`, 'Synapse');
     await answers(`http://127.0.0.1:${LIVEKIT}`, 'LiveKit');
@@ -185,6 +203,7 @@ const run = async ([folder, separator, ...command]) => {
         ...process.env,
         DIRAC_TEST_HOMESERVER: `http://127.0.0.1:${HOMESERVER}`,
         DIRAC_TEST_ACCOUNTS: JSON.stringify(accounts),
+        FREEZE_FILE: freeze,
       },
     });
     return await new Promise((done, failed) => {
@@ -199,9 +218,10 @@ const run = async ([folder, separator, ...command]) => {
     });
     throw error;
   } finally {
+    clearInterval(watch);
     service.closeAllConnections();
     service.close();
-    running.forEach((one) => one.kill());
+    running.forEach((one) => one.kill('SIGCONT') && one.kill());
   }
 };
 

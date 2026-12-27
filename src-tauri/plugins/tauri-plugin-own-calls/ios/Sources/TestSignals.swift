@@ -1,5 +1,6 @@
 import AVFoundation
 import LiveKit
+import WebKit
 
 /// What a test in the simulator, which has no camera, sends in place of the
 /// microphone and the camera, and what it recognizes of the others after
@@ -35,7 +36,22 @@ final class TestSignals {
     /// microphone nor its speakers. What comes in is decoded all the same.
     func takeSound() {
         AudioManager.shared.capturePostProcessingDelegate = voice
-        do { try AudioManager.shared.setManualRenderingMode(true) } catch { log("the test's sound needs a device") }
+        try? AudioManager.shared.setManualRenderingMode(true)
+        log("the test's sound uses \(makesNoSound ? "no" : "a") device")
+    }
+
+    /// Without this no sound runs in a test: somebody may sit beside the Mac.
+    var makesNoSound: Bool { AudioManager.shared.isManualRenderingMode }
+
+    /// The page makes no sound of its own either, from its first line on.
+    static func hush(_ web: WKWebView) {
+        guard shared != nil else { return }
+        let silence = "window.AudioContext = window.webkitAudioContext = undefined;"
+            + "HTMLMediaElement.prototype.play = function () { this.muted = true; return Promise.resolve(); };"
+        web.configuration.userContentController.addUserScript(
+            WKUserScript(source: silence, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        )
+        web.evaluateJavaScript(silence)
     }
 
     func picture() async -> LocalVideoTrack {
@@ -73,7 +89,7 @@ final class TestSignals {
     }
 
     func listen(_ from: String, _ track: RemoteAudioTrack) {
-        let ear = Ear(notes)
+        let ear = Ear(notes, track)
         kept.append(ear)
         track.add(audioRenderer: ear)
     }
@@ -133,11 +149,17 @@ final class TestSignals {
     /// twentieth of a second at a time.
     private final class Ear: NSObject, AudioRenderer, @unchecked Sendable {
         private let notes: Notes
+        private weak var track: RemoteAudioTrack?
         private var block: [Double] = []
 
-        init(_ notes: Notes) { self.notes = notes }
+        init(_ notes: Notes, _ track: RemoteAudioTrack) {
+            self.notes = notes
+            self.track = track
+        }
 
         func render(pcmBuffer: AVAudioPCMBuffer) {
+            // It comes here before its volume counts: what is turned down is not heard.
+            guard track?.volume ?? 0 > 0 else { return }
             let rate = pcmBuffer.format.sampleRate
             let step = pcmBuffer.stride
             for i in 0 ..< Int(pcmBuffer.frameLength) {
@@ -155,7 +177,7 @@ final class TestSignals {
 
         private func hear(_ rate: Double) {
             let all = block.reduce(0) { $0 + $1 * $1 }
-            guard all / Double(block.count) >= 100 * 100 else { return }
+            guard all / Double(block.count) >= 12 * 12 else { return }
             let tone = TestSignals.tones.first { tone in
                 var (re, im) = (0.0, 0.0)
                 for (i, sample) in block.enumerated() {

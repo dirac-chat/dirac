@@ -19,11 +19,15 @@ final class OwnCalls: NSObject {
     @objc static func webView(_ web: WKWebView) {
         onMain {
             pictures = CallPictures(under: web)
+            TestSignals.hush(web)
             for (name, away) in [
                 (UIApplication.didEnterBackgroundNotification, true), (UIApplication.willEnterForegroundNotification, false),
             ] {
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-                    MainActor.assumeIsolated { pictures?.away = away }
+                    MainActor.assumeIsolated {
+                        pictures?.away = away
+                        call?.setAway(away)
+                    }
                 }
             }
         }
@@ -97,7 +101,7 @@ enum CallSound {
 
     static func active(_ on: Bool) {
         isActive = on
-        guard ready else { return }
+        guard ready, TestSignals.shared?.makesNoSound != false else { return }
         do {
             try AudioManager.shared.setEngineAvailability(on ? .default : .none)
             log(on ? "the call's sound runs" : "the call's sound rests")

@@ -1,8 +1,10 @@
 /// What the user chose for the microphone, the camera and the sound, and what
 /// of it is on. A phone call holds the call: until it is over nothing is on,
-/// and then all is as chosen, also what was chosen meanwhile. It knows nothing
+/// and then all is as chosen, also what was chosen meanwhile. Off the screen
+/// iOS gives no app the camera: it is off for the others too, until the app is
+/// back. It knows nothing
 /// of connections, so that choice, refusals and hold outlive each of them.
-/// The same rules as Android's `CallDevices.kt`.
+/// The same rules as Android's `CallDevices.kt`, where the camera goes on.
 struct CallDevices: Equatable {
     enum Device: String { case microphone, camera }
 
@@ -16,15 +18,19 @@ struct CallDevices: Equatable {
     /// Whether a phone call holds the call.
     var held: Bool
 
-    init(sound: Bool, held: Bool) {
+    /// Whether the app is off the screen.
+    var away: Bool
+
+    init(sound: Bool, held: Bool, away: Bool = false) {
         soundChosen = sound
         self.held = held
+        self.away = away
     }
 
     /// Whether the others hear, or see, the user but for a hold.
     func chosen(_ device: Device) -> Bool { chosen.contains(device) && refused[device] == nil }
 
-    func on(_ device: Device) -> Bool { chosen(device) && !held }
+    func on(_ device: Device) -> Bool { chosen(device) && !held && !(device == .camera && away) }
 
     /// Whether the others are heard.
     var hears: Bool { soundChosen && !held }

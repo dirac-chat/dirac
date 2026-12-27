@@ -13,11 +13,12 @@ export const SIGNALS = {
 
 /**
  * An init script for every frame. `own` is the name in SIGNALS this browser
- * sends. `window.__decoded` keeps, by `tone:<Hz>` and `picture:<color>`, the
+ * sends, and `level` how loud, of 1 (the iOS suite's is at -50 dB, as somebody may sit beside
+ * the simulator). `window.__decoded` keeps, by `tone:<Hz>` and `picture:<color>`, the
  * times at which it was heard, or its bar seen to have moved, by the wall
  * clock.
  */
-export const testSignals = ({ own, signals }) => {
+export const testSignals = ({ own, signals, level: loud = 0.24 }) => {
   const page = /** @type {any} */ (window);
   if (page.__decoded) return;
   const decoded = {};
@@ -42,9 +43,9 @@ export const testSignals = ({ own, signals }) => {
     beat.type = 'square';
     beat.frequency.value = 5;
     const half = audio.createGain();
-    half.gain.value = 0.12;
+    half.gain.value = loud / 2;
     const level = audio.createGain();
-    level.gain.value = 0.12;
+    level.gain.value = loud / 2;
     beat.connect(half).connect(level.gain);
     const out = audio.createMediaStreamDestination();
     tone.connect(level).connect(out);
@@ -96,7 +97,7 @@ export const testSignals = ({ own, signals }) => {
       }
       ear.getFloatTimeDomainData(block);
       const all = block.reduce((sum, value) => sum + value * value, 0);
-      if (all / block.length < 1e-5) return;
+      if (all / block.length < Math.min(1e-5, (loud * loud) / 16)) return;
       Object.values(signals).forEach(({ tone }) => {
         let re = 0;
         let im = 0;

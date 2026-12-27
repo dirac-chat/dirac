@@ -2,7 +2,8 @@
 // profile of its own: Dirac's web client (PEER=dirac) or an unmodified
 // Element Web (PEER=element), at PEER_URL. Run by itself, this file checks the
 // test's own measure without a phone: two of them, who must decode each other.
-// MEDIA_HOSTS names the media server's address where that is another machine's.
+// MEDIA_HOSTS names the media server's address where that is another machine's, SIGNAL_LEVEL how
+// loud the browsers' tones are (0.24 of 1 without it).
 
 import { fileURLToPath } from 'node:url';
 import { ownHosts } from '../support/ownHosts.mjs';
@@ -278,7 +279,11 @@ export const peerMaker = async (chromium) => {
     await Peer.prepare(context, userId, camera);
     await context.addInitScript(keepConnections);
     if (sends) await context.addInitScript(sendsPictures, sends);
-    else await context.addInitScript(testSignals, { own: name, signals: SIGNALS });
+    else await context.addInitScript(testSignals, {
+        own: name,
+        signals: SIGNALS,
+        ...(process.env.SIGNAL_LEVEL && { level: Number(process.env.SIGNAL_LEVEL) }),
+      });
     const page = await context.newPage();
     const peer = new Peer(page, { url: peerUrl, at });
     await peer.signIn(account);

@@ -84,7 +84,9 @@ final class OwnCall {
         account = start.account
         room = start.roomId
         begin = start.begin
-        devices = CallDevices(sound: start.sound, held: start.held)
+        // Answered on the lock screen, a call begins there.
+        let away = UIApplication.shared.applicationState == .background
+        devices = CallDevices(sound: start.sound, held: start.held, away: away)
         if start.microphone { choose(.microphone, true) }
         if start.camera { choose(.camera, true) }
     }
@@ -213,6 +215,9 @@ final class OwnCall {
         act(&devices)
         if devices != before { applyAll() }
     }
+
+    /// The app left the screen, or is back.
+    func setAway(_ away: Bool) { change { $0.away = away } }
 
     private func applyAll() {
         media.values.forEach(apply)

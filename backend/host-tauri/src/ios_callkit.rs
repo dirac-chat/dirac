@@ -81,6 +81,14 @@ fn tell_sound(active: bool) {
     }
 }
 
+/// Activates the session for a call the system does not take, if its sound is
+/// the app's own.
+fn sound_by_ourselves() {
+    if SOUND_TOLD.get().is_some() && ios_call_sound::activate(true) {
+        tell_sound(true);
+    }
+}
+
 fn tell(id: &str, asked: Asked) {
     tracing::info!(?asked, "asked for on the system's call screen");
     match asked {
@@ -146,6 +154,13 @@ pub fn place(account: &str, room: &str) -> String {
 /// The call of the page is as `shown`. Its ID stays through reconnects.
 pub fn show(id: String, shown: Shown) {
     if !allowed() {
+        // Its sound then has nobody else to activate the session for it.
+        on_main(move |main| {
+            if SOUND_TOLD.get().is_some() && !ios_call_sound::own_session() {
+                ios_call_sound::call(main, shown.video || !shown.direct);
+                sound_by_ourselves();
+            }
+        });
         return;
     }
     on_main(move |main| {
@@ -301,9 +316,7 @@ fn request(main: MainThreadMarker, starts: Option<&str>, action: Retained<CXActi
                 if let Some(id) = &starts {
                     calls(|calls| calls.refused(id));
                     // Nobody activates the session for it then.
-                    if SOUND_TOLD.get().is_some() && ios_call_sound::activate(true) {
-                        tell_sound(true);
-                    }
+                    sound_by_ourselves();
                 }
             }
         });
