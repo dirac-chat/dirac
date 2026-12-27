@@ -646,14 +646,59 @@ test('a place whose files are still copied waits for them, and no other', async 
     .then((files) => {
       came = files;
     });
-  assert.deepEqual(await page.takeCarriedFiles(room('heath'), () => false), []);
   await settled();
   assert.deepEqual([came, anyFilesBeingRead(), await stored()], [undefined, true, 1]);
+  assert.deepEqual([page.filesComeBack(board), page.filesComeBack(room('heath'))], [true, false]);
   go();
   await settled();
   assert.deepEqual(
     [named((came ?? []).map(({ file }) => file)), anyFilesBeingRead()],
     [['slow.png'], false]
   );
-  assert.equal(await stored(), 0);
+  assert.deepEqual([page.filesComeBack(board), await stored()], [false, 0]);
+});
+
+test('files the storage does not give back are named, and nothing waits for ever', async (t) => {
+  const board = room('delta');
+  const silent = async (how: () => void) => {
+    store.set(roomIdToUploadItemsAtomFamily(board), {
+      type: 'PUT',
+      item: [staged(picture('mute.png'))],
+    });
+    await (await load()).carryOverAndReload();
+    how();
+    return nextPage();
+  };
+  const lost = async (page: UpdateCarry) => {
+    const files = await page.takeCarriedFiles(board, () => false);
+    assert.equal(page.filesComeBack(board), false);
+    return files.map(({ file, lost: gone }) => [file.name, gone]);
+  };
+
+  // It never answers.
+  const page = await silent(() => {
+    t.mock.method(indexedDB, 'open', () => ({}));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+  });
+  assert.deepEqual([page.filesComeBack(board), page.filesComeBack(room('fen'))], [true, false]);
+  const said = lost(page);
+  t.mock.timers.tick(15_000);
+  assert.deepEqual(await said, [['mute.png', true]]);
+  t.mock.timers.reset();
+  t.mock.restoreAll();
+
+  // It has them no more.
+  const other = await silent(() => {
+    const carry = JSON.parse(held.get('dirac.updateCarry') ?? '');
+    held.set('dirac.updateCarry', JSON.stringify({ ...carry, files: `${Date.now()}-none` }));
+  });
+  assert.deepEqual(await lost(other), [['mute.png', true]]);
+
+  // A carry of an older version names none, and nothing waits for it.
+  const older = await silent(() => {
+    const carry = JSON.parse(held.get('dirac.updateCarry') ?? '');
+    held.set('dirac.updateCarry', JSON.stringify({ ...carry, filesOf: undefined }));
+  });
+  assert.equal(older.filesComeBack(board), false);
+  assert.deepEqual(await lost(older), [['mute.png', undefined]]);
 });
