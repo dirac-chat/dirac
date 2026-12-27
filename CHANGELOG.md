@@ -4,6 +4,18 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Opening Dirac in a browser
+
+- If you opened app.dirac.chat during an update, the page could stay blank even after repeated reloads. It now opens normally again.
+- Dirac now retries even if your connection drops just as you open the page. If all five retries fail, reloading the page gives Dirac five more tries.
+- On a slow connection, Dirac now restores your drafts and unfinished edits if the page reopens within five minutes of an update, up from one minute.
+- If you host the web client yourself, update your nginx or Caddy configuration using the new sample. Files have moved from `assets/` to `static/`, and the Content Security Policy includes a new script hash.
+
+### Finding your place in a room
+
+- When you open a message from a link, reply, search result, pin or mention, it now appears in the center of the screen and stays there as the surrounding messages load.
+- After an update, the message you were reading no longer shifts up or down as earlier messages load.
+
 ## [v2.0.0-alpha.28] - 2026-12-26
 
 ### Pictures and custom emoji
