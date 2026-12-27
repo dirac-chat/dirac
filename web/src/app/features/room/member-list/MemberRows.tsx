@@ -228,6 +228,7 @@ export function MemberRows({
   const { range, isScrolling } = virtualizer;
   const [start, end] = [range?.startIndex, range?.endIndex];
   useEffect(() => {
+    if (items.length === 0) onInView([]);
     if (isScrolling || start === undefined || end === undefined) return;
     onInView(
       items.slice(start, end + 1).flatMap((item) => (isMemberListHeader(item) ? [] : [item.userId]))

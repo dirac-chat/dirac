@@ -25,6 +25,7 @@ import { useRoomSummary } from '../../hooks/useRooms';
 import { millify } from '../../plugins/millify';
 import { useSetting } from '../../state/preferences';
 import { ContainerColor } from '../../styles/ContainerColor.css';
+import { TouchReach } from '../../styles/TouchReach.css';
 import { takeEscape } from '../../utils/escapeTaken';
 import { belongsToComposing } from '../../utils/keyboard';
 import { ChoiceButton } from './member-list/ChoiceButton';
@@ -159,7 +160,8 @@ function CountOrField({ roomId, search }: { roomId: string; search: NameSearch }
   useLayoutEffect(() => {
     if (finding || !left.current) return;
     left.current = false;
-    opener.current?.focus();
+    // The list stays as it is scrolled.
+    opener.current?.focus({ preventScroll: true });
   }, [finding]);
 
   if (finding) {
@@ -179,6 +181,7 @@ function CountOrField({ roomId, search }: { roomId: string; search: NameSearch }
       <MemberCount roomId={roomId} />
       <IconButton
         ref={opener}
+        className={TouchReach}
         size="300"
         radii="300"
         variant="Background"

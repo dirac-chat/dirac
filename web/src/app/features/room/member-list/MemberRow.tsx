@@ -5,7 +5,7 @@ import { WithPresence } from '../../../components/presence-dot';
 import { TypingIndicator } from '../../../components/typing-indicator';
 import { UserAvatar } from '../../../components/user-avatar';
 import { NameOverId } from '../../../components/user-id';
-import { memberName } from '../../../hooks/useMembers';
+import { memberName, memberNameWithId } from '../../../hooks/useMembers';
 import { Presence, usePresenceLabel } from '../../../hooks/useUserPresence';
 import * as css from '../MembersDrawer.css';
 
@@ -18,7 +18,7 @@ type MemberRowProps = {
   onPress: (userId: string, row: HTMLElement) => void;
 };
 
-/** One member: a button named after them, with what else is known as its description. */
+/** One member: a button named after them (and their user ID, where others share the name), with what else is known as its description. */
 export const MemberRow = memo(({ member, presence, typing, opened, onPress }: MemberRowProps) => {
   const { userId, avatarUrl, nameAmbiguous } = member;
   const name = memberName(member, userId);
@@ -32,7 +32,7 @@ export const MemberRow = memo(({ member, presence, typing, opened, onPress }: Me
       style={{ padding: `0 ${config.space.S200}` }}
       variant="Background"
       radii="400"
-      aria-label={name}
+      aria-label={memberNameWithId(member, userId)}
       aria-description={told || undefined}
       aria-pressed={opened}
       data-user-id={userId}
