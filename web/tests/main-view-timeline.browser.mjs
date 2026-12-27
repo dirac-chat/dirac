@@ -56,6 +56,35 @@ const goToOlder = (view) =>
       return older.getBoundingClientRect().bottom > top + 20;
     });
   }, true);
+/** Notes every place the words of a message are seen at, from its first frame on. */
+const watchPlaces = (view, eventId) =>
+  view.page.evaluate((id) => {
+    /** @type {number[]} */
+    const places = [];
+    /** @type {any} */ (window).places = places;
+    const look = () => {
+      const row = document.querySelector(`[data-testid="timeline"] [data-message-id="${id}"]`);
+      const walker = row && document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      while (walker?.nextNode()) {
+        if (/ note \d+$/.test(walker.currentNode.nodeValue)) {
+          const words = document.createRange();
+          words.selectNode(walker.currentNode);
+          const box = words.getBoundingClientRect();
+          const frame = row.closest('[data-testid="timeline"]').getBoundingClientRect();
+          const off = Math.round((box.top + box.bottom) / 2 - (frame.top + frame.bottom) / 2);
+          if (places.at(-1) !== off) places.push(off);
+        }
+      }
+      requestAnimationFrame(look);
+    };
+    look();
+  }, eventId);
+const stoodInTheMiddle = async (view) => {
+  const places = await view.page.evaluate(() => /** @type {any} */ (window).places);
+  assert.equal(places.length, 1, `it stood ${places} px from the middle`);
+  // They have the sender's name above them.
+  assert.ok(Math.abs(places[0]) <= 20, `${places[0]} px from the middle`);
+};
 const live = (roomId) => ({ roomId, focus: { t: 'live' }, showHidden: false });
 
 await mainViewSuite((check) => {
@@ -328,6 +357,102 @@ await mainViewSuite((check) => {
         await view.button('Jump to Latest').click();
         await view.sees(view.message('Trail note 260'));
         assert.ok(!decodeURIComponent(page.url()).includes('$note-40'), 'the address follows');
+      }
+    );
+
+    // This device may have the message alone, or with few of those around it:
+    // it shows at once, and the homeserver's answer brings the others later.
+    // Also near the room's start, where there are not enough above it.
+    for (const { has, known, number } of [
+      { has: 'alone', known: 0, number: 100 },
+      { has: 'with its neighbors', known: 2, number: 100 },
+      { has: 'alone, near the start of the room', known: 0, number: 2 },
+    ])
+      check(
+        `a linked message that is here ${has} shows in the middle, and stays there${on}`,
+        { screen },
+        async (view) => {
+          await view.row('Trail Notes').waitFor();
+          await view.world('hold', 'timeline.paginate');
+          await view.world('knowsAround', known);
+          await watchPlaces(view, `$note-${number}`);
+          await view.page.evaluate((hash) => {
+            window.location.hash = hash;
+          }, `/home/${TRAIL}/$note-${number}`);
+          await view.sees(view.message(`Trail note ${number}`), 'the linked message');
+          await view.settled('Trail note');
+          await view.world('bringAround', TRAIL);
+          await view.message(`Trail note ${number + 12}`).waitFor({ state: 'attached' });
+          await view.settled('Trail note');
+          await view.world('release', 'timeline.paginate');
+          await view.settled('Trail note');
+          await view.page.waitForTimeout(1_200);
+          await stoodInTheMiddle(view);
+          // The room kept for them is gone with the next turn of the wheel.
+          await goToNote(view, number + 6);
+          const blank = await view.timeline.evaluate((scroll) =>
+            [...scroll.querySelectorAll('[data-room-above], [data-room-below]')].reduce(
+              (sum, element) => sum + element.getBoundingClientRect().height,
+              0
+            )
+          );
+          assert.equal(blank, 0);
+        }
+      );
+
+    // The live timeline takes over from the one around the message there. It has
+    // the newest message alone at first.
+    const late = (count) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `$late-${index + 1}`,
+        sender: '@ada:example.org',
+        text: `Late note ${index + 1}`,
+      }));
+    const openNearNewest = async (view, notes, number) => {
+      await view.row('Trail Notes').waitFor();
+      await view.world('history', TRAIL, notes, 1);
+      await view.world('hold', 'timeline.paginate');
+      await view.world('knowsAround', 0);
+      await watchPlaces(view, `$late-${number}`);
+      await view.page.evaluate((hash) => {
+        window.location.hash = hash;
+      }, `/home/${TRAIL}/$late-${number}`);
+      await view.sees(view.message(`Late note ${number}`), 'the linked message');
+      await view.world('bringAround', TRAIL);
+      await view.world('release', 'timeline.paginate');
+      await view.sees(view.message(`Late note ${notes.length}`), 'the newest message');
+    };
+    const isLive = (view) => view.timeline.evaluate((el) => el.hasAttribute('data-timeline-live'));
+    const fresh = { id: '$fresh', sender: '@bram:example.org', text: 'Fresh' };
+
+    check(
+      `the live timeline takes over from a linked message near the newest${on}`,
+      { screen },
+      async (view) => {
+        await openNearNewest(view, late(60), 57);
+        await eventually(() => isLive(view), true, 'the live timeline takes over');
+        await view.sees(view.message('Late note 57'), 'the linked message');
+        await view.world('push', TRAIL, fresh);
+        await view.sees(view.message('Fresh'), 'a message that arrives');
+        await view.button('Jump to Latest').waitFor({ state: 'detached' });
+      }
+    );
+
+    check(
+      `a linked reply of a thread stays as a message comes to the room${on}`,
+      { screen },
+      async (view) => {
+        const notes = late(60).map((note) =>
+          note.id === '$late-57' ? { ...note, threadRoot: '$late-10' } : note
+        );
+        await openNearNewest(view, notes, 57);
+        await view.world('push', TRAIL, fresh);
+        await view.page.waitForTimeout(1_500);
+        await view.sees(view.message('Late note 57'), 'the linked reply');
+        assert.equal(await isLive(view), false);
+        await stoodInTheMiddle(view);
+        await view.button('Jump to Latest').click();
+        await view.sees(view.message('Fresh'), 'the message that came');
       }
     );
 
@@ -784,9 +909,17 @@ await mainViewSuite((check) => {
     });
     await view.openRoom('Trail Notes');
     await view.sees(view.message('As I said then'));
+    // This device has the message alone at first.
+    await view.world('hold', 'timeline.paginate');
+    await view.world('knowsAround', 0);
+    await watchPlaces(view, '$note-20');
     await view.button('Bram Tenfold Trail note 20').click();
     await view.sees(view.message('Trail note 20'), 'a message that was not loaded');
+    await view.world('bringAround', TRAIL);
     await view.message('Trail note 21').waitFor({ state: 'attached' });
+    await view.world('release', 'timeline.paginate');
+    await view.settled('Trail note');
+    await stoodInTheMiddle(view);
 
     await view.openRoom('Harbor Plans');
     await view.sees(view.message('See you at the pier'));
