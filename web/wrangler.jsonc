@@ -1,4 +1,8 @@
 // Cloudflare deployment of the web client as static files. See .github/workflows/web.yml.
+// A missing file is a 404 with the client's page, `404.html`, which
+// scripts/web-asset-history.mjs adds: Cloudflare attaches a path's headers to it as
+// well, so no rule for a whole folder may let browsers keep an answer. No Worker
+// answers here (`main`): its requests would come out of the push gateway's allowance.
 // Always deploy with --env: the top level has no address of its own.
 {
   "name": "dirac-web",
@@ -7,7 +11,7 @@
   "preview_urls": false,
   "assets": {
     "directory": "./dist/",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "404-page"
   },
   "env": {
     "staging": {
@@ -17,7 +21,7 @@
       "routes": [{ "pattern": "staging.dirac.chat", "custom_domain": true }],
       "assets": {
         "directory": "./dist/",
-        "not_found_handling": "single-page-application"
+        "not_found_handling": "404-page"
       }
     },
     "production": {
@@ -27,7 +31,7 @@
       "routes": [{ "pattern": "app.dirac.chat", "custom_domain": true }],
       "assets": {
         "directory": "./dist/",
-        "not_found_handling": "single-page-application"
+        "not_found_handling": "404-page"
       }
     }
   }

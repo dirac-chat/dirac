@@ -24,7 +24,7 @@ dirac.domain.tld {
   # Every address without a file is one of the client's own, but for the files
   # of another version, which are not there.
   @pages {
-    not path /assets/* /public/*
+    not path /static/* /assets/* /public/*
     not file {path}
   }
   rewrite @pages /index.html

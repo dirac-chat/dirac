@@ -43,10 +43,10 @@ const writeFrame = (
 
 const dist = () => {
   const dir = mkdtempSync(join(tmpdir(), 'web-dist-'));
-  mkdirSync(join(dir, 'assets/deep'), { recursive: true });
+  mkdirSync(join(dir, 'static/deep'), { recursive: true });
   writeFileSync(join(dir, 'index.html'), 'x'.repeat(10));
-  writeFileSync(join(dir, 'assets/app.js'), 'x'.repeat(300));
-  writeFileSync(join(dir, 'assets/deep/module.wasm'), 'x'.repeat(2000));
+  writeFileSync(join(dir, 'static/app.js'), 'x'.repeat(300));
+  writeFileSync(join(dir, 'static/deep/module.wasm'), 'x'.repeat(2000));
   return dir;
 };
 
@@ -59,8 +59,8 @@ test('lists every file under the directory, largest first', () => {
   const dir = dist();
   try {
     assert.deepEqual(filesBySize(dir), [
-      { path: join('assets', 'deep', 'module.wasm'), bytes: 2000 },
-      { path: join('assets', 'app.js'), bytes: 300 },
+      { path: join('static', 'deep', 'module.wasm'), bytes: 2000 },
+      { path: join('static', 'app.js'), bytes: 300 },
       { path: 'index.html', bytes: 10 },
     ]);
   } finally {
@@ -70,16 +70,16 @@ test('lists every file under the directory, largest first', () => {
 
 test('names each file over the limit, its size and the limit', () => {
   const files = [
-    { path: 'assets/backend.wasm', bytes: 29_252_992 },
-    { path: 'assets/index.js.map', bytes: 30_000_000 },
+    { path: 'static/backend.wasm', bytes: 29_252_992 },
+    { path: 'static/index.js.map', bytes: 30_000_000 },
     { path: 'index.html', bytes: 10 },
   ];
   const problem = sizeProblem(files);
   assert.match(
     problem,
-    /^assets\/backend\.wasm is 27\.90 MiB \(29252992 bytes\), over the 24\.00 MiB a deployed file may weigh\./
+    /^static\/backend\.wasm is 27\.90 MiB \(29252992 bytes\), over the 24\.00 MiB a deployed file may weigh\./
   );
-  assert.match(problem, /\nassets\/index\.js\.map is 28\.61 MiB \(30000000 bytes\)/);
+  assert.match(problem, /\nstatic\/index\.js\.map is 28\.61 MiB \(30000000 bytes\)/);
   assert.doesNotMatch(problem, /index\.html/);
   assert.match(problem, /Cloudflare Workers, which refuses any file over 25 MiB/);
   assert.equal(sizeProblem([{ path: 'a', bytes: FILE_LIMIT }]), undefined);
@@ -110,8 +110,8 @@ test('passes a build that fits and refuses unapproved inline scripts and oversiz
     writeFileSync(join(dir, 'index.html'), '<script>void 0</script>');
     assert.throws(() => checkWebDist(dir), /index\.html has an inline script without its CSP hash/);
     writeFileSync(join(dir, 'index.html'), '');
-    writeFileSync(join(dir, 'assets/huge.wasm'), '');
-    truncateSync(join(dir, 'assets/huge.wasm'), FILE_LIMIT + 1);
+    writeFileSync(join(dir, 'static/huge.wasm'), '');
+    truncateSync(join(dir, 'static/huge.wasm'), FILE_LIMIT + 1);
     assert.throws(() => checkWebDist(dir), /huge\.wasm is 24\.00 MiB \(25165825 bytes\)/);
   } finally {
     rmSync(dir, { recursive: true });
@@ -128,13 +128,13 @@ test("the deployed client may not be shown in another site's frame", () => {
   // What the deployment adds stays compatible.
   assert.equal(
     headersProblem(
-      `${shipped}/assets/*\n  Cache-Control: immutable\n/*\n  X-Robots-Tag: noindex\n`
+      `${shipped}/static/*\n  Cache-Control: immutable\n/*\n  X-Robots-Tag: noindex\n`
     ),
     undefined
   );
   assert.match(headersProblem(undefined), /_headers is missing/);
   assert.match(
-    headersProblem("/assets/*\n  Content-Security-Policy: frame-ancestors 'none'\n"),
+    headersProblem("/static/*\n  Content-Security-Policy: frame-ancestors 'none'\n"),
     /^\/ \(the client\) is sent Content-Security-Policy: \(nothing\), not frame-ancestors 'none'; script-src/m
   );
   assert.match(
@@ -145,7 +145,7 @@ test("the deployed client may not be shown in another site's frame", () => {
   );
   const dir = dist();
   try {
-    writeFileSync(join(dir, '_headers'), '/assets/*\n  Cache-Control: immutable\n');
+    writeFileSync(join(dir, '_headers'), '/static/*\n  Cache-Control: immutable\n');
     assert.throws(() => checkWebDist(dir), /_headers is wrong/);
   } finally {
     rmSync(dir, { recursive: true });

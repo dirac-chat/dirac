@@ -79,8 +79,8 @@ try {
     execFileSync(process.execPath, [buildFixture, dir, version], { stdio: 'inherit' });
   }
   await cp(b, rawB, { recursive: true });
-  const aFiles = await readdir(join(a, 'assets'));
-  const bFiles = new Set(await readdir(join(b, 'assets')));
+  const aFiles = await readdir(join(a, 'static'));
+  const bFiles = new Set(await readdir(join(b, 'static')));
   const lazyA = aFiles.find((file) => /^EmojiBoard-.*\.js$/.test(file));
   assert.ok(lazyA && !bFiles.has(lazyA), 'A and B must have different emoji picker chunks');
 
@@ -132,7 +132,7 @@ try {
   await peer.getByTestId('home-tab').waitFor(PATIENCE);
   await page.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
   await peer.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
-  assert.ok(!requests.has(`/assets/${lazyA}`), 'the emoji picker was loaded before the deployment');
+  assert.ok(!requests.has(`/static/${lazyA}`), 'the emoji picker was loaded before the deployment');
 
   await showBuild(negativeControl ? rawB : b);
   if (!negativeControl) await verifyAssets(base, plan, 0);
@@ -141,7 +141,7 @@ try {
 
   // The old tab requests a part of A for the first time, after the swap.
   const chunk = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === `/assets/${lazyA}`
+    (response) => new URL(response.url()).pathname === `/static/${lazyA}`
   );
   await roomRow.click();
   await page.getByRole('button', { name: 'Emoji', exact: true }).click(PATIENCE);
@@ -240,7 +240,7 @@ try {
   // A fresh tab with no cached copy also records a failed backend WASM fetch.
   const wasm = [...bFiles].find((file) => /^dirac_host_web_bg-.*\.wasm$/.test(file));
   assert.ok(wasm, 'the web build contains the backend WASM');
-  await rm(join(rawB, 'assets', wasm));
+  await rm(join(rawB, 'static', wasm));
   await showBuild(rawB);
   const brokenContext = await browser.newContext();
   const broken = await brokenContext.newPage();
