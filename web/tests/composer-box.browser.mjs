@@ -361,6 +361,43 @@ composerSuite((check) => {
     }
   );
 
+  check(
+    'the board stays a moment for the keyboard that takes its place',
+    { ...inHarbor, phone: true },
+    async (composer, view) => {
+      const { page } = composer;
+      await view.button('Attach').and(page.locator(':enabled')).waitFor();
+      const field = around(view).getByPlaceholder('Search');
+      const emoji = around(view).getByLabel('Emoji', { exact: true });
+      /** How long the board is there after `close`, in milliseconds. */
+      const stays = async (close) => {
+        await field.waitFor();
+        await page.evaluate(() => {
+          const began = performance.now();
+          const look = () => {
+            if (document.querySelector('[data-room-composer] input[placeholder="Search"]')) {
+              requestAnimationFrame(look);
+            } else document.documentElement.dataset.stayed = String(performance.now() - began);
+          };
+          delete document.documentElement.dataset.stayed;
+          look();
+        });
+        await close();
+        await field.waitFor({ state: 'detached' });
+        assert.ok(await writes(composer));
+        return page.evaluate(() => Number(document.documentElement.dataset.stayed));
+      };
+      // The text can get the focus by itself, as when a reply is begun.
+      const write = () => composer.box.evaluate((box) => box.focus());
+      await emoji.tap();
+      assert.ok((await stays(write)) >= 450, 'after a finger');
+      await emoji.click();
+      assert.ok((await stays(write)) >= 450, 'after a mouse');
+      await emoji.tap();
+      assert.ok((await stays(() => page.keyboard.press('Escape'))) < 450, 'by Escape');
+    }
+  );
+
   check('shared words join what is written', {}, async (composer, view) => {
     const { page } = composer;
     const share = (roomId, text, files) =>

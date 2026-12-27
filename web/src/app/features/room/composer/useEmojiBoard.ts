@@ -62,10 +62,6 @@ export const useEmojiBoard = ({
   /** Brings the keyboard first, and has the board go once that is there. */
   const giveWay = useCallback(() => {
     if (closing.current !== undefined) return;
-    if (pointerInput() === 'mouse') {
-      shut();
-      return;
-    }
     closing.current = window.setTimeout(shut, KEYBOARD_WAIT_MS);
   }, [shut]);
   const keyboardIsUp = keyboard.keyboardHeight > 0;
@@ -81,7 +77,9 @@ export const useEmojiBoard = ({
       requestAnimationFrame(() => ReactEditor.focus(editor));
       return;
     }
-    giveWay();
+    // No keyboard comes for who has a mouse.
+    if (pointerInput() === 'mouse') shut();
+    else giveWay();
     ReactEditor.focus(editor);
   }, [isInline, shut, giveWay, editor]);
 
@@ -120,11 +118,14 @@ export const useEmojiBoard = ({
       takeEscape(evt);
       evt.preventDefault();
       evt.stopPropagation();
-      if (!evt.repeat) close();
+      if (evt.repeat) return;
+      // Whoever has this key has a keyboard already.
+      shut();
+      ReactEditor.focus(editor);
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isOpenInline, close]);
+  }, [isOpenInline, shut, editor]);
 
   /** The text gets the focus, and so the keyboard comes, while the board is open. */
   const onTextFocus = useCallback(() => {
