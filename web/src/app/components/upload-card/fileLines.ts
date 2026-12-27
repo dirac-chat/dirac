@@ -81,6 +81,10 @@ export const fileLines = (
   };
 };
 
+/** The limit a homeserver named for a file, if it named any: nothing and 0 are none. */
+export const uploadLimitOf = (named: unknown): number | undefined =>
+  typeof named === 'number' && named > 0 ? named : undefined;
+
 /** Whether a file keeps the whole message from going out. */
 export const holdsBack = ({ file, compression }: TUploadItem, limit: number | undefined): boolean =>
   !!compression?.held || (limit !== undefined && file.size > limit);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TUploadCompression, TUploadItem } from '../../state/room/roomInputDrafts';
-import { fileLines, holdsBack } from './fileLines';
+import { fileLines, holdsBack, uploadLimitOf } from './fileLines';
 
 const say = (size: number) => `${size} B`;
 const itemOf = (size: number, compression?: Partial<TUploadCompression>): TUploadItem => {
@@ -69,6 +69,17 @@ test('it says which version goes, and what the other one is', () => {
   assert.deepEqual(says({ ...compressed, ...heic, undoable: true }), [
     'Convert to JPEG',
     'Original HEIC · 100 B · sends as file',
+  ]);
+});
+
+test('a homeserver that names no limit, or 0, has none', () => {
+  assert.deepEqual([10, 0, null, undefined, '10', Number.NaN].map(uploadLimitOf), [
+    10,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
   ]);
 });
 

@@ -20,6 +20,7 @@ import { PollCreateDialog } from '../../components/poll-create/PollCreateDialog'
 import { useCanStartPoll } from '../../components/poll-create/pollPermission';
 import { PopOut } from '../../components/popout';
 import { FileBoard } from '../../components/upload-card/FileBoard';
+import { uploadLimitOf } from '../../components/upload-card/fileLines';
 import { useCommands } from '../../hooks/useCommands';
 import { useFileDropZone } from '../../hooks/useFileDrop';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
@@ -134,7 +135,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const [isFormatting, setIsFormatting] = useSetting('formattingToolbar');
     const [activity] = useSetting('activity');
     const commands = useCommands(roomId);
-    const limit = useMediaConfig()['m.upload.size'];
+    const limit = uploadLimitOf(useMediaConfig()['m.upload.size']);
     const isPhone = useScreenSizeContext() === ScreenSize.Mobile;
     const isTouch = mobileOrTablet();
     const editItem = isTouch ? givenEdit : undefined;
