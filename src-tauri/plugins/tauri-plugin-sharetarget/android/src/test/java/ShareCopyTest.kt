@@ -180,6 +180,10 @@ class ShareCopyTest {
         // The next start keeps only what is named again.
         ShareCopy.dropLeftovers(dir, kept, start)
         assertEquals(setOf("new"), dir.list()!!.toSet())
+        // A list that cannot be read names nothing, and is gone too.
+        kept.mkdir()
+        ShareCopy.dropLeftovers(dir, kept, start)
+        assertFalse(kept.exists())
     }
 
     @Test

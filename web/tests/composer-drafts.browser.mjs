@@ -100,13 +100,13 @@ composerSuite((check) => {
     await composer.has('harbor.txt', 'dock.png');
     await composer.card('dock.png').getByRole('button', { name: 'Spoiler' }).click();
     await view.page.evaluate(() => {
-      window.beforeRestart = true;
+      /** @type {any} */ (window).beforeRestart = true;
       window.bridgeFault('channel');
     });
     await banner(view).waitFor();
   };
   const restarted = (view) =>
-    view.page.waitForFunction(() => !window.beforeRestart && !!window.world);
+    view.page.waitForFunction(() => !(/** @type {any} */ (window).beforeRestart) && !!window.world);
   const kept = async (composer) => {
     await composer.holds('For the harbor');
     await composer.has('harbor.txt', 'dock.png');
@@ -155,7 +155,10 @@ composerSuite((check) => {
         await question.getByRole('button', { name: 'Keep waiting' }).click();
         await question.waitFor({ state: 'detached' });
         await kept(composer);
-        assert.equal(await view.page.evaluate(() => window.beforeRestart), true);
+        assert.equal(
+          await view.page.evaluate(() => /** @type {any} */ (window).beforeRestart),
+          true
+        );
 
         await restart.click();
         await question.getByRole('button', { name: 'Restart anyway' }).click();

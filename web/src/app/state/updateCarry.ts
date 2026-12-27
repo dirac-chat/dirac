@@ -26,6 +26,7 @@ import {
 } from './room/roomInputDrafts';
 import { isHostFile } from '../../backend/hostFile';
 import { sharedCopyFile, type SharedCopy } from '../utils/shareTarget';
+import { anyFilesBeingRead } from '../utils/filesBeingRead';
 import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
 import { callEmbedAtom } from './callEmbed';
 import { signInEndedOnDevice } from './signIns';
@@ -305,6 +306,27 @@ const giveHandedBack = (store: Store, files: CarriedFile[]): CarriedFile[] => {
   return files.filter(({ handed }) => !handed);
 };
 
+const dropFiles = (key: string) => {
+  filesTransaction('readwrite', (store) => store.delete(key)).catch(() => undefined);
+};
+
+/** Takes what the page before stored under `key` out of the storage. */
+const readFiles = (key: string): Promise<CarriedFile[]> =>
+  filesTransaction<StoredFile[] | undefined>('readwrite', (store) => {
+    const request = store.get(key);
+    request.onsuccess = () => store.delete(key);
+    return request;
+  })
+    .then((files) => {
+      const kept = Array.isArray(files) ? files.flatMap(fromStore).filter(notEnded) : [];
+      return giveHandedBack(getDefaultStore(), kept);
+    })
+    .catch(() => {
+      // Read or not, they do not stay behind: a read that failed left them there.
+      dropFiles(key);
+      return [];
+    });
+
 /** Called once before the app mounts. */
 export function restoreCarriedOver() {
   let raw: string | null = null;
@@ -322,27 +344,14 @@ export function restoreCarriedOver() {
     // A carry that cannot be read is dropped, as a reload without one is.
     carry = undefined;
   }
+  const filesKey = carry?.files;
+  if (typeof filesKey === 'string' && fresh()) carriedFiles = readFiles(filesKey);
   if (typeof indexedDB !== 'undefined') {
+    // After those of this page are asked for.
     dropStaleFiles().catch(() => undefined);
     // Later also those no start came for: until then another tab may.
     window.setTimeout(() => dropStaleFiles().catch(() => undefined), CARRY_LIFETIME_MS + 1_000);
   }
-  const filesKey = carry?.files;
-  if (typeof filesKey !== 'string' || !fresh()) return;
-  carriedFiles = filesTransaction<StoredFile[] | undefined>('readwrite', (store) => {
-    const request = store.get(filesKey);
-    request.onsuccess = () => store.delete(filesKey);
-    return request;
-  })
-    .then((files) => {
-      const kept = Array.isArray(files) ? files.flatMap(fromStore).filter(notEnded) : [];
-      return giveHandedBack(getDefaultStore(), kept);
-    })
-    .catch(() => {
-      // Read or not, they do not stay behind: a read that failed left them there.
-      filesTransaction('readwrite', (store) => store.delete(filesKey)).catch(() => undefined);
-      return [];
-    });
 }
 
 // The indicator shows the reload under way, from the click until the page
@@ -388,13 +397,23 @@ const waitForSends = async () => {
 
 /** How long the reload after a restart of the desktop app waits for messages it broke off. */
 const BROKEN_SENDS_MS = 1_500;
-/** How long a restart waits for messages being sent: the way to the backend may be dead. */
-const RESTART_SENDS_MS = 5_000;
+/** How long a restart waits for what is under way: the way to the backend may be dead. */
+const RESTART_WAIT_MS = 5_000;
 
-/** Waits for messages being sent, but not for one that nothing carries any more. */
-const waitForSendsAMoment = (limit: number): Promise<unknown> =>
+/** Files a message box still reads are on its board after this, where they are kept. */
+const waitForReads = async () => {
+  while (anyFilesBeingRead()) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 250);
+    });
+  }
+};
+
+/** Waits for what is under way, but not for what nothing brings to an end any more. */
+const atMost = (limit: number, work: Promise<unknown>): Promise<unknown> =>
   Promise.race([
-    waitForSends().catch(() => undefined),
+    work.catch(() => undefined),
     new Promise((resolve) => {
       setTimeout(resolve, limit);
     }),
@@ -428,7 +447,7 @@ const keepFiles = async (store: Store): Promise<{ key?: string; shares: string[]
 export async function carryOverAndReload(restart = false) {
   if (reloading) return;
   setStage('reloading');
-  await (restart ? waitForSendsAMoment(BROKEN_SENDS_MS) : waitForSends());
+  await (restart ? atMost(BROKEN_SENDS_MS, waitForSends()) : waitForSends());
   const store = getDefaultStore();
   let filesKey: string | undefined;
   try {
@@ -480,28 +499,40 @@ export async function followUpdate() {
   await carryOverAndReload();
 }
 
+/** What a restart may lose: files not yet sent, messages on their way to the backend, or both. */
+export type RestartLoses = 'files' | 'messages' | 'both';
+
 /**
  * Starts the window again when its way to the backend stopped answering
  * (`bridgeHealth`), keeping what the user had open, typed and attached as an
  * update's reload does: the whole app (`wholeApp`; the app keeps the carry
  * for its next start, and the copies of the files shared to it), or only the
- * page. Messages being sent get some seconds, not an answer the dead way may
- * never bring; nothing is sent again. If the files cannot be kept, `goOn`
- * asks whether to restart without them.
+ * page. Messages being sent and files being read get some seconds, not an
+ * answer the dead way may never bring; nothing is sent again. `goOn` asks
+ * whether to restart all the same when something may be lost.
  */
-export async function carryOverAndRestart(wholeApp: boolean, goOn: () => Promise<boolean>) {
+export async function carryOverAndRestart(
+  wholeApp: boolean,
+  goOn: (loses: RestartLoses) => Promise<boolean>
+) {
   if (reloading) return;
   setStage('reloading');
-  await waitForSendsAMoment(RESTART_SENDS_MS);
+  await atMost(RESTART_WAIT_MS, Promise.all([waitForSends(), waitForReads()]));
   const store = getDefaultStore();
+  const messages = anySendsInHand();
+  let losesFiles = anyFilesBeingRead();
   let files: { key?: string; shares: string[] } = { shares: [] };
   try {
     files = await keepFiles(store);
   } catch {
-    if (!(await goOn())) {
-      setStage(false);
-      return;
-    }
+    losesFiles = true;
+  }
+  const loses =
+    losesFiles && messages ? 'both' : (losesFiles && 'files') || (messages && 'messages');
+  if (loses && !(await goOn(loses))) {
+    if (files.key) dropFiles(files.key);
+    setStage(false);
+    return;
   }
   const carry = JSON.stringify({ ...collectCarry(store), files: files.key });
   try {

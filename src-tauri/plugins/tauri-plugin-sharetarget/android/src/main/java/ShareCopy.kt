@@ -56,10 +56,14 @@ object ShareCopy {
     /**
      * Removes the copies in [dir] made before [before], but those the file
      * [kept] names, one a line, which `restart` in `backend/host-tauri`
-     * writes. It counts for one start.
+     * writes. It counts for one start, also when it cannot be read.
      */
     fun dropLeftovers(dir: File, kept: File, before: Long) {
-        val waiting = if (kept.isFile) kept.readLines().toSet() else emptySet()
+        val waiting = try {
+            kept.readLines().toSet()
+        } catch (_: IOException) {
+            emptySet()
+        }
         kept.delete()
         dir.listFiles()?.filter { it.lastModified() < before && it.name !in waiting }?.forEach { it.delete() }
     }

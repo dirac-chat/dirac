@@ -2,13 +2,21 @@ import React from 'react';
 import { Box, Button, Dialog, Overlay, OverlayBackdrop, Text, config } from 'folds';
 import { OverlayCenter } from './OverlayCenter';
 import { DialogTrap } from './DialogTrap';
+import type { RestartLoses } from '../state/updateCarry';
 import { DIALOG_START } from '../utils/dialogFocus';
 
-const QUESTION =
-  'If you restart, Dirac will keep what you typed, but you’ll need to attach or share unsent files again.';
+const QUESTIONS: Record<RestartLoses, string> = {
+  files:
+    'If you restart, Dirac will keep what you typed, but you’ll need to attach or share unsent files again.',
+  messages:
+    'Dirac can’t tell whether your pending messages went through. If you restart, you may lose those messages and their attachments.',
+  both: 'Dirac can’t tell whether your pending messages went through. If you restart, you may lose those messages and their attachments. You’ll also need to attach or share the files in your drafts again.',
+};
 
-/** Asked after a press on Restart when the files not yet sent cannot be kept across it. */
-export function RestartWithoutFiles({ answer }: { answer: (goOn: boolean) => void }) {
+type RestartQuestionProps = { loses: RestartLoses; answer: (goOn: boolean) => void };
+
+/** Asked after a press on Restart that may lose something. */
+export function RestartQuestion({ loses, answer }: RestartQuestionProps) {
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
@@ -16,12 +24,12 @@ export function RestartWithoutFiles({ answer }: { answer: (goOn: boolean) => voi
           <Dialog
             role="alertdialog"
             aria-modal
-            aria-label={QUESTION}
+            aria-label={QUESTIONS[loses]}
             variant="Surface"
-            data-testid="restart-without-files"
+            data-testid="restart-question"
           >
             <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-              <Text size="T300">{QUESTION}</Text>
+              <Text size="T300">{QUESTIONS[loses]}</Text>
               <Box gap="200" justifyContent="End" wrap="Wrap">
                 <Button
                   {...DIALOG_START}

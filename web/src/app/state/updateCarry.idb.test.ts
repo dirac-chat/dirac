@@ -12,6 +12,7 @@ import {
 } from './room/roomInputDrafts';
 import { retireSignIn } from './signIns';
 import { HostFile, isHostFile } from '../../backend/hostFile';
+import { readingFiles } from '../utils/filesBeingRead';
 import { followSendsInHand } from '../utils/updateHold';
 
 type UpdateCarry = typeof import('./updateCarry');
@@ -307,7 +308,8 @@ test('files that cannot be kept are asked about before a restart', async (t) => 
   });
   const before = restarts.length;
   let asked = 0;
-  const answer = (yes: boolean) => async () => {
+  const answer = (yes: boolean) => async (without: string) => {
+    assert.equal(without, 'files');
     asked += 1;
     return yes;
   };
@@ -374,8 +376,58 @@ test('a restart waits for a message on its way, but not for ever', async (t) => 
   await seconds(1);
   assert.equal(restarts.length, before + 1);
 
+  // Still on its way after that, it would be lost: the user is asked.
   inHand = true;
-  (await load()).carryOverAndRestart(true, never);
+  const asked: string[] = [];
+  let yes = false;
+  const ask = async (without: string) => {
+    asked.push(without);
+    return yes;
+  };
+  const other = await load();
+  other.carryOverAndRestart(true, ask);
+  await seconds(4);
+  assert.deepEqual(asked, []);
+  await seconds(2);
+  assert.deepEqual([asked, restarts.length], [['messages'], before + 1]);
+  assert.equal(other.reloadStage(), false);
+  yes = true;
+  other.carryOverAndRestart(true, ask);
   await seconds(6);
-  assert.equal(restarts.length, before + 2);
+  assert.deepEqual([asked, restarts.length], [['messages', 'messages'], before + 2]);
+
+  // What was stored for a restart that is not wanted after all goes again.
+  const waiting = room('ferry');
+  store.set(handedTo(waiting), [picture('stays.png')]);
+  yes = false;
+  const third = await load();
+  third.carryOverAndRestart(true, ask);
+  await seconds(10);
+  assert.equal(third.reloadStage(), false);
+  assert.deepEqual(named(store.get(handedTo(waiting))), ['stays.png']);
+  await seconds(4);
+  assert.equal(await stored(), 0);
+  store.set(handedTo(waiting), []);
+  yes = true;
+
+  // A file a message box still reads is nowhere to be kept from yet.
+  asked.length = 0;
+  let read: () => void = () => undefined;
+  readingFiles(
+    new Promise<void>((resolve) => {
+      read = resolve;
+    })
+  );
+  (await load()).carryOverAndRestart(true, ask);
+  await seconds(6);
+  inHand = false;
+  (await load()).carryOverAndRestart(true, ask);
+  await seconds(6);
+  assert.deepEqual([asked, restarts.length], [['both', 'files'], before + 4]);
+  (await load()).carryOverAndRestart(true, never);
+  await seconds(4);
+  assert.equal(restarts.length, before + 4);
+  read();
+  await seconds(1);
+  assert.equal(restarts.length, before + 5);
 });
