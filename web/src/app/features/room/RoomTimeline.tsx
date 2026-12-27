@@ -1732,10 +1732,26 @@ export function RoomTimeline({
         // taller at the end of the rows shows more of those above instead. The live
         // timeline makes no room below its newest row, it only takes it over.
         if (!place.unsure && !place.moving) {
+          const held = place.roomBelow;
           let below = Infinity;
-          if (!newerToComeRef.current && live && place.roomBelow === 0) below = 0;
-          else if (!newerToComeRef.current && resized) below = place.roomBelow;
+          if (!newerToComeRef.current && live && held === 0) below = 0;
+          else if (!newerToComeRef.current && resized) below = held;
           place.putAt(element, desiredTop, Infinity, below);
+          if (
+            live &&
+            resized &&
+            held > 0 &&
+            place.roomBelow === 0 &&
+            !newerToComeRef.current &&
+            place.aboveEnd() < BOTTOM_SLACK
+          ) {
+            // The view got shorter, as a phone's keyboard opened, and the newest
+            // message is at its end: it follows the room from here.
+            eventAnchorRef.current = undefined;
+            setFollowingState(true);
+            pinToBottom(scroll);
+            return;
+          }
           const { top } = place.of(element);
           if (resized && top - desiredTop >= 1) eventAnchor.top = top;
         }
@@ -1743,7 +1759,7 @@ export function RoomTimeline({
         eventAnchor.laid = place.of(element).laid + anchor.top - desiredTop;
       }
     },
-    [live, pinToBottom, place]
+    [live, pinToBottom, place, setFollowingState]
   );
 
   // Older events, once the window is within a page of the oldest loaded row:

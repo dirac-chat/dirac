@@ -462,6 +462,22 @@ await mainViewSuite((check) => {
       );
 
     check(
+      `a view made shorter below a linked message follows the room${on}`,
+      { screen },
+      async (view) => {
+        await openNearNewest(view, late(60), 57);
+        await eventually(() => isLive(view), true, 'the live timeline takes over');
+        const { width, height } = view.page.viewportSize();
+        // As a phone's keyboard does while one writes an answer.
+        await view.page.setViewportSize({ width, height: height - 320 });
+        await view.sees(view.message('Late note 60'), 'the newest message');
+        await view.world('push', TRAIL, ...late(4).map((note) => ({ ...note, id: `${note.id}b` })));
+        await view.sees(view.message('Late note 4').last(), 'the messages that arrive');
+        await view.button('Jump to Latest').waitFor({ state: 'detached' });
+      }
+    );
+
+    check(
       `a linked reply of a thread stays as a message comes to the room${on}`,
       { screen },
       async (view) => {

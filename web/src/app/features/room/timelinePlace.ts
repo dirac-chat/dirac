@@ -268,7 +268,14 @@ export class TimelinePlace {
       this.showRoom();
       scroll.scrollTop += off();
     }
+    if (this.fromBottom) this.below = this.roomInView();
     this.trimRoom();
+  }
+
+  /** How much of the room below the rows is in view, counted from the bottom. */
+  private roomInView(): number {
+    const { scroll } = this;
+    return scroll ? Math.min(this.below, Math.max(0, this.space + scroll.scrollTop)) : 0;
   }
 
   /** Takes away the room that is out of view. Nothing in view moves. */
@@ -455,7 +462,7 @@ export class TimelinePlace {
     const rows = content.querySelectorAll('[data-item-id]').length;
     const height = rows ? (content.offsetHeight - Math.max(0, this.space)) / rows : 0;
     // Of the room below the rows, what is in view stays.
-    this.below = Math.min(this.below, Math.max(0, this.space + scroll.scrollTop));
+    this.below = this.roomInView();
     const space = Math.max(spaceAtRest(this.space, this.rowsBelow, height), this.below);
     const by = space - this.space;
     if (Math.abs(by) < 1) return;
