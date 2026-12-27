@@ -58,7 +58,7 @@ export function ReadingCard({
     <div className={css.Card} role="group" aria-label={getFileName(file)} aria-busy>
       <CardHead file={file} position={position} onRemove={onRemove} />
       <div className={css.Line}>
-        <Spinner variant="Secondary" size="100" />
+        <Spinner variant="Secondary" size="100" role="img" aria-label="Reading file…" />
       </div>
     </div>
   );

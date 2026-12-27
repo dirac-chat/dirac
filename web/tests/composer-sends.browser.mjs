@@ -105,10 +105,9 @@ composerSuite((check) => {
     await composer.attach(words('a.txt'));
     // It shows that the message waits for it.
     await composer.has('a.txt');
-    assert.equal(
-      await composer.board.getByRole('group', { name: 'a.txt' }).getAttribute('aria-busy'),
-      'true'
-    );
+    const reading = composer.board.getByRole('group', { name: 'a.txt' });
+    assert.equal(await reading.getAttribute('aria-busy'), 'true');
+    assert.equal(await reading.getByRole('img', { name: 'Reading file…', exact: true }).count(), 1);
     await composer.send();
     await page.waitForTimeout(200);
     assert.deepEqual(await composer.went(), []);
