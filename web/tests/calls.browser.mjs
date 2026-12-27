@@ -409,6 +409,36 @@ await callSuite((check) => {
     assert.equal(await call.mark(), mark, 'the same call');
   });
 
+  check('the members and the chat of a call take turns', inHarbor, async (view, call) => {
+    await call.start();
+    const mark = await call.mark();
+    const list = view.page.getByTestId('members-drawer');
+    const members = view.button('Members');
+    const chat = view.button('Chat');
+    const lit = async () =>
+      Promise.all([members, chat].map((one) => one.getAttribute('aria-pressed')));
+    await view.sees(list);
+    assert.deepEqual(await lit(), ['true', 'false']);
+    await chat.click();
+    await view.sees(view.message(PIER));
+    await list.waitFor({ state: 'detached' });
+    assert.deepEqual(await lit(), ['false', 'true'], 'only what is there');
+    await members.click();
+    await view.sees(list, 'the members in the place of the chat');
+    await view.message(PIER).waitFor({ state: 'detached' });
+    assert.deepEqual(await lit(), ['true', 'false']);
+    // Closed before the chat was opened, they stay closed after it.
+    await members.click();
+    await list.waitFor({ state: 'detached' });
+    await chat.click();
+    await view.sees(view.message(PIER));
+    await view.button('Close chat').click();
+    await view.message(PIER).waitFor({ state: 'detached' });
+    assert.deepEqual(await lit(), ['false', 'false']);
+    await call.sees(true);
+    assert.equal(await call.mark(), mark, 'the same call');
+  });
+
   check('the call goes on in other rooms, and the bar leads back', inHarbor, async (view, call) => {
     await call.start();
     const mark = await call.mark();
