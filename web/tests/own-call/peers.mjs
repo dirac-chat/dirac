@@ -71,7 +71,7 @@ class DiracPeer {
     await page.goto(`${peerUrl}/#/login/${encodeURIComponent(this.at)}/`);
     await page.locator('input[name="usernameInput"]').fill(user);
     await page.locator('input[name="passwordInput"]').fill(password);
-    await page.getByRole('button', { name: 'Login', exact: true }).click();
+    await page.getByRole('button', { name: 'Login', exact: true }).click(PATIENCE);
     await page.waitForURL((url) => !url.hash.startsWith('#/login'), PATIENCE);
   }
 
@@ -286,7 +286,11 @@ export const peerMaker = async (chromium) => {
       });
     const page = await context.newPage();
     const peer = new Peer(page, { url: peerUrl, at });
-    await peer.signIn(account);
+    await peer.signIn(account).catch(async (error) => {
+      const { SHOTS: shots } = process.env;
+      if (shots) await page.screenshot({ path: `${shots}/${name}-sign-in.png` }).catch(() => {});
+      throw error;
+    });
     return Object.assign(peer, {
       name,
       /** What its connections count of each picture that comes in. */
