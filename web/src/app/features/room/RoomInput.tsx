@@ -53,7 +53,7 @@ import { useBoardItems } from './composer/boardItems';
 import * as css from './composer/composer.css';
 import { inlineBoardHeight } from './composer/inlineBoardHeight';
 import { threadOfReply } from './composer/outgoing';
-import { waitingSendAtomFamily } from './composer/readFiles';
+import { filesComingBackAtomFamily, waitingSendAtomFamily } from './composer/readFiles';
 import { useBoxEdit } from './composer/useBoxEdit';
 import { useBoxKeys } from './composer/useBoxKeys';
 import { useBoxSize } from './composer/useBoxSize';
@@ -157,6 +157,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const files = useBoardItems(draftId);
     const items = useAtomValue(files.itemsAtom);
     const reading = useAtomValue(filesBeingReadAtomFamily(draftId));
+    const isComingBack = useAtomValue(filesComingBackAtomFamily(draftId)) > 0;
     const isAwaited = useAtomValue(waitingSendAtomFamily(draftId)) !== undefined;
 
     /** The place whose board was closed: it is open in every place one comes to. */
@@ -297,7 +298,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       draftId,
       writing,
       limit,
-      readingCount: reading.length,
+      isReading: reading.length > 0 || isComingBack,
+      isAwaited,
       isEditing,
       onSaveEdit: edit.save,
       onHeldBack: openBoard,

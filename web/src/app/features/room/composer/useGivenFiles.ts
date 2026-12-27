@@ -3,7 +3,7 @@ import { useAtomValue, useStore } from 'jotai';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { roomIdToHandedFilesAtomFamily } from '../../../state/room/roomInputDrafts';
 import { takeCarriedFiles } from '../../../state/updateCarry';
-import { readFilesFor, type BuildItems, type GivenFile } from './readFiles';
+import { readFilesFor, readReturningFiles, type BuildItems, type GivenFile } from './readFiles';
 
 type GivenFilesOptions = {
   /** The place that is open. */
@@ -24,10 +24,8 @@ export const useGivenFiles = ({ draftId, isOpen, buildItems, onGiven }: GivenFil
   const store = useStore();
   const pushNotice = usePushNotice();
 
-  const read = useCallback(
-    async (key: string, files: GivenFile[], folders: string[] = []) => {
-      const unread = await readFilesFor(store, key, files, buildItems);
-      const names = [...folders, ...unread];
+  const tellOf = useCallback(
+    (names: string[]) => {
       if (names.length === 0) return;
       pushNotice(
         `Couldn’t attach these items. They’re folders or Dirac couldn’t read them. ${names.join(
@@ -36,7 +34,14 @@ export const useGivenFiles = ({ draftId, isOpen, buildItems, onGiven }: GivenFil
         'error'
       );
     },
-    [store, pushNotice, buildItems]
+    [pushNotice]
+  );
+  const read = useCallback(
+    async (key: string, files: GivenFile[], folders: string[] = []) => {
+      const unread = await readFilesFor(store, key, files, buildItems);
+      tellOf([...folders, ...unread]);
+    },
+    [store, tellOf, buildItems]
   );
 
   const open = useRef<string>(undefined);
@@ -82,12 +87,9 @@ export const useGivenFiles = ({ draftId, isOpen, buildItems, onGiven }: GivenFil
 
   useEffect(() => {
     if (!isOpen) return;
-    takeCarriedFiles(draftId, () => open.current !== draftId).then((files) => {
-      if (files.length === 0) return;
-      onGiven();
-      read(draftId, files);
-    });
-  }, [isOpen, draftId, read, onGiven]);
+    const returning = takeCarriedFiles(draftId, () => open.current !== draftId);
+    readReturningFiles(store, draftId, returning, buildItems, onGiven).then(tellOf);
+  }, [isOpen, draftId, store, buildItems, onGiven, tellOf]);
 
   return give;
 };

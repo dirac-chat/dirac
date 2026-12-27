@@ -3,14 +3,13 @@ import { useStore } from 'jotai';
 import type { Editor } from 'slate';
 import { holdsBack } from '../../../components/upload-card/fileLines';
 import {
-  filesBeingReadAtomFamily,
   roomIdToHandedFilesAtomFamily,
   roomIdToUploadItemsAtomFamily,
 } from '../../../state/room/roomInputDrafts';
 import { isInstallingUpdate } from '../../../utils/desktop';
 import { endComposing } from '../../../components/editor';
 import { wordsIn } from './boxText';
-import { waitingSendAtomFamily } from './readFiles';
+import { awaitsFiles, goesByItself, waitingSendAtomFamily } from './readFiles';
 import type { Writing } from './useWriting';
 
 type SubmitOptions = {
@@ -19,8 +18,10 @@ type SubmitOptions = {
   writing: Writing;
   /** What a file may have at most. */
   limit: number | undefined;
-  /** How many files are still being read for the place. */
-  readingCount: number;
+  /** Whether files are still on their way to the board. */
+  isReading: boolean;
+  /** Whether a message waits for them. */
+  isAwaited: boolean;
   isEditing: boolean;
   onSaveEdit: () => void;
   /** Shows why the files on the board cannot go yet. */
@@ -38,7 +39,8 @@ export const useSubmit = ({
   draftId,
   writing,
   limit,
-  readingCount,
+  isReading,
+  isAwaited,
   isEditing,
   onSaveEdit,
   onHeldBack,
@@ -62,11 +64,12 @@ export const useSubmit = ({
       onSaveEdit();
       return;
     }
-    if (store.get(filesBeingReadAtomFamily(draftId)).length > 0) {
+    if (awaitsFiles(store, draftId)) {
       const words = JSON.stringify(wordsIn(editor));
       store.set(waitingSendAtomFamily(draftId), (now) => ({
         words,
         gotFile: now?.gotFile ?? false,
+        missedFile: now?.missedFile ?? false,
       }));
       onHeldBack();
       return;
@@ -81,7 +84,7 @@ export const useSubmit = ({
 
   // Files that were all read while the person was elsewhere send nothing as they come back.
   useLayoutEffect(() => {
-    if (store.get(filesBeingReadAtomFamily(draftId)).length === 0) {
+    if (!awaitsFiles(store, draftId)) {
       store.set(waitingSendAtomFamily(draftId), undefined);
     }
     return () => {
@@ -92,15 +95,17 @@ export const useSubmit = ({
   const goWhenRead = useEffectEvent(() => {
     const waitingAtom = waitingSendAtomFamily(draftId);
     const waiting = store.get(waitingAtom);
-    if (!waiting) return;
+    if (!waiting || awaitsFiles(store, draftId)) return;
+    // Some that were handed to the place are only taken in after this.
+    if (store.get(roomIdToHandedFilesAtomFamily(draftId)).length > 0) return;
     store.set(waitingAtom, undefined);
-    if (waiting.gotFile && !isEditing && JSON.stringify(wordsIn(editor)) === waiting.words) {
+    if (goesByItself(waiting) && !isEditing && JSON.stringify(wordsIn(editor)) === waiting.words) {
       submit();
     }
   });
   useEffect(() => {
-    if (readingCount === 0) goWhenRead();
-  }, [readingCount]);
+    if (isAwaited && !isReading) goWhenRead();
+  }, [isAwaited, isReading]);
 
   const goWhenOpen = useEffectEvent(() => {
     const sent = early.current;
