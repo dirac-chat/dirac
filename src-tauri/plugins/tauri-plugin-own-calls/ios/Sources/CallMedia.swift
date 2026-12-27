@@ -66,12 +66,16 @@ final class CallMedia: NSObject {
     /// LiveKit takes a torn line up again, and calls itself connected all the
     /// while. What is published meanwhile only waits.
     private var resumes = false
+    /// Whether the server could be told anything when that was last looked at.
+    private var signals = false
     /// Whether something told to the server may not have reached it.
     private var lost = false
     /// Whether this connection was given anything to send, and what of it ever
     /// got out: only then did its media come up.
     private var tried = false
-    private var sent: Set<Gate.Kind> = []
+    private var sent = false
+    /// What of it gets out since LiveKit last joined.
+    private var out: Set<Gate.Kind> = []
     /// Turned on while the line was away: the server is told once it is back.
     private var late: Set<Gate.Kind> = []
     /// The camera being turned round: it starts anew for that.
@@ -160,12 +164,17 @@ final class CallMedia: NSObject {
         let dark = picture.map { $0.isMuted || $0.capturer.captureState == .stopped } ?? false
         if sendsVoice && voice?.isMuted == true || sendsPicture && dark { change.yield() }
         hears?.changed()
+        if room.isSignalled != signals {
+            signals.toggle()
+            state(signals ? "can be told things" : "cannot be told anything")
+        }
+        if lost { change.yield() }
         guard ready else { return halfBack.anew() }
         // One that gives no sound says nothing of the connection.
         let missing = (sendsVoice && !isPublished(voice) && VoiceGate.shared.gave(within: 10) ? 1 : 0)
             + (sendsPicture && !isPublished(picture) ? 1 : 0)
-        guard halfBack.look(missing: missing) else { return }
-        state("is given up: nothing can be published")
+        guard halfBack.look(signals: signals, missing: missing) else { return }
+        state("is given up: it came back only in part")
         hears?.lost(server)
     }
 
@@ -177,12 +186,13 @@ final class CallMedia: NSObject {
     var getsOut: Bool { getsOut(.voice, sendsVoice, voice) && getsOut(.picture, sendsPicture, picture) }
 
     private func getsOut(_ kind: Gate.Kind, _ on: Bool, _ track: Track?) -> Bool {
-        !on || isPublished(track) && track?.isMuted == false && sent.contains(kind) && !late.contains(kind)
+        !on || isPublished(track) && track?.isMuted == false && out.contains(kind) && !late.contains(kind)
     }
 
     private func gotOut(_ kind: Gate.Kind) {
         guard !closed else { return }
-        sent.insert(kind)
+        sent = true
+        out.insert(kind)
         hears?.gotOut()
         hears?.changed()
     }
@@ -441,7 +451,9 @@ final class CallMedia: NSObject {
     /// not know: a line can be dead for a while before anybody notices.
     private func tellAgain() async {
         lost = false
-        for one in listed { try? await one.tellMuted() }
+        for one in listed {
+            do { try await one.tellMuted() } catch { lost = true }
+        }
         for participant in room.remoteParticipants.values {
             for publication in participant.trackPublications.values { await ask(participant, publication, again: true) }
         }
@@ -499,7 +511,7 @@ final class CallMedia: NSObject {
         resumes = true
         halfBack.anew()
         hears?.changed()
-        guard tried, sent.isEmpty, hears?.givesUp() == true else { return }
+        guard tried, !sent, sendsVoice || sendsPicture, hears?.givesUp() == true else { return }
         state("is given up: it had sent nothing yet")
         hears?.lost(server)
     }
@@ -519,6 +531,7 @@ final class CallMedia: NSObject {
         guard !closed else { return }
         state("joins anew")
         turn += 1
+        out = []
         let before = withdrawing
         withdrawing = Task {
             await before?.value

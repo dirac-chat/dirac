@@ -130,8 +130,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `secret` is with Element Web, and with a media server that means harm.
-        with: [dirac, element, secret]
+        # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
+        # slow line to the media server that breaks.
+        with: [dirac, element, secret, torn]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -240,10 +241,10 @@ jobs:
             calls BAD_MEDIA=1 || code=$?
             calls BAD_MEDIA=plain || code=$?
             calls BAD_MEDIA=disguised || code=$?
+          elif [ "$WITH" = torn ]; then
+            calls CASES=torn LINE=1 || code=$?
           else
             calls || code=$?
-            # A slow line to the media server that is torn while the call is being set up.
-            [ "$WITH" = dirac ] || calls CASES=torn LINE=1 || code=$?
           fi
           tail -5 "$shots/appium.log" | cut -c1-300
           exit "${code:-0}"

@@ -171,16 +171,19 @@ do {
 
 do {
     var one = HalfBack()
-    check("all is published", (0 ..< 100).allSatisfy { _ in !one.look(missing: 0) })
-    check("a slow microphone has its time", (1 ..< HalfBack.times).allSatisfy { _ in !one.look(missing: 1) })
-    check("then the connection is given up", one.look(missing: 1))
+    check("all is published", (0 ..< 100).allSatisfy { _ in !one.look(signals: true, missing: 0) })
+    check("a slow microphone has its time", (1 ..< HalfBack.times).allSatisfy { _ in !one.look(signals: true, missing: 1) })
+    check("then the connection is given up", one.look(signals: true, missing: 1))
     var two = HalfBack()
-    for _ in 1 ..< HalfBack.times { _ = two.look(missing: 2) }
-    check("one that comes gives the other its time", !two.look(missing: 1) && !two.look(missing: 1))
+    for _ in 1 ..< HalfBack.times { _ = two.look(signals: true, missing: 2) }
+    check("one that comes gives the other its time", !two.look(signals: true, missing: 1) && !two.look(signals: true, missing: 1))
     var three = HalfBack()
-    for _ in 1 ..< HalfBack.times { _ = three.look(missing: 1) }
+    for _ in 1 ..< HalfBack.times { _ = three.look(signals: true, missing: 1) }
     three.anew()
-    check("a loss begins it anew", !three.look(missing: 1))
+    check("a loss begins it anew", !three.look(signals: true, missing: 1))
+    var four = HalfBack()
+    check("a line that is away for a moment is not missed", (1 ..< HalfBack.deafTimes).allSatisfy { _ in !four.look(signals: false, missing: 0) })
+    check("one that stays away is", four.look(signals: false, missing: 0))
 }
 
 do {

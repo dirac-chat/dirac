@@ -70,6 +70,42 @@ index fb83263..0dabb16 100644
      ],
      swiftLanguageModes: [.v5, .v6],
  )
+diff --git a/Sources/LiveKit/Core/Room+Engine.swift b/Sources/LiveKit/Core/Room+Engine.swift
+index 9225d58..3f5a6fc 100644
+--- a/Sources/LiveKit/Core/Room+Engine.swift
++++ b/Sources/LiveKit/Core/Room+Engine.swift
+@@ -16,6 +16,9 @@
+ 
+ // swiftlint:disable file_length
+ 
++// Changed for Dirac by Marduk Institute, LLC: a line that is lost while it is taken up
++// again is not forgotten.
++
+ internal import LiveKitWebRTC
+ import Foundation
+ 
+@@ -27,6 +30,10 @@ import Network
+ extension Room {
+     // MARK: - Public
+ 
++    /// Whether there is a line to the server to tell it anything, which ``connectionState`` does
++    /// not say.
++    public var isSignalled: Bool { signalClient._state.connectionState == .connected }
++
+     typealias ConditionEvalFunc = @Sendable (_ newState: State, _ oldState: State?) -> Bool
+ 
+     // MARK: - Private
+@@ -594,6 +601,10 @@ extension Room {
+                         try await fullReconnectSequence()
+                         self.log("[Connect] Full reconnect succeeded for attempt \(currentAttempt)")
+                     }
++                    // Lost again meanwhile, or asked to join anew: nobody else begins while this goes on.
++                    guard self.isSignalled, self._state.nextReconnectMode != .full else {
++                        throw LiveKitError(.network, message: "The signalling was lost while reconnecting")
++                    }
+                 } catch {
+                     self.log("[Connect] Reconnect mode: \(mode) failed with error: \(error)", .error)
+                     // Re-throw
 diff --git a/Sources/LiveKit/Core/Room+SignalClientDelegate.swift b/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
 index ed088b8..483937e 100644
 --- a/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
@@ -93,6 +129,30 @@ index ed088b8..483937e 100644
              }
          } catch {
              log("Failed to update mute for publication, error: \(error)", .error)
+diff --git a/Sources/LiveKit/Core/SignalClient.swift b/Sources/LiveKit/Core/SignalClient.swift
+index e40129e..47016f9 100644
+--- a/Sources/LiveKit/Core/SignalClient.swift
++++ b/Sources/LiveKit/Core/SignalClient.swift
+@@ -14,6 +14,9 @@
+  * limitations under the License.
+  */
+ 
++// Changed for Dirac by Marduk Institute, LLC: the ping goes on after a connection is
++// resumed.
++
+ // swiftlint:disable file_length
+ 
+ internal import LiveKitWebRTC
+@@ -310,7 +313,8 @@ actor SignalClient: Loggable {
+             $0.messageLoopTask = nil
+             $0.socket?.close()
+             $0.socket = nil
+-            $0.lastJoinResponse = nil
++            // `lastJoinResponse` stays: it has the times of the ping, and a resumed connection
++            // is not told them again.
+             $0.isAwaitingConnectResponse = true
+         }
+ 
 diff --git a/Sources/LiveKit/Core/Transport.swift b/Sources/LiveKit/Core/Transport.swift
 index e9c6b0d..5929d58 100644
 --- a/Sources/LiveKit/Core/Transport.swift

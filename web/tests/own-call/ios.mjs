@@ -477,6 +477,51 @@ try {
       line.slow(0);
       await out();
     }
+    // LiveKit's client must notice both by itself. Sound and pictures go another way, and would
+    // not show it.
+    const comesBack = (after) =>
+      eventually(
+        () => line.seen.find(({ at, what }) => at > after && /^(joins|resumes)$/.test(what))?.at,
+        { timeout: 60_000 * SLOW, interval: 50 }
+      ).catch(() => Infinity);
+    for (const way of ['torn again while it resumes', 'dead after it resumed']) {
+      line.slow(300);
+      line.seen.length = 0;
+      await inTwo();
+      line.tear(true);
+      const mended = line.tear(false);
+      await eventually(
+        () => line.seen.some(({ at, what }) => at > mended && what === '> offer'),
+        PATIENCE
+      );
+      let from;
+      if (way.startsWith('torn')) {
+        line.tear(true);
+        from = line.tear(false);
+      } else {
+        await pause(5_000 * SLOW);
+        from = line.die();
+      }
+      const back = (await comesBack(from)) - from;
+      await pause(5_000 * SLOW);
+      // And it can be told things again.
+      const at = Date.now();
+      await press('Mute Microphone');
+      const told = await eventually(
+        () => line.seen.some((one) => one.at > at && one.what === '> mute'),
+        PATIENCE
+      ).catch(() => false);
+      note(`line ${way}`, back < 40_000 * SLOW && told, {
+        back,
+        told,
+        line: line.seen
+          .filter(({ what }) => !/trickle/.test(what))
+          .map((one) => `${one.at - from} ${one.line} ${one.what}`),
+      });
+      await press('Unmute Microphone');
+      line.slow(0);
+      await out();
+    }
     line.close();
   }
   if (cases.includes('secret')) {

@@ -1,5 +1,5 @@
 /// What a call makes of a line to its media server that is torn. It outlives
-/// each connection. The same rules as on Android.
+/// each connection.
 struct Torn {
     private var times = 0
 
