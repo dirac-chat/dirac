@@ -3,8 +3,9 @@
 // what is around it; the others then come in around it, and it keeps its
 // place on the screen. If the homeserver does not answer, the message stays,
 // and the rest is asked for again. After an update's reload the message that was
-// being read comes back alone in the same way: it goes to the place it had once
-// the others are there, but stays where it is if the user has scrolled meanwhile.
+// being read comes back alone in the same way: at once in the place it had, where
+// it stays as the others come. One the user has scrolled while it was alone, as
+// one taller than the view can be, stays where they left it.
 import assert from 'node:assert/strict';
 import { faultProxy } from './support/faultProxy.mjs';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
@@ -24,7 +25,11 @@ const SLOW_MS = 12_000;
 /** Far less than that. */
 const SOON = { timeout: 8_000 };
 const CONTEXT = '/context/';
+/** A message is in its place within this many pixels. */
+const NEAR = 4;
 const MESSAGES = 160;
+/** One message much taller than the view. */
+const TALL = 90;
 try {
   const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   await context.route('**/config.json', (route) =>
@@ -42,7 +47,8 @@ try {
   const room = await outside.createRoom({ name: title, preset: 'private_chat' });
   const sent = [];
   for (let n = 0; n < MESSAGES; n += 1) {
-    sent.push(await outside.send(room, `Page ${n} of the archive`));
+    const lines = Array.from({ length: n === TALL ? 60 : 0 }, (_, line) => `Line ${line}`);
+    sent.push(await outside.send(room, [`Page ${n} of the archive`, ...lines].join('\n')));
   }
 
   const page = await context.newPage();
@@ -53,7 +59,7 @@ try {
   const row = (n) =>
     page
       .locator('[data-message-id]')
-      .getByText(`Page ${n} of the archive`, { exact: true })
+      .getByText(new RegExp(`^Page ${n} of the archive`))
       .first();
   const entry = page.locator(`[data-room-id="${room}"]:not([data-testid])`).getByText(title);
   await entry.click(patience);
@@ -76,27 +82,35 @@ try {
     await page.reload();
     await entry.waitFor(patience);
   };
-  /** Watches in every frame that the message is there, and where. */
-  const watch = (n) =>
-    page.evaluate((text) => {
-      const view = /** @type {any} */ (window);
-      view.diracSeen = { gone: 0, tops: [] };
-      const look = () => {
-        const shown = Array.from(document.querySelectorAll('[data-message-id]')).find((each) =>
-          each.textContent.includes(text)
-        );
-        if (!shown) view.diracSeen.gone += 1;
-        else view.diracSeen.tops.push(Math.round(shown.getBoundingClientRect().top));
-        view.diracWatch = requestAnimationFrame(look);
-      };
-      look();
-    }, `Page ${n} of the archive`);
+  /**
+   * Watches in every frame that the message is there, and where: by its lower
+   * edge, as its words are, or by its upper one. Alone it has its sender's name
+   * above the words, which the message before it takes over.
+   */
+  const watch = (n, edge = 'bottom') =>
+    page.evaluate(
+      ([text, side]) => {
+        const view = /** @type {any} */ (window);
+        view.diracSeen = { gone: 0, places: [] };
+        const look = () => {
+          const shown = Array.from(document.querySelectorAll('[data-message-id]')).find((each) =>
+            each.textContent.includes(text)
+          );
+          if (!shown) view.diracSeen.gone += 1;
+          else view.diracSeen.places.push(Math.round(shown.getBoundingClientRect()[side]));
+          view.diracWatch = requestAnimationFrame(look);
+        };
+        look();
+      },
+      [`Page ${n} of the archive`, edge]
+    );
   const seen = () =>
     page.evaluate(() => {
       const view = /** @type {any} */ (window);
       cancelAnimationFrame(view.diracWatch);
-      const { gone, tops } = view.diracSeen;
-      return { gone, first: tops[0], last: tops.at(-1), height: window.innerHeight };
+      const { gone, places } = view.diracSeen;
+      const moved = Math.max(...places) - Math.min(...places);
+      return { gone, moved, last: places.at(-1), height: window.innerHeight };
     });
   const asked = () =>
     proxy.log.filter(({ method, path }) => method === 'GET' && path.includes(CONTEXT)).length;
@@ -113,8 +127,9 @@ try {
   await row(39).waitFor({ timeout: SLOW_MS + 20_000 });
   await row(41).waitFor(SOON);
   await page.waitForTimeout(1_500);
-  const { gone, last, height } = await seen();
+  const { gone, moved, last, height } = await seen();
   assert.equal(gone, 0, 'the message stays in every frame');
+  assert.ok(moved <= NEAR, `it stands still in every frame: moved by ${moved}`);
   assert.ok(last > 0 && last < height, `it is on the screen: at ${last} of ${height}`);
   const numbers = await page.locator('[data-message-id]').allInnerTexts();
   const order = numbers
@@ -177,19 +192,34 @@ try {
   const PLACE = 60;
 
   await reloadReading(50, PLACE);
-  assert.ok((await topOf(50)) > PLACE + 100, 'alone it is at the foot of the view');
+  const alone = await topOf(50);
+  assert.ok(Math.abs(alone - PLACE) <= NEAR, `alone it is where it was being read: at ${alone}`);
+  await watch(50, 'top');
   await othersCame(50);
+  const read = await seen();
+  assert.equal(read.gone, 0, 'the message being read stays in every frame');
+  assert.ok(read.moved <= NEAR, `it stands still as the others come: moved by ${read.moved}`);
   const back = await topOf(50);
-  assert.ok(Math.abs(back - PLACE) <= 4, `it is where it was being read: at ${back}`);
-  console.log('After an update the message being read goes to its place with the others.');
+  assert.ok(Math.abs(back - PLACE) <= NEAR, `it is where it was being read: at ${back}`);
+  console.log('After an update the message being read is in its place at once, and stays there.');
 
-  await reloadReading(90, PLACE);
+  await reloadReading(TALL, PLACE);
   await page.getByTestId('timeline').hover();
-  await page.mouse.wheel(0, 40);
+  await page.mouse.wheel(0, 200);
+  await page.waitForTimeout(1_000);
+  const scrolled = await topOf(TALL);
+  assert.ok(scrolled < PLACE - 100, `the user scrolls it while it is alone: to ${scrolled}`);
   assert.equal(await page.locator('[data-message-id]').count(), 1, 'the others are still to come');
-  await othersCame(90);
-  const left = await topOf(90);
-  assert.ok(left > PLACE + 100, `it is not taken from under the user: at ${left}`);
+  await watch(TALL, 'top');
+  await row(TALL + 1).waitFor({ timeout: SLOW_MS + 20_000 });
+  await page.waitForTimeout(1_500);
+  const taken = await seen();
+  assert.ok(taken.moved <= NEAR, `it is not taken from under the user: by ${taken.moved}`);
+  const left = await topOf(TALL);
+  assert.ok(Math.abs(left - scrolled) <= NEAR, `it is where the user left it: at ${left}`);
+  // Those before it are drawn once the view comes near them.
+  await page.mouse.wheel(0, -400);
+  await row(TALL - 1).waitFor(patience);
   console.log('Once the user has scrolled, the message stays where it is as the others come.');
 } finally {
   await browser.close();
