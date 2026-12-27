@@ -20,6 +20,15 @@ import { showStartWaitNotice } from './startWaitNotice';
 const waited = showStartWaitNotice();
 
 /**
+ * Whether the user goes elsewhere: Firefox and Safari then end what the page
+ * still loads, which is no loss, and a load now would pull them back.
+ */
+let leaving = false;
+window.addEventListener('beforeunload', () => {
+  leaving = true;
+});
+
+/**
  * In the app, what the page kept across a restart it asked for
  * (`carryOverAndRestart`) goes where the reload's carry is read
  * (`restoreCarriedOver`). Waits a moment at most.
@@ -62,7 +71,10 @@ const QUESTION_WAITS_MS = 1_500;
     // again, a new deployment replaced it while the page loaded, or the
     // network went meanwhile. A load of the page gets the current one, and
     // some more with pauses follow where that fails too.
+    if (leaving) return;
     const pause = nextReload();
     if (pause === undefined) throw error;
-    setTimeout(() => window.location.reload(), pause);
+    setTimeout(() => {
+      if (!leaving) window.location.reload();
+    }, pause);
   });
