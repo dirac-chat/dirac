@@ -37,13 +37,21 @@ export function RoomTimelinePlaceholder() {
 }
 
 type HandoffProps = {
+  /**
+   * Whether the successor takes over by itself, in the same place: the copy
+   * stays until it has its messages. Where the user went somewhere else, what
+   * is still loading there shows after a moment.
+   */
+  stays: boolean;
   children: (hold: (scroll: HTMLElement) => void, ready: () => void) => ReactNode;
 };
 
 /** A short-lived, inert copy of the outgoing viewport while its successor opens. */
-export function RoomTimelineHandoff({ children }: HandoffProps) {
+export function RoomTimelineHandoff({ stays, children }: HandoffProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const timeoutRef = useRef<number>(undefined);
+  const staysRef = useRef(stays);
+  staysRef.current = stays;
   const pendingRef = useRef<{ scroll: HTMLElement; top: number }>(undefined);
 
   const clear = useCallback(() => {
@@ -52,6 +60,12 @@ export function RoomTimelineHandoff({ children }: HandoffProps) {
     overlayRef.current?.replaceChildren();
   }, []);
   useLayoutEffect(() => clear, [clear]);
+  // One left while the copy still stood for its messages.
+  useLayoutEffect(() => {
+    if (stays || !overlayRef.current?.childElementCount) return;
+    window.clearTimeout(timeoutRef.current);
+    timeoutRef.current = window.setTimeout(clear, HOLD_MS);
+  }, [stays, clear]);
 
   const hold = useCallback(
     (scroll: HTMLElement) => {
@@ -81,7 +95,7 @@ export function RoomTimelineHandoff({ children }: HandoffProps) {
         });
         overlay.append(copy);
         copy.scrollTop = pending.top;
-        timeoutRef.current = window.setTimeout(clear, HOLD_MS);
+        if (!staysRef.current) timeoutRef.current = window.setTimeout(clear, HOLD_MS);
       });
     },
     [clear]

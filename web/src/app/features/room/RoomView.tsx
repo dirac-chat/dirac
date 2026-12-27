@@ -414,7 +414,7 @@ export function RoomView({
             />
           )}
           <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-            <RoomTimelineHandoff>
+            <RoomTimelineHandoff stays={!!liveHandoff}>
               {(hold, ready) =>
                 details ? (
                   <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>

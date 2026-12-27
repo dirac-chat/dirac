@@ -2430,9 +2430,13 @@ export class World {
     this.lateRows.set(roomId, ms);
   }
 
-  /** Timelines opened from now on have their messages only once `releaseTimelines` is called. */
-  holdTimelines() {
-    this.heldTimelines = [];
+  /**
+   * Timelines opened from now on have their messages only once `releaseTimelines`
+   * is called: with `again`, also those that were open before.
+   */
+  holdTimelines(again = false) {
+    this.heldTimelines = again ? [...this.timelines] : [];
+    this.heldTimelines.forEach(({ fixture }) => fixture.wait());
   }
 
   releaseTimelines() {

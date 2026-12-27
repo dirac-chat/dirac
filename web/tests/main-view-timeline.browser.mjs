@@ -408,7 +408,7 @@ await mainViewSuite((check) => {
         sender: '@ada:example.org',
         text: `Late note ${index + 1}`,
       }));
-    const openNearNewest = async (view, notes, number) => {
+    const openLinked = async (view, notes, number) => {
       await view.row('Trail Notes').waitFor();
       await view.world('history', TRAIL, notes, 1);
       await view.world('hold', 'timeline.paginate');
@@ -420,7 +420,16 @@ await mainViewSuite((check) => {
       await view.sees(view.message(`Late note ${number}`), 'the linked message');
       await view.world('bringAround', TRAIL);
       await view.world('release', 'timeline.paginate');
+    };
+    const openNearNewest = async (view, notes, number) => {
+      await openLinked(view, notes, number);
       await view.sees(view.message(`Late note ${notes.length}`), 'the newest message');
+    };
+    /** The live timeline is not kept any more once nothing has used it for 3 s. */
+    const openAwayFromNewest = async (view) => {
+      await openLinked(view, late(60), 40);
+      await view.sees(view.message('Late note 45'), 'a message below the linked one');
+      await view.page.waitForTimeout(3_500);
     };
     const isLive = (view) => view.timeline.evaluate((el) => el.hasAttribute('data-timeline-live'));
     const fresh = { id: '$fresh', sender: '@bram:example.org', text: 'Fresh' };
@@ -474,6 +483,71 @@ await mainViewSuite((check) => {
         await view.world('push', TRAIL, ...late(4).map((note) => ({ ...note, id: `${note.id}b` })));
         await view.sees(view.message('Late note 4').last(), 'the messages that arrive');
         await view.button('Jump to Latest').waitFor({ state: 'detached' });
+      }
+    );
+
+    check(
+      `messages stay in view until the live timeline that takes over has its own${on}`,
+      { screen },
+      async (view) => {
+        await openAwayFromNewest(view);
+        // As on a slow phone: the live timeline is open, and its messages come late.
+        await view.world('holdTimelines', true);
+        await view.page.evaluate(() => {
+          const scope = /** @type {any} */ (window);
+          scope.least = Infinity;
+          const look = () => {
+            const area = document.querySelector('[data-testid="timeline-handoff"]')?.parentElement;
+            const view = area?.getBoundingClientRect();
+            const walker = area && document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
+            let shown = 0;
+            while (view && walker?.nextNode()) {
+              if (/^Late note \d+$/.test(walker.currentNode.nodeValue ?? '')) {
+                const words = document.createRange();
+                words.selectNode(walker.currentNode);
+                const box = words.getBoundingClientRect();
+                if (box.height && box.bottom > view.top && box.top < view.bottom) shown += 1;
+              }
+            }
+            scope.least = Math.min(scope.least, shown);
+            requestAnimationFrame(look);
+          };
+          look();
+        });
+        await eventually(async () => {
+          await view.wheel(600);
+          return isLive(view);
+        }, true);
+        await view.page.waitForTimeout(1_000);
+        await view.world('releaseTimelines');
+        await view.sees(view.message('Late note 60'), 'the newest message');
+        await view.page
+          .getByTestId('timeline-handoff')
+          .locator(':scope > *')
+          .waitFor({ state: 'detached' });
+        assert.ok((await view.page.evaluate(() => /** @type {any} */ (window).least)) > 5);
+      }
+    );
+
+    check(
+      `messages that stay for the live timeline go with their room${on}`,
+      { screen },
+      async (view) => {
+        await openAwayFromNewest(view);
+        await view.world('holdTimelines', true);
+        await eventually(async () => {
+          await view.wheel(600);
+          return isLive(view);
+        }, true);
+        const copy = view.page.getByTestId('timeline-handoff').locator(':scope > *');
+        await copy.waitFor({ state: 'attached' });
+        await view.page.evaluate((hash) => {
+          window.location.hash = hash;
+        }, `/home/${HARBOR}/`);
+        await eventually(() => view.title.innerText(), 'Harbor Plans');
+        await copy.waitFor({ state: 'detached' });
+        await view.world('releaseTimelines');
+        await view.sees(view.message('See you at the pier'), 'the newest message there');
       }
     );
 
