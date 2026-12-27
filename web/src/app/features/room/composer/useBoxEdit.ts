@@ -84,7 +84,7 @@ export const useBoxEdit = ({
     [edit, callOff]
   );
 
-  // The text stays what is saved, while the box keeps the focus and so a phone its keyboard.
+  // The text stays what is saved, whatever would write into it.
   const isSaving = step !== undefined;
   useLayoutEffect(() => (isSaving ? lockEditor(editor) : undefined), [isSaving, editor]);
 

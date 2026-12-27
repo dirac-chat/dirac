@@ -10,7 +10,6 @@ const LOOK = {
   variant: 'SurfaceVariant',
   size: '300',
   radii: '300',
-  onMouseDown: keepFocus,
 } as const;
 
 type BoxButtonsProps = {
@@ -44,15 +43,24 @@ export function BoxButtons({
 }: BoxButtonsProps) {
   const isEmoji = isNarrow ? tab !== undefined : tab === EmojiBoardTab.Emoji;
   const isSticker = tab === EmojiBoardTab.Sticker;
+  // As the board opens the keyboard goes; what has the focus while it is there keeps it.
+  const holdFocus = tab === undefined ? undefined : keepFocus;
   return (
     <>
       {onPoll && (
-        <IconButton {...LOOK} onClick={onPoll} disabled={isEditing} aria-label="Poll">
+        <IconButton
+          {...LOOK}
+          onMouseDown={keepFocus}
+          onClick={onPoll}
+          disabled={isEditing}
+          aria-label="Poll"
+        >
           <Icon src={Icons.OrderList} />
         </IconButton>
       )}
       <IconButton
         {...LOOK}
+        onMouseDown={keepFocus}
         onClick={onFormatting}
         aria-label="Formatting"
         aria-expanded={isFormatting}
@@ -62,6 +70,7 @@ export function BoxButtons({
       {!isNarrow && (
         <IconButton
           {...LOOK}
+          onMouseDown={holdFocus}
           onClick={() => onBoard(EmojiBoardTab.Sticker, isSticker)}
           aria-label="Stickers"
           aria-pressed={isSticker}
@@ -72,6 +81,7 @@ export function BoxButtons({
       <IconButton
         {...LOOK}
         ref={emojiRef}
+        onMouseDown={holdFocus}
         onClick={() => onBoard(EmojiBoardTab.Emoji, isEmoji)}
         aria-label="Emoji"
         aria-pressed={isEmoji}
@@ -80,6 +90,7 @@ export function BoxButtons({
       </IconButton>
       <IconButton
         {...LOOK}
+        onMouseDown={keepFocus}
         // Switched off for good, it would let the phone's keyboard go.
         onClick={canSend ? onSend : undefined}
         aria-label="Send"

@@ -97,6 +97,31 @@ composerSuite((check) => {
     await composer.sent([ATTIC, 'a.txt'], [ATTIC, 'b.txt']);
   });
 
+  check('a file whose reading never ends can be taken off', {}, async (composer, view) => {
+    const { page } = composer;
+    await composer.open('Attic');
+    await composer.write('Without it');
+    await composer.holdReading();
+    await composer.attach(words('a.txt'));
+    // It shows that the message waits for it.
+    await composer.has('a.txt');
+    assert.equal(await composer.card('a.txt').getAttribute('aria-busy'), 'true');
+    await composer.send();
+    await page.waitForTimeout(200);
+    assert.deepEqual(await composer.went(), []);
+    await view.button('Cancel Upload').click();
+    await composer.board.waitFor({ state: 'detached' });
+    // The message is another one now: it goes when it is sent again.
+    await page.waitForTimeout(200);
+    await composer.holds('Without it');
+    assert.deepEqual(await composer.went(), []);
+    await composer.send();
+    await composer.sent([ATTIC, 'Without it']);
+    await composer.letRead();
+    await page.waitForTimeout(400);
+    assert.equal(await composer.board.count(), 0);
+  });
+
   check('and after several files as a message of their own', {}, async (composer) => {
     await composer.open('Attic');
     await composer.attach(words('a.txt'), words('b.txt'));

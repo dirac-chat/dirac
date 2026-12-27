@@ -80,7 +80,7 @@ type RoomInputProps = {
   showHidden: boolean;
   /** Whether the account may write here. Otherwise the box takes drafts only. */
   canSend: boolean;
-  /** The message that is being edited in the box. */
+  /** The message that is being edited: in the box where one touches the device, else in its row. */
   editItem?: EventItem;
   /** The timeline it was picked from, and whether that shows hidden events. */
   editFocus?: Focus;
@@ -111,7 +111,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       direct,
       showHidden,
       canSend,
-      editItem,
+      editItem: givenEdit,
       editFocus = LIVE,
       editShowHidden = showHidden,
       editScope,
@@ -137,7 +137,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const limit = useMediaConfig()['m.upload.size'];
     const isPhone = useScreenSizeContext() === ScreenSize.Mobile;
     const isTouch = mobileOrTablet();
-    // The people who wrote last are known by the first `@`.
+    const editItem = isTouch ? givenEdit : undefined;
+    // The people here, and who wrote last, are known by the first `@`.
+    useRetainStream('members', { roomId }, account);
     useRetainStream('mentionRecency', { roomId }, account);
 
     const writing = useWriting(roomId, canSend);
@@ -218,13 +220,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const tellTyping = useTypingNotice(roomId);
 
     // What was written elsewhere, or is over, is not being written any more.
-    const writtenAt = JSON.stringify([draftId, editItem?.id]);
-    const toldAt = useRef(writtenAt);
+    const writtenAt = useRef({ draftId, isEditing });
     useEffect(() => {
-      if (activity && toldAt.current === writtenAt) return;
-      toldAt.current = writtenAt;
-      tellTyping(false);
-    }, [activity, writtenAt, tellTyping]);
+      const last = writtenAt.current;
+      writtenAt.current = { draftId, isEditing };
+      const isOver = last.isEditing && !isEditing;
+      if (!activity || isOver || last.draftId !== draftId) tellTyping(false);
+    }, [activity, draftId, isEditing, tellTyping]);
 
     const follow = (isWritten: boolean) => {
       const byPerson = words.changed() || isWritten;
@@ -402,6 +404,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           editor={editor}
           initialValue={words.initial}
           placeholder={writing === 'drafts' ? 'Write a draft...' : 'Send a message...'}
+          readOnly={edit.isSaving}
           focusOnInlineVoidTap={!board.isOpenInline}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}

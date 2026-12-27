@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useSetAtom, useStore } from 'jotai';
 import type { Descendant, Editor } from 'slate';
 import { isBoxEmpty, resetEditor } from '../../../components/editor';
@@ -54,6 +61,9 @@ export const useBoxWords = ({ editor, draftId, editId, editText }: BoxWordsOptio
   useLayoutEffect(() => {
     latest.current = editText;
   });
+  // The timeline beside the box asks as it is shown whether something was
+  // written since: before the words are looked at below.
+  useInsertionEffect(() => messageBoxOpened(editor), [editor]);
 
   const fill = useCallback(
     (text: Descendant[]) => {
@@ -63,10 +73,11 @@ export const useBoxWords = ({ editor, draftId, editId, editText }: BoxWordsOptio
     [editor]
   );
 
-  const writeDown = useCallback(
-    () => keepLiveMsgDraft(draftId, wordsIn(editor)),
-    [draftId, editor]
-  );
+  // Without words there is nothing of this box there: what is belongs to another tab.
+  const writeDown = useCallback(() => {
+    const text = wordsIn(editor);
+    if (text.length > 0) keepLiveMsgDraft(draftId, text);
+  }, [draftId, editor]);
 
   useLayoutEffect(() => {
     if (editId !== undefined) {

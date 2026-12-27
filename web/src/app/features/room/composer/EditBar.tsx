@@ -13,10 +13,12 @@ type EditBarProps = {
 export function EditBar({ isSaving, canCancel, onCancel }: EditBarProps) {
   return (
     <BoxBar label="Cancel editing" onCancel={onCancel} isFixed={!canCancel}>
-      <Icon src={Icons.Pencil} size="100" />
-      <Text size="T300" truncate>
-        {isSaving ? 'Saving edit…' : 'Editing Message'}
-      </Text>
+      <div className={css.BarWords}>
+        <Icon src={Icons.Pencil} size="50" />
+        <Text size="T300" truncate>
+          {isSaving ? 'Saving edit…' : 'Editing Message'}
+        </Text>
+      </div>
     </BoxBar>
   );
 }
@@ -24,9 +26,9 @@ export function EditBar({ isSaving, canCancel, onCancel }: EditBarProps) {
 /** Says that an edit was left open here, and goes on with it. */
 export function EditWaits({ onContinue }: { onContinue?: () => void }) {
   return (
-    <div className={css.Bar} data-testid="edit-waits">
-      <Icon src={Icons.Pencil} size="100" />
-      <Text className={css.BarWords} size="T300" truncate>
+    <div className={`${css.Bar} ${css.WaitsBar}`} data-testid="edit-waits">
+      <Icon src={Icons.Pencil} size="50" />
+      <Text size="T300" truncate>
         Unsaved changes
       </Text>
       <Chip
@@ -38,7 +40,7 @@ export function EditWaits({ onContinue }: { onContinue?: () => void }) {
         onMouseDown={(evt) => evt.preventDefault()}
         onClick={onContinue}
       >
-        <Text size="T200">Resume editing</Text>
+        <Text size="B300">Resume editing</Text>
       </Chip>
     </div>
   );

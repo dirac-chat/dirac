@@ -48,9 +48,19 @@ export const Cards = style([
 
 export const Foot = style({
   gap: config.space.S100,
-  padding: `0 ${config.space.S200}`,
+  padding: `0 ${config.space.S200} 0 0`,
 });
-export const FootToggle = style({ flexGrow: 1 });
+/** As high as the foot, so that it is easily met. */
+export const FootToggle = style({
+  display: 'flex',
+  alignItems: 'center',
+  gap: config.space.S100,
+  flexGrow: 1,
+  height: '100%',
+  marginInlineEnd: config.space.S100,
+  padding: `0 ${config.space.S200}`,
+  cursor: 'pointer',
+});
 
 export const Card = style([
   DefaultReset,
@@ -151,6 +161,7 @@ export const Line = style([
   { display: 'flex', alignItems: 'center', gap: config.space.S200 },
 ]);
 export const TooLarge = style({
+  gap: config.space.S300,
   padding: `0 ${config.space.S100}`,
   color: color.Critical.Main,
 });

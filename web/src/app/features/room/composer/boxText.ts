@@ -15,7 +15,10 @@ export const sameText = (one: Descendant[], other: Descendant[]): boolean =>
 
 /** Has the message box hold this and nothing else, with the caret at its end and nothing to undo. */
 export const fillBox = (editor: Editor, text: Descendant[]): void => {
-  if (!sameText(editor.children, text)) {
+  if (sameText(editor.children, text)) {
+    // One of an older version may hold what does not belong together any more.
+    Editor.normalize(editor, { force: true });
+  } else {
     resetEditor(editor);
     if (text.length > 0) {
       Editor.withoutNormalizing(editor, () => {

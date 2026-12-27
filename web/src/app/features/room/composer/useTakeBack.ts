@@ -45,6 +45,13 @@ export const replyLeft = ({
   return text?.replyTo ? { eventId: text.replyTo, body: '', threadRoot: threadId } : undefined;
 };
 
+/**
+ * The thread an entry goes back to. One that was written in the room as a
+ * reply into a thread has opened that, and what follows it is written there.
+ */
+export const threadOf = ({ threadId, draftThreadId }: MediaOutboxEntry): string | undefined =>
+  threadId ?? draftThreadId ?? undefined;
+
 type RawEvent = { type?: unknown; sender?: unknown; content?: Record<string, unknown> };
 
 /** Gives a message that was canceled back to the place it was written in. */
@@ -62,12 +69,8 @@ export const useTakeBack = (
     ignored.current = ignoredUsers;
   });
 
-  /** The place an entry was written in, or, where that is not known, the one it goes to. */
   const draftOf = useCallback(
-    ({ draftThreadId, threadId }: MediaOutboxEntry): string => {
-      const writtenAt = draftThreadId === undefined ? threadId : draftThreadId ?? undefined;
-      return draftKey(account, roomId, writtenAt, signIn);
-    },
+    (entry: MediaOutboxEntry): string => draftKey(account, roomId, threadOf(entry), signIn),
     [account, roomId, signIn]
   );
 

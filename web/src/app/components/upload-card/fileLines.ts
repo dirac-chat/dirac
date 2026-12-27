@@ -5,8 +5,7 @@ type SayBytes = (size: number) => string;
 
 /** What compressing did to a file, and what the button beside it does. */
 export type CompressionLine = {
-  /** Absent where there is only the original. */
-  action?: string;
+  action: string;
   words: string;
 };
 
@@ -44,8 +43,10 @@ const compressionLine = (item: TUploadItem, say: SayBytes): CompressionLine | un
     if (variant === 'compressed') {
       return { action: 'Send as file', words: `Converted HEIC → JPEG · ${before} → ${after}` };
     }
+    // One that could not be converted is a file like any other.
+    if (!undoable || !compressedBlob) return undefined;
     return {
-      action: undoable && compressedBlob ? 'Convert to JPEG' : undefined,
+      action: 'Convert to JPEG',
       words: `Original HEIC · ${before} · sends as file`,
     };
   }

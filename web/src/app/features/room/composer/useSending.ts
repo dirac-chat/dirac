@@ -203,7 +203,6 @@ export const useSending = (options: SendingOptions) => {
         sendFiles(items, threadId, content ? undefined : reply);
         if (content) sendText({ content, fragment }, reply, false);
       }
-      latest.current?.onSent?.(threadId);
     } else if (content) sendText({ content, fragment }, reply, true);
 
     if (content || items.length > 0) {
@@ -211,6 +210,8 @@ export const useSending = (options: SendingOptions) => {
       store.set(replyAtom, undefined);
     }
     onEmptied();
+    // Only now: it may lead to another place at once, to which nothing of this may come.
+    if (items.length > 0) latest.current?.onSent?.(threadFor(reply));
     if (command === Command.Poll) onPoll(plain.replace(/\s+/g, ' '));
     else if (command !== undefined && !isMessage) run(command, plain, fragment);
   }, [

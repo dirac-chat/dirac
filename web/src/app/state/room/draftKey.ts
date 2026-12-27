@@ -25,7 +25,7 @@ const isTextOrNull = (value: unknown): value is string | null =>
   value === null || typeof value === 'string';
 
 /** A text as JSON, which may have spaces and brackets of its own, and a list. */
-const NAME = /^("(?:[^"\\]|\\.)*") (\[.*\])$/s;
+const NAME = /^("(?:[^"\\]|\\.)*") (\[.*\])$/;
 
 /** The place of a name; undefined for what is no such name. */
 export const draftPlaceOf = (key: string): DraftPlace | undefined => {

@@ -1,7 +1,6 @@
 import React, { KeyboardEvent, ReactNode, RefObject, useLayoutEffect, useRef } from 'react';
 import { Chip, Icon, IconButton, Icons, Spinner, Text } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
-import { GripIcon } from '../../features/space-rooms/BrowseRoomsIcon';
 import type { FileBeingRead, TUploadItem } from '../../state/room/roomInputDrafts';
 import { bytesToSize, getFileTypeIcon } from '../../utils/common';
 import { getFileName } from '../../utils/fileName';
@@ -72,6 +71,19 @@ type Moves = {
   handleRef: RefObject<HTMLDivElement | null>;
 };
 
+/** Six square dots, by which a card is taken hold of. */
+function GripIcon() {
+  return (
+    <>
+      {[3, 10, 17].flatMap((y) =>
+        [7, 13].map((x) => (
+          <rect key={`${x} ${y}`} x={x} y={y} width={4} height={4} fill="currentColor" />
+        ))
+      )}
+    </>
+  );
+}
+
 /** The three ways to move a file: a button for each direction, and a handle. */
 function MoveButtons({ index, count, onMove, handleRef }: Moves) {
   const upRef = useRef<HTMLButtonElement>(null);
@@ -111,6 +123,7 @@ function MoveButtons({ index, count, onMove, handleRef }: Moves) {
         onClick={() => move(-1)}
         disabled={isFirst}
         aria-label="Move up"
+        title="Move up"
       >
         <Icon src={Icons.ChevronTop} size="200" />
       </IconButton>
@@ -120,6 +133,7 @@ function MoveButtons({ index, count, onMove, handleRef }: Moves) {
         onClick={() => move(1)}
         disabled={isLast}
         aria-label="Move down"
+        title="Move down"
       >
         <Icon src={Icons.ChevronBottom} size="200" />
       </IconButton>
@@ -162,11 +176,9 @@ function CardLines({ lines, onTurnCompression, onCompress }: LinesProps) {
       )}
       {compression && (
         <div className={css.Line}>
-          {compression.action && (
-            <Chip type="button" variant="Secondary" radii="Pill" onClick={onTurnCompression}>
-              <Text size="B300">{compression.action}</Text>
-            </Chip>
-          )}
+          <Chip type="button" variant="Secondary" radii="Pill" onClick={onTurnCompression}>
+            <Text size="B300">{compression.action}</Text>
+          </Chip>
           <Text size="T200" priority="300">
             {compression.words}
           </Text>

@@ -49,7 +49,10 @@ export const useBoxKeys = ({
   return useCallback(
     (evt: KeyboardEvent) => {
       if (evt.key === 'Escape') {
-        if (escapeTaken(evt.nativeEvent)) return;
+        if (escapeTaken(evt.nativeEvent)) {
+          evt.preventDefault();
+          return;
+        }
         // Held, it does no more than the first press did.
         if (!evt.repeat && !stepBack(evt)) return;
         takeEscape(evt.nativeEvent);

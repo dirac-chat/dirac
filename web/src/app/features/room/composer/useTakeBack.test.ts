@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { MediaOutboxEntry } from '../../../state/outbox';
 import type { TUploadItem } from '../../../state/room/roomInputDrafts';
 import { line } from '../../../../../tests/support/slateEditor';
-import { filesLeft, replyLeft, writtenIn } from './useTakeBack';
+import { filesLeft, replyLeft, threadOf, writtenIn } from './useTakeBack';
 
 const item = (name: string): TUploadItem => {
   const file = new File([name], name);
@@ -53,4 +53,13 @@ test('the reply comes back unless a file took it along', () => {
     body: '',
     threadRoot: '$root',
   });
+});
+
+test('a message goes back to where the person is after it', () => {
+  assert.equal(threadOf(entry({ draftThreadId: null })), undefined);
+  assert.equal(threadOf(entry({ draftThreadId: '$root', threadId: '$root' })), '$root');
+  // A reply into a thread opens it.
+  assert.equal(threadOf(entry({ draftThreadId: null, threadId: '$root' })), '$root');
+  // An older version did not write down where it was written.
+  assert.equal(threadOf(entry({ threadId: '$root' })), '$root');
 });

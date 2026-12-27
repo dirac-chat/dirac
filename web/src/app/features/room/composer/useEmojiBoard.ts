@@ -94,12 +94,13 @@ export const useEmojiBoard = ({
       if (!isOpen) {
         window.clearTimeout(closing.current);
         closing.current = undefined;
-        if (isInline) (document.activeElement as HTMLElement | null)?.blur();
+        // Where a pressed button does not take the focus, the text still has it.
+        if (isInline && ReactEditor.isFocused(editor)) ReactEditor.blur(editor);
         else setAnchor(buttonRef.current?.getBoundingClientRect());
       }
       setTab(on);
     },
-    [isOpen, close, isInline, buttonRef]
+    [isOpen, close, isInline, buttonRef, editor]
   );
 
   useModalHistoryClose('room-input-emoji', shut, isOpenInline);
