@@ -226,8 +226,11 @@ composerSuite((check) => {
       const reply = view.timeline.getByRole('button', { name: 'Reply', exact: true });
       await reply.last().click();
       await view.button('Cancel reply').waitFor();
-      const spoiler = around(view).locator('[data-mx-spoiler], [aria-pressed="true"]').first();
-      await spoiler.waitFor();
+      // Its place is told of, and what is in it cannot be read.
+      await around(view).getByRole('img', { name: 'Spoiler', exact: true }).waitFor();
+      const shown = await around(view).innerText();
+      assert.match(shown, /It ends/);
+      assert.doesNotMatch(shown, /well/);
     }
   );
 
