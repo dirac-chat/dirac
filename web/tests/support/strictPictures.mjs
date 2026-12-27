@@ -51,9 +51,17 @@ export const openWorld = async (
   );
   const query = new URLSearchParams({ with: vary.join(','), settings: JSON.stringify(settings) });
   await page.goto(`${base}/tests/app-screens.html?${query}#${path}`);
-  const app = new App(page);
-  // A screen that never comes to rest (a spinner) is as good as it gets.
-  await app.still().catch(() => undefined);
+  // A busy machine takes its time, and only the pictures matter here.
+  const app = new App(page, 20_000);
+  const comeToRest = app.still.bind(app);
+  app.still = (options) =>
+    comeToRest(options).catch(async (error) => {
+      // A spinner never does, and WebKit does not tell of every database
+      // transaction that ended: then what it asks for has a second to come.
+      if (!/never came to rest/.test(error.message)) throw error;
+      await page.waitForTimeout(1000);
+    });
+  await app.still();
   return {
     app,
     page,
