@@ -61,6 +61,7 @@ export const slowLine = async ({ port, to, ms }) => {
   /** What passed, as it was sent: `{ at, line, what }`, `line` being the how manieth connection. */
   const seen = [];
   let torn = false;
+  let dead = false;
   let slow = ms;
   let count = 0;
   const server = createServer((client) => {
@@ -84,7 +85,7 @@ export const slowLine = async ({ port, to, ms }) => {
     };
     open.add(end);
     const passes = (into, late) => (bytes) => {
-      setTimeout(() => alive && into.writable && into.write(bytes), late());
+      setTimeout(() => alive && !dead && into.writable && into.write(bytes), late());
     };
     const since = Date.now();
     // The first of it waits for the round trip in which a connection is made.
@@ -156,8 +157,13 @@ export const slowLine = async ({ port, to, ms }) => {
     /** Tears all there is, and lets nothing new through until it is mended. */
     tear: (on) => {
       torn = on;
+      dead = false;
       if (on) [...open].forEach((end) => end());
       return Date.now();
+    },
+    /** Lets nothing arrive any more, and nobody notices, until it is torn. */
+    die: () => {
+      dead = true;
     },
     slow: (late) => {
       slow = late;

@@ -448,22 +448,35 @@ try {
       }
     }
     // What is turned on while the line is away gets out once it is back.
-    line.slow(300);
-    await inTwo();
-    await press('Mute Microphone');
-    await press('Turn Off Camera');
-    await pause(REST);
-    line.tear(true);
-    await pause(1_000);
-    await press('Turn On Camera');
-    await press('Unmute Microphone');
-    await pause(2_000);
-    const backAt = line.tear(false);
-    const on = await everyoneDecodes([app, first], backAt + 200, 60_000 * SLOW);
-    const most = (6_000 + 8 * 300) * SLOW;
-    note('turned on while torn', on.worst < most, { on: on.times, most });
-    line.slow(0);
-    await out();
+    // Torn, LiveKit notices, tries, and joins anew; dead, it goes on telling the server things that
+    // never arrive, and then resumes at its first try.
+    for (const way of ['torn', 'dead']) {
+      line.slow(300);
+      line.seen.length = 0;
+      await inTwo();
+      await press('Mute Microphone');
+      await press('Turn Off Camera');
+      await pause(REST);
+      if (way === 'torn') line.tear(true);
+      else line.die();
+      await pause(1_000);
+      await press('Turn On Camera');
+      await press('Unmute Microphone');
+      await pause(2_000);
+      if (way === 'dead') line.tear(true);
+      const backAt = line.tear(false);
+      const on = await everyoneDecodes([app, first], backAt + 200, 60_000 * SLOW);
+      const most = (6_000 + 8 * 300) * SLOW;
+      note(`turned on while the line was ${way}`, on.worst < most, {
+        on: on.times,
+        most,
+        line: line.seen
+          .filter(({ what }) => !/trickle/.test(what))
+          .map((one) => `${one.at - backAt} ${one.line} ${one.what}`),
+      });
+      line.slow(0);
+      await out();
+    }
     line.close();
   }
   if (cases.includes('secret')) {

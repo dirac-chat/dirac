@@ -347,3 +347,58 @@ index ba01bcc..c545125 100644
  
                      if track is LocalVideoTrack {
                          let publishOptions = (options as? VideoPublishOptions) ?? room._state.roomOptions.defaultVideoPublishOptions
+diff --git a/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift b/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift
+index 4b3d697..d48ad29 100644
+--- a/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift
++++ b/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift
+@@ -14,6 +14,9 @@
+  * limitations under the License.
+  */
+ 
++// Changed for Dirac by Marduk Institute, LLC: can tell the server once more whether it is
++// muted.
++
+ import Combine
+ import Foundation
+ 
+@@ -58,6 +61,13 @@ public class LocalTrackPublication: TrackPublication, @unchecked Sendable {
+         try await track._unmute()
+     }
+ 
++    /// Tells the server whether this is muted, which it knows but for what was told while the
++    /// line was away: that is lost, also where the connection is resumed.
++    public func tellMuted() async throws {
++        let room = try await requireParticipant().requireRoom()
++        try await room.signalClient.sendMuteTrack(trackSid: sid, muted: isMuted)
++    }
++
+     @discardableResult
+     override func set(track newValue: Track?) async -> Track? {
+         let oldValue = await super.set(track: newValue)
+diff --git a/Sources/LiveKit/TrackPublications/RemoteTrackPublication.swift b/Sources/LiveKit/TrackPublications/RemoteTrackPublication.swift
+index 1773f20..73ec247 100644
+--- a/Sources/LiveKit/TrackPublications/RemoteTrackPublication.swift
++++ b/Sources/LiveKit/TrackPublications/RemoteTrackPublication.swift
+@@ -14,6 +14,9 @@
+  * limitations under the License.
+  */
+ 
++// Changed for Dirac by Marduk Institute, LLC: can tell the server once more what is wanted
++// of it.
++
+ internal import LiveKitWebRTC
+ 
+ @objc
+@@ -143,6 +146,12 @@ public class RemoteTrackPublication: TrackPublication, @unchecked Sendable {
+         try await send(trackSettings: settings)
+     }
+ 
++    /// Tells the server once more what is wanted of this: what was told while the line was away
++    /// is lost, also where the connection is resumed.
++    public func tellSettings() async throws {
++        try await send(trackSettings: _state.trackSettings)
++    }
++
+     @discardableResult
+     override func set(track newValue: Track?) async -> Track? {
+         log("RemoteTrackPublication set track: \(String(describing: newValue))")

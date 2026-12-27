@@ -66,6 +66,8 @@ final class CallMedia: NSObject {
     /// LiveKit takes a torn line up again, and calls itself connected all the
     /// while. What is published meanwhile only waits.
     private var resumes = false
+    /// Whether something told to the server may not have reached it.
+    private var lost = false
     /// Whether this connection was given anything to send, and what of it ever
     /// got out: only then did its media come up.
     private var tried = false
@@ -226,6 +228,7 @@ final class CallMedia: NSObject {
             await withdrawing?.value
             guard !closed else { return }
             await clear()
+            if lost { await tellAgain() }
             await microphone()
             await camera()
         }
@@ -422,12 +425,25 @@ final class CallMedia: NSObject {
     }
 
     private func fetch(_ participant: RemoteParticipant, _ publication: TrackPublication) {
+        Task { await ask(participant, publication) }
+    }
+
+    private func ask(_ participant: RemoteParticipant, _ publication: TrackPublication, again: Bool = false) async {
         guard let publication = publication as? RemoteTrackPublication, publication.track is RemoteVideoTrack,
               let identity = participant.identity?.stringValue else { return }
         let size = shown[id(identity, publication)]
-        Task {
-            if let size { try? await publication.set(preferredDimensions: size) }
-            try? await publication.set(enabled: size != nil)
+        if let size { try? await publication.set(preferredDimensions: size) }
+        try? await publication.set(enabled: size != nil)
+        if again { try? await publication.tellSettings() }
+    }
+
+    /// What LiveKit told the server while the line was away is lost, and it does
+    /// not know: a line can be dead for a while before anybody notices.
+    private func tellAgain() async {
+        lost = false
+        for one in listed { try? await one.tellMuted() }
+        for participant in room.remoteParticipants.values {
+            for publication in participant.trackPublications.values { await ask(participant, publication, again: true) }
         }
     }
 
@@ -493,6 +509,8 @@ final class CallMedia: NSObject {
         state("is whole again")
         resumes = false
         late = []
+        // One that sends does so in between what it sends.
+        if publishes { lost = true } else { Task { await tellAgain() } }
         change.yield()
         hears?.changed()
     }
