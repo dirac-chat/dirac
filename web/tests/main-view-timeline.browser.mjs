@@ -487,6 +487,27 @@ await mainViewSuite((check) => {
     );
 
     check(
+      `messages that come as the view gets shorter below a linked one are followed${on}`,
+      { screen },
+      async (view) => {
+        await openNearNewest(view, late(60), 57);
+        await eventually(() => isLive(view), true, 'the live timeline takes over');
+        const notes = late(4).map((note) => ({ ...note, id: `${note.id}b` }));
+        // Both before the page is told that the view is shorter.
+        await view.page.evaluate(
+          ({ roomId, added }) => {
+            const timeline = document.querySelector('[data-testid="timeline"]');
+            if (timeline instanceof HTMLElement) timeline.style.maxHeight = '350px';
+            /** @type {any} */ (window).world.push(roomId, ...added);
+          },
+          { roomId: TRAIL, added: notes }
+        );
+        await view.sees(view.message('Late note 4').last(), 'the messages that arrive');
+        await view.button('Jump to Latest').waitFor({ state: 'detached' });
+      }
+    );
+
+    check(
       `messages stay in view until the live timeline that takes over has its own${on}`,
       { screen },
       async (view) => {
@@ -583,13 +604,16 @@ await mainViewSuite((check) => {
         }
       );
 
-    for (const [below, id, gets] of [
-      ['the same message', '$late-55', true],
-      ['another message', '$late-20', false],
-      ['nothing', undefined, false],
+    for (const { press = 'a press', below, id, gets = false, twice = false } of [
+      { below: 'the same message', id: '$late-55', gets: true },
+      { below: 'another message', id: '$late-20' },
+      { below: 'nothing' },
+      ...(screen?.hasTouch
+        ? []
+        : [{ press: 'a double click', below: 'another message', id: '$late-20', twice: true }]),
     ])
       check(
-        `a press on a message that stays for the live timeline, with ${below} below it${on}`,
+        `${press} on a message that stays for the live timeline, with ${below} below it${on}`,
         { screen },
         async (view) => {
           const copy = await openWaiting(view);
@@ -603,19 +627,26 @@ await mainViewSuite((check) => {
             row.style.cssText = 'position: absolute; inset: 0;';
             if (messageId) row.setAttribute('data-message-id', messageId);
             timeline?.append(row);
-            ['pointerdown', 'mousedown', 'touchstart', 'click', 'contextmenu'].forEach((type) =>
-              row.addEventListener(type, (event) => {
-                // It is a link, and leads out of the check.
-                if (type === 'click') event.preventDefault();
-                scope.pressed.push(type);
-              })
+            ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'contextmenu'].forEach(
+              (type) =>
+                row.addEventListener(type, (event) => {
+                  // It is a link, and leads out of the check.
+                  if (type === 'click') event.preventDefault();
+                  scope.pressed.push(type);
+                })
             );
           }, id);
           const at = [box.x + box.width / 2, box.y + box.height / 2];
           if (screen?.hasTouch) await view.page.touchscreen.tap(...at);
-          else await view.page.mouse.click(...at);
+          else await view.page.mouse.click(...at, { clickCount: twice ? 2 : 1 });
           await copy.waitFor({ state: 'detached' });
           await view.page.waitForTimeout(100);
+          if (twice) {
+            const doubled = await view.page.evaluate(() => /** @type {any} */ (window).pressed);
+            assert.equal(doubled.filter((type) => type === 'click').length, 1, 'the second press');
+            assert.ok(!doubled.includes('dblclick'), 'which makes no double click');
+            return;
+          }
           const pressed = await view.page.evaluate(() => /** @type {any} */ (window).pressed);
           if (gets) assert.ok(pressed.includes('pointerdown'), `it gets the press: ${pressed}`);
           else assert.deepEqual(pressed, []);

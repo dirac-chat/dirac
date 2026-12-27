@@ -61,12 +61,14 @@ export function RoomTimelineCrashed({ children }: { children: ReactNode }) {
   return children;
 }
 
-/** The message the copy shows there. */
+/** The message the copy shows there: of a group of pictures, the picture. */
 const messageSeenAt = (copy: Element, x: number, y: number): string | undefined =>
-  Array.from(copy.querySelectorAll<HTMLElement>('[data-copied-message]')).find((row) => {
-    const box = row.getBoundingClientRect();
-    return x >= box.left && x < box.right && y >= box.top && y < box.bottom;
-  })?.dataset.copiedMessage;
+  Array.from(copy.querySelectorAll<HTMLElement>('[data-copied-message]'))
+    .reverse()
+    .find((row) => {
+      const box = row.getBoundingClientRect();
+      return x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+    })?.dataset.copiedMessage;
 
 type HandoffProps = {
   /**
@@ -100,6 +102,7 @@ export function RoomTimelineHandoff({ stays, children }: HandoffProps) {
   };
   // A press reaches what is below only where that is the message one sees.
   const missedRef = useRef(false);
+  const missedBeforeRef = useRef(false);
   const onPress = (event: SyntheticEvent<HTMLElement, MouseEvent | TouchEvent>) => {
     const { target, currentTarget, nativeEvent, type } = event;
     if (!(target instanceof Element) || !currentTarget.contains(target)) return;
@@ -108,11 +111,14 @@ export function RoomTimelineHandoff({ stays, children }: HandoffProps) {
       const { clientX, clientY } = nativeEvent as PointerEvent;
       const seen = copy && messageSeenAt(copy, clientX, clientY);
       const below = target.closest('[data-message-id]')?.getAttribute('data-message-id');
+      missedBeforeRef.current = missedRef.current;
       missedRef.current = !!copy && (!seen || seen !== below);
       clear();
     }
-    // Not the click of a key, which no press came before.
-    if (!missedRef.current || (type === 'click' && nativeEvent.detail === 0)) return;
+    // Not the click of a key, which no press came before. A double click counts
+    // from its first press.
+    const missed = missedRef.current || (type === 'dblclick' && missedBeforeRef.current);
+    if (!missed || (type === 'click' && nativeEvent.detail === 0)) return;
     event.stopPropagation();
     // A finger can still go on to scroll.
     if (!type.startsWith('touch')) event.preventDefault();
@@ -125,6 +131,7 @@ export function RoomTimelineHandoff({ stays, children }: HandoffProps) {
     onTouchStartCapture: onPress,
     onTouchEndCapture: onPress,
     onClickCapture: onPress,
+    onDoubleClickCapture: onPress,
     onAuxClickCapture: onPress,
     onContextMenuCapture: onPress,
   };
