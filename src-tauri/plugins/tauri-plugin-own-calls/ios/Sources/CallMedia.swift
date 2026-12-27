@@ -9,7 +9,8 @@ import LiveKit
 /// opened once its encryption says that it works. When LiveKit joins anew it
 /// takes back and publishes again whatever is published by then, at the same
 /// moment as this would. So all is taken back before that, and there is
-/// nothing for it to do.
+/// nothing for it to do. A track that was published once is not used again:
+/// WebRTC records nothing for it any more.
 @MainActor
 final class CallMedia: NSObject {
     @MainActor
@@ -69,8 +70,6 @@ final class CallMedia: NSObject {
             connectOptions: ConnectOptions(reconnectAttempts: publishes ? Self.ownTries : Self.tries, reconnectMaxDelay: 1.2),
             roomOptions: RoomOptions(
                 defaultVideoPublishOptions: VideoPublishOptions(simulcast: true),
-                // What is taken back in time is published again as it is.
-                stopLocalTrackOnUnpublish: false,
                 // Off the screen the camera is off by `CallDevices` already.
                 suspendLocalVideoTracksInBackground: false,
                 // Not `EncryptionOptions`, which encrypts data too: others' clients do not.
@@ -139,11 +138,16 @@ final class CallMedia: NSObject {
         do {
             if published(.microphone) == nil {
                 guard sendsVoice, connected else { return }
-                let track: LocalAudioTrack
-                if let voice { track = voice } else { track = await LocalAudioTrack.createTrack() }
+                if let voice { await letGo(voice) }
+                let track = await LocalAudioTrack.createTrack()
                 voice = track
-                try await track.mute()
-                try await room.localParticipant.publish(audioTrack: track)
+                do {
+                    try await track.mute()
+                    try await room.localParticipant.publish(audioTrack: track)
+                } catch {
+                    await letGo(track)
+                    throw error
+                }
                 state("microphone published")
             }
             guard let voice else { return }
@@ -155,9 +159,15 @@ final class CallMedia: NSObject {
         do {
             if published(.camera) == nil {
                 guard sendsPicture, connected else { return }
+                if let picture { await letGo(picture) }
                 guard let track = try await ownPicture() else { return hears.refused(.camera, .unavailable) }
-                try await track.mute()
-                try await room.localParticipant.publish(videoTrack: track)
+                do {
+                    try await track.mute()
+                    try await room.localParticipant.publish(videoTrack: track)
+                } catch {
+                    await letGo(track)
+                    throw error
+                }
                 state("camera published")
             }
             guard let picture else { return }
@@ -174,7 +184,6 @@ final class CallMedia: NSObject {
     }
 
     private func ownPicture() async throws -> LocalVideoTrack? {
-        if let picture { return picture }
         let track: LocalVideoTrack
         if let signals = TestSignals.shared {
             track = await signals.picture()
@@ -299,21 +308,18 @@ final class CallMedia: NSObject {
 
     private func withdraw() async {
         for publication in room.localParticipant.trackPublications.values.compactMap({ $0 as? LocalTrackPublication }) {
-            do {
-                try await room.localParticipant.unpublish(publication: publication)
-            } catch {
-                // The connection was gone before it was taken back. LiveKit
-                // then holds the track for published: another one follows.
-                state("\(publication.source) not taken back")
-                if publication.source == .camera {
-                    try? await picture?.stop()
-                    picture = nil
-                } else {
-                    try? await voice?.stop()
-                    voice = nil
-                }
-            }
+            let track = publication.track
+            // Fails where the connection is gone already, once LiveKit has forgotten it.
+            try? await room.localParticipant.unpublish(publication: publication)
+            if let track { await letGo(track) }
         }
+    }
+
+    /// Another track takes its place, and one's own picture stays until that one's is there.
+    private func letGo(_ track: Track) async {
+        if track === voice { voice = nil }
+        if track === picture { picture = nil }
+        try? await track.stop()
     }
 
     fileprivate func moved(to connection: ConnectionState) {

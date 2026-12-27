@@ -9,7 +9,7 @@ const ELEMENT = 'element-6066-11e4-a52e-4f735466cecf';
 export const elementId = (reference) => reference?.[ELEMENT] ?? reference?.ELEMENT;
 
 export const webdriver = (origin) => {
-  const call = async (method, path, body) => {
+  const call = async (method, path, body, timeout = 180_000) => {
     if (process.env.DIRAC_TRACE) {
       const what = JSON.stringify(body ?? '')
         .replace(/\s+/g, ' ')
@@ -27,7 +27,7 @@ export const webdriver = (origin) => {
       body: body === undefined ? undefined : JSON.stringify(body),
       // A page that stops answering fails the step instead of the whole run
       // waiting forever.
-      signal: AbortSignal.timeout(180_000),
+      signal: AbortSignal.timeout(timeout),
     }).catch((error) => {
       if (process.env.DIRAC_HANG_DIAG) {
         try {
@@ -47,10 +47,13 @@ export const webdriver = (origin) => {
 
   return {
     /** Starts the app and returns a session that drives its window. */
-    session: async (capabilities) => {
-      const { sessionId } = await call('POST', '/session', {
-        capabilities: { alwaysMatch: capabilities },
-      });
+    session: async (capabilities, timeout = undefined) => {
+      const { sessionId } = await call(
+        'POST',
+        '/session',
+        { capabilities: { alwaysMatch: capabilities } },
+        timeout
+      );
       const s = (path) => `/session/${sessionId}${path}`;
       const session = {
         id: sessionId,

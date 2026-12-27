@@ -170,10 +170,10 @@ A test build for Android or iOS can have calls of Dirac's own in Element Call's 
 
 - The media part is Swift (`tauri-plugin-own-calls/ios`), on LiveKit's Swift SDK, whose version `scripts/prepare-ios.mjs` pins. The app's library finds it by the name of its class (`own_call_ios.rs`), and the page gets the same events and pictures as on Android. The rules of the two are the same and so are their files' names, such as `CallDevices`.
 - The app alone has the microphone: the page opens none. LiveKit does not touch the app's audio session. The backend's host sets it up as each call begins, and the sound starts only once CallKit has activated it (`ios_callkit.rs`); where the system takes no call, as in the simulator, the app activates it by itself.
-- Sound and picture are published muted, and go on only once their encryption is there: LiveKit adds it to a track that is already published. They are muted the same way before a connection is made anew.
+- Sound and picture are published muted, and go on only once their encryption is there: LiveKit adds it to a track that is already published. Before LiveKit joins anew, what is published is taken back, and published again the same way afterwards: LiveKit would do it itself at the same moment, unmuted, and one of the two would then stop what the other had just begun.
 - Somebody whose own homeserver has another media server is not heard or seen there yet: LiveKit's Swift SDK connects by itself, and nothing can check the address it connects to.
 - The background is not blurred yet, and there is no sharing of the screen.
-- In the simulator there is no camera, and `DIRAC_CALL_SIGNALS` in the app's environment has it send a tone and a color and tell what it decodes of the others (`TestSignals.swift`, left out of builds for devices). LiveKit then uses no sound device, so these calls say nothing of the real microphone and speaker, nor of CallKit: that takes a device.
+- In the simulator there is no camera, and `DIRAC_CALL_SIGNALS` in the app's environment has it send a tone and a color and tell what it decodes of the others (`TestSignals.swift`; never in a build for a device, whatever its environment says). LiveKit then uses no sound device, so these calls say nothing of the real microphone and speaker, nor of CallKit: that takes a device.
 
 ## Known windows
 

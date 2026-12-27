@@ -19,32 +19,12 @@ import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } 
 import http from 'node:http';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { roomToken } from '../web/tests/support/mediaToken.mjs';
 
 const HOMESERVER = 24008;
 const SERVICE = 24090;
 const LIVEKIT = 24880;
 const NAME = 'calls.test';
-
-const encode = (data) => Buffer.from(JSON.stringify(data)).toString('base64url');
-
-/** A token for `room` of the LiveKit server that knows `key` and `secret`, as LiveKit documents it. */
-export const roomToken = ({ key, secret, identity, room, now = Math.floor(Date.now() / 1000) }) => {
-  const said = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
-    iss: key,
-    sub: identity,
-    nbf: now - 5,
-    exp: now + 3_600,
-    video: {
-      room,
-      roomJoin: true,
-      roomCreate: true,
-      canPublish: true,
-      canSubscribe: true,
-      canPublishData: true,
-    },
-  })}`;
-  return `${said}.${createHmac('sha256', secret).update(said).digest('base64url')}`;
-};
 
 /**
  * The call service, which asks `homeserver` whose the OpenID token is and gives
@@ -204,6 +184,7 @@ const run = async ([folder, separator, ...command]) => {
         DIRAC_TEST_HOMESERVER: `http://127.0.0.1:${HOMESERVER}`,
         DIRAC_TEST_ACCOUNTS: JSON.stringify(accounts),
         FREEZE_FILE: freeze,
+        LIVEKIT: `ws://127.0.0.1:${LIVEKIT},${key},${secret}`,
       },
     });
     return await new Promise((done, failed) => {

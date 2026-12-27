@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import http from 'node:http';
 import { test } from 'node:test';
-import { callService, roomToken } from './ios-calls-stand.mjs';
+import { roomToken } from '../web/tests/support/mediaToken.mjs';
+import { callService } from './ios-calls-stand.mjs';
 
 const listen = async (t, server) => {
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); });

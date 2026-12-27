@@ -24,9 +24,10 @@ const ANSWER_QUESTIONS = `
  *
  * @param {{ url: string, udid: string, bundleId: string, port: number,
  *   app?: string, derivedData?: string, hardwareKeyboard?: boolean, env?: Record<string, string>,
- *   acceptAlerts?: boolean }} options `app` is installed afresh, so
+ *   acceptAlerts?: boolean, headless?: boolean }} options `app` is installed afresh, so
  *   that it starts with no data (else it is taken as it is); `port` is the simulator's own for the driver; `env` is
- *   the environment the app starts with; `acceptAlerts` allows what the system asks the user.
+ *   the environment the app starts with; `acceptAlerts` allows what the system asks the user;
+ *   `headless` leaves a simulator without a window as it is (else the driver starts it anew with one).
  */
 export const iosApp = async ({
   url,
@@ -38,8 +39,9 @@ export const iosApp = async ({
   hardwareKeyboard = false,
   env = undefined,
   acceptAlerts = false,
+  headless = false,
 }) => {
-  const session = await webdriver(url).session({
+  const capabilities = {
     platformName: 'iOS',
     'appium:automationName': 'XCUITest',
     'appium:udid': udid,
@@ -57,7 +59,10 @@ export const iosApp = async ({
     ...(acceptAlerts ? { 'appium:autoAcceptAlerts': true } : {}),
     ...(env ? { 'appium:processArguments': { env } } : {}),
     ...(derivedData ? { 'appium:derivedDataPath': derivedData } : {}),
-  });
+    ...(headless ? { 'appium:isHeadless': true } : {}),
+  };
+  // The first one on a machine also builds and installs what drives the simulator.
+  const session = await webdriver(url).session(capabilities, 290_000);
   const native = (name, args = {}) =>
     session.command('POST', '/execute/sync', { script: `mobile: ${name}`, args: [args] });
   const toContext = (name) => session.command('POST', '/context', { name });

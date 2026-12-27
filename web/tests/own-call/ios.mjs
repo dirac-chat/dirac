@@ -8,23 +8,28 @@
 //   DIRAC_TEST_ACCOUNTS     three: the app's, and two for the browsers
 //   APPIUM_URL              Appium with its XCUITest driver, on the simulator's Mac
 //   IOS_TEST_UDID, IOS_TEST_APP, IOS_TEST_BUNDLE, IOS_TEST_DERIVED_DATA, IOS_TEST_PORT
+//   HEADLESS=1              leaves a simulator without a window as it is
 //   PEER, PEER_URL          who the others are, and where the client is
-//   CASES                   join, again, screen, devices, hold, away, freeze, restart (default: all)
+//   CASES                   join, again, screen, devices, hold, away, freeze, restart (default: all these);
+//                           secret, which needs the next two
 //   FREEZE_FILE             while this file is there, whoever runs this has the media server stand
 //                           still; where it says `restart`, that server starts anew and the file goes
 //   FREEZE_SECONDS          for how long, in the case `freeze` (default 40)
 //   RUNS                    how often each runs (default 3)
 //   PLAIN=1                 in a room that is not encrypted
+//   OBSERVER                LiveKit's client for browsers (livekit-client.umd.js), for the case `secret`
+//   LIVEKIT                 the media server's address, key and secret, separated by commas
 //   SHOTS                   a folder for pictures of the simulator's screen
 
 import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
 import { iosApp } from '../support/iosApp.mjs';
+import { roomToken } from '../support/mediaToken.mjs';
 import { decodePng } from '../support/png.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
-import { SIGNALS } from './signals.mjs';
+import { SIGNALS, testSignals } from './signals.mjs';
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
 
@@ -39,7 +44,9 @@ if (!homeserver || accounts.length < 3 || !udid) {
 }
 // A simulator can play what it hears through the Mac's speakers.
 process.env.SIGNAL_LEVEL ??= '0.004';
-const cases = (process.env.CASES ?? 'join,again,screen,devices,hold,away,freeze,restart').split(',');
+const cases = (process.env.CASES ?? 'join,again,screen,devices,hold,away,freeze,restart').split(
+  ','
+);
 const runs = Number(process.env.RUNS ?? 3);
 const PATIENCE = { timeout: 60_000 };
 const LIMIT = 8_000;
@@ -81,6 +88,7 @@ const it = await iosApp({
   derivedData: process.env.IOS_TEST_DERIVED_DATA,
   env: { DIRAC_CALL_SIGNALS: '1' },
   acceptAlerts: true,
+  headless: !!process.env.HEADLESS,
 });
 step('the app is on the simulator');
 const { browser, makePeer } = await peerMaker(chromium);
@@ -153,6 +161,16 @@ const tileColors = async () => {
 };
 const allOf = (color) => (seen) =>
   seen !== undefined && seen.split(' ').every((one) => one === color);
+
+/** Has whoever runs this start the media server anew. */
+const restartMedia = async () => {
+  const { FREEZE_FILE: file } = process.env;
+  if (!file) throw new Error('to restart the media server FREEZE_FILE is needed');
+  // There with its word at once.
+  writeFileSync(`${file}.new`, 'restart');
+  renameSync(`${file}.new`, file);
+  await eventually(() => !existsSync(file), { timeout: 30_000, interval: 50 });
+};
 
 const signIn = async (account, userId) => {
   await it.toPage();
@@ -323,7 +341,7 @@ try {
   }
   if (cases.includes('away')) {
     await inTwo();
-    let gone;
+    let gone = { sound: false, picture: true };
     await it.leaveFor(async () => {
       gone = await stillDecoded([first], app, Date.now() + 2_000, 8_000);
     });
@@ -346,10 +364,7 @@ try {
         silent = !(await firstAfter(first, app, Date.now() - 2_000)).sound;
         rmSync(file);
       } else {
-        // There with its word at once.
-        writeFileSync(`${file}.new`, 'restart');
-        renameSync(`${file}.new`, file);
-        await eventually(() => !existsSync(file), { timeout: 30_000, interval: 50 });
+        await restartMedia();
       }
       // What was still on its way is not what comes back.
       const back = await everyoneDecodes(all, Date.now() + 500, 60_000);
@@ -362,6 +377,83 @@ try {
       });
       await shot(`${name}-${run}`);
       await second.leave();
+      await out();
+    }
+  }
+  if (cases.includes('secret')) {
+    // Whoever runs a media server can listen like this: it has everybody's packets and no key.
+    const [url, key, secret] = (process.env.LIVEKIT ?? '').split(',');
+    const { OBSERVER: library } = process.env;
+    const context = await browser.newContext();
+    await context.addInitScript(testSignals, { own: 'second', signals: SIGNALS, level: 0.004 });
+    const page = await context.newPage();
+    // Any page of its own will do.
+    await page.goto(`${homeserver}/_matrix/client/versions`);
+    await page.addScriptTag({ path: library });
+    const observe = async () => {
+      const answer = await fetch(
+        `${url.replace(/^ws/, 'http')}/twirp/livekit.RoomService/ListRooms`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${roomToken({
+              key,
+              secret,
+              identity: 'observer',
+              video: { roomList: true },
+            })}`,
+          },
+          body: '{}',
+        }
+      );
+      const { rooms = [] } = await answer.json();
+      const { name } =
+        rooms.find((one) => one.num_participants > 0 || one.numParticipants > 0) ?? {};
+      if (!name) return false;
+      const token = roomToken({
+        key,
+        secret,
+        identity: `observer-${Date.now()}`,
+        video: { room: name, roomJoin: true, canSubscribe: true, canPublish: false, hidden: true },
+      });
+      await page.evaluate(
+        async ([at, by]) => {
+          const { Room } = /** @type {any} */ (window).LivekitClient;
+          await new Room().connect(at, by);
+        },
+        [url, token]
+      );
+      return true;
+    };
+    const heardBy = async (from) => {
+      const decoded = await page.evaluate(() => /** @type {any} */ (window).__decoded);
+      const count = (what) => (decoded[what] ?? []).filter((at) => at > from).length;
+      return { sound: count('tone:700'), picture: count('picture:blue') };
+    };
+    for (let run = 1; run <= runs; run += 1) {
+      await first.join();
+      // There before the app is, so that nothing of its first moments is missed.
+      await eventually(observe, { timeout: 30_000, interval: 300 });
+      const from = await enter();
+      await everyoneDecodes(pair, from);
+      await pause(4_000);
+      const begins = await heardBy(from);
+      await restartMedia();
+      const at = Date.now();
+      await eventually(observe, { timeout: 30_000, interval: 100 }).catch(() => {});
+      const back = await everyoneDecodes(pair, at + 500, 60_000);
+      await pause(4_000);
+      const after = await heardBy(at);
+      // In a room without encryption it hears and sees all, else it proves nothing.
+      const right = (one) =>
+        process.env.PLAIN
+          ? one.sound > 10 && one.picture > 5
+          : one.sound === 0 && one.picture === 0;
+      note(`secret ${run}`, right(begins) && right(after) && back.worst < 30_000, {
+        begins,
+        after,
+      });
       await out();
     }
   }
