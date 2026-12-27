@@ -100,6 +100,7 @@ await mainViewSuite((check) => {
         const wide = ['Start Call', 'Pinned messages', 'Recent mentions', 'Members'];
         for (const width of [1920, 1440, 1280, 1124, 1000, 900, 800, 700, 600, 480, 390, 320]) {
           await page.setViewportSize({ width, height: 800 });
+          await eventually(async () => (await read()).names[0] === 'Back', width <= 750);
           await page.waitForTimeout(120);
           const { names, over, out } = await read();
           assert.deepEqual({ over, out }, { over: [], out: [] }, `at ${width}`);
@@ -528,6 +529,33 @@ await mainViewSuite((check) => {
       );
       await page.goBack();
       await view.sees(view.message('The warp is set'));
+    }
+  );
+
+  check(
+    'a search beside the room goes on as a page in a window grown too narrow',
+    { at: `/home/${TRAIL}?search=1&mode=unencrypted&term=note+7&rooms=${TRAIL}&senders=${ADA}` },
+    async (view) => {
+      const { page } = view;
+      await page.getByText('Results for "note 7"').waitFor();
+      await page.setViewportSize({ width: 800, height: 800 });
+      await page.getByText('Results for "note 7"').waitFor({ state: 'detached' });
+      await view.sees(view.message('Trail note 260'));
+      await view.button('Search in this room').click();
+      await page.getByText('Results for "note 7"').waitFor();
+      const [path, query] = new URL(page.url()).hash.split('?');
+      const { mode, term, rooms, senders, search } = Object.fromEntries(new URLSearchParams(query));
+      assert.deepEqual(
+        { path, mode, term, rooms, senders, search },
+        {
+          path: '#/home/search/',
+          mode: 'unencrypted',
+          term: 'note 7',
+          rooms: TRAIL,
+          senders: ADA,
+          search: undefined,
+        }
+      );
     }
   );
 
