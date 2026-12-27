@@ -44,7 +44,7 @@ export type WaitingSend = {
   /** Whether any did not, as it could not be read. */
   missedFile: boolean;
 };
-/** Without all of its files it stays: its words alone are not what was sent. */
+/** If none of its files could be read it stays: its words alone are not what was sent. */
 export const goesByItself = ({ gotFile, missedFile }: WaitingSend): boolean =>
   gotFile || !missedFile;
 /** It belongs to the place: who leaves and comes back in time finds it waiting still. */
