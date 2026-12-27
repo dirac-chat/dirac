@@ -21,6 +21,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - If you leave a room and come back while an attachment is still loading, pressing Enter no longer sends your text without the file. Dirac waits and sends them together.
 - Previews of large animations no longer turn into still images if you leave the room right after sending them.
+- In a browser, Dirac no longer loses unsent attachments if it updates while the room is still loading or if you don't open the room between updates.
 
 ## [v2.0.0-alpha.28] - 2026-12-26
 
