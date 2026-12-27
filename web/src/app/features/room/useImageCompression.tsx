@@ -2,6 +2,7 @@ import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
 import { getDefaultStore } from 'jotai';
 
 import { changeCompressKind, useCompressSettings } from '../../state/hooks/compressSettings';
+import { readingFiles } from '../../utils/filesBeingRead';
 import { safeFile } from '../../utils/mimeTypes';
 import { TUploadContent } from '../../utils/matrix';
 import {
@@ -201,7 +202,7 @@ export const useImageCompression = ({
   }, [selectedFiles, settings, findItem, runTrial, activateVariant, resolveItem]);
 
   // What cannot be read (a file that is gone, a folder) gives no item in its place.
-  const buildItems = useCallback(async (files: File[]): Promise<(TUploadItem | undefined)[]> => {
+  const readItems = useCallback(async (files: File[]): Promise<(TUploadItem | undefined)[]> => {
     const items = await Promise.allSettled(
       files.map(async (raw): Promise<TUploadItem> => {
         const file = safeFile(raw);
@@ -467,6 +468,8 @@ export const useImageCompression = ({
         onRequestClose={() => declineCurrent(dialogItem.id)}
       />
     ) : null;
+
+  const buildItems = useCallback((files: File[]) => readingFiles(readItems(files)), [readItems]);
 
   return { buildItems, toggleVariant, rescue, dialog };
 };

@@ -54,6 +54,21 @@ object ShareCopy {
     private const val SPACE_EVERY = 1024L * 1024
 
     /**
+     * Removes the copies in [dir] made before [before], but those the file
+     * [kept] names, one a line, which `restart` in `backend/host-tauri`
+     * writes. It counts for one start, also when it cannot be read.
+     */
+    fun dropLeftovers(dir: File, kept: File, before: Long) {
+        val waiting = try {
+            kept.readLines().toSet()
+        } catch (_: IOException) {
+            emptySet()
+        }
+        kept.delete()
+        dir.listFiles()?.filter { it.lastModified() < before && it.name !in waiting }?.forEach { it.delete() }
+    }
+
+    /**
      * Makes room before a copy: removes the files in [dir] older than
      * [CopyLimits.maxAgeMs], then the oldest copies until the rest weigh at
      * most [CopyLimits.keptBytes]. A partial file still being written by
