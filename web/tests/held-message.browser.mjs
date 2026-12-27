@@ -238,10 +238,8 @@ try {
   console.log('After an update the message being read is in its place at once, and stays there.');
 
   // Its words are held from the start where the page says where they began,
-  // whatever of it is still to load, or goes, below them. Not in WebKit: as the
-  // row of a message that is alone gets shorter, it moves the view by itself,
-  // which the timeline takes for the user's scrolling, noted or not.
-  for (const n of browserName === 'webkit' ? [50] : [50, LINK]) {
+  // whatever of it is still to load, or goes, below them.
+  for (const n of [50, LINK]) {
     await reloadReading(n, PLACE, among[n]);
     const name = (await topOf(n)) - PLACE;
     assert.ok(name < -10, `alone its sender's name is above the place of ${n}: by ${name}`);
@@ -255,20 +253,37 @@ try {
   }
   console.log('Its words stand still, too, when the message before it takes its name over.');
 
-  await reloadReading(TALL, PLACE, among[TALL]);
-  await page.getByTestId('timeline').hover();
-  await page.mouse.wheel(0, 200);
-  await page.waitForTimeout(1_000);
-  const scrolled = await topOf(TALL);
-  assert.ok(scrolled < PLACE - 100, `the user scrolls it while it is alone: to ${scrolled}`);
-  assert.equal(await page.locator('[data-message-id]').count(), 1, 'the others are still to come');
-  await watch(TALL, 'top');
-  await row(TALL + 1).waitFor({ timeout: SLOW_MS + 20_000 });
-  await page.waitForTimeout(1_500);
-  const taken = await seen();
-  assert.ok(taken.moved <= NEAR, `it is not taken from under the user: by ${taken.moved}`);
-  const left = await topOf(TALL);
-  assert.ok(Math.abs(left - scrolled) <= NEAR, `it is where the user left it: at ${left}`);
+  // Without a wheel or a key it is an assistive tool's scroll, or a dragged bar's.
+  const timeline = page.getByTestId('timeline');
+  const ways = {
+    tool: () => timeline.evaluate((scroll) => scroll.scrollBy(0, 200)),
+    key: async () => {
+      await timeline.evaluate((scroll) => {
+        scroll.tabIndex = -1;
+        scroll.focus();
+      });
+      await page.keyboard.press('PageDown');
+    },
+    wheel: async () => {
+      await timeline.hover();
+      await page.mouse.wheel(0, 200);
+    },
+  };
+  for (const [way, scrollOn] of Object.entries(ways)) {
+    await reloadReading(TALL, PLACE, among[TALL]);
+    await scrollOn();
+    await page.waitForTimeout(1_000);
+    const scrolled = await topOf(TALL);
+    assert.ok(scrolled < PLACE - 100, `the user scrolls it by ${way} while alone: to ${scrolled}`);
+    assert.equal(await page.locator('[data-message-id]').count(), 1, 'the others are to come');
+    await watch(TALL, 'top');
+    await row(TALL + 1).waitFor({ timeout: SLOW_MS + 20_000 });
+    await page.waitForTimeout(1_500);
+    const taken = await seen();
+    assert.ok(taken.moved <= NEAR, `${way}: it is not taken from the user: by ${taken.moved}`);
+    const left = await topOf(TALL);
+    assert.ok(Math.abs(left - scrolled) <= NEAR, `${way}: it is where the user left it: ${left}`);
+  }
   // Those before it are drawn once the view comes near them.
   await page.mouse.wheel(0, -400);
   await row(TALL - 1).waitFor(patience);

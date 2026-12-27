@@ -2114,6 +2114,18 @@ export function RoomTimeline({
   const handleScroll = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll || !positionedRef.current || place.late) return;
+    // Rows that got shorter end before where the view was, and the browser itself
+    // moved it to that end. WebKit tells this before the new size, with which the
+    // held message goes back to its place (`restoreAfterResize`), if it is still there.
+    const held = eventAnchorRef.current;
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    const cutShort =
+      !!held &&
+      Math.abs(held.scrollTop) > end + 1 &&
+      Math.abs(scroll.scrollTop) >= end - 1 &&
+      performance.now() - scrollInputAtRef.current > SCROLL_INPUT_MS &&
+      !!scroll.querySelector(`[data-item-id="${CSS.escape(held.id)}"]`);
+    if (cutShort) return;
     place.trimRoom();
     if (joinLiveAtEnd(scroll)) return;
     if (eventAnchorRef.current?.scrollTop === scroll.scrollTop) {
