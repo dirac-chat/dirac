@@ -34,6 +34,10 @@ if (process.env.MAIN_VIEW_TEST_BROWSER !== 'webkit') {
   SCREENS.push([', on an iPad', IPAD]);
   TRACKPADS.push([', on an iPad with a trackpad', IPAD_WITH_TRACKPAD]);
 }
+/** Goes further down, also at the moment the live timeline takes over, when no view is there to point at. */
+const scrollDown = (view) =>
+  view.page.evaluate(() => document.querySelector('[data-testid="timeline"]')?.scrollBy(0, 600));
+
 /** Turns the wheel towards a note of the long room until it is in sight. */
 const goToNote = (view, number) =>
   eventually(async () => {
@@ -555,7 +559,7 @@ await mainViewSuite((check) => {
           look();
         });
         await eventually(async () => {
-          await view.wheel(600);
+          await scrollDown(view);
           return isLive(view);
         }, true);
         await view.page.waitForTimeout(1_000);
@@ -687,7 +691,7 @@ await mainViewSuite((check) => {
         await openAwayFromNewest(view);
         await view.world('holdTimelines', true);
         await eventually(async () => {
-          await view.wheel(600);
+          await scrollDown(view);
           return isLive(view);
         }, true);
         const copy = view.page.getByTestId('timeline-handoff').locator(':scope > *');
