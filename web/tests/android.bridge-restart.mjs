@@ -325,10 +325,7 @@ for (const fault of FAULTS) {
   const filesKept = await until('the files', () => hasFiles(files), 30_000).catch(() => false);
   await page.screenshot({ path: `${shots}/${fault}-files.png` }).catch(() => undefined);
   if (filesKept) {
-    await page
-      .locator('[data-testid="room-composer"]')
-      .getByRole('button', { name: 'Send' })
-      .click();
+    await page.getByLabel('Send', { exact: true }).click();
   }
   const filesSent = await until(
     'the files at the other account',

@@ -96,7 +96,7 @@ composerSuite((check) => {
   const banner = (view) => view.page.getByTestId('bridge-stopped');
   const filesAndWords = async (composer, view) => {
     await composer.write('For the harbor');
-    await composer.attach(words('harbor.txt'), picture('dock.png'));
+    await composer.paste([words('harbor.txt'), picture('dock.png')]);
     await composer.has('harbor.txt', 'dock.png');
     await composer.card('dock.png').getByRole('button', { name: 'Spoiler' }).click();
     await view.page.evaluate(() => {
