@@ -268,7 +268,7 @@ export function startWebUpdateChecks() {
       else if (target instanceof HTMLLinkElement) address = target.href;
       if (!address) return;
       const url = new URL(address);
-      if (url.origin === root.origin && url.pathname.startsWith(`${root.pathname}assets/`)) {
+      if (url.origin === root.origin && url.pathname.startsWith(`${root.pathname}static/`)) {
         noteWebReloadRequired();
       }
     },

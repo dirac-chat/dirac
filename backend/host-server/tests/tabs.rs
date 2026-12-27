@@ -63,7 +63,7 @@ fn assets() -> Assets {
             b"<!doctype html><html><head><title>Dirac</title></head><body>app</body></html>"
                 .to_vec(),
         ),
-        "assets/app.js" => Some(b"console.log(1)".to_vec()),
+        "static/app.js" => Some(b"console.log(1)".to_vec()),
         "_headers" => Some(HEADERS.as_bytes().to_vec()),
         "public/element-call/index.html" => Some(
             b"<!doctype html><html><head><title>Call</title></head><body></body></html>".to_vec(),
@@ -203,7 +203,7 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
     assert!(signin.text().await.unwrap().contains("Open in Browser"));
     assert_eq!(
         client
-            .get(tabs.url("/assets/app.js"))
+            .get(tabs.url("/static/app.js"))
             .send()
             .await
             .unwrap()

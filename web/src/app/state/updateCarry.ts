@@ -27,8 +27,14 @@ import { mobileNavOpenAtom } from './mobileNav';
 const CARRY_KEY = 'dirac.updateCarry';
 const FILES_DB = 'dirac-update-carry';
 const FILES_STORE = 'files';
-/** A carry older than this belongs to some other load, not the one just started. */
-const CARRY_LIFETIME_MS = 60_000;
+/**
+ * A carry older than this belongs to some other load, not the one just
+ * started: that may come after several others that failed, and their pauses
+ * (`index.html`).
+ */
+const CARRY_LIFETIME_MS = 5 * 60_000;
+/** For how long after it is put back a carry says where a view was. */
+const VIEWS_LIFETIME_MS = 60_000;
 /** After this long waiting for messages being sent, the tile says what it waits for. */
 const SENDS_NOTICE_MS = 1_000;
 
@@ -111,9 +117,9 @@ export function collectCarry(store: Store, now = Date.now()): Carry {
 }
 
 let carriedPositions: CarriedPosition[] = [];
-let carriedAt = 0;
+let restoredAt = 0;
 let carriedNavOpen = false;
-const fresh = () => Date.now() - carriedAt < CARRY_LIFETIME_MS;
+const fresh = () => Date.now() - restoredAt < VIEWS_LIFETIME_MS;
 
 /** Puts a carry's drafts and edits back, for views that mount after it, and keeps its positions for theirs. */
 export function restoreCarry(store: Store, carry: Carry, now = Date.now()): number {
@@ -129,7 +135,7 @@ export function restoreCarry(store: Store, carry: Carry, now = Date.now()): numb
       store.set(roomIdToReplyDraftAtomFamily(key), reply);
     }
   });
-  carriedAt = carry.at;
+  restoredAt = now;
   (Array.isArray(carry.edits) ? carry.edits : []).forEach(({ key, edit }) => {
     if (typeof key !== 'string' || !Array.isArray(edit?.text)) return;
     // The page may have written it down as well when it went.

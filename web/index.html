@@ -50,6 +50,65 @@
       }).catch(() => undefined);
     })();
   </script>
+  <script id="start-again">
+    (() => {
+      // The page loads again where a module the app starts with did not load:
+      // here for its first one, before which none of the app's code runs, and
+      // for boot.ts for the others. The first load is at once: the module may
+      // have been replaced. Where the network went, as from Wi-Fi to a VPN, it
+      // is often back within seconds; a page left empty would not come back.
+      const PAUSES_MS = [0, 1_000, 3_000, 10_000, 30_000];
+      const KEY = 'dirac_boot_reloaded';
+      let kept;
+      try {
+        kept = window.sessionStorage;
+      } catch {
+        // The browser keeps nothing: no load could tell how many there were.
+      }
+      let started = false;
+      // Firefox and Safari end what the page still loads when its user goes
+      // elsewhere: that is no loss, and a load now would pull them back.
+      let leaving = false;
+      const leave = () => {
+        leaving = true;
+      };
+      window.addEventListener('beforeunload', leave);
+      window.diracStart = {
+        /** Whether the page loads again. After the last time it stays, and the user's own reload begins anew. */
+        again() {
+          if (leaving) return true;
+          try {
+            const times = Number(kept.getItem(KEY));
+            const pause = PAUSES_MS[times];
+            if (pause === undefined) {
+              kept.removeItem(KEY);
+              return false;
+            }
+            kept.setItem(KEY, String(times + 1));
+            setTimeout(() => {
+              if (!leaving) window.location.reload();
+            }, pause);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        /** The app loaded: a later failure starts from the first pause. */
+        loaded() {
+          started = true;
+          window.removeEventListener('beforeunload', leave);
+          try {
+            kept.removeItem(KEY);
+          } catch {
+            // Nothing was set.
+          }
+        },
+      };
+      window.addEventListener('error', ({ target }) => {
+        if (!started && target?.tagName === 'SCRIPT') window.diracStart.again();
+      }, true);
+    })();
+  </script>
   <title>Dirac</title>
   <meta name="name" content="Dirac" />
   <meta name="author" content="Marduk Institute, LLC" />

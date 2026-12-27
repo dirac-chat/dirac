@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { FILE_LIMIT, MiB, filesBySize, sizeProblem } from './web-dist-files.mjs';
+import { parseHeaders } from '../web/deploymentHeaders.mjs';
 import { verifyPublishedRelease } from './release-publication.mjs';
 
 const HOUR = 60 * 60 * 1000;
@@ -28,8 +29,11 @@ const isTime = (time) => Number.isSafeInteger(time) && time > 0;
 
 // Preserve both Vite bundles at their original URLs. A source map shares its
 // script's hash, but changes to the map itself do not change that hash.
+// Dirac's own were in assets/ before they were in static/. A revert must keep
+// static/ here: without it, this script refuses the inventory of a site that
+// has it, and nothing can be deployed there.
 const isHashedAsset = (path) =>
-  /^(?:public\/element-call\/)?assets\/[\w.-]+-[\w-]{8}\.[a-z0-9]+$/i.test(path) &&
+  /^(?:static|(?:public\/element-call\/)?assets)\/[\w.-]+-[\w-]{8}\.[a-z0-9]+$/i.test(path) &&
   !path.endsWith('.map');
 
 const isBuild = (value) =>
@@ -82,6 +86,26 @@ function validateHistory(history) {
     ids.add(entry.id);
   }
   return history;
+}
+
+/** How many rules Cloudflare reads in a `_headers` file; it skips the others. */
+const HEADER_RULES = 100;
+
+/**
+ * Lets browsers keep the files of this build for good, as their names carry a
+ * hash of their content: each by its own address, the largest first, as many
+ * as there may be rules. Cloudflare sends a rule's headers also with the 404
+ * of a path that has no file: with a rule for the whole folder, a browser that
+ * asks while a deployment spreads would keep that for a year. Every other
+ * file, also those of earlier builds, is asked about again each time.
+ */
+export function withKeptFiles(headers, paths) {
+  const room = HEADER_RULES - parseHeaders(headers).length;
+  const rules = paths
+    .filter((path) => path.startsWith('static/'))
+    .slice(0, Math.max(0, room))
+    .map((path) => `/${path}\n  Cache-Control: public, max-age=31536000, immutable\n`);
+  return `${headers.trimEnd()}\n${rules.join('')}`;
 }
 
 async function retry(operation, wait = 1000) {
@@ -198,11 +222,15 @@ export async function mergeAssets({
   const { age, minimum, count } = targets[target];
   const build = JSON.parse(await readFile(join(dir, BUILD), 'utf8'));
   if (!isBuild(build)) throw new Error('Invalid web build metadata');
+  // What Cloudflare answers a path without a file with (web/wrangler.jsonc).
+  await copyFile(join(dir, 'index.html'), join(dir, '404.html'));
   const files = filesBySize(dir).filter(({ path }) => path !== '_headers' && path !== '_redirects');
   const sizes = sizeProblem(files);
   if (sizes) throw new Error(sizes);
   const assets = await inventory(dir, files);
   if (Object.keys(assets).length === 0) throw new Error('The new build has no hashed assets');
+  // Before the files of earlier builds come beside them.
+  const kept = Object.keys(assets);
   const active = { id: build.builtAt, paths: Object.keys(assets).sort() };
   const published = await readLiveHistory(origin);
   const seedDirectory = published ? undefined : seed?.dir;
@@ -303,6 +331,8 @@ export async function mergeAssets({
   ) {
     throw new Error('The asset inventory exceeds the deployment budget');
   }
+  const headers = join(dir, '_headers');
+  await writeFile(headers, withKeptFiles(await readFile(headers, 'utf8'), kept));
   await writeFile(join(dir, HISTORY), history);
   await writeFile(join(dir, BUILD), metadata);
   console.log(
@@ -325,6 +355,14 @@ export async function verifyAssets(origin, { id, paths }, wait = 3000) {
       throw new Error('The new web build metadata can be cached');
     }
     // A new deployment can take a minute or two to answer everywhere.
+  }, wait * 4);
+  await retry(async () => {
+    // A browser would keep a wrong answer for as long as the file itself.
+    const response = await request(origin, `static/missing-${id}.js`, { method: 'HEAD' });
+    if (response.status !== 404 || /immutable|max-age=[1-9]/.test(response.headers.get('cache-control'))) {
+      throw new Error(`A missing file is answered with HTTP ${response.status}, ` +
+        `Cache-Control: ${response.headers.get('cache-control')}`);
+    }
   }, wait * 4);
   await parallel(paths, (path) =>
     retry(async () => {

@@ -233,6 +233,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | plain-first-message | `node tests/plain-first-message.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_TEST_RTC_FOCUS`, `MEASURE` |
 | error-boundaries | `node tests/error-boundaries.browser.mjs` | 8086 | `ERROR_BOUNDARY_TEST_URL` | `ERROR_BOUNDARY_TEST_BROWSER` |
 | first-paint | `npm run build`, then `node tests/first-paint.browser.mjs` | 8094 (its own server, no dev server) | `FIRST_PAINT_PORT` | `BACKEND_TEST_BROWSER` |
+| start-again | `npm run build`, then `node tests/start-again.browser.mjs` | 8095 (its own server, no dev server) | `START_AGAIN_PORT` | `BACKEND_TEST_BROWSER` |
 | held-message | `node tests/held-message.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | home-addresses | `node tests/home-addresses.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | home-list | `node tests/home-list.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
