@@ -1543,6 +1543,8 @@ export function RoomTimeline({
       keepsTop?: boolean;
       /** The view's height as the live timeline took over with room below. */
       viewThen?: number;
+      /** Messages that came since lie below the view: they are still to be seen. */
+      passed?: boolean;
     } & RowPlace
   >(undefined);
   // The message a jump went to, highlighted for a moment. Each jump is a new
@@ -1745,17 +1747,18 @@ export function RoomTimeline({
           if (!newerToComeRef.current && live && place.roomBelow === 0) below = 0;
           else if (!newerToComeRef.current && resized) below = place.roomBelow;
           place.putAt(element, desiredTop, Infinity, below);
+          // Messages that come as the view gets shorter are below the one held.
+          const heldEnd = scroll.clientHeight - desiredTop - element.offsetHeight;
+          const end = eventAnchor.passed ? place.aboveEnd() : Math.min(place.aboveEnd(), heldEnd);
           if (
             eventAnchor.viewThen !== undefined &&
             scroll.clientHeight < eventAnchor.viewThen &&
             place.roomBelow === 0 &&
             !newerToComeRef.current &&
-            Math.min(place.aboveEnd(), scroll.clientHeight - desiredTop - element.offsetHeight) <
-              BOTTOM_SLACK
+            end < BOTTOM_SLACK
           ) {
-            // The view got shorter, as a phone's keyboard opened, and the message
-            // held is at its end, or the newest one, which can have come with that:
-            // it follows the room from here.
+            // The view got shorter, as a phone's keyboard opened, and has the newest
+            // message at its end: it follows the room from here.
             eventAnchorRef.current = undefined;
             setFollowingState(true);
             pinToBottom(scroll);
@@ -1764,6 +1767,7 @@ export function RoomTimeline({
           const { top } = place.of(element);
           if (resized && top - desiredTop >= 1) eventAnchor.top = top;
         }
+        eventAnchor.passed = place.aboveEnd() >= BOTTOM_SLACK;
         eventAnchor.scrollTop = scroll.scrollTop;
         eventAnchor.laid = place.of(element).laid + anchor.top - desiredTop;
       }

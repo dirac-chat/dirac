@@ -508,6 +508,25 @@ await mainViewSuite((check) => {
     );
 
     check(
+      `messages below a linked one that were not seen are not passed as the view gets shorter${on}`,
+      { screen },
+      async (view) => {
+        await openNearNewest(view, late(60), 57);
+        await eventually(() => isLive(view), true, 'the live timeline takes over');
+        const notes = late(30).map((note) => ({ ...note, id: `${note.id}b` }));
+        await view.world('push', TRAIL, ...notes);
+        await view.message('Late note 30').last().waitFor({ state: 'attached' });
+        await view.page.waitForTimeout(300);
+        const { width, height } = view.page.viewportSize();
+        await view.page.setViewportSize({ width, height: height - 320 });
+        await view.page.waitForTimeout(500);
+        await view.sees(view.message('Late note 60'), 'the message that was the newest');
+        assert.equal(await view.inSight(view.message('Late note 30').last()), false);
+        await view.button('Jump to Latest').waitFor();
+      }
+    );
+
+    check(
       `messages stay in view until the live timeline that takes over has its own${on}`,
       { screen },
       async (view) => {
