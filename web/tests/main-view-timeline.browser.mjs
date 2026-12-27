@@ -529,6 +529,70 @@ await mainViewSuite((check) => {
       }
     );
 
+    check(`a timeline that crashes after it took over says so${on}`, { screen }, async (view) => {
+      await openNearNewest(view, late(60), 57);
+      await eventually(() => isLive(view), true, 'the live timeline takes over');
+      await view.page.waitForTimeout(500);
+      await view.world('patch', TRAIL, '$late-59', { body: null });
+      const again = view.page.getByRole('button', { name: 'Try again' });
+      await again.waitFor();
+      await view.page.waitForTimeout(300);
+      const copy = view.page.getByTestId('timeline-handoff').locator(':scope > *');
+      assert.equal(await copy.count(), 0, 'nothing lies over it');
+      await view.world('remove', TRAIL, '$late-59');
+      await again.click();
+      await view.sees(view.message('Late note 60'), 'the newest message');
+    });
+
+    for (const [act, does] of Object.entries({
+      'a wheel turned up': (view) => view.wheel(-300),
+      'a press': (view) => {
+        const { width, height } = view.page.viewportSize();
+        const at = [width * 0.7, height / 2];
+        return screen?.hasTouch ? view.page.touchscreen.tap(...at) : view.page.mouse.click(...at);
+      },
+      'a key that scrolls': (view) => view.page.keyboard.press('PageUp'),
+    }))
+      check(
+        `${act} on messages that stay for the live timeline reaches it${on}`,
+        { screen },
+        async (view) => {
+          await openAwayFromNewest(view);
+          await view.world('holdTimelines', true);
+          // One scroll down to the end, which goes on as the live timeline takes over.
+          await view.page.evaluate(async () => {
+            const timeline = () => document.querySelector('[data-testid="timeline"]');
+            let after = 0;
+            while (after < 12) {
+              timeline()?.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, bubbles: true }));
+              timeline()?.scrollBy(0, 200);
+              if (timeline()?.hasAttribute('data-timeline-live')) after += 1;
+              await new Promise((resolve) => {
+                setTimeout(resolve, 40);
+              });
+            }
+          });
+          const copy = view.page.getByTestId('timeline-handoff').locator(':scope > *');
+          assert.equal(await copy.count(), 1, 'the scroll that led there takes nothing away');
+          await view.page.waitForTimeout(300);
+          await view.page.evaluate(() => {
+            const scope = /** @type {any} */ (window);
+            scope.reached = [];
+            const timeline = document.querySelector('[data-testid="timeline"]');
+            ['wheel', 'pointerdown', 'click'].forEach((type) =>
+              timeline?.addEventListener(type, () => scope.reached.push(type))
+            );
+          });
+          await does(view);
+          await copy.waitFor({ state: 'detached' });
+          const reached = await view.page.evaluate(() => /** @type {any} */ (window).reached);
+          if (act === 'a wheel turned up') assert.ok(reached.includes('wheel'), 'the wheel');
+          if (act === 'a press') assert.ok(reached.includes('click'), 'the press');
+          await view.world('releaseTimelines');
+          await view.sees(view.message('Late note 60'), 'the newest message');
+        }
+      );
+
     check(
       `messages that stay for the live timeline go with their room${on}`,
       { screen },
