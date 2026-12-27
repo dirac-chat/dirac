@@ -353,6 +353,9 @@ export class World {
   /** Whether what loading more brings waits for `bringLoaded`. */
   private loadedLate = false;
 
+  /** Of the messages around a linked one, how many this device has (`knowsAround`). */
+  private around = AROUND;
+
   /** Whether edits are taken to go out later (`queueEdits`). */
   private editsQueued = false;
 
@@ -706,8 +709,8 @@ export class World {
           });
           return open.fixture;
         }
-        open.from = Math.max(0, index - AROUND);
-        open.behind = Math.max(0, room.events.length - 1 - index - AROUND);
+        open.from = Math.max(0, index - this.around);
+        open.behind = Math.max(0, room.events.length - 1 - index - this.around);
       }
       open.fixture = new ListFixture<'timeline'>(backend, this.itemsOf(open));
       if (params.focus.t === 'thread') open.fixture.refusal = this.threadsRefused;
@@ -887,7 +890,12 @@ export class World {
       const first = focus.t === 'event' ? from ?? 0 : Math.max(0, events.length - loaded);
       const end = focus.t === 'event' ? events.length - (behind ?? 0) : events.length;
       start = first === 0;
-      shown = events.slice(first, end).filter(({ threadRoot }) => threadRoot === undefined);
+      shown = events
+        .slice(first, end)
+        .filter(
+          ({ threadRoot, eventId }) =>
+            threadRoot === undefined || (focus.t === 'event' && eventId === focus.eventId)
+        );
     }
     const items: TimelineItem[] = [];
     if (start) items.push({ kind: 'virtual', id: 'start', v: { t: 'timelineStart' } });
@@ -1803,7 +1811,7 @@ export class World {
     room.loaded += events.length;
     // A timeline around an older message does not follow the room.
     this.timelines.forEach((open) => {
-      if (open.params.roomId === roomId && open.behind) open.behind += events.length;
+      if (open.params.roomId === roomId && open.behind !== undefined) open.behind += events.length;
     });
     const newest = events[events.length - 1];
     this.change(roomId, { latest: summaryOf(newest), recencyTs: newest.ts });
@@ -2331,6 +2339,27 @@ export class World {
     this.refresh(roomId);
   }
 
+  /**
+   * This device has only so many messages on each side of a linked one. The
+   * homeserver's answer brings the others with `bringAround`.
+   */
+  knowsAround(messages: number) {
+    this.around = messages;
+  }
+
+  bringAround(roomId: string) {
+    const { events } = this.room(roomId);
+    this.around = AROUND;
+    this.timelines.forEach((open) => {
+      const { focus } = open.params;
+      if (open.params.roomId !== roomId || focus.t !== 'event') return;
+      const index = events.findIndex((event) => event.eventId === focus.eventId);
+      open.from = Math.min(open.from ?? 0, Math.max(0, index - AROUND));
+      open.behind = Math.min(open.behind ?? 0, Math.max(0, events.length - 1 - index - AROUND));
+    });
+    this.refresh(roomId);
+  }
+
   /** Who has read a message is asked, and not answered, or `refused`. */
   withholdReaders(refused = false) {
     this.backend.withhold(
@@ -2566,6 +2595,8 @@ export type WorldControl = Pick<
   | 'holdTimelines'
   | 'releaseTimelines'
   | 'lateLoaded'
+  | 'knowsAround'
+  | 'bringAround'
   | 'queueEdits'
   | 'bringLoaded'
   | 'releaseRoom'
@@ -2661,6 +2692,8 @@ export const controlOf = (world: World): WorldControl => ({
   releaseTimelines: world.releaseTimelines.bind(world),
   queueEdits: world.queueEdits.bind(world),
   lateLoaded: world.lateLoaded.bind(world),
+  knowsAround: world.knowsAround.bind(world),
+  bringAround: world.bringAround.bind(world),
   bringLoaded: world.bringLoaded.bind(world),
   releaseRoom: world.releaseRoom.bind(world),
   refuse: world.refuse.bind(world),
