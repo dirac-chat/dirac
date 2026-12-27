@@ -12,7 +12,7 @@ on:
     inputs:
       cases:
         description: Which cases of web/tests/own-call/ios.mjs (names separated by commas)
-        default: join,again,screen,devices,hold,away
+        default: join,screen,devices,hold,away
       runs:
         description: How often each runs
         default: '1'
@@ -184,7 +184,8 @@ jobs:
       - name: Call
         timeout-minutes: 60
         env:
-          CASES: ${{ inputs.cases || 'join,again,screen,devices,hold,away' }}
+          # Not `again`: a third person beside the simulator is more than this machine can do.
+          CASES: ${{ inputs.cases || 'join,screen,devices,hold,away' }}
           RUNS: ${{ inputs.runs || '1' }}
           # Beside a simulator this machine is far slower than a phone.
           SLOW: 5
