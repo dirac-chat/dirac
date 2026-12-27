@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.30] - 2026-12-27
+
 ### Fixes
 
 - On desktop and Android, choosing "Restart" when Dirac is waiting for a reply now keeps unsent attachments, including files shared from another app. Dirac asks before restarting if it can’t keep the files or a message is still sending.
