@@ -1750,10 +1750,12 @@ export function RoomTimeline({
             scroll.clientHeight < eventAnchor.viewThen &&
             place.roomBelow === 0 &&
             !newerToComeRef.current &&
-            place.aboveEnd() < BOTTOM_SLACK
+            Math.min(place.aboveEnd(), scroll.clientHeight - desiredTop - element.offsetHeight) <
+              BOTTOM_SLACK
           ) {
-            // The view got shorter, as a phone's keyboard opened, and the newest
-            // message is at its end: it follows the room from here.
+            // The view got shorter, as a phone's keyboard opened, and the message
+            // held is at its end, or the newest one, which can have come with that:
+            // it follows the room from here.
             eventAnchorRef.current = undefined;
             setFollowingState(true);
             pinToBottom(scroll);
