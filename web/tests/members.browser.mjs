@@ -463,7 +463,7 @@ const run = async (page) => {
   assert.equal((await memberEvent(friend.userId)).reason, 'left the gate open');
   await profile.getByText('Kicked from Guild hall').waitFor(PATIENCE);
   await profile.getByText('left the gate open').waitFor(PATIENCE);
-  await drawer.getByText('1 Members').waitFor(PATIENCE);
+  await drawer.getByText('1 Member', { exact: true }).waitFor(PATIENCE);
   await page.keyboard.press('Escape');
   await profile.waitFor({ state: 'detached' });
 
