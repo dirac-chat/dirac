@@ -13,7 +13,7 @@ import { checkIndexedDBSupport } from '../src/app/utils/featureCheck';
 import { useAsyncSearch } from '../src/app/hooks/useAsyncSearch';
 import { useAllJoinedRoomsSet } from '../src/app/hooks/useGetRoom';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
-import { getVideoMsgContent } from '../src/app/features/room/msgContent';
+import { prepareAttachment } from '../src/app/features/room/msgContent';
 import type { TUploadItem } from '../src/app/state/room/roomInputDrafts';
 import colorMXID from '../src/util/colorMXID';
 
@@ -200,7 +200,7 @@ const api = {
   makeVideo,
   /** A video as it is prepared to be sent. */
   prepareVideo: (file: Blob) =>
-    getVideoMsgContent({
+    prepareAttachment({
       file,
       originalFile: file,
       metadata: { markedAsSpoiler: false },

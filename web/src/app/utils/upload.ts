@@ -94,27 +94,3 @@ export const useUploader = (): Uploader => {
   const account = useAccount();
   return useMemo(() => makeUploader(backend, account), [backend, account]);
 };
-
-export type ContentUploadOptions = {
-  /** The file is ciphertext: it is stored without a telling media type. */
-  encrypted?: boolean;
-  onTask?: (task: UploadTask) => void;
-  onSuccess: (mxc: string) => void;
-  onError: (error: Error) => void;
-};
-
-/** Uploads a file and reports how it went through callbacks. */
-export const uploadContent = async (
-  uploader: Uploader,
-  file: Blob,
-  options: ContentUploadOptions
-): Promise<void> => {
-  const { encrypted, onTask, onSuccess, onError } = options;
-  const task = uploader(file, { mimeType: encrypted ? ENCRYPTED_MIME_TYPE : undefined });
-  onTask?.(task);
-  try {
-    onSuccess(await task.promise);
-  } catch (error) {
-    onError(error instanceof Error ? error : new Error(String(error)));
-  }
-};
