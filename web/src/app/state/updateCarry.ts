@@ -14,6 +14,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { Descendant } from 'slate';
 import {
   roomIdToEditDraftsAtomFamily,
+  roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -179,7 +180,8 @@ export function takeCarriedPosition(
   return fresh() && typeof position.top === 'number' ? position.top : undefined;
 }
 
-type CarriedFile = { key: string; file: File; spoiler: boolean };
+/** `handed`: given to a draft whose composer had not taken it in yet (a share). */
+type CarriedFile = { key: string; file: File; spoiler: boolean; handed?: boolean };
 
 const openFiles = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
@@ -207,13 +209,18 @@ const filesTransaction = async <T>(
   }
 };
 
-/** Files attached to messages not yet sent, by draft. */
+/** Files attached to messages not yet sent, or waiting for their composer, by draft. */
 function collectFiles(store: Store): CarriedFile[] {
   const files: CarriedFile[] = [];
   Array.from(roomIdToUploadItemsAtomFamily.getParams()).forEach((key) => {
     store.get(roomIdToUploadItemsAtomFamily(key)).forEach((item) => {
       const file = item.originalFile ?? item.file;
       if (file instanceof File) files.push({ key, file, spoiler: item.metadata.markedAsSpoiler });
+    });
+  });
+  Array.from(roomIdToHandedFilesAtomFamily.getParams()).forEach((key) => {
+    store.get(roomIdToHandedFilesAtomFamily(key)).forEach((file) => {
+      files.push({ key, file, spoiler: false, handed: true });
     });
   });
   return files;
@@ -255,6 +262,14 @@ const dropStaleFiles = async () => {
   });
 };
 
+/** Files that waited for their composer wait for it again. What is left was attached. */
+const giveHandedBack = (store: Store, files: CarriedFile[]): CarriedFile[] => {
+  files.forEach(({ key, file, handed }) => {
+    if (handed) store.set(roomIdToHandedFilesAtomFamily(key), (before) => [...before, file]);
+  });
+  return files.filter(({ handed }) => !handed);
+};
+
 /** Called once before the app mounts. */
 export function restoreCarriedOver() {
   let raw: string | null = null;
@@ -282,7 +297,7 @@ export function restoreCarriedOver() {
     request.onsuccess = () => store.delete(filesKey);
     return request;
   })
-    .then((files) => (Array.isArray(files) ? files : []))
+    .then((files) => (Array.isArray(files) ? giveHandedBack(getDefaultStore(), files) : []))
     .catch(() => []);
 }
 
@@ -349,8 +364,10 @@ export async function carryOverAndReload(restart = false) {
   setStage('reloading');
   await (restart ? waitForSendsAMoment() : waitForSends());
   const store = getDefaultStore();
+  // Of the update before, those whose room was not opened since.
+  const left = await carriedFiles;
   const carry = collectCarry(store);
-  const files = collectFiles(store);
+  const files = [...left, ...collectFiles(store)];
   if (files.length) {
     try {
       const filesKey = `${carry.at}-${Math.random().toString(36).slice(2)}`;
