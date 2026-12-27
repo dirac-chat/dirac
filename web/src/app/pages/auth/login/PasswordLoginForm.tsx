@@ -17,6 +17,7 @@ import { AS_TYPED, Field, Submit, TextField, fieldId, goTo } from '../formParts'
 import { useKeptFields } from '../keptFields';
 import { useHandOver } from '../leftLogin';
 import { isPickedServer, userToSend } from '../serverAddress';
+import * as css from '../styles.css';
 import { useSignInUnderWay } from '../signInUnderWay';
 import { useLeaveAddress } from '../useLeaveAddress';
 import { useSending } from '../useSending';
@@ -141,6 +142,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
       >
         <PasswordInput
           ref={password}
+          className={css.FieldBox}
           id={fieldId('passwordInput')}
           name="passwordInput"
           variant="Background"
