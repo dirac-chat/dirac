@@ -195,13 +195,17 @@ jobs:
             console.log(all.flatMap(([, each]) => each).find(({ name }) => name.startsWith("iPad Pro 13")).udid);')"
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid"
           xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
-          "$RUNNER_TEMP/appium/node_modules/.bin/appium" --address 127.0.0.1 --port 4723 --log-level error \
-            > "$RUNNER_TEMP/appium.log" 2>&1 &
+          "$RUNNER_TEMP/appium/node_modules/.bin/appium" --address 127.0.0.1 --port 4723 --log-level info \
+            --log-no-colors > "$shots/appium.log" 2>&1 &
           (cd web && npx vite preview --outDir dist --host 127.0.0.1 --port 24792 --strictPort > "$RUNNER_TEMP/web.log" 2>&1) &
           sleep 5
           APPIUM_URL=http://127.0.0.1:4723 PEER_URL=http://127.0.0.1:24792 SHOTS="$shots" \
             IOS_TEST_UDID="$udid" IOS_TEST_APP="$RUNNER_TEMP/app/Dirac Dev.app" \
-            node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/stand" -- node web/tests/own-call/ios.mjs
+            node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/stand" -- node web/tests/own-call/ios.mjs || code=$?
+          # The app's own log, which names no server, room or person.
+          cp "$(xcrun simctl get_app_container "$udid" chat.dirac.dev data)/Library/Caches/dirac.log" "$shots" || true
+          tail -5 "$shots/appium.log" | cut -c1-300
+          exit "${code:-0}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

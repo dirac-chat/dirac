@@ -70,6 +70,8 @@ const ask = async (what, on) => {
   return Date.now();
 };
 
+const began = Date.now();
+const step = (what) => console.log(`${((Date.now() - began) / 1000).toFixed(0)} s: ${what}`);
 const it = await iosApp({
   url: process.env.APPIUM_URL ?? 'http://127.0.0.1:4723',
   udid,
@@ -80,6 +82,7 @@ const it = await iosApp({
   env: { DIRAC_CALL_SIGNALS: '1' },
   acceptAlerts: true,
 });
+step('the app is on the simulator');
 const { browser, makePeer } = await peerMaker(chromium);
 const results = [];
 const note = (name, passed, details) => {
@@ -199,6 +202,7 @@ try {
     throw new Error("the app's page can make sounds: not run beside anybody");
   }
   await it.waitFor(`[data-room-id="${room}"]`, 'the room in the list');
+  step('signed in');
   await it.js(HEAR);
   const app = { name: 'phone', decoded: () => it.js('return window.__decoded') };
   await it.js('window.location.hash = arguments[0]', `#/home/${encodeURIComponent(room)}/`);
@@ -207,6 +211,7 @@ try {
     ['first', 'second'].map((name, at) => makePeer(name, accounts[at + 1], users[at + 1].userId))
   );
   await Promise.all([first.open(room), second.open(room)]);
+  step('all are in the room');
   await shot('room');
 
   const enter = async () => {
