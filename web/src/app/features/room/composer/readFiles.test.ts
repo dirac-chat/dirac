@@ -147,7 +147,7 @@ const returning = (someCome = true) => {
     come,
     told: () => told,
     awaits: () => awaitsFiles(store, key),
-    goes: () => store.get(waitingSendAtomFamily(key))?.gotFile,
+    goes: () => store.get(waitingSendAtomFamily(key))?.gotFile ?? false,
   };
 };
 
@@ -179,7 +179,7 @@ test('nothing waits where no files are to come back', async () => {
   assert.deepEqual(board(), ['a']);
 });
 
-test('one that did not come back whole is named and stays off the board', async () => {
+test('without one of its files a message does not go, and the others are on the board', async () => {
   const { all, come, awaits, goes, read, board } = returning();
   come([{ file: file('lost'), lost: true }, { file: file('a') }]);
   await new Promise(setImmediate);
@@ -187,7 +187,7 @@ test('one that did not come back whole is named and stays off the board', async 
   assert.deepEqual(await all, ['lost']);
   assert.equal(awaits(), false);
   assert.deepEqual(board(), ['a']);
-  assert.equal(goes(), true);
+  assert.equal(goes(), false);
 });
 
 test('a message does not go when none of its files came back', async () => {

@@ -163,6 +163,8 @@ export const readReturningFiles = async (
     const files = await returning;
     lost = files.filter((one) => one.lost);
     const whole = files.filter((one) => !one.lost);
+    // Without one of its files it is not the message that was sent.
+    if (lost.length > 0) store.set(waitingSendAtomFamily(key), undefined);
     if (whole.length > 0) {
       onGiven();
       reading = readFilesFor(store, key, whole, buildItems);
