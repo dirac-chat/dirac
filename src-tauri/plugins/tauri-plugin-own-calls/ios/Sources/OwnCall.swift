@@ -60,6 +60,8 @@ final class OwnCall {
     private let keys = CallKeys()
     private var media: [UInt32: CallMedia] = [:]
     private var publisher: CallMedia?
+    private var torn = Torn()
+    private var keptBack = KeptBack()
     private var tracks = Given<Track>()
     private var peers: [UInt32: Set<String>] = [:]
     private var people: [Person] = []
@@ -265,6 +267,8 @@ final class OwnCall {
             guard let self else { return }
             due = false
             guard !over else { return }
+            let nothingOn = !devices.on(.microphone) && !devices.on(.camera)
+            keptBack.look(whole: publisher?.ready == true, out: nothingOn || publisher?.getsOut == true)
             let state = state()
             let text = String(describing: (try? JSONSerialization.data(withJSONObject: state, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) })
             guard text != told else { return }
@@ -279,6 +283,7 @@ final class OwnCall {
             "joined": joined,
             "ringing": rings,
             "reconnecting": joined && publisher?.connected != true,
+            "keptBack": keptBack.on,
             "microphone": devices.on(.microphone),
             "camera": devices.on(.camera),
             "sound": devices.hears,
@@ -367,6 +372,9 @@ extension OwnCall: CallMedia.Hears {
         drop(server)
         dirac_own_call_lost(number, server)
     }
+
+    func gotOut() { torn.gotOut() }
+    func givesUp() -> Bool { torn.givesUp() }
 
     func video(_ server: UInt32, _ id: String, _ track: Track?) {
         if tracks.give(id, by: server, track) { pictures?.follow() }

@@ -13,7 +13,9 @@
 //   HEADLESS=1              leaves a simulator without a window as it is
 //   PEER, PEER_URL          who the others are, and where the client is
 //   CASES                   join, again, screen, devices, hold, away, freeze, restart (default: all these);
-//                           secret, which needs the next two
+//                           secret, which needs OBSERVER and LIVEKIT, and torn, which needs LINE_PORTS
+//   LINE_PORTS              where the app is sent for its media server, and where that is: between them the
+//                           case `torn` has a slow line that is torn while the call is being set up
 //   FREEZE_FILE             while this file is there, whoever runs this has the media server stand
 //                           still; where it says `restart`, that server starts anew and the file goes
 //   FREEZE_SECONDS          for how long, in the case `freeze` (default 40)
@@ -38,6 +40,7 @@ import { decodePng } from '../support/png.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
 import { SIGNALS, testSignals } from './signals.mjs';
+import { slowLine } from './slowLine.mjs';
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
 
@@ -58,7 +61,8 @@ const cases = (process.env.CASES ?? 'join,again,screen,devices,hold,away,freeze,
 const runs = Number(process.env.RUNS ?? 3);
 const SLOW = Number(process.env.SLOW ?? 1);
 const PATIENCE = { timeout: 60_000 * SLOW };
-const LIMIT = 8_000 * SLOW;
+/** On a slow machine only that it works, as the browsers there may need several attempts. */
+const LIMIT = SLOW === 1 ? 8_000 : 30_000 * SLOW;
 /** How long what was just turned off may still arrive. */
 const REST = 1_000 * SLOW;
 const pause = (ms) =>
@@ -106,7 +110,10 @@ const { browser, makePeer } = await peerMaker(chromium);
 const results = [];
 const note = (name, passed, details) => {
   results.push(passed);
-  console.log(`${passed ? 'pass' : 'FAIL'} ${name} ${JSON.stringify(details)}`);
+  // With the time, for the app's own log.
+  console.log(
+    `${passed ? 'pass' : 'FAIL'} ${name} ${JSON.stringify(details)} ${new Date().toISOString()}`
+  );
 };
 const shot = async (name) => {
   if (shots) writeFileSync(`${shots}/${name}.png`, await it.screenshot());
@@ -258,11 +265,11 @@ try {
   };
 
   const pair = [app, first];
-  /** On a slow machine a browser may say that it could not connect: once more, as it asks. */
-  const orAgain = async (met) => {
-    if (met.worst < Infinity || SLOW === 1 || !(await first.gaveUp())) return met;
+  /** On a slow machine a browser may say that it could not connect: again, as it asks, twice at most. */
+  const orAgain = async (met, times = 2) => {
+    if (met.worst < Infinity || SLOW === 1 || times === 0 || !(await first.gaveUp())) return met;
     step('the browser did not get into the call, and tries again');
-    return everyoneDecodes(pair, await first.join());
+    return orAgain(await everyoneDecodes(pair, await first.join()), times - 1);
   };
 
   if (cases.includes('join')) {
@@ -399,6 +406,66 @@ try {
       await out();
     }
   }
+  if (cases.includes('torn')) {
+    const [port, to] = (process.env.LINE_PORTS ?? '').split(',').map(Number);
+    const line = await slowLine({ port, to, ms: 0 });
+    for (const slow of [300, 1_500]) {
+      for (const tear of [500, 3_000]) {
+        line.slow(slow);
+        line.seen.length = 0;
+        await first.join();
+        await enter();
+        // Let in: its own end of the line knows a little later.
+        const { at } = await eventually(() => line.seen.find(({ what }) => what === '< join'), {
+          ...PATIENCE,
+          interval: 20,
+        });
+        await pause(Math.max(0, at + slow + tear - Date.now()));
+        const tornAt = line.tear(true);
+        await pause(3_000);
+        const backAt = line.tear(false);
+        const back = await everyoneDecodes([app, first], backAt + 200, 60_000 * SLOW);
+        // And it stays.
+        await pause(8_000);
+        const stays = await everyoneDecodes([app, first], Date.now(), 5_000 * SLOW);
+        const most = (6_000 + 8 * slow) * SLOW;
+        const anew = line.seen.filter((one) => one.what === 'joins' && one.at > tornAt).length;
+        note(
+          `torn after ${tear}, ${slow} each way`,
+          back.worst < most && Number.isFinite(stays.worst) && anew <= 2,
+          {
+            back: back.times,
+            most,
+            anew,
+            line: line.seen
+              .filter(({ what }) => !/trickle/.test(what))
+              .map((one) => `${one.at - backAt} ${one.line} ${one.what}`),
+            tornAt: tornAt - backAt,
+          }
+        );
+        line.slow(0);
+        await out();
+      }
+    }
+    // What is turned on while the line is away gets out once it is back.
+    line.slow(300);
+    await inTwo();
+    await press('Mute Microphone');
+    await press('Turn Off Camera');
+    await pause(REST);
+    line.tear(true);
+    await pause(1_000);
+    await press('Turn On Camera');
+    await press('Unmute Microphone');
+    await pause(2_000);
+    const backAt = line.tear(false);
+    const on = await everyoneDecodes([app, first], backAt + 200, 60_000 * SLOW);
+    const most = (6_000 + 8 * 300) * SLOW;
+    note('turned on while torn', on.worst < most, { on: on.times, most });
+    line.slow(0);
+    await out();
+    line.close();
+  }
   if (cases.includes('secret')) {
     // Whoever runs a media server can listen like this: it has everybody's packets and no key.
     const [url, key, secret] = (process.env.LIVEKIT ?? '').split(',');
@@ -476,13 +543,20 @@ try {
         const met = {};
         const listen = async (name, since) => {
           met[name] = await everyoneDecodes(pair, since);
+          if (met[name].worst === Infinity) await shot(`secret-${process.env.BAD_MEDIA}-${name}`);
           await pause(5_000);
           heard[name] = await heardBy(from);
         };
         await listen('begins', from);
+        // The app's line can be away for a moment by itself.
+        const tellIt = (word) =>
+          eventually(() => toMedia(word), {
+            ...PATIENCE,
+            what: `a connection of the app's to ${word}`,
+          });
         for (const word of ['move', 'rejoin']) {
           const at = Date.now();
-          await toMedia(word);
+          await tellIt(word);
           await listen(word, at + 3_000);
         }
         // What is off stays off, for everybody.
@@ -490,7 +564,7 @@ try {
         await press('Turn Off Camera');
         await pause(REST);
         const off = Date.now();
-        const unmuted = await toMedia('unmute');
+        const unmuted = await tellIt('unmute');
         const still = await stillDecoded([first], app, off, 5_000);
         const on = Date.now();
         await press('Turn On Camera');
@@ -499,14 +573,20 @@ try {
         await listen('on', on);
         const before = await toMedia('republished');
         const at = Date.now();
-        await toMedia('nowhere');
+        await tellIt('nowhere');
         const republished = await eventually(
           async () => (await toMedia('republished')) - before || undefined,
           { ...PATIENCE, interval: 500 }
         ).catch(() => 0);
         await listen('nowhere', at + 3_000);
         const silent = Object.values(heard).every((one) => one.sound + one.picture === 0);
-        const whole = Object.values(met).every(({ worst }) => worst < Infinity);
+        // Whom the server names no more is gone for the app; the others still hear it.
+        const { nowhere, ...rest } = met;
+        const after = nowhere.times[`${first.name}<${app.name}`];
+        const whole =
+          Object.values(rest).every(({ worst }) => worst < Infinity) &&
+          !!after.sound &&
+          !!after.picture;
         const dark = !still.sound && !still.picture;
         const tried = unmuted >= 2 && republished >= 1;
         note(`secret, ${process.env.BAD_MEDIA} ${run}`, silent && whole && dark && tried, {

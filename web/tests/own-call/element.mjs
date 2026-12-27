@@ -35,6 +35,9 @@ export class ElementPeer {
     const { page } = this;
     const frame = page.frameLocator('iframe');
     const lobby = frame.getByRole('button', { name: /^(Join call|Join)$/ }).first();
+    // It says so and waits for this where it could not connect.
+    const failed = frame.getByRole('button', { name: 'Close', exact: true }).first();
+    if (await failed.isVisible().catch(() => false)) await failed.click(PATIENCE);
     let at = Date.now();
     if (!(await lobby.isVisible().catch(() => false))) {
       // The header's button for a call that runs is known by its text only.

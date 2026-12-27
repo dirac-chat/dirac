@@ -18,6 +18,8 @@
 // BAD_MEDIA=disguised a microphone a screen, too. How many it did it to is then
 // in the file FREEZE_FILE.said; `republished` only asks how many tracks the app
 // published once more.
+// With LINE=1 the first account is sent to a port where the command itself has
+// something that leads to the media server: LINE_PORTS names both.
 // LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -34,6 +36,7 @@ const HOMESERVER = 24008;
 const SERVICE = 24090;
 const LIVEKIT = 24880;
 const BAD_MEDIA = 24883;
+const LINE = 24884;
 const NAME = 'calls.test';
 
 /**
@@ -172,10 +175,12 @@ const run = async ([folder, separator, ...command]) => {
       })
     : undefined;
   const accounts = [];
+  let firstAt = bad ? BAD_MEDIA : LIVEKIT;
+  if (process.env.LINE) firstAt = LINE;
   const service = callService({
     homeserver: `http://127.0.0.1:${HOMESERVER}`,
     livekit: (user) =>
-      `ws://127.0.0.1:${bad && user === `@${accounts[0].user}:${NAME}` ? BAD_MEDIA : LIVEKIT}`,
+      `ws://127.0.0.1:${user === `@${accounts[0]?.user}:${NAME}` ? firstAt : LIVEKIT}`,
     key,
     secret,
   });
@@ -228,6 +233,7 @@ const run = async ([folder, separator, ...command]) => {
         DIRAC_TEST_HOMESERVER: `http://127.0.0.1:${HOMESERVER}`,
         DIRAC_TEST_ACCOUNTS: JSON.stringify(accounts),
         FREEZE_FILE: freeze,
+        LINE_PORTS: `${LINE},${LIVEKIT}`,
         // The media server names this machine by its own addresses too.
         MEDIA_HOSTS: Object.values(networkInterfaces())
           .flatMap((each) => each ?? [])

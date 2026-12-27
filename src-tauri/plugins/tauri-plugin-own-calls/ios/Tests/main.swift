@@ -1,7 +1,7 @@
 // The rules of a call that need neither LiveKit nor a phone, the same as in
 // Android's `CallDevicesTest.kt` and `GivenTest.kt`. On a Mac:
 //
-//   swiftc ios/Sources/{CallDevices,Gate,Given,HalfBack}.swift ios/Tests/main.swift -o rules && ./rules
+//   swiftc ios/Sources/{CallDevices,Gate,Given,HalfBack,Torn}.swift ios/Tests/main.swift -o rules && ./rules
 
 import Foundation
 
@@ -142,6 +142,31 @@ do {
     check("which is told once", !all.leave(old))
     new.turn(.voice, false)
     check("and it alone says when", !all.isOpen)
+}
+
+do {
+    var one = Torn()
+    check("a call torn before anything got out is given up", (0 ..< 3).allSatisfy { _ in one.givesUp() })
+    check("not without end", !one.givesUp() && !one.givesUp())
+    one.gotOut()
+    check("what got out begins it anew", one.givesUp())
+}
+
+do {
+    var one = KeptBack()
+    one.look(whole: false, out: false)
+    one.look(whole: true, out: false)
+    check("a call that begins keeps nothing back", !one.on)
+    one.look(whole: false, out: true)
+    check("nor one whose sound goes on, or who has nothing on", !one.on)
+    one.look(whole: false, out: false)
+    check("what does not get out since the line is away is kept back", one.on)
+    one.look(whole: true, out: false)
+    check("also once the line is back", one.on)
+    one.look(whole: true, out: true)
+    check("until it gets out", !one.on)
+    one.look(whole: true, out: false)
+    check("what is only being turned on is not", !one.on)
 }
 
 do {
