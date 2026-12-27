@@ -169,6 +169,42 @@ composerSuite((check) => {
     );
   }
 
+  check('a restart asks once about a message on its way', inHarbor, async (composer, view) => {
+    const asked = [];
+    view.page.on('dialog', (dialog) => {
+      asked.push(dialog.type());
+      dialog.dismiss();
+    });
+    // The backend does not take it, and the page cannot write it down.
+    await view.page.evaluate(() => {
+      IDBObjectStore.prototype.put = () => {
+        throw new DOMException('no space', 'QuotaExceededError');
+      };
+    });
+    await view.world('hold', 'timeline.sendAttachment');
+    await composer.attach(words('harbor.txt'));
+    await composer.has('harbor.txt');
+    await composer.send();
+    await eventually(async () => (await composer.waiting()).length, 1);
+    await composer.write('Written since');
+    await view.page.evaluate(() => {
+      /** @type {any} */ (window).beforeRestart = true;
+      window.bridgeFault('channel');
+    });
+    await banner(view).getByRole('button', { name: 'Restart' }).click();
+    const question = view.page.getByRole('alertdialog');
+    await question
+      .getByText(
+        'Dirac can’t tell whether your pending messages went through. If you restart, you may lose those messages and their attachments.',
+        { exact: true }
+      )
+      .waitFor();
+    await question.getByRole('button', { name: 'Restart anyway' }).click();
+    await restarted(view);
+    await composer.holds('Written since');
+    assert.deepEqual(asked, []);
+  });
+
   check('a thread and its room have their own', inHarbor, async (composer, view) => {
     await composer.open('Harbor Plans');
     await composer.write('In the room');

@@ -431,3 +431,38 @@ test('a restart waits for a message on its way, but not for ever', async (t) => 
   await seconds(1);
   assert.equal(restarts.length, before + 5);
 });
+
+test('a restart that did not happen can be asked for again', async (t) => {
+  const waiting = room('weir');
+  store.set(handedTo(waiting), [picture('still.png')]);
+  const page = await load();
+  const never = () => assert.fail('the files can be kept');
+  const before = restarts.length;
+  await page.carryOverAndRestart(true, never);
+  assert.equal(await stored(), 1);
+  // Pressed again meanwhile, it does nothing.
+  await page.carryOverAndRestart(true, never);
+  assert.equal(restarts.length, before + 1);
+  // The app took the word and is still there long after.
+  later[later.length - 1]();
+  await settled();
+  assert.deepEqual([page.reloadStage(), held.size, await stored()], [false, 0, 0]);
+  await page.carryOverAndRestart(true, never);
+  assert.equal(restarts.length, before + 2);
+  later[later.length - 1]();
+  await settled();
+
+  // Something on the way failed.
+  const leave = followSendsInHand(() => true);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const failed = page.carryOverAndRestart(true, () => Promise.reject(new Error('no question')));
+  t.mock.timers.tick(5_000);
+  t.mock.timers.reset();
+  await failed;
+  leave();
+  assert.deepEqual(
+    [page.reloadStage(), page.goesAsAgreed(), restarts.length],
+    [false, false, before + 2]
+  );
+  store.set(handedTo(waiting), []);
+});

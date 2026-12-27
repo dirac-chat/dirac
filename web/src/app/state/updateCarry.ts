@@ -499,6 +499,13 @@ export async function followUpdate() {
   await carryOverAndReload();
 }
 
+/** A page that is still here so long after it was to go stays: nothing started it again. */
+const STILL_HERE_MS = 15_000;
+
+let agreedToLose = false;
+/** Whether the user was asked and lets the page go with what it still has in hand. */
+export const goesAsAgreed = () => agreedToLose;
+
 /** What a restart may lose: files not yet sent, messages on their way to the backend, or both. */
 export type RestartLoses = 'files' | 'messages' | 'both';
 
@@ -516,35 +523,49 @@ export async function carryOverAndRestart(
   goOn: (loses: RestartLoses) => Promise<boolean>
 ) {
   if (reloading) return;
-  setStage('reloading');
-  await atMost(RESTART_WAIT_MS, Promise.all([waitForSends(), waitForReads()]));
-  const store = getDefaultStore();
-  const messages = anySendsInHand();
-  let losesFiles = anyFilesBeingRead();
   let files: { key?: string; shares: string[] } = { shares: [] };
-  try {
-    files = await keepFiles(store);
-  } catch {
-    losesFiles = true;
-  }
-  const loses =
-    losesFiles && messages ? 'both' : (losesFiles && 'files') || (messages && 'messages');
-  if (loses && !(await goOn(loses))) {
+  /** The page goes on as it was, and can be started again another time. */
+  const stay = () => {
     if (files.key) dropFiles(files.key);
+    try {
+      window.sessionStorage.removeItem(CARRY_KEY);
+    } catch {
+      // Nothing was written there either.
+    }
+    agreedToLose = false;
     setStage(false);
-    return;
-  }
-  const carry = JSON.stringify({ ...collectCarry(store), files: files.key });
+  };
+  setStage('reloading');
   try {
-    window.sessionStorage.setItem(CARRY_KEY, carry);
+    await atMost(RESTART_WAIT_MS, Promise.all([waitForSends(), waitForReads()]));
+    const store = getDefaultStore();
+    const messages = anySendsInHand();
+    let losesFiles = anyFilesBeingRead();
+    try {
+      files = await keepFiles(store);
+    } catch {
+      losesFiles = true;
+    }
+    const loses =
+      losesFiles && messages ? 'both' : (losesFiles && 'files') || (messages && 'messages');
+    if (loses && !(await goOn(loses))) {
+      stay();
+      return;
+    }
+    agreedToLose = !!loses;
+    const carry = JSON.stringify({ ...collectCarry(store), files: files.key });
+    try {
+      window.sessionStorage.setItem(CARRY_KEY, carry);
+    } catch {
+      // The app's own copy below still keeps it.
+    }
+    window.setTimeout(stay, STILL_HERE_MS);
+    if (wholeApp) {
+      invoke('plugin:dirac-host-tauri|restart', { carry, shares: files.shares }).catch(() =>
+        window.location.reload()
+      );
+    } else window.location.reload();
   } catch {
-    // The app's own copy below still keeps it.
+    stay();
   }
-  if (!wholeApp) {
-    window.location.reload();
-    return;
-  }
-  invoke('plugin:dirac-host-tauri|restart', { carry, shares: files.shares }).catch(() =>
-    window.location.reload()
-  );
 }
