@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.28] - 2026-12-26
+
 ### Pictures and custom emoji
 
 - In Settings > Media > Loading, choose "Never, even for profiles" to load pictures and videos in messages manually. This also hides profile, room and space pictures, banners and role icons, even those already on your device. Notifications and new calls show initials.
