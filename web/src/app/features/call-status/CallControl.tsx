@@ -1,11 +1,11 @@
 import React from 'react';
 import { Box } from 'folds';
-import type { CallEmbed } from '../../plugins/call';
+import type { RunningCall } from '../../plugins/call/running';
 import { BarEnd, PictureButtons, SoundButtons } from '../call/callButtons';
 import { StatusDivider } from './components';
 
 type CallControlProps = {
-  callEmbed: CallEmbed;
+  callEmbed: RunningCall;
   /** On a phone, whose browsers share no screen. */
   compact: boolean;
   /** Whether there is a running call to turn anything on or off in. */

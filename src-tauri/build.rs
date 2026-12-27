@@ -13,6 +13,7 @@ fn main() {
         // (host-tauri/src/trust.rs), hangs on the mix.
         println!("cargo:rustc-link-arg-bins=-Wl,--exclude-libs,ALL");
     }
+    refuse_mixed_calls(&target);
     tauri_build::build();
 
     // Ensure Cargo recompiles when frontend dist changes.
@@ -44,4 +45,22 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed=icons/{icon}.png");
     }
+}
+
+/// A build has Element Call's calls or Dirac's own, as DIRAC_CALLS says
+/// (scripts/calls-build.mjs): the page follows the variable, the native part
+/// the feature `own-calls`, and one without the other makes an app with both
+/// or with none.
+fn refuse_mixed_calls(target: &str) {
+    println!("cargo:rerun-if-env-changed=DIRAC_CALLS");
+    let asked = std::env::var("DIRAC_CALLS").is_ok_and(|calls| calls == "own");
+    let native = std::env::var_os("CARGO_FEATURE_OWN_CALLS").is_some();
+    assert!(
+        asked == native,
+        "DIRAC_CALLS=own and the feature `own-calls` go together"
+    );
+    assert!(
+        !native || target == "android" || target == "ios",
+        "Dirac's own calls are for Android and iOS only"
+    );
 }

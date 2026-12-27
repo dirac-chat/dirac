@@ -10,12 +10,12 @@ import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import type { CallEmbed } from '../../plugins/call';
-import { useCallSpeakers } from '../../plugins/call/hooks';
+import type { RunningCall } from '../../plugins/call/running';
 import { mDirectAtom } from '../../state/mDirectList';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { getOrphanParents } from '../../utils/room';
+import { calls } from '../call/build/element';
 import { useCallMessage } from '../call/callButtons';
 import { CallControl } from './CallControl';
 import { LiveCount, PeoplePictures } from './CallPeople';
@@ -88,7 +88,7 @@ function SpeakingNames({ roomId, users }: { roomId: string; users: string[] }) {
 }
 
 /** The bar at the foot of the window during a call: who is in it, and its buttons. */
-export function CallStatus({ callEmbed }: { callEmbed: CallEmbed }) {
+export function CallStatus({ callEmbed }: { callEmbed: RunningCall }) {
   const { roomId } = callEmbed;
   const compact = useScreenSizeContext() === ScreenSize.Mobile;
   const joined = useCallState(callEmbed, (embed) => embed.joined) ?? false;
@@ -96,7 +96,7 @@ export function CallStatus({ callEmbed }: { callEmbed: CallEmbed }) {
   const { message, trying } = useCallMessage(callEmbed);
   const call = useRoomCall(roomId);
   const entries = useMemo(() => callEntries(call), [call]);
-  const speakers = useCallSpeakers(callEmbed, joined);
+  const speakers = calls.useSpeakers(callEmbed, joined);
   const users = Array.from(speakingUsers(entries, speakers));
 
   const people = joined && !message && entries.length > 0;

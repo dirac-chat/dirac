@@ -28,6 +28,7 @@ import { useJoins } from './useJoins';
 import { useNetworks } from './useListing';
 import { forgetServer, useVisitedServers, visitServer } from './visitedServers';
 import * as css from './explore.css';
+import { RunsOn } from '../../styles/RunsOn.css';
 
 /** How far each page of the history was scrolled, to come back to. */
 const scrolled = new Map<string, number>();
@@ -154,6 +155,7 @@ function ExplorePage({ place, own, asked }: { place: Place; own: string; asked: 
             </IconButton>
           </ScrollTopContainer>
           <Scroll
+            className={RunsOn}
             ref={scrollRef}
             hideTrack
             visibility="Hover"

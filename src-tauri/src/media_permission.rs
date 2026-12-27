@@ -225,6 +225,15 @@ static PAGE: Mutex<Option<(String, tauri::Url, tauri::Url)>> = Mutex::new(None);
 /// captures no more.
 pub fn page_started(label: &str) {
     grants().page_started(label);
+    tell_calls(label);
+}
+
+/// Tells what keeps the app running off the screen whether a call is on (iOS).
+fn tell_calls(label: &str) {
+    #[cfg(target_os = "ios")]
+    dirac_host_tauri::ios::in_call(has_call(label));
+    #[cfg(not(target_os = "ios"))]
+    let _ = label;
 }
 
 /// Notes the page a webview loads, for the requests it makes (Android),
@@ -265,8 +274,9 @@ pub struct Entry {
     /// Its number, for `capture_end`.
     grant: u64,
     /// For a call: whether the shell lets its frame capture the screen, where
-    /// the shell decides that (macOS: `wkwebview_capture`); left out where the
-    /// webview's engine alone decides.
+    /// the shell decides that (macOS: `wkwebview_capture`; never on iOS, which
+    /// lets an app capture only itself); left out where the webview's engine
+    /// alone decides.
     #[serde(skip_serializing_if = "Option::is_none")]
     screen: Option<bool>,
 }
@@ -285,12 +295,15 @@ pub async fn capture_begin<R: tauri::Runtime>(
         _ => return Err(format!("nothing captures for {purpose}")),
     };
     let grant = grants().begin(webview.label(), kind);
+    tell_calls(webview.label());
     #[cfg(target_os = "macos")]
     let screen = match kind {
         Kind::Call => Some(crate::desktop::call_frame_loading(&webview, grant).await),
         Kind::Scan => None,
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "ios")]
+    let screen = (kind == Kind::Call).then_some(false);
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let screen = None;
     Ok(Entry { grant, screen })
 }
@@ -311,12 +324,13 @@ pub fn capture_loaded<R: tauri::Runtime>(webview: tauri::Webview<R>, grant: u64)
 #[tauri::command]
 pub fn capture_end<R: tauri::Runtime>(webview: tauri::Webview<R>, grant: u64) {
     grants().end(webview.label(), grant);
+    tell_calls(webview.label());
     #[cfg(target_os = "macos")]
     crate::desktop::call_frame_settled(&webview, grant);
 }
 
 /// Whether a call's entry is live on the webview's page.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 pub fn has_call(label: &str) -> bool {
     grants()
         .pages

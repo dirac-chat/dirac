@@ -101,6 +101,32 @@ Denies the outputs command without any pre-configured scope.
 <tr>
 <td>
 
+`call:allow-pick-output`
+
+</td>
+<td>
+
+Enables the pick_output command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`call:deny-pick-output`
+
+</td>
+<td>
+
+Denies the pick_output command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `call:allow-registerListener`
 
 </td>
@@ -120,6 +146,32 @@ Enables the registerListener command without any pre-configured scope.
 <td>
 
 Denies the registerListener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`call:allow-register-listener`
+
+</td>
+<td>
+
+Enables the register_listener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`call:deny-register-listener`
+
+</td>
+<td>
+
+Denies the register_listener command without any pre-configured scope.
 
 </td>
 </tr>
@@ -153,6 +205,32 @@ Denies the remove_listener command without any pre-configured scope.
 <tr>
 <td>
 
+`call:allow-resume-call`
+
+</td>
+<td>
+
+Enables the resume_call command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`call:deny-resume-call`
+
+</td>
+<td>
+
+Denies the resume_call command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `call:allow-set-call`
 
 </td>
@@ -172,6 +250,19 @@ Enables the set_call command without any pre-configured scope.
 <td>
 
 Denies the set_call command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`call:ios`
+
+</td>
+<td>
+
+The same in the iPhone and iPad app, where the system shows the list of outputs and holds a call
 
 </td>
 </tr>

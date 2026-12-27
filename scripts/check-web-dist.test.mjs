@@ -122,6 +122,23 @@ test('passes a build that fits and refuses unapproved inline scripts and oversiz
   );
 });
 
+test("a build with Dirac's own calls has nothing of Element Call's", () => {
+  const dir = dist();
+  writeFrame(dir);
+  try {
+    writeFileSync(
+      join(dir, '_headers'),
+      readFileSync(new URL('../web/public/_headers', import.meta.url))
+    );
+    assert.throws(() => checkWebDist(dir, 'own'), /Element Call is in a build/);
+    rmSync(join(dir, 'public'), { recursive: true });
+    assert.match(checkWebDist(dir, 'own'), /wasm/);
+    assert.throws(() => checkWebDist(dir, 'element'), /Element Call's index\.html is missing/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test("the deployed client may not be shown in another site's frame", () => {
   const shipped = readFileSync(new URL('../web/public/_headers', import.meta.url), 'utf8');
   assert.equal(headersProblem(shipped), undefined);

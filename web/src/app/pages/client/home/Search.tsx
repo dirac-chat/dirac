@@ -6,6 +6,7 @@ import { allOfScope } from '../../../features/message-search/filterValues';
 import { useHomeRooms } from './useHomeRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
+import { RunsOn } from '../../../styles/RunsOn.css';
 
 export function HomeSearch() {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -34,7 +35,7 @@ export function HomeSearch() {
         </Box>
       </PageHeader>
       <Box style={{ position: 'relative' }} grow="Yes">
-        <Scroll ref={scrollRef} hideTrack visibility="Hover">
+        <Scroll className={RunsOn} ref={scrollRef} hideTrack visibility="Hover">
           <PageContent>
             <PageContentCenter>
               <MessageSearch

@@ -567,7 +567,7 @@ jobs:
             exit 1
           }
           # Without the certificate verifier's classes every https request would fail.
-          node scripts/check-android-apk.mjs "$APK" || { echo "::error::the APK lacks the certificate verifier"; exit 1; }
+          node scripts/check-android-apk.mjs "$APK" || { echo "::error::the APK did not pass its check"; exit 1; }
           # This job publishes production. A dev identity (chat.dirac.dev) must never get this far.
           PACKAGE="$("$TOOLS/aapt2" dump packagename "$APK")"
           test "$PACKAGE" = chat.dirac || { echo "::error::the APK is $PACKAGE, expected chat.dirac"; exit 1; }
@@ -652,7 +652,7 @@ jobs:
               exit 1
             }
           done
-          node scripts/check-android-apk.mjs "$AAB" || { echo "::error::the bundle lacks the certificate verifier"; exit 1; }
+          node scripts/check-android-apk.mjs "$AAB" || { echo "::error::the bundle did not pass its check"; exit 1; }
           node scripts/check-android-size.mjs "$AAB"
           # The APKs Google Play makes from the bundle, as bundletool makes them for every device:
           # each aligned for 16 KB pages, and the largest download within Play's limit.

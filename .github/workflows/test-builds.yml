@@ -243,7 +243,7 @@ jobs:
             exit 1
           }
           # Without the certificate verifier's classes every https request would fail.
-          node scripts/check-android-apk.mjs "$APK" || { echo "::error::the APK lacks the certificate verifier"; exit 1; }
+          node scripts/check-android-apk.mjs "$APK" || { echo "::error::the APK did not pass its check"; exit 1; }
           # The test app installs beside production. The production identity must never be built here.
           PACKAGE="$("$TOOLS/aapt2" dump packagename "$APK")"
           test "$PACKAGE" = chat.dirac.dev || { echo "::error::the APK is $PACKAGE, expected chat.dirac.dev"; exit 1; }

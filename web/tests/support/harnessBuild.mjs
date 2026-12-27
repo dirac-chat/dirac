@@ -84,9 +84,13 @@ const settingsSwitch = () => ({
  * Bundles the requested harness HTML pages once, as files by their name,
  * avoiding per-navigation unbundled ESM overhead and dev-server reloads.
  * `minify` makes them faster to load and slower to build; `development` takes
- * React's development build.
+ * React's development build, `ownCalls` Dirac's own calls in Element Call's place.
  */
-export const buildHarnesses = async (web, pages, { minify = false, development = false } = {}) => {
+export const buildHarnesses = async (
+  web,
+  pages,
+  { minify = false, development = false, ownCalls = false } = {}
+) => {
   if (pages.length === 0) return new Map();
   // The app would have the faults that the patches mend, and its suites fail.
   const unapplied = unappliedPatches(web);
@@ -113,6 +117,8 @@ export const buildHarnesses = async (web, pages, { minify = false, development =
           find: /^.*\/backend\/webTransport$/,
           replacement: path.join(web, 'tests/support/mockTransport.ts'),
         },
+        // As in `vite.config.js`.
+        ...(ownCalls ? [{ find: /^(.*\/build)\/element$/, replacement: '$1/own' }] : []),
       ],
     },
     css: { postcss: { plugins: [touchHover()] } },
@@ -214,12 +220,19 @@ export const listen = async (port, answer) => {
 /**
  * Serves the pages as static assets, with long-lived caching on hashed
  * chunks, and beside them the files of `web` they load. `developmentPages`
- * run React's development build.
+ * run React's development build, `ownCallPages` have Dirac's own calls.
  */
-export const serveHarnesses = async (web, pages, port, developmentPages = []) => {
+export const serveHarnesses = async (
+  web,
+  pages,
+  port,
+  developmentPages = [],
+  ownCallPages = []
+) => {
   const built = await Promise.all([
     buildHarnesses(web, pages),
     buildHarnesses(web, developmentPages, { development: true }),
+    buildHarnesses(web, ownCallPages, { ownCalls: true }),
   ]);
   const files = new Map(built.flatMap((part) => [...part]));
   return listen(port, (name) => {

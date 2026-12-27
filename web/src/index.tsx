@@ -1,6 +1,6 @@
 /* eslint-disable import/first, import/order */
 // First: it copies what the app stores from the first change on.
-import { backendRuns } from './app/host/ways';
+import { backendRuns, listsRunOn } from './app/host/ways';
 import { whenStorageIsWhole } from './app/state/storageCopy';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -25,6 +25,7 @@ document.body.classList.add(configClass, varsClass);
 if (/Android/i.test(window.navigator.userAgent)) {
   document.body.dataset.platform = 'android';
 }
+if (listsRunOn()) document.body.dataset.listsRunOn = '';
 if (holdSendsNoMenu()) openMenusOnHold();
 openMenusUnderPointer();
 if (onTouchWebKit()) keepPageInPlace();

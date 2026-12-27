@@ -41,6 +41,8 @@ const NOT_FOR_TABS = {
   capture_begin: 'a browser grants camera, microphone and screen itself',
   capture_end: 'as capture_begin',
   capture_loaded: 'as capture_begin',
+  // The iPhone's own list of places for the sound.
+  'plugin:call|pick_output': "a tab's sound follows its browser",
   // Files the app saves for the window; a tab's browser downloads them from its server.
   [`${PLUGIN}|begin_download`]: 'a tab downloads through its server (useMediaDownload)',
   [`${PLUGIN}|download`]: 'as begin_download',
@@ -67,6 +69,8 @@ const NOT_FOR_TABS = {
   'plugin:call|resume_call': 'no phone call holds a call on a computer',
   'plugin:call|outputs': "a tab's sound goes where its browser and system send it",
   'plugin:call|choose_output': 'as outputs',
+  'plugin:own-calls|start': "Dirac's own calls, in test builds for Android and iOS only",
+  'plugin:own-calls|ask': 'as start',
   'plugin:notifier|downgraded_pushes': 'Android',
   'plugin:sharetarget|pop_share_queue': 'Android',
   'plugin:sharetarget|copy_share': 'Android',

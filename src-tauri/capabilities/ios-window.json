@@ -12,6 +12,7 @@
         "dirac-host-tauri:default",
         "notifier:default",
         "opener:allow-open-url",
-        "opener:allow-default-urls"
+        "opener:allow-default-urls",
+        "call:ios"
     ]
 }

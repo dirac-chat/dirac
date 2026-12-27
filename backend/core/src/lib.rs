@@ -55,6 +55,8 @@ use std::{
 pub use account::AccountBackend;
 pub use account::MediaOwner;
 pub use account::cut_text;
+#[cfg(feature = "own-calls")]
+pub use account::own_call;
 #[cfg(not(target_family = "wasm"))]
 pub use account::{Budget, MediaDownload, Session, Within};
 pub use account::{came_back, set_in_background};
@@ -557,6 +559,21 @@ impl Backend {
     pub fn set_call(&self, account: Option<&str>) {
         let slot = account.and_then(|account| self.inner.app.slot_of(account));
         self.inner.set_call_slot(slot);
+    }
+
+    /// Joins the call of a room with an account, named by its MXID, without
+    /// Element Call: an experiment (`account/own_call.rs`).
+    #[cfg(feature = "own-calls")]
+    pub async fn own_call(
+        &self,
+        account: &str,
+        room_id: String,
+        begin: own_call::Begin,
+        media: own_call::Media,
+    ) -> Result<own_call::OwnCall> {
+        let account = self.inner.account(Some(account))?;
+        let proxy = self.inner.host.proxy();
+        account.own_call(room_id, begin, proxy, media).await
     }
 
     /// Waits until every account's sync has stopped, after

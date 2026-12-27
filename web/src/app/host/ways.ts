@@ -209,10 +209,14 @@ export const notifiesNatively = (): boolean => ['android', 'ios'].includes(notif
 /**
  * Whether the app's shell has to keep a call going while the app is not on
  * the screen, and decides where its sound goes (`utils/shellCall.ts`): the
- * Android app. A browser, and the desktop app's window, go on by themselves
- * and follow the system's choice for the sound.
+ * Android app, and the iPhone and iPad app. A browser, and the desktop app's
+ * window, go on by themselves and follow the system's choice for the sound.
  */
-export const keepsCalls = (): boolean => isTauriApp() && isAndroid();
+export const keepsCalls = (): boolean => isTauriApp() && (isAndroid() || isIOS());
+
+/** Who lists the places a call's sound can go, where `keepsCalls`: iOS has a list of its own. */
+export const listsCallOutputs = (): 'page' | 'system' =>
+  isTauriApp() && isIOS() ? 'system' : 'page';
 
 /**
  * Whether the user can go on with a call that a phone call holds, which puts
@@ -296,6 +300,12 @@ export const sessionsKeptBy = (): 'android' | 'ios' | 'desktop' | 'server' | 'br
   if (isDesktopApp() || desktopTabHost()) return 'desktop';
   return serverHostAvailable() ? 'server' : 'browser';
 };
+
+/**
+ * Whether lists and pages run on under the bar at the screen's lower edge, as
+ * in every app of an iPhone or iPad; elsewhere they end above what is there.
+ */
+export const listsRunOn = (): boolean => sessionsKeptBy() === 'ios';
 
 /**
  * Whether the page may be ended without hearing of it, or too late to keep

@@ -1,7 +1,7 @@
 import type { AskedOfCall, ShellCall } from '../../utils/shellCall';
-import type { CallControl } from './CallControl';
 import type { CallAttemptPhase } from './CallRetry';
 import type { CallErrorReason } from './CallTeardown';
+import type { RunningControl } from './running';
 
 /** The call without its name for the shell, which `OngoingCall` gives. */
 export type CallNow = Omit<ShellCall, 'id' | 'since'> & { connected: boolean };
@@ -98,7 +98,7 @@ const SWITCH_PATIENCE_MS = 3_000;
  */
 export const doAsked = async (
   what: Exclude<AskedOfCall['what'], 'end'>,
-  control: CallControl
+  control: RunningControl
 ): Promise<void> => {
   if (what === 'hold') control.hold();
   if (what === 'resume') control.resume();

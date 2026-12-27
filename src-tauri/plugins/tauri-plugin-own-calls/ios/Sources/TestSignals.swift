@@ -1,0 +1,201 @@
+import AVFoundation
+import LiveKit
+
+/// What a test in the simulator, which has no camera, sends in place of the
+/// microphone and the camera, and what it recognizes of the others after
+/// decoding: a tone of each sender's own that beats five times a second, and a
+/// bright bar that wanders over a picture of one color. The same signals as
+/// Android's `TestSignals.kt`, which the browsers of
+/// `web/tests/own-call/signals.mjs` know. Never there on a device.
+@MainActor
+final class TestSignals {
+    #if targetEnvironment(simulator)
+    static let shared: TestSignals? = ProcessInfo.processInfo.environment["DIRAC_CALL_SIGNALS"] == nil ? nil : TestSignals()
+    #else
+    static let shared: TestSignals? = nil
+    #endif
+
+    nonisolated static let ownTone = 700.0
+    nonisolated static let tones = [700, 1100, 1700]
+    nonisolated static let size = (width: 640, height: 360)
+
+    private let voice = Tone()
+    private var painter: Timer?
+    private let notes = Notes()
+    /// LiveKit holds them weakly.
+    private var kept: [AnyObject] = []
+
+    private init() {
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+            MainActor.assumeIsolated { TestSignals.shared?.report() }
+        }
+    }
+
+    /// Before any sound: LiveKit then uses no device at all, neither the Mac's
+    /// microphone nor its speakers. What comes in is decoded all the same.
+    func takeSound() {
+        AudioManager.shared.capturePostProcessingDelegate = voice
+        do { try AudioManager.shared.setManualRenderingMode(true) } catch { log("the test's sound needs a device") }
+    }
+
+    func picture() async -> LocalVideoTrack {
+        let track = await LocalVideoTrack.createBufferTrack(name: "pattern", source: .camera)
+        var at = 0
+        painter?.invalidate()
+        painter = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { _ in
+            guard let capturer = track.capturer as? BufferCapturer, let frame = Self.frame(at) else { return }
+            at += 1
+            capturer.capture(frame)
+        }
+        return track
+    }
+
+    /// A white bar over blue.
+    private nonisolated static func frame(_ at: Int) -> CVPixelBuffer? {
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(
+            nil, size.width, size.height, kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &made
+        )
+        guard let made else { return nil }
+        CVPixelBufferLockBaseAddress(made, [])
+        defer { CVPixelBufferUnlockBaseAddress(made, []) }
+        guard let base = CVPixelBufferGetBaseAddress(made) else { return nil }
+        let row = CVPixelBufferGetBytesPerRow(made)
+        let bar = at * 21 % size.width
+        for y in 0 ..< size.height {
+            let line = base.advanced(by: y * row).assumingMemoryBound(to: UInt32.self)
+            for x in 0 ..< size.width {
+                line[x] = (bar ..< bar + 64).contains(x) ? 0xFFFF_FFFF : 0xFF1E_3CC8
+            }
+        }
+        return made
+    }
+
+    func listen(_ from: String, _ track: RemoteAudioTrack) {
+        let ear = Ear(notes)
+        kept.append(ear)
+        track.add(audioRenderer: ear)
+    }
+
+    func watch(_ from: String, _ track: RemoteVideoTrack) {
+        let eye = Eye(notes)
+        kept.append(eye)
+        track.add(videoRenderer: eye)
+    }
+
+    /// Twice a second to the page, for the test that listens there: when what
+    /// was decoded, by the wall clock, as `window.__decoded` of the browsers.
+    private func report() {
+        let new = notes.take()
+        guard !new.isEmpty, let data = try? JSONSerialization.data(withJSONObject: new) else { return }
+        dirac_own_call_tell_page("signals", String(decoding: data, as: UTF8.self))
+    }
+
+    private final class Notes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [String: [Int]] = [:]
+
+        func note(_ what: String) {
+            let now = Int(Date().timeIntervalSince1970 * 1000)
+            lock.withLock { all[what, default: []].append(now) }
+        }
+
+        func take() -> [String: [Int]] {
+            lock.withLock {
+                defer { all = [:] }
+                return all
+            }
+        }
+    }
+
+    private final class Tone: NSObject, AudioCustomProcessingDelegate, @unchecked Sendable {
+        private var rate = 48000
+        private var at = 0
+
+        func audioProcessingInitialize(sampleRate: Int, channels _: Int) { rate = sampleRate }
+        func audioProcessingRelease() {}
+
+        func audioProcessingProcess(audioBuffer: LKAudioBuffer) {
+            for channel in 0 ..< audioBuffer.channels {
+                let samples = audioBuffer.rawBuffer(forChannel: channel)
+                for i in 0 ..< audioBuffer.frames {
+                    let t = at + i
+                    let angle = 2 * Double.pi * TestSignals.ownTone * Double(t) / Double(rate)
+                    samples[i] = t * 10 / rate % 2 == 0 ? Float(8000 * sin(angle)) : 0
+                }
+            }
+            at += audioBuffer.frames
+        }
+    }
+
+    /// The one of the tones that makes up most of the sound, if one does; a
+    /// twentieth of a second at a time.
+    private final class Ear: NSObject, AudioRenderer, @unchecked Sendable {
+        private let notes: Notes
+        private var block: [Double] = []
+
+        init(_ notes: Notes) { self.notes = notes }
+
+        func render(pcmBuffer: AVAudioPCMBuffer) {
+            let rate = pcmBuffer.format.sampleRate
+            let step = pcmBuffer.stride
+            for i in 0 ..< Int(pcmBuffer.frameLength) {
+                if let whole = pcmBuffer.int16ChannelData {
+                    block.append(Double(whole[0][i * step]))
+                } else if let parts = pcmBuffer.floatChannelData {
+                    block.append(Double(parts[0][i * step]) * 32768)
+                }
+                if block.count >= Int(rate / 20) {
+                    hear(rate)
+                    block.removeAll(keepingCapacity: true)
+                }
+            }
+        }
+
+        private func hear(_ rate: Double) {
+            let all = block.reduce(0) { $0 + $1 * $1 }
+            guard all / Double(block.count) >= 100 * 100 else { return }
+            let tone = TestSignals.tones.first { tone in
+                var (re, im) = (0.0, 0.0)
+                for (i, sample) in block.enumerated() {
+                    let angle = 2 * Double.pi * Double(tone) * Double(i) / rate
+                    re += sample * cos(angle)
+                    im += sample * sin(angle)
+                }
+                return 2 * (re * re + im * im) / Double(block.count) > 0.5 * all
+            }
+            if let tone { notes.note("tone:\(tone)") }
+        }
+    }
+
+    /// Notes the picture's color each time the bar has moved.
+    private final class Eye: NSObject, VideoRenderer, @unchecked Sendable {
+        private static let columns = 16
+        private let notes: Notes
+        private var place = -1
+
+        init(_ notes: Notes) { self.notes = notes }
+
+        @MainActor var isAdaptiveStreamEnabled: Bool { false }
+        @MainActor var adaptiveStreamSize: CGSize { .zero }
+
+        func render(frame: VideoFrame) {
+            guard let whole = frame.buffer.toI420() else { return }
+            whole.withUnsafePlanes { planes in
+                let (width, y) = (Int(planes.width), Int(planes.height) / 2)
+                func at(_ column: Int) -> Int { (2 * column + 1) * width / (2 * Self.columns) }
+                let light = (0 ..< Self.columns).map { planes.dataY[y * Int(planes.strideY) + at($0)] }
+                guard let best = light.indices.max(by: { light[$0] < light[$1] }), light[best] > 150, best != place else { return }
+                defer { place = best }
+                guard place >= 0 else { return }
+                // The color away from the bar.
+                let x = at((best + Self.columns / 2) % Self.columns)
+                let u = Int(planes.dataU[y / 2 * Int(planes.strideU) + x / 2]) - 128
+                let v = Int(planes.dataV[y / 2 * Int(planes.strideV) + x / 2]) - 128
+                let color = u > 20 && u > v ? "blue" : v > 20 ? "red" : "green"
+                notes.note("picture:\(color)")
+            }
+        }
+    }
+}

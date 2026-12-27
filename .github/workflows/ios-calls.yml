@@ -1,0 +1,210 @@
+name: iOS calls
+
+# Dirac's own calls in the iOS app, which no release has: builds the test app for the
+# simulator and has it call people in browsers, over a Synapse and a LiveKit server started
+# in the job (scripts/ios-calls-stand.mjs). Runs for branches named cloud/ios-calls*, and by
+# hand once it is on master. It publishes nothing and has no secrets.
+
+on:
+  push:
+    branches: ['cloud/ios-calls*']
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: Which cases of web/tests/own-call/ios.mjs (names separated by commas)
+        default: join,again
+      runs:
+        description: How often each runs
+        default: '3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-calls-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ELEMENT_WEB: v1.12.36
+  LIVEKIT: v1.13.11
+  SYNAPSE: 1.166.0
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+jobs:
+  web:
+    name: Web client, the other side of the call
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --prefix web
+      - uses: ./.github/actions/backend-web
+        with:
+          # Nothing is saved: builds of master could read it.
+          read-cache-of: staging
+      - name: Build
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: npm run build --prefix web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-calls-web
+          path: web/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  app:
+    name: App for the simulator
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install the Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: Install dependencies
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          npm ci
+          npm ci --prefix web
+          xcodebuild -version
+      - name: Check the scripts
+        run: node --test scripts/prepare-ios.test.mjs scripts/calls-build.test.mjs scripts/ios-calls-stand.test.mjs
+      - name: Check the rules of a call
+        working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
+        run: |
+          swiftc Sources/CallDevices.swift Sources/Given.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
+          "$RUNNER_TEMP/rules"
+      - name: Build
+        env:
+          CI: 'true'
+          DIRAC_CALLS: own
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          # Xcode starts Cargo without this shell's variables.
+          mkdir -p .cargo
+          printf '[env]\nDIRAC_CALLS = "own"\nDIRAC_WEBVIEW_INSPECTION = "1"\n' > .cargo/config.toml
+          npx tauri ios init --ci -c src-tauri/tauri.dev.conf.json
+          node scripts/prepare-ios.mjs
+          npx tauri ios build --debug --target aarch64-sim --no-sign -f own-calls \
+            -c src-tauri/tauri.dev.conf.json
+          node scripts/check-ios-app.mjs "src-tauri/gen/apple/build/arm64-sim/Dirac Dev.app" --calls own
+          ditto -c -k --keepParent "src-tauri/gen/apple/build/arm64-sim/Dirac Dev.app" "$RUNNER_TEMP/app.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-calls-app
+          path: ${{ runner.temp }}/app.zip
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  calls:
+    name: Calls with ${{ matrix.peer }}
+    needs: [web, app]
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        peer: [dirac, element]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-calls-app
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.peer == 'dirac'
+        with:
+          name: ios-calls-web
+          path: web/dist
+      - name: LiveKit, Synapse, Appium and a browser
+        run: |
+          mkdir "$RUNNER_TEMP/livekit"
+          curl --fail --silent --show-error --location \
+            "https://codeload.github.com/livekit/livekit/tar.gz/refs/tags/$LIVEKIT" \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP/livekit"
+          (cd "$RUNNER_TEMP/livekit" && go build -mod=readonly -o "$RUNNER_TEMP/livekit-server" ./cmd/server) &
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --quiet "matrix-synapse==$SYNAPSE" &
+          npm ci --prefix web
+          (cd web && npx playwright-core install chromium)
+          export APPIUM_HOME="$RUNNER_TEMP/appium-home"
+          npm install --prefix "$RUNNER_TEMP/appium" --no-audit --no-fund appium@4.0.2
+          "$RUNNER_TEMP/appium/node_modules/.bin/appium" driver install xcuitest
+          wait
+          ditto -x -k "$RUNNER_TEMP/app.zip" "$RUNNER_TEMP/app"
+          {
+            echo "APPIUM_HOME=$APPIUM_HOME"
+            echo "LIVEKIT_SERVER=$RUNNER_TEMP/livekit-server"
+            echo "SYNAPSE_PYTHON=$RUNNER_TEMP/python/bin/python"
+          } >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/livekit-server" --version
+      - name: An unmodified Element Web
+        if: matrix.peer == 'element'
+        run: |
+          curl --fail --silent --show-error --location \
+            "https://github.com/element-hq/element-web/releases/download/$ELEMENT_WEB/element-$ELEMENT_WEB.tar.gz" \
+            | tar -xz --strip-components=1 -C "$(mkdir -p web/dist && cd web/dist && pwd)"
+          cp web/tests/own-call/element.config.json web/dist/config.json
+      - name: Call
+        timeout-minutes: 30
+        env:
+          CASES: ${{ inputs.cases || 'join,again' }}
+          RUNS: ${{ inputs.runs || '3' }}
+          PEER: ${{ matrix.peer }}
+        run: |
+          shots="$RUNNER_TEMP/shots"; mkdir "$shots"
+          udid="$(xcrun simctl list devices available --json | node -e '
+            const { devices } = JSON.parse(require("fs").readFileSync(0));
+            const all = Object.entries(devices).filter(([name]) => name.includes("iOS")).sort().reverse();
+            console.log(all.flatMap(([, each]) => each).find(({ name }) => name.startsWith("iPad Pro 13")).udid);')"
+          xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid"
+          xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
+          "$RUNNER_TEMP/appium/node_modules/.bin/appium" --address 127.0.0.1 --port 4723 --log-level error \
+            > "$RUNNER_TEMP/appium.log" 2>&1 &
+          (cd web && npx vite preview --outDir dist --host 127.0.0.1 --port 24792 --strictPort > "$RUNNER_TEMP/web.log" 2>&1) &
+          sleep 5
+          APPIUM_URL=http://127.0.0.1:4723 PEER_URL=http://127.0.0.1:24792 SHOTS="$shots" \
+            IOS_TEST_UDID="$udid" IOS_TEST_APP="$RUNNER_TEMP/app/Dirac Dev.app" \
+            node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/stand" -- node web/tests/own-call/ios.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ios-calls-${{ matrix.peer }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 3
+          overwrite: true

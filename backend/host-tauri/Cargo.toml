@@ -62,6 +62,9 @@ dispatch2 = "0.3.1"
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2 = "0.6"
+# The system's call screen (`ios_callkit.rs`).
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "AVAudioSession", "AVAudioSessionRoute", "AVAudioSessionTypes"] }
+objc2-call-kit = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-ui-kit = "0.3.2"
 objc2-user-notifications = "0.3.2"
@@ -100,6 +103,11 @@ wry = { version = "0.57.1", default-features = false }
 jni = { version = "0.22", default-features = false }
 ndk-context = "0.1"
 rustls-platform-verifier = "0.7"
+
+[features]
+# An experiment, never in a release: a call without Element Call on Android
+# and iOS (`own_call.rs`, `own_call_ios.rs`, `src-tauri/plugins/tauri-plugin-own-calls`).
+own-calls = ["dirac-core/own-calls"]
 
 [build-dependencies]
 tauri-plugin = { version = "~2.7", features = ["build"] }

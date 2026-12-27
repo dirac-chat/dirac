@@ -63,6 +63,10 @@ export const callOutputs = async (): Promise<CallOutput[]> =>
 export const chooseCallOutput = async (id: number): Promise<CallOutput[]> =>
   (await invoke<{ outputs: CallOutput[] }>('plugin:call|choose_output', { id })).outputs;
 
+/** Opens the system's own list of places at the button in `box` (iOS). */
+export const pickCallOutput = ({ x, y, width, height }: DOMRect): Promise<void> =>
+  invoke('plugin:call|pick_output', { x, y, width, height });
+
 const listen = (adding: Promise<PluginListener>): (() => void) => {
   let listener: PluginListener | undefined;
   let stopped = false;

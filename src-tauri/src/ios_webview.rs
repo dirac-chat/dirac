@@ -57,7 +57,8 @@ pub fn settle<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
             let _: () = msg_send![&*scroll, setContentInsetAdjustmentBehavior: NEVER];
             let _: bool = msg_send![webview, becomeFirstResponder];
         }
-        dirac_host_tauri::ios_keyboard::set_up(&page, webview.cast());
+        // SAFETY: the same WKWebView, alive for as long as the app's window.
+        unsafe { dirac_host_tauri::ios_keyboard::set_up(&page, webview.cast()) };
     });
     if let Err(error) = set {
         eprintln!("the webview could not be set up: {error}");

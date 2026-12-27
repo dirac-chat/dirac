@@ -331,6 +331,18 @@
           "markdownDescription": "Denies the outputs command without any pre-configured scope."
         },
         {
+          "description": "Enables the pick_output command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pick-output",
+          "markdownDescription": "Enables the pick_output command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pick_output command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pick-output",
+          "markdownDescription": "Denies the pick_output command without any pre-configured scope."
+        },
+        {
           "description": "Enables the registerListener command without any pre-configured scope.",
           "type": "string",
           "const": "allow-registerListener",
@@ -343,6 +355,18 @@
           "markdownDescription": "Denies the registerListener command without any pre-configured scope."
         },
         {
+          "description": "Enables the register_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-register-listener",
+          "markdownDescription": "Enables the register_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the register_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-register-listener",
+          "markdownDescription": "Denies the register_listener command without any pre-configured scope."
+        },
+        {
           "description": "Enables the remove_listener command without any pre-configured scope.",
           "type": "string",
           "const": "allow-remove-listener",
@@ -353,6 +377,18 @@
           "type": "string",
           "const": "deny-remove-listener",
           "markdownDescription": "Denies the remove_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the resume_call command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resume-call",
+          "markdownDescription": "Enables the resume_call command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resume_call command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resume-call",
+          "markdownDescription": "Denies the resume_call command without any pre-configured scope."
         },
         {
           "description": "Enables the set_call command without any pre-configured scope.",
@@ -371,6 +407,12 @@
           "type": "string",
           "const": "default",
           "markdownDescription": "What the app's page may tell and ask about the call it runs\n#### This default permission set includes:\n\n- `allow-set-call`\n- `allow-end-call`\n- `allow-outputs`\n- `allow-choose-output`\n- `allow-registerListener`\n- `allow-remove-listener`"
+        },
+        {
+          "description": "The same in the iPhone and iPad app, where the system shows the list of outputs and holds a call\n#### This permission set includes:\n\n- `allow-set-call`\n- `allow-end-call`\n- `allow-outputs`\n- `allow-pick-output`\n- `allow-resume-call`\n- `allow-register-listener`\n- `allow-remove-listener`",
+          "type": "string",
+          "const": "ios",
+          "markdownDescription": "The same in the iPhone and iPad app, where the system shows the list of outputs and holds a call\n#### This permission set includes:\n\n- `allow-set-call`\n- `allow-end-call`\n- `allow-outputs`\n- `allow-pick-output`\n- `allow-resume-call`\n- `allow-register-listener`\n- `allow-remove-listener`"
         }
       ]
     }

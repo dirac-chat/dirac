@@ -1,0 +1,443 @@
+//! The system's call screen on iOS and iPadOS (CallKit).
+//!
+//! The page runs a call; iOS shows it in its status, on the lock screen and to
+//! a headset, lets the user mute and end it there, and holds it for a phone
+//! call. A ring that comes while Dirac is not in front is shown by iOS as a
+//! phone call's is ([`ring`]); in front, the page's card shows it. What both
+//! sides tell each other is decided in `call_screen.rs`.
+//!
+//! This is the one place that talks to CallKit: an app has one provider. None
+//! of its calls enters the system's list of recent calls.
+//!
+//! CallKit gives a call its sound: it activates the app's audio session once
+//! the call is answered or started, and takes it away for a phone call.
+
+use std::sync::{Mutex, OnceLock};
+
+use block2::RcBlock;
+use objc2::{
+    AnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{NSObject, NSObjectProtocol, ProtocolObject},
+};
+use objc2_avf_audio::AVAudioSession;
+use objc2_call_kit::{
+    CXAction, CXAnswerCallAction, CXCallAction, CXCallController, CXCallEndedReason, CXCallUpdate,
+    CXEndCallAction, CXHandle, CXHandleType, CXProvider, CXProviderConfiguration,
+    CXProviderDelegate, CXSetHeldCallAction, CXSetMutedCallAction, CXStartCallAction,
+};
+use objc2_foundation::{NSError, NSString, NSUUID};
+use objc2_ui_kit::{UIApplication, UIApplicationState};
+
+pub use crate::call_screen::{Asked, Over, Shown};
+use crate::{
+    call_screen::{Act, Calls},
+    ios::on_main,
+    ios_call_sound,
+};
+
+/// Whether calls are shown by the system at all. An app for a store where
+/// CallKit is not allowed has to answer `false` here.
+fn allowed() -> bool {
+    true
+}
+
+static CALLS: Mutex<Option<Calls>> = Mutex::new(None);
+
+fn calls<T>(act: impl FnOnce(&mut Calls) -> T) -> T {
+    let mut calls = CALLS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    act(calls.get_or_insert_default())
+}
+
+type Told<T> = OnceLock<Box<dyn Fn(&str, T) + Send + Sync>>;
+static CALL_TOLD: Told<Asked> = OnceLock::new();
+static RING_TOLD: Told<bool> = OnceLock::new();
+static SOUND_TOLD: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
+
+/// Who is told what the user asked of a call on the system's side: its end, a
+/// mute or a hold. Called on the main thread with the call's ID. The first
+/// one stays.
+pub fn on_call(told: impl Fn(&str, Asked) + Send + Sync + 'static) {
+    let _ = CALL_TOLD.set(Box::new(told));
+}
+
+/// Who is told that a ring was answered there, or declined (`false`), in the
+/// same way. An answered one joins with the microphone on and the camera off.
+pub fn on_ring(told: impl Fn(&str, bool) + Send + Sync + 'static) {
+    let _ = RING_TOLD.set(Box::new(told));
+}
+
+/// Who is told that the app's audio session is active from now on, or no more:
+/// whoever plays and records may do so only in between. The first one stays.
+pub fn on_sound(told: impl Fn(bool) + Send + Sync + 'static) {
+    let _ = SOUND_TOLD.set(Box::new(told));
+}
+
+fn tell_sound(active: bool) {
+    if let Some(told) = SOUND_TOLD.get() {
+        told(active);
+    }
+}
+
+fn tell(id: &str, asked: Asked) {
+    tracing::info!(?asked, "asked for on the system's call screen");
+    match asked {
+        Asked::Answer | Asked::Decline => {
+            if let Some(told) = RING_TOLD.get() {
+                told(id, asked == Asked::Answer);
+            }
+        }
+        Asked::End | Asked::Mute(_) | Asked::Hold(_) => {
+            if let Some(told) = CALL_TOLD.get() {
+                told(id, asked);
+            }
+        }
+    }
+}
+
+/// Lets the system show the ring `id`, in the account and room `place`
+/// ([`place`]), if Dirac is not in front. Says whether it does; if not, nothing
+/// was shown. Works before the page has loaded. The page's call in that place
+/// is the ring's answer, and the ring is that call from then on.
+pub async fn ring(id: String, place: String, name: String, video: bool) -> bool {
+    if !allowed() {
+        return false;
+    }
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    on_main(move |main| {
+        // Dropped without an answer: nothing is shown.
+        if UIApplication::sharedApplication(main).applicationState() == UIApplicationState::Active {
+            return;
+        }
+        let number = NSUUID::new();
+        if !calls(|calls| calls.ring(&id, &place, &number.UUIDString().to_string())) {
+            return;
+        }
+        let answer = Mutex::new(Some(answer));
+        let done = RcBlock::new(move |error: *mut NSError| {
+            // SAFETY: null, or an error for as long as the block runs.
+            let error = unsafe { error.as_ref() };
+            if let Some(error) = error {
+                // Do Not Disturb, for one.
+                tracing::info!(code = error.code(), "the system does not show the ring");
+                calls(|calls| calls.over(&id));
+            }
+            if let Some(answer) = answer.lock().unwrap().take() {
+                let _ = answer.send(error.is_none());
+            }
+        });
+        let update = describe(&name, video);
+        // SAFETY: an own number, an own update, and a block that takes what
+        // CallKit gives it.
+        with_provider(main, |provider| unsafe {
+            provider.reportNewIncomingCallWithUUID_update_completion(&number, &update, &done);
+        });
+    });
+    answered.await.unwrap_or(false)
+}
+
+/// An account and a room as one word.
+pub fn place(account: &str, room: &str) -> String {
+    format!("{account} {room}")
+}
+
+/// The call of the page is as `shown`. Its ID stays through reconnects.
+pub fn show(id: String, shown: Shown) {
+    if !allowed() {
+        return;
+    }
+    on_main(move |main| {
+        let number = NSUUID::new().UUIDString().to_string();
+        // Before the call starts: CallKit activates the session as it is then.
+        ios_call_sound::call(main, shown.video || !shown.direct);
+        let acts = calls(|calls| calls.show(&id, &number, shown));
+        for act in acts {
+            perform(main, &id, act);
+        }
+    });
+}
+
+/// The user goes on with a held call from the page.
+pub fn go_on(id: String) {
+    on_main(move |main| {
+        if let Some(act) = calls(|calls| calls.go_on(&id)) {
+            perform(main, &id, act);
+        }
+    });
+}
+
+/// The ring or call is over, for `why`.
+pub fn over(id: String, why: Over) {
+    on_main(move |main| {
+        perform(main, &id, Act::Over(why));
+        if calls(|calls| !calls.any_shown()) {
+            if ios_call_sound::own_session() {
+                tell_sound(false);
+                ios_call_sound::activate(false);
+            }
+            ios_call_sound::over(main);
+        }
+    });
+}
+
+/// Whether the system rings for `id` or shows its call.
+pub fn knows(id: &str) -> bool {
+    calls(|calls| calls.number(id).is_some())
+}
+
+fn perform(main: MainThreadMarker, id: &str, act: Act) {
+    // Over: forgotten first, so that the system's answer tells nobody.
+    let number = match act {
+        Act::Over(_) => calls(|calls| calls.over(id)),
+        _ => calls(|calls| calls.number(id).map(str::to_owned)),
+    };
+    let Some(number) = number.and_then(|number| uuid(&number)) else {
+        return;
+    };
+    let shown = calls(|calls| calls.shown(id).cloned());
+    let name = shown.as_ref().map_or("", |shown| shown.name.as_str());
+    let video = shown.as_ref().is_some_and(|shown| shown.video);
+    // SAFETY, for all of these: actions and updates of our own, for a number
+    // the system was given, on the main thread.
+    match act {
+        Act::Start => request(main, Some(id), unsafe {
+            let start = CXStartCallAction::initWithCallUUID_handle(
+                CXStartCallAction::alloc(),
+                &number,
+                &handle(name),
+            );
+            start.setVideo(video);
+            Retained::into_super(Retained::into_super(start))
+        }),
+        Act::Describe => with_provider(main, |provider| unsafe {
+            provider.reportCallWithUUID_updated(&number, &describe(name, video));
+        }),
+        Act::Connected => with_provider(main, |provider| unsafe {
+            provider.reportOutgoingCallWithUUID_connectedAtDate(&number, None);
+        }),
+        Act::Mute(muted) => request(main, None, unsafe {
+            Retained::into_super(Retained::into_super(
+                CXSetMutedCallAction::initWithCallUUID_muted(
+                    CXSetMutedCallAction::alloc(),
+                    &number,
+                    muted,
+                ),
+            ))
+        }),
+        Act::GoOn => request(main, None, unsafe {
+            Retained::into_super(Retained::into_super(
+                CXSetHeldCallAction::initWithCallUUID_onHold(
+                    CXSetHeldCallAction::alloc(),
+                    &number,
+                    false,
+                ),
+            ))
+        }),
+        Act::Over(Over::Ended) => request(main, None, unsafe {
+            Retained::into_super(Retained::into_super(CXEndCallAction::initWithCallUUID(
+                CXEndCallAction::alloc(),
+                &number,
+            )))
+        }),
+        Act::Over(why) => with_provider(main, |provider| unsafe {
+            let reason = match why {
+                Over::Unanswered => CXCallEndedReason::Unanswered,
+                Over::Elsewhere => CXCallEndedReason::AnsweredElsewhere,
+                Over::Failed => CXCallEndedReason::Failed,
+                Over::ByOthers | Over::Ended => CXCallEndedReason::RemoteEnded,
+            };
+            provider.reportCallWithUUID_endedAtDate_reason(&number, None, reason);
+        }),
+    }
+}
+
+fn uuid(number: &str) -> Option<Retained<NSUUID>> {
+    NSUUID::from_string(&NSString::from_str(number))
+}
+
+/// What the system may show as the one called. Never a Matrix ID.
+fn handle(name: &str) -> Retained<CXHandle> {
+    // SAFETY: any text is a generic handle.
+    unsafe {
+        CXHandle::initWithType_value(
+            CXHandle::alloc(),
+            CXHandleType::Generic,
+            &NSString::from_str(name),
+        )
+    }
+}
+
+fn describe(name: &str, video: bool) -> Retained<CXCallUpdate> {
+    // SAFETY: properties of an own object.
+    unsafe {
+        let update = CXCallUpdate::new();
+        update.setRemoteHandle(Some(&handle(name)));
+        update.setLocalizedCallerName(Some(&NSString::from_str(name)));
+        update.setHasVideo(video);
+        update.setSupportsHolding(true);
+        update.setSupportsGrouping(false);
+        update.setSupportsUngrouping(false);
+        update.setSupportsDTMF(false);
+        update
+    }
+}
+
+/// Asks the system for what the user did in the page. It then has the
+/// provider's delegate do it. A call it does not take goes on without it, as
+/// all do in the simulator, which has no call screen.
+fn request(main: MainThreadMarker, starts: Option<&str>, action: Retained<CXAction>) {
+    let starts = starts.map(str::to_owned);
+    with_kit(main, move |kit| {
+        let done = RcBlock::new(move |error: *mut NSError| {
+            // SAFETY: null, or an error for as long as the block runs.
+            if let Some(error) = unsafe { error.as_ref() } {
+                tracing::warn!(
+                    code = error.code(),
+                    start = starts.is_some(),
+                    "the system refused a change of a call"
+                );
+                if let Some(id) = &starts {
+                    calls(|calls| calls.refused(id));
+                    // Nobody activates the session for it then.
+                    if SOUND_TOLD.get().is_some() && ios_call_sound::activate(true) {
+                        tell_sound(true);
+                    }
+                }
+            }
+        });
+        // SAFETY: an own action, and a block that takes what CallKit gives it.
+        unsafe {
+            kit.controller
+                .requestTransactionWithAction_completion(&action, &done);
+        }
+    });
+}
+
+struct Kit {
+    provider: Retained<CXProvider>,
+    controller: Retained<CXCallController>,
+    /// The provider holds it weakly.
+    _delegate: Retained<Delegate>,
+}
+
+fn with_provider(main: MainThreadMarker, act: impl FnOnce(&CXProvider)) {
+    with_kit(main, |kit| act(&kit.provider));
+}
+
+/// The app's one provider, made when a call or ring first needs it.
+fn with_kit(main: MainThreadMarker, act: impl FnOnce(&Kit)) {
+    thread_local! {
+        static KIT: std::cell::OnceCell<Kit> = const { std::cell::OnceCell::new() };
+    }
+    KIT.with(|kit| {
+        act(kit.get_or_init(|| {
+            // SAFETY: objects of our own, set up on the main thread, whose
+            // queue the delegate is called on.
+            unsafe {
+                let configuration = CXProviderConfiguration::new();
+                configuration.setIncludesCallsInRecents(false);
+                configuration.setSupportsVideo(true);
+                configuration.setMaximumCallGroups(1);
+                configuration.setMaximumCallsPerCallGroup(1);
+                let provider =
+                    CXProvider::initWithConfiguration(CXProvider::alloc(), &configuration);
+                let delegate: Retained<Delegate> =
+                    msg_send![super(Delegate::alloc(main).set_ivars(())), init];
+                provider.setDelegate_queue(Some(ProtocolObject::from_ref(&*delegate)), None);
+                Kit {
+                    provider,
+                    controller: CXCallController::new(),
+                    _delegate: delegate,
+                }
+            }
+        }));
+    });
+}
+
+/// The system wants something done with one of its calls.
+fn asked(action: &CXCallAction, what: Asked) {
+    // SAFETY: a property of the action CallKit hands over.
+    let number = unsafe { action.callUUID() }.UUIDString().to_string();
+    let told = calls(|calls| {
+        let id = calls.id(&number)?;
+        calls.asked(&id, what).map(|what| (id, what))
+    });
+    if let Some((id, what)) = told {
+        tell(&id, what);
+        if what == Asked::Hold(false)
+            && let Some(act) = calls(|calls| calls.after_hold(&id))
+            && let Some(main) = MainThreadMarker::new()
+        {
+            perform(main, &id, act);
+        }
+    }
+    // SAFETY: as above. Done, or known to the page already.
+    unsafe { action.fulfill() };
+}
+
+define_class!(
+    // SAFETY: NSObject has no rules for its subclasses, and this one no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ()]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    // SAFETY: the methods have the signatures of the protocol.
+    unsafe impl CXProviderDelegate for Delegate {
+        #[unsafe(method(providerDidReset:))]
+        fn reset(&self, _provider: &CXProvider) {
+            for (id, what) in calls(Calls::reset) {
+                tell(&id, what);
+            }
+        }
+
+        #[unsafe(method(provider:performStartCallAction:))]
+        fn start(&self, provider: &CXProvider, action: &CXStartCallAction) {
+            // SAFETY: the action's own number, and that it is done: the page
+            // is connecting.
+            unsafe {
+                provider
+                    .reportOutgoingCallWithUUID_startedConnectingAtDate(&action.callUUID(), None);
+                action.fulfill();
+            }
+        }
+
+        #[unsafe(method(provider:performAnswerCallAction:))]
+        fn answer(&self, _provider: &CXProvider, action: &CXAnswerCallAction) {
+            asked(action, Asked::Answer);
+        }
+
+        #[unsafe(method(provider:performEndCallAction:))]
+        fn end(&self, _provider: &CXProvider, action: &CXEndCallAction) {
+            asked(action, Asked::End);
+        }
+
+        #[unsafe(method(provider:performSetMutedCallAction:))]
+        fn mute(&self, _provider: &CXProvider, action: &CXSetMutedCallAction) {
+            // SAFETY: a property of the action.
+            asked(action, Asked::Mute(unsafe { action.isMuted() }));
+        }
+
+        #[unsafe(method(provider:performSetHeldCallAction:))]
+        fn hold(&self, _provider: &CXProvider, action: &CXSetHeldCallAction) {
+            // SAFETY: a property of the action.
+            asked(action, Asked::Hold(unsafe { action.isOnHold() }));
+        }
+
+        #[unsafe(method(provider:didActivateAudioSession:))]
+        fn sound(&self, _provider: &CXProvider, _session: &AVAudioSession) {
+            tracing::info!("the system gives the call its sound");
+            tell_sound(true);
+        }
+
+        #[unsafe(method(provider:didDeactivateAudioSession:))]
+        fn silence(&self, _provider: &CXProvider, _session: &AVAudioSession) {
+            tracing::info!("the system takes the call's sound");
+            tell_sound(false);
+        }
+    }
+);

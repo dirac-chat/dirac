@@ -81,6 +81,17 @@ const to = ([x, y], duration = 0) => ({
 const down = { type: 'pointerDown', button: 0 };
 const up = { type: 'pointerUp', button: 0 };
 const rest = (duration) => ({ type: 'pause', duration });
+/**
+ * How much two fingers enlarge between their first places and their last on a
+ * screen `width` px wide, whose edge stops a finger sent beyond it.
+ */
+const enlargement = (width, first, last) => {
+  const apart = (fingers) => {
+    const [a, b] = fingers.map(([x, y]) => [Math.min(Math.max(x, 0), width - 1), y]);
+    return Math.hypot(b[0] - a[0], b[1] - a[1]);
+  };
+  return apart(last) / apart(first);
+};
 
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
@@ -210,6 +221,7 @@ const run = async () => {
       `const box = window.__large().getBoundingClientRect();
        return [box.x + box.width / 2, box.y + box.height / 2];`
     );
+    const width = await it.js('return window.innerWidth');
     const size = () =>
       it.js(
         'const one = window.__large(); return one.getBoundingClientRect().width / one.offsetWidth;'
@@ -256,7 +268,22 @@ const run = async () => {
         )
       ),
       'beside the middle, with a turn and a drift',
-      1.5
+      // A narrow phone has no room for more, and there it has to be all of it.
+      Math.min(
+        1.5,
+        0.97 *
+          enlargement(
+            width,
+            [
+              [x + 40, y - 90],
+              [x + 200, y - 90],
+            ],
+            [
+              [x - 20, y + 60],
+              [x + 300, y - 20],
+            ]
+          )
+      )
     );
     follows(
       await move(

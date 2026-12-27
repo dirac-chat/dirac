@@ -88,6 +88,7 @@ pub fn run() {
     let builder = builder
         .invoke_handler(tauri::generate_handler![
             media_permission::capture_begin,
+            media_permission::capture_loaded,
             media_permission::capture_end
         ])
         .on_page_load(|webview, payload| {
@@ -117,13 +118,43 @@ pub fn run() {
         .plugin(tauri_plugin_connectivity::init())
         .plugin(tauri_plugin_notifier::init())
         .plugin(tauri_plugin_call::init());
+    #[cfg(all(target_os = "android", feature = "own-calls"))]
+    let builder = builder
+        .plugin(tauri_plugin_own_calls::init())
+        .plugin(own_calls_capability());
 
+    // The system's call screen and the sound of a call, and notifications.
     #[cfg(target_os = "ios")]
-    let builder = builder.plugin(tauri_plugin_notifier::init());
+    let builder = builder
+        .plugin(tauri_plugin_call::init())
+        .plugin(tauri_plugin_notifier::init());
+    #[cfg(all(target_os = "ios", feature = "own-calls"))]
+    let builder = builder
+        .plugin(tauri_plugin_own_calls::init())
+        .plugin(own_calls_capability());
 
     builder
         .run(context)
         .expect("error while running tauri application");
+}
+
+/// Lets the mobile window's page use `own-calls`. Its permissions are only
+/// there in a build with that plugin, so no file in `capabilities/` can name
+/// them.
+#[cfg(all(mobile, feature = "own-calls"))]
+fn own_calls_capability<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    use tauri::Manager;
+    tauri::plugin::Builder::new("own-calls-capability")
+        .setup(|app, _| {
+            let capability = serde_json::json!({
+                "identifier": "own-calls",
+                "windows": ["main"],
+                "permissions": ["own-calls:default"],
+            });
+            app.add_capability(capability.to_string())?;
+            Ok(())
+        })
+        .build()
 }
 
 /// The mobile window's capability, for the dev server's page.

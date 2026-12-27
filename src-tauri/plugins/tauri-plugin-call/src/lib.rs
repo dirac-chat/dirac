@@ -1,6 +1,7 @@
-//! What Android keeps going for a call that runs in the page.
+//! What the app's shell keeps going for a call that runs in the page.
 //!
-//! The page tells the state of its call (`set_call`, `end_call`); the Kotlin
+//! The page tells the state of its call (`set_call`, `end_call`). On iOS
+//! `ios.rs` hands it to the system's call screen. On Android the Kotlin
 //! plugin in `android/` runs a foreground service for it and tells the page
 //! what the user asked for in the notification (`asked`) and where the sound
 //! goes (`outputs`). A page that starts to load has no call: the one of the
@@ -14,17 +15,25 @@ use tauri::{
 #[cfg(target_os = "android")]
 use tauri::{plugin::PluginHandle, Manager};
 
+#[cfg(target_os = "ios")]
+mod ios;
+
 /// The Kotlin plugin.
 #[cfg(target_os = "android")]
 struct Calls<R: Runtime>(PluginHandle<R>);
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
-    Builder::new("call")
+    let builder = Builder::new("call");
+    #[cfg(target_os = "ios")]
+    let builder = ios::commands(builder);
+    builder
         .setup(|app, api| {
             #[cfg(target_os = "android")]
             app.manage(Calls(
                 api.register_android_plugin("chat.dirac.calls", "CallPlugin")?,
             ));
+            #[cfg(target_os = "ios")]
+            ios::set_up();
             #[cfg(not(target_os = "android"))]
             let _ = (app, api);
             Ok(())
@@ -47,6 +56,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                     }
                 });
             }
+            #[cfg(target_os = "ios")]
+            ios::page_started();
             #[cfg(not(target_os = "android"))]
             let _ = webview;
         })

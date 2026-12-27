@@ -20,6 +20,7 @@ import * as page from '../../../features/explore-rooms/explore.css';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import * as css from './inbox.css';
+import { RunsOn } from '../../../styles/RunsOn.css';
 
 /** One line about the list, above it or at its end. */
 export function Notice({
@@ -232,6 +233,7 @@ export function InboxPage({
             </IconButton>
           </ScrollTopContainer>
           <Scroll
+            className={RunsOn}
             ref={scrollRef}
             hideTrack
             visibility="Hover"

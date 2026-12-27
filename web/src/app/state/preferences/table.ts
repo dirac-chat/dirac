@@ -337,6 +337,11 @@ const definitions: Definitions = {
   'compress.lossless': compressKind('lossless', 3.5),
   'compress.transparent': compressKind('transparent', 6),
   'compress.animated': compressKind('animated', 2),
+  callOwnTile: flag('callOwnTile', true),
+  callReactions: flag('callReactions', true),
+  callWaitTimes: flag('callWaitTimes', false),
+  callSounds: flag('callSounds', true),
+  callBlur: flag('callBlur', false),
 
   askBeforeLinks: flag('confirmExternalLinks', true),
 
@@ -377,6 +382,7 @@ const definitions: Definitions = {
   downloadPlace: choice('downloadSaveMode', same('ask', 'default'), () => 'ask'),
   timeZone: text('timeZone', '', true),
   enterForNewline: flag('enterForNewline', false),
+  callSoundsVolume: whole('callSoundsVolume', 50, 0, 100),
   developerTools: flag('developerTools', false),
   showHiddenEvents: flag('showHiddenEvents', false),
   formattingToolbar: flag('editorToolbar', false),

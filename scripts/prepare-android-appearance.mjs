@@ -178,8 +178,12 @@ object Appearance {
       navigationBarStyle = SystemBarStyle.auto(LIGHT_SCRIM, DARK_SCRIM, isDark)
     )
     activity.window.setBackgroundDrawable(ColorDrawable(background()))
-    webView?.setBackgroundColor(background())
+    // Over a call's pictures the page has no ground: its own colors end where they are.
+    if (webView != null && !hasUnder(webView)) webView.setBackgroundColor(background())
   }
+
+  private fun hasUnder(webView: WebView) =
+    ((webView.parent as? android.view.ViewGroup)?.indexOfChild(webView) ?: 0) > 0
 
   private fun keep(activity: ComponentActivity, whenLight: String, whenDark: String) {
     val preferences = activity.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)

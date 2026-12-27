@@ -5,6 +5,7 @@ import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.m
 import { prepareAndroidBackend } from './prepare-android-backend.mjs';
 import { prepareAndroidAppearance } from './prepare-android-appearance.mjs';
 import { prepareAndroidFirebase } from './prepare-android-firebase.mjs';
+import { prepareAndroidOwnCalls } from './prepare-android-own-calls.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultDevUrl = JSON.parse(readFileSync(join(repoRoot, 'src-tauri/tauri.conf.json'), 'utf8'))
@@ -237,6 +238,7 @@ ${everything}
   if (['all', 'manifest', 'activity'].includes(mode)) prepareMainActivity(genDir, devUrl);
   if (['all', 'manifest', 'activity'].includes(mode)) prepareAndroidAppearance(genDir);
   if (mode === 'all' || mode === 'manifest') prepareAndroidBackend(genDir);
+  if (mode === 'all' || mode === 'manifest') prepareAndroidOwnCalls(genDir);
 }
 
 // MainActivity

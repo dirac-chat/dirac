@@ -1,0 +1,13 @@
+{
+  "default_server_config": {
+    "m.homeserver": { "base_url": "http://127.0.0.1:24008", "server_name": "calls.test" }
+  },
+  "disable_guests": true,
+  "features": {
+    "feature_group_calls": true,
+    "feature_video_rooms": true,
+    "feature_element_call_video_rooms": true
+  },
+  "element_call": { "use_exclusively": true },
+  "setting_defaults": { "UIFeature.feedback": false, "UIFeature.registration": false }
+}

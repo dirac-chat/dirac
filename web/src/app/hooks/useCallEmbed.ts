@@ -4,10 +4,10 @@ import type { RingRef } from '../../backend/protocol.gen';
 import { useAccount, useStreamLookup } from '../../backend/hooks';
 import { ReadFailuresContext } from '../features/room/NoticeToasts';
 import type { RefusedDevices } from '../plugins/call/CallControl';
-import type { CallEmbed } from '../plugins/call/CallEmbed';
 import type { CallAttempt, CallRetry } from '../plugins/call/CallRetry';
 import type { CallErrorReason } from '../plugins/call/CallTeardown';
 import type { CapturedDevice } from '../plugins/call/frameDevices';
+import type { RunningCall } from '../plugins/call/running';
 import { startParams } from '../plugins/call/startParams';
 import { callAttemptAtom, callEmbedAtom } from '../state/callEmbed';
 import type { CallPreferences } from '../state/callPreferences';
@@ -45,7 +45,7 @@ export const useCallRetry = (): CallRetry<CallStartParams> => {
 };
 
 /** The call of this window, in whichever room it is. */
-export const useCallEmbed = (): CallEmbed | undefined => useAtomValue(callEmbedAtom);
+export const useCallEmbed = (): RunningCall | undefined => useAtomValue(callEmbedAtom);
 
 /** How the tries to get into a room's call go, while that is the call of this window. */
 export const useCallAttempt = (roomId: string | undefined): CallAttempt | undefined => {
@@ -55,8 +55,8 @@ export const useCallAttempt = (roomId: string | undefined): CallAttempt | undefi
 
 /** Reads something of a call's frame that changes while it runs. */
 export const useCallState = <T extends string | boolean | undefined>(
-  embed: CallEmbed | undefined,
-  read: (embed: CallEmbed) => T
+  embed: RunningCall | undefined,
+  read: (embed: RunningCall) => T
 ): T | undefined =>
   useSyncExternalStore(
     useCallback(
@@ -66,7 +66,7 @@ export const useCallState = <T extends string | boolean | undefined>(
     () => embed && read(embed)
   );
 
-export const useCallError = (embed: CallEmbed | undefined): CallErrorReason | undefined =>
+export const useCallError = (embed: RunningCall | undefined): CallErrorReason | undefined =>
   useCallState(embed, ({ error }) => error);
 
 const TROUBLE = 'call';

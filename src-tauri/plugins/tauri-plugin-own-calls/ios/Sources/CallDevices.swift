@@ -1,0 +1,51 @@
+/// What the user chose for the microphone, the camera and the sound, and what
+/// of it is on. A phone call holds the call: until it is over nothing is on,
+/// and then all is as chosen, also what was chosen meanwhile. It knows nothing
+/// of connections, so that choice, refusals and hold outlive each of them.
+/// The same rules as Android's `CallDevices.kt`.
+struct CallDevices: Equatable {
+    enum Device: String { case microphone, camera }
+
+    /// Why the call does not get a device that is chosen.
+    enum Refusal: String { case blocked, unavailable }
+
+    private var chosen: Set<Device> = []
+    private(set) var refused: [Device: Refusal] = [:]
+    private(set) var soundChosen: Bool
+
+    /// Whether a phone call holds the call.
+    var held: Bool
+
+    init(sound: Bool, held: Bool) {
+        soundChosen = sound
+        self.held = held
+    }
+
+    /// Whether the others hear, or see, the user but for a hold.
+    func chosen(_ device: Device) -> Bool { chosen.contains(device) && refused[device] == nil }
+
+    func on(_ device: Device) -> Bool { chosen(device) && !held }
+
+    /// Whether the others are heard.
+    var hears: Bool { soundChosen && !held }
+
+    /// The user's own word, which also asks again for what was refused. Who
+    /// speaks hears too.
+    mutating func choose(_ device: Device, _ on: Bool) {
+        refused[device] = nil
+        if on { chosen.insert(device) } else { chosen.remove(device) }
+        if on, device == .microphone { soundChosen = true }
+    }
+
+    /// Who hears nobody is not heard either; hearing again leaves the
+    /// microphone off.
+    mutating func chooseSound(_ on: Bool) {
+        soundChosen = on
+        if !on { chosen.remove(.microphone) }
+    }
+
+    /// The system gave no device. What is off by now was not refused.
+    mutating func refuse(_ device: Device, _ why: Refusal) {
+        if chosen.contains(device) { refused[device] = why }
+    }
+}

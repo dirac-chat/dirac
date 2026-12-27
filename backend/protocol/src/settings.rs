@@ -122,6 +122,15 @@ settings! {
     CompressLossless = "compress.lossless", You;
     CompressTransparent = "compress.transparent", You;
     CompressAnimated = "compress.animated", You;
+    /// In Dirac's own calls: whether one's own tile shows beside the others'.
+    CallOwnTile = "callOwnTile", You;
+    CallReactions = "callReactions", You;
+    /// How long each hand has been up.
+    CallWaitTimes = "callWaitTimes", You;
+    /// Sounds for hands and reactions.
+    CallSounds = "callSounds", You;
+    /// Whether others see one's own background blurred.
+    CallBlur = "callBlur", You;
 
     /// Whether Dirac asks before it opens a link.
     AskBeforeLinks = "askBeforeLinks", YouPrivate, careful true;

@@ -8,6 +8,7 @@ import { useMobileNavPortal } from '../../pages/client/ClientLayout';
 import { mobileNavWrapper } from '../../pages/client/MobileLayout.css';
 import { Garland } from '../../styles/christmas.css';
 import { ContainerColor } from '../../styles/ContainerColor.css';
+import { RunsOn } from '../../styles/RunsOn.css';
 import { PanelErrorBoundary } from '../error-boundary';
 import * as css from './style.css';
 
@@ -117,7 +118,7 @@ export function PageNavContent({ scrollRef, ...content }: PageNavContentProps) {
   return (
     <Scroll
       ref={scrollRef}
-      className={css.navScroller}
+      className={classNames(css.navScroller, RunsOn)}
       variant="Background"
       size="300"
       hideTrack

@@ -53,6 +53,7 @@ import { StoragePage } from './pages/StoragePage';
 import { IndexedRoomsPage } from './pages/IndexedRoomsPage';
 import { DeveloperPage } from './pages/DeveloperPage';
 import { AboutPage } from './pages/AboutPage';
+import { RunsOn } from '../../styles/RunsOn.css';
 
 export type PageProps = {
   /** The account whose settings show. */
@@ -203,7 +204,7 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
           onOpenFirst={() => found[0] && openFound(found[0].id)}
         />
         <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-          <Scroll variant="Background" size="300" hideTrack visibility="Hover">
+          <Scroll className={RunsOn} variant="Background" size="300" hideTrack visibility="Hover">
             <nav ref={results} className={css.Menu} aria-label="Settings">
               {query.trim() ? (
                 <Results query={query} found={found} several={several} onOpen={openFound} />

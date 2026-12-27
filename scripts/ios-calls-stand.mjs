@@ -1,0 +1,210 @@
+#!/usr/bin/env node
+// Everything a test of Dirac's own calls in an iOS simulator needs, on the Mac
+// it runs on: a Synapse with open doors, a call service that gives tokens for
+// a LiveKit server beside it, and that server. For throwaway machines
+// (.github/workflows/ios-calls.yml): the accounts and keys are made anew each
+// time and never leave them.
+//
+//   node scripts/ios-calls-stand.mjs <folder> -- <command> [arguments]
+//
+// starts all of it, runs the command with DIRAC_TEST_HOMESERVER and
+// DIRAC_TEST_ACCOUNTS (three), and ends with what the command ended with.
+// LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
+
+import { spawn, spawnSync } from 'node:child_process';
+import { createHmac, randomBytes } from 'node:crypto';
+import { mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HOMESERVER = 24008;
+const SERVICE = 24090;
+const LIVEKIT = 24880;
+const NAME = 'calls.test';
+
+const encode = (data) => Buffer.from(JSON.stringify(data)).toString('base64url');
+
+/** A token for `room` of the LiveKit server that knows `key` and `secret`, as LiveKit documents it. */
+export const roomToken = ({ key, secret, identity, room, now = Math.floor(Date.now() / 1000) }) => {
+  const said = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+    iss: key,
+    sub: identity,
+    nbf: now - 5,
+    exp: now + 3_600,
+    video: {
+      room,
+      roomJoin: true,
+      roomCreate: true,
+      canPublish: true,
+      canSubscribe: true,
+      canPublishData: true,
+    },
+  })}`;
+  return `${said}.${createHmac('sha256', secret).update(said).digest('base64url')}`;
+};
+
+/**
+ * The call service, which asks `homeserver` whose the OpenID token is and gives
+ * a token for the media server. It answers the older of the two requests
+ * alone, as `docs/calls.md` describes it.
+ */
+export const callService = ({ homeserver, livekit, key, secret }) =>
+  http.createServer(async (request, response) => {
+    const answer = (status, data = {}) => {
+      response.writeHead(status, {
+        'content-type': 'application/json',
+        'access-control-allow-origin': '*',
+        'access-control-allow-headers': 'authorization, content-type',
+        'access-control-allow-methods': 'GET, POST, OPTIONS',
+      });
+      response.end(JSON.stringify(data));
+    };
+    try {
+      if (request.method === 'OPTIONS') return answer(200);
+      if (request.url !== '/sfu/get' || request.method !== 'POST') return answer(404);
+      let text = '';
+      for await (const part of request) {
+        text += part;
+        if (text.length > 16_384) return answer(413);
+      }
+      const { room, openid_token: openid, device_id: device } = JSON.parse(text);
+      const whose = new URL('/_matrix/federation/v1/openid/userinfo', homeserver);
+      whose.searchParams.set('access_token', openid.access_token);
+      const said = await fetch(whose, { signal: AbortSignal.timeout(8_000) });
+      if (!said.ok) return answer(403);
+      const { sub: user } = await said.json();
+      const jwt = roomToken({ key, secret, identity: `${user}:${device}`, room });
+      return answer(200, { url: livekit, jwt });
+    } catch {
+      return answer(400);
+    }
+  });
+
+const answers = async (url, what, patience = 90_000) => {
+  const end = Date.now() + patience;
+  while (Date.now() < end) {
+    if (await fetch(url).then((one) => one.ok, () => false)) return;
+    await new Promise((next) => { setTimeout(next, 500); });
+  }
+  throw new Error(`${what} does not answer`);
+};
+
+/** What Synapse is told beyond what it writes itself: no limits, and where the calls go. */
+const settings = (registration) => `
+listeners:
+  - port: ${HOMESERVER}
+    bind_addresses: ['127.0.0.1']
+    type: http
+    resources: [{names: [client, federation, openid]}]
+registration_shared_secret: "${registration}"
+public_baseurl: http://127.0.0.1:${HOMESERVER}/
+serve_server_wellknown: false
+trusted_key_servers: []
+federation_domain_whitelist: []
+rc_message: {per_second: 1000, burst_count: 1000}
+rc_login: {address: {per_second: 1000, burst_count: 1000}, account: {per_second: 1000, burst_count: 1000}}
+rc_joins: {local: {per_second: 1000, burst_count: 1000}}
+rc_invites: {per_room: {per_second: 1000, burst_count: 1000}, per_user: {per_second: 1000, burst_count: 1000}}
+rc_delayed_event_mgmt: {per_second: 1000, burst_count: 1000}
+max_event_delay_duration: 24h
+experimental_features: {msc3266_enabled: true, msc4222_enabled: true, msc4354_enabled: false}
+matrix_rtc: {transports: [{type: livekit, livekit_service_url: "http://127.0.0.1:${SERVICE}"}]}
+extra_well_known_client_content:
+  org.matrix.msc4143.rtc_foci: [{type: livekit, livekit_service_url: "http://127.0.0.1:${SERVICE}"}]
+`;
+
+const account = async (registration) => {
+  const at = `http://127.0.0.1:${HOMESERVER}/_synapse/admin/v1/register`;
+  const user = `test-${randomBytes(4).toString('hex')}`;
+  const password = randomBytes(18).toString('base64url');
+  const { nonce } = await (await fetch(at)).json();
+  const mac = createHmac('sha1', registration)
+    .update([nonce, user, password, 'notadmin'].join('\0'))
+    .digest('hex');
+  const made = await fetch(at, {
+    method: 'POST',
+    body: JSON.stringify({ nonce, username: user, password, admin: false, mac }),
+  });
+  if (!made.ok) throw new Error(`no account was made: ${made.status}`);
+  const { access_token: token } = await made.json();
+  await fetch(`http://127.0.0.1:${HOMESERVER}/_matrix/client/v3/logout`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+    body: '{}',
+  });
+  return { user, password };
+};
+
+const run = async ([folder, separator, ...command]) => {
+  const { LIVEKIT_SERVER: livekit, SYNAPSE_PYTHON: python } = process.env;
+  if (!folder || separator !== '--' || command.length === 0 || !livekit || !python) {
+    throw new Error('ios-calls-stand.mjs <folder> -- <command>, with LIVEKIT_SERVER and SYNAPSE_PYTHON');
+  }
+  const data = resolve(folder);
+  mkdirSync(data, { recursive: true, mode: 0o700 });
+  const [registration, secret] = [randomBytes(24).toString('hex'), randomBytes(24).toString('hex')];
+  const key = 'calls-test';
+  const synapse = ['-m', 'synapse.app.homeserver', '-c', join(data, 'homeserver.yaml')];
+  const written = spawnSync(
+    python,
+    [...synapse, '--generate-config', '--server-name', NAME, '--report-stats=no'],
+    { cwd: data, stdio: ['ignore', 'ignore', 'inherit'] }
+  );
+  if (written.status !== 0) throw new Error('Synapse wrote no configuration');
+  writeFileSync(join(data, 'calls.yaml'), settings(registration), { mode: 0o600 });
+  writeFileSync(
+    join(data, 'livekit.yaml'),
+    `port: ${LIVEKIT}\nbind_addresses: ["127.0.0.1"]\nkeys: {${key}: "${secret}"}\n` +
+      `rtc: {tcp_port: ${LIVEKIT + 1}, udp_port: ${LIVEKIT + 2}, use_external_ip: false}\n`,
+    { mode: 0o600 }
+  );
+  const running = [];
+  const start = (name, program, args) => {
+    const log = openSync(join(data, `${name}.log`), 'w', 0o600);
+    running.push(spawn(program, args, { cwd: data, stdio: ['ignore', log, log] }));
+  };
+  const service = callService({
+    homeserver: `http://127.0.0.1:${HOMESERVER}`,
+    livekit: `ws://127.0.0.1:${LIVEKIT}`,
+    key,
+    secret,
+  });
+  try {
+    start('synapse', python, [...synapse, '-c', join(data, 'calls.yaml')]);
+    start('livekit', livekit, ['--config', join(data, 'livekit.yaml')]);
+    service.listen(SERVICE, '127.0.0.1');
+    await answers(`http://127.0.0.1:${HOMESERVER}/_matrix/client/versions`, 'Synapse');
+    await answers(`http://127.0.0.1:${LIVEKIT}`, 'LiveKit');
+    const accounts = [];
+    for (let i = 0; i < 3; i += 1) accounts.push(await account(registration));
+    const [program, ...args] = command;
+    const test = spawn(program, args, {
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        DIRAC_TEST_HOMESERVER: `http://127.0.0.1:${HOMESERVER}`,
+        DIRAC_TEST_ACCOUNTS: JSON.stringify(accounts),
+      },
+    });
+    return await new Promise((done, failed) => {
+      test.once('error', failed);
+      test.once('exit', (code) => done(code ?? 1));
+    });
+  } catch (error) {
+    // Never the configuration, which has the secrets.
+    ['synapse', 'livekit'].forEach((name) => {
+      const log = readFileSync(join(data, `${name}.log`), { encoding: 'utf8', flag: 'a+' });
+      console.error(`--- ${name}\n${log.split('\n').slice(-15).join('\n')}`);
+    });
+    throw error;
+  } finally {
+    service.closeAllConnections();
+    service.close();
+    running.forEach((one) => one.kill());
+  }
+};
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await run(process.argv.slice(2));
+}

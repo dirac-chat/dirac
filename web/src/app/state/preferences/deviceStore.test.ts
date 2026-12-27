@@ -181,6 +181,12 @@ const CHOSEN = {
       lossy: { enabled: false, askAboveMib: 3.3, autoAboveMib: 8 },
     },
   },
+  callOwnTile: false,
+  callReactions: false,
+  callWaitTimes: true,
+  callSounds: false,
+  callBlur: true,
+  callSoundsVolume: 30,
 };
 
 test('every setting the accounts keep has a definition, in the part the backend says', () => {

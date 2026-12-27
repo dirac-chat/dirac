@@ -1,7 +1,7 @@
 import type { CallStartParams } from '../../hooks/useCallEmbed';
 import type { CallPreferences } from '../../state/callPreferences';
 import type { RingRef } from '../../../backend/protocol.gen';
-import type { CallEmbed } from './CallEmbed';
+import type { RunningCall } from './running';
 
 /** The parameters of a call the user starts, joins or answers. */
 export const startParams = (
@@ -42,7 +42,7 @@ export const startRefusal = (
 
 /** The same start again, with what the user chose for the media in `embed` by now. */
 const mediaParams =
-  (embed: Pick<CallEmbed, 'mediaChoices' | 'dismissedDevices'>) =>
+  (embed: Pick<RunningCall, 'mediaChoices' | 'dismissedDevices'>) =>
   (params: CallStartParams): CallStartParams => ({
     ...params,
     pref: embed.mediaChoices(),
@@ -54,7 +54,7 @@ const mediaParams =
  * refused is off in it and not asked for again, or the user would have to answer once for each.
  */
 export const nextAttemptParams =
-  (embed: Pick<CallEmbed, 'mediaChoices' | 'dismissedDevices' | 'refusals'>) =>
+  (embed: Pick<RunningCall, 'mediaChoices' | 'dismissedDevices' | 'refusals'>) =>
   (params: CallStartParams): CallStartParams => {
     const next = mediaParams(embed)(params);
     const refused = embed.refusals();
@@ -92,7 +92,7 @@ export const askAgain = ({ refused, ...params }: CallStartParams): CallStartPara
  * it would not ring the other person of a direct chat.
  */
 export const reconnectParams =
-  (embed: Pick<CallEmbed, 'mediaChoices' | 'dismissedDevices' | 'connected'> | undefined) =>
+  (embed: Pick<RunningCall, 'mediaChoices' | 'dismissedDevices' | 'connected'> | undefined) =>
   (params: CallStartParams): CallStartParams => {
     const again = askAgain(params);
     return {

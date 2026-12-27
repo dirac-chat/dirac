@@ -12,9 +12,9 @@ import {
   toRem,
 } from 'folds';
 import { useCallAttempt, useCallError, useCallRetry, useCallState } from '../../hooks/useCallEmbed';
-import type { CallEmbed } from '../../plugins/call';
 import { getCallAttemptMessage } from '../../plugins/call/CallRetry';
 import { useCallControlState } from '../../plugins/call/hooks';
+import type { RunningCall } from '../../plugins/call/running';
 import { reconnectParams } from '../../plugins/call/startParams';
 
 type IconSrc = (typeof Icons)[keyof typeof Icons];
@@ -123,7 +123,7 @@ export function DeviceButton({ device, on, small, disabled, onClick }: DeviceBut
 }
 
 type DeviceButtonsProps = {
-  callEmbed: CallEmbed;
+  callEmbed: RunningCall;
   small?: boolean;
   disabled?: boolean;
 };
@@ -176,8 +176,8 @@ export function PictureButtons({
 }
 
 /** The strip's End, which turns from the press until the call is gone. */
-export function EndButton({ callEmbed }: { callEmbed: CallEmbed }) {
-  const [pressed, setPressed] = useState<CallEmbed>();
+export function EndButton({ callEmbed }: { callEmbed: RunningCall }) {
+  const [pressed, setPressed] = useState<RunningCall>();
   const ending = pressed === callEmbed;
   return (
     <Button
@@ -204,7 +204,7 @@ export function EndButton({ callEmbed }: { callEmbed: CallEmbed }) {
 }
 
 /** What there is to say of a call that did not connect, or failed. */
-export const useCallMessage = (callEmbed: CallEmbed | undefined) => {
+export const useCallMessage = (callEmbed: RunningCall | undefined) => {
   const attempt = useCallAttempt(callEmbed?.roomId);
   const error = useCallError(callEmbed);
   const title = useCallState(callEmbed, ({ errorTitle }) => errorTitle);
@@ -219,7 +219,7 @@ export const useCallMessage = (callEmbed: CallEmbed | undefined) => {
 };
 
 /** Starts the call that failed over again, as the user has set it by now. */
-const useRetry = (callEmbed: CallEmbed) => {
+const useRetry = (callEmbed: RunningCall) => {
   const retry = useCallRetry();
   return () => retry.retry(reconnectParams(callEmbed));
 };
@@ -236,7 +236,7 @@ export function WayOut({ name, variant, onClick }: WayProps) {
 }
 
 /** Retry, once the tries are used up, and Close: Element Call's own page may be stuck. */
-export function WaysOut({ callEmbed }: { callEmbed: CallEmbed }) {
+export function WaysOut({ callEmbed }: { callEmbed: RunningCall }) {
   const { failed } = useCallMessage(callEmbed);
   const again = useRetry(callEmbed);
   return (
@@ -273,7 +273,7 @@ function BarButton({ name, compact, ...props }: BarButtonProps) {
   );
 }
 
-type BarEndProps = { callEmbed: CallEmbed; compact: boolean };
+type BarEndProps = { callEmbed: RunningCall; compact: boolean };
 
 /** The bar's way out of the call, by the name of what it does now, and Retry before it. */
 export function BarEnd({ callEmbed, compact }: BarEndProps) {

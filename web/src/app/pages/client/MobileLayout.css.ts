@@ -2,6 +2,7 @@ import { globalStyle, style } from '@vanilla-extract/css';
 import { DefaultReset, color } from 'folds';
 import { MOBILE_NAV_PEEK_PX } from '../../state/mobileNav';
 import { diracColor } from '../../../colors.css';
+import { lettingRunOn, showingWhatRunsOn } from '../../styles/runningOn';
 
 /**
  * Mobile layered layout styles.
@@ -82,6 +83,7 @@ export const mobileRail = style({
   paddingBottom: 'var(--safe-area-bottom)',
   paddingLeft: 'var(--safe-area-left)',
   backgroundColor: diracColor.Rail,
+  selectors: lettingRunOn(),
 });
 
 export const mobileNavLayer = style({
@@ -110,6 +112,7 @@ export const mobileContentLayer = style({
   boxShadow: '-4px 0 16px rgba(0, 0, 0, 0.15)',
   padding:
     'var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left)',
+  selectors: lettingRunOn(),
 });
 
 /**
@@ -119,6 +122,7 @@ export const mobileContentLayer = style({
 export const mobilePageNavPortal = style({
   paddingTop: 'var(--safe-area-top)',
   paddingBottom: 'var(--safe-area-bottom)',
+  selectors: lettingRunOn(),
   display: 'flex',
   flexDirection: 'column',
   flexGrow: 1,
@@ -139,6 +143,7 @@ export const mobileNavWrapper = style({
   width: '100%',
   height: '100%',
   overflow: 'hidden',
+  selectors: showingWhatRunsOn,
 });
 
 /**

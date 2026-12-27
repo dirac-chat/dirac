@@ -31,8 +31,9 @@ import { readArguments, runSuites, web } from './support/suiteRunner.mjs';
  * together instead of idling behind one straggler. Those that open many pages
  * at once (page-addresses, icon-button-names, hooks, shared-helpers) stand
  * apart from each other: together they leave the pages of the other suites no processor to
- * load with. With `development` its pages run React's development build: only
- * there does strict mode mount everything twice.
+ * load with. With `build: 'development'` its pages run React's development build:
+ * only there does strict mode mount everything twice. With `build: 'ownCalls'` they
+ * have Dirac's own calls (`DIRAC_CALLS=own`) and not Element Call.
  */
 const SUITES = {
   preferences: { prefix: 'PREFERENCES', html: ['tests/preferences.html'] },
@@ -51,6 +52,7 @@ const SUITES = {
   'calls-kept': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'calls-ringing': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'calls-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'own-calls': { prefix: 'MAIN_VIEW', html: ['tests/own-calls.html'], build: 'ownCalls' },
   'main-view-timeline': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-notify': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -131,7 +133,7 @@ const SUITES = {
   'settings-questions': { prefix: 'SETTINGS_VALUES', html: ['tests/settings-values.html'] },
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
   'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
-  hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
+  hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], build: 'development' },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
   'settings-navigation': {
@@ -228,12 +230,10 @@ const launchSharedBrowser = async () => {
   return engine.launchServer(launchOpts);
 };
 
-/** The pages of the given suites that want this build of React. */
-const pagesOf = (suites, development) => [
+/** The pages of the given suites that want this build: `development`, `ownCalls` or neither. */
+const pagesOf = (suites, build) => [
   ...new Set(
-    suites
-      .filter((name) => !!SUITES[name].development === development)
-      .flatMap((name) => SUITES[name].html)
+    suites.filter((name) => SUITES[name].build === build).flatMap((name) => SUITES[name].html)
   ),
 ];
 
@@ -259,7 +259,13 @@ await runSuites(args, {
   secondsUntilStopped: () => deadline,
   start: async (planned) => {
     const [server, shared] = await Promise.all([
-      serveHarnesses(web, pagesOf(planned, false), port, pagesOf(planned, true)),
+      serveHarnesses(
+        web,
+        pagesOf(planned, undefined),
+        port,
+        pagesOf(planned, 'development'),
+        pagesOf(planned, 'ownCalls')
+      ),
       launchSharedBrowser(),
     ]);
     let browserServer = shared;

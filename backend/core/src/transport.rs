@@ -684,7 +684,7 @@ impl reqwest::dns::Resolve for PublicOnly {
 /// so that no name the page chose leads it to the user's network as far as
 /// this device can tell. An address in the URL itself is checked by
 /// [`linked_destination`].
-async fn resolves_public(url: &Url) -> std::result::Result<(), LinkedRefused> {
+pub(crate) async fn resolves_public(url: &Url) -> std::result::Result<(), LinkedRefused> {
     let Some(url::Host::Domain(host)) = url.host() else {
         return Ok(());
     };
@@ -712,12 +712,23 @@ pub(crate) fn linked_client_where(
     proxy: Option<String>,
     public_only: bool,
 ) -> Result<reqwest::Client> {
-    let mut client = reqwest::Client::builder()
+    built(linked_builder(proxy, public_only)?)
+}
+
+/// The same client for a request with a body: nothing goes out a second time
+/// by reqwest's own retry, as in [`client_builder`].
+#[cfg(feature = "own-calls")]
+pub(crate) fn linked_poster(proxy: Option<String>, public_only: bool) -> Result<reqwest::Client> {
+    built(linked_builder(proxy, public_only)?.retry(reqwest::retry::never()))
+}
+
+fn linked_builder(proxy: Option<String>, public_only: bool) -> Result<reqwest::ClientBuilder> {
+    let client = reqwest::Client::builder()
         .user_agent("Dirac")
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .referer(false)
         .redirect(reqwest::redirect::Policy::none());
-    client = match proxy {
+    Ok(match proxy {
         Some(proxy) => client.proxy(
             reqwest::Proxy::all(proxy.as_str())
                 .map_err(|error| BackendError::internal(format!("the proxy: {error}")))?,
@@ -730,10 +741,7 @@ pub(crate) fn linked_client_where(
                 client
             }
         }
-    };
-    client
-        .build()
-        .map_err(|error| BackendError::internal(format!("the HTTP client: {error}")))
+    })
 }
 
 /// Why [`linked_get`] fetched nothing.

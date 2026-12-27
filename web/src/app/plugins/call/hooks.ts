@@ -1,22 +1,24 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { CallEmbed } from './CallEmbed';
-import type { CallControl, CallControlSnapshot, RefusedDevices } from './CallControl';
+import type { CallControlSnapshot, RefusedDevices } from './CallControl';
+import type { RunningControl } from './running';
 import { isUserId } from '../../utils/matrix';
 import { SpeakerTile, speakersOf } from '../../features/call-status/entries';
 
 /** What the buttons of a call show now. */
-export const useCallControlState = (control: CallControl): CallControlSnapshot =>
+export const useCallControlState = (control: RunningControl): CallControlSnapshot =>
   useSyncExternalStore(control.subscribe, control.getSnapshot);
 
 /** The devices the call does not get, for as long as the user is told of it. */
-export const useRefusedDevices = (control: CallControl): RefusedDevices =>
+export const useRefusedDevices = (control: RunningControl): RefusedDevices =>
   useCallControlState(control).refused;
 
 /** Whether a phone call holds the call. */
-export const useHeldCall = (control: CallControl): boolean => useCallControlState(control).held;
+export const useHeldCall = (control: RunningControl): boolean => useCallControlState(control).held;
 
 /** Whether it does, and nothing of the user is sent any more. */
-export const useSilentCall = (control: CallControl): boolean => useCallControlState(control).silent;
+export const useSilentCall = (control: RunningControl): boolean =>
+  useCallControlState(control).silent;
 
 /** Element Call's tile of one person; the line around it is a picture while they speak. */
 const TILE = '[data-video-fit]';

@@ -3373,7 +3373,7 @@ age?: number, };
  * A setting kept in the account. A name never changes its meaning:
  * what means something else gets a name of its own.
  */
-export type SettingKey = "theme" | "monochrome" | "markdown" | "mentionNames" | "messageLayout" | "messageSpacing" | "pictureNameColors" | "showMembership" | "showProfileChanges" | "linkPreviews" | "pictureRows" | "pictureThumbnails" | "pictureShrink" | "pictureHoverFit" | "compress" | "compress.quality" | "compress.askHuge" | "compress.lossy" | "compress.lossless" | "compress.transparent" | "compress.animated" | "askBeforeLinks" | "clock24" | "dateFormat" | "showDeleted" | "levels.dm" | "levels.encryptedDm" | "levels.room" | "levels.encryptedRoom" | "levels.userMention" | "levels.displayName" | "levels.username" | "levels.roomMention" | "levels.atRoom" | "levels.keyword" | "whoIsOnline" | "activity" | "encryptedPreviews" | "keywordMatch";
+export type SettingKey = "theme" | "monochrome" | "markdown" | "mentionNames" | "messageLayout" | "messageSpacing" | "pictureNameColors" | "showMembership" | "showProfileChanges" | "linkPreviews" | "pictureRows" | "pictureThumbnails" | "pictureShrink" | "pictureHoverFit" | "compress" | "compress.quality" | "compress.askHuge" | "compress.lossy" | "compress.lossless" | "compress.transparent" | "compress.animated" | "callOwnTile" | "callReactions" | "callWaitTimes" | "callSounds" | "callBlur" | "askBeforeLinks" | "clock24" | "dateFormat" | "showDeleted" | "levels.dm" | "levels.encryptedDm" | "levels.room" | "levels.encryptedRoom" | "levels.userMention" | "levels.displayName" | "levels.username" | "levels.roomMention" | "levels.atRoom" | "levels.keyword" | "whoIsOnline" | "activity" | "encryptedPreviews" | "keywordMatch";
 
 export type SettingsChoice = "together" | "apart" | "overwrite" | "noted";
 
@@ -4530,6 +4530,11 @@ export const SETTINGS = {
   'compress.lossless': { part: 'you' },
   'compress.transparent': { part: 'you' },
   'compress.animated': { part: 'you' },
+  'callOwnTile': { part: 'you' },
+  'callReactions': { part: 'you' },
+  'callWaitTimes': { part: 'you' },
+  'callSounds': { part: 'you' },
+  'callBlur': { part: 'you' },
   'askBeforeLinks': { part: 'youPrivate', careful: true },
   'clock24': { part: 'youPrivate' },
   'dateFormat': { part: 'youPrivate' },

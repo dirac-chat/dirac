@@ -731,6 +731,59 @@ const edges = async () => {
   console.log('edges: insets of the display and the Android bars');
 };
 
+/** In the app of an iPhone or iPad a list runs on under the home bar, and nowhere else. */
+const runningOn = async () => {
+  if (!isChromium(browser)) {
+    console.log('SKIP lists that run on: they need the insets of a display, and so Chromium');
+    return;
+  }
+  const HOME_BAR = 34;
+  const [height, edge] = [900, 900 - HOME_BAR];
+  for (const width of [1280, 390]) {
+    // eslint-disable-next-line no-await-in-loop
+    const page = await open('view=frame', { width, height });
+    // eslint-disable-next-line no-await-in-loop
+    const cdp = await page.context().newCDPSession(page);
+    // eslint-disable-next-line no-await-in-loop
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: HOME_BAR } });
+    /** Where the list ends, and its last row once it is scrolled as far as it goes. */
+    const ends = () =>
+      page.evaluate(async () => {
+        await new Promise((resolve) => {
+          requestAnimationFrame(resolve);
+        });
+        const list = document.querySelector('[data-scroll-ref]');
+        list.scrollTop = list.scrollHeight;
+        const rows = list.querySelectorAll('[data-testid="room"]');
+        const bottom = (element) => Math.round(element.getBoundingClientRect().bottom);
+        return { list: bottom(list), row: bottom(rows[rows.length - 1]) };
+      });
+    const cover = (px) =>
+      page.evaluate((given) => {
+        document.documentElement.style.setProperty('--keyboard-cover', given);
+      }, px);
+
+    // eslint-disable-next-line no-await-in-loop
+    const elsewhere = await ends();
+    assert.equal(elsewhere.list, edge, `${width}: elsewhere it ends above the bar`);
+    // eslint-disable-next-line no-await-in-loop
+    await page.evaluate(() => {
+      document.body.dataset.listsRunOn = '';
+    });
+    // eslint-disable-next-line no-await-in-loop
+    const app = await ends();
+    assert.equal(app.list, height, `${width}: it reaches the window's edge`);
+    assert.equal(app.row, elsewhere.row, `${width}: its last row rests where it did`);
+    // eslint-disable-next-line no-await-in-loop
+    await cover('400px');
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal((await ends()).list, height - 400, `${width}: over a keyboard it ends`);
+    // eslint-disable-next-line no-await-in-loop
+    await page.close();
+  }
+  console.log('lists that run on under the home bar');
+};
+
 /** On Android the strips at the edges take the color of the page shown. */
 const stripColor = async () => {
   const strip = (page) =>
@@ -820,7 +873,15 @@ const modals = async () => {
 try {
   await Promise.all([headers(), passedOn(), wideFrame(), phoneFrame()]);
   await Promise.all([kept(), list(), content(), heroEmpty()]);
-  await Promise.all([crashes(), baseStyles(), edges(), stripColor(), modals(), crossed()]);
+  await Promise.all([
+    crashes(),
+    baseStyles(),
+    edges(),
+    stripColor(),
+    runningOn(),
+    modals(),
+    crossed(),
+  ]);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

@@ -3,7 +3,14 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { iconSource, pngInfo, prepareIos, pushEntitlement } from './prepare-ios.mjs';
+import {
+  iconSource,
+  LIVEKIT,
+  pngInfo,
+  prepareIos,
+  pushEntitlement,
+  withOwnCalls,
+} from './prepare-ios.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 const read = (path) => readFileSync(join(root, path), 'utf8');
@@ -87,4 +94,48 @@ test('the iOS app has scenes, no updater, and only its own capability', () => {
   for (const platform of ['linux', 'macOS', 'windows']) {
     assert.deepEqual(on(platform), ['main-window.json', 'questions-window.json']);
   }
+});
+
+/** The parts of Tauri's description of the project that the script looks for. */
+const DESCRIPTION = `name: dirac
+targets:
+  dirac_iOS:
+    sources:
+      - path: Sources
+      - path: Assets.xcassets
+    settings:
+      base:
+        ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
+    dependencies:
+      - framework: libapp.a
+        embed: false
+      - sdk: UIKit.framework
+`;
+
+test("an app with Dirac's own calls gets LiveKit at one commit, and its Swift part", () => {
+  const described = withOwnCalls(DESCRIPTION);
+  assert.match(described, /embed: false\n      - package: LiveKit\n/);
+  assert.match(described, /- path: \.\.\/\.\.\/plugins\/tauri-plugin-own-calls\/ios\/Sources\n/);
+  assert.match(described, /SWIFT_OBJC_BRIDGING_HEADER: .*OwnCalls\.h\n/);
+  assert.match(described, /\npackages:\n  LiveKit:\n    url: \S+\n    revision: [0-9a-f]{40}\n$/);
+  assert.equal(withOwnCalls(described), described);
+  assert.throws(() => withOwnCalls('name: dirac\n'), /no place/);
+});
+
+test('a project has the calls the build is to have, or is refused', (t) => {
+  const plain = project(t, [FAMILY, ICON]);
+  assert.throws(() => prepareIos(plain, { calls: 'own' }), /lacks Dirac's own calls/);
+  const own = project(t, [FAMILY, ICON]);
+  writeFileSync(join(own, 'project.yml'), DESCRIPTION);
+  const file = join(own, 'dirac.xcodeproj/project.pbxproj');
+  let made = 0;
+  const makeAnew = () => {
+    made += 1;
+    writeFileSync(file, `${readFileSync(file, 'utf8')};\nrepositoryURL = "${LIVEKIT.url}"`);
+  };
+  prepareIos(own, { calls: 'own', makeAnew });
+  prepareIos(own, { calls: 'own', makeAnew });
+  prepareIos(own, { calls: 'own' });
+  assert.equal(made, 1);
+  assert.throws(() => prepareIos(own, { calls: 'element' }), /has Dirac's own calls/);
 });

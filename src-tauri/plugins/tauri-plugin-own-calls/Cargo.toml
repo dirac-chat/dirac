@@ -1,0 +1,26 @@
+# An experiment, never in a release (feature `own-calls` of the app): a call on
+# Android or iOS without Element Call. The backend does the Matrix side
+# (`dirac_core::own_call`), this plugin's android/ project and its Swift in
+# ios/ the media, on LiveKit's libraries.
+[package]
+name = "tauri-plugin-own-calls"
+description = "Experiment: calls on Android and iOS without Element Call"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+authors = [ "Marduk Institute, LLC" ]
+edition = "2021"
+rust-version = "1.77.2"
+links = "tauri-plugin-own-calls"
+repository = "https://github.com/dirac-chat/dirac"
+
+[dependencies]
+tauri = { version = "~2.12" }
+dirac-host-tauri = { path = "../../../backend/host-tauri", features = ["own-calls"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3.2"
+serde_json = "1"
+
+[build-dependencies]
+tauri-plugin = { version = "~2.7", features = ["build"] }

@@ -1535,6 +1535,7 @@ dependencies = [
  "tauri-plugin-http",
  "tauri-plugin-notifier",
  "tauri-plugin-opener",
+ "tauri-plugin-own-calls",
  "tauri-plugin-sharetarget",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
@@ -1646,6 +1647,8 @@ dependencies = [
  "matrix-sdk",
  "ndk-context",
  "objc2",
+ "objc2-avf-audio",
+ "objc2-call-kit",
  "objc2-foundation",
  "objc2-ui-kit",
  "objc2-user-notifications",
@@ -4512,6 +4515,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-avf-audio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13a380031deed8e99db00065c45937da434ca987c034e13b87e4441f9e4090be"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-call-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e33ab4dde42f7a6955a9ed8af82b9ff7d163b3791f5cf6288312742dc874403"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "objc2",
+ "objc2-avf-audio",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "objc2-cloud-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6983,6 +7010,9 @@ dependencies = [
 name = "tauri-plugin-call"
 version = "0.1.0"
 dependencies = [
+ "dirac-host-tauri",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-plugin",
 ]
@@ -7111,6 +7141,18 @@ dependencies = [
  "url",
  "windows",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "tauri-plugin-own-calls"
+version = "0.1.0"
+dependencies = [
+ "dirac-host-tauri",
+ "objc2",
+ "objc2-foundation",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

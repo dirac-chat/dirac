@@ -11,6 +11,7 @@ import { useLocation } from 'react-router-dom';
 import { Icon, IconButton, Icons, Scroll, Text } from 'folds';
 import { overlayOpen } from '../../../utils/dom';
 import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
+import { RunsOn } from '../../../styles/RunsOn.css';
 import { SEARCH_COLUMN_WIDTH } from '../side-search/sideSearch';
 import { takeOpened } from './useBeside';
 import { useSteadyScroll } from './useSteadyScroll';
@@ -188,7 +189,7 @@ export function BesideFrame({
       <div className={css.Body}>
         <Scroll
           ref={scrollRef}
-          className={css.Scroller}
+          className={classNames(css.Scroller, RunsOn)}
           size="300"
           hideTrack
           visibility="Hover"

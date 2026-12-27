@@ -18,10 +18,17 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
 import { PopOut } from '../../components/popout';
-import { keepsCalls } from '../../host/ways';
-import { CallControl, useHeldCall } from '../../plugins/call';
+import { keepsCalls, listsCallOutputs } from '../../host/ways';
+import { useHeldCall } from '../../plugins/call/hooks';
+import type { RunningControl } from '../../plugins/call/running';
 import { stopPropagation } from '../../utils/keyboard';
-import { CallOutput, callOutputs, chooseCallOutput, onCallOutputs } from '../../utils/shellCall';
+import {
+  CallOutput,
+  callOutputs,
+  chooseCallOutput,
+  onCallOutputs,
+  pickCallOutput,
+} from '../../utils/shellCall';
 import { outputIcon } from './outputIcons';
 import { outputName } from './outputText';
 
@@ -51,14 +58,15 @@ const useCallOutputs = (): CallOutput[] => {
 };
 
 type CallOutputButtonProps = {
-  control: CallControl;
+  control: RunningControl;
   /** Told with the text to show when the sound could not go where the user chose, else nothing. */
   onFailure: (text: string | undefined) => void;
 };
 
 /**
- * Shows where the sound of the call goes, and lets the user choose: with more than one place, and
- * not while a phone call holds the call, which then says where it goes.
+ * Shows where the sound of the call goes, and lets the user choose. The page's own list (Android)
+ * is there with more than one place, and not while a phone call holds the call, which then says
+ * where it goes. The system's list (iOS) is always to be had.
  */
 export function CallOutputButton({ control, onFailure }: CallOutputButtonProps) {
   const outputs = useCallOutputs();
@@ -68,10 +76,13 @@ export function CallOutputButton({ control, onFailure }: CallOutputButtonProps) 
     if (held) setCords(undefined);
   }, [held]);
   const current = outputs.find((output) => output.current);
-  if (outputs.length < 2 || !current) return null;
+  const system = listsCallOutputs() === 'system';
+  if ((outputs.length < 2 && !system) || !current) return null;
 
   const open: MouseEventHandler<HTMLButtonElement> = (evt) => {
-    setCords(evt.currentTarget.getBoundingClientRect());
+    const box = evt.currentTarget.getBoundingClientRect();
+    if (system) pickCallOutput(box).catch(() => undefined);
+    else setCords(box);
   };
   const choose = (output: CallOutput) => {
     setCords(undefined);
@@ -146,7 +157,7 @@ export function CallOutputButton({ control, onFailure }: CallOutputButtonProps) 
             radii="400"
             size="400"
             onClick={open}
-            disabled={held}
+            disabled={held && !system}
             outlined
             aria-haspopup="menu"
             aria-expanded={!!cords}

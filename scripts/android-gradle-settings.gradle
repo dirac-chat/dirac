@@ -105,3 +105,15 @@ rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
     new File(destination, 'build.gradle.kts').setText(script, 'UTF-8')
     descriptor.projectDir = destination
 }
+// The call experiment (the app's feature `own-calls`, never in a release):
+// LiveKit takes its audio routing from JitPack.
+if (rootProject.children.any { it.name == 'tauri-plugin-own-calls' }) {
+    gradle.allprojects {
+        repositories {
+            maven {
+                url = uri('https://jitpack.io')
+                content { includeGroup('com.github.davidliu') }
+            }
+        }
+    }
+}

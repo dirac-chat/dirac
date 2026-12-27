@@ -1,0 +1,128 @@
+import AVFoundation
+import LiveKit
+import UIKit
+import WebKit
+
+/// A line for the app's own log. It names no server, room or person.
+func log(_ line: String) { dirac_own_call_log(line) }
+
+/// The way in from Rust, which finds this class by its name
+/// (`backend/host-tauri/src/own_call_ios.rs`, `../../src/ios.rs`): nothing in
+/// Rust is linked against Swift. One call at a time; each has a name, and
+/// nothing of one that is over reaches the next.
+@objc(DiracOwnCalls)
+final class OwnCalls: NSObject {
+    @MainActor private static var call: OwnCall?
+    @MainActor private static var pictures: CallPictures?
+
+    /// The app's web view is there.
+    @objc static func webView(_ web: WKWebView) {
+        onMain {
+            pictures = CallPictures(under: web)
+            for (name, away) in [
+                (UIApplication.didEnterBackgroundNotification, true), (UIApplication.willEnterForegroundNotification, false),
+            ] {
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                    MainActor.assumeIsolated { pictures?.away = away }
+                }
+            }
+        }
+    }
+
+    @objc static func start(_ json: String) {
+        onMain {
+            guard let start = try? JSONDecoder().decode(Start.self, from: Data(json.utf8)) else { return }
+            call?.close()
+            CallSound.setUp()
+            let one = OwnCall(start)
+            one.pictures = pictures
+            call = one
+            one.start()
+        }
+    }
+
+    @objc static func ask(_ json: String) {
+        onMain {
+            guard let asked = try? JSONDecoder().decode(Asked.self, from: Data(json.utf8)),
+                  let call, call.name == asked.call else { return }
+            call.ask(asked)
+        }
+    }
+
+    /// What the backend tells the call `number`, in order, on any thread.
+    @objc static func tell(_ number: Int64, event: String, data: Data, key: Data?) {
+        onMain {
+            guard let call, call.number == number else { return }
+            call.hear(event, data, key)
+        }
+    }
+
+    /// A page starts to load: the call of the one before is over.
+    @objc static func pageStarted() {
+        onMain {
+            call?.close()
+            call = nil
+            pictures?.clear()
+        }
+    }
+
+    /// The system activated the app's audio session, or took it.
+    @objc static func sound(_ active: Bool) { onMain { CallSound.active(active) } }
+
+    private static func onMain(_ act: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated(act) }
+    }
+}
+
+/// The app's audio session has one owner, CallKit's side in Rust
+/// (`ios_callkit.rs`, `ios_call_sound.rs`): it is configured before a call and
+/// activated by the system. LiveKit neither configures nor activates it, and
+/// its audio engine runs only while it is active.
+@MainActor
+enum CallSound {
+    private static var ready = false
+    private static var isActive = false
+
+    /// Before the first call and not as the app starts: it makes all of WebRTC.
+    static func setUp() {
+        guard !ready else { return }
+        ready = true
+        // LiveKit's own lines name rooms, people and addresses.
+        LiveKitSDK.disableLogging()
+        holdTrials()
+        TestSignals.shared?.takeSound()
+        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
+        active(isActive)
+    }
+
+    static func active(_ on: Bool) {
+        isActive = on
+        guard ready else { return }
+        do {
+            try AudioManager.shared.setEngineAvailability(on ? .default : .none)
+            log(on ? "the call's sound runs" : "the call's sound rests")
+        } catch {
+            log("the call's sound did not follow the system")
+        }
+    }
+
+    /// LiveKit 2.21 puts the DTLS handshake into the first packets
+    /// (`WebRTC-IceHandshakeDtls`), and says so to WebRTC once in a process.
+    /// LiveKit's servers take a first packet of 512 bytes at most over TCP,
+    /// where they go when UDP is blocked or was just lost: this device would
+    /// then get nobody's sound and pictures. In its place goes what keeps the
+    /// smallest of a camera's three sizes when WebRTC has to make them all
+    /// smaller. LiveKit offers no way, so the one method it says it with says
+    /// ours. The same as in Android's `OwnCall.kt`.
+    private static func holdTrials() {
+        let name = NSSelectorFromString("configureFieldTrials:")
+        guard let factory: AnyClass = NSClassFromString("LKRTCPeerConnectionFactory"),
+              let method = class_getClassMethod(factory, name) else { return log("WebRTC's trials are as LiveKit has them") }
+        typealias Configure = @convention(c) (AnyClass, Selector, NSString?) -> Void
+        let configure = unsafeBitCast(method_getImplementation(method), to: Configure.self)
+        let own: @convention(block) (AnyClass, NSString?) -> Void = { it, _ in
+            configure(it, name, "WebRTC-LegacySimulcastLayerLimit/Disabled/")
+        }
+        method_setImplementation(method, imp_implementationWithBlock(own))
+    }
+}

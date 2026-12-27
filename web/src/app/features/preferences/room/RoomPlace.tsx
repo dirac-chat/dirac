@@ -36,6 +36,7 @@ import { RolesPage } from './pages/RolesPage';
 import { RoomEmojisPage } from './pages/RoomEmojisPage';
 import * as css from '../frame.css';
 import * as rows from '../rows.css';
+import { RunsOn } from '../../../styles/RunsOn.css';
 
 type RoomPage = {
   id: RoomPageId;
@@ -213,7 +214,7 @@ function RoomSettings({
         )}
       </PageNavHeader>
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }} data-settings-menu>
-        <Scroll variant="Background" size="300" hideTrack visibility="Hover">
+        <Scroll className={RunsOn} variant="Background" size="300" hideTrack visibility="Hover">
           <nav className={css.Menu} aria-label={`Settings of ${room.name}`}>
             <div className={css.Entries}>
               <MenuHeading first>Only for you</MenuHeading>

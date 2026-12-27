@@ -8,3 +8,16 @@ permissions = [
     "allow-registerListener",
     "allow-remove-listener",
 ]
+
+[[set]]
+identifier = "ios"
+description = "The same in the iPhone and iPad app, where the system shows the list of outputs and holds a call"
+permissions = [
+    "allow-set-call",
+    "allow-end-call",
+    "allow-outputs",
+    "allow-pick-output",
+    "allow-resume-call",
+    "allow-register-listener",
+    "allow-remove-listener",
+]

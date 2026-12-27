@@ -1,5 +1,6 @@
 import { style, styleVariants } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
+import { showingWhatRunsOn } from '../../styles/runningOn';
 
 export const MembersDrawer = style({
   width: toRem(266),
@@ -15,6 +16,7 @@ export const MembersDrawerHeader = style({
 export const MemberDrawerContentBase = style({
   position: 'relative',
   overflow: 'hidden',
+  selectors: showingWhatRunsOn,
 });
 
 export const MemberDrawerContent = style({

@@ -76,6 +76,7 @@ import {
   presenceSplitsMembers,
 } from './memberList';
 import { RowStart, rowsMoved } from './steadyRows';
+import { RunsOn } from '../../styles/RunsOn.css';
 
 const FILTER_NAMES = MEMBER_FILTERS.map((filter) => filter.name);
 const ORDER_NAMES = MEMBER_ORDERS.map((order) => order.name);
@@ -472,6 +473,7 @@ function MemberList({
     <Box className={css.MemberDrawerContentBase} grow="Yes">
       <Scroll
         ref={scrollRef}
+        className={RunsOn}
         variant="Background"
         size="300"
         visibility="Hover"

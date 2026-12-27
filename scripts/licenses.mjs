@@ -550,10 +550,11 @@ function crateLibraries() {
 }
 
 /** What the list says of an Android library `group:name:version`. */
-export async function androidLibrary(library, text) {
+export async function androidLibrary(library, text, own = textAt) {
   const at = library.lastIndexOf(':');
   const name = library.slice(0, at);
-  const [, license, source] = ANDROID_LICENSES.find(([start]) => name.startsWith(start)) ?? [];
+  const [, license, source, address] =
+    ANDROID_LICENSES.find(([start]) => name.startsWith(start)) ?? [];
   const exact = license && Object.hasOwn(STANDARD_TEXTS, license);
   return {
     kind: 'android',
@@ -562,8 +563,8 @@ export async function androidLibrary(library, text) {
     license,
     source,
     in: ['android'],
-    texts: exact ? [await text(license)] : [],
-    ...(exact ? { from: 'standard' } : {}),
+    texts: address ? [await own(address)] : exact ? [await text(license)] : [],
+    ...(exact && !address ? { from: 'standard' } : {}),
   };
 }
 

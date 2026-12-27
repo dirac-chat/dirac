@@ -6,8 +6,8 @@ This document describes where Dirac keeps settings, how they reach a user's othe
 
 | Kept | Settings | Event | The homeserver reads it |
 |---|---|---|---|
-| On this device | Zoom, time zone, the Enter key, sound, notifications of the system, automatic loading of media, everything of the desktop app and of storage, developer tools, hidden events, the viewer's search for character cards and generation data; and how a view was left: the formatting buttons, the member list and its order, the strip of pictures and the details in the viewer | none | no |
-| For the user, open | Theme, Markdown, message layout, joins, leaves and profile changes in chats, names in Recent Mentions, link previews in rooms without encryption, pictures in chats, compression | `chat.dirac.preferences` | yes |
+| On this device | Zoom, time zone, the Enter key, sound, notifications of the system, the volume of the sounds in Dirac's own calls, automatic loading of media, everything of the desktop app and of storage, developer tools, hidden events, the viewer's search for character cards and generation data; and how a view was left: the formatting buttons, the member list and its order, the strip of pictures and the details in the viewer | none | no |
+| For the user, open | Theme, Markdown, message layout, joins, leaves and profile changes in chats, names in Recent Mentions, link previews in rooms without encryption, pictures in chats, compression, how the screen of Dirac's own calls is | `chat.dirac.preferences` | yes |
 | For one account, open | The notification levels, who is online | `chat.dirac.account_settings` | yes |
 | For the user, encrypted | Asking before a link opens, 12 or 24 hours, date format, deleted messages, servers added to Explore Rooms | `chat.dirac.private` | no |
 | For one account, encrypted | Typing and read receipts, link previews in encrypted rooms, keywords and how they match | `chat.dirac.private` | no |

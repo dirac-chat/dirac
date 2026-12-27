@@ -1,8 +1,8 @@
 import { atom } from 'jotai';
-import type { CallEmbed } from '../plugins/call/CallEmbed';
 import type { CallAttempt } from '../plugins/call/CallRetry';
+import type { RunningCall } from '../plugins/call/running';
 
-const runningAtom = atom<CallEmbed | undefined>(undefined);
+const runningAtom = atom<RunningCall | undefined>(undefined);
 
 /**
  * The call of this window, if it is in one. A new one takes the place of the
@@ -10,7 +10,7 @@ const runningAtom = atom<CallEmbed | undefined>(undefined);
  */
 export const callEmbedAtom = atom(
   (get) => get(runningAtom),
-  (get, set, embed: CallEmbed | undefined) => {
+  (get, set, embed: RunningCall | undefined) => {
     const before = get(runningAtom);
     if (before === embed) return;
     set(runningAtom, embed);

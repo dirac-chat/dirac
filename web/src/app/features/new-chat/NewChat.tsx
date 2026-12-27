@@ -25,6 +25,7 @@ import { useCopyUserLink } from './useCopyUserLink';
 import { MeantPresses } from '../../hooks/useMeantPress';
 import { useStartChat } from './useStartChat';
 import * as css from './newChat.css';
+import { RunsOn } from '../../styles/RunsOn.css';
 
 /** The person picked, and what the chat will be. */
 function Chosen({
@@ -203,7 +204,7 @@ function NewChatPage({ asked }: { asked: string | undefined }) {
         </div>
       </PageHeader>
       <div className={css.Under}>
-        <Scroll hideTrack visibility="Hover">
+        <Scroll className={RunsOn} hideTrack visibility="Hover">
           <div className={css.Body}>
             {person && (
               <Chosen

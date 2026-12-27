@@ -68,6 +68,8 @@ export const HOST_MODULES = {
   'src/app/utils/shareTarget.ts': "Android's share sheet (LIMITS in app/host/ways.ts)",
   'src/app/utils/shellCall.ts':
     'the Android app keeps a call going off the screen and says where its sound goes (keepsCalls in app/host/ways.ts); a browser does both itself',
+  'src/app/utils/shellOwnCall.ts':
+    "Dirac's own calls, whose media the Android app's native part has, in test builds that ask for them (DIRAC_CALLS)",
   'src/app/utils/nativeNotifications.ts':
     "Android's and iOS's notifications, which show without the page (notifiesNatively in app/host/ways.ts)",
 };

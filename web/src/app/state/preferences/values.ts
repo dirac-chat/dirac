@@ -40,6 +40,11 @@ type AccountValues = {
   'compress.lossless': CompressKind;
   'compress.transparent': CompressKind;
   'compress.animated': CompressKind;
+  callOwnTile: boolean;
+  callReactions: boolean;
+  callWaitTimes: boolean;
+  callSounds: boolean;
+  callBlur: boolean;
   askBeforeLinks: boolean;
   'levels.dm': MessageLevel;
   'levels.encryptedDm': MessageLevel;
@@ -75,6 +80,8 @@ type DeviceValues = {
   /** An IANA name; empty for the system's. */
   timeZone: string;
   enterForNewline: boolean;
+  /** Of the sounds in a call for hands and reactions. Percent. */
+  callSoundsVolume: number;
   developerTools: boolean;
   showHiddenEvents: boolean;
   /** As last left. */

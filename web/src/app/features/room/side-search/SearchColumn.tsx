@@ -18,6 +18,7 @@ import {
   useSideSearchRooms,
   withoutSideSearch,
 } from './sideSearch';
+import { RunsOn } from '../../../styles/RunsOn.css';
 
 type SearchColumnProps = {
   room: RoomSummary;
@@ -131,7 +132,7 @@ export function SearchColumn({ room }: SearchColumnProps) {
             content ends 12px from the column's edge, as it starts on the
             left, under the search bar's edge. Where scrollbars overlay the
             content, Scroll pads the same 8px itself. */}
-        <Scroll ref={attachScroll} size="300" hideTrack visibility="Hover">
+        <Scroll className={RunsOn} ref={attachScroll} size="300" hideTrack visibility="Hover">
           <Box
             direction="Column"
             style={{

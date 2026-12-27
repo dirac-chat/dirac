@@ -29,7 +29,7 @@ import { useCallEmbed } from '../../hooks/useCallEmbed';
 import { callChatAtom } from '../../state/callEmbed';
 import { aliasOrRoomId, allParents, isCallRoom, roomToParentsOf } from '../../state/rooms';
 import { RoomToParents, StateEvent } from '../../../types/matrix/room';
-import { CallView } from '../call/CallView';
+import { calls } from '../call/build/element';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { LeftOversOfRoom } from '../create';
 import { useCheckMembership } from '../../hooks/useCheckMembership';
@@ -175,7 +175,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
                   <Box grow="Yes">
                     <PanelErrorBoundary label="Call" resetKeys={[roomId]}>
                       {details ? (
-                        <CallView key={roomId} details={details} direct={direct} />
+                        <calls.View key={roomId} details={details} direct={direct} />
                       ) : (
                         <Box grow="Yes" alignItems="Center" justifyContent="Center">
                           <Spinner variant="Secondary" size="400" />

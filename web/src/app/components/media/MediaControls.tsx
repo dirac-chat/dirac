@@ -33,7 +33,8 @@ const KEY_STEPS = new Map([
   ['End', Infinity],
 ]);
 
-function Slider({ label, value, max, step, className, onChange }: SliderProps) {
+/** A value from 0 to `max` that is drawn along a line. */
+export function Slider({ label, value, max, step, className, onChange }: SliderProps) {
   const change = (to: number) => onChange(sliderValue(to, max, step));
   const handleKey: KeyboardEventHandler = (evt) => {
     const steps = KEY_STEPS.get(evt.key);

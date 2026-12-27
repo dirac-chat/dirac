@@ -7,7 +7,9 @@
 // iOS moves a flicked view on a track of its own and puts it back there one
 // frame after the page has set a position (see `timelinePlace.ts`). No browser
 // that Playwright drives does this, so this can only be seen in the app.
-// The rest is as for `ios.app.mjs`, with one simulator.
+// The rest is as for `ios.app.mjs`, with one simulator. An iPhone is held
+// upright: on its side a flick's way is too short for the driver, and too few
+// messages fit for the numbers here.
 
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -180,6 +182,8 @@ const run = async () => {
 
   try {
     await it.toPage();
+    if (await it.js('return Math.min(screen.width, screen.height) < 600'))
+      await it.turn('PORTRAIT');
     await it.waitFor('input, button', 'the first login page');
     await it.js('location.hash = arguments[0]', `#/login/${encodeURIComponent(homeserver)}/`);
     await eventually(

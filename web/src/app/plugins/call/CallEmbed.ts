@@ -14,9 +14,11 @@ import {
 import { trimTrailingSlash } from '../../utils/common';
 import { CallBridge } from './CallBridge';
 import { CallControl, LEAVE, type RefusedDevices } from './CallControl';
+import { deleteCallLogs } from './callLogs';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { type CapturedDevice, followFrameDevices, type FrameDevices } from './frameDevices';
 import { FrameJoins } from './FrameJoins';
+import type { RunningCall } from './running';
 import { startsVideo } from './startParams';
 import { ElementCallIntent, ElementMediaStateDetail } from './types';
 
@@ -27,17 +29,6 @@ const COME_UP_MS = 15_000;
 
 /** What of the error Element Call shows is repeated in the app. */
 const ERROR_TITLE_CHARS = 160;
-
-/** The log Element Call keeps in the browser's storage of the app's origin. */
-const LOG_DATABASE = 'logs-element-call';
-
-export const deleteCallLogs = (): void => {
-  try {
-    indexedDB.deleteDatabase(LOG_DATABASE);
-  } catch {
-    // Without IndexedDB there is no log.
-  }
-};
 
 /**
  * What the app changes in the look of Element Call's page. It has buttons of
@@ -88,7 +79,8 @@ type CallEmbedEvents = {
   onClosed: () => void;
 };
 
-type CallEmbedOptions = {
+/** What any call is started with (`RunningCall`). */
+export type CallOptions = {
   client: BackendClient;
   /** The account as the backend names it, and as Matrix does. */
   account: string;
@@ -106,7 +98,7 @@ type CallEmbedOptions = {
 };
 
 /** One frame with Element Call in it, from the press that starts it until it is gone. */
-export class CallEmbed {
+export class CallEmbed implements RunningCall {
   readonly roomId: string;
 
   readonly account: string;
@@ -178,7 +170,7 @@ export class CallEmbed {
     return iframe;
   }
 
-  constructor(options: CallEmbedOptions) {
+  constructor(options: CallOptions) {
     const { client, account, params, media, events } = options;
     this.roomId = params.room.roomId;
     this.account = account;
@@ -322,7 +314,7 @@ export class CallEmbed {
     deleteCallLogs();
   }
 
-  private address({ userId, deviceId, homeserver, params, media, theme }: CallEmbedOptions): URL {
+  private address({ userId, deviceId, homeserver, params, media, theme }: CallOptions): URL {
     const base = trimTrailingSlash(import.meta.env.BASE_URL);
     const url = new URL(`${base}/public/element-call/index.html`, window.location.origin);
     url.search = new URLSearchParams({

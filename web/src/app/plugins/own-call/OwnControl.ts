@@ -1,0 +1,258 @@
+import type { CallPreferences } from '../../state/callPreferences';
+import type { CallControlSnapshot, RefusedDevices } from '../call/CallControl';
+import type { CapturedDevice } from '../call/frameDevices';
+import type { RunningControl } from '../call/running';
+import type { Asked, Device, Devices } from './engine';
+
+/** What the app calls each where it is refused. */
+const CAPTURED = { microphone: 'audio', camera: 'video' } as const;
+const DEVICES = ['microphone', 'camera'] as const;
+
+type Refused = Devices['refused'];
+
+const without = (refused: Refused, device: Device): Refused =>
+  Object.fromEntries(Object.entries(refused).filter(([name]) => name !== device));
+
+/**
+ * The devices after the user's word, by the rules of the native part
+ * (`CallDevices.kt`), for a call it does not run yet or no more: who speaks
+ * hears too, who hears nobody is not heard either, and a hold changes no choice.
+ */
+export const devicesAfter = (
+  before: Devices,
+  what: Device | 'sound' | 'hold',
+  on: boolean
+): Devices => {
+  const chosen = { ...before.chosen };
+  let { held, refused } = before;
+  if (what === 'hold') held = on;
+  else {
+    chosen[what] = on;
+    if (what === 'microphone' && on) chosen.sound = true;
+    if (what === 'sound' && !on) chosen.microphone = false;
+    if (what !== 'sound') refused = without(refused, what);
+  }
+  return {
+    held,
+    refused,
+    chosen,
+    microphone: chosen.microphone && !held,
+    camera: chosen.camera && !held,
+    sound: chosen.sound && !held,
+  };
+};
+
+type Before = { refused?: RefusedDevices; dismissed?: readonly CapturedDevice[]; held?: boolean };
+
+/** The devices, the sound and the view of one of Dirac's own calls. */
+export class OwnControl implements RunningControl {
+  private devices: Devices;
+
+  /** What was refused in the try before, until the user asks for it again. */
+  private refusedBefore: Refused;
+
+  /** The devices whose refusal the user has read. */
+  private readonly dismissed: Set<CapturedDevice>;
+
+  private spotlight = false;
+
+  /** The native part has the call: what is asked goes there, and what is so comes from there. */
+  private runs = false;
+
+  private snapshot: CallControlSnapshot;
+
+  private readonly listeners = new Set<() => void>();
+
+  private readonly send: (asked: Asked) => void;
+
+  /** Asks Android for a device, if it was never asked; the native part sees what came of it. */
+  private readonly allow: (device: Device) => Promise<unknown>;
+
+  constructor(
+    begins: CallPreferences,
+    { refused = {}, dismissed = [], held = false }: Before,
+    send: (asked: Asked) => void,
+    allow: (device: Device) => Promise<unknown>
+  ) {
+    const chosen = { microphone: begins.microphone, camera: begins.video, sound: begins.sound };
+    this.devices = {
+      microphone: chosen.microphone && !held,
+      camera: chosen.camera && !held,
+      sound: chosen.sound && !held,
+      held,
+      chosen,
+      refused: {},
+    };
+    this.refusedBefore = {
+      ...(refused.audio && { microphone: refused.audio }),
+      ...(refused.video && { camera: refused.video }),
+    };
+    this.dismissed = new Set(dismissed);
+    this.send = send;
+    this.allow = allow;
+    this.snapshot = this.shown();
+  }
+
+  get held(): boolean {
+    return this.devices.held;
+  }
+
+  readonly getSnapshot = (): CallControlSnapshot => this.snapshot;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  /** What the call begins with: nothing the try before was refused. */
+  get begins(): Devices['chosen'] {
+    return this.devices.chosen;
+  }
+
+  /** The native part takes the call, as it is now. */
+  started(): void {
+    this.runs = true;
+  }
+
+  /** The native part has no call any more: the choice alone shows, and changes. */
+  stopped(): void {
+    this.runs = false;
+  }
+
+  /** The devices as the native part has them. */
+  heard({ microphone, camera, sound, held, chosen, refused }: Devices): void {
+    if (!this.runs) return;
+    this.devices = { microphone, camera, sound, held, chosen, refused };
+    this.changed();
+  }
+
+  /** Android gives none of these: they are off, and the user is told. */
+  refuse(devices: readonly Device[]): void {
+    if (devices.length === 0) return;
+    devices.forEach((device) => {
+      this.devices = devicesAfter(this.devices, device, false);
+      this.refusedBefore = { ...this.refusedBefore, [device]: 'blocked' };
+    });
+    this.changed();
+  }
+
+  /** How the same call begins in its next try. */
+  mediaChoices(): CallPreferences {
+    const { chosen } = this.devices;
+    const refused = this.allRefused();
+    return {
+      microphone: chosen.microphone || refused.microphone !== undefined,
+      video: chosen.camera || refused.camera !== undefined,
+      sound: chosen.sound,
+    };
+  }
+
+  refusals(): RefusedDevices {
+    return this.refusedAs(() => true);
+  }
+
+  dismissedDevices(): CapturedDevice[] {
+    return [...this.dismissed];
+  }
+
+  hold(): void {
+    this.turn('hold', true);
+  }
+
+  resume(): void {
+    this.turn('hold', false);
+  }
+
+  dismissRefusedDevices(): void {
+    const refused = this.allRefused();
+    DEVICES.forEach((name) => refused[name] && this.dismissed.add(CAPTURED[name]));
+    this.changed();
+  }
+
+  async toggleMicrophone(): Promise<void> {
+    await this.choose('microphone', !this.devices.microphone);
+  }
+
+  async toggleVideo(): Promise<void> {
+    await this.choose('camera', !this.devices.camera);
+  }
+
+  /** The microphone as it is asked for outside the page; false where it is so already. */
+  setMicrophone(on: boolean): boolean {
+    if (this.snapshot.heard === on) return false;
+    this.choose('microphone', on);
+    return true;
+  }
+
+  toggleSound(): void {
+    this.turn('sound', !this.devices.sound);
+  }
+
+  /** No screen is shared from here yet: the buttons offer none. */
+  // eslint-disable-next-line class-methods-use-this
+  toggleScreenshare(): void {}
+
+  setSpotlight(on: boolean): void {
+    this.spotlight = on;
+    this.changed();
+  }
+
+  private async choose(device: Device, on: boolean): Promise<void> {
+    if (on) await this.allow(device);
+    this.refusedBefore = without(this.refusedBefore, device);
+    this.dismissed.delete(CAPTURED[device]);
+    this.turn(device, on);
+  }
+
+  private turn(what: Device | 'sound' | 'hold', on: boolean): void {
+    if (this.runs) {
+      this.send({ what, on });
+      // A refusal of the try before is gone with the press.
+      this.changed();
+      return;
+    }
+    this.devices = devicesAfter(this.devices, what, on);
+    this.changed();
+  }
+
+  private allRefused(): Refused {
+    return { ...this.refusedBefore, ...this.devices.refused };
+  }
+
+  private refusedAs(counts: (device: CapturedDevice) => boolean): RefusedDevices {
+    const { microphone, camera } = this.allRefused();
+    return {
+      ...(microphone && counts('audio') && { audio: microphone }),
+      ...(camera && counts('video') && { video: camera }),
+    };
+  }
+
+  private shown(): CallControlSnapshot {
+    const { microphone, camera, sound, held, chosen } = this.devices;
+    return {
+      microphone,
+      video: camera,
+      sound,
+      sharing: undefined,
+      spotlight: this.spotlight,
+      refused: this.refusedAs((device) => !this.dismissed.has(device)),
+      held,
+      silent: held,
+      heard: held ? chosen.microphone : microphone,
+      seen: held ? chosen.camera : camera,
+    };
+  }
+
+  private changed() {
+    const before = this.snapshot;
+    const next = this.shown();
+    if (next.refused.audio === before.refused.audio && next.refused.video === before.refused.video)
+      next.refused = before.refused;
+    const parts = Object.keys(next) as (keyof CallControlSnapshot)[];
+    if (parts.every((part) => before[part] === next[part])) return;
+    this.snapshot = next;
+    this.listeners.forEach((listener) => listener());
+  }
+}

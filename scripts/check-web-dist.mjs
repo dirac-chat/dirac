@@ -15,6 +15,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { callsOf } from '../web/callsOf.mjs';
 import { frameScriptProblem, scriptElements } from '../web/element-call/frame-html.mjs';
 import { effectiveHeaders } from '../web/deploymentHeaders.mjs';
 import { policy, policyText, servedHeaders } from '../web/pagePolicy.mjs';
@@ -132,10 +133,10 @@ export function frameProblem(
 }
 
 /** Check the inline script bytes delivered by the build, after HTML rewriting. */
-function scriptPolicyProblem(directory) {
+function scriptPolicyProblem(directory, calls) {
   for (const [file, policy] of [
     ['index.html', APP_CSP],
-    ['public/element-call/index.html', CALL_CSP],
+    ...(calls === 'element' ? [['public/element-call/index.html', CALL_CSP]] : []),
   ]) {
     const scriptPolicy = policy.split('; ').find((directive) => directive.startsWith('script-src '));
     const sources = scriptPolicy.split(' ');
@@ -180,7 +181,8 @@ export function styleOrderProblem(css, library) {
     : undefined;
 }
 
-export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
+/** `calls` says whose calls the build has: with Dirac's own, nothing of Element Call's is in it. */
+export function checkWebDist(directory = join(repoRoot, 'web/dist'), calls = callsOf()) {
   const files = existsSync(directory) ? filesBySize(directory) : [];
   if (files.length === 0)
     throw new Error(`${directory} is empty or missing: build the web client first`);
@@ -191,9 +193,13 @@ export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
     existsSync(headers) ? readFileSync(headers, 'utf8') : undefined
   );
   if (headersError) throw new Error(headersError);
-  const frameError = frameProblem(directory);
+  const frameError =
+    calls === 'element'
+      ? frameProblem(directory)
+      : existsSync(join(directory, 'public/element-call')) &&
+        "Element Call is in a build with Dirac's own calls.";
   if (frameError) throw new Error(frameError);
-  const scriptError = scriptPolicyProblem(directory);
+  const scriptError = scriptPolicyProblem(directory, calls);
   if (scriptError) throw new Error(scriptError);
   // The page links its entry's styles; a chunk's are added after them.
   const linked = readFileSync(join(directory, 'index.html'), 'utf8');

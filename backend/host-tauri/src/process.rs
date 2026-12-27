@@ -276,6 +276,7 @@ impl Process {
 
     /// Says the data is not encrypted on this system yet, where this build
     /// keeps no key there (`store_key::ENCRYPTS_HERE`).
+    #[cfg(any(desktop, test))]
     pub(crate) fn not_encrypted_yet(mut self) -> Self {
         self.not_yet = true;
         self

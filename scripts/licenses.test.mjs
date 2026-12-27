@@ -382,8 +382,11 @@ test('an Android library is under the license of its project, or under none that
   const play = await androidLibrary('com.google.android.gms:play-services-basement:18.4.0', text);
   const unknown = await androidLibrary('org.example:thing:1.0', text);
   assert.equal(problems([core, play, unknown]).notFitting.length, 2);
-  for (const [, license] of ANDROID_LICENSES) {
-    assert.ok(license.startsWith('LicenseRef-') || license in STANDARD_TEXTS, license);
+  const webrtc = await androidLibrary('io.github.webrtc-sdk:android-prefixed:150.1', text, text);
+  assert.match(webrtc.texts[0], /^https:.*LICENSE$/);
+  assert.equal(problems([webrtc]).notFitting.length, 0);
+  for (const [, license, , address] of ANDROID_LICENSES) {
+    assert.ok(license.startsWith('LicenseRef-') || license in STANDARD_TEXTS || address, license);
   }
 });
 

@@ -27,6 +27,7 @@ import { RadioGroup, radioTab } from './controls';
 import { AccountFace } from './faces';
 import * as rows from './rows.css';
 import * as css from './frame.css';
+import { RunsOn } from '../../styles/RunsOn.css';
 
 export function MenuEntry({
   icon,
@@ -318,6 +319,7 @@ export function SettingsPage({
       </PageHeader>
       <Box grow="Yes" style={{ minHeight: 0 }}>
         <Scroll
+          className={RunsOn}
           ref={scroll}
           hideTrack
           visibility="Hover"

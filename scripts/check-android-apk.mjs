@@ -4,14 +4,16 @@
 // only at the first https connection, so an app without them starts and then
 // fails every https request; the build fails here instead. It reads an APK or
 // an Android App Bundle (the .aab Google Play takes), whose dex files are in
-// its base module.
+// its base module. The app must also have exactly the calls it was built for
+// (calls-build.mjs): a release's, unless `--calls` names others.
 //
-//   node scripts/check-android-apk.mjs <apk|aab>
+//   node scripts/check-android-apk.mjs <apk|aab> [--calls element|own]
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
+import { RELEASED_CALLS, callsOf, callsProblem } from './calls-build.mjs';
 
 /**
  * Classes the app must contain, as dex type descriptors: rustls-platform-
@@ -178,10 +180,14 @@ export function missingClasses(apk, required = requiredClasses) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [apkPath] = process.argv.slice(2);
+  const [apkPath, option, named] = process.argv.slice(2);
   try {
-    if (!apkPath) throw new Error('usage: check-android-apk.mjs <apk|aab>');
-    const missing = missingClasses(readFileSync(apkPath));
+    if (!apkPath || (option !== undefined && (option !== '--calls' || !named))) {
+      throw new Error('usage: check-android-apk.mjs <apk|aab> [--calls element|own]');
+    }
+    const calls = named ? callsOf({ DIRAC_CALLS: named }) : RELEASED_CALLS;
+    const app = readFileSync(apkPath);
+    const missing = missingClasses(app);
     if (missing.length > 0) {
       throw new Error(
         `${apkPath} lacks ${missing.join(
@@ -189,7 +195,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         )}: https would fail in this app. Prepare the Android project (scripts/prepare-android.mjs) and build again.`
       );
     }
-    console.log(`${apkPath}: the certificate verifier's classes are there.`);
+    const wrong = callsProblem(zipEntries(app), calls);
+    if (wrong) throw new Error(`${apkPath}: ${wrong}. DIRAC_CALLS decides it.`);
+    console.log(
+      `${apkPath}: the certificate verifier's classes are there, and the calls are "${calls}".`
+    );
   } catch (error) {
     console.error(`check-android-apk: ${error.message}`);
     process.exitCode = 1;

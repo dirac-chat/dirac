@@ -12,6 +12,11 @@
 //! locks it holds only on files in a container several apps share, and the
 //! backend's folder is the app's own.
 //!
+//! A call goes on off the screen: iOS lets an app run that records and plays
+//! sound (`UIBackgroundModes` in `Info.ios.plist`), and the call needs its
+//! account. So nothing stops while one is on ([`in_call`]), only once it is
+//! over.
+//!
 //! The page has a process of its own, which iOS may end while the app stays:
 //! the page is then loaded again ([`page_ended`]).
 
@@ -21,7 +26,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use block2::RcBlock;
@@ -56,6 +61,15 @@ const STOP_PATIENCE: Duration = Duration::from_secs(8);
 /// What was being written when the syncs stopped gets this long.
 const LAST_WRITES: Duration = Duration::from_millis(500);
 
+/// How long what ends a call has to go out.
+const CALL_END: Duration = Duration::from_secs(5);
+
+/// How often it is looked whether a call is still on, off the screen.
+const CALL_LOOK: Duration = Duration::from_secs(1);
+
+/// Looked again so much later than meant: iOS had suspended the app after all.
+const SUSPENDED: Duration = Duration::from_secs(5);
+
 /// The app's stay off the screen, if it is off it.
 #[derive(Default)]
 struct Away {
@@ -73,6 +87,14 @@ static AWAY: Mutex<Away> = Mutex::new(Away {
 
 /// Whether the app is off the screen.
 static OFF_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether a call is on.
+static IN_CALL: AtomicBool = AtomicBool::new(false);
+
+/// Says whether a call is on: from when its page may record until it hangs up.
+pub fn in_call(on: bool) {
+    IN_CALL.store(on, Ordering::SeqCst);
+}
 
 /// Loads the page again, once it is known whose it is and that its process
 /// ended off the screen.
@@ -179,6 +201,11 @@ fn left(process: &Arc<Process>) {
     let process = process.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(GRACE).await;
+        if call_over(&process, turn).await {
+            // What iOS gave as the app left is long used up.
+            ask_for_time(process.clone());
+            tokio::time::sleep(CALL_END).await;
+        }
         if !stop(&process, turn) {
             return;
         }
@@ -191,6 +218,29 @@ fn left(process: &Arc<Process>) {
         tracing::info!("the app is ready to be suspended");
         give_time_back(Some(turn));
     });
+}
+
+/// Waits while a call is on and the app is off the screen. Says whether there
+/// was one that ended there.
+async fn call_over(process: &Process, turn: u64) -> bool {
+    let away = || AWAY.lock().unwrap().turn == turn;
+    if !IN_CALL.load(Ordering::SeqCst) {
+        return false;
+    }
+    tracing::info!("a call goes on off the screen");
+    let mut looked = SystemTime::now();
+    while IN_CALL.load(Ordering::SeqCst) && away() {
+        tokio::time::sleep(CALL_LOOK).await;
+        let now = SystemTime::now();
+        if now.duration_since(looked).unwrap_or_default() > SUSPENDED {
+            // Its connections are dead: the syncs begin anew.
+            tracing::warn!("iOS suspended the app in a call");
+            process.pause_now();
+            process.came_back();
+        }
+        looked = now;
+    }
+    away()
 }
 
 /// Stops the syncs, unless the app has come back since `turn`.
@@ -229,17 +279,23 @@ fn say_in_background(process: &Process, background: bool) {
     }
 }
 
-/// Asks iOS not to suspend the app yet. On the main thread.
+/// Asks iOS not to suspend the app yet.
 fn ask_for_time(process: Arc<Process>) {
-    let Some(main) = MainThreadMarker::new() else {
-        return;
-    };
+    on_main(move |main| ask_for_time_now(main, process));
+}
+
+fn ask_for_time_now(main: MainThreadMarker, process: Arc<Process>) {
     // The time is up before the syncs stopped: they are told now, and the
     // time is given back at once, or iOS ends the app.
     let up = RcBlock::new(move || {
-        tracing::warn!("iOS gives the app no more time");
-        let turn = AWAY.lock().unwrap().turn;
-        stop(&process, turn);
+        if IN_CALL.load(Ordering::SeqCst) {
+            // Its sound keeps the app running.
+            tracing::info!("the time iOS gave is up, in a call");
+        } else {
+            tracing::warn!("iOS gives the app no more time");
+            let turn = AWAY.lock().unwrap().turn;
+            stop(&process, turn);
+        }
         give_time_back(None);
     });
     let time = UIApplication::sharedApplication(main)
@@ -436,7 +492,7 @@ fn safari_sheet() -> Option<&'static AnyClass> {
 }
 
 /// The controller on top of the app's window.
-fn top_controller(main: MainThreadMarker) -> Option<Retained<UIViewController>> {
+pub(crate) fn top_controller(main: MainThreadMarker) -> Option<Retained<UIViewController>> {
     #[allow(deprecated)]
     let windows = UIApplication::sharedApplication(main).windows();
     let window = windows

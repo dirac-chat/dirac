@@ -4,6 +4,7 @@ import { SidebarScroll } from '../../components/sidebar/Sidebar.css';
 import { AccountRail } from './sidebar/AccountRail';
 import { ChristmasTab } from './sidebar/ChristmasTab';
 import { RailTools } from './sidebar/RailTools';
+import { RunsOnIfLast } from '../../styles/RunsOn.css';
 
 // Each account's client brings a rail of its own: it goes on where the one
 // before it was scrolled to.
@@ -61,7 +62,11 @@ export function SidebarNav() {
   return (
     <Sidebar>
       <RailTools />
-      <div ref={scrollRef} className={SidebarScroll} data-testid="rail-scroll">
+      <div
+        ref={scrollRef}
+        className={`${SidebarScroll} ${RunsOnIfLast}`}
+        data-testid="rail-scroll"
+      >
         <div ref={contentRef}>
           <AccountRail scrollRef={scrollRef} />
         </div>

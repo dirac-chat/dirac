@@ -39,6 +39,18 @@ body[data-platform='android'] {
   --safe-area-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
 }
 
+/*
+ * How much of the lower edge a list may run on under (`styles/runningOn.ts`):
+ * the home bar of an iPhone or iPad, and nothing while a keyboard is there.
+ */
+body[data-lists-run-on] {
+  --home-bar: clamp(
+    0px,
+    (1px - var(--keyboard-cover, 0px)) * 1000,
+    env(safe-area-inset-bottom, 0px)
+  );
+}
+
 *,
 *::before,
 *::after {

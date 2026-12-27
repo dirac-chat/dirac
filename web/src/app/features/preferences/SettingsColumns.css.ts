@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config } from 'folds';
 import { MOBILE_NAV_PEEK_PX } from '../../state/mobileNav';
+import { lettingRunOn, showingWhatRunsOn } from '../../styles/runningOn';
 
 /*
  * The menu and the page of the settings, as the client's own layout has the
@@ -39,6 +40,7 @@ const layer = style({
   // They reach under the system's bars, each in its own color.
   padding:
     'var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left)',
+  selectors: lettingRunOn(),
 });
 export const MenuLayer = style([
   layer,
@@ -64,6 +66,7 @@ export const LayerBody = style({
   flexGrow: 1,
   minHeight: 0,
   overflow: 'hidden',
+  selectors: showingWhatRunsOn,
 });
 /** The menu has a column's width of its own, and a phone's in its layer. */
 globalStyle(`${MenuLayer} ${LayerBody} > *`, {

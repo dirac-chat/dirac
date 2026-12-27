@@ -38,6 +38,7 @@ import { useSidebarPlace } from './useSidebarPlace';
 import { useSpacePage } from './useSpacePage';
 import { GroupView, notJoinedCount, roomCount, search } from './view';
 import * as css from './page.css';
+import { RunsOn } from '../../styles/RunsOn.css';
 
 /** From this many rooms on there is a field to find one. */
 const MANY_ROOMS = 8;
@@ -357,6 +358,7 @@ function BrowseRoomsPage({ spaceId }: { spaceId: string }) {
             </IconButton>
           </ScrollTopContainer>
           <Scroll
+            className={RunsOn}
             ref={scroll}
             hideTrack
             visibility="Hover"

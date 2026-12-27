@@ -23,8 +23,10 @@ const ANSWER_QUESTIONS = `
  * Starts a session on a simulator, with the app in front.
  *
  * @param {{ url: string, udid: string, bundleId: string, port: number,
- *   app?: string, derivedData?: string, hardwareKeyboard?: boolean }} options `app` is installed afresh, so
- *   that it starts with no data (else it is taken as it is); `port` is the simulator's own for the driver.
+ *   app?: string, derivedData?: string, hardwareKeyboard?: boolean, env?: Record<string, string>,
+ *   acceptAlerts?: boolean }} options `app` is installed afresh, so
+ *   that it starts with no data (else it is taken as it is); `port` is the simulator's own for the driver; `env` is
+ *   the environment the app starts with; `acceptAlerts` allows what the system asks the user.
  */
 export const iosApp = async ({
   url,
@@ -34,6 +36,8 @@ export const iosApp = async ({
   app,
   derivedData,
   hardwareKeyboard = false,
+  env = undefined,
+  acceptAlerts = false,
 }) => {
   const session = await webdriver(url).session({
     platformName: 'iOS',
@@ -50,6 +54,8 @@ export const iosApp = async ({
     // Else the driver has iOS show its keyboard on the screen in any case.
     'appium:forceSimulatorSoftwareKeyboardPresence': !hardwareKeyboard,
     ...(app ? { 'appium:app': app } : {}),
+    ...(acceptAlerts ? { 'appium:autoAcceptAlerts': true } : {}),
+    ...(env ? { 'appium:processArguments': { env } } : {}),
     ...(derivedData ? { 'appium:derivedDataPath': derivedData } : {}),
   });
   const native = (name, args = {}) =>

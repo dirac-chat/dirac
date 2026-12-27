@@ -32,7 +32,7 @@ import {
   webrtcMissing,
 } from '../../utils/desktop';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
-import type { CallEmbed } from '../../plugins/call';
+import type { RunningCall } from '../../plugins/call/running';
 import { ringToneSwitch, startRingtone } from './ringtone';
 import { claimRing, ringRef, ringRevision, ringTag, ringing, watchRingEnds } from './rings';
 import { answerBlocked } from './answer';
@@ -122,8 +122,8 @@ function useRinging(account: string, ring: Ring, title: string, open: () => void
 }
 
 /** Whether `embed` runs, or tries to join, the call of that account in that room. */
-const isCallOf = (embed: CallEmbed, account: string, roomId: string) =>
-  embed.call.account === account && embed.roomId === roomId;
+const isCallOf = (embed: RunningCall, account: string, roomId: string) =>
+  embed.account === account && embed.roomId === roomId;
 
 type IncomingCallCardProps = {
   ring: Ring;

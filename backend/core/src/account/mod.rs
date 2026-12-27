@@ -32,6 +32,10 @@ mod notification_text;
 #[cfg(not(target_family = "wasm"))]
 pub use download::{Budget, MediaDownload, Session, Within};
 pub use notification_text::cut_text;
+#[cfg(feature = "own-calls")]
+mod call_servers;
+#[cfg(feature = "own-calls")]
+mod call_services;
 #[cfg(test)]
 mod fake;
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -50,6 +54,12 @@ mod members_told;
 mod membership;
 mod mentions;
 mod notifications;
+#[cfg(feature = "own-calls")]
+pub mod own_call;
+#[cfg(feature = "own-calls")]
+mod own_call_hands;
+#[cfg(feature = "own-calls")]
+mod own_call_ring;
 mod people;
 mod pins;
 mod placement;
@@ -1179,6 +1189,19 @@ impl AccountBackend {
     #[cfg(test)]
     pub(crate) fn in_background(&self) -> bool {
         *self.inner.background.borrow()
+    }
+
+    /// Joins the call of a room without Element Call (`own_call`).
+    #[cfg(feature = "own-calls")]
+    pub(crate) async fn own_call(
+        &self,
+        room_id: String,
+        begin: own_call::Begin,
+        proxy: Option<String>,
+        media: own_call::Media,
+    ) -> Result<own_call::OwnCall> {
+        let active = self.inner.active().await?;
+        Ok(active.own_call(room_id, begin, proxy, media))
     }
 
     /// Waits until the account's sync has stopped, for `patience` at most;

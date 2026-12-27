@@ -3,14 +3,15 @@ import { Box, Icon, Icons, Text, color, config, toRem } from 'folds';
 import { Act } from '../../components/act';
 import { Announced } from '../../components/Announced';
 import { shellGivesDevices } from '../../host/ways';
-import { CallControl, useRefusedDevices } from '../../plugins/call';
+import { useRefusedDevices } from '../../plugins/call/hooks';
+import type { RunningControl } from '../../plugins/call/running';
 import { refusedDevicesText } from './refusedDevicesText';
 
 /**
  * Above a call's buttons: why the microphone or the camera went off by itself. The buttons
  * stay where they are as it comes and goes; the call's picture gives it the room.
  */
-export function RefusedDevicesNotice({ control }: { control: CallControl }) {
+export function RefusedDevicesNotice({ control }: { control: RunningControl }) {
   const texts = refusedDevicesText(useRefusedDevices(control), shellGivesDevices());
   return (
     <Announced>

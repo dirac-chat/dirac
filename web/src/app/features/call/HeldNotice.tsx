@@ -2,7 +2,8 @@ import React from 'react';
 import { Box, Icon, Icons, Text, color, config, toRem } from 'folds';
 import { Act } from '../../components/act';
 import { Announced } from '../../components/Announced';
-import { CallControl, useSilentCall } from '../../plugins/call';
+import { useSilentCall } from '../../plugins/call/hooks';
+import type { RunningControl } from '../../plugins/call/running';
 import { resumesHeldCalls } from '../../host/ways';
 import { resumeShellCall } from '../../utils/shellCall';
 
@@ -18,7 +19,7 @@ const WHY = {
  * decides when it goes on, also when the user asks for it here, where they can. It shows once it
  * is true: from when nothing of the user is sent any more.
  */
-export function HeldNotice({ control, short }: { control: CallControl; short?: boolean }) {
+export function HeldNotice({ control, short }: { control: RunningControl; short?: boolean }) {
   const silent = useSilentCall(control);
   const resumes = resumesHeldCalls();
   return (

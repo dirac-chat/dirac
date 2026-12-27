@@ -12,6 +12,7 @@ import { mDirectAtom } from '../../../state/mDirectList';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
+import { RunsOn } from '../../../styles/RunsOn.css';
 
 function SpaceSearchContent({ spaceId }: { spaceId: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -49,7 +50,7 @@ function SpaceSearchContent({ spaceId }: { spaceId: string }) {
         </Box>
       </PageHeader>
       <Box style={{ position: 'relative' }} grow="Yes">
-        <Scroll ref={scrollRef} hideTrack visibility="Hover">
+        <Scroll className={RunsOn} ref={scrollRef} hideTrack visibility="Hover">
           <PageContent>
             <PageContentCenter>
               <MessageSearch

@@ -297,6 +297,8 @@ const run = async () => {
     await shot('failed').catch(() => undefined);
     throw error;
   } finally {
+    // As it was: the next suite may not ask how the device is held.
+    await it.turn('PORTRAIT').catch(() => undefined);
     await it.end().catch(() => undefined);
   }
   assert.deepEqual(failures, []);

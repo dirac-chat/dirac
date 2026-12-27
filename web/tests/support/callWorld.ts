@@ -310,6 +310,9 @@ declare global {
       ask: (what: 'mute' | 'unmute' | 'end' | 'hold' | 'resume') => void;
       phoneCall: (held: boolean) => void;
     };
+    /** The same around one of Dirac's own calls: `ownCallShell.mjs`. */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ownShell: any;
   }
 }
 

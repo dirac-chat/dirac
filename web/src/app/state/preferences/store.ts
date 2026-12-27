@@ -5,6 +5,7 @@ import {
   subscribeEncUrlPreview,
 } from '../encUrlPreview';
 import { DeviceStore } from './deviceStore';
+import { halfOf } from './follow';
 import { AccountsLayer, type OldSettings, isLayerKey } from './layer';
 import type { AccountPart } from './ofAccount';
 import { OLD_STORE_KEY, pageStorage } from './oldStore';
@@ -240,6 +241,19 @@ export class Settings {
     if (you?.follows !== account) return false;
     const { state, how } = you.halves.you;
     return state === 'starting' && (how === 'take' || how === 'join');
+  }
+
+  /**
+   * Whether this device does not know yet what the account has for one of the
+   * user's settings, and nobody chose it here. Not where it cannot read them.
+   */
+  isUnheard(name: SettingName): boolean {
+    const { state } = this.layer;
+    const half = halfOf(name);
+    if (!state || !half) return false;
+    const { follows, halves, own } = state.you;
+    const locked = state.known.get(follows ?? '')?.[half].locked;
+    return halves[half].state === 'starting' && !own[name] && locked === undefined;
   }
 
   /** What rooms had set in the old store, for the first account that takes it over. */

@@ -26,8 +26,10 @@ import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
 import { useOngoingCall } from '../hooks/useOngoingCall';
 import { useTheme } from '../hooks/useTheme';
-import { CallEmbed, deleteCallLogs } from '../plugins/call/CallEmbed';
+import { calls } from '../features/call/build/element';
+import { deleteCallLogs } from '../plugins/call/callLogs';
 import { CallRetry } from '../plugins/call/CallRetry';
+import type { RunningCall } from '../plugins/call/running';
 import {
   askAgain,
   nextAttemptParams,
@@ -112,7 +114,7 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
     store.set(callRefusedAtom, undefined);
     trouble();
 
-    const end = (embed: CallEmbed) => {
+    const end = (embed: RunningCall) => {
       if (store.get(callEmbedAtom) !== embed) return;
       retry.cancel();
       store.set(callEmbedAtom, undefined);
@@ -122,7 +124,7 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
     // The try before lets go of the devices and of the backend before the next one asks for
     // them. Nobody sees it gone in between, unless no next one comes of this.
     store.set(callEmbedAtom, undefined);
-    const embed: CallEmbed = new CallEmbed({
+    const embed: RunningCall = calls.start({
       client,
       account,
       userId,
@@ -201,6 +203,7 @@ export function CallEmbedProvider({ children }: { children: ReactNode }) {
   return (
     <CallRetryContextProvider value={retry}>
       <HolderContext.Provider value={holder}>{children}</HolderContext.Provider>
+      {running && calls.Sounds && <calls.Sounds key={running.roomId} call={running} />}
       <ReplacedInCall onJoin={() => last.current && retry.start(askAgain(last.current))} />
     </CallRetryContextProvider>
   );

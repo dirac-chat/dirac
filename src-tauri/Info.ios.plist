@@ -9,12 +9,18 @@
 	  An app built with the iOS 27 SDK does not launch without UIKit's scene
 	  life cycle. Tao names the delegate itself; Dirac has one window, whose
 	  size the user chooses on an iPad.
+
+	  A call goes on while the app is off the screen or the screen is off:
+	  that is what the background modes are for. Without "voip" iOS shows no
+	  call of an app on its own call screen (CallKit).
 	-->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Dirac saves pictures you choose from chats to your Photos library.</string>
 	<!-- A push lets the app run for a moment, to tidy what it showed. -->
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>audio</string>
+		<string>voip</string>
 		<string>remote-notification</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>

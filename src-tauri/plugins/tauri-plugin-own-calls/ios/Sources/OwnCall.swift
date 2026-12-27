@@ -1,0 +1,381 @@
+import AVFoundation
+import LiveKit
+import UIKit
+
+/// What the backend tells a call (`Told` in `own_call_ios.rs`), by its event.
+private struct Connect: Decodable {
+    let server: UInt32
+    let url: String
+    let token: String
+    let publish, encrypted, elsewhere: Bool
+}
+
+private struct Server: Decodable { let server: UInt32 }
+private struct Index: Decodable { let index: Int32 }
+private struct PeerKey: Decodable { let identities: [String]; let index: Int32 }
+private struct Peers: Decodable { let server: UInt32; let identities: [String] }
+private struct Ringing: Decodable { let on: Bool }
+private struct Reaction: Decodable { let person, emoji: String }
+private struct Step: Decodable { let what: String }
+private struct Ended: Decodable { let why, code: String }
+
+/// Somebody in the call as the backend tells it: `id` is their user and device.
+struct Person: Decodable {
+    let userId, deviceId: String
+    let own: Bool
+    let hand: Int64?
+    /// By every name a media server may give them.
+    let names: [String]
+    var id: String { "\(userId)|\(deviceId)" }
+}
+
+/// How the page starts a call (`EngineStart` in `engine.ts`).
+struct Start: Decodable {
+    let call, account, roomId, begin: String
+    let microphone, camera, sound, held, blur: Bool
+}
+
+/// What the page asks of it (`Asked` in `engine.ts`).
+struct Asked: Decodable {
+    let call, what: String
+    let on: Bool?
+    let person: String?
+    let volume: Double?
+    let emoji, name: String?
+}
+
+/// A call, from its start to its end: the backend's side and the media side,
+/// tied together. The same as Android's `OwnCall.kt`.
+@MainActor
+final class OwnCall {
+    static let own = "me"
+
+    /// The page's name for it.
+    let name: String
+    private(set) var number: Int64 = 0
+    var pictures: CallPictures?
+
+    private let account, room, begin: String
+    private(set) var devices: CallDevices
+    private let keys = CallKeys()
+    private var media: [UInt32: CallMedia] = [:]
+    private var publisher: CallMedia?
+    private var tracks = Given<Track>()
+    private var peers: [UInt32: Set<String>] = [:]
+    private var people: [Person] = []
+    private var rings = false
+    /// By the person: what was last seen of them, also while their connection
+    /// is away.
+    private var last: [String: CallMedia.Seen] = [:]
+    /// What the user set for somebody, for this call.
+    private var heard: [String: (muted: Bool, volume: Double)] = [:]
+    /// By the names at the media servers. No picture is fetched before the
+    /// page has said where it goes.
+    private var shown: [String: Dimensions] = [:]
+    private var front = true
+    private var joined = false
+    private var due = false
+    private var ending = false
+    private var over = false
+    private var told = ""
+
+    init(_ start: Start) {
+        name = start.call
+        account = start.account
+        room = start.roomId
+        begin = start.begin
+        devices = CallDevices(sound: start.sound, held: start.held)
+        if start.microphone { choose(.microphone, true) }
+        if start.camera { choose(.camera, true) }
+    }
+
+    func start() {
+        number = dirac_own_call_start(account, room, begin)
+        pictures?.source = self
+        // A server may ask for the first pictures before the page has.
+        pictures?.follow()
+    }
+
+    // MARK: - From the backend
+
+    func hear(_ event: String, _ data: Data, _ key: Data?) {
+        guard !over else { return }
+        do { try heard(event, data, key) } catch { log("what the backend tells of \(event) is not understood") }
+    }
+
+    private func heard(_ event: String, _ data: Data, _ key: Data?) throws {
+        func read<T: Decodable>(_: T.Type) throws -> T { try JSONDecoder().decode(T.self, from: data) }
+        switch event {
+        case "connect": connect(try read(Connect.self))
+        case "close": drop(try read(Server.self).server)
+        case "ownKey": if let key { keys.setOwn(try read(Index.self).index, key) }
+        case "useOwnKey":
+            keys.useOwn(try read(Index.self).index)
+            log("another own key")
+        case "peerKey":
+            guard let key else { return }
+            let of = try read(PeerKey.self)
+            for identity in of.identities { keys.setPeer(identity, of.index, key) }
+            log("a key of somebody")
+        case "peers":
+            let of = try read(Peers.self)
+            peers[of.server] = Set(of.identities)
+            media[of.server]?.setPeers(Set(of.identities))
+        case "people":
+            people = try read([Person].self)
+            let there = Set(people.map(\.id))
+            last = last.filter { there.contains($0.key) }
+            pictures?.follow()
+            changed()
+        case "ringing":
+            rings = try read(Ringing.self).on
+            changed()
+        case "reaction":
+            let one = try read(Reaction.self)
+            tell("reaction", ["person": one.person, "emoji": one.emoji])
+        case "step":
+            let what = try read(Step.self).what
+            if what == "joined", !joined {
+                joined = true
+                changed()
+            }
+        case "ended":
+            let end = try read(Ended.self)
+            log("ended \(end.code.isEmpty ? "hung up" : end.code)")
+            self.end(end.why, end.code)
+        default: break
+        }
+    }
+
+    private func connect(_ to: Connect) {
+        guard !ending else { return }
+        // Somebody else's media server: LiveKit connects by itself, to
+        // whatever address the name has by then, and iOS offers no way to
+        // check that one. Not used until there is one.
+        guard !to.elsewhere else { return log("media \(to.server) is another homeserver's: left out") }
+        let one = CallMedia(
+            server: to.server, keys: to.encrypted ? keys : nil, publishes: to.publish, front: front, hears: self
+        )
+        media.updateValue(one, forKey: to.server)?.close()
+        if to.publish { publisher = one }
+        one.setPeers(peers[to.server] ?? [])
+        one.setShown(shown)
+        apply(to: one)
+        one.connect(to.url, to.token)
+    }
+
+    // MARK: - From the page
+
+    func ask(_ asked: Asked) {
+        let on = asked.on ?? false
+        switch asked.what {
+        case "microphone": choose(.microphone, on)
+        case "camera": choose(.camera, on)
+        case "sound": change { $0.chooseSound(on) }
+        case "hold": change { $0.held = on }
+        case "flip":
+            front.toggle()
+            publisher?.setFront(front)
+            pictures?.follow()
+            changed()
+        case "hear":
+            guard let person = asked.person else { return }
+            heard[person] = (!on, min(max(asked.volume ?? 1, 0), 1))
+            media.values.forEach { $0.admitAll() }
+            changed()
+        case "hand": dirac_own_call_hand(number, on)
+        case "react": dirac_own_call_react(number, asked.emoji ?? "", asked.name ?? "")
+        case "hangUp": hangUp()
+        case "close": close()
+        default: break // `blur` is not there yet.
+        }
+    }
+
+    /// The user's own word. iOS asks them the first time.
+    private func choose(_ device: CallDevices.Device, _ on: Bool) {
+        change { $0.choose(device, on) }
+        guard on, !CallMedia.pretends else { return }
+        let kind: AVMediaType = device == .camera ? .video : .audio
+        switch AVCaptureDevice.authorizationStatus(for: kind) {
+        case .authorized: break
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: kind) { given in
+                Task { @MainActor in
+                    if given { self.applyAll() } else { self.refused(device, .blocked) }
+                }
+            }
+        default: refused(device, .blocked)
+        }
+    }
+
+    private func change(_ act: (inout CallDevices) -> Void) {
+        let before = devices
+        act(&devices)
+        if devices != before { applyAll() }
+    }
+
+    private func applyAll() {
+        media.values.forEach(apply)
+        changed()
+    }
+
+    private func apply(to one: CallMedia) {
+        one.setDevices(microphone: devices.on(.microphone), camera: devices.on(.camera), plays: devices.hears)
+    }
+
+    // MARK: - To the page
+
+    private func tell(_ event: String, _ news: [String: Any]) {
+        var news = news
+        news["call"] = name
+        guard let data = try? JSONSerialization.data(withJSONObject: news, options: .sortedKeys) else { return }
+        dirac_own_call_tell_page(event, String(decoding: data, as: UTF8.self))
+    }
+
+    /// Many things change at once: they are told once.
+    func changed() {
+        guard !due, !over else { return }
+        due = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            guard let self else { return }
+            due = false
+            guard !over else { return }
+            let state = state()
+            let text = String(describing: (try? JSONSerialization.data(withJSONObject: state, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) })
+            guard text != told else { return }
+            told = text
+            tell("state", state)
+        }
+    }
+
+    /// All of the call as it is now (`EngineState` in `engine.ts`).
+    private func state() -> [String: Any] {
+        [
+            "joined": joined,
+            "ringing": rings,
+            "reconnecting": joined && publisher?.connected != true,
+            "microphone": devices.on(.microphone),
+            "camera": devices.on(.camera),
+            "sound": devices.hears,
+            "held": devices.held,
+            "front": front,
+            "chosen": [
+                "microphone": devices.chosen(.microphone),
+                "camera": devices.chosen(.camera),
+                "sound": devices.soundChosen,
+            ],
+            "refused": Dictionary(uniqueKeysWithValues: devices.refused.map { ($0.key.rawValue, $0.value.rawValue) }),
+            "people": people.map(state(of:)),
+        ]
+    }
+
+    private func state(of person: Person) -> [String: Any] {
+        var told: [String: Any] = [
+            "id": person.id, "userId": person.userId, "deviceId": person.deviceId, "own": person.own,
+        ]
+        if let hand = person.hand { told["hand"] = hand }
+        if person.own {
+            told["microphone"] = devices.on(.microphone)
+            told["camera"] = devices.on(.camera)
+            told["share"] = false
+            told["speaks"] = devices.on(.microphone) && publisher?.speaks == true
+        } else {
+            let now = media.values.lazy.compactMap { $0.seen(person.names) }.first
+            if let now { last[person.id] = now }
+            // Before they are at a media server nobody knows what they have on.
+            let seen = last[person.id]
+            if let seen { told["microphone"] = seen.microphone }
+            told["camera"] = seen?.camera ?? false
+            told["share"] = seen?.share ?? false
+            told["speaks"] = now?.speaks ?? false
+        }
+        if let set = heard[person.id] {
+            told["muted"] = set.muted
+            told["volume"] = set.volume
+        }
+        return told
+    }
+
+    // MARK: - The end
+
+    private func drop(_ server: UInt32) {
+        guard let one = media.removeValue(forKey: server) else { return }
+        if publisher === one { publisher = nil }
+        peers[server] = nil
+        one.close()
+        if tracks.drop(server) { pictures?.follow() }
+        changed()
+    }
+
+    /// Leaves. The media stops at once, whatever becomes of the leave.
+    private func hangUp() {
+        guard !ending else { return }
+        ending = true
+        Array(media.keys).forEach(drop)
+        dirac_own_call_hang_up(number)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.end("hung up", "") }
+    }
+
+    private func end(_ why: String, _ code: String) {
+        guard !over else { return }
+        close()
+        tell("ended", ["message": why, "code": code])
+    }
+
+    /// Lets go of all at once.
+    func close() {
+        guard !over else { return }
+        ending = true
+        Array(media.keys).forEach(drop)
+        over = true
+        dirac_own_call_close(number)
+        if pictures?.source === self { pictures?.source = nil }
+    }
+}
+
+extension OwnCall: CallMedia.Hears {
+    func connected(_ server: UInt32) { dirac_own_call_connected(number, server) }
+
+    func lost(_ server: UInt32) {
+        guard !ending else { return }
+        drop(server)
+        dirac_own_call_lost(number, server)
+    }
+
+    func video(_ server: UInt32, _ id: String, _ track: Track?) {
+        if tracks.give(id, by: server, track) { pictures?.follow() }
+    }
+
+    func refused(_ device: CallDevices.Device, _ why: CallDevices.Refusal) {
+        log("\(device) refused: \(why)")
+        change { $0.refuse(device, why) }
+    }
+
+    func volume(of identity: String) -> Double {
+        guard let person = people.first(where: { $0.names.contains(identity) }), let set = heard[person.id] else {
+            return 1
+        }
+        return set.muted ? 0 : set.volume
+    }
+}
+
+extension OwnCall: CallPictures.Source {
+    /// The page knows people and not their names at a media server.
+    private func ids(_ id: String) -> [String] {
+        guard id != Self.own, let cut = id.firstIndex(of: ":") else { return [id] }
+        let person = id[id.index(after: cut)...]
+        return (people.first { $0.id == person }?.names ?? []).map { "\(id[...cut])\($0)" }
+    }
+
+    func track(_ id: String) -> VideoTrack? { ids(id).lazy.compactMap { self.tracks[$0] as? VideoTrack }.first }
+
+    /// As in a mirror, like everywhere else; the back camera is not.
+    func mirrored(_ id: String) -> Bool { id == Self.own && front }
+
+    func seen(_ sizes: [String: Dimensions]) {
+        var all: [String: Dimensions] = [:]
+        for (id, size) in sizes { for one in ids(id) { all[one] = size } }
+        shown = all
+        media.values.forEach { $0.setShown(all) }
+    }
+}

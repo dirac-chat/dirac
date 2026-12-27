@@ -2,7 +2,6 @@ import React, { CSSProperties } from 'react';
 import { Badge, Icon, IconButton, Icons, Text, Tooltip, TooltipProvider, toRem } from 'folds';
 import { useRoomCall } from '../../hooks/useCall';
 import { useCallStart } from '../../hooks/useCallEmbed';
-import { callsLeftOut } from '../../utils/desktop';
 import { CALL_BLOCK_HINT } from './callBlocked';
 import { useCallBlocked } from './useCallBlocked';
 
@@ -34,7 +33,6 @@ export function RoomCallButton(props: { roomId: string; direct: boolean; canCall
   const people = useRoomCall(roomId)?.participants.length ?? 0;
   const block = useCallBlocked(roomId, canCall);
   const start = useCallStart(direct);
-  if (callsLeftOut()) return null;
 
   const name = people > 0 ? 'Join Call' : 'Start Call';
   const hint = <Text>{block ? CALL_BLOCK_HINT[block] : name}</Text>;

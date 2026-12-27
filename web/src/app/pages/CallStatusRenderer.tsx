@@ -2,6 +2,7 @@ import React from 'react';
 import { useAtomValue } from 'jotai';
 import { useCallAttempt, useCallEmbed, useCallError } from '../hooks/useCallEmbed';
 import { callChatAtom } from '../state/callEmbed';
+import { calls } from '../features/call/build/element';
 import { HeldNotice } from '../features/call/HeldNotice';
 import { RefusedDevicesNotice } from '../features/call/RefusedDevicesNotice';
 import { CallStatus } from '../features/call-status';
@@ -26,7 +27,7 @@ export function CallStatusRenderer() {
   // On a phone the call's own room has all of this on the call itself, but not while a page or its
   // chat takes the call's place: then the bar alone tells that the call goes on, and ends it.
   const callShows = callEmbed.roomId === selectedRoom && !covered && !chat;
-  if (screenSize === ScreenSize.Mobile && callShows) return null;
+  if ((screenSize === ScreenSize.Mobile || !calls.barBesideCall) && callShows) return null;
 
   // The call's own screen says it above its buttons, also beside its chat.
   const own = callEmbed.roomId === selectedRoom && !covered && screenSize !== ScreenSize.Mobile;

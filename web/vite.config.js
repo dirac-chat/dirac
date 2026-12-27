@@ -9,41 +9,47 @@ import fs from 'fs';
 import path from 'path';
 import buildConfig from './build.config.ts';
 import { withLegacyJwt } from './element-call/inject.mjs';
+import { callsOf } from './callsOf.mjs';
 import { effectiveHeaders } from './deploymentHeaders.mjs';
 import { PROTOCOL_VERSION } from './src/backend/protocol.gen.ts';
 import { compiledEmojiData } from './emojiDataPlugin.mjs';
 import { touchHover } from './touchHover.mjs';
 import { licenses } from './licenses/plugin.mjs';
 
+// Element Call's files, for a build that has its calls.
+const elementCallFiles = [
+  // Element Call, without its source maps (they would only add to the
+  // deployment), and with our config.json beside its index.html: it pins
+  // the call signaling to compatibility mode, which every homeserver takes.
+  {
+    src: [
+      'node_modules/@element-hq/element-call-embedded/dist/**/*',
+      '!node_modules/@element-hq/element-call-embedded/dist/**/*.map',
+      '!node_modules/@element-hq/element-call-embedded/dist/index.html',
+    ],
+    dest: 'public/element-call',
+    rename: { stripBase: 4 },
+  },
+  // Its index.html with Dirac's script for older call services before its
+  // module entry (element-call/inject.mjs), and the script beside it.
+  {
+    src: 'node_modules/@element-hq/element-call-embedded/dist/index.html',
+    dest: 'public/element-call',
+    rename: { stripBase: true },
+    transform: withLegacyJwt,
+  },
+  {
+    src: ['element-call/config.json', 'element-call/legacy-jwt.js'],
+    dest: 'public/element-call',
+    rename: { stripBase: true },
+  },
+];
+
 // Each target keeps its path below the matched base: `stripBase` drops the
 // leading directories so the files land where the app asks for them.
 const copyFiles = {
   targets: [
-    // Element Call, without its source maps (they would only add to the
-    // deployment), and with our config.json beside its index.html: it pins
-    // the call signaling to compatibility mode, which every homeserver takes.
-    {
-      src: [
-        'node_modules/@element-hq/element-call-embedded/dist/**/*',
-        '!node_modules/@element-hq/element-call-embedded/dist/**/*.map',
-        '!node_modules/@element-hq/element-call-embedded/dist/index.html',
-      ],
-      dest: 'public/element-call',
-      rename: { stripBase: 4 },
-    },
-    // Its index.html with Dirac's script for older call services before its
-    // module entry (element-call/inject.mjs), and the script beside it.
-    {
-      src: 'node_modules/@element-hq/element-call-embedded/dist/index.html',
-      dest: 'public/element-call',
-      rename: { stripBase: true },
-      transform: withLegacyJwt,
-    },
-    {
-      src: ['element-call/config.json', 'element-call/legacy-jwt.js'],
-      dest: 'public/element-call',
-      rename: { stripBase: true },
-    },
+    ...(callsOf() === 'element' ? elementCallFiles : []),
     {
       src: 'node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs',
       dest: '',
@@ -256,6 +262,8 @@ export default defineConfig(({ mode }) => ({
             },
           ]
         : []),
+      // Whose calls the build has (src/app/features/call/build/types.ts).
+      ...(callsOf() === 'own' ? [{ find: /^(.*\/build)\/element$/, replacement: '$1/own' }] : []),
       ...(mode === 'profiling'
         ? [
             { find: /^react-dom$/, replacement: 'react-dom/profiling' },

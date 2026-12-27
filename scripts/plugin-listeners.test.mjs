@@ -45,6 +45,7 @@ test('the local plugins with listeners are found', () => {
     'call',
     'connectivity',
     'notifier',
+    'own-calls',
     'sharetarget',
   ]);
 });
@@ -73,6 +74,13 @@ const capabilities = readdirSync(join(root, 'src-tauri/capabilities'))
       (entry) => (typeof entry === 'string' ? entry : entry.identifier)
     ),
   }));
+
+// That of a plugin only some builds have is given as the app starts.
+const atStart = 'src-tauri/src/lib.rs';
+for (const [, list] of read(atStart).matchAll(/"permissions": \[([^\]]*)\]/g)) {
+  const permissions = [...list.matchAll(/"([^"]+)"/g)].map(([, name]) => name);
+  capabilities.push({ file: atStart, permissions });
+}
 
 /** Whether `capability` grants the plugin's `permission`, by name or through its default. */
 const grants = (capability, name, permission) =>
@@ -115,5 +123,5 @@ test('every plugin the page listens to is a local one that lets it stop', () => 
       );
     }
   }
-  assert.deepEqual([...heard].sort(), ['call', 'connectivity', 'notifier', 'sharetarget']);
+  assert.deepEqual([...heard].sort(), ['call', 'connectivity', 'notifier', 'own-calls', 'sharetarget']);
 });

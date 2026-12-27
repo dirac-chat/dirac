@@ -1,7 +1,6 @@
 import React from 'react';
 import { useSetAtom } from 'jotai';
 import { Box, Scroll, Spinner, Text, color, toRem } from 'folds';
-import type { RoomDetails } from '../../../backend/protocol.gen';
 import { StateEvent } from '../../../types/matrix/room';
 import { Announced } from '../../components/Announced';
 import { useCallEmbed, useCallState } from '../../hooks/useCallEmbed';
@@ -17,6 +16,7 @@ import { HeldNotice } from './HeldNotice';
 import { RefusedDevicesNotice } from './RefusedDevicesNotice';
 import { WayOut, WaysOut, useCallMessage } from './callButtons';
 import * as css from './call.css';
+import type { CallViewProps } from './build/types';
 
 /** Until the next try comes about, in place of the error page of the last one. */
 function NextTry({ callEmbed, message }: { callEmbed: CallEmbed; message: string }) {
@@ -51,11 +51,6 @@ function CallFailed({ callEmbed, message }: { callEmbed: CallEmbed; message: str
   );
 }
 
-type CallViewProps = {
-  details: RoomDetails;
-  direct: boolean;
-};
-
 /**
  * The call of a room: its screen over a strip of buttons while this window is
  * in it, and until then who is in it and the way in.
@@ -63,7 +58,8 @@ type CallViewProps = {
 export function CallView({ details, direct }: CallViewProps) {
   const { roomId } = details.summary;
   const canCall = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
-  const running = useCallEmbed();
+  // What this view is for (`build/element.ts`).
+  const running = useCallEmbed() as CallEmbed | undefined;
   const callEmbed = running?.roomId === roomId ? running : undefined;
   const joined = useCallState(callEmbed, (embed) => embed.joined);
   const { message, trying } = useCallMessage(callEmbed);

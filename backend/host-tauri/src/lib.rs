@@ -33,6 +33,8 @@
 pub mod android;
 #[cfg(desktop)]
 pub mod browser;
+#[cfg(any(target_os = "ios", test))]
+mod call_screen;
 #[cfg(desktop)]
 mod conditions;
 #[cfg(target_os = "android")]
@@ -40,12 +42,20 @@ mod documents;
 #[cfg(target_os = "ios")]
 pub mod ios;
 #[cfg(target_os = "ios")]
+pub mod ios_call_sound;
+#[cfg(target_os = "ios")]
+pub mod ios_callkit;
+#[cfg(target_os = "ios")]
 pub mod ios_keyboard;
 #[cfg(desktop)]
 mod keeper;
 mod link;
 mod media;
 pub mod notifier;
+#[cfg(all(target_os = "android", feature = "own-calls"))]
+mod own_call;
+#[cfg(all(target_os = "ios", feature = "own-calls"))]
+pub mod own_call_ios;
 mod process;
 mod save;
 mod store_key;
@@ -202,6 +212,7 @@ struct HostState {
     /// connection whose access token the window may copy.
     developer_tools: Mutex<HashMap<String, (u64, String)>>,
     /// The same for the browser tabs, by each browser's session with the app.
+    #[cfg(desktop)]
     tab_developer_tools: Mutex<HashMap<String, String>>,
     /// Files that are still arriving, by the ID they will have.
     partial: Mutex<HashMap<String, Partial>>,
@@ -362,6 +373,7 @@ impl HostState {
 
     /// As [`Self::show_developer_tools`], for a browser tab, by its browser's
     /// session with the app.
+    #[cfg(desktop)]
     pub(crate) fn show_developer_tools_in_tab(&self, session: &str, account: Option<String>) {
         let mut shown = self.tab_developer_tools.lock().unwrap();
         match account {
@@ -371,6 +383,7 @@ impl HostState {
     }
 
     /// As [`Self::may_copy_access_token`], for a browser tab.
+    #[cfg(desktop)]
     pub(crate) fn may_copy_access_token_in_tab(
         &self,
         session: &str,
@@ -616,6 +629,7 @@ impl HostState {
             connections: Mutex::new(HashMap::new()),
             next_connection: AtomicU64::new(1),
             developer_tools: Mutex::new(HashMap::new()),
+            #[cfg(desktop)]
             tab_developer_tools: Mutex::new(HashMap::new()),
             partial: Mutex::new(HashMap::new()),
             staged: Mutex::new(HashMap::new()),

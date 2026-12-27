@@ -20,6 +20,7 @@ import { Welcome } from './Welcome';
 import { lastMessage } from './lastMessage';
 import { FIRST, groupsOf, keptOrder, listed, orderOf } from './order';
 import * as css from './start.css';
+import { RunsOn } from '../../styles/RunsOn.css';
 
 function Group({
   name,
@@ -168,7 +169,7 @@ export function StartPage() {
         </div>
       </PageHeader>
       <div className={classNames(css.Under, fresh && WinterPage)}>
-        <Scroll hideTrack visibility="Hover">
+        <Scroll className={RunsOn} hideTrack visibility="Hover">
           <div className={css.Body}>
             {inRooms && counted && <Rooms key={account} rooms={rooms} />}
             {fresh && <Welcome />}

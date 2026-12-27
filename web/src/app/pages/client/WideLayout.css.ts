@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { CallStatus } from '../../features/call-status/styles.css';
 import { diracColor } from '../../../colors.css';
+import { lettingRunOn } from '../../styles/runningOn';
 
 /*
  * Beside each other, the rail, the lists and the page reach down to the
@@ -14,6 +15,7 @@ export const wideLayout = style({
     [`body[data-platform='android'] &, &:has(+ ${CallStatus})`]: {
       vars: { '--column-inset-bottom': '0px' },
     },
+    ...lettingRunOn('var(--column-inset-bottom)'),
   },
 });
 

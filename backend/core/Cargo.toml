@@ -104,6 +104,9 @@ sqlcipher = ["dirac-index/sqlcipher"]
 # Opt-in live homeserver integration and cost tests (~50k lines). Kept off for
 # default `cargo test --workspace` so unit-test builds do not compile/link them.
 live-tests = []
+# An experiment, never in a release: this device in a call without Element
+# Call (`account/own_call.rs`).
+own-calls = []
 
 [[test]]
 name = "live"

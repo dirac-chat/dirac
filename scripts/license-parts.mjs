@@ -87,6 +87,16 @@ export const PARTS = [
     texts: ['https://raw.githubusercontent.com/rsms/inter/v3.19/LICENSE.txt'],
   },
   {
+    // selfie_segmenter.tflite in tauri-plugin-own-calls, in test builds with
+    // Dirac's own calls only.
+    kind: 'code',
+    name: 'MediaPipe Selfie Segmentation (finds the person before a blurred background)',
+    license: 'Apache-2.0',
+    source: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite',
+    in: ['android'],
+    texts: ['The model MediaPipe Selfie Segmentation is by Google.', spdx('Apache-2.0')],
+  },
+  {
     // Compiled into the npm package wasm-webp, which does not name its license.
     kind: 'code',
     name: 'libwebp',
@@ -175,4 +185,16 @@ export const ANDROID_LICENSES = [
   ['org.jetbrains:annotations', 'Apache-2.0', 'https://github.com/JetBrains/java-annotations'],
   ['org.jspecify:', 'Apache-2.0', 'https://github.com/jspecify/jspecify'],
   ['javax.inject:', 'Apache-2.0', 'https://github.com/javax-inject/javax-inject'],
+  // Dirac's own calls. A license that names its holders comes with the address
+  // of its text.
+  ['io.livekit:', 'Apache-2.0', 'https://github.com/livekit/client-sdk-android'],
+  ['io.github.webrtc-sdk:', 'BSD-3-Clause', 'https://github.com/webrtc-sdk/webrtc', 'https://raw.githubusercontent.com/webrtc-sdk/webrtc/02b23792db1a0b33902ef2a9fa6707c9b01e5966/LICENSE'],
+  ['com.google.ai.edge.litert:', 'Apache-2.0', 'https://github.com/google-ai-edge/LiteRT'],
+  ['com.squareup.okhttp3:', 'Apache-2.0', 'https://github.com/square/okhttp'],
+  ['com.squareup.okio:', 'Apache-2.0', 'https://github.com/square/okio'],
+  ['com.google.protobuf:', 'BSD-3-Clause', 'https://github.com/protocolbuffers/protobuf', 'https://raw.githubusercontent.com/protocolbuffers/protobuf/v25.9/LICENSE'],
+  ['com.google.dagger:', 'Apache-2.0', 'https://github.com/google/dagger'],
+  ['com.github.davidliu:audioswitch', 'Apache-2.0', 'https://github.com/davidliu/audioswitch'],
+  ['com.vdurmont:semver4j', 'MIT', 'https://github.com/vdurmont/semver4j', 'https://raw.githubusercontent.com/vdurmont/semver4j/v3.1.0/LICENSE.md'],
+  ['com.auth0.android:jwtdecode', 'MIT', 'https://github.com/auth0/JWTDecode.Android', 'https://raw.githubusercontent.com/auth0/JWTDecode.Android/2.0.2/LICENSE'],
 ];

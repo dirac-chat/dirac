@@ -1,6 +1,7 @@
 import type { CallPreferences } from '../../state/callPreferences';
 import { CallDevice, type DeviceKey, type Refusal } from './CallDevice';
 import type { CapturedDevice, CaptureAnswer, FrameDevices } from './frameDevices';
+import type { RunningControl } from './running';
 import type { ElementMediaStateDetail, ElementMediaStatePayload } from './types';
 
 type DeviceName = 'microphone' | 'video';
@@ -81,7 +82,7 @@ export type CallControlSnapshot = {
  * and nothing is heard, and then all is as they chose, also when they chose it
  * meanwhile, or in another frame.
  */
-export class CallControl {
+export class CallControl implements RunningControl {
   private readonly devices: Record<DeviceName, CallDevice>;
 
   private hears: boolean;

@@ -1,0 +1,361 @@
+// The browsers of the call experiment's test, each a participant with a
+// profile of its own: Dirac's web client (PEER=dirac) or an unmodified
+// Element Web (PEER=element), at PEER_URL. Run by itself, this file checks the
+// test's own measure without a phone: two of them, who must decode each other.
+// MEDIA_HOSTS names the media server's address where that is another machine's.
+
+import { fileURLToPath } from 'node:url';
+import { ownHosts } from '../support/ownHosts.mjs';
+import { allowCalls, device, goOnUnverified, keepLinkPreviewsOff } from '../support/homeserver.mjs';
+import { ElementPeer } from './element.mjs';
+import { sendsPictures } from './portraits.mjs';
+import { SIGNALS, testSignals } from './signals.mjs';
+
+/* eslint-disable no-await-in-loop, no-restricted-syntax */
+
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const peerKind = process.env.PEER ?? 'dirac';
+const peerUrl = process.env.PEER_URL ?? 'http://127.0.0.1:8096';
+const PATIENCE = { timeout: 60_000 };
+ownHosts.push(...(process.env.MEDIA_HOSTS ?? '').split(',').filter(Boolean));
+
+/** Runs in the page: keeps its connections, for what they say of the pictures that come in. */
+const keepConnections = () => {
+  const made = [];
+  const { RTCPeerConnection: Real } = window;
+  window.RTCPeerConnection = class extends Real {
+    constructor(...args) {
+      super(...args);
+      made.push(this);
+    }
+  };
+  /** @type {any} */ (window).__incoming = async () => {
+    const all = await Promise.all(
+      made.filter((one) => one.connectionState !== 'closed').map((one) => one.getStats())
+    );
+    return all
+      .flatMap((stats) => [...stats.values()])
+      .filter(({ type, kind }) => type === 'inbound-rtp' && kind === 'video')
+      .map((one) => ({
+        id: one.ssrc,
+        packets: one.packetsReceived,
+        lost: one.packetsLost,
+        frames: one.framesReceived,
+        decoded: one.framesDecoded,
+        keys: one.keyFramesDecoded,
+        asked: one.pliCount,
+        size: `${one.frameWidth}x${one.frameHeight}`,
+      }));
+  };
+};
+
+/** Dirac's web client as the other side. */
+class DiracPeer {
+  constructor(page, { at }) {
+    this.page = page;
+    this.at = at;
+  }
+
+  static prepare(context, userId, video) {
+    return context.addInitScript(
+      ([key, value]) => window.localStorage.setItem(key, value),
+      [`callPreferences${userId}`, JSON.stringify({ microphone: true, video, sound: true })]
+    );
+  }
+
+  async signIn({ user, password }) {
+    const { page } = this;
+    await keepLinkPreviewsOff(page);
+    await goOnUnverified(page);
+    await page.goto(`${peerUrl}/#/login/${encodeURIComponent(this.at)}/`);
+    await page.locator('input[name="usernameInput"]').fill(user);
+    await page.locator('input[name="passwordInput"]').fill(password);
+    await page.getByRole('button', { name: 'Login', exact: true }).click();
+    await page.waitForURL((url) => !url.hash.startsWith('#/login'), PATIENCE);
+  }
+
+  async open(room, list = 'home') {
+    await this.page.evaluate(
+      ([id, under]) => {
+        window.location.hash = `#/${under}/${encodeURIComponent(id)}/`;
+      },
+      [room, list]
+    );
+    await this.page.getByTestId('room-call').waitFor(PATIENCE);
+  }
+
+  /** Joins; when the last press for it was. */
+  async join() {
+    const at = Date.now();
+    await this.page.getByTestId('room-call').click(PATIENCE);
+    return at;
+  }
+
+  async leave() {
+    await this.page.getByRole('button', { name: 'End', exact: true }).first().click(PATIENCE);
+    await this.page
+      .locator('iframe[title="Call Embed"]')
+      .waitFor({ state: 'detached', ...PATIENCE });
+  }
+
+  get frame() {
+    return this.page.frameLocator('iframe[title="Call Embed"]');
+  }
+
+  async press(name) {
+    await this.page.getByRole('button', { name, exact: true }).first().click(PATIENCE);
+  }
+
+  /** Opens Element Call's reactions. */
+  async reactions() {
+    await this.press('Call options');
+    await this.press('Reactions');
+  }
+
+  /** Raises the hand, or lowers it. */
+  async hand() {
+    await this.reactions();
+    await this.frame.getByRole('button', { name: /^(Raise|Lower) hand/ }).click(PATIENCE);
+  }
+
+  /** How many hands are up in the call's tiles. */
+  hands() {
+    return this.frame.getByTestId('videoTile').filter({ hasText: /✋|🖐/ }).count();
+  }
+
+  async react(emoji) {
+    await this.reactions();
+    await this.frame.getByRole('button').filter({ hasText: emoji }).first().click(PATIENCE);
+  }
+
+  /** Whether somebody's tile shows this reaction now. */
+  async reacts(emoji) {
+    return (await this.frame.getByTestId('videoTile').filter({ hasText: emoji }).count()) > 0;
+  }
+
+  mute() {
+    return this.press(/^(Mute|Turn Off) Microphone$/);
+  }
+
+  /** Shares the screen, or stops. */
+  async share() {
+    await this.page
+      .getByRole('button', {
+        name: /^(Share Screen|Stop Sharing Screen|(Start|Stop) Screenshare)$/,
+      })
+      .first()
+      .click(PATIENCE);
+  }
+
+  /** The fewest frames any picture of the call has drawn in `ms`. */
+  async frames(ms) {
+    const drawn = () =>
+      this.frame
+        .locator('video')
+        .evaluateAll((all) =>
+          all
+            .filter((one) => one.videoWidth > 0)
+            .map((one) => one.getVideoPlaybackQuality().totalVideoFrames)
+        );
+    const before = await drawn();
+    await this.page.waitForTimeout(ms);
+    const after = await drawn();
+    return Math.min(...after.map((count, index) => count - (before[index] ?? 0)));
+  }
+
+  /** The card of a call that rings here. */
+  get ring() {
+    return this.page.getByRole('alertdialog', { name: /^Call from / });
+  }
+
+  /** Presses Decline, Voice or Video on it. */
+  async answer(how) {
+    await this.ring.getByRole('button', { name: how, exact: true }).click(PATIENCE);
+  }
+
+  /** How many others the call shows. */
+  async others() {
+    const tiles = this.page.frameLocator('iframe[title="Call Embed"]').getByTestId('videoTile');
+    return Math.max(0, (await tiles.count()) - 1);
+  }
+}
+
+const Peer = peerKind === 'element' ? ElementPeer : DiracPeer;
+
+/**
+ * A room of `owner` with `others`, whose members may join its calls: encrypted, unless `plain`;
+ * their direct chat, if `direct`.
+ */
+export const callRoom = async (
+  owner,
+  others,
+  { plain = false, direct = false, preset = direct ? 'trusted_private_chat' : 'private_chat' } = {}
+) => {
+  const room = await owner.createRoom({
+    ...(direct ? { is_direct: true } : { name: 'Workshop' }),
+    preset,
+    invite: others.map(({ userId }) => userId),
+    initial_state: plain
+      ? []
+      : [
+          {
+            type: 'm.room.encryption',
+            state_key: '',
+            content: { algorithm: 'm.megolm.v1.aes-sha2' },
+          },
+        ],
+  });
+  await allowCalls(owner, room);
+  for (const each of others) await each.join(room);
+  if (direct) {
+    const everybody = [owner, ...others];
+    for (const each of everybody) {
+      const rest = everybody.filter((one) => one !== each).map(({ userId }) => [userId, [room]]);
+      await each.setAccountData('m.direct', Object.fromEntries(rest));
+    }
+  }
+  return room;
+};
+
+export const peerMaker = async (chromium) => {
+  const browser = await chromium.launch({
+    headless: true,
+    args: [
+      '--use-fake-device-for-media-stream',
+      '--use-fake-ui-for-media-stream',
+      '--autoplay-policy=no-user-gesture-required',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+    ],
+  });
+  /**
+   * A participant that sends the signal `name`, signed in to `account` of the homeserver
+   * `at`; or the pictures that `sends` gives (`portraits.mjs`), the camera only if it is on.
+   */
+  const makePeer = async (
+    name,
+    account,
+    userId,
+    { at = homeserver, sends = undefined, camera = true } = {}
+  ) => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['microphone', 'camera'],
+      serviceWorkers: 'block',
+    });
+    if (peerKind === 'dirac') {
+      await context.route(
+        (url) => url.pathname === '/config.json',
+        (route) =>
+          route.fulfill({
+            json: {
+              defaultHomeserver: 0,
+              homeserverList: [at],
+              allowCustomHomeservers: false,
+              hashRouter: { enabled: true, basename: '/' },
+            },
+          })
+      );
+    }
+    if (peerKind === 'element' && at !== homeserver) {
+      // Its one homeserver is the one its configuration names.
+      await context.route(
+        (url) => /^\/config.*\.json$/.test(url.pathname),
+        async (route) => {
+          const answer = await route.fetch();
+          // It asks for one of its host's first, which there may not be.
+          if (!answer.ok()) {
+            await route.fulfill({ response: answer });
+            return;
+          }
+          const config = JSON.parse((await answer.text()).replaceAll(homeserver, at));
+          config.default_server_config['m.homeserver'].server_name = userId.replace(/^[^:]*:/, '');
+          await route.fulfill({ json: config });
+        }
+      );
+    }
+    await Peer.prepare(context, userId, camera);
+    await context.addInitScript(keepConnections);
+    if (sends) await context.addInitScript(sendsPictures, sends);
+    else await context.addInitScript(testSignals, { own: name, signals: SIGNALS });
+    const page = await context.newPage();
+    const peer = new Peer(page, { url: peerUrl, at });
+    await peer.signIn(account);
+    return Object.assign(peer, {
+      name,
+      /** What its connections count of each picture that comes in. */
+      incoming: async () => {
+        const all = await Promise.all(
+          page
+            .frames()
+            .map((frame) =>
+              frame.evaluate(() => /** @type {any} */ (window).__incoming?.() ?? []).catch(() => [])
+            )
+        );
+        return all.flat();
+      },
+      decoded: async () => {
+        const all = {};
+        const found = await Promise.all(
+          page
+            .frames()
+            .map((frame) =>
+              frame.evaluate(() => /** @type {any} */ (window).__decoded ?? {}).catch(() => ({}))
+            )
+        );
+        found.forEach((each) =>
+          Object.entries(each).forEach(([what, times]) => {
+            all[what] = [...(all[what] ?? []), ...times];
+          })
+        );
+        return all;
+      },
+    });
+  };
+  return { browser, makePeer };
+};
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { chromium } = await import('playwright-core');
+  const pause = (ms) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+  const [ann, ben] = await Promise.all(
+    accounts.slice(0, 2).map((each) => device(homeserver, each))
+  );
+  const room = await callRoom(ann, [ben]);
+  const { browser, makePeer } = await peerMaker(chromium);
+  const [first, second] = await Promise.all([
+    makePeer('first', accounts[0], ann.userId),
+    makePeer('second', accounts[1], ben.userId),
+  ]);
+  await Promise.all([first.open(room), second.open(room)]);
+  await pause(3_000);
+  await first.join();
+  await pause(6_000);
+  const from = await second.join();
+  await pause(8_000);
+  let passed = true;
+  for (const [by, of] of [
+    [first, second],
+    [second, first],
+  ]) {
+    const decoded = await by.decoded();
+    const { tone, color } = SIGNALS[of.name];
+    const [sound, picture] = [`tone:${tone}`, `picture:${color}`].map(
+      (what) => (decoded[what] ?? []).find((at) => at > from) - from
+    );
+    passed &&= sound < 8_000 && picture < 8_000;
+    console.log(
+      `${by.name} decodes ${
+        of.name
+      }: sound ${sound} ms, picture ${picture} ms, others ${await by.others()}`
+    );
+  }
+  await second.leave();
+  await browser.close();
+  process.exit(passed ? 0 : 1);
+}
