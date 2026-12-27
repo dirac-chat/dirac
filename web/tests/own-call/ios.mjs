@@ -461,6 +461,10 @@ try {
 } catch (error) {
   console.error(error);
   await shot('error').catch(() => {});
+  const pages = shots ? browser.contexts().flatMap((context) => context.pages()) : [];
+  for (const [at, page] of pages.entries()) {
+    await page.screenshot({ path: `${shots}/error-browser-${at + 1}.png` }).catch(() => {});
+  }
 } finally {
   await browser.close();
   await it.end().catch(() => {});

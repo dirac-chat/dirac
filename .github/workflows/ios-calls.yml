@@ -181,8 +181,6 @@ jobs:
             "https://github.com/element-hq/element-web/releases/download/$ELEMENT_WEB/element-$ELEMENT_WEB.tar.gz" \
             | tar -xz --strip-components=1 -C "$(mkdir -p web/dist && cd web/dist && pwd)"
           cp web/tests/own-call/element.config.json web/dist/config.json
-          # `vite preview` sends the headers of this file, which Element Web does not have.
-          touch web/dist/_headers
       - name: Call
         timeout-minutes: 40
         env:
@@ -191,6 +189,17 @@ jobs:
           PEER: ${{ matrix.peer }}
         run: |
           shots="$RUNNER_TEMP/shots"; mkdir "$shots"
+          export PEER_URL=http://127.0.0.1:24792
+          if [ "$PEER" = dirac ]; then
+            (cd web && npx vite preview --outDir dist --host 127.0.0.1 --port 24792 --strictPort > "$shots/web.log" 2>&1) &
+          else
+            # Its call does not start from `vite preview`.
+            python3 -m http.server 24792 --bind 127.0.0.1 --directory web/dist > "$shots/web.log" 2>&1 &
+          fi
+          sleep 5
+          # Two browsers without the app: what this machine and these servers can do.
+          SHOTS="$shots" node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/browsers" -- \
+            node web/tests/own-call/peers.mjs || echo 'the browsers alone: failed'
           udid="$(xcrun simctl list devices available --json | node -e '
             const { devices } = JSON.parse(require("fs").readFileSync(0));
             const all = Object.entries(devices).filter(([name]) => name.includes("iOS")).sort().reverse();
@@ -204,9 +213,8 @@ jobs:
             GCC_TREAT_WARNINGS_AS_ERRORS=0 COMPILER_INDEX_STORE_ENABLE=NO
           "$RUNNER_TEMP/appium/node_modules/.bin/appium" --address 127.0.0.1 --port 4723 --log-level info \
             --log-no-colors > "$shots/appium.log" 2>&1 &
-          (cd web && npx vite preview --outDir dist --host 127.0.0.1 --port 24792 --strictPort > "$shots/web.log" 2>&1) &
           sleep 5
-          APPIUM_URL=http://127.0.0.1:4723 PEER_URL=http://127.0.0.1:24792 SHOTS="$shots" \
+          APPIUM_URL=http://127.0.0.1:4723 SHOTS="$shots" \
             IOS_TEST_UDID="$udid" IOS_TEST_APP="$RUNNER_TEMP/app/Dirac Dev.app" \
             IOS_TEST_DERIVED_DATA="$RUNNER_TEMP/wda" HEADLESS=1 \
             node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/stand" -- node web/tests/own-call/ios.mjs || code=$?
