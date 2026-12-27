@@ -5,6 +5,7 @@ import {
   type Atom,
   type Getter,
   type PrimitiveAtom,
+  type Setter,
   type SetStateAction,
   type WritableAtom,
 } from 'jotai';
@@ -15,9 +16,12 @@ import { createListAtom, type TListAtom } from '../list';
 import { isSignInRetired, onSignInRecovered, onSignInsChanged } from '../signIns';
 import { draftKey, draftPlaceOf, signInOfDraft } from './draftKey';
 import {
+  isStoredElsewhere,
+  isUnwritten,
   readStoredDraft,
   removeStoredDraft,
   storedDraftKeys,
+  storedElsewhere,
   writeStoredDraft,
   type DraftKind,
 } from './draftStorage';
@@ -62,12 +66,21 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Drafts of one kind, each with its place's name. What the device has of one is
- * there the first time it is asked for, and each change is written down.
+ * there the first time it is asked for, and each change is written down. Other
+ * pages change them too: `now` says what there is of one at this moment, and
+ * `refresh` has the page go by that. `join` puts together what another page
+ * wrote and what only this one has.
  */
-const storedDrafts = <T>(kind: DraftKind, empty: T, read: (stored: unknown) => T) =>
-  atomFamily<string, DraftAtom<T>>((key) => {
+const storedDrafts = <T>(
+  kind: DraftKind,
+  empty: T,
+  read: (stored: unknown) => T,
+  join: (stored: T, held: T) => T
+) => {
+  const heldBy = new WeakMap<DraftAtom<T>, PrimitiveAtom<T>>();
+  const family = atomFamily<string, DraftAtom<T>>((key) => {
     const held = atom<T>(read(readStoredDraft(kind, key)));
-    return atom(
+    const draft: DraftAtom<T> = atom(
       (get) => get(held),
       (get, set, update) => {
         const given = typeof update === 'function' ? (update as (now: T) => T)(get(held)) : update;
@@ -76,35 +89,99 @@ const storedDrafts = <T>(kind: DraftKind, empty: T, read: (stored: unknown) => T
         writeStoredDraft(kind, key, next);
       }
     );
+    heldBy.set(draft, held);
+    return draft;
   });
+
+  const now = (get: Getter, key: string): T => {
+    const held = get(family(key));
+    if (isSignInRetired(signInOfDraft(key)) || !isStoredElsewhere(kind, key)) return held;
+    const stored = read(storedElsewhere(kind, key));
+    return isUnwritten(kind, key) ? join(stored, held) : stored;
+  };
+  const refresh = (get: Getter, set: Setter, key: string): void => {
+    const draft = family(key);
+    const held = heldBy.get(draft);
+    if (!held || !isStoredElsewhere(kind, key)) return;
+    const current = now(get, key);
+    readStoredDraft(kind, key);
+    if (isUnwritten(kind, key)) set(draft, current);
+    else set(held, current);
+  };
+  return { family, now, refresh };
+};
 
 const NO_WORDS: Descendant[] = [];
 const NO_EDITS: IEditDraft[] = [];
 
+const readWords = (stored: unknown): Descendant[] =>
+  Array.isArray(stored) && stored.every(isRecord) ? (stored as Descendant[]) : NO_WORDS;
+const wordDrafts = storedDrafts<Descendant[]>('text', NO_WORDS, readWords, (stored, held) => [
+  ...stored,
+  ...held,
+]);
 /** The words that wait in a place, while its message box is not there to hold them. */
-export const roomIdToMsgDraftAtomFamily = storedDrafts<Descendant[]>('text', NO_WORDS, (stored) =>
-  Array.isArray(stored) && stored.every(isRecord) ? (stored as Descendant[]) : NO_WORDS
-);
+export const roomIdToMsgDraftAtomFamily = wordDrafts.family;
 
-export const roomIdToReplyDraftAtomFamily = storedDrafts<IReplyDraft | undefined>(
+const replyDrafts = storedDrafts<IReplyDraft | undefined>(
   'reply',
   undefined,
   (stored) =>
     isRecord(stored) && typeof stored.eventId === 'string' && typeof stored.body === 'string'
       ? (stored as IReplyDraft)
-      : undefined
+      : undefined,
+  (stored, held) => held ?? stored
 );
+export const roomIdToReplyDraftAtomFamily = replyDrafts.family;
 
+const editDrafts = storedDrafts<IEditDraft[]>(
+  'edit',
+  NO_EDITS,
+  (stored) =>
+    Array.isArray(stored)
+      ? stored.filter((one) => isRecord(one) && Array.isArray(one.text))
+      : NO_EDITS,
+  (stored, held) => [
+    ...stored.filter(
+      (one) => !held.some(({ eventId, txnId }) => eventId === one.eventId && txnId === one.txnId)
+    ),
+    ...held,
+  ]
+);
 /** The edits left open in a place, the last one at the end. */
-export const roomIdToEditDraftsAtomFamily = storedDrafts<IEditDraft[]>('edit', NO_EDITS, (stored) =>
-  Array.isArray(stored)
-    ? stored.filter((one) => isRecord(one) && Array.isArray(one.text))
-    : NO_EDITS
-);
+export const roomIdToEditDraftsAtomFamily = editDrafts.family;
 
-/** Writes the words of an open message box down, which keeps them itself. */
-export const keepLiveMsgDraft = (key: string, text: Descendant[]): void =>
-  writeStoredDraft('text', key, text);
+/** The words that wait in a place at this moment, whichever page left them there. */
+export const waitingWords = ({ get }: Pick<Store, 'get'>, key: string): Descendant[] =>
+  wordDrafts.now(get, key);
+
+/** Has the page go by what the device has of a place's words, before it adds to them. */
+export const refreshWordsAtom = atom(null, (get, set, key: string): void =>
+  wordDrafts.refresh(get, set, key)
+);
+/** The same for all that waits in a place, as it is opened. */
+export const refreshDraftsAtom = atom(null, (get, set, key: string): void => {
+  wordDrafts.refresh(get, set, key);
+  replyDrafts.refresh(get, set, key);
+  editDrafts.refresh(get, set, key);
+});
+
+/** What another page put away in a place while this one has it open. */
+const wordsFromElsewhere = (key: string): Descendant[] => readWords(storedElsewhere('text', key));
+
+/**
+ * Writes the words of an open message box down, which keeps them itself. What
+ * another page put there stays: the box adds its own as it leaves the place.
+ */
+export const keepLiveMsgDraft = (key: string, text: Descendant[]): void => {
+  if (wordsFromElsewhere(key).length === 0) writeStoredDraft('text', key, text);
+};
+/** Writes them down as the page ends: with that, as this may be the last of the box. */
+export const keepLastMsgDraft = (key: string, text: Descendant[]): void =>
+  writeStoredDraft('text', key, [...wordsFromElsewhere(key), ...text]);
+/** What became of them, if the page comes back after all; undefined if they were not written. */
+export const lastMsgDraft = (key: string): Descendant[] | undefined =>
+  isUnwritten('text', key) ? undefined : readWords(readStoredDraft('text', key));
 
 /** Writes the edits of a place down, of which one is open. */
 export const keepLiveEditDrafts = (key: string, edits: IEditDraft[]): void =>
@@ -156,11 +233,11 @@ export const anyFilesWaiting = (store: Pick<Store, 'get'>): boolean =>
 /** Whether a place has words or files that were not sent. */
 const holdsWordsOrFiles = (get: Getter, key: string): boolean =>
   get(boxInUseAtomFamily(key)) ||
-  get(roomIdToMsgDraftAtomFamily(key)).length > 0 ||
+  wordDrafts.now(get, key).length > 0 ||
   fileFamilies.some((family) => get(family(key)).length > 0);
 
 export const draftHoldsSomething = (get: Getter, key: string): boolean =>
-  holdsWordsOrFiles(get, key) || get(roomIdToReplyDraftAtomFamily(key)) !== undefined;
+  holdsWordsOrFiles(get, key) || replyDrafts.now(get, key) !== undefined;
 
 /** Puts words back where they were written, but never over other words or files. */
 export const restoreDraftWordsAtom = atom(
@@ -241,6 +318,8 @@ export const forgetDrafts = (signIn: string | undefined): void => {
 /** Gives the drafts of one sign-in to another of the same account, which keeps what it has. */
 const moveDrafts = (from: string, to: string): void => {
   const store = getDefaultStore();
+  store.set(refreshDraftsAtom, from);
+  store.set(refreshDraftsAtom, to);
   const [words, newWords] = [roomIdToMsgDraftAtomFamily(from), roomIdToMsgDraftAtomFamily(to)];
   if (store.get(newWords).length === 0) store.set(newWords, store.get(words));
   const [reply, newReply] = [roomIdToReplyDraftAtomFamily(from), roomIdToReplyDraftAtomFamily(to)];

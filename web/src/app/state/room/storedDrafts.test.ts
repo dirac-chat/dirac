@@ -12,13 +12,17 @@ import {
   draftKeyNow,
   filesBeingReadAtomFamily,
   forgetDrafts,
+  keepLastMsgDraft,
   keepLiveMsgDraft,
+  lastMsgDraft,
+  refreshDraftsAtom,
   restoreDraftWordsAtom,
   roomIdToEditDraftsAtomFamily,
   roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   signInOfDraft,
+  waitingWords,
 } from './roomInputDrafts';
 
 const ME = '@me:example.org';
@@ -206,4 +210,80 @@ test('files that are still being read are files that wait', () => {
   store.set(roomIdToReplyDraftAtomFamily(key), reply);
   assert.equal(store.set(restoreDraftWordsAtom, key, words), true);
   assert.deepEqual(store.get(roomIdToReplyDraftAtomFamily(key)), reply);
+});
+
+test('what another page left in a place, or took from it, is known as it is opened', () => {
+  const store = createStore();
+  const key = draftKey(ME, ROOM, '$shared', 'tabs');
+  const theirs = [line('From the other tab')];
+  const reply = { eventId: '$one', body: 'Question' };
+  const edit = { eventId: '$one', before: 'x', text: words };
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), []);
+  assert.equal(store.get(roomIdToReplyDraftAtomFamily(key)), undefined);
+  assert.deepEqual(store.get(roomIdToEditDraftsAtomFamily(key)), []);
+  device.set(TEXT + key, JSON.stringify(theirs));
+  device.set(REPLY + key, JSON.stringify(reply));
+  device.set(EDIT + key, JSON.stringify([edit]));
+  assert.deepEqual(waitingWords(store, key), theirs);
+  // Nothing is put over it before it is opened either.
+  assert.equal(store.set(restoreDraftWordsAtom, key, words), false);
+  store.set(refreshDraftsAtom, key);
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), theirs);
+  assert.deepEqual(store.get(roomIdToReplyDraftAtomFamily(key)), reply);
+  assert.deepEqual(store.get(roomIdToEditDraftsAtomFamily(key)), [edit]);
+
+  // There it was all sent since.
+  device.clear();
+  store.set(refreshDraftsAtom, key);
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), []);
+  assert.equal(store.get(roomIdToReplyDraftAtomFamily(key)), undefined);
+  assert.deepEqual(store.get(roomIdToEditDraftsAtomFamily(key)), []);
+});
+
+test('the words of an open box go in beside what another page put away', () => {
+  const store = createStore();
+  const key = draftKey(ME, ROOM, '$open', 'tabs');
+  const theirs = [line('From the other tab')];
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), []);
+  // Its own words are no news to a page, and are not in its box a second time.
+  keepLiveMsgDraft(key, words);
+  store.set(refreshDraftsAtom, key);
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), []);
+
+  device.set(TEXT + key, JSON.stringify(theirs));
+  keepLiveMsgDraft(key, words);
+  keepLiveMsgDraft(key, []);
+  assert.deepEqual(JSON.parse(device.get(TEXT + key) ?? ''), theirs);
+  keepLastMsgDraft(key, words);
+  assert.deepEqual(JSON.parse(device.get(TEXT + key) ?? ''), [...theirs, ...words]);
+  // Whoever comes back from there finds what became of them.
+  assert.deepEqual(lastMsgDraft(key), [...theirs, ...words]);
+  device.clear();
+  assert.deepEqual(lastMsgDraft(key), []);
+});
+
+test('what only the page has is not lost to what the device has', () => {
+  const store = createStore();
+  const key = draftKey(ME, ROOM, '$both', 'tabs');
+  const before = [line('Before')];
+  const theirs = [line('From the other tab')];
+  store.set(roomIdToMsgDraftAtomFamily(key), before);
+  const full = () => {
+    throw new Error('The storage is full');
+  };
+  Object.assign(globalThis, { localStorage: { ...storage, setItem: full } });
+  store.set(roomIdToMsgDraftAtomFamily(key), words);
+  // The device still has the words of before: they are not news.
+  store.set(refreshDraftsAtom, key);
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), words);
+  assert.equal(lastMsgDraft(key), undefined);
+  Object.assign(globalThis, { localStorage: storage });
+
+  device.set(TEXT + key, JSON.stringify(theirs));
+  store.set(refreshDraftsAtom, key);
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), [...theirs, ...words]);
+  assert.deepEqual(JSON.parse(device.get(TEXT + key) ?? ''), [...theirs, ...words]);
+  store.set(refreshDraftsAtom, key);
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), [...theirs, ...words]);
+  device.clear();
 });

@@ -2,6 +2,7 @@ import { Descendant, Element, Node } from 'slate';
 import { createStore } from 'jotai';
 import {
   draftKey,
+  refreshWordsAtom,
   roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
 } from '../../state/room/roomInputDrafts';
@@ -76,6 +77,7 @@ export const stageShareToRoom = (
     // the atom whenever it consumes it, so this never duplicates text that
     // already made it into the editor.
     const draftAtom = roomIdToMsgDraftAtomFamily(key);
+    store.set(refreshWordsAtom, key);
     store.set(draftAtom, appendTextToDraft(store.get(draftAtom), share.text));
   }
 };

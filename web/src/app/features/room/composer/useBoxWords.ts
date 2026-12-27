@@ -14,12 +14,17 @@ import { pageMayEndUnheard } from '../../../host/ways';
 import {
   boxInUseAtomFamily,
   draftKeyNow,
+  keepLastMsgDraft,
   keepLiveMsgDraft,
+  lastMsgDraft,
+  refreshDraftsAtom,
+  refreshWordsAtom,
   roomIdToMsgDraftAtomFamily,
+  waitingWords,
 } from '../../../state/room/roomInputDrafts';
 import { onUpdateReload } from '../../../state/updateCarry';
 import { messageBoxOpened } from '../message/keptEdit';
-import { addToBox, copyOf, fillBox, wordsIn } from './boxText';
+import { addToBox, copyOf, fillBox, sameText, wordsIn } from './boxText';
 
 /** How long after the last change the words are written down where the page may end unheard. */
 const LIVE_WORDS_MS = 100;
@@ -54,7 +59,7 @@ export const useBoxWords = ({ editor, draftId, editId, editText }: BoxWordsOptio
 
   // The first look at the box has them already.
   const [initial] = useState((): Descendant[] | undefined => {
-    const text = holdsWords ? store.get(wordsAtom) : editText();
+    const text = holdsWords ? waitingWords(store, draftId) : editText();
     return text.length > 0 ? copyOf(text) : undefined;
   });
 
@@ -80,6 +85,8 @@ export const useBoxWords = ({ editor, draftId, editId, editText }: BoxWordsOptio
   }, [draftId, editor]);
 
   useLayoutEffect(() => {
+    // Another tab may have left something here since, or sent it.
+    store.set(refreshDraftsAtom, draftId);
     if (editId !== undefined) {
       fill(latest.current());
       setInUse(true);
@@ -116,18 +123,28 @@ export const useBoxWords = ({ editor, draftId, editId, editText }: BoxWordsOptio
       const text = wordsIn(editor);
       return text.length > 0 ? { draft: { key: draftId, text } } : undefined;
     });
+    const onPageHide = () => {
+      const text = wordsIn(editor);
+      if (text.length > 0) keepLastMsgDraft(draftId, text);
+    };
     const onPageShow = ({ persisted }: PageTransitionEvent) => {
       if (!persisted) return;
-      // The page came back as it was, with the words in the box.
+      // The page came back as it was, with the words in the box, but it may
+      // not have been the only one meanwhile.
+      const kept = lastMsgDraft(draftId);
+      if (kept && !sameText(kept, wordsIn(editor))) {
+        fill(kept);
+        setInUse(!isBoxEmpty(editor));
+      }
       if (pageMayEndUnheard()) writeDown();
       else keepLiveMsgDraft(draftId, NOTHING);
     };
-    window.addEventListener('pagehide', writeDown);
+    window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', onPageShow);
     return () => {
       stopTaking();
       stopCarry();
-      window.removeEventListener('pagehide', writeDown);
+      window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
       window.clearTimeout(timer.current);
       setInUse(false);
@@ -135,6 +152,7 @@ export const useBoxWords = ({ editor, draftId, editId, editText }: BoxWordsOptio
       const kept = roomIdToMsgDraftAtomFamily(key);
       // Its sign-in ended, and the draft with it.
       if (key !== draftId || kept === wordsAtom) {
+        store.set(refreshWordsAtom, key);
         store.set(kept, [...store.get(kept), ...wordsIn(editor)]);
       }
       resetEditor(editor);
@@ -162,7 +180,13 @@ export const useBoxWords = ({ editor, draftId, editId, editText }: BoxWordsOptio
     changed();
   }, [fill, changed]);
 
+  /** Whether there are words in the box that the person wrote just now. */
+  const isWritten = useCallback(
+    () => filled.current !== editor.children && !isBoxEmpty(editor),
+    [editor]
+  );
+
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  return { initial, changed, empty };
+  return { initial, changed, empty, isWritten };
 };
