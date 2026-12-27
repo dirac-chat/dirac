@@ -1,7 +1,7 @@
 // The rules of a call that need neither LiveKit nor a phone, the same as in
 // Android's `CallDevicesTest.kt` and `GivenTest.kt`. On a Mac:
 //
-//   swiftc ios/Sources/CallDevices.swift ios/Sources/Given.swift ios/Tests/main.swift -o rules && ./rules
+//   swiftc ios/Sources/{CallDevices,Gate,Given,HalfBack}.swift ios/Tests/main.swift -o rules && ./rules
 
 import Foundation
 
@@ -111,6 +111,84 @@ do {
     given.give("bob", by: 2, Picture())
     given.give("eve", by: 2, Picture())
     check("a connection that ends takes its own along", given.drop(2) && given["eve"] == nil && given["bob"] === one)
+}
+
+/// What LiveKit has published, as the gate asks for it.
+final class Shelf: @unchecked Sendable {
+    var all: [Gate.Kind: [AnyObject]] = [:]
+    func gate(encrypted: Bool = true) -> Gate { Gate(encrypted: encrypted) { self.all[$0] ?? [] } }
+}
+
+do {
+    let (shelf, old, new) = (Shelf(), Picture(), Picture())
+    let gate = shelf.gate()
+    gate.turn(.voice, true)
+    check("nothing leaves before it is published", !gate.isOpen(.voice))
+    shelf.all[.voice] = [old]
+    check("nothing leaves before its encryption works", !gate.isOpen(.voice))
+    gate.secure(old, true)
+    check("then it does, and nothing else", gate.isOpen(.voice) && !gate.isOpen(.picture))
+    shelf.all[.voice] = []
+    check("what LiveKit takes back is closed with no word of it", !gate.isOpen(.voice))
+    shelf.all[.voice] = [new]
+    check("what it publishes anew by itself stays closed", !gate.isOpen(.voice))
+    shelf.all[.voice] = [new, old]
+    check("one that is not encrypted closes all", !gate.isOpen(.voice))
+    shelf.all[.voice] = [new]
+    gate.secure(new, true)
+    check("until its own encryption works", gate.isOpen(.voice))
+    gate.secure(new, false)
+    check("and as soon as that ends", !gate.isOpen(.voice))
+}
+
+do {
+    let (shelf, one) = (Shelf(), Picture())
+    let gate = shelf.gate()
+    shelf.all = [.voice: [one], .picture: [one]]
+    gate.secure(one, true)
+    check("what is off is closed", !gate.isOpen(.voice) && !gate.isOpen(.picture))
+    gate.turn(.voice, true)
+    gate.turn(.picture, true)
+    check("what is on is open", gate.isOpen(.voice) && gate.isOpen(.picture))
+    gate.turn(.voice, false)
+    check("off counts at once, for that one", !gate.isOpen(.voice) && gate.isOpen(.picture))
+    gate.close()
+    gate.turn(.voice, true)
+    gate.secure(one, true)
+    check("after the end it never opens", Gate.Kind.allCases.allSatisfy { !gate.isOpen($0) })
+}
+
+do {
+    let shelf = Shelf()
+    let gate = shelf.gate(encrypted: false)
+    gate.turn(.voice, true)
+    check("without encryption too only what is published", !gate.isOpen(.voice))
+    shelf.all[.voice] = [Picture()]
+    check("needs no encryption where the room has none", gate.isOpen(.voice))
+}
+
+do {
+    var one = HalfBack()
+    check("all is published", (0 ..< 100).allSatisfy { _ in !one.look(missing: 0) })
+    check("a slow microphone has its time", (1 ..< HalfBack.times).allSatisfy { _ in !one.look(missing: 1) })
+    check("then the connection is given up", one.look(missing: 1))
+    var two = HalfBack()
+    for _ in 1 ..< HalfBack.times { _ = two.look(missing: 2) }
+    check("one that comes gives the other its time", !two.look(missing: 1) && !two.look(missing: 1))
+    var three = HalfBack()
+    for _ in 1 ..< HalfBack.times { _ = three.look(missing: 1) }
+    three.anew()
+    check("a loss begins it anew", !three.look(missing: 1))
+}
+
+do {
+    var one = devices()
+    one.held = true
+    one.refuse(.microphone, .unavailable)
+    check("what a hold turned off is not refused", one.refused.isEmpty)
+    one.refuse(.microphone, .blocked)
+    one.held = false
+    check("what is not allowed stays off after a hold", !one.on(.microphone))
 }
 
 print(failed == 0 ? "ok" : "\(failed) failed")

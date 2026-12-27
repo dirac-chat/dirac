@@ -96,7 +96,7 @@ jobs:
       - name: Check the rules of a call
         working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
         run: |
-          swiftc Sources/CallDevices.swift Sources/Given.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
+          swiftc Sources/{CallDevices,Gate,Given,HalfBack}.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
           "$RUNNER_TEMP/rules"
       - name: Build
         env:

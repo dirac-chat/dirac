@@ -50,8 +50,9 @@ struct CallDevices: Equatable {
         if !on { chosen.remove(.microphone) }
     }
 
-    /// The system gave no device. What is off by now was not refused.
+    /// The system gave no device. What is off by now was not refused; what the
+    /// user does not allow the app is, also where a hold has it off.
     mutating func refuse(_ device: Device, _ why: Refusal) {
-        if chosen.contains(device) { refused[device] = why }
+        if why == .blocked ? chosen.contains(device) : on(device) { refused[device] = why }
     }
 }

@@ -78,6 +78,9 @@ final class OwnCall {
     private var ending = false
     private var over = false
     private var told = ""
+    /// What the system asks the user for right now.
+    private var asking: Set<CallDevices.Device> = []
+    private var interruptions: NSObjectProtocol?
 
     init(_ start: Start) {
         name = start.call
@@ -92,6 +95,16 @@ final class OwnCall {
     }
 
     func start() {
+        // Another app beside this one took the camera.
+        interruptions = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.wasInterruptedNotification, object: nil, queue: .main
+        ) { [weak self] news in
+            let why = (news.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int)
+                .flatMap { AVCaptureSession.InterruptionReason(rawValue: $0) }
+            guard why == .videoDeviceInUseByAnotherClient || why == .videoDeviceNotAvailableWithMultipleForegroundApps
+            else { return }
+            MainActor.assumeIsolated { self?.refused(.camera, .unavailable) }
+        }
         number = dirac_own_call_start(account, room, begin)
         pictures?.source = self
         // A server may ask for the first pictures before the page has.
@@ -193,20 +206,27 @@ final class OwnCall {
         }
     }
 
-    /// The user's own word. iOS asks them the first time.
+    /// The user's own word. iOS asks them the first time, and the device is off
+    /// until they have answered.
     private func choose(_ device: CallDevices.Device, _ on: Bool) {
-        change { $0.choose(device, on) }
-        guard on, !CallMedia.pretends else { return }
+        asking.remove(device)
+        guard on, !CallMedia.pretends else { return change { $0.choose(device, on) } }
         let kind: AVMediaType = device == .camera ? .video : .audio
         switch AVCaptureDevice.authorizationStatus(for: kind) {
-        case .authorized: break
+        case .authorized: change { $0.choose(device, true) }
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: kind) { given in
+            asking.insert(device)
+            AVCaptureDevice.requestAccess(for: kind) { _ in
                 Task { @MainActor in
-                    if given { self.applyAll() } else { self.refused(device, .blocked) }
+                    // Before anything is recorded for it.
+                    CallSound.again()
+                    // Turned off meanwhile, or another call by now.
+                    if self.asking.contains(device), !self.over { self.choose(device, true) }
                 }
             }
-        default: refused(device, .blocked)
+        default:
+            change { $0.choose(device, true) }
+            refused(device, .blocked)
         }
     }
 
@@ -333,6 +353,7 @@ final class OwnCall {
         ending = true
         Array(media.keys).forEach(drop)
         over = true
+        if let interruptions { NotificationCenter.default.removeObserver(interruptions) }
         dirac_own_call_close(number)
         if pictures?.source === self { pictures?.source = nil }
     }

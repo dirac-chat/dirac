@@ -94,16 +94,25 @@ enum CallSound {
         // LiveKit's own lines name rooms, people and addresses.
         LiveKitSDK.disableLogging()
         holdTrials()
+        AudioManager.shared.capturePostProcessingDelegate = VoiceGate.shared
         TestSignals.shared?.takeSound()
         AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
         active(isActive)
     }
 
+    /// The user answered whether the app may record.
+    static func again() { if isActive { active(true) } }
+
     static func active(_ on: Bool) {
         isActive = on
         guard ready, TestSignals.shared?.makesNoSound != false else { return }
         do {
-            try AudioManager.shared.setEngineAvailability(on ? .default : .none)
+            // Without the user's leave for the microphone the others are still heard: to ask for
+            // both would fail for both.
+            let records = CallMedia.pretends || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            try AudioManager.shared.setEngineAvailability(
+                on ? AudioEngineAvailability(isInputAvailable: records, isOutputAvailable: true) : .none
+            )
             log(on ? "the call's sound runs" : "the call's sound rests")
         } catch {
             log("the call's sound did not follow the system")

@@ -35,7 +35,7 @@ final class TestSignals {
     /// Before any sound: LiveKit then uses no device at all, neither the Mac's
     /// microphone nor its speakers. What comes in is decoded all the same.
     func takeSound() {
-        AudioManager.shared.capturePostProcessingDelegate = voice
+        VoiceGate.shared.set(voice: voice)
         try? AudioManager.shared.setManualRenderingMode(true)
         log("the test's sound uses \(makesNoSound ? "no" : "a") device")
     }

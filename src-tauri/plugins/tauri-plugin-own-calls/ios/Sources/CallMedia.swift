@@ -5,10 +5,11 @@ import LiveKit
 /// used again: the backend says when the next one is due.
 ///
 /// LiveKit 2.21 puts the encryption on a track only after it has begun to send
-/// it. So each track is published muted, which sends silence or black, and is
-/// opened once its encryption says that it works. When LiveKit joins anew it
-/// takes back and publishes again whatever is published by then, at the same
-/// moment as this would. So all is taken back before that, and there is
+/// it. What keeps everything else than silence and black from leaving until
+/// then is the `Gate`, whatever LiveKit or the server does; muted, as each
+/// track is published, is what the others are shown. When LiveKit joins anew
+/// it takes back and publishes again whatever is published by then, at the
+/// same moment as this would. So all is taken back before that, and there is
 /// nothing for it to do. A track that was published once is not used again:
 /// WebRTC records nothing for it any more.
 @MainActor
@@ -36,7 +37,10 @@ final class CallMedia: NSObject {
     let server: UInt32
     private let keys: CallKeys?
     private let publishes: Bool
-    private unowned let hears: Hears
+    /// The call can be over while something is under way here.
+    private weak var hears: Hears?
+    private var gate: Gate!
+    private var pictureGate: PictureGate!
     private var room: Room!
     private var peers: Set<String> = []
     private var shown: [String: Dimensions] = [:]
@@ -47,8 +51,12 @@ final class CallMedia: NSObject {
     private var pictureFront = true
     private var voice: LocalAudioTrack?
     private var picture: LocalVideoTrack?
-    /// The tracks whose encryption works, by their number at the server.
-    private var secured: Set<Track.Sid> = []
+    /// How often LiveKit joined anew: what was on its way to be published
+    /// before is not used.
+    private var turn = 0
+    private var cameraFailures = 0
+    private var halfBack = HalfBack()
+    private var watching: Task<Void, Never>?
     /// What was published before LiveKit joins anew being taken back.
     private var withdrawing: Task<Void, Never>?
     private var closed = false
@@ -78,27 +86,56 @@ final class CallMedia: NSObject {
                 singlePeerConnection: false
             )
         )
+        // LiveKit's own list, at that moment: it takes note of nothing earlier.
+        gate = Gate(encrypted: keys != nil) { [weak room = self.room] kind in
+            guard let room else { return [] }
+            let of: Track.Kind = kind == .voice ? .audio : .video
+            return room.localParticipant.trackPublications.values.filter { $0.kind == of }
+        }
+        pictureGate = PictureGate(gate)
+        if publishes { VoiceGate.shared.set(gate) }
     }
 
     private func state(_ what: String) { log("media \(server) \(what)") }
 
     func connect(_ url: String, _ token: String) {
         Task {
+            guard !closed else { return }
             do {
                 try await room.connect(url: url, token: token)
-                guard !closed else { return }
+                // Hung up meanwhile: `close` found nothing to leave yet.
+                guard !closed else { return await room.disconnect() }
                 if publishes, let identity = room.localParticipant.identity { keys?.setIdentity(identity.stringValue) }
                 state("connected")
-                hears.connected(server)
-                hears.changed()
-                if publishes { sending = Task { [weak self] in await self?.send() } }
+                hears?.connected(server)
+                hears?.changed()
+                if publishes {
+                    sending = Task { [weak self] in await self?.send() }
+                    watching = Task { [weak self] in
+                        while !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: 1_000_000_000)
+                            self?.watch()
+                        }
+                    }
+                }
             } catch {
                 guard !closed else { return }
                 // Without its text, which can name the address with the token.
                 state("not connected: \((error as? LiveKitError)?.type.rawValue ?? -1)")
-                hears.lost(server)
+                hears?.lost(server)
             }
         }
+    }
+
+    /// Whether what is on reaches the server at all.
+    private func watch() {
+        guard !closed else { return }
+        guard connected else { return halfBack.anew() }
+        let missing = (sendsVoice && published(.microphone) == nil ? 1 : 0)
+            + (sendsPicture && published(.camera) == nil ? 1 : 0)
+        guard halfBack.look(missing: missing) else { return }
+        state("is given up: nothing can be published")
+        hears?.lost(server)
     }
 
     var connected: Bool { room.connectionState == .connected }
@@ -110,6 +147,9 @@ final class CallMedia: NSObject {
     func setDevices(microphone: Bool, camera: Bool, plays: Bool) {
         sendsVoice = microphone
         sendsPicture = camera
+        // At once, whatever `send` is busy with.
+        gate.turn(.voice, microphone)
+        gate.turn(.picture, camera)
         if plays != self.plays {
             self.plays = plays
             admitAll()
@@ -141,9 +181,11 @@ final class CallMedia: NSObject {
                 if let voice { await letGo(voice) }
                 let track = await LocalAudioTrack.createTrack()
                 voice = track
+                let turn = turn
                 do {
                     try await track.mute()
-                    try await room.localParticipant.publish(audioTrack: track)
+                    let publication = try await room.localParticipant.publish(audioTrack: track)
+                    if turn != self.turn { return await takeBack(publication) }
                 } catch {
                     await letGo(track)
                     throw error
@@ -160,27 +202,40 @@ final class CallMedia: NSObject {
             if published(.camera) == nil {
                 guard sendsPicture, connected else { return }
                 if let picture { await letGo(picture) }
-                guard let track = try await ownPicture() else { return hears.refused(.camera, .unavailable) }
+                guard let track = try await ownPicture() else { return hears?.refused(.camera, .unavailable) ?? () }
+                let turn = turn
                 do {
                     try await track.mute()
-                    try await room.localParticipant.publish(videoTrack: track)
+                    let publication = try await room.localParticipant.publish(videoTrack: track)
+                    // Turned off meanwhile: muted already, it would go on taking pictures.
+                    if turn != self.turn || !sendsPicture { return await takeBack(publication) }
                 } catch {
                     await letGo(track)
                     throw error
                 }
                 state("camera published")
+                cameraFailures = 0
             }
             guard let picture else { return }
             if sendsPicture, front != pictureFront, let camera = picture.capturer as? CameraCapturer {
-                pictureFront = front
+                let front = front
                 _ = try await camera.set(cameraPosition: front ? .front : .back)
+                pictureFront = front
             }
             if sendsPicture, isSecured(.camera) {
                 try await picture.unmute()
             } else if !sendsPicture {
                 try await picture.mute()
             }
-        } catch { failed("camera", error) }
+        } catch {
+            cameraFailures += 1
+            // The connection is at fault where a microphone cannot be published either.
+            if cameraFailures >= 3, !sendsVoice || published(.microphone) != nil {
+                cameraFailures = 0
+                hears?.refused(.camera, .unavailable)
+            }
+            failed("camera", error)
+        }
     }
 
     private func ownPicture() async throws -> LocalVideoTrack? {
@@ -194,8 +249,9 @@ final class CallMedia: NSObject {
                 options: CameraCaptureOptions(position: front ? .front : .back)
             )
         }
+        track.processor = pictureGate
         picture = track
-        hears.video(server, OwnCall.own, track)
+        hears?.video(server, OwnCall.own, track)
         return track
     }
 
@@ -206,7 +262,7 @@ final class CallMedia: NSObject {
     /// Whether what is published there may be more than silence.
     private func isSecured(_ source: Track.Source) -> Bool {
         guard let one = published(source) else { return false }
-        return keys == nil || secured.contains(one.sid)
+        return gate.isSecured(one)
     }
 
     private func failed(_ what: String, _ error: Error) {
@@ -270,10 +326,10 @@ final class CallMedia: NSObject {
             // A stream nobody encrypted is nobody's in an encrypted call.
             let counts = peers.contains(identity) && (publication.encryptionType == .gcm) == (keys != nil)
             if let track = publication.track as? RemoteAudioTrack {
-                track.volume = counts && plays ? hears.volume(of: identity) : 0
+                track.volume = counts && plays ? hears?.volume(of: identity) ?? 0 : 0
             }
             if let track = publication.track as? RemoteVideoTrack {
-                hears.video(server, id(identity, publication), counts ? track : nil)
+                hears?.video(server, id(identity, publication), counts ? track : nil)
                 fetch(participant, publication)
             }
         }
@@ -282,14 +338,19 @@ final class CallMedia: NSObject {
     func close() {
         guard !closed else { return }
         closed = true
+        // Silent and dark at once; the rest takes the time it takes.
+        gate.close()
         change.finish()
         sending?.cancel()
-        let (room, voice, picture) = (room!, voice, picture)
+        watching?.cancel()
+        let (room, voice, picture, pictureGate) = (room!, voice, picture, pictureGate)
+        Task { await room.disconnect() }
+        // Also what was never published.
+        Task { try? await voice?.stop() }
         Task {
-            // Silent and dark at once, also what was never published.
-            try? await voice?.stop()
             try? await picture?.stop()
-            await room.disconnect()
+            // The track holds it weakly, and must have it to its last picture.
+            withExtendedLifetime(pictureGate) {}
         }
     }
 
@@ -298,7 +359,7 @@ final class CallMedia: NSObject {
     fileprivate func joinsAnew() {
         guard !closed else { return }
         state("joins anew")
-        secured = []
+        turn += 1
         let before = withdrawing
         withdrawing = Task {
             await before?.value
@@ -315,6 +376,23 @@ final class CallMedia: NSObject {
         }
     }
 
+    /// Of a connection that is no more by now.
+    private func takeBack(_ publication: LocalTrackPublication) async {
+        let track = publication.track
+        try? await room.localParticipant.unpublish(publication: publication)
+        if let track { await letGo(track) }
+        change.yield()
+    }
+
+    /// The server takes this device to another room of its own, and LiveKit
+    /// publishes all again there. No call of ours asks for that: the backend
+    /// connects anew.
+    fileprivate func movedAway() {
+        guard !closed else { return }
+        state("was moved by the server")
+        hears?.lost(server)
+    }
+
     /// Another track takes its place, and one's own picture stays until that one's is there.
     private func letGo(_ track: Track) async {
         if track === voice { voice = nil }
@@ -326,8 +404,8 @@ final class CallMedia: NSObject {
         guard !closed else { return }
         state("is \(connection)")
         // The network is back, for the other connections too.
-        if connection == .connected { hears.connected(server) }
-        if connection == .disconnected { return hears.lost(server) }
+        if connection == .connected { hears?.connected(server) } else { halfBack.anew() }
+        if connection == .disconnected { return hears?.lost(server) ?? () }
         if connection == .connected, let before = withdrawing {
             // LiveKit looks for what to publish again at this very moment.
             withdrawing = Task {
@@ -336,7 +414,7 @@ final class CallMedia: NSObject {
             }
         }
         change.yield()
-        hears.changed()
+        hears?.changed()
     }
 
     fileprivate func secured(_ publication: TrackPublication, _ state: E2EEState) {
@@ -344,7 +422,7 @@ final class CallMedia: NSObject {
             return self.state("\(publication.kind) of somebody: \(state.toString())")
         }
         self.state("own \(publication.source) encryption: \(state.toString())")
-        if state == .ok { secured.insert(publication.sid) } else { secured.remove(publication.sid) }
+        gate.secure(publication, state == .ok)
         change.yield()
     }
 
@@ -354,20 +432,20 @@ final class CallMedia: NSObject {
             if let track = publication.track as? RemoteVideoTrack { signals.watch(identity, track) }
         }
         admit(participant)
-        hears.changed()
+        hears?.changed()
     }
 
     fileprivate func unsubscribed(_ participant: RemoteParticipant, _ publication: RemoteTrackPublication) {
         if publication.kind == .video, let identity = participant.identity?.stringValue {
-            hears.video(server, id(identity, publication), nil)
+            hears?.video(server, id(identity, publication), nil)
         }
-        hears.changed()
+        hears?.changed()
     }
 
     fileprivate func otherwise() {
         guard !closed else { return }
         change.yield()
-        hears.changed()
+        hears?.changed()
     }
 
     /// Longer than a tunnel lasts for the own one, which the call hangs on.
@@ -398,6 +476,7 @@ private final class Ears: NSObject, RoomDelegate, @unchecked Sendable {
         if mode == .full { tell { $0.joinsAnew() } }
     }
 
+    func room(_: Room, didMoveToRoomNamed _: String) { tell { $0.movedAway() } }
     func room(_: Room, participantDidConnect _: RemoteParticipant) { tell { $0.otherwise() } }
     func room(_: Room, participantDidDisconnect _: RemoteParticipant) { tell { $0.otherwise() } }
     func room(_: Room, didUpdateSpeakingParticipants _: [Participant]) { tell { $0.otherwise() } }
@@ -408,6 +487,8 @@ private final class Ears: NSObject, RoomDelegate, @unchecked Sendable {
     }
 
     func room(_: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
+        // LiveKit starts it at full volume: nobody is heard before it is known who counts.
+        (publication.track as? RemoteAudioTrack)?.volume = 0
         tell { $0.subscribed(participant, publication) }
     }
 

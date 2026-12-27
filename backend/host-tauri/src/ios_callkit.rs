@@ -15,6 +15,7 @@
 use std::sync::{Mutex, OnceLock};
 
 use block2::RcBlock;
+use dispatch2::DispatchQueue;
 use objc2::{
     AnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -190,7 +191,16 @@ pub fn over(id: String, why: Over) {
         if calls(|calls| !calls.any_shown()) {
             if ios_call_sound::own_session() {
                 tell_sound(false);
-                ios_call_sound::activate(false);
+                // Whoever plays stops on the main thread's next turn, and iOS
+                // ends no session that something still plays in.
+                DispatchQueue::main().exec_async(|| {
+                    if calls(|calls| calls.any_shown()) {
+                        // Another call has it by now.
+                        tell_sound(true);
+                    } else {
+                        ios_call_sound::activate(false);
+                    }
+                });
             }
             ios_call_sound::over(main);
         }
@@ -314,9 +324,15 @@ fn request(main: MainThreadMarker, starts: Option<&str>, action: Retained<CXActi
                     "the system refused a change of a call"
                 );
                 if let Some(id) = &starts {
-                    calls(|calls| calls.refused(id));
-                    // Nobody activates the session for it then.
-                    sound_by_ourselves();
+                    let goes_on = calls(|calls| {
+                        calls.refused(id);
+                        calls.shown(id).is_some()
+                    });
+                    // Nobody activates the session for it then, unless it was
+                    // hung up before the system answered.
+                    if goes_on {
+                        sound_by_ourselves();
+                    }
                 }
             }
         });
