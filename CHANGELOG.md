@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.29] - 2026-12-27
+
 ### Opening Dirac in a browser
 
 - If you opened app.dirac.chat during an update, the page could stay blank even after repeated reloads. It now opens normally again.
