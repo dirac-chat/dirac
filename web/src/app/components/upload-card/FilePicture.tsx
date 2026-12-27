@@ -28,12 +28,12 @@ export function FilePicture({ item, onCover }: { item: TUploadItem; onCover: () 
   return (
     <div className={css.Picture}>
       {preview.state === 'loading' && (
-        <span data-testid="upload-card-preview-loading" aria-busy>
+        <span className={css.Sign} data-testid="upload-card-preview-loading" aria-busy>
           <Spinner variant="Secondary" size="400" />
         </span>
       )}
       {preview.state === 'none' && (
-        <span data-testid="upload-card-no-preview">
+        <span className={css.Sign} data-testid="upload-card-no-preview">
           <Icon size="400" src={Icons.VideoCamera} />
         </span>
       )}

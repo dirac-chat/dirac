@@ -55,11 +55,16 @@ test('the reply comes back unless a file took it along', () => {
   });
 });
 
-test('a message goes back to where the person is after it', () => {
-  assert.equal(threadOf(entry({ draftThreadId: null })), undefined);
-  assert.equal(threadOf(entry({ draftThreadId: '$root', threadId: '$root' })), '$root');
-  // A reply into a thread opens it.
-  assert.equal(threadOf(entry({ draftThreadId: null, threadId: '$root' })), '$root');
+test('a message goes back to where it was written', () => {
+  assert.equal(threadOf(entry({ draftThreadId: null }), undefined), undefined);
+  assert.equal(threadOf(entry({ draftThreadId: null }), '$other'), undefined);
+  const inThread = entry({ draftThreadId: '$root', threadId: '$root' });
+  assert.equal(threadOf(inThread, undefined), '$root');
+  // A reply into a thread opens it, and goes back to it while it is open.
+  const intoThread = entry({ draftThreadId: null, threadId: '$root' });
+  assert.equal(threadOf(intoThread, '$root'), '$root');
+  assert.equal(threadOf(intoThread, undefined), undefined);
+  assert.equal(threadOf(intoThread, '$other'), undefined);
   // An older version did not write down where it was written.
-  assert.equal(threadOf(entry({ threadId: '$root' })), '$root');
+  assert.equal(threadOf(entry({ threadId: '$root' }), undefined), '$root');
 });

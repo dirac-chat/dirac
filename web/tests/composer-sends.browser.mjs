@@ -105,7 +105,10 @@ composerSuite((check) => {
     await composer.attach(words('a.txt'));
     // It shows that the message waits for it.
     await composer.has('a.txt');
-    assert.equal(await composer.card('a.txt').getAttribute('aria-busy'), 'true');
+    assert.equal(
+      await composer.board.getByRole('group', { name: 'a.txt' }).getAttribute('aria-busy'),
+      'true'
+    );
     await composer.send();
     await page.waitForTimeout(200);
     assert.deepEqual(await composer.went(), []);

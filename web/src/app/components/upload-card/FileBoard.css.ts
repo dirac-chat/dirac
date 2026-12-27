@@ -137,6 +137,8 @@ export const Drawn = style([
   DefaultReset,
   { display: 'block', width: '100%', height: '100%', objectFit: 'contain' },
 ]);
+/** What stands in the middle instead of a picture. */
+export const Sign = style({ display: 'flex' });
 export const Covered = style({ filter: 'blur(44px)' });
 export const PlaySign = style([
   DefaultReset,

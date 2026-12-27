@@ -118,11 +118,14 @@ export const roomIdToUploadItemsAtomFamily = atomFamily<string, TListAtom<TUploa
 );
 
 /** Files given to a place that has yet to take them in: shared, or given while it was opening. */
-export const roomIdToHandedFilesAtomFamily = atomFamily((key: string) => {
+export const roomIdToHandedFilesAtomFamily = atomFamily<string, DraftAtom<File[]>>((key) => {
   const held = atom<File[]>([]);
   return atom(
     (get) => get(held),
-    (_get, set, files: File[]) => set(held, isSignInRetired(signInOfDraft(key)) ? [] : files)
+    (get, set, update) => {
+      const files = typeof update === 'function' ? update(get(held)) : update;
+      set(held, isSignInRetired(signInOfDraft(key)) ? [] : files);
+    }
   );
 });
 

@@ -46,11 +46,17 @@ export const replyLeft = ({
 };
 
 /**
- * The thread an entry goes back to. One that was written in the room as a
- * reply into a thread has opened that, and what follows it is written there.
+ * The thread an entry goes back to, or none for the room: where it was
+ * written. A reply into a thread that was written in the room has opened that
+ * thread: as long as it is open, the entry goes back to its box.
  */
-export const threadOf = ({ threadId, draftThreadId }: MediaOutboxEntry): string | undefined =>
-  threadId ?? draftThreadId ?? undefined;
+export const threadOf = (
+  { threadId, draftThreadId }: MediaOutboxEntry,
+  openThread: string | undefined
+): string | undefined => {
+  if (threadId === openThread || draftThreadId === undefined) return threadId;
+  return draftThreadId ?? undefined;
+};
 
 type RawEvent = { type?: unknown; sender?: unknown; content?: Record<string, unknown> };
 
@@ -58,6 +64,8 @@ type RawEvent = { type?: unknown; sender?: unknown; content?: Record<string, unk
 export const useTakeBack = (
   account: string,
   roomId: string,
+  /** The thread that is open. */
+  threadRootId: string | undefined,
   signIn: string | undefined,
   onFilesBack: (key: string) => void
 ) => {
@@ -70,8 +78,9 @@ export const useTakeBack = (
   });
 
   const draftOf = useCallback(
-    (entry: MediaOutboxEntry): string => draftKey(account, roomId, threadOf(entry), signIn),
-    [account, roomId, signIn]
+    (entry: MediaOutboxEntry): string =>
+      draftKey(account, roomId, threadOf(entry, threadRootId), signIn),
+    [account, roomId, threadRootId, signIn]
   );
 
   /** Finds out whom and what a reply answers of which only the event is known. */

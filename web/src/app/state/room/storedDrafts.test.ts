@@ -115,13 +115,10 @@ test('a device without a storage keeps drafts as long as the page', () => {
     throw new Error('The storage is full');
   };
   Object.assign(globalThis, { localStorage: { ...storage, getItem: refuse, setItem: refuse } });
-  try {
-    const key = draftKey(ME, ROOM, '$full', 'full');
-    store.set(roomIdToMsgDraftAtomFamily(key), words);
-    assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), words);
-  } finally {
-    Object.assign(globalThis, { localStorage: storage });
-  }
+  const key = draftKey(ME, ROOM, '$full', 'full');
+  store.set(roomIdToMsgDraftAtomFamily(key), words);
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), words);
+  Object.assign(globalThis, { localStorage: storage });
   assert.deepEqual(drafts(), []);
 });
 

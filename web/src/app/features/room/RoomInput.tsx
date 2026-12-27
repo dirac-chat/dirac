@@ -256,7 +256,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const [reply, setReply] = useAtom(roomIdToReplyDraftAtomFamily(draftId));
     const cancelReply = useCallback(() => setReply(undefined), [setReply]);
-    const { takeBack, draftOf } = useTakeBack(account, roomId, signIn, openBoard);
+    const { takeBack, draftOf } = useTakeBack(account, roomId, threadRootId, signIn, openBoard);
 
     // --- Sending ------------------------------------------------------------------
 
