@@ -18,6 +18,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Answering a call now resets the limit of three unanswered calls in ten minutes from the same person in the same chat. Previously, a fourth call could come in silently even if you answered the first three.
 - If you signed in with alpha.6 through alpha.26, you now get the fix for unreadable encrypted messages without signing in again. The fix applies only to new messages.
 
+### Opening Dirac in a browser
+
+- If Dirac can't finish loading in your browser, it now reloads the page automatically up to five times. The wait between attempts increases from 1 to 30 seconds.
+
 ## [v2.0.0-alpha.27] - 2026-12-26
 
 ### Threads and sending messages
