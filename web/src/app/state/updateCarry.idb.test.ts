@@ -611,7 +611,12 @@ test('a shared file whose copy the app no longer has to its end is named', async
   );
   const page = await restart(await load());
   await settled();
-  assert.deepEqual(asked, ['whole bytes=899-', 'cut bytes=900-', 'none bytes=4-', 'late bytes=5-']);
+  assert.deepEqual(asked, [
+    'whole bytes=899-899',
+    'cut bytes=900-900',
+    'none bytes=4-4',
+    'late bytes=5-5',
+  ]);
   assert.deepEqual(named(store.get(handedTo(waiting))), ['whole.mp4', 'late.mp4']);
   assert.deepEqual(
     (await page.takeCarriedFiles(waiting, () => false)).map(({ file, lost }) => [file.name, lost]),

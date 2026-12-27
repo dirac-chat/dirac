@@ -56,3 +56,15 @@ export async function openHarnessBrowser(browserName = 'msedge', options = {}) {
       : chromium.launch({ channel: browserName, headless: true, ...options }))
   );
 }
+
+/**
+ * A profile on the disk that outlives its window, in the same browser: an
+ * installed one, as on GitHub's machines, is found by its channel.
+ */
+export const openProfile = (browser, profile, options, browserName) =>
+  browser.browserType().launchPersistentContext(profile, {
+    ...(isChromium(browser) && browserName && !engines[browserName]
+      ? { channel: browserName }
+      : {}),
+    ...options,
+  });

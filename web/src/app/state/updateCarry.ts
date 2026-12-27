@@ -24,7 +24,7 @@ import {
   type IEditDraft,
   type IReplyDraft,
 } from './room/roomInputDrafts';
-import { isHostFile, type HostFile } from '../../backend/hostFile';
+import { isHostFile } from '../../backend/hostFile';
 import { sharedCopyFile, type SharedCopy } from '../utils/shareTarget';
 import { anyFilesBeingRead, readingFiles } from '../utils/filesBeingRead';
 import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
@@ -269,16 +269,6 @@ const inTime = <T>(answer: Promise<T>, within = FILES_ANSWER_MS): Promise<T> => 
   ]).finally(() => clearTimeout(limit));
 };
 
-/** Whether the app still has a shared file to its end. If it does not answer, sending will tell. */
-const hasCopy = async ({ url, size }: HostFile): Promise<boolean> => {
-  if (size === 0) return true;
-  try {
-    const { status } = await inTime(fetch(url, { headers: { Range: `bytes=${size - 1}-` } }));
-    return status !== 404 && status !== 416;
-  } catch {
-    return true;
-  }
-};
 const fromStore = async ({
   shared,
   file: stored,
@@ -288,7 +278,9 @@ const fromStore = async ({
   const lost = (name: string) => ({ ...rest, file: new File([], name), lost: true });
   if (shared) {
     const file = sharedCopyFile(shared);
-    return file && ((await hasCopy(file)) ? { ...rest, file } : lost(shared.name));
+    // If the app does not answer, sending will tell.
+    const whole = !file || (await inTime(file.isWhole()).catch(() => true));
+    return whole ? file && { ...rest, file } : lost(shared.name);
   }
   if (!stored) return undefined;
   try {

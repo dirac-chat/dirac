@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { webkit } from 'playwright-core';
 import { listen } from './controls.mjs';
-import { isChromium, openHarnessBrowser } from './harnessBrowser.mjs';
+import { isChromium, openHarnessBrowser, openProfile } from './harnessBrowser.mjs';
 import { sound } from './mediaFiles.mjs';
 
 /** When the world of the main view takes place: a Wednesday afternoon. */
@@ -488,7 +488,8 @@ export async function mainViewSuite(define) {
   const base = process.env.MAIN_VIEW_TEST_URL ?? 'http://127.0.0.1:8099';
   const only = process.env.MAIN_VIEW_ONLY;
   const screenshot = process.env.MAIN_VIEW_SCREENSHOT;
-  const browser = await openHarnessBrowser(process.env.MAIN_VIEW_TEST_BROWSER ?? 'msedge');
+  const browserName = process.env.MAIN_VIEW_TEST_BROWSER ?? 'msedge';
+  const browser = await openHarnessBrowser(browserName);
   const checks = [];
   define((name, options, run) => checks.push({ name, options, run }));
   const failed = [];
@@ -534,7 +535,7 @@ export async function mainViewSuite(define) {
       const profile = files === 'over a new start' && (await mkdtemp(join(tmpdir(), 'main-view-')));
       const engine = browser.browserType();
       const open = () => {
-        if (profile) return engine.launchPersistentContext(profile, opening);
+        if (profile) return openProfile(browser, profile, opening, browserName);
         return files && engine.name() === 'webkit'
           ? webkit.launchPersistentContext('', opening)
           : browser.newContext(opening);
