@@ -12,7 +12,7 @@ import {
 } from './room/roomInputDrafts';
 import { retireSignIn } from './signIns';
 import { HostFile, isHostFile } from '../../backend/hostFile';
-import { readingFiles } from '../utils/filesBeingRead';
+import { anyFilesBeingRead, readingFiles } from '../utils/filesBeingRead';
 import { followSendsInHand } from '../utils/updateHold';
 
 type UpdateCarry = typeof import('./updateCarry');
@@ -470,6 +470,25 @@ test('a restart that did not happen can be asked for again', async (t) => {
   store.set(handedTo(waiting), []);
 });
 
+/** What is stored gets another key. */
+const underKey = (key: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const opened = indexedDB.open('dirac-update-carry', 1);
+    opened.onerror = () => reject(opened.error);
+    opened.onsuccess = () => {
+      const files = opened.result.transaction('files', 'readwrite').objectStore('files');
+      const all = files.getAll();
+      all.onsuccess = () => {
+        files.clear();
+        files.put(all.result[0], key);
+      };
+      files.transaction.oncomplete = () => {
+        opened.result.close();
+        resolve();
+      };
+    };
+  });
+
 test('a file is read whole before it is deleted from the storage', async (t) => {
   const waiting = room('dune');
   const bytes = new Uint8Array(20 * 1024 * 1024).map((_, at) => at % 251);
@@ -481,7 +500,15 @@ test('a file is read whole before it is deleted from the storage', async (t) => 
     there.push(await stored());
     return arrayBuffer.call(this);
   });
-  await update(await load());
+  await (await load()).carryOverAndReload();
+  // The question before a restart was open for long: what is stored is older than its carry.
+  const old = `${Date.now() - 6 * 60_000}-old`;
+  await underKey(old);
+  held.set(
+    'dirac.updateCarry',
+    JSON.stringify({ ...JSON.parse(held.get('dirac.updateCarry') ?? ''), files: old })
+  );
+  await nextPage();
   while (!store.get(handedTo(waiting)).length) {
     // eslint-disable-next-line no-await-in-loop
     await settled();
@@ -594,4 +621,39 @@ test('a shared file whose copy the app no longer has to its end is named', async
     ]
   );
   store.set(handedTo(waiting), []);
+});
+
+test('a place whose files are still copied waits for them, and no other', async (t) => {
+  const board = room('marsh');
+  store.set(roomIdToUploadItemsAtomFamily(board), {
+    type: 'PUT',
+    item: [staged(picture('slow.png'))],
+  });
+  await (await load()).carryOverAndReload();
+  const { arrayBuffer } = Blob.prototype;
+  let go: () => void = () => undefined;
+  const hold = new Promise<void>((resolve) => {
+    go = resolve;
+  });
+  t.mock.method(Blob.prototype, 'arrayBuffer', async function copy(this: Blob) {
+    await hold;
+    return arrayBuffer.call(this);
+  });
+  const page = await nextPage();
+  let came: { file: File }[] | undefined;
+  page
+    .takeCarriedFiles(board, () => false)
+    .then((files) => {
+      came = files;
+    });
+  assert.deepEqual(await page.takeCarriedFiles(room('heath'), () => false), []);
+  await settled();
+  assert.deepEqual([came, anyFilesBeingRead(), await stored()], [undefined, true, 1]);
+  go();
+  await settled();
+  assert.deepEqual(
+    [named((came ?? []).map(({ file }) => file)), anyFilesBeingRead()],
+    [['slow.png'], false]
+  );
+  assert.equal(await stored(), 0);
 });

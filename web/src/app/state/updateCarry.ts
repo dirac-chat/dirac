@@ -26,7 +26,7 @@ import {
 } from './room/roomInputDrafts';
 import { isHostFile, type HostFile } from '../../backend/hostFile';
 import { sharedCopyFile, type SharedCopy } from '../utils/shareTarget';
-import { anyFilesBeingRead } from '../utils/filesBeingRead';
+import { anyFilesBeingRead, readingFiles } from '../utils/filesBeingRead';
 import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
 import { callEmbedAtom } from './callEmbed';
 import { signInEndedOnDevice } from './signIns';
@@ -346,16 +346,21 @@ function collectFiles(store: Store): CarriedFile[] {
 const notEnded = ({ key }: Pick<CarriedFile, 'key'>) => !signInEndedOnDevice(signInOfDraft(key));
 
 let carriedFiles: Promise<CarriedFile[]> = Promise.resolve([]);
+/** The drafts they are for, known before they are copied out of the storage. */
+let carriedKeys: Promise<Set<string>> = Promise.resolve(new Set());
 
 /**
  * The files attached to a draft before the reload, once, for its composer to
  * attach again; left for the next composer of the draft if this one is gone.
- * Those `lost` are not to be attached, only named.
+ * Those `lost` are not to be attached, only named. For a draft with such files
+ * the answer comes once they are copied, and until then they count as files its
+ * composer still reads; for any other it comes at once.
  */
 export async function takeCarriedFiles(
   key: string,
   gone: () => boolean
 ): Promise<Pick<CarriedFile, 'file' | 'spoiler' | 'lost'>[]> {
+  if (!(await carriedKeys).has(key)) return [];
   const all = await carriedFiles;
   const mine = all.filter((file) => file.key === key);
   if (!mine.length || gone()) return [];
@@ -396,11 +401,12 @@ const dropFiles = (key: string) => {
 };
 
 /** Takes what the page before stored under `key` out of the storage. */
-const readFiles = async (key: string): Promise<CarriedFile[]> => {
+const readFiles = async (
+  key: string,
+  record: Promise<StoredFile[] | undefined>
+): Promise<CarriedFile[]> => {
   try {
-    const stored = await filesTransaction<StoredFile[] | undefined>('readonly', (store) =>
-      store.get(key)
-    );
+    const stored = await record;
     const kept: CarriedFile[] = [];
     // eslint-disable-next-line no-restricted-syntax
     for (const each of Array.isArray(stored) ? stored : []) {
@@ -416,6 +422,14 @@ const readFiles = async (key: string): Promise<CarriedFile[]> => {
     // Read or not, they do not stay behind. Not before: see `takenOut`.
     dropFiles(key);
   }
+};
+const bringFilesBack = (key: string) => {
+  const record = filesTransaction<StoredFile[] | undefined>('readonly', (store) => store.get(key));
+  carriedKeys = record.then(
+    (stored) => new Set(Array.isArray(stored) ? stored.map((each) => each.key) : []),
+    () => new Set()
+  );
+  carriedFiles = readingFiles(readFiles(key, record));
 };
 
 /** Called once before the app mounts. */
@@ -436,10 +450,10 @@ export function restoreCarriedOver() {
     carry = undefined;
   }
   const filesKey = carry?.files;
-  if (typeof filesKey === 'string' && fresh()) carriedFiles = readFiles(filesKey);
+  if (typeof filesKey === 'string' && fresh()) bringFilesBack(filesKey);
   if (typeof indexedDB !== 'undefined') {
-    // After those of this page are asked for.
-    dropStaleFiles().catch(() => undefined);
+    // Once those of this page are copied: they can be older than their carry.
+    carriedFiles.then(dropStaleFiles).catch(() => undefined);
     // Later also those no start came for: until then another tab may.
     window.setTimeout(() => dropStaleFiles().catch(() => undefined), CARRY_LIFETIME_MS + 1_000);
   }
