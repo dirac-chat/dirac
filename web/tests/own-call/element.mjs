@@ -1,7 +1,7 @@
 // Element Web's unmodified release as the other side, worked as a user works
 // it: by what its page shows.
 
-const PATIENCE = { timeout: 60_000 };
+const PATIENCE = { timeout: 60_000 * Number(process.env.SLOW ?? 1) };
 const LEAVE = /^(End call|Leave|Hang up)/;
 
 export class ElementPeer {

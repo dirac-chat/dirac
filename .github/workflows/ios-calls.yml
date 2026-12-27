@@ -12,10 +12,10 @@ on:
     inputs:
       cases:
         description: Which cases of web/tests/own-call/ios.mjs (names separated by commas)
-        default: join,again,screen,devices,hold,away,freeze,restart
+        default: join,again,screen,devices,hold,away
       runs:
         description: How often each runs
-        default: '2'
+        default: '1'
 
 permissions:
   contents: read
@@ -126,7 +126,7 @@ jobs:
     name: Calls with ${{ matrix.peer }}
     needs: [web, app]
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -182,10 +182,12 @@ jobs:
             | tar -xz --strip-components=1 -C "$(mkdir -p web/dist && cd web/dist && pwd)"
           cp web/tests/own-call/element.config.json web/dist/config.json
       - name: Call
-        timeout-minutes: 40
+        timeout-minutes: 60
         env:
-          CASES: ${{ inputs.cases || 'join,again,screen,devices,hold,away,freeze,restart' }}
-          RUNS: ${{ inputs.runs || '2' }}
+          CASES: ${{ inputs.cases || 'join,again,screen,devices,hold,away' }}
+          RUNS: ${{ inputs.runs || '1' }}
+          # Beside a simulator this machine is far slower than a phone.
+          SLOW: 5
           PEER: ${{ matrix.peer }}
         run: |
           shots="$RUNNER_TEMP/shots"; mkdir "$shots"

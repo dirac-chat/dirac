@@ -3,7 +3,7 @@
 // Element Web (PEER=element), at PEER_URL. Run by itself, this file checks the
 // test's own measure without a phone: two of them, who must decode each other.
 // MEDIA_HOSTS names the media server's address where that is another machine's, SIGNAL_LEVEL how
-// loud the browsers' tones are (0.24 of 1 without it).
+// loud the browsers' tones are (0.24 of 1 without it), SLOW how many times longer they may take.
 
 import { fileURLToPath } from 'node:url';
 import { ownHosts } from '../support/ownHosts.mjs';
@@ -17,7 +17,7 @@ import { SIGNALS, testSignals } from './signals.mjs';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const peerKind = process.env.PEER ?? 'dirac';
 const peerUrl = process.env.PEER_URL ?? 'http://127.0.0.1:8096';
-const PATIENCE = { timeout: 60_000 };
+const PATIENCE = { timeout: 60_000 * Number(process.env.SLOW ?? 1) };
 ownHosts.push(...(process.env.MEDIA_HOSTS ?? '').split(',').filter(Boolean));
 
 /** Runs in the page: keeps its connections, for what they say of the pictures that come in. */

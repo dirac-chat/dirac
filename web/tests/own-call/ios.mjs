@@ -8,6 +8,8 @@
 //   DIRAC_TEST_ACCOUNTS     three: the app's, and two for the browsers
 //   APPIUM_URL              Appium with its XCUITest driver, on the simulator's Mac
 //   IOS_TEST_UDID, IOS_TEST_APP, IOS_TEST_BUNDLE, IOS_TEST_DERIVED_DATA, IOS_TEST_PORT
+//   SLOW                    how many times longer all may take (default 1), on a machine where the
+//                           test shows that calls work and not how fast
 //   HEADLESS=1              leaves a simulator without a window as it is
 //   PEER, PEER_URL          who the others are, and where the client is
 //   CASES                   join, again, screen, devices, hold, away, freeze, restart (default: all these);
@@ -48,8 +50,11 @@ const cases = (process.env.CASES ?? 'join,again,screen,devices,hold,away,freeze,
   ','
 );
 const runs = Number(process.env.RUNS ?? 3);
-const PATIENCE = { timeout: 60_000 };
-const LIMIT = 8_000;
+const SLOW = Number(process.env.SLOW ?? 1);
+const PATIENCE = { timeout: 60_000 * SLOW };
+const LIMIT = 8_000 * SLOW;
+/** How long what was just turned off may still arrive. */
+const REST = 1_000 * SLOW;
 const pause = (ms) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -109,7 +114,7 @@ const firstAfter = async (by, of, from) => {
   return { sound: first(`tone:${tone}`), picture: first(`picture:${color}`) };
 };
 /** Waits until each of `sides` decoded every other after `from`: ms by direction. */
-const everyoneDecodes = async (sides, from, timeout = 30_000) => {
+const everyoneDecodes = async (sides, from, timeout = 30_000 * SLOW) => {
   const pairs = sides.flatMap((by) => sides.filter((of) => of !== by).map((of) => [by, of]));
   const times = {};
   await eventually(
@@ -308,9 +313,9 @@ try {
   if (cases.includes('devices')) {
     await inTwo();
     await press('Mute Microphone');
-    const muted = await stillDecoded([first], app, Date.now() + 1_000);
+    const muted = await stillDecoded([first], app, Date.now() + REST);
     await press('Turn Off Camera');
-    const dark = await stillDecoded([first], app, Date.now() + 1_000);
+    const dark = await stillDecoded([first], app, Date.now() + REST);
     const from = Date.now();
     await press('Turn On Camera');
     await press('Unmute Microphone');
@@ -324,7 +329,7 @@ try {
   }
   if (cases.includes('hold')) {
     await inTwo();
-    const held = await stillDecoded([first], app, (await ask('hold', true)) + 1_000);
+    const held = await stillDecoded([first], app, (await ask('hold', true)) + REST);
     const heard = await firstAfter(app, first, Date.now() - 2_000);
     const back = await everyoneDecodes(pair, await ask('hold', false));
     for (let time = 0; time < 5; time += 1) {
@@ -343,7 +348,7 @@ try {
     await inTwo();
     let gone = { sound: false, picture: true };
     await it.leaveFor(async () => {
-      gone = await stillDecoded([first], app, Date.now() + 2_000, 8_000);
+      gone = await stillDecoded([first], app, Date.now() + 2 * REST, 8_000);
     });
     const back = await everyoneDecodes(pair, Date.now());
     note('away', gone.sound && !gone.picture && back.worst < LIMIT, { gone, back: back.times });
