@@ -245,8 +245,6 @@ function collectFiles(store: Store): CarriedFile[] {
 const notEnded = ({ key }: CarriedFile) => !signInEndedOnDevice(signInOfDraft(key));
 
 let carriedFiles: Promise<CarriedFile[]> = Promise.resolve([]);
-/** Those of them no composer has taken yet: a further update carries them again. */
-let filesLeft: CarriedFile[] = [];
 
 /**
  * The files attached to a draft before the reload, once, for its composer to
@@ -259,8 +257,7 @@ export async function takeCarriedFiles(
   const all = await carriedFiles;
   const mine = all.filter((file) => file.key === key);
   if (!mine.length || gone()) return [];
-  filesLeft = all.filter((file) => file.key !== key);
-  carriedFiles = Promise.resolve(filesLeft);
+  carriedFiles = Promise.resolve(all.filter((file) => file.key !== key));
   return mine.map(({ file, spoiler }) => ({ file, spoiler }));
 }
 
@@ -320,8 +317,7 @@ export function restoreCarriedOver() {
   })
     .then((files) => {
       const kept = Array.isArray(files) ? files.filter(notEnded) : [];
-      filesLeft = giveHandedBack(getDefaultStore(), kept);
-      return filesLeft;
+      return giveHandedBack(getDefaultStore(), kept);
     })
     .catch(() => []);
 }
@@ -389,19 +385,20 @@ export async function carryOverAndReload(restart = false) {
   setStage('reloading');
   await (restart ? waitForSendsAMoment() : waitForSends());
   const store = getDefaultStore();
-  const carry = collectCarry(store);
+  let filesKey: string | undefined;
   try {
-    // Those of the update before may still be on their way back.
-    await inTime(carriedFiles);
-    const files = [...filesLeft, ...collectFiles(store)].filter(notEnded);
+    // Of the update before, those whose room was not opened since. They may
+    // still be on their way back.
+    const left = await inTime(carriedFiles);
+    const files = [...left, ...collectFiles(store)].filter(notEnded);
     if (files.length) {
-      const filesKey = `${carry.at}-${Math.random().toString(36).slice(2)}`;
+      const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       await filesTransaction(
         'readwrite',
-        (db) => db.put(files, filesKey),
+        (db) => db.put(files, key),
         () => inTime(openFiles())
       );
-      carry.files = filesKey;
+      filesKey = key;
     }
   } catch {
     // Without IndexedDB the files cannot be kept; the composer says so
@@ -412,6 +409,8 @@ export async function carryOverAndReload(restart = false) {
       return;
     }
   }
+  // Last, with what was written during the waits.
+  const carry: Carry = { ...collectCarry(store), files: filesKey };
   try {
     window.sessionStorage.setItem(CARRY_KEY, JSON.stringify(carry));
   } catch {

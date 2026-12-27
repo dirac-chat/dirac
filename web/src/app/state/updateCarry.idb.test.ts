@@ -2,9 +2,11 @@ import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { getDefaultStore } from 'jotai';
+import type { Descendant } from 'slate';
 import {
   draftKey,
   roomIdToHandedFilesAtomFamily,
+  roomIdToMsgDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
   type TUploadItem,
 } from './room/roomInputDrafts';
@@ -23,6 +25,7 @@ Object.defineProperty(globalThis, 'window', {
       setItem: (key: string, value: string) => held.set(key, value),
       removeItem: (key: string) => held.delete(key),
     },
+    localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
     location: {
       reload: () => {
         reloads += 1;
@@ -118,7 +121,10 @@ test('files on the board of a room that was not opened since wait through a seco
     type: 'PUT',
     item: [staged(picture('map.png')), staged(picture('secret.png'), true)],
   });
-  const page = await update(await update(await load()));
+  let page = await update(await load());
+  // Its composer asks for them just as the next update begins.
+  page.takeCarriedFiles(away, () => false);
+  page = await update(page);
   const board = await page.takeCarriedFiles(away, () => false);
   assert.deepEqual(
     board.map(({ file, spoiler }) => [file.name, spoiler]),
@@ -168,26 +174,38 @@ test('a storage that never opens does not hold the update', async (t) => {
     return false;
   };
   const reloadsBefore = reloads;
-  let over = false;
-  const reload = page.carryOverAndReload().then(() => {
-    over = true;
-  });
-  for (let second = 0; second < 10 && !over; second += 1) {
-    // What the update does between its waits.
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => {
-      setImmediate(resolve);
+  const go = async () => {
+    let over = false;
+    const reload = page.carryOverAndReload().then(() => {
+      over = true;
     });
-    t.mock.timers.tick(1_000);
-  }
-  await new Promise((resolve) => {
-    setImmediate(resolve);
-  });
-  assert.equal(over, true);
-  await reload;
+    for (let second = 0; second < 10 && !over; second += 1) {
+      t.mock.timers.tick(1_000);
+      // What the update does between its waits.
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    assert.equal(over, true);
+    await reload;
+  };
+  await go();
   // The user is asked, and may keep the page with its files.
   assert.equal(asked, 1);
   assert.equal(reloads, reloadsBefore);
   assert.equal(page.reloadStage(), false);
   assert.deepEqual(named(store.get(handedTo(waiting))), ['kept.png']);
+
+  // Or goes on without them, with the words written during the wait.
+  const words = [{ children: [{ text: 'written meanwhile' }] }] as Descendant[];
+  confirm = () => {
+    store.set(roomIdToMsgDraftAtomFamily(waiting), words);
+    return true;
+  };
+  await go();
+  assert.equal(reloads, reloadsBefore + 1);
+  assert.deepEqual(JSON.parse(held.get('dirac.updateCarry') ?? '').drafts, [
+    { key: waiting, text: words },
+  ]);
 });
