@@ -18,11 +18,13 @@ import {
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
+  signInOfDraft,
   type IEditDraft,
   type IReplyDraft,
 } from './room/roomInputDrafts';
 import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
 import { callEmbedAtom } from './callEmbed';
+import { signInEndedOnDevice } from './signIns';
 import { mobileNavOpenAtom } from './mobileNav';
 
 const CARRY_KEY = 'dirac.updateCarry';
@@ -191,11 +193,24 @@ const openFiles = (): Promise<IDBDatabase> =>
     request.onerror = () => reject(request.error);
   });
 
+/** How long a reload waits for a storage that does not answer. */
+const FILES_ANSWER_MS = 5_000;
+const inTime = <T>(answer: Promise<T>): Promise<T> => {
+  let limit: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    answer,
+    new Promise<never>((_, reject) => {
+      limit = setTimeout(() => reject(new Error('the storage does not answer')), FILES_ANSWER_MS);
+    }),
+  ]).finally(() => clearTimeout(limit));
+};
+
 const filesTransaction = async <T>(
   mode: IDBTransactionMode,
-  run: (store: IDBObjectStore) => IDBRequest<T>
+  run: (store: IDBObjectStore) => IDBRequest<T>,
+  open = openFiles
 ): Promise<T> => {
-  const db = await openFiles();
+  const db = await open();
   try {
     return await new Promise<T>((resolve, reject) => {
       const transaction = db.transaction(FILES_STORE, mode);
@@ -226,7 +241,12 @@ function collectFiles(store: Store): CarriedFile[] {
   return files;
 }
 
+/** Nothing is kept of a sign-in that ended. */
+const notEnded = ({ key }: CarriedFile) => !signInEndedOnDevice(signInOfDraft(key));
+
 let carriedFiles: Promise<CarriedFile[]> = Promise.resolve([]);
+/** Those of them no composer has taken yet: a further update carries them again. */
+let filesLeft: CarriedFile[] = [];
 
 /**
  * The files attached to a draft before the reload, once, for its composer to
@@ -239,7 +259,8 @@ export async function takeCarriedFiles(
   const all = await carriedFiles;
   const mine = all.filter((file) => file.key === key);
   if (!mine.length || gone()) return [];
-  carriedFiles = Promise.resolve(all.filter((file) => file.key !== key));
+  filesLeft = all.filter((file) => file.key !== key);
+  carriedFiles = Promise.resolve(filesLeft);
   return mine.map(({ file, spoiler }) => ({ file, spoiler }));
 }
 
@@ -297,7 +318,11 @@ export function restoreCarriedOver() {
     request.onsuccess = () => store.delete(filesKey);
     return request;
   })
-    .then((files) => (Array.isArray(files) ? giveHandedBack(getDefaultStore(), files) : []))
+    .then((files) => {
+      const kept = Array.isArray(files) ? files.filter(notEnded) : [];
+      filesLeft = giveHandedBack(getDefaultStore(), kept);
+      return filesLeft;
+    })
     .catch(() => []);
 }
 
@@ -364,23 +389,27 @@ export async function carryOverAndReload(restart = false) {
   setStage('reloading');
   await (restart ? waitForSendsAMoment() : waitForSends());
   const store = getDefaultStore();
-  // Of the update before, those whose room was not opened since.
-  const left = await carriedFiles;
   const carry = collectCarry(store);
-  const files = [...left, ...collectFiles(store)];
-  if (files.length) {
-    try {
+  try {
+    // Those of the update before may still be on their way back.
+    await inTime(carriedFiles);
+    const files = [...filesLeft, ...collectFiles(store)].filter(notEnded);
+    if (files.length) {
       const filesKey = `${carry.at}-${Math.random().toString(36).slice(2)}`;
-      await filesTransaction('readwrite', (db) => db.put(files, filesKey));
+      await filesTransaction(
+        'readwrite',
+        (db) => db.put(files, filesKey),
+        () => inTime(openFiles())
+      );
       carry.files = filesKey;
-    } catch {
-      // Without IndexedDB the files cannot be kept; the composer says so
-      // nowhere after a reload, so the user is asked first.
-      // eslint-disable-next-line no-alert
-      if (!window.confirm('The attached files cannot be kept across the update. Reload anyway?')) {
-        setStage(false);
-        return;
-      }
+    }
+  } catch {
+    // Without IndexedDB the files cannot be kept; the composer says so
+    // nowhere after a reload, so the user is asked first.
+    // eslint-disable-next-line no-alert
+    if (!window.confirm('The attached files cannot be kept across the update. Reload anyway?')) {
+      setStage(false);
+      return;
     }
   }
   try {

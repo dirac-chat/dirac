@@ -8,11 +8,13 @@ import {
   roomIdToUploadItemsAtomFamily,
   type TUploadItem,
 } from './room/roomInputDrafts';
+import { retireSignIn } from './signIns';
 
 type UpdateCarry = typeof import('./updateCarry');
 
 const held = new Map<string, string>();
 let reloads = 0;
+let confirm = (): boolean => assert.fail('the files can be kept');
 Object.defineProperty(globalThis, 'window', {
   configurable: true,
   value: {
@@ -26,7 +28,7 @@ Object.defineProperty(globalThis, 'window', {
         reloads += 1;
       },
     },
-    confirm: () => assert.fail('the files can be kept'),
+    confirm: () => confirm(),
   },
 });
 
@@ -38,7 +40,8 @@ const load = async (): Promise<UpdateCarry> => {
 };
 
 const account = '@avery:example.org';
-const room = (name: string) => draftKey(account, `!${name}:example.org`, undefined, 'sign-in-1');
+const room = (name: string, signIn = 'sign-in-1') =>
+  draftKey(account, `!${name}:example.org`, undefined, signIn);
 const picture = (name: string) => new File([name], name, { type: 'image/png' });
 const named = (files: { name: string }[]) => files.map(({ name }) => name);
 const store = getDefaultStore();
@@ -52,7 +55,10 @@ const staged = (file: File, spoiler = false) =>
   } as TUploadItem);
 
 /** The page goes, with all it has in memory, and the next one starts. */
-const update = async (carry: UpdateCarry): Promise<UpdateCarry> => {
+const update = async (
+  carry: UpdateCarry,
+  meanwhile: () => void = () => undefined
+): Promise<UpdateCarry> => {
   const before = reloads;
   await carry.carryOverAndReload();
   assert.equal(reloads, before + 1);
@@ -63,6 +69,7 @@ const update = async (carry: UpdateCarry): Promise<UpdateCarry> => {
     const item = store.get(roomIdToUploadItemsAtomFamily(key));
     store.set(roomIdToUploadItemsAtomFamily(key), { type: 'DELETE', item });
   });
+  meanwhile();
   const next = await load();
   next.restoreCarriedOver();
   return next;
@@ -120,4 +127,67 @@ test('files on the board of a room that was not opened since wait through a seco
       ['secret.png', true],
     ]
   );
+});
+
+test('files of a sign-in that ended are not kept', async () => {
+  const before = room('garden', 'sign-in-2');
+  const during = room('garden', 'sign-in-3');
+  const board = room('harbor', 'sign-in-2');
+  store.set(handedTo(during), [picture('during.png')]);
+  store.set(roomIdToUploadItemsAtomFamily(board), {
+    type: 'PUT',
+    item: [staged(picture('board.png'))],
+  });
+  let page = await update(await load());
+  await settled();
+  // Signed out before the next update, with a room that was not opened since.
+  retireSignIn('sign-in-2');
+  store.set(handedTo(before), [picture('before.png')]);
+  // The other one while the page loads.
+  page = await update(page, () => retireSignIn('sign-in-3'));
+  await settled();
+  assert.deepEqual(store.get(handedTo(before)), []);
+  assert.deepEqual(store.get(handedTo(during)), []);
+  assert.deepEqual(await page.takeCarriedFiles(board, () => false), []);
+});
+
+test('a storage that never opens does not hold the update', async (t) => {
+  const waiting = room('meadow');
+  store.set(handedTo(waiting), [picture('kept.png')]);
+  const page = await load();
+  let asked = 0;
+  const before = confirm;
+  t.mock.method(indexedDB, 'open', () => ({}));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => {
+    confirm = before;
+    store.set(handedTo(waiting), []);
+  });
+  confirm = () => {
+    asked += 1;
+    return false;
+  };
+  const reloadsBefore = reloads;
+  let over = false;
+  const reload = page.carryOverAndReload().then(() => {
+    over = true;
+  });
+  for (let second = 0; second < 10 && !over; second += 1) {
+    // What the update does between its waits.
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    t.mock.timers.tick(1_000);
+  }
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  assert.equal(over, true);
+  await reload;
+  // The user is asked, and may keep the page with its files.
+  assert.equal(asked, 1);
+  assert.equal(reloads, reloadsBefore);
+  assert.equal(page.reloadStage(), false);
+  assert.deepEqual(named(store.get(handedTo(waiting))), ['kept.png']);
 });
