@@ -44,7 +44,14 @@ const SENDS_NOTICE_MS = 1_000;
 /** A message being edited, with the draft key of its view. */
 export type CarriedEdit = { key: string; edit: IEditDraft };
 /** The message at the top of a room's timeline scrolled away from the newest, and how far down it was. */
-export type CarriedPosition = { account: string; roomId: string; eventId: string; top: number };
+export type CarriedPosition = {
+  account: string;
+  roomId: string;
+  eventId: string;
+  top: number;
+  /** How far down in it its words began, below its sender's name or not. Older carries do not say. */
+  words?: number;
+};
 /** Part of what a mounted view adds to the carry. */
 export type CarryPart =
   | { draft: { key: string; text: Descendant[] } }
@@ -172,14 +179,14 @@ export function takeCarriedPosition(
   account: string,
   roomId: string,
   eventId: string
-): number | undefined {
+): CarriedPosition | undefined {
   const index = carriedPositions.findIndex(
     (position) =>
       position.account === account && position.roomId === roomId && position.eventId === eventId
   );
   if (index < 0) return undefined;
   const [position] = carriedPositions.splice(index, 1);
-  return fresh() && typeof position.top === 'number' ? position.top : undefined;
+  return fresh() && typeof position.top === 'number' ? position : undefined;
 }
 
 /** `handed`: given to a draft whose composer had not taken it in yet (a share). */

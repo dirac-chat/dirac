@@ -18,7 +18,11 @@ if (!homeserver || !account) throw new Error('This suite needs a homeserver and 
 
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'chromium';
 const browser = await launchBackendBrowser(browserName);
-const proxy = await faultProxy(homeserver);
+// It refuses what a link leads to, after a while: no preview stays below one.
+const previews = await faultProxy(homeserver, {
+  faults: { delayMs: [2_000, 2_000], forbiddenShare: 1, paths: '/preview_url$' },
+});
+const proxy = await faultProxy(previews.url);
 const patience = { timeout: 45_000 };
 /** How long the homeserver takes to say what is around a message. */
 const SLOW_MS = 12_000;
@@ -30,6 +34,8 @@ const NEAR = 4;
 const MESSAGES = 160;
 /** One message much taller than the view. */
 const TALL = 90;
+/** One with a link, below which a preview is looked for. */
+const LINK = 55;
 try {
   const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   await context.route('**/config.json', (route) =>
@@ -48,6 +54,7 @@ try {
   const sent = [];
   for (let n = 0; n < MESSAGES; n += 1) {
     const lines = Array.from({ length: n === TALL ? 60 : 0 }, (_, line) => `Line ${line}`);
+    if (n === LINK) lines.push('https://page.example/archive');
     sent.push(await outside.send(room, [`Page ${n} of the archive`, ...lines].join('\n')));
   }
 
@@ -83,13 +90,14 @@ try {
     await entry.waitFor(patience);
   };
   /**
-   * Watches in every frame that the message is there, and where: by its lower
-   * edge, as its words are, or by its upper one. Alone it has its sender's name
-   * above the words, which the message before it takes over.
+   * Watches in every frame that the message is there, and where: its words, or
+   * its upper edge. Alone it has its sender's name above the words, which the
+   * message before it takes over. It looks last before the frame is painted,
+   * after the page has put a row that changed its height back in place.
    */
-  const watch = (n, edge = 'bottom') =>
+  const watch = (n, part = 'words') =>
     page.evaluate(
-      ([text, side]) => {
+      ([text, watched]) => {
         const view = /** @type {any} */ (window);
         view.diracSeen = { gone: 0, places: [] };
         const look = () => {
@@ -97,12 +105,23 @@ try {
             each.textContent.includes(text)
           );
           if (!shown) view.diracSeen.gone += 1;
-          else view.diracSeen.places.push(Math.round(shown.getBoundingClientRect()[side]));
-          view.diracWatch = requestAnimationFrame(look);
+          else {
+            const place = watched === 'top' ? shown : shown.querySelector('[data-message-text]');
+            view.diracSeen.places.push(Math.round(place.getBoundingClientRect().top));
+          }
         };
-        look();
+        const next = () => {
+          // Those who watch for sizes are told in the order they began to.
+          const sizes = new ResizeObserver(() => {
+            sizes.disconnect();
+            look();
+          });
+          sizes.observe(document.documentElement);
+          view.diracWatch = requestAnimationFrame(next);
+        };
+        next();
       },
-      [`Page ${n} of the archive`, edge]
+      [`Page ${n} of the archive`, part]
     );
   const seen = () =>
     page.evaluate(() => {
@@ -142,6 +161,18 @@ try {
     'every message once, in order'
   );
   console.log('The others come in around it, each once, and it stays where it can be read.');
+  /** What an update's reload notes of two of them, as they are among the others. */
+  const among = await page.evaluate(
+    (ids) =>
+      Object.fromEntries(
+        ids.map(([n, id]) => {
+          const shown = document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+          const words = shown.querySelector('[data-message-text]').getBoundingClientRect().top;
+          return [n, words - shown.closest('[data-item-id]').getBoundingClientRect().top];
+        })
+      ),
+    [50, LINK, TALL].map((n) => [n, sent[n]])
+  );
 
   // No answer: the message stays, and what is around it is asked for again.
   await reload();
@@ -157,8 +188,11 @@ try {
   assert.equal((await seen()).gone, 0, 'and once the homeserver answers');
   console.log('Without an answer it stays, and the rest comes once the homeserver is back.');
 
-  /** Reloads as an update does, with the message that was being read and how far down it was. */
-  const reloadReading = async (n, top) => {
+  /**
+   * Reloads as an update does, with the message that was being read and how far
+   * down it was. `words`: how far down in it they began, which older ones did not say.
+   */
+  const reloadReading = async (n, top, words) => {
     await reload();
     proxy.faults = { delayMs: [SLOW_MS, SLOW_MS], paths: CONTEXT };
     await page.evaluate(
@@ -171,7 +205,7 @@ try {
       },
       {
         hash: `#/home/${encodeURIComponent(room)}`,
-        position: { account: outside.userId, roomId: room, eventId: sent[n], top },
+        position: { account: outside.userId, roomId: room, eventId: sent[n], top, words },
       }
     );
     await page.reload();
@@ -203,7 +237,25 @@ try {
   assert.ok(Math.abs(back - PLACE) <= NEAR, `it is where it was being read: at ${back}`);
   console.log('After an update the message being read is in its place at once, and stays there.');
 
-  await reloadReading(TALL, PLACE);
+  // Its words are held from the start where the page says where they began,
+  // whatever of it is still to load, or goes, below them. Not in WebKit: as the
+  // row of a message that is alone gets shorter, it moves the view by itself,
+  // which the timeline takes for the user's scrolling, noted or not.
+  for (const n of browserName === 'webkit' ? [50] : [50, LINK]) {
+    await reloadReading(n, PLACE, among[n]);
+    const name = (await topOf(n)) - PLACE;
+    assert.ok(name < -10, `alone its sender's name is above the place of ${n}: by ${name}`);
+    await watch(n);
+    await othersCame(n);
+    const held = await seen();
+    assert.equal(held.gone, 0, `${n}, whose words are held, stays in every frame`);
+    assert.ok(held.moved <= NEAR, `the words of ${n} stand still: moved by ${held.moved}`);
+    const same = await topOf(n);
+    assert.ok(Math.abs(same - PLACE) <= NEAR, `${n} is where it was being read: at ${same}`);
+  }
+  console.log('Its words stand still, too, when the message before it takes its name over.');
+
+  await reloadReading(TALL, PLACE, among[TALL]);
   await page.getByTestId('timeline').hover();
   await page.mouse.wheel(0, 200);
   await page.waitForTimeout(1_000);
@@ -224,4 +276,5 @@ try {
 } finally {
   await browser.close();
   await proxy.close?.();
+  await previews.close?.();
 }

@@ -103,6 +103,6 @@ test('an update reload keeps an edit for its view and the reading position for i
 
   assert.equal(carriedPositionIn('@blake:example.org', room), undefined);
   assert.equal(carriedPositionIn(account, room), '$older');
-  assert.equal(takeCarriedPosition(account, room, '$older'), 120);
+  assert.equal(takeCarriedPosition(account, room, '$older')?.top, 120);
   assert.equal(carriedPositionIn(account, room), undefined);
 });
