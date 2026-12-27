@@ -4,9 +4,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
 - On desktop and Android, choosing "Restart" when Dirac is waiting for a reply now keeps unsent attachments, including files shared from another app. Dirac asks before restarting if it can’t keep the files or a message is still sending.
 - After an update, the text you were reading no longer jumps up a line when the sender’s name moves to an earlier message.
 - In Safari and the Mac and Linux apps, an older message no longer slides down if its link preview fails to load.
+- When you're the only person in a room, the member list now says "1 Member".
+- When chat is open beside a call, the Members button no longer looks selected. Press it to replace the chat with the member list.
 
 ## [v2.0.0-alpha.29] - 2026-12-27
 
