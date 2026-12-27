@@ -1,25 +1,34 @@
 import { pageStorageStandsIn } from './backend/pageStorage';
 
-/** Set while a reload for a module that did not load is under way. */
+/** How often in a row the page was loaded again for a module that did not load. */
 const RELOADED = 'dirac_boot_reloaded';
 
 /**
- * Whether the page may load again because its app did not: once, and never
- * where the browser keeps nothing for it, as nothing would then tell the next
- * load that it is the second.
+ * How long each further load of the page waits. The first is at once: the
+ * module may have been replaced. Where the network went, as from Wi-Fi to a VPN,
+ * it is often back within seconds; a page left empty would not come back.
  */
-export const mayReloadOnce = (): boolean => {
-  if (pageStorageStandsIn('sessionStorage')) return false;
+const PAUSES_MS = [0, 1_000, 3_000, 10_000, 30_000];
+
+/**
+ * In how many milliseconds the page may load again because its app did not, or
+ * undefined when it may not: after a few times, and never where the browser
+ * keeps nothing for it, as nothing would then tell the next load how many
+ * there were.
+ */
+export const nextReload = (): number | undefined => {
+  if (pageStorageStandsIn('sessionStorage')) return undefined;
   try {
-    if (window.sessionStorage.getItem(RELOADED) === '1') return false;
-    window.sessionStorage.setItem(RELOADED, '1');
-    return true;
+    const times = Number(window.sessionStorage.getItem(RELOADED));
+    const pause = PAUSES_MS[times];
+    if (pause !== undefined) window.sessionStorage.setItem(RELOADED, String(times + 1));
+    return pause;
   } catch {
-    return false;
+    return undefined;
   }
 };
 
-/** The app loaded: a later failure may reload the page again. */
+/** The app loaded: a later failure starts from the first pause. */
 export const appLoaded = (): void => {
   try {
     window.sessionStorage.removeItem(RELOADED);

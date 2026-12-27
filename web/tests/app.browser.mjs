@@ -260,6 +260,10 @@ const run = async (context, page) => {
   await page.getByTestId('timeline').getByText('anyone here?').waitFor(PATIENCE);
   await page.evaluate(() => localStorage.setItem('last_active_path', '/home/'));
   const second = await context.newPage();
+  second.on('pageerror', (error) => errors.push(error.message));
+  second.on('console', (message) =>
+    consoleLines.push(`second ${message.type()}: ${message.text()}`)
+  );
   await second.goto(`${base}/`);
   await second.waitForURL(`${base}/#/home/${loungePath}`, PATIENCE);
   await second.getByTestId('timeline').getByText('anyone here?').waitFor(PATIENCE);
