@@ -200,6 +200,85 @@ composerSuite((check) => {
   );
 
   check(
+    'words go at once in another room though the storage does not give files back',
+    { ...inHarbor, files: true },
+    async (composer, view) => {
+      await composer.open('Harbor Plans');
+      await composer.attach(words('harbor.txt'));
+      await composer.has('harbor.txt');
+      await composer.write('For the harbor');
+      await view.page.addInitScript(() => {
+        const { open } = IDBFactory.prototype;
+        IDBFactory.prototype.open = function silent(name, ...rest) {
+          return name === 'dirac-update-carry'
+            ? /** @type {any} */ (new EventTarget())
+            : Reflect.apply(open, this, [name, ...rest]);
+        };
+      });
+      await view.page.evaluate(() => {
+        /** @type {any} */ (window).beforeRestart = true;
+        window.takeUpdate();
+      });
+      await restarted(view);
+      await composer.holds('For the harbor');
+      await composer.send();
+      await composer.open('Attic');
+      await composer.write('For the attic');
+      await composer.send();
+      await composer.sent([ATTIC, 'For the attic']);
+      // The words for the harbor wait there, and its file is named.
+      await composer.open('Harbor Plans');
+      await view.page.getByText('Dirac couldn’t read them. harbor.txt').waitFor();
+      await composer.holds('For the harbor');
+      await composer.sent([ATTIC, 'For the attic']);
+    }
+  );
+
+  for (const whole of [true, false]) {
+    check(
+      `words sent while their file still comes back ${whole ? 'go with it' : 'wait if it is lost'}`,
+      { ...inHarbor, files: true },
+      async (composer, view) => {
+        await composer.open('Harbor Plans');
+        await composer.attach(words('harbor.txt'));
+        await composer.has('harbor.txt');
+        await composer.write('For the harbor');
+        // In the next page a file takes as long to copy as this suite wants.
+        await view.page.addInitScript((good) => {
+          const { arrayBuffer } = Blob.prototype;
+          const go = new Promise((resolve) => {
+            window.addEventListener('let-copy', resolve, { once: true });
+          });
+          Blob.prototype.arrayBuffer = async function read() {
+            await go;
+            if (!good) throw new DOMException('gone', 'NotFoundError');
+            return arrayBuffer.call(this);
+          };
+        }, whole);
+        await view.page.evaluate(() => {
+          /** @type {any} */ (window).beforeRestart = true;
+          window.takeUpdate();
+        });
+        await restarted(view);
+        await composer.holds('For the harbor');
+        await composer.send();
+        await view.page.waitForTimeout(500);
+        assert.deepEqual(await composer.went(), []);
+        await view.page.evaluate(() => window.dispatchEvent(new Event('let-copy')));
+        if (whole) {
+          await composer.sent([HARBOR, 'harbor.txt']);
+          assert.equal((await composer.file(0)).content.body, 'For the harbor');
+          await composer.holds('');
+          return;
+        }
+        await view.page.getByText('Dirac couldn’t read them. harbor.txt').waitFor();
+        await composer.holds('For the harbor');
+        assert.deepEqual(await composer.went(), []);
+      }
+    );
+  }
+
+  check(
     'after a restart of the browser itself every byte of the files is there',
     { ...inHarbor, files: 'over a new start' },
     (composer, view) =>

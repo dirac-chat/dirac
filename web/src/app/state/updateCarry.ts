@@ -26,7 +26,7 @@ import {
 } from './room/roomInputDrafts';
 import { isHostFile, type HostFile } from '../../backend/hostFile';
 import { sharedCopyFile, type SharedCopy } from '../utils/shareTarget';
-import { anyFilesBeingRead } from '../utils/filesBeingRead';
+import { anyFilesBeingRead, readingFiles } from '../utils/filesBeingRead';
 import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
 import { callEmbedAtom } from './callEmbed';
 import { signInEndedOnDevice } from './signIns';
@@ -70,6 +70,8 @@ export type Carry = {
   positions?: CarriedPosition[];
   /** Where in IndexedDB the files of this carry went: its time, and a tab's own part. */
   files?: string;
+  /** Whose they are and their names, known before the storage answers. Older carries do not say. */
+  filesOf?: { key: string; name: string }[];
   /** Whether a phone showed its list over the open room. */
   navOpen?: boolean;
 };
@@ -255,12 +257,14 @@ const takenOut = async (file: File): Promise<File> => {
 };
 /** How long a reload waits for a storage or a file that does not answer. */
 const FILES_ANSWER_MS = 5_000;
-const inTime = <T>(answer: Promise<T>): Promise<T> => {
+/** How long a start waits for it, busy as it is: what is not there then is lost. */
+const FILES_BACK_MS = 15_000;
+const inTime = <T>(answer: Promise<T>, within = FILES_ANSWER_MS): Promise<T> => {
   let limit: ReturnType<typeof setTimeout>;
   return Promise.race([
     answer,
     new Promise<never>((_, reject) => {
-      limit = setTimeout(() => reject(new Error('no answer')), FILES_ANSWER_MS);
+      limit = setTimeout(() => reject(new Error('no answer')), within);
     }),
   ]).finally(() => clearTimeout(limit));
 };
@@ -346,11 +350,20 @@ function collectFiles(store: Store): CarriedFile[] {
 const notEnded = ({ key }: Pick<CarriedFile, 'key'>) => !signInEndedOnDevice(signInOfDraft(key));
 
 let carriedFiles: Promise<CarriedFile[]> = Promise.resolve([]);
+/** The drafts they are for, until their composers have them. */
+const carriedFor = new Set<string>();
+
+/**
+ * Whether files attached to this draft before the reload are still to come to
+ * its composer (`takeCarriedFiles`): until then they count as files it reads.
+ */
+export const filesComeBack = (key: string): boolean => carriedFor.has(key);
 
 /**
  * The files attached to a draft before the reload, once, for its composer to
  * attach again; left for the next composer of the draft if this one is gone.
- * Those `lost` are not to be attached, only named.
+ * Those `lost` are not to be attached, only named. It answers once all are
+ * copied out of the storage.
  */
 export async function takeCarriedFiles(
   key: string,
@@ -358,7 +371,9 @@ export async function takeCarriedFiles(
 ): Promise<Pick<CarriedFile, 'file' | 'spoiler' | 'lost'>[]> {
   const all = await carriedFiles;
   const mine = all.filter((file) => file.key === key);
-  if (!mine.length || gone()) return [];
+  if (gone()) return [];
+  carriedFor.delete(key);
+  if (!mine.length) return [];
   carriedFiles = Promise.resolve(all.filter((file) => file.key !== key));
   return mine.map(({ file, spoiler, lost }) => ({ file, spoiler, lost }));
 }
@@ -395,27 +410,33 @@ const dropFiles = (key: string) => {
   filesTransaction('readwrite', (store) => store.delete(key)).catch(() => undefined);
 };
 
-/** Takes what the page before stored under `key` out of the storage. */
-const readFiles = async (key: string): Promise<CarriedFile[]> => {
+/** Takes what the page before stored under `key` out of the storage: the files `of` these drafts. */
+const readFiles = async (key: string, of: Carry['filesOf'] = []): Promise<CarriedFile[]> => {
+  let kept: CarriedFile[] = [];
   try {
-    const stored = await filesTransaction<StoredFile[] | undefined>('readonly', (store) =>
-      store.get(key)
+    const stored = await inTime(
+      filesTransaction<StoredFile[] | undefined>('readonly', (store) => store.get(key)),
+      FILES_BACK_MS
     );
-    const kept: CarriedFile[] = [];
+    if (!Array.isArray(stored)) throw new Error('they are gone');
     // eslint-disable-next-line no-restricted-syntax
-    for (const each of Array.isArray(stored) ? stored : []) {
+    for (const each of stored) {
       // One after the other: they can be large.
       // eslint-disable-next-line no-await-in-loop
       const file = notEnded(each) ? await fromStore(each) : undefined;
       if (file) kept.push(file);
     }
-    return giveHandedBack(getDefaultStore(), kept.filter(notEnded));
   } catch {
-    return [];
-  } finally {
-    // Read or not, they do not stay behind. Not before: see `takenOut`.
-    dropFiles(key);
+    kept = of.map((each) => ({
+      key: each.key,
+      file: new File([], each.name),
+      spoiler: false,
+      lost: true,
+    }));
   }
+  // Read or not, they do not stay behind. Not before: see `takenOut`.
+  dropFiles(key);
+  return giveHandedBack(getDefaultStore(), kept.filter(notEnded));
 };
 
 /** Called once before the app mounts. */
@@ -436,10 +457,14 @@ export function restoreCarriedOver() {
     carry = undefined;
   }
   const filesKey = carry?.files;
-  if (typeof filesKey === 'string' && fresh()) carriedFiles = readFiles(filesKey);
+  if (typeof filesKey === 'string' && fresh()) {
+    const of = Array.isArray(carry?.filesOf) ? carry.filesOf : [];
+    of.forEach(({ key }) => carriedFor.add(key));
+    carriedFiles = readingFiles(readFiles(filesKey, of));
+  }
   if (typeof indexedDB !== 'undefined') {
-    // After those of this page are asked for.
-    dropStaleFiles().catch(() => undefined);
+    // Once those of this page are copied: they can be older than their carry.
+    carriedFiles.then(dropStaleFiles).catch(() => undefined);
     // Later also those no start came for: until then another tab may.
     window.setTimeout(() => dropStaleFiles().catch(() => undefined), CARRY_LIFETIME_MS + 1_000);
   }
@@ -515,7 +540,9 @@ const atMost = (limit: number, work: Promise<unknown>): Promise<unknown> =>
  * under which key, and which of them are copies the app has. Fails if they
  * cannot be kept.
  */
-const keepFiles = async (store: Store): Promise<{ key?: string; shares: string[] }> => {
+const keepFiles = async (
+  store: Store
+): Promise<{ key?: string; of?: Carry['filesOf']; shares: string[] }> => {
   // Of the update before, those whose room was not opened since. They may
   // still be on their way back.
   const left = await inTime(carriedFiles);
@@ -528,7 +555,8 @@ const keepFiles = async (store: Store): Promise<{ key?: string; shares: string[]
     (db) => db.put(files, key),
     () => inTime(openFiles())
   );
-  return { key, shares: files.flatMap(({ shared }) => (shared ? [shared.id] : [])) };
+  const of = all.map(({ key: draft, file }) => ({ key: draft, name: file.name }));
+  return { key, of, shares: files.flatMap(({ shared }) => (shared ? [shared.id] : [])) };
 };
 
 /**
@@ -541,9 +569,9 @@ export async function carryOverAndReload(restart = false) {
   setStage('reloading');
   await (restart ? atMost(BROKEN_SENDS_MS, waitForSends()) : waitForSends());
   const store = getDefaultStore();
-  let filesKey: string | undefined;
+  let files: Awaited<ReturnType<typeof keepFiles>> = { shares: [] };
   try {
-    filesKey = (await keepFiles(store)).key;
+    files = await keepFiles(store);
   } catch {
     // Without IndexedDB the files cannot be kept; the composer says so
     // nowhere after a reload, so the user is asked first.
@@ -554,7 +582,7 @@ export async function carryOverAndReload(restart = false) {
     }
   }
   // Last, with what was written during the waits.
-  const carry: Carry = { ...collectCarry(store), files: filesKey };
+  const carry: Carry = { ...collectCarry(store), files: files.key, filesOf: files.of };
   try {
     window.sessionStorage.setItem(CARRY_KEY, JSON.stringify(carry));
   } catch {
@@ -615,7 +643,7 @@ export async function carryOverAndRestart(
   goOn: (loses: RestartLoses) => Promise<boolean>
 ) {
   if (reloading) return;
-  let files: { key?: string; shares: string[] } = { shares: [] };
+  let files: Awaited<ReturnType<typeof keepFiles>> = { shares: [] };
   /** The page goes on as it was, and can be started again another time. */
   const stay = () => {
     if (files.key) dropFiles(files.key);
@@ -645,7 +673,11 @@ export async function carryOverAndRestart(
       return;
     }
     agreedToLose = !!loses;
-    const carry = JSON.stringify({ ...collectCarry(store), files: files.key });
+    const carry = JSON.stringify({
+      ...collectCarry(store),
+      files: files.key,
+      filesOf: files.of,
+    });
     try {
       window.sessionStorage.setItem(CARRY_KEY, carry);
     } catch {
