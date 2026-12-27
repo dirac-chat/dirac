@@ -5,6 +5,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - On desktop and Android, choosing "Restart" when Dirac is waiting for a reply now keeps unsent attachments, including files shared from another app. Dirac asks before restarting if it can’t keep the files or a message is still sending.
+- After an update, the text you were reading no longer jumps up a line when the sender’s name moves to an earlier message.
+- In Safari and the Mac and Linux apps, an older message no longer slides down if its link preview fails to load.
 
 ## [v2.0.0-alpha.29] - 2026-12-27
 
