@@ -62,7 +62,12 @@ export const iosApp = async ({
     ...(headless ? { 'appium:isHeadless': true } : {}),
   };
   // The first one on a machine also builds and installs what drives the simulator.
-  const session = await webdriver(url).session(capabilities, 290_000);
+  // Where that took too long, it is there for the second.
+  const start = () => webdriver(url).session(capabilities, 290_000);
+  const session = await start().catch((error) => {
+    if (!/timeout/i.test(error.message)) throw error;
+    return start();
+  });
   const native = (name, args = {}) =>
     session.command('POST', '/execute/sync', { script: `mobile: ${name}`, args: [args] });
   const toContext = (name) => session.command('POST', '/context', { name });

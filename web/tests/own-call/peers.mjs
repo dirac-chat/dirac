@@ -71,7 +71,8 @@ class DiracPeer {
     await page.goto(`${peerUrl}/#/login/${encodeURIComponent(this.at)}/`);
     await page.locator('input[name="usernameInput"]').fill(user);
     await page.locator('input[name="passwordInput"]').fill(password);
-    await page.getByRole('button', { name: 'Login', exact: true }).click(PATIENCE);
+    // Its older versions say Login.
+    await page.getByRole('button', { name: /^(Sign In|Login)$/ }).click(PATIENCE);
     await page.waitForURL((url) => !url.hash.startsWith('#/login'), PATIENCE);
   }
 
