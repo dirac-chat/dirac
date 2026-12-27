@@ -344,6 +344,8 @@ import android.app.ActivityManager
 import android.content.ClipData
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.view.ViewTreeObserver
@@ -359,7 +361,13 @@ import java.io.File
 // the old process to have stored any session renewal under way, ends it,
 // waits for it to be gone so that the intent cannot land in it, starts the
 // intent, and ends once the new start has covered it. What the intent
-// grants (a shared file) passes through it.
+// grants (a shared file) passes through it. DiracNotifications.restartApp
+// starts it as well, by its name and those of NEXT and PID.
+//
+// Android can drop that start with the old process, which it may still be
+// letting go of. Restart is then in front again, and starts the intent once
+// more. A start under way, however slow, has paused it from the first
+// moment, as has whoever left it: neither is started over.
 class Restart : ComponentActivity() {
   companion object {
     private const val NEXT = "chat.dirac.restart.NEXT"
@@ -372,6 +380,12 @@ class Restart : ComponentActivity() {
     // the store after it (RENEWAL_PATIENCE in the backend). The homeserver
     // may already have spent the refresh token the renewal carries.
     private const val RENEWAL_BUDGET_MS = 130_000L
+
+    // How often the intent is started at most, and how long this window is
+    // in front after the first start before the next: twice as long after
+    // each. After the last it finishes, which shows what lay under it.
+    private const val STARTS = 4
+    private const val AGAIN_MS = 1000L
 
     // Set once the process is being ended (\`over\`): an activity of the
     // app created in it after that finishes at once (MainActivity).
@@ -428,6 +442,12 @@ class Restart : ComponentActivity() {
     }
   }
 
+  private val looper = Handler(Looper.getMainLooper())
+  private val again = Runnable { startAgain() }
+  private var front = false
+  private var starts = 0
+  private var waits = 0
+
   override fun onCreate(state: Bundle?) {
     // The window's background and system bars in the theme the app shows
     // (scripts/prepare-android-appearance.mjs), as MainActivity's.
@@ -444,6 +464,18 @@ class Restart : ComponentActivity() {
         view.post { restart() }
       }
     })
+  }
+
+  override fun onResume() {
+    super.onResume()
+    front = true
+    awaitCover()
+  }
+
+  override fun onPause() {
+    front = false
+    looper.removeCallbacks(again)
+    super.onPause()
   }
 
   // Off the main thread, which keeps this window answering while it waits.
@@ -486,8 +518,34 @@ class Restart : ComponentActivity() {
     }
     // It stays on screen until the new start's window covers it; then, no
     // longer seen, it finishes (noHistory) and its process ends.
+    starts += 1
     startActivity(next)
+    awaitCover()
   }
+
+  // Once it has started the intent, for as long as it is in front.
+  private fun awaitCover() {
+    looper.removeCallbacks(again)
+    if (starts > 0 && front) looper.postDelayed(again, AGAIN_MS shl waits)
+  }
+
+  private fun startAgain() {
+    if (!front || isFinishing) return
+    waits += 1
+    if (waits >= STARTS) {
+      finish()
+      return
+    }
+    // Side by side with other windows this one stays in front with the
+    // app's beside it: that start arrived.
+    if (appInFront()) awaitCover() else startNext()
+  }
+
+  private fun appInFront(): Boolean =
+    getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty().any {
+      it.processName == packageName &&
+        it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
 
   override fun onDestroy() {
     super.onDestroy()

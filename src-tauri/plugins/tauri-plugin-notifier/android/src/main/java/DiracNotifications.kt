@@ -15,6 +15,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import android.annotation.SuppressLint
 import android.service.notification.StatusBarNotification
@@ -650,16 +651,23 @@ object DiracNotifications {
   }
 
   /**
-   * Starts the app anew: its launch activity in a new task, and this process
-   * ends, backend included. For a window whose way to the backend stopped
-   * answering (the webview's looper let go of it, which only a new process
-   * mends); the user asked for it.
+   * Starts the app anew: this process ends, backend included, and the app's
+   * `Restart` (scripts/prepare-android-backend.mjs), in a process of its own,
+   * starts the launch activity in a new task once this one is gone. For a
+   * window whose way to the backend stopped answering (the webview's looper
+   * let go of it, which only a new process mends); the user asked for it.
    */
   @JvmStatic
   fun restartApp(context: Context) {
     val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
     val component = launch.component ?: return
-    context.startActivity(Intent.makeRestartActivityTask(component))
+    context.startActivity(
+      Intent()
+        .setClassName(context, "chat.dirac.backend.Restart")
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        .putExtra("chat.dirac.restart.NEXT", Intent.makeRestartActivityTask(component))
+        .putExtra("chat.dirac.restart.PID", Process.myPid())
+    )
     Runtime.getRuntime().exit(0)
   }
 

@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- On Android, Dirac could occasionally open to a blank screen, for example after you changed the system font size. It now recovers on its own.
+
 ## [v2.0.0-alpha.30] - 2026-12-27
 
 ### Fixes

@@ -542,6 +542,22 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
     created,
     /override fun onCreate\(savedInstanceState: Bundle\?\) \{[^}]*?if \(Restart\.leaving\) \{\s*super\.onCreate\(null\)\s*finish\(\)\s*return\s*\}\s*Appearance\.start\(this\)/
   );
+  // A start Android dropped is made again, a few times, and only while
+  // Restart is itself in front: a start under way has paused it.
+  assert.match(RESTART, /override fun onPause\(\) \{\s*front = false\s*looper\.removeCallbacks\(again\)/);
+  assert.match(RESTART, /private fun startAgain\(\) \{\s*if \(!front \|\| isFinishing\) return\s*waits \+= 1\s*if \(waits >= STARTS\) \{\s*finish\(\)/);
+  // The restart someone asks for goes the same way. The plugin names the
+  // activity and what it hands it by hand.
+  const notifications = readFileSync(
+    new URL('../src-tauri/plugins/tauri-plugin-notifier/android/src/main/java/DiracNotifications.kt', import.meta.url),
+    'utf8'
+  );
+  const restartApp = notifications.match(/fun restartApp\([\s\S]*?\n {2}\}\n/)?.[0] ?? '';
+  assert.match(restartApp, /setClassName\(context, "chat\.dirac\.backend\.Restart"\)/);
+  for (const [name, value] of [['NEXT', 'Intent.makeRestartActivityTask(component)'], ['PID', 'Process.myPid()']]) {
+    const key = RESTART.match(new RegExp(`val ${name} = "([^"]+)"`))[1];
+    assert.ok(restartApp.includes(`.putExtra("${key}", ${value})`), name);
+  }
   // A push's completion is called once, whatever goes wrong.
   assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.

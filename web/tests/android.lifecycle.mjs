@@ -11,6 +11,11 @@
 //   light, a theme chosen against the system's); a change of the font's
 //   size, which recreates the activity, does the same; the old process
 //   keeps answering Android (a push) until it is ended;
+// - the start in the new process is lost (its process is killed as it
+//   begins, which has Android drop the activity): it is made again, the
+//   shared picture arrives once; not while the screen is off or once the
+//   person has gone Home; when every start is lost the launcher is shown;
+//   a start that only takes long is the one there is;
 // - the activity's cold start and a push's start at the same moment, five
 //   times: one backend, set up once;
 // - the shell starts the process without any activity, as a push does: the
@@ -237,6 +242,127 @@ const sessionsIntact = async (page, users) => {
 const previousApk = process.env.ANDROID_TEST_PREVIOUS_APK;
 const currentApk = process.env.ANDROID_TEST_APK;
 
+/** The activity in front, as `package/class`. */
+const inFront = () =>
+  /ResumedActivity[:=] *ActivityRecord\{\S+ \S+ (\S+)/.exec(
+    shell('dumpsys activity activities')
+  )?.[1] ?? '';
+/** Processes Android has started for the app since the log was cleared. */
+const born = () =>
+  adb('logcat', '-d', '-v', 'brief')
+    .split('\n')
+    .filter((line) => line.includes('Start proc') && line.includes(`:${pkg}/`)).length;
+
+/**
+ * Runs `launch`, which has the app start over, and `signal`s the first
+ * `times` of its new processes as they begin; then runs `after`, at once.
+ */
+const meetStart = (launch, signal, times, after = ':') => {
+  const said = shell(
+    `last=$(pidof ${pkg}); ${launch} >/dev/null 2>&1; met=0; end=$(($(date +%s) + 60)); ` +
+      `while [ $met -lt ${times} ] && [ $(date +%s) -lt $end ]; do now=$(pidof ${pkg}); ` +
+      `if [ -n "$now" ] && [ "$now" != "$last" ]; then ` +
+      `run-as ${pkg} kill -${signal} $now && met=$((met + 1)); last=$now; fi; done; ` +
+      `${after} >/dev/null 2>&1; echo "met=$met last=$last"`
+  );
+  const [, met, last] = /met=(\d+) last=(\d*)/.exec(said) ?? [];
+  assert.equal(Number(met), times, `the new processes: ${said}`);
+  return last;
+};
+
+/** The start `Restart` makes in the new process is lost, or takes long. */
+const lostStarts = async ({ users, tapIntent, opened }) => {
+  const over = `am start -n ${pkg}/.MainActivity -f 0x10008000`;
+  const here = () => inFront() === `${pkg}/.MainActivity`;
+
+  const sharedName = `dirac-lost-${Date.now()}.png`;
+  const sharedPath = `/sdcard/Pictures/${sharedName}`;
+  await phone.push(png(80, [160, 90, 30]), sharedPath);
+  const scan = `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${sharedPath}`;
+  try {
+    shell(scan);
+    const id = await until(
+      'the shared picture in the media store',
+      () =>
+        /_id=(\d+)/.exec(
+          shell(
+            `content query --uri content://media/external/images/media --projection _id --where "_display_name='${sharedName}'"`
+          )
+        )?.[1]
+    );
+    const uri = `content://media/external/images/media/${id}`;
+    adb('logcat', '-c');
+    meetStart(
+      `am start -n ${pkg}/.MainActivity -f 0x10008001 -a android.intent.action.SEND -d ${uri} -t image/png --eu android.intent.extra.STREAM ${uri}`,
+      'KILL',
+      1
+    );
+    await until('the app after its start was lost', here, 30_000);
+    const page = await attach();
+    await page.getByText('Share', { exact: true }).first().waitFor({ timeout: PATIENCE });
+    await sessionsIntact(page, users);
+    const copied = adb('logcat', '-d', '-s', 'ShareTarget:*').match(/copyShare: copied/g) ?? [];
+    assert.equal(copied.length, 1, 'the shared picture did not arrive once');
+    assert.equal(activities().length, 1, 'more than one activity');
+    assert.equal(born(), 2, 'processes, the lost one included');
+    console.log('lost start: made again, the share there once');
+  } finally {
+    shell(`rm -f ${sharedPath}`);
+    shell(scan);
+  }
+
+  // Slow, but not lost: the new process stands still as it begins.
+  adb('logcat', '-c');
+  const slow = meetStart(tapIntent('0x10008000'), 'STOP', 1);
+  await sleep(6000);
+  shell(`run-as ${pkg} kill -CONT ${slow}`);
+  await until('the slow start', here, 30_000);
+  await sleep(5000);
+  assert.equal(pid(), slow, 'the slow start was started over');
+  assert.equal(born(), 1, 'more than one process');
+  assert.equal(activities().length, 1, 'more than one activity');
+  const page = await attach();
+  await opened(page);
+  await sessionsIntact(page, users);
+  console.log('slow start: the only one, with its intent');
+
+  // Lost, and the person has gone Home: the app does not come after them.
+  meetStart(
+    over,
+    'KILL',
+    1,
+    'cmd activity start-activity -a android.intent.action.MAIN -c android.intent.category.HOME'
+  );
+  await sleep(6000);
+  assert.ok(!inFront().startsWith(`${pkg}/`), `after Home: ${inFront()}`);
+  shell(`am start -n ${pkg}/.MainActivity`);
+  await until('the app, opened again', here, 30_000);
+  await sessionsIntact(await attach(), users);
+  console.log('lost start, then Home: the app stays away until it is opened');
+
+  // Lost, and the screen goes off: made again once it is on.
+  meetStart(over, 'KILL', 1, 'input keyevent KEYCODE_SLEEP');
+  await sleep(6000);
+  assert.ok(!here(), 'started behind the dark screen');
+  shell('input keyevent KEYCODE_WAKEUP');
+  shell('wm dismiss-keyguard');
+  await until('the app after the screen was on again', here, 30_000);
+  await sessionsIntact(await attach(), users);
+  console.log('lost start, screen off: made again once it is on');
+
+  // Every one is lost: no more are made, and nothing blank stays.
+  adb('logcat', '-c');
+  meetStart(over, 'KILL', 4);
+  await until('the end of the attempts', () => !inFront().startsWith(`${pkg}/`), 30_000);
+  await sleep(3000);
+  assert.ok(!inFront().startsWith(`${pkg}/`), `after the last attempt: ${inFront()}`);
+  assert.equal(born(), 4, 'starts');
+  shell(`am start -n ${pkg}/.MainActivity`);
+  await until('the app, opened again', here, 30_000);
+  await sessionsIntact(await attach(), users);
+  console.log('every start lost: four, then the launcher, and the app opens again');
+};
+
 const run = async () => {
   if (previousApk && currentApk) adb('install', '-r', '-d', previousApk);
   shell(`pm clear ${pkg}`);
@@ -417,6 +543,9 @@ const run = async () => {
   await opened(page);
   await sessionsIntact(page, users);
   console.log('notification tap: a new activity opened the room at the message, in a new process');
+
+  await lostStarts({ users, tapIntent, opened });
+  page = await attach();
 
   // A change of configuration the manifest does not take itself (the
   // font's size) recreates the activity: the app starts over the same way.
