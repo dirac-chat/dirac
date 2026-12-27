@@ -23,7 +23,7 @@ final class VoiceGate: NSObject, AudioCustomProcessingDelegate, @unchecked Senda
     func audioProcessingProcess(audioBuffer: LKAudioBuffer) {
         let (gate, voice) = lock.withLock { (gate, voice) }
         voice?.audioProcessingProcess(audioBuffer: audioBuffer)
-        guard gate?.isOpen(.voice) != true else { return }
+        guard gate?.isOpen(.voice) != true, !TestSignals.ungated else { return }
         for channel in 0 ..< audioBuffer.channels {
             audioBuffer.rawBuffer(forChannel: channel).update(repeating: 0, count: audioBuffer.frames)
         }
@@ -42,7 +42,7 @@ final class PictureGate: NSObject, VideoProcessor, @unchecked Sendable {
     init(_ gate: Gate) { self.gate = gate }
 
     func process(frame: VideoFrame) -> VideoFrame? {
-        if gate.isOpen(.picture) { return frame }
+        if gate.isOpen(.picture) || TestSignals.ungated { return frame }
         guard let buffer = nothing(of: frame.dimensions) else { return nil }
         return VideoFrame(
             dimensions: frame.dimensions, rotation: frame.rotation, timeStampNs: frame.timeStampNs, buffer: buffer

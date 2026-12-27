@@ -19,6 +19,9 @@
 //   FREEZE_SECONDS          for how long, in the case `freeze` (default 40)
 //   RUNS                    how often each runs (default 3)
 //   PLAIN=1                 in a room that is not encrypted
+//   BAD_MEDIA=1             for `secret`: whoever runs this put a media server before the app that means harm
+//                           (scripts/bad-media-server.mjs); `move` in FREEZE_FILE has it move the room
+//   UNGATED=1               for `secret`: the app sends without waiting for its encryption, which must be heard
 //   OBSERVER                LiveKit's client for browsers (livekit-client.umd.js), for the case `secret`
 //   LIVEKIT                 the media server's address, key and secret, separated by commas
 //   SHOTS                   a folder for pictures of the simulator's screen
@@ -91,7 +94,7 @@ const it = await iosApp({
   port: Number(process.env.IOS_TEST_PORT ?? 8111),
   app: process.env.IOS_TEST_APP,
   derivedData: process.env.IOS_TEST_DERIVED_DATA,
-  env: { DIRAC_CALL_SIGNALS: '1' },
+  env: { DIRAC_CALL_SIGNALS: process.env.UNGATED ? 'ungated' : '1' },
   acceptAlerts: true,
   headless: !!process.env.HEADLESS,
 });
@@ -167,12 +170,12 @@ const tileColors = async () => {
 const allOf = (color) => (seen) =>
   seen !== undefined && seen.split(' ').every((one) => one === color);
 
-/** Has whoever runs this start the media server anew. */
-const restartMedia = async () => {
+/** Has whoever runs this `restart` the media server, or have it `move` the room. */
+const toMedia = async (word) => {
   const { FREEZE_FILE: file } = process.env;
-  if (!file) throw new Error('to restart the media server FREEZE_FILE is needed');
+  if (!file) throw new Error(`for the media server to ${word} FREEZE_FILE is needed`);
   // There with its word at once.
-  writeFileSync(`${file}.new`, 'restart');
+  writeFileSync(`${file}.new`, word);
   renameSync(`${file}.new`, file);
   await eventually(() => !existsSync(file), { timeout: 30_000, interval: 50 });
 };
@@ -376,7 +379,7 @@ try {
         silent = !(await firstAfter(first, app, Date.now() - 2_000)).sound;
         rmSync(file);
       } else {
-        await restartMedia();
+        await toMedia('restart');
       }
       // What was still on its way is not what comes back.
       const back = await everyoneDecodes(all, Date.now() + 500, 60_000);
@@ -451,7 +454,22 @@ try {
       await everyoneDecodes(pair, from);
       await pause(4_000);
       const begins = await heardBy(from);
-      await restartMedia();
+      if (process.env.UNGATED) {
+        // It must notice what leaves without encryption, or it proves nothing.
+        note(`secret, ungated ${run}`, begins.sound > 0 && begins.picture > 0, { begins });
+        await out();
+        continue;
+      }
+      let moves = { sound: 0, picture: 0 };
+      if (process.env.BAD_MEDIA) {
+        const at = Date.now();
+        await toMedia('move');
+        // Back again, by a connection of its own.
+        const met = await everyoneDecodes(pair, at + 1_000);
+        await pause(4_000);
+        moves = { ...(await heardBy(at)), back: met.worst < Infinity };
+      }
+      await toMedia('restart');
       const at = Date.now();
       await eventually(observe, { timeout: 30_000, interval: 100 }).catch(() => {});
       const back = await everyoneDecodes(pair, at + 500, 60_000);
@@ -462,8 +480,10 @@ try {
         process.env.PLAIN
           ? one.sound > 10 && one.picture > 5
           : one.sound === 0 && one.picture === 0;
-      note(`secret ${run}`, right(begins) && right(after) && back.worst < 30_000, {
+      const all = [begins, after, ...(process.env.BAD_MEDIA ? [moves] : [])];
+      note(`secret ${run}`, all.every(right) && moves.back !== false && back.worst < 30_000 * SLOW, {
         begins,
+        moves,
         after,
       });
       await out();

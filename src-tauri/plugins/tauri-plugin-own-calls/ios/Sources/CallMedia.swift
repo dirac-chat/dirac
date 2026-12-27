@@ -183,7 +183,7 @@ final class CallMedia: NSObject {
                 voice = track
                 let turn = turn
                 do {
-                    try await track.mute()
+                    if !TestSignals.ungated { try await track.mute() }
                     let publication = try await room.localParticipant.publish(audioTrack: track)
                     if turn != self.turn { return await takeBack(publication) }
                 } catch {
@@ -205,7 +205,7 @@ final class CallMedia: NSObject {
                 guard let track = try await ownPicture() else { return hears?.refused(.camera, .unavailable) ?? () }
                 let turn = turn
                 do {
-                    try await track.mute()
+                    if !TestSignals.ungated { try await track.mute() }
                     let publication = try await room.localParticipant.publish(videoTrack: track)
                     // Turned off meanwhile: muted already, it would go on taking pictures.
                     if turn != self.turn || !sendsPicture { return await takeBack(publication) }
@@ -262,7 +262,7 @@ final class CallMedia: NSObject {
     /// Whether what is published there may be more than silence.
     private func isSecured(_ source: Track.Source) -> Bool {
         guard let one = published(source) else { return false }
-        return gate.isSecured(one)
+        return gate.isSecured(one) || TestSignals.ungated
     }
 
     private func failed(_ what: String, _ error: Error) {

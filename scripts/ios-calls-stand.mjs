@@ -10,7 +10,9 @@
 // starts all of it, runs the command with DIRAC_TEST_HOMESERVER and
 // DIRAC_TEST_ACCOUNTS (three), and ends with what the command ended with. While
 // the file FREEZE_FILE, which the command is told of, is there, the media
-// server stands still; where it says `restart`, that server starts anew.
+// server stands still; where it says `restart`, that server starts anew. With
+// BAD_MEDIA=1 the first account reaches the media server through one that means
+// harm (bad-media-server.mjs); where that file says `move`, it moves the room.
 // LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -21,16 +23,19 @@ import { networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
+import { badMediaServer } from './bad-media-server.mjs';
 
 const HOMESERVER = 24008;
 const SERVICE = 24090;
 const LIVEKIT = 24880;
+const BAD_MEDIA = 24883;
 const NAME = 'calls.test';
 
 /**
  * The call service, which asks `homeserver` whose the OpenID token is and gives
  * a token for the media server. It answers the older of the two requests
- * alone, as `docs/calls.md` describes it.
+ * alone, as `docs/calls.md` describes it. `livekit` is that server's address,
+ * or gives the one for a user.
  */
 export const callService = ({ homeserver, livekit, key, secret }) =>
   http.createServer(async (request, response) => {
@@ -58,7 +63,7 @@ export const callService = ({ homeserver, livekit, key, secret }) =>
       if (!said.ok) return answer(403);
       const { sub: user } = await said.json();
       const jwt = roomToken({ key, secret, identity: `${user}:${device}`, room });
-      return answer(200, { url: livekit, jwt });
+      return answer(200, { url: typeof livekit === 'function' ? livekit(user) : livekit, jwt });
     } catch {
       return answer(400);
     }
@@ -151,9 +156,12 @@ const run = async ([folder, separator, ...command]) => {
   };
   const freeze = join(data, 'freeze');
   let watch;
+  const bad = process.env.BAD_MEDIA ? badMediaServer({ port: LIVEKIT }) : undefined;
+  const accounts = [];
   const service = callService({
     homeserver: `http://127.0.0.1:${HOMESERVER}`,
-    livekit: `ws://127.0.0.1:${LIVEKIT}`,
+    livekit: (user) =>
+      `ws://127.0.0.1:${bad && user === `@${accounts[0].user}:${NAME}` ? BAD_MEDIA : LIVEKIT}`,
     key,
     secret,
   });
@@ -168,14 +176,18 @@ const run = async ([folder, separator, ...command]) => {
         media = serve();
         rmSync(freeze);
       }
+      if (!still && existsSync(freeze) && readFileSync(freeze, 'utf8') === 'move') {
+        console.log(`the media server moves the room of ${bad?.move() ?? 0}`);
+        rmSync(freeze);
+      }
       if (existsSync(freeze) === still) return;
       still = !still;
       media.kill(still ? 'SIGSTOP' : 'SIGCONT');
     }, 200);
     service.listen(SERVICE, '127.0.0.1');
+    bad?.server.listen(BAD_MEDIA, '127.0.0.1');
     await answers(`http://127.0.0.1:${HOMESERVER}/_matrix/client/versions`, 'Synapse');
     await answers(`http://127.0.0.1:${LIVEKIT}`, 'LiveKit');
-    const accounts = [];
     for (let i = 0; i < 3; i += 1) accounts.push(await account(registration));
     const [program, ...args] = command;
     const test = spawn(program, args, {
@@ -209,6 +221,8 @@ const run = async ([folder, separator, ...command]) => {
     clearInterval(watch);
     service.closeAllConnections();
     service.close();
+    bad?.server.closeAllConnections();
+    bad?.server.close();
     running.forEach((one) => one.kill('SIGCONT') && one.kill());
   }
 };
