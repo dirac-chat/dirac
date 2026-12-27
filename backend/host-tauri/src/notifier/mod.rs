@@ -433,11 +433,15 @@ pub struct Settings {
     pub sound: bool,
     /// Whether a notification shows what the message says.
     pub content: bool,
+    /// Whether a notification shows the pictures of people and rooms, which
+    /// are fetched for it.
+    pub pictures: bool,
 }
 
 impl Settings {
     /// The switches as a run kept them. What cannot be read shows no
-    /// message content: the user may have turned it off.
+    /// message content and fetches no pictures: the user may have turned them
+    /// off. An earlier version kept nothing about pictures and showed them.
     fn kept(bytes: Option<&[u8]>) -> Settings {
         let value: Option<Value> = bytes.and_then(|bytes| serde_json::from_slice(bytes).ok());
         let switch = |name: &str, otherwise: bool| {
@@ -451,6 +455,7 @@ impl Settings {
             enabled: switch("enabled", true),
             sound: switch("sound", true),
             content: switch("content", false),
+            pictures: switch("pictures", bytes.is_none() || value.is_some()),
         }
     }
 }
@@ -483,6 +488,7 @@ impl Default for Settings {
             enabled: true,
             sound: true,
             content: true,
+            pictures: true,
         }
     }
 }

@@ -53,12 +53,14 @@ type AskButtonProps = {
   label: string;
   icon: IconSrc;
   onClick: () => void;
+  /** The place it waits in is drawn, where nothing else shows it. */
+  framed?: boolean;
 };
 
 /** What loads something that waits to be asked for. */
-export function AskButton({ label, icon, onClick }: AskButtonProps) {
+export function AskButton({ label, icon, onClick, framed }: AskButtonProps) {
   return (
-    <div className={css.Layer}>
+    <div className={framed ? css.FramedLayer : css.Layer}>
       <Button
         variant="Secondary"
         size="300"

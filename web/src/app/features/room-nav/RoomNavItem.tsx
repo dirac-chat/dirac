@@ -47,7 +47,7 @@ import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { useSetting } from '../../state/preferences';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import { isCallRoom, roomAvatarMxc } from '../../state/rooms';
+import { isCallRoom, roomAvatarMxc, chatPerson } from '../../state/rooms';
 import { nameInitials } from '../../utils/common';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { getMouseEventCords } from '../../utils/dom';
@@ -255,6 +255,7 @@ function RoomRow({
         <RoomAvatar
           roomId={roomId}
           src={roomAvatarMxc(room, direct)}
+          person={chatPerson(room, direct)}
           alt=""
           renderFallback={() => (
             <Text as="span" size="H6">

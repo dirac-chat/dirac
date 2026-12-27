@@ -24,6 +24,7 @@ import { Person, PersonFlag, usePeople } from '../usePeople';
 import { useRoomsOf } from './OwnRooms';
 import * as controls from '../controls.css';
 import * as css from '../rows.css';
+import { chatPerson } from '../../../state/rooms';
 
 /** What the homeserver makes of the account's own presence, where that is not as wished. */
 const usePresenceNote = (): string | undefined => {
@@ -194,7 +195,14 @@ function HiddenRoomsSection({ who }: { who: AccountSummary }) {
         {rooms.map((room) => (
           <LinkRow
             key={room.roomId}
-            before={<RoomFace id={room.roomId} name={room.name} picture={room.avatarUrl} />}
+            before={
+              <RoomFace
+                id={room.roomId}
+                name={room.name}
+                picture={room.avatarUrl}
+                person={chatPerson(room)}
+              />
+            }
             title={room.name}
             onClick={() =>
               follow({ room: room.roomId, page: 'mine-media', account: who.account }, 'hiddenRooms')

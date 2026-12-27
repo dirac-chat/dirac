@@ -7,6 +7,7 @@ import { BANNER, CropBox } from '../crop';
 import { UserAvatar } from '../user-avatar';
 import { useSaveBanner } from './useSaveBanner';
 import * as css from './banner.css';
+import { PicturesAsked } from '../../state/hooks/picturesHeld';
 
 type BannerBoxProps = {
   /** The account whose banner it becomes: the one this is rendered for. */
@@ -27,18 +28,20 @@ export function BannerBox({ account, file, onClose }: BannerBoxProps) {
       title="Banner"
       stageLabel="Banner, moved with the arrow keys"
       over={
-        <Avatar className={css.Person}>
-          <UserAvatar
-            userId={account.account}
-            src={account.avatarUrl}
-            alt=""
-            renderFallback={() => (
-              <span className={css.Initial}>
-                {nameInitials(account.displayName ?? getMxIdLocalPart(account.account))}
-              </span>
-            )}
-          />
-        </Avatar>
+        <PicturesAsked>
+          <Avatar className={css.Person}>
+            <UserAvatar
+              userId={account.account}
+              src={account.avatarUrl}
+              alt=""
+              renderFallback={() => (
+                <span className={css.Initial}>
+                  {nameInitials(account.displayName ?? getMxIdLocalPart(account.account))}
+                </span>
+              )}
+            />
+          </Avatar>
+        </PicturesAsked>
       }
       accept="Save"
       onAccept={save}

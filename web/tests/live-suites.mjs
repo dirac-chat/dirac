@@ -88,6 +88,7 @@ const SUITES = {
   'message-details': {},
   people: {},
   'banner-live': {},
+  'strict-pictures-live': {},
   downloads: { serve: 'dist' },
   app: {},
   settings: {},

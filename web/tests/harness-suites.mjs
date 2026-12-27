@@ -52,6 +52,9 @@ const SUITES = {
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'slash-commands': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  // Every screen of the app in turn, on the world of the screen comparison.
+  'strict-pictures': { prefix: 'APP_SCREENS', html: ['tests/app-screens.html'] },
+  'strict-pictures-places': { prefix: 'APP_SCREENS', html: ['tests/app-screens.html'] },
   calls: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'calls-kept': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'calls-ringing': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

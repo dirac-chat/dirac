@@ -15,14 +15,14 @@ import { FocusTrap } from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
 import classNames from 'classnames';
 import { Icons, Scroll, toRem } from 'folds';
-import { useAccount, useReplica, useStreamItemsByKey } from '../../../backend/hooks';
-import { ImagePack, ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
+import { useReplica } from '../../../backend/hooks';
+import { ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
 import { emojiGroups, emojis } from '../../plugins/emoji-catalog';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useLongPress } from '../../hooks/useLongPress';
-import { useRelevantPacks } from '../../hooks/usePacks';
+import { usePackNames, useRelevantPacks } from '../../hooks/usePacks';
 import { EmojiContext, RecentEmojiList, useRecentEmoji } from '../../hooks/useRecentEmoji';
 import { useThrottle } from '../../hooks/useThrottle';
 import { editableActiveElement } from '../../utils/dom';
@@ -67,6 +67,7 @@ import { useBoardView } from './useBoardView';
 import { useEmojiGroupIcons } from './useEmojiGroupIcons';
 import { useEmojiGroupLabels } from './useEmojiGroupLabels';
 import * as css from './components/styles.css';
+import { PicturesAsked, askForPicture } from '../../state/hooks/picturesHeld';
 
 const RECENT_GROUP = 'recent_group';
 const SEARCH_GROUP = 'search_group';
@@ -204,17 +205,6 @@ function DrawnItems({ drawn, layout, sticker }: DrawnItemsProps) {
     </EmojiGroup>
   );
 }
-
-/** What each pack is called: by its own name, else by its room's; null for a room not known. */
-const usePackNames = (packs: ImagePack[]): (string | null)[] => {
-  const roomIds = packs.flatMap(({ address }) => address?.roomId ?? []);
-  const rooms = useStreamItemsByKey('rooms', {}, useAccount(), roomIds);
-  const names = new Map(rooms.map((room) => [room?.roomId, room?.name]));
-  return packs.map(({ meta, address }) => {
-    if (meta.name) return meta.name;
-    return address ? names.get(address.roomId) ?? null : 'Your Own Pack';
-  });
-};
 
 const byShortcode = new Intl.Collator();
 
@@ -461,8 +451,7 @@ const arrows = (keys: string[]) => (evt: KeyboardEvent) =>
 const isForward = arrows(['arrowdown', 'arrowright']);
 const isBackward = arrows(['arrowup', 'arrowleft']);
 
-/** Offers the emoji and the stickers the user can send, to pick one. */
-export function EmojiBoard({
+function Board({
   tab = EmojiBoardTab.Emoji,
   requestClose,
   returnFocusOnDeactivate,
@@ -513,5 +502,24 @@ export function EmojiBoard({
     >
       {board}
     </FocusTrap>
+  );
+}
+
+/**
+ * Offers the emoji and the stickers the user can send, to pick one. Opened
+ * for its pictures, it loads them whatever the setting says; one picked in it
+ * shows from then on.
+ */
+export function EmojiBoard({ onCustomEmojiSelect, ...props }: EmojiBoardProps) {
+  return (
+    <PicturesAsked>
+      <Board
+        {...props}
+        onCustomEmojiSelect={(mxc, shortcode) => {
+          askForPicture(mxc);
+          onCustomEmojiSelect?.(mxc, shortcode);
+        }}
+      />
+    </PicturesAsked>
   );
 }

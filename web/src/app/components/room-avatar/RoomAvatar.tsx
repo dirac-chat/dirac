@@ -8,6 +8,8 @@ type RoomAvatarProps = {
   src?: string;
   alt?: string;
   renderFallback: () => ReactNode;
+  /** For a direct chat, who it is with (`chatPerson`). */
+  person?: ComponentProps<typeof AvatarPicture>['person'];
 };
 export function RoomAvatar({ roomId, ...props }: RoomAvatarProps) {
   // Some rooms are shown before their ID is known.

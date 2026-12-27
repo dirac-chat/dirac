@@ -23,6 +23,9 @@ export const UrlPreview = style([
   },
 ]);
 
+/** The place of a page's picture at the side of its card. */
+export const PictureField = style({ position: 'relative', width: toRem(100), flexShrink: 0 });
+
 /** A card with two buttons in its corner. */
 export const UrlPreviewWithRehide = style({});
 

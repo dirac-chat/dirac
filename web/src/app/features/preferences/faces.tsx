@@ -7,6 +7,7 @@ import { RoomAvatar } from '../../components/room-avatar';
 import { UserAvatar } from '../../components/user-avatar';
 import { AccountPicture } from '../../pages/client/sidebar/AccountRail';
 import { As } from './As';
+import { chatPerson } from '../../state/rooms';
 
 /** A picture in the shape the settings use, at `size` CSS px. */
 export function Face({
@@ -75,18 +76,27 @@ export function RoomFace({
   id,
   name,
   picture,
+  person,
   size = 32,
   round,
 }: {
   id: string;
   name: string;
   picture?: string;
+  /** For a direct chat, who it is with (`chatPerson`). */
+  person?: ReturnType<typeof chatPerson>;
   size?: number;
   round?: number;
 }) {
   return (
     <Face size={size} round={round}>
-      <RoomAvatar roomId={id} src={picture} alt="" renderFallback={() => <Initial name={name} />} />
+      <RoomAvatar
+        roomId={id}
+        src={picture}
+        person={person}
+        alt=""
+        renderFallback={() => <Initial name={name} />}
+      />
     </Face>
   );
 }

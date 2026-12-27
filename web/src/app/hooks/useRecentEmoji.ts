@@ -6,6 +6,7 @@ import {
   RecentEmojiList,
   recentEmojiList,
 } from '../plugins/recent-emoji';
+import { usePicturesHeld } from '../state/hooks/picturesHeld';
 
 export type { EmojiContext, RecentEmojiList } from '../plugins/recent-emoji';
 
@@ -44,5 +45,9 @@ export const useRecentEmoji = (
 /** While frozen, keep the same shortcuts even if history arrives for the first time. */
 export const useQuickReactions = (frozen: boolean): RecentEmojiList => {
   const list = useEmojiHistory('reaction', frozen, true);
-  return useMemo(() => quickReactionList(list), [list]);
+  const held = usePicturesHeld();
+  return useMemo(
+    () => quickReactionList(held ? list.filter((emoji) => !('url' in emoji)) : list),
+    [list, held]
+  );
 };

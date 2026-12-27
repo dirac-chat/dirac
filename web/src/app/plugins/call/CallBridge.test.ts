@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { BackendClient } from '../../../backend/client';
 import type { CallUpdate } from '../../../backend/protocol.gen';
+import { settings } from '../../state/preferences';
 import { CallBridge } from './CallBridge';
 import { CallEmbed } from './CallEmbed';
 
@@ -113,6 +114,32 @@ test('what the widget says before the driver runs reaches it once it does', asyn
     toDriver.map(({ callId, message }) => [callId, message.requestId]),
     [['call-2', 'early']]
   );
+  made.stop();
+});
+
+test("people's pictures are refused where none load by themselves", async () => {
+  const { made, toPage, toDriver, fromWidget, fromDriver } = bridge();
+  fromDriver({ t: 'started', callId: 'call-3' } as CallUpdate);
+  const asks = (requestId: string) =>
+    fromWidget({
+      api: 'fromWidget',
+      requestId,
+      action: 'org.matrix.msc4039.download_file',
+      data: { content_uri: 'mxc://example.org/face' },
+    });
+  settings.set('mediaAutoLoad', 'never');
+  asks('loads');
+  settings.set('mediaAutoLoad', 'nothing');
+  asks('held');
+  await settle();
+  settings.set('mediaAutoLoad', 'always');
+  assert.deepEqual(
+    toDriver.map(({ message }) => message.requestId),
+    ['loads']
+  );
+  const [answered] = toPage as Array<{ requestId: string; response: { error?: unknown } }>;
+  assert.equal(answered.requestId, 'held');
+  assert.ok(answered.response.error);
   made.stop();
 });
 

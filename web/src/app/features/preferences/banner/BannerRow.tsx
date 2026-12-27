@@ -12,6 +12,7 @@ import { Act } from '../controls';
 import { Row } from '../rows';
 import { Problem, useAct } from '../useAct';
 import * as css from './banner.css';
+import { PicturesAsked } from '../../../state/hooks/picturesHeld';
 
 /** The account's banner as its card shows it; without one the colors that stand there. */
 function BannerFace({ who, banner }: { who: AccountSummary; banner?: string }) {
@@ -42,7 +43,11 @@ export function BannerRow({ who }: { who: AccountSummary }) {
     <>
       <Row
         s="banner"
-        before={<BannerFace who={who} banner={banner} />}
+        before={
+          <PicturesAsked>
+            <BannerFace who={who} banner={banner} />
+          </PicturesAsked>
+        }
         under={removing.problem && <Problem>{removing.problem}</Problem>}
       >
         <Act

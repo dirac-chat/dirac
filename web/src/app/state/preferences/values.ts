@@ -64,7 +64,11 @@ type AccountValues = {
 type DeviceValues = {
   /** Percent. */
   zoom: number;
-  mediaAutoLoad: 'always' | 'unmetered' | 'never';
+  /**
+   * What loads without a press: all; all on Wi-Fi; none in messages; not even
+   * the pictures of people and rooms and custom emoji (`../pictureLoading`).
+   */
+  mediaAutoLoad: 'always' | 'unmetered' | 'never' | 'nothing';
   /** Whether the question about it on the first start was answered. */
   mediaAutoLoadAnswered: boolean;
   notifyHere: boolean;

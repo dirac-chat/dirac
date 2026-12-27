@@ -204,7 +204,7 @@ export const SCREENS = [
           await app.press('Find a member');
         } else {
           // Escape would close the list itself here.
-          await app.press(app.item('Filter: Joined'));
+          await app.press(app.item('Joined'));
           await app.press('Type name...', 'textbox');
         }
         await app.type('fin');

@@ -25,6 +25,7 @@ import { useChangeState, useRoomHere, useWritten } from '../room';
 import { readable, useRoles } from '../useRoles';
 import * as fields from '../../packs/packs.css';
 import * as css from '../room.css';
+import { PicturesAsked } from '../../../../state/hooks/picturesHeld';
 
 const TYPE = StateEvent.PowerLevelTags;
 const NONE: Content = {};
@@ -36,7 +37,13 @@ function RoleFace({ role }: { role: MemberPowerTag }) {
   const color = readable(role.color, useTheme().kind);
   return (
     <span className={css.RoleIcon}>
-      {src ? <PowerIcon size="100" iconSrc={src} /> : <RoleDot of={color ?? 'currentColor'} />}
+      {src ? (
+        <PicturesAsked>
+          <PowerIcon size="100" iconSrc={src} />
+        </PicturesAsked>
+      ) : (
+        <RoleDot of={color ?? 'currentColor'} />
+      )}
     </span>
   );
 }

@@ -33,7 +33,7 @@ import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearc
 import { useRooms } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
-import { byName, roomAvatarMxc } from '../../state/rooms';
+import { byName, roomAvatarMxc, chatPerson } from '../../state/rooms';
 import { nameInitials } from '../../utils/common';
 import { belongsToComposing } from '../../utils/keyboard';
 import { textScale } from '../../utils/textScale';
@@ -104,6 +104,7 @@ function RoomFace({ room }: { room: RoomSummary }) {
       <RoomAvatar
         roomId={roomId}
         src={mediaUrl(roomAvatarMxc(room, isDirect), 96)}
+        person={chatPerson(room)}
         renderFallback={() => <Text size="H6">{nameInitials(name)}</Text>}
       />
     </Avatar>

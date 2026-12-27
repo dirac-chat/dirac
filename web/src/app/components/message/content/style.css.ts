@@ -25,6 +25,12 @@ export const Layer = style([
   },
 ]);
 
+/** The same with the place itself drawn, where nothing else shows it. */
+export const FramedLayer = style([
+  Layer,
+  { backgroundColor: color.SurfaceVariant.Container, borderRadius: config.radii.R400 },
+]);
+
 export const Blurred = style({
   filter: 'blur(44px)',
 });

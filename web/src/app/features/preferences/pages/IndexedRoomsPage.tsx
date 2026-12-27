@@ -16,11 +16,12 @@ import { LinkRow, Row, Section } from '../rows';
 import { useSetting } from '../../../state/preferences';
 import { Problem, useAct } from '../useAct';
 import * as css from '../controls.css';
+import { chatPerson } from '../../../state/rooms';
 
 /** From how many rooms on a field to find one by its name helps. */
 const MANY = 12;
 
-type Indexed = Pick<RoomSummary, 'roomId' | 'name' | 'avatarUrl'>;
+type Indexed = Pick<RoomSummary, 'roomId' | 'name' | 'avatarUrl' | 'isDirect' | 'dmPartner'>;
 
 function IndexedRoomRow({
   room,
@@ -40,7 +41,9 @@ function IndexedRoomRow({
   return (
     <>
       <Row
-        before={<RoomFace id={roomId} name={name} picture={room.avatarUrl} />}
+        before={
+          <RoomFace id={roomId} name={name} picture={room.avatarUrl} person={chatPerson(room)} />
+        }
         title={name}
         note={words(status)}
         under={picking.problem && <Problem>{picking.problem}</Problem>}
@@ -98,7 +101,7 @@ export function IndexedRoomsPage({ who }: PageProps) {
         .flatMap((status) => {
           // One of a room the account left is there to delete, by its ID.
           const { roomId } = status;
-          const gone = roomsRead ? { roomId, name: roomId } : undefined;
+          const gone = roomsRead ? { roomId, name: roomId, isDirect: false } : undefined;
           const room: Indexed | undefined = joined.get(roomId) ?? gone;
           return room ? [{ room, status }] : [];
         })

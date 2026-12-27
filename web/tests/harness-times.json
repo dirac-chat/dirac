@@ -108,6 +108,8 @@
     "space-rooms": 46,
     "start-page": 13,
     "sticker-animation": 3,
+    "strict-pictures": 94,
+    "strict-pictures-places": 29,
     "timeline-touch": 2,
     "top-banner": 3,
     "uia-fallback": 2
@@ -221,6 +223,8 @@
     "space-rooms": 137,
     "start-page": 26,
     "sticker-animation": 3,
+    "strict-pictures": 240,
+    "strict-pictures-places": 75,
     "timeline-touch": 3,
     "top-banner": 7,
     "uia-fallback": 4
@@ -334,6 +338,8 @@
     "space-rooms": 96,
     "start-page": 30,
     "sticker-animation": 3,
+    "strict-pictures": 240,
+    "strict-pictures-places": 78,
     "timeline-touch": 3,
     "top-banner": 3,
     "uia-fallback": 3

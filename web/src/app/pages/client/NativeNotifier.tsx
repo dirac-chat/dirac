@@ -13,6 +13,7 @@ import {
   setNotifierSettings,
 } from '../../utils/nativeNotifications';
 import { notifierSettingsKeptAtom, switchesNotKept } from '../../state/notifierSettingsKept';
+import { usePicturesHeld } from '../../state/hooks/picturesHeld';
 
 /** Set once the system was asked for the permission at sign-in: Settings asks again. */
 const ASKED_KEY = 'diracNotificationPermissionAsked';
@@ -57,19 +58,20 @@ export function NativeNotifier() {
   const [enabled] = useSetting('notifyHere');
   const [sound] = useSetting('notifySound');
   const [content] = useSetting('notifyContent');
+  const pictures = !usePicturesHeld();
   const quiet = useQuietHere();
   const setKept = useSetAtom(notifierSettingsKeptAtom);
 
   useEffect(() => {
     if (!notifiesNatively()) return;
-    setNotifierSettings({ enabled, sound, content }, [...quiet]).then(
+    setNotifierSettings({ enabled, sound, content, pictures }, [...quiet]).then(
       () => setKept(true),
       (error) => {
         if (switchesNotKept(error)) setKept(false);
         failed(error);
       }
     );
-  }, [enabled, sound, content, quiet, setKept]);
+  }, [enabled, sound, content, pictures, quiet, setKept]);
 
   useEffect(() => {
     if (!notifiesNatively()) return;

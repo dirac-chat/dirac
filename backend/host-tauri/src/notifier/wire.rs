@@ -85,6 +85,9 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
                 // Whether what messages say shows: when not, the messages
                 // shown before say nothing either.
                 "content": settings.content,
+                // Whether pictures show: when not, none that an earlier
+                // message had is taken for this one.
+                "pictures": settings.pictures,
                 "unread": unread,
                 "channel": channel,
                 "replaces": replaces,
@@ -284,6 +287,16 @@ mod tests {
         // Messages shown before lose their text too.
         assert_eq!(with["content"], true);
         assert_eq!(without["content"], false);
+        assert_eq!(without["pictures"], true);
+        let plain = post(
+            &shown,
+            Settings {
+                pictures: false,
+                ..Settings::default()
+            },
+        );
+        assert_eq!(plain["pictures"], false);
+        assert_eq!(plain["text"], "Trailhead at 8?");
         assert!(!without.to_string().contains("Trailhead"));
         // A sender the timeline would warn about: nothing of the message.
         let Shown::Message {

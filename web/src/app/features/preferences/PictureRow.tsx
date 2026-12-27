@@ -7,6 +7,7 @@ import { useEditable } from './editable';
 import { Row } from './rows';
 import { Problem, useAct } from './useAct';
 import { usePictureUpload } from './usePictureUpload';
+import { PicturesAsked } from '../../state/hooks/picturesHeld';
 
 /** The picture of an account, a room, a space or a pack, with what changes it. */
 export function PictureRow({
@@ -44,7 +45,7 @@ export function PictureRow({
       <Row
         s={s}
         title={title}
-        before={face}
+        before={<PicturesAsked>{face}</PicturesAsked>}
         note={
           step ? (
             <Text as="span" size="T200" role="status">

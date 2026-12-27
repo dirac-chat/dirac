@@ -119,7 +119,7 @@ function PictureTile({
   near: boolean;
   handlers: React.HTMLAttributes<HTMLDivElement>;
 }) {
-  const { body, filename, url, mimeType, info } = props;
+  const { body, filename, url, mimeType, info, stickerSize } = props;
   const { onImageViewerOpen, onImageViewerRequest, renderImage, renderViewer } = props;
   const { src, wait, failed, small, bytes, load, broken, still, renderWhole } = showing;
   const address = useShownMediaUrls(useMediaClient()).mxcUrlToHttp(url);
@@ -178,7 +178,15 @@ function PictureTile({
         return null;
       default:
         if (covered) return null;
-        if (!wait) return <AskButton label="View" icon={Icons.Photo} onClick={load} />;
+        if (!wait)
+          return (
+            <AskButton
+              label="View"
+              icon={Icons.Photo}
+              onClick={load}
+              framed={!hash && stickerSize !== undefined}
+            />
+          );
         return <TileSpinner>{wait === 'again' && 'Trying again…'}</TileSpinner>;
     }
   };

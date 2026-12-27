@@ -8,7 +8,7 @@ import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useRooms } from '../../../hooks/useRooms';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
-import { byActivity, roomAvatarMxc } from '../../../state/rooms';
+import { byActivity, roomAvatarMxc, chatPerson } from '../../../state/rooms';
 import { getMxIdServer } from '../../../utils/matrix';
 import { RoomAvatar, RoomIcon } from '../../room-avatar';
 import { createMentionElement } from '../utils';
@@ -37,6 +37,7 @@ function RoomPicture({ roomId, room, isDirect }: RoomPictureProps) {
         <RoomAvatar
           roomId={roomId}
           src={room && mediaUrl(roomAvatarMxc(room, true), 32)}
+          person={chatPerson(room, true)}
           alt={nameOf(room)}
           renderFallback={() => <RoomIcon size="50" filled {...kind} />}
         />

@@ -1,6 +1,7 @@
 import type { PrefetchLinkPreviews } from '../../backend/protocol.gen';
 import type { EncUrlPreviewAnswer } from './encUrlPreview';
 import { HIDDEN_ROOM_MEDIA_PREFIX, HIDDEN_USER_MEDIA_PREFIX } from './hiddenMedia';
+import { messageMediaLoads } from './pictureLoading';
 import type { MediaAutoLoadMode } from './settings';
 
 export type PrefetchLinkPreviewsInput = {
@@ -25,7 +26,7 @@ export const prefetchLinkPreviewsOf = ({
   encUrlPreview,
   hiddenMedia,
 }: PrefetchLinkPreviewsInput): PrefetchLinkPreviews => {
-  const autoLoad = mediaAutoLoad === 'always' || (mediaAutoLoad === 'unmetered' && !metered);
+  const autoLoad = messageMediaLoads(mediaAutoLoad, metered);
   const plain = autoLoad && urlPreview;
   const encrypted = autoLoad && encUrlPreview.decided && encUrlPreview.show;
   if (!plain && !encrypted) {

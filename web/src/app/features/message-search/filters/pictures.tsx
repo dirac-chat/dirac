@@ -7,6 +7,7 @@ import { useMediaClient } from '../../../hooks/useMediaClient';
 import { nameInitials } from '../../../utils/common';
 import type { ReactionSearchPredicate } from '../searchIndex';
 import * as css from './pick.css';
+import { chatPerson } from '../../../state/rooms';
 
 export type Emoji = NonNullable<ReactionSearchPredicate['reactions']>[number];
 
@@ -43,6 +44,7 @@ export function RoomPicture({ room, size }: { room: RoomSummary; size: number })
       <RoomAvatar
         roomId={room.roomId}
         src={room.avatarUrl}
+        person={chatPerson(room)}
         alt=""
         renderFallback={() =>
           room.isDirect ? (

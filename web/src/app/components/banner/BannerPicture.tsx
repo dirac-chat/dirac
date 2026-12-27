@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { usePicturesHeld } from '../../state/hooks/picturesHeld';
 import { useBanner } from '../../hooks/useBanner';
 import * as css from './picture.css';
 
@@ -78,11 +79,15 @@ function OneBanner({ mxc, onDrawn }: { mxc: string; onDrawn: (mxc: string) => vo
 
 /**
  * The banner at `banner`, over all of the place it is in. When it changes the
- * last one stays until the next can be drawn; without any there is nothing.
+ * last one stays until the next can be drawn; without any there is nothing,
+ * nor where pictures wait for a press.
  */
 export function BannerPicture({ banner }: { banner: string | undefined }) {
   const [drawn, setDrawn] = useState<string>();
+  const held = usePicturesHeld();
   const layers =
-    banner === undefined ? [] : [...new Set([drawn, banner])].filter((mxc) => mxc !== undefined);
+    banner === undefined || held
+      ? []
+      : [...new Set([drawn, banner])].filter((mxc) => mxc !== undefined);
   return layers.map((mxc) => <OneBanner key={mxc} mxc={mxc} onDrawn={setDrawn} />);
 }
