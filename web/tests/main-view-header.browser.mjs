@@ -64,6 +64,35 @@ await mainViewSuite((check) => {
     await eventually(text, 'Berths first', 'the focus');
   });
 
+  check(
+    'a topic taken away while it is read leaves the focus in the header',
+    { at },
+    async (view) => {
+      const { page, over } = view;
+      const line = view.button('Repairs before the summer season');
+      for (const byKey of [true, false]) {
+        await line.waitFor();
+        if (byKey) {
+          await line.focus();
+          await page.keyboard.press('Enter');
+        } else await line.click();
+        await over.getByRole('dialog').waitFor();
+        await view.world('change', HARBOR, { topic: undefined });
+        await over.getByRole('dialog').waitFor({ state: 'detached' });
+        const more = view.button('More options').first();
+        await eventually(
+          () => more.evaluate((one) => one === document.activeElement),
+          true,
+          'focus'
+        );
+        // Given again, it is a line in the header and no dialog.
+        await view.world('change', HARBOR, { topic: 'Repairs before the summer season' });
+        await line.waitFor();
+        assert.equal(await over.getByRole('dialog').count(), 0);
+      }
+    }
+  );
+
   for (const theme of ['light', 'dark']) {
     check(
       `the header has room for its buttons at every width (${theme})`,
