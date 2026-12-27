@@ -1541,6 +1541,8 @@ export function RoomTimeline({
       collapse?: boolean;
       /** The place is of the row as it is among the others, after an update's reload. */
       keepsTop?: boolean;
+      /** The view's height as the live timeline took over with room below. */
+      viewThen?: number;
     } & RowPlace
   >(undefined);
   // The message a jump went to, highlighted for a moment. Each jump is a new
@@ -1739,15 +1741,13 @@ export function RoomTimeline({
         // taller at the end of the rows shows more of those above instead. The live
         // timeline makes no room below its newest row, it only takes it over.
         if (!place.unsure && !place.moving) {
-          const held = place.roomBelow;
           let below = Infinity;
-          if (!newerToComeRef.current && live && held === 0) below = 0;
-          else if (!newerToComeRef.current && resized) below = held;
+          if (!newerToComeRef.current && live && place.roomBelow === 0) below = 0;
+          else if (!newerToComeRef.current && resized) below = place.roomBelow;
           place.putAt(element, desiredTop, Infinity, below);
           if (
-            live &&
-            resized &&
-            held > 0 &&
+            eventAnchor.viewThen !== undefined &&
+            scroll.clientHeight < eventAnchor.viewThen &&
             place.roomBelow === 0 &&
             !newerToComeRef.current &&
             place.aboveEnd() < BOTTOM_SLACK
@@ -2188,14 +2188,19 @@ export function RoomTimeline({
 
   /** The view keeps this row where it is now, until the user scrolls. */
   const holdAt = useCallback(
-    (scroll: HTMLElement, element: HTMLElement, id: string, keepsTop = false) => {
+    (
+      scroll: HTMLElement,
+      element: HTMLElement,
+      id: string,
+      more: { keepsTop?: boolean; viewThen?: number }
+    ) => {
       eventAnchorRef.current = {
         id,
         ...place.of(element),
         scrollTop: scroll.scrollTop,
         height: element.offsetHeight,
         collapse: allRowsRef.current.find((entry) => entry.item.id === id)?.collapse,
-        keepsTop,
+        ...more,
       };
     },
     [place]
@@ -2216,7 +2221,7 @@ export function RoomTimeline({
       if (!element) return false;
       setFollowingState(false);
       place.putAt(element, newest.bottom - element.offsetHeight, Infinity, Infinity);
-      holdAt(scroll, element, id);
+      holdAt(scroll, element, id, { viewThen: scroll.clientHeight });
       return true;
     },
     [liveHandoff, place, holdAt, setFollowingState]
@@ -2277,7 +2282,7 @@ export function RoomTimeline({
     // same, and stays there as they come.
     const more = (side: boolean) => (side ? Infinity : 0);
     place.putAt(element, top, more(olderToCome), more(newerToCome));
-    holdAt(scroll, element, id, carriedTop !== undefined);
+    holdAt(scroll, element, id, { keepsTop: carriedTop !== undefined });
     positionedRef.current = true;
     setPositioned(true);
     const atBottom = live && atMountedEnd(scroll, 2);
