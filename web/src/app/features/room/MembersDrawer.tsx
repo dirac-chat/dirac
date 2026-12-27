@@ -87,16 +87,17 @@ type MemberDrawerHeaderProps = {
   joinedCount?: number;
   onClose: () => void;
 };
-const countLabelOf = (joinedCount?: number) =>
-  joinedCount ? `${millify(joinedCount)} Members` : 'Members';
+const countLabelOf = (joinedCount?: number, write: (count: number) => string = millify) => {
+  if (!joinedCount) return 'Members';
+  return joinedCount === 1 ? '1 Member' : `${write(joinedCount)} Members`;
+};
 function MemberDrawerHeader({ joinedCount, onClose }: MemberDrawerHeaderProps) {
-  const label = joinedCount ? `${millify(joinedCount)} Members` : 'Members';
   return (
     <Header className={css.MembersDrawerHeader} variant="Background" size="600">
       <Box grow="Yes" alignItems="Center" gap="200">
         <Box grow="Yes" alignItems="Center" gap="200">
-          <Text as="h2" title={joinedCount ? `${joinedCount} Members` : label} size="H5" truncate>
-            {label}
+          <Text as="h2" title={countLabelOf(joinedCount, String)} size="H5" truncate>
+            {countLabelOf(joinedCount)}
           </Text>
         </Box>
         <Box shrink="No" alignItems="Center">

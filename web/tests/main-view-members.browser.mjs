@@ -762,6 +762,18 @@ await mainViewSuite((check) => {
     await eventually(() => title.getAttribute('title'), '1200 Members', 'in full on pointing');
   });
 
+  check('somebody alone in a room is one member', { at }, async (view) => {
+    const { page } = view;
+    const title = members(view).getByRole('heading', { level: 2 });
+    await eventually(() => title.innerText(), '5 Members');
+    await view.world('setMembers', HARBOR, [{ userId: ROBIN, powerLevel: 100 }]);
+    await eventually(() => title.innerText(), '1 Member');
+    await page.setViewportSize({ width: 900, height: 800 });
+    await view.button('Members').click();
+    await eventually(() => title.innerText(), '1 Member');
+    assert.equal(await title.getAttribute('title'), '1 Member');
+  });
+
   check('a row is marked while its profile is open', { at }, async (view) => {
     const { page } = view;
     const marked = () =>
