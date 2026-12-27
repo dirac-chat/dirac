@@ -162,6 +162,8 @@ try {
   // A pack taken along and deleted since can be given up.
   await mount('favorites', true);
   await run('go', 'list');
+  // The page is left, not only on its way out.
+  await page.getByText('Turn on a pack to use it in every room.').waitFor({ state: 'detached' });
   await run('remoteDelete');
   await run('go', 'favorites');
   await page.getByText('A pack that was deleted', { exact: true }).waitFor();

@@ -116,7 +116,7 @@ const WAYS_OUT = {
   'by its own button': (view) => view.button('Back to the room').click(),
   "from the room's row": async (view, phone) => {
     if (phone) await view.button('Back').tap();
-    await view.link('Harbor Plans').click();
+    await view.row('Harbor Plans').click();
   },
   'by Back': (view) => view.page.goBack(),
 };
