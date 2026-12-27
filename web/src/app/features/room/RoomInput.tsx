@@ -404,7 +404,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           editor={editor}
           initialValue={words.initial}
           placeholder={writing === 'drafts' ? 'Write a draft...' : 'Send a message...'}
-          readOnly={edit.isSaving}
+          // Until then it keeps the focus, as Escape still calls the save off.
+          readOnly={!edit.canCancel}
           focusOnInlineVoidTap={!board.isOpenInline}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}

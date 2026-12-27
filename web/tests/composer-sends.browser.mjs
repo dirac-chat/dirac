@@ -850,6 +850,19 @@ composerSuite((check) => {
     assert.equal(thumbnail.mimeType, 'image/webp');
   });
 
+  check('also when it is sent before it was read', {}, async (composer) => {
+    await composer.open('Attic');
+    const name = 'huge-animation.webp';
+    const buffer = readFileSync(new URL(`./fixtures/pack-media/${name}`, import.meta.url));
+    await composer.holdReading();
+    await composer.attach({ name, mimeType: 'image/webp', buffer });
+    await composer.has(name);
+    await composer.send();
+    await composer.letRead();
+    const { thumbnail } = await composer.file(0);
+    assert.equal(thumbnail.mimeType, 'image/webp');
+  });
+
   check(
     'on a phone nothing is attached or sent while a message is edited',
     { ...inHarbor, phone: true },
