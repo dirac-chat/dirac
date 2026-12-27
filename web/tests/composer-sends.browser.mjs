@@ -353,6 +353,8 @@ composerSuite((check) => {
         await composer.paste(
           ['d.txt', 'e.txt', 'f.txt', 'g.txt', 'h.txt'].map((name) => words(name))
         );
+        // The board goes to the newest files as they come.
+        await composer.has('b.txt', 'c.txt', 'd.txt', 'e.txt', 'f.txt', 'g.txt', 'h.txt');
         await page.setViewportSize({ width, height: 460 });
         await composer.board.getByText('b.txt').scrollIntoViewIfNeeded();
         await view.sees(composer.board.getByText('b.txt'));
