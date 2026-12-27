@@ -305,6 +305,23 @@ composerSuite((check) => {
     await composer.sent([TRAIL, 'For the trail'], [ATTIC, 'attic.txt']);
   });
 
+  check('and are waited for by who is back in it by then', {}, async (composer) => {
+    await composer.open('Attic');
+    await composer.write('With it');
+    await composer.holdReading();
+    await composer.attach(words('attic.txt'));
+    await composer.open('Trail Notes');
+    await composer.open('Attic');
+    await composer.holds('With it');
+    await composer.send();
+    await composer.page.waitForTimeout(300);
+    assert.deepEqual(await composer.went(), []);
+    await composer.letRead();
+    await composer.sent([ATTIC, 'attic.txt']);
+    assert.equal((await composer.file(0)).content.body, 'With it');
+    await composer.holds('');
+  });
+
   check(
     'a picture is compressed on while its room is left',
     COMPRESSING,
@@ -349,6 +366,29 @@ composerSuite((check) => {
     await composer.holds('');
     assert.equal(await quote(view).count(), 0);
   });
+
+  check(
+    'nothing is left written down of what was sent or dropped',
+    inHarbor,
+    async (composer, view) => {
+      const left = () =>
+        composer.page.evaluate(() =>
+          Object.entries(localStorage).filter(([key]) => key.startsWith('dirac.draft.'))
+        );
+      await composer.open('Harbor Plans');
+      await view.press('High tide is at noon', 'Reply');
+      await quote(view).waitFor();
+      await composer.write('For the harbor');
+      await composer.open('Attic');
+      assert.equal((await left()).length, 2);
+      await composer.open('Harbor Plans');
+      await composer.holds('For the harbor');
+      await composer.send();
+      await quote(view).waitFor({ state: 'detached' });
+      await composer.open('Attic');
+      assert.deepEqual(await left(), []);
+    }
+  );
 
   check('and what is being written in the open one', {}, async (composer) => {
     const { page } = composer;

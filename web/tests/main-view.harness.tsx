@@ -29,14 +29,17 @@ import { createRouter } from '../src/app/pages/Router';
 import { queryClient } from '../src/app/state/queryClient';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
 import { openMenusUnderPointer } from '../src/app/utils/menuUnderPointer';
+import { shareText } from './support/composerFixtures';
 import { exposeMockBackend } from './support/mockBackend';
 import { CallControl, CallWorld, callControlOf } from './support/callWorld';
-import { World, WorldControl, controlOf } from './support/world';
+import { ME, World, WorldControl, controlOf } from './support/world';
 
 declare global {
   interface Window {
     world: WorldControl;
     calls: CallControl;
+    /** Hands a room what another app shared to it: words, and files named so. */
+    share: (roomId: string, text: string, files?: string[]) => void;
   }
 }
 
@@ -53,6 +56,13 @@ window.world = controlOf(world);
 window.calls = callControlOf(
   new CallWorld(world, new URLSearchParams(window.location.search).get('calls'))
 );
+window.share = (roomId, text, files = []) =>
+  shareText(
+    ME,
+    roomId,
+    text,
+    files.map((name) => new File([`What ${name} says`], name, { type: 'text/plain' }))
+  );
 // What a suite changes before the app starts, on every load of the page.
 window.worldAtStart?.forEach(([method, ...given]) => {
   (window.world[method] as (...all: unknown[]) => unknown)(...given);

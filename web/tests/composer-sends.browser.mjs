@@ -810,6 +810,18 @@ composerSuite((check) => {
     assert.deepEqual([mimeType, width, height], ['image/webp', 600, 600]);
   });
 
+  check('also when the room is left as soon as it is sent', {}, async (composer) => {
+    await composer.open('Attic');
+    const name = 'huge-animation.webp';
+    const buffer = readFileSync(new URL(`./fixtures/pack-media/${name}`, import.meta.url));
+    await composer.attach({ name, mimeType: 'image/webp', buffer });
+    await composer.has(name);
+    await composer.send();
+    await composer.open('Trail Notes');
+    const { thumbnail } = await composer.file(0);
+    assert.equal(thumbnail.mimeType, 'image/webp');
+  });
+
   check(
     'on a phone nothing is attached or sent while a message is edited',
     { ...inHarbor, phone: true },

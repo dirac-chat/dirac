@@ -12,6 +12,8 @@
 // A step is given an `App` of `screenShots.mjs`, which finds a control by its
 // accessible name and waits until the page is still after everything it does.
 
+import { encodePng } from './png.mjs';
+
 const HOME = '/home/';
 const GENERAL = '/!field-notes:example.org/!general:example.org/';
 const LOBBY = '/!field-notes:example.org/lobby';
@@ -33,6 +35,11 @@ const then = (step) => async (app) => {
 };
 const press = (name, role) => (app) => app.press(name, role);
 const pressText = (text) => (app) => app.press(app.text(text));
+/** Gives the message box a file, on a phone through the sheet that asks what to attach. */
+const attachFile = (name, type, content) => async (app) => {
+  if (!app.wide) await app.press('Attach');
+  await app.attach(app.wide ? 'Attach' : 'Files', { name, type, content });
+};
 const messageMenu = async (app, text) => {
   if (app.wide) {
     await app.hover(app.text(text));
@@ -315,13 +322,17 @@ export const SCREENS = [
   {
     name: 'composer-upload',
     path: GENERAL,
-    open: async (app) => {
-      if (!app.wide) await app.press('Attach');
-      await app.attach(app.wide ? 'Attach' : 'Files', {
-        name: 'notes.txt',
-        type: 'text/plain',
-        content: 'Bring the long lens.',
-      });
+    sweep: true,
+    open: attachFile('notes.txt', 'text/plain', 'Bring the long lens.'),
+    states: {
+      'a picture after it': attachFile(
+        'marsh.png',
+        'image/png',
+        encodePng(300, 200, (x) => [40, 90 + Math.floor(x / 3), 70])
+      ),
+      'covered as a spoiler': press('Spoiler'),
+      'and a film without a still': attachFile('reeds.mp4', 'video/mp4', 'no film'),
+      closed: press('[data-testid="upload-board"] [aria-expanded]'),
     },
   },
   { name: 'attach', path: GENERAL, widths: PHONE, open: press('Attach') },

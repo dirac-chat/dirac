@@ -107,6 +107,7 @@ import {
   MediaOutboxEntry,
   createOutboxEntry,
   createTextOutboxEntry,
+  getOutboxThumbnailClient,
   isToBeSent,
   roomOutboxAtomFamily,
   outboxAtom,
@@ -177,6 +178,14 @@ const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
 const UNFLIP = '┬─┬ノ( º_ºノ)';
 
 const LIVE: Focus = { t: 'live' };
+
+/**
+ * How many times files given to a draft are still being read, and the message
+ * that was sent meanwhile: it goes once they are on the board, and once the
+ * room is known to take it. The box of the draft can be another one by then.
+ */
+const filesBeingRead = new Map<string, number>();
+const sendWhenReadyRef: { current?: { draftId: string; children: Descendant[] } } = {};
 
 interface RoomInputProps {
   editor: Editor;
@@ -517,11 +526,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       removeItem: removeUploadItem,
     });
 
-    // How many times files given to a draft are still being read, and the
-    // message that was sent meanwhile: it goes once they are on the board, and
-    // once the room is known to take it.
-    const readingRef = useRef(new Map<string, number>());
-    const sendWhenReadyRef = useRef<{ draftId: string; children: Descendant[] }>(undefined);
     const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
     const handleFiles = useCallback(
       async (files: File[], folders: string[] = []) => {
@@ -541,13 +545,16 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
         setUploadBoard(true);
-        const reading = readingRef.current;
-        reading.set(draftId, (reading.get(draftId) ?? 0) + 1);
+        filesBeingRead.set(draftId, (filesBeingRead.get(draftId) ?? 0) + 1);
         const built = await buildUploadItems(files);
-        reading.set(draftId, (reading.get(draftId) ?? 1) - 1);
+        const others = (filesBeingRead.get(draftId) ?? 1) - 1;
+        if (others > 0) filesBeingRead.set(draftId, others);
+        else filesBeingRead.delete(draftId);
         const fileItems = built.filter((item) => item !== undefined);
         // The message was to go with a file that it does not get.
-        if (fileItems.length === 0) sendWhenReadyRef.current = undefined;
+        if (fileItems.length === 0 && sendWhenReadyRef.current?.draftId === draftId) {
+          sendWhenReadyRef.current = undefined;
+        }
         fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
         setSelectedFiles({
           type: 'PUT',
@@ -679,10 +686,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     useEffect(
       () => () => {
-        animatedThumbnailClientRef.current?.terminate();
+        const client = animatedThumbnailClientRef.current;
+        // A message on its way still needs what is made of its pictures. The
+        // worker ends by itself some time after its last one.
+        const needed =
+          client &&
+          jotaiStore.get(outboxAtom).some(({ id }) => getOutboxThumbnailClient(id) === client);
+        if (!needed) client?.terminate();
+        animatedThumbnailClientRef.current = undefined;
         initializedAnimatedUploadsRef.current.clear();
       },
-      []
+      [jotaiStore]
     );
 
     useEffect(() => {
@@ -794,7 +808,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     /** Whether the composer holds nothing of the draft `key` that is not in the draft itself. */
     const boxFreeRef = useRef<(key: string) => boolean>(() => true);
     boxFreeRef.current = (key) =>
-      !readingRef.current.get(key) &&
+      !filesBeingRead.has(key) &&
       (key !== draftId || (!editing && isBoxEmpty(editor) && !isEditorLocked(editor)));
 
     // Earlier journal records only know the destination. A reply written in
@@ -1142,7 +1156,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         return;
       }
 
-      if (readingRef.current.get(draftId)) {
+      if (filesBeingRead.has(draftId)) {
         sendWhenReadyRef.current = { draftId, children: editor.children };
         return;
       }
@@ -1399,7 +1413,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // Not when the person left, or wrote on: then it waits for the next Enter.
     useEffect(() => {
       const waiting = sendWhenReadyRef.current;
-      if (!waiting || !canSend || readingRef.current.get(waiting.draftId)) return;
+      if (!waiting || !canSend || filesBeingRead.has(waiting.draftId)) return;
       sendWhenReadyRef.current = undefined;
       // A word still being composed is not in `children` yet.
       const wroteOn = waiting.children !== editor.children || isChangeHeld(editor);
