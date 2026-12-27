@@ -9,7 +9,7 @@ import React, {
 } from 'react';
 import { Box, Line, Spinner } from 'folds';
 import classNames from 'classnames';
-import { useAtomValue } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { RoomView } from './RoomView';
 import { RoomViewHeader } from './RoomViewHeader';
@@ -71,7 +71,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   // is in it here, with the chat beside it or, on a phone, instead of it.
   const callEmbed = useCallEmbed();
   const callView = isCallRoom(room) || callEmbed?.roomId === roomId;
-  const chatOpen = useAtomValue(callChatAtom);
+  const [chatOpen, setChatOpen] = useAtom(callChatAtom);
   const chat = callView && chatOpen;
 
   // A wide window has room for the member list beside the room, and keeps
@@ -107,12 +107,15 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   const membersOver = membersOverlayRoom === roomId;
   if (membersOverlayRoom && !membersOver) setMembersOverlayRoom(undefined);
   const closeMembersOverlay = () => setMembersOverlayRoom(undefined);
-  // Results beside the room take the member list's place: the list shows
-  // as closed meanwhile, and asked for, it comes back in their place.
-  const membersOpen = desktop ? membersBeside && !searchOpen && !besideOpen : membersOver;
+  // Results beside the room, or the chat beside its call, take the member
+  // list's place: the list shows as closed meanwhile, and asked for, it
+  // comes back in their place.
+  const membersAside = searchOpen || besideOpen || chat;
+  const membersOpen = desktop ? membersBeside && !membersAside : membersOver;
   const toggleMembers = () => {
-    if (desktop && (searchOpen || besideOpen)) {
+    if (desktop && membersAside) {
       setMembersBeside(true);
+      if (chat) setChatOpen(false);
       navigate(
         {
           pathname: sideSearch.location.pathname,
@@ -224,7 +227,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
               unread={unreadMentions}
             />
           </PanelErrorBoundary>
-          {desktop && membersBeside && !chat && !searchOpen && !besideOpen && (
+          {desktop && membersOpen && (
             <>
               <Line variant="Background" direction="Vertical" size="300" />
               <PanelErrorBoundary label="Member list" resetKeys={[roomId]}>
