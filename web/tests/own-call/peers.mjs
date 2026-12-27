@@ -77,6 +77,10 @@ class DiracPeer {
     const { page } = this;
     await keepLinkPreviewsOff(page);
     await goOnUnverified(page);
+    // That the device is verified after all comes up whenever it likes, over everything.
+    await page.addLocatorHandler(page.getByText('Device Verified', { exact: true }), () =>
+      page.getByRole('button', { name: 'Done', exact: true }).first().click({ timeout: 10_000 })
+    );
     await page.goto(`${peerUrl}/#/login/${encodeURIComponent(this.at)}/`);
     await page.locator('input[name="usernameInput"]').fill(user);
     await page.locator('input[name="passwordInput"]').fill(password);
@@ -97,9 +101,6 @@ class DiracPeer {
 
   /** Joins; when the last press for it was. */
   async join() {
-    // What came up meanwhile lies over the page.
-    const done = this.page.getByRole('button', { name: 'Done', exact: true });
-    if (await done.isVisible()) await done.click();
     const at = Date.now();
     await this.page.getByTestId('room-call').click(PATIENCE);
     return at;

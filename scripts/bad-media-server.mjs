@@ -7,7 +7,10 @@
 //   - that a track is published is told late (`hold` ms), after the answer by
 //     which the track can be sent already;
 //   - then the server unmutes that track, again and again for as long;
-//   - `move()` says that the server took everybody to another room.
+//   - `move()` says that the server took everybody to another room;
+//   - `rejoin()` has everybody join anew, and `unmute(kind)` unmutes what they
+//     published last, once;
+//   - with `plain` it says that a track it was given encrypted is not.
 //
 // Whoever listens at the server without the key must hear and see nothing of it.
 
@@ -15,6 +18,7 @@ import http from 'node:http';
 import net from 'node:net';
 
 const TRACK_PUBLISHED = 6;
+const LEAVE = 8;
 const MUTE = 9;
 const ROOM_MOVED = 24;
 
@@ -41,15 +45,15 @@ const readVarint = (data, at) => {
   }
   return [value + data[next] * times, next + 1];
 };
-/** The fields of a message that have bytes, by their numbers; the last of each. */
-export const fields = (data) => {
+/** The fields of a message that have bytes, by their numbers, or with `kind` 0 those that are numbers; the last of each. */
+export const fields = (data, kinds = 2) => {
   const found = new Map();
   let at = 0;
   while (at < data.length) {
     const [tag, start] = readVarint(data, at);
     const [value, next] = readVarint(data, start);
     const kind = tag % 8;
-    if (kind === 2) found.set(Math.floor(tag / 8), data.subarray(next, next + value));
+    if (kind === kinds) found.set(Math.floor(tag / 8), kind === 2 ? data.subarray(next, next + value) : value);
     if (kind === 2) at = next + value;
     else if (kind === 0) at = next;
     else at = start + (kind === 1 ? 8 : 4);
@@ -58,6 +62,11 @@ export const fields = (data) => {
 };
 
 export const unmuted = (sid) => field(MUTE, field(1, sid));
+/** A `LeaveRequest` that asks to come again: `can_reconnect`, and the action RECONNECT. */
+export const left = () => field(LEAVE, [0x08, 1, 0x18, 2]);
+/** The same track, whose `encryption` (16) is said once more, as NONE: the last counts. */
+export const unencrypted = (published) =>
+  field(TRACK_PUBLISHED, Buffer.concat([published, field(2, [0x80, 1, 0])]));
 export const moved = () => field(ROOM_MOVED, field(1, field(2, 'elsewhere')));
 
 /** A whole message as a server sends it (RFC 6455), without a mask. */
@@ -92,9 +101,15 @@ export const frames = (each) => {
   };
 };
 
-/** The proxy to the LiveKit server at `port` of this machine; it listens where its `server` is told to. */
-export const badMediaServer = ({ port, hold = 3_000 }) => {
+/**
+ * The proxy to the LiveKit server at `port` of this machine; it listens where its `server` is told to.
+ *
+ * @param {{ port: number, hold?: number, plain?: boolean, nags?: boolean, comes?: (room: string) => Promise<unknown> }} given
+ *   without `nags` it unmutes only when told to; `comes` is waited for before somebody who joins gets through
+ */
+export const badMediaServer = ({ port, hold: first = 3_000, plain = false, nags = true, comes }) => {
   const open = new Set();
+  let hold = first;
   const server = http.createServer((request, response) => {
     const { method, url: path, headers } = request;
     const to = http.request({ host: '127.0.0.1', port, method, path, headers }, (answer) => {
@@ -104,7 +119,14 @@ export const badMediaServer = ({ port, hold = 3_000 }) => {
     to.on('error', () => response.destroy());
     request.pipe(to);
   });
-  server.on('upgrade', (request, client, first) => {
+  server.on('upgrade', async (request, client, first) => {
+    client.on('error', () => {});
+    if (comes) {
+      const token =
+        new URL(request.url ?? '/', 'http://bad').searchParams.get('access_token') ?? request.headers.authorization;
+      const said = Buffer.from(token?.split('.')[1] ?? '', 'base64url').toString();
+      await comes(JSON.parse(said || '{}').video?.room).catch(() => {});
+    }
     const target = net.connect(port, '127.0.0.1');
     const timers = new Set();
     const later = (act, ms) => {
@@ -115,7 +137,16 @@ export const badMediaServer = ({ port, hold = 3_000 }) => {
       timers.add(timer);
     };
     const tell = (data) => client.writable && client.write(data);
-    const one = { move: () => tell(frame(moved())) };
+    const sids = {};
+    const one = {
+      tell: (data) => tell(frame(data)),
+      // As the server does, which closes the connection once it has said so.
+      rejoin: () => {
+        tell(frame(left()));
+        later(() => client.end(), 100);
+      },
+      unmute: (kind) => sids[kind] && tell(frame(unmuted(sids[kind]))),
+    };
     const end = () => {
       open.delete(one);
       timers.forEach((timer) => clearTimeout(timer));
@@ -126,8 +157,8 @@ export const badMediaServer = ({ port, hold = 3_000 }) => {
     // Compressed messages could not be read.
     const names = request.rawHeaders.filter((_, at) => at % 2 === 0);
     const lines = names.map((name, at) => `${name}: ${request.rawHeaders[at * 2 + 1]}`);
-    const plain = lines.filter((line) => !/^sec-websocket-extensions:/i.test(line));
-    target.write(`${request.method} ${request.url} HTTP/1.1\r\n${plain.join('\r\n')}\r\n\r\n`);
+    const readable = lines.filter((line) => !/^sec-websocket-extensions:/i.test(line));
+    target.write(`${request.method} ${request.url} HTTP/1.1\r\n${readable.join('\r\n')}\r\n\r\n`);
     if (first.length > 0) target.write(first);
     client.pipe(target);
 
@@ -137,9 +168,15 @@ export const badMediaServer = ({ port, hold = 3_000 }) => {
         tell(whole);
         return;
       }
-      const sid = fields(fields(published).get(2) ?? Buffer.alloc(0)).get(1) ?? Buffer.alloc(0);
-      later(() => tell(whole), hold);
-      for (let at = hold + 5; at < 2 * hold; at += 200) later(() => tell(frame(unmuted(sid))), at);
+      const track = fields(published).get(2) ?? Buffer.alloc(0);
+      const sid = fields(track).get(1) ?? Buffer.alloc(0);
+      const says = plain ? frame(unencrypted(published)) : whole;
+      later(() => {
+        // AUDIO is 0, which is left out.
+        sids[fields(track, 0).get(2) ? 'video' : 'audio'] = sid;
+        tell(says);
+      }, hold);
+      for (let at = hold + 5; nags && at < 2 * hold; at += 200) later(() => tell(frame(unmuted(sid))), at);
     });
     let head = Buffer.alloc(0);
     target.on('data', (chunk) => {
@@ -157,13 +194,20 @@ export const badMediaServer = ({ port, hold = 3_000 }) => {
       if (rest.length > 0) read(rest);
     });
   });
+  /** How many connections there were to tell it to. */
+  const all = (act) => {
+    open.forEach(act);
+    return open.size;
+  };
   return {
     server,
-    /** How many connections there were to tell it to. */
-    move: () => {
-      const all = [...open];
-      all.forEach((one) => one.move());
-      return all.length;
+    move: () => all((one) => one.tell(moved())),
+    rejoin: () => all((one) => one.rejoin()),
+    /** @param {'audio' | 'video'} kind */
+    unmute: (kind) => all((one) => one.unmute(kind)),
+    /** @param {number} ms by which what is published from now on is told late */
+    hold: (ms) => {
+      hold = ms;
     },
   };
 };

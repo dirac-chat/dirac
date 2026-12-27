@@ -131,16 +131,21 @@ export const iosApp = async ({
       { ...PATIENCE, what: `${css} showing ${text}` }
     );
   // A sheet that slides in just then keeps the field from taking anything.
-  const type = (css, text) =>
-    eventually(
+  const type = (css, text) => {
+    let again = false;
+    return eventually(
       async () => {
         const [element] = await session.find(css);
         if (!element) return undefined;
+        // One that failed can have typed all the same.
+        if (again) await session.command('POST', `/element/${element}/clear`, {});
+        again = true;
         await session.type(element, text);
         return true;
       },
       { ...PATIENCE, what: `typing into ${css}` }
     );
+  };
 
   /** Holds a finger on a point of the page, wherever its window is. */
   const hold = async (x, y, seconds = 1.2) => {

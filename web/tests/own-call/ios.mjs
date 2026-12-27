@@ -20,7 +20,8 @@
 //   RUNS                    how often each runs (default 3)
 //   PLAIN=1                 in a room that is not encrypted
 //   BAD_MEDIA=1             for `secret`: whoever runs this put a media server before the app that means harm
-//                           (scripts/bad-media-server.mjs); `move` in FREEZE_FILE has it move the room
+//                           (scripts/bad-media-server.mjs); what it does is said in FREEZE_FILE.
+//                           BAD_MEDIA=plain: it calls the app's tracks unencrypted, and nobody hears them
 //   UNGATED=1               for `secret`: the app sends without waiting for its encryption, which must be heard
 //   OBSERVER                LiveKit's client for browsers (livekit-client.umd.js), for the case `secret`
 //   LIVEKIT                 the media server's address, key and secret, separated by commas
@@ -170,7 +171,7 @@ const tileColors = async () => {
 const allOf = (color) => (seen) =>
   seen !== undefined && seen.split(' ').every((one) => one === color);
 
-/** Has whoever runs this `restart` the media server, or have it `move` the room. */
+/** Has whoever runs this `restart` the media server, or a harmful one do as it is told. */
 const toMedia = async (word) => {
   const { FREEZE_FILE: file } = process.env;
   if (!file) throw new Error(`for the media server to ${word} FREEZE_FILE is needed`);
@@ -451,24 +452,58 @@ try {
       // There before the app is, so that nothing of its first moments is missed.
       await eventually(observe, { timeout: 30_000, interval: 300 });
       const from = await enter();
-      await everyoneDecodes(pair, from);
-      await pause(4_000);
-      const begins = await heardBy(from);
-      if (process.env.UNGATED) {
-        // It must notice what leaves without encryption, or it proves nothing.
-        note(`secret, ungated ${run}`, begins.sound > 0 && begins.picture > 0, { begins });
+      const appHears = (after) =>
+        eventually(async () => (await firstAfter(app, first, after)).sound, {
+          ...PATIENCE,
+          what: 'the app to hear the browser',
+        });
+      if (process.env.BAD_MEDIA) {
+        // A track is told of long after it could be sent: whoever listens without the key is
+        // there for all of it. Those with the key hear nothing of the app then either: before
+        // it is encrypted it sends silence, and for that LiveKit's browsers give up its key.
+        await appHears(from);
+        await pause(10_000);
+        const heard = { begins: await heardBy(from) };
+        const { sound, picture } = heard.begins;
+        if (process.env.UNGATED) {
+          // It must notice what leaves without encryption, or it proves nothing.
+          note(`secret, ungated ${run}`, sound > 0 && picture > 0, heard);
+        } else {
+          for (const word of ['move', 'rejoin']) {
+            const at = Date.now();
+            await toMedia(word);
+            await appHears(at + 3_000);
+            await pause(10_000);
+            heard[word] = await heardBy(at);
+          }
+          const silent = Object.values(heard).every((one) => one.sound + one.picture === 0);
+          if (process.env.BAD_MEDIA === 'plain') {
+            const others = await firstAfter(first, app, from);
+            const none = silent && !others.sound && !others.picture;
+            note(`secret, plain ${run}`, none, { heard, others });
+          } else {
+            // And with a server that tells of it nearly at once the call is one.
+            await toMedia('gently');
+            await first.leave();
+            await pause(2_000);
+            const at = Date.now();
+            await toMedia('rejoin');
+            const met = await orAgain(await everyoneDecodes(pair, await first.join()));
+            await pause(4_000);
+            heard.gently = await heardBy(at);
+            const still = heard.gently.sound + heard.gently.picture === 0;
+            note(`secret, bad server ${run}`, silent && still && met.worst < Infinity, {
+              heard,
+              met: met.times,
+            });
+          }
+        }
         await out();
         continue;
       }
-      let moves = { sound: 0, picture: 0 };
-      if (process.env.BAD_MEDIA) {
-        const at = Date.now();
-        await toMedia('move');
-        // Back again, by a connection of its own.
-        const met = await everyoneDecodes(pair, at + 1_000);
-        await pause(4_000);
-        moves = { ...(await heardBy(at)), back: met.worst < Infinity };
-      }
+      await everyoneDecodes(pair, from);
+      await pause(4_000);
+      const begins = await heardBy(from);
       await toMedia('restart');
       const at = Date.now();
       await eventually(observe, { timeout: 30_000, interval: 100 }).catch(() => {});
@@ -480,10 +515,8 @@ try {
         process.env.PLAIN
           ? one.sound > 10 && one.picture > 5
           : one.sound === 0 && one.picture === 0;
-      const all = [begins, after, ...(process.env.BAD_MEDIA ? [moves] : [])];
-      note(`secret ${run}`, all.every(right) && moves.back !== false && back.worst < 30_000 * SLOW, {
+      note(`secret ${run}`, right(begins) && right(after) && back.worst < 30_000 * SLOW, {
         begins,
-        moves,
         after,
       });
       await out();

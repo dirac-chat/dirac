@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { test } from 'node:test';
-import { badMediaServer, fields, frame, frames, moved, unmuted } from './bad-media-server.mjs';
+import { badMediaServer, fields, frame, frames, left, moved, unencrypted, unmuted } from './bad-media-server.mjs';
 
 const bytes = (...all) => Buffer.from(all);
 const text = (number, value) => Buffer.concat([bytes(number * 8 + 2, value.length), Buffer.from(value)]);
@@ -26,6 +26,14 @@ test('frames of any size are taken apart as they come', () => {
 test('what the server never said is as LiveKit writes it', () => {
   assert.deepEqual(unmuted('TR_a'), wrap(9, text(1, 'TR_a')));
   assert.ok(fields(moved()).has(24));
+  assert.deepEqual(left(), wrap(8, bytes(8, 1, 24, 2)));
+});
+
+test('a track said to be unencrypted is the same one but for that', () => {
+  const said = fields(unencrypted(fields(published).get(6))).get(6);
+  assert.equal(fields(said).get(1).toString(), 'mine');
+  // A message that comes twice is one, of both (protobuf's rule); the reader here keeps the last.
+  assert.equal(fields(fields(said).get(2), 0).get(16), 0);
 });
 
 test('a published track is told late, unmuted after that, and the room is moved when asked', async (t) => {
@@ -56,5 +64,15 @@ test('a published track is told late, unmuted after that, and the room is moved 
   assert.ok(got[0][1] < 250 && got[1][1] >= 295);
   assert.equal(bad.move(), 1);
   while (!got.some(([what]) => what === 24)) await new Promise((next) => { setTimeout(next, 10); });
-  socket.close();
+  const mutes = () => got.filter(([what]) => what === 9).length;
+  await new Promise((next) => { setTimeout(next, 500); });
+  const before = mutes();
+  bad.unmute('audio');
+  bad.unmute('video');
+  await new Promise((next) => { setTimeout(next, 100); });
+  assert.equal(mutes(), before + 1);
+  const closed = new Promise((done) => { socket.onclose = done; });
+  assert.equal(bad.rejoin(), 1);
+  await closed;
+  assert.equal(got.at(-1)[0], 8);
 });

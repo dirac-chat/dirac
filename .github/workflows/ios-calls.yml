@@ -233,6 +233,7 @@ jobs:
             # First that the listener would notice.
             calls UNGATED=1 || code=$?
             calls || code=$?
+            calls BAD_MEDIA=plain || code=$?
           else
             calls || code=$?
           fi

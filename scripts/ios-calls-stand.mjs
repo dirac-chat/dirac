@@ -12,7 +12,9 @@
 // the file FREEZE_FILE, which the command is told of, is there, the media
 // server stands still; where it says `restart`, that server starts anew. With
 // BAD_MEDIA=1 the first account reaches the media server through one that means
-// harm (bad-media-server.mjs); where that file says `move`, it moves the room.
+// harm (bad-media-server.mjs), which the file has `move` the room or have all
+// `rejoin`; from `gently` on it tells of a track nearly at once. With
+// BAD_MEDIA=plain it calls the tracks unencrypted as well.
 // LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -156,7 +158,7 @@ const run = async ([folder, separator, ...command]) => {
   };
   const freeze = join(data, 'freeze');
   let watch;
-  const bad = process.env.BAD_MEDIA ? badMediaServer({ port: LIVEKIT }) : undefined;
+  const bad = process.env.BAD_MEDIA ? badMediaServer({ port: LIVEKIT, plain: process.env.BAD_MEDIA === 'plain' }) : undefined;
   const accounts = [];
   const service = callService({
     homeserver: `http://127.0.0.1:${HOMESERVER}`,
@@ -176,8 +178,10 @@ const run = async ([folder, separator, ...command]) => {
         media = serve();
         rmSync(freeze);
       }
-      if (!still && existsSync(freeze) && readFileSync(freeze, 'utf8') === 'move') {
-        console.log(`the media server moves the room of ${bad?.move() ?? 0}`);
+      const word = bad && !still && existsSync(freeze) ? readFileSync(freeze, 'utf8') : '';
+      const harm = { move: () => bad.move(), rejoin: () => bad.rejoin(), gently: () => bad.hold(100) }[word];
+      if (harm) {
+        console.log(`the media server was told to ${word}: ${harm() ?? 'done'}`);
         rmSync(freeze);
       }
       if (existsSync(freeze) === still) return;
