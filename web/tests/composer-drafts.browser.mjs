@@ -367,6 +367,29 @@ composerSuite((check) => {
     assert.equal(await quote(view).count(), 0);
   });
 
+  check(
+    'nothing is left written down of what was sent or dropped',
+    inHarbor,
+    async (composer, view) => {
+      const left = () =>
+        composer.page.evaluate(() =>
+          Object.entries(localStorage).filter(([key]) => key.startsWith('dirac.draft.'))
+        );
+      await composer.open('Harbor Plans');
+      await view.press('High tide is at noon', 'Reply');
+      await quote(view).waitFor();
+      await composer.write('For the harbor');
+      await composer.open('Attic');
+      assert.equal((await left()).length, 2);
+      await composer.open('Harbor Plans');
+      await composer.holds('For the harbor');
+      await composer.send();
+      await quote(view).waitFor({ state: 'detached' });
+      await composer.open('Attic');
+      assert.deepEqual(await left(), []);
+    }
+  );
+
   check('and what is being written in the open one', {}, async (composer) => {
     const { page } = composer;
     const written = async () =>

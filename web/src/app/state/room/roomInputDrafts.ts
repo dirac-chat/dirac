@@ -152,8 +152,11 @@ const draftStorage = <T>(key: string) =>
       const storage = window.localStorage;
       return {
         getItem: (name) => storage.getItem(name),
-        setItem: (name, value) => {
-          if (!signInEndedOnDevice(signInOfDraft(key))) storage.setItem(name, value);
+        setItem: (name, value: string | undefined) => {
+          if (signInEndedOnDevice(signInOfDraft(key))) return;
+          // Nothing waits any more: a room once written in leaves nothing behind.
+          if (value === undefined || value === '[]') storage.removeItem(name);
+          else storage.setItem(name, value);
         },
         removeItem: (name) => storage.removeItem(name),
       };
