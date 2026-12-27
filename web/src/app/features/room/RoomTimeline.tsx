@@ -261,6 +261,11 @@ const COUNT_WAIT_MS = 3000;
 /** How long a room is on screen before it is read. */
 const OPENING_READ_MS = 600;
 const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
+/** How far down in its row what a message says begins; an event has no such place. */
+const wordsIn = (row: Element) => {
+  const said = row.querySelector('[data-message-body]')?.getBoundingClientRect().top;
+  return said === undefined ? undefined : said - row.getBoundingClientRect().top;
+};
 /** How long a thread's seek, at the thread's start, waits for the thread's
  * root before it shows the event in the room anyway. */
 const SEEK_SETTLE_MS = 3000;
@@ -1537,10 +1542,8 @@ export function RoomTimeline({
     {
       id: string;
       scrollTop: number;
-      height: number;
-      collapse?: boolean;
-      /** The place is of the row as it is among the others, after an update's reload. */
-      keepsTop?: boolean;
+      /** `wordsIn` it, which stay where they are; without it the row's upper edge does. */
+      words?: number;
       /** The view's height as the live timeline took over with room below. */
       viewThen?: number;
       /** Messages that came since lie below the view: they are still to be seen. */
@@ -1722,14 +1725,12 @@ export function RoomTimeline({
       if (eventAnchor) {
         // The message before it may be its sender's as well, and take the name
         // and picture over: its words stay where they are.
-        const height = element.offsetHeight;
-        const collapse = allRowsRef.current.find((row) => row.item.id === anchor.id)?.collapse;
-        if (collapse !== eventAnchor.collapse && !eventAnchor.keepsTop) {
-          eventAnchor.top += eventAnchor.height - height;
-          eventAnchor.laid += eventAnchor.height - height;
+        const words = wordsIn(element);
+        if (eventAnchor.words !== undefined && words !== undefined) {
+          eventAnchor.top += eventAnchor.words - words;
+          eventAnchor.laid += eventAnchor.words - words;
+          eventAnchor.words = words;
         }
-        eventAnchor.height = height;
-        eventAnchor.collapse = collapse;
       }
       // A resize can make the original offset fall below the viewport.
       const desiredTop = eventAnchor
@@ -2113,6 +2114,18 @@ export function RoomTimeline({
   const handleScroll = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll || !positionedRef.current || place.late) return;
+    // Rows that got shorter end before where the view was, and the browser itself
+    // moved it to that end. WebKit tells this before the new size, with which the
+    // held message goes back to its place (`restoreAfterResize`), if it is still there.
+    const held = eventAnchorRef.current;
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    const cutShort =
+      !!held &&
+      Math.abs(held.scrollTop) > end + 1 &&
+      Math.abs(scroll.scrollTop) >= end - 1 &&
+      performance.now() - scrollInputAtRef.current > SCROLL_INPUT_MS &&
+      !!scroll.querySelector(`[data-item-id="${CSS.escape(held.id)}"]`);
+    if (cutShort) return;
     place.trimRoom();
     if (joinLiveAtEnd(scroll)) return;
     if (eventAnchorRef.current?.scrollTop === scroll.scrollTop) {
@@ -2198,14 +2211,13 @@ export function RoomTimeline({
       scroll: HTMLElement,
       element: HTMLElement,
       id: string,
-      more: { keepsTop?: boolean; viewThen?: number }
+      more: { words?: number; viewThen?: number }
     ) => {
       eventAnchorRef.current = {
         id,
         ...place.of(element),
         scrollTop: scroll.scrollTop,
-        height: element.offsetHeight,
-        collapse: allRowsRef.current.find((entry) => entry.item.id === id)?.collapse,
+        words: wordsIn(element),
         ...more,
       };
     },
@@ -2277,18 +2289,25 @@ export function RoomTimeline({
 
     const box = element.getBoundingClientRect();
     // Where an update's reload found the user reading: the same place, unmarked.
-    const carriedTop = exact ? takeCarriedPosition(account, roomId, linkedId) : undefined;
-    if (carriedTop !== undefined) exact = false;
+    const carried = exact ? takeCarriedPosition(account, roomId, linkedId) : undefined;
+    if (carried) exact = false;
     let top = exact ? Math.max(0, (viewport.height - box.height) / 2) : 0;
-    // Partly above the view, as the user left it, or within it.
-    if (carriedTop !== undefined)
-      top = Math.min(Math.max(-box.height, carriedTop), viewport.height - 1);
+    let words = wordsIn(element);
+    // Partly above the view, as the user left it, or within it. Its words go to
+    // where they were, with its sender's name above them or not.
+    if (carried) {
+      top = carried.top;
+      // An older version did not say: its place is of the row among the others.
+      if (carried.words === undefined) words = undefined;
+      else if (words !== undefined) top += carried.words - words;
+      top = Math.min(Math.max(-box.height, top), viewport.height - 1);
+    }
     place.halt();
     // The message can come before those around it: it goes to its place all the
     // same, and stays there as they come.
     const more = (side: boolean) => (side ? Infinity : 0);
     place.putAt(element, top, more(olderToCome), more(newerToCome));
-    holdAt(scroll, element, id, { keepsTop: carriedTop !== undefined });
+    holdAt(scroll, element, id, { words });
     positionedRef.current = true;
     setPositioned(true);
     const atBottom = live && atMountedEnd(scroll, 2);
@@ -3602,7 +3621,9 @@ export function RoomTimeline({
         if (inThread || eventId || followingRef.current || !anchor) return undefined;
         const item = itemsRef.current.find((entry) => entry.id === anchor.id);
         if (item?.kind !== 'event' || !item.eventId) return undefined;
-        return { position: { account, roomId, eventId: item.eventId, top: anchor.top } };
+        const row = contentRef.current?.querySelector(`[data-item-id="${CSS.escape(anchor.id)}"]`);
+        const words = row ? wordsIn(row) : undefined;
+        return { position: { account, roomId, eventId: item.eventId, top: anchor.top, words } };
       }),
     [account, roomId, inThread, eventId]
   );
