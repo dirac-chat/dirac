@@ -57,6 +57,12 @@ export class ElementPeer {
     return at;
   }
 
+  /** Whether it is out of the call again without having been told to leave. */
+  async gaveUp() {
+    const leave = this.page.frameLocator('iframe').getByRole('button', { name: LEAVE });
+    return (await leave.count()) === 0;
+  }
+
   async leave() {
     await this.page.mouse.move(600, 400);
     await this.page

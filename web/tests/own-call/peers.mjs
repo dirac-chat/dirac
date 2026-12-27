@@ -93,6 +93,11 @@ class DiracPeer {
     return at;
   }
 
+  /** Whether it is out of the call again without having been told to leave. */
+  async gaveUp() {
+    return (await this.page.getByRole('button', { name: 'End', exact: true }).count()) === 0;
+  }
+
   async leave() {
     await this.page.getByRole('button', { name: 'End', exact: true }).first().click(PATIENCE);
     await this.page

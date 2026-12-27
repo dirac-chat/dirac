@@ -17,6 +17,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
@@ -184,6 +185,12 @@ const run = async ([folder, separator, ...command]) => {
         DIRAC_TEST_HOMESERVER: `http://127.0.0.1:${HOMESERVER}`,
         DIRAC_TEST_ACCOUNTS: JSON.stringify(accounts),
         FREEZE_FILE: freeze,
+        // The media server names this machine by its own addresses too.
+        MEDIA_HOSTS: Object.values(networkInterfaces())
+          .flatMap((each) => each ?? [])
+          .filter(({ family, internal }) => family === 'IPv4' && !internal)
+          .map(({ address }) => address)
+          .join(','),
         LIVEKIT: `ws://127.0.0.1:${LIVEKIT},${key},${secret}`,
       },
     });

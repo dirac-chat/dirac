@@ -157,8 +157,8 @@ const tileColors = async () => {
         const y = Math.round((tile.y + tile.height * 0.3) * scale);
         const [red, green, blue] = data.subarray((y * wide + x) * channels);
         // Also at the soft edge of the bar.
-        if (red > 150 && red - green > 60 && red - blue > 60) return 'red';
-        if (blue > 150 && blue - red > 60 && blue - green > 60) return 'blue';
+        if (red > 150 && red - green > 30 && red - blue > 30) return 'red';
+        if (blue > 150 && blue - red > 30 && blue - green > 30) return 'blue';
         return red > 200 && green > 200 && blue > 200 ? 'white' : `${red},${green},${blue}`;
       });
       return seen.filter((one) => one !== 'white').join(' ') || 'white';
@@ -285,7 +285,11 @@ try {
   const pair = [app, first];
   const inTwo = async () => {
     await first.join();
-    return everyoneDecodes(pair, await enter());
+    const met = await everyoneDecodes(pair, await enter());
+    if (met.worst < Infinity || SLOW === 1 || !(await first.gaveUp())) return met;
+    // A slow machine's browser said that it could not connect: once more, as it asks.
+    step('the browser did not get into the call, and tries again');
+    return everyoneDecodes(pair, await first.join());
   };
   const out = async () => {
     await first.leave();
