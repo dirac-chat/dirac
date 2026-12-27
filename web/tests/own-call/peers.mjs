@@ -57,8 +57,17 @@ class DiracPeer {
     this.at = at;
   }
 
-  static prepare(context, userId, video) {
-    return context.addInitScript(
+  static async prepare(context, userId, video) {
+    const slow = Number(process.env.SLOW ?? 1);
+    // The client gives up a call that is not there after 30 s (`CONNECT_TIMEOUT_MS`).
+    if (slow > 1) {
+      await context.addInitScript((times) => {
+        const set = window.setTimeout.bind(window);
+        const patient = (act, ms, ...given) => set(act, ms === 30_000 ? ms * times : ms, ...given);
+        window.setTimeout = /** @type {any} */ (patient);
+      }, slow);
+    }
+    await context.addInitScript(
       ([key, value]) => window.localStorage.setItem(key, value),
       [`callPreferences${userId}`, JSON.stringify({ microphone: true, video, sound: true })]
     );
