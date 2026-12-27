@@ -28,7 +28,9 @@ env:
   ELEMENT_WEB: v1.12.36
   LIVEKIT: v1.13.11
   SYNAPSE: 1.166.0
-  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+  # The newest Xcode there that also has a simulator of its own version, without which Tauri
+  # does not build for one.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
   web:
