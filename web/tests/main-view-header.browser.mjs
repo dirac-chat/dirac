@@ -400,6 +400,159 @@ await mainViewSuite((check) => {
     }
   );
 
+  check('a button says what a press does, and is lit while it is open', { at }, async (view) => {
+    const { page } = view;
+    await view.message(PIER).waitFor();
+    const lit = async () => {
+      const all = [];
+      for (const name of [/^Pinned messages/, 'Recent mentions', 'Members']) {
+        const button = page.locator('header').getByRole('button', { name, exact: true });
+        if ((await button.getAttribute('aria-pressed')) === 'true') all.push(String(name));
+      }
+      return all;
+    };
+    const says = async (name, words) => {
+      await view.pointAt(view.button(name));
+      await page.getByText(words, { exact: true }).waitFor();
+    };
+    await says('Members', 'Hide Members');
+    await says('Recent mentions', 'Show Recent Mentions');
+    await says('More options', 'More Options');
+    await says('Pinned messages', 'Show Pinned Messages');
+    await view.button('Pinned messages').click();
+    await eventually(lit, ['/^Pinned messages/'], 'one at a time');
+    await says('Members', 'Show Members');
+    await says('Pinned messages', 'Hide Pinned Messages');
+    // In place of what is open, and not beside it.
+    await view.button('Members').click();
+    await eventually(lit, ['Members']);
+    await page.getByTestId('members-drawer').waitFor();
+    await says('Pinned messages', 'Show Pinned Messages');
+  });
+
+  check('the pinned messages are counted', { at }, async (view) => {
+    const { page } = view;
+    await view.message(PIER).waitFor();
+    await view.world('change', HARBOR, {}, { pinnedEventIds: ['$survey', '$tides'] });
+    await eventually(() => view.button('Pinned messages, 2').innerText(), '2');
+    await page.setViewportSize({ width: 390, height: 780 });
+    await view.button('More options').first().click();
+    await eventually(
+      async () => (await page.getByTestId('room-menu-pinned').innerText()).split('\n'),
+      ['Pinned Messages', '2']
+    );
+  });
+
+  check('a room without a name goes by its address, then by its ID', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('change', HARBOR, { name: '', topic: undefined });
+    await eventually(() => view.title.innerText(), '#harbor:example.org');
+    // Without a topic there is no line for one.
+    const bar = view.page.locator('header').filter({ has: view.title });
+    assert.deepEqual((await bar.locator('h2').locator('xpath=..').innerText()).split('\n'), [
+      '#harbor:example.org',
+    ]);
+    await view.world('change', HARBOR, { canonicalAlias: undefined });
+    await eventually(() => view.title.innerText(), HARBOR);
+  });
+
+  check('a link goes by the address, else waits for the servers', { at }, async (view) => {
+    const { page } = view;
+    await view.message(PIER).waitFor();
+    const more = view.button('More options').first();
+    const copy = async () => {
+      await more.click();
+      await view.choose('Copy Link');
+      await view.over.getByRole('button', { name: 'Copy Link' }).waitFor({ state: 'detached' });
+    };
+    await copy();
+    await view.copies('https://matrix.to/#/#harbor:example.org');
+    assert.deepEqual(await view.asked('room.via'), [], 'nobody needs them');
+
+    // Still on their way, the link is copied when they are here.
+    await view.world('hold', 'room.via');
+    await view.openRoom('Attic');
+    await view.message('Boxes are upstairs').waitFor();
+    await copy();
+    await page.waitForTimeout(150);
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      'https://matrix.to/#/#harbor:example.org',
+      'not without them'
+    );
+    await view.world('release', 'room.via');
+    await view.copies('https://matrix.to/#/!attic:example.org?via=example.org');
+
+    await view.world('refuse', 'room.via');
+    await view.openRoom('Trail Notes');
+    await view.message('Trail note 260').waitFor();
+    await copy();
+    await page.getByText('Could not copy the link to the room.').waitFor();
+  });
+
+  check('another room closes the menu and what it opened', {}, async (view) => {
+    const { page, over } = view;
+    await view.openRoom('Harbor Plans');
+    await view.message(PIER).waitFor();
+    await view.openRoom('Attic');
+    await view.message('Boxes are upstairs').waitFor();
+    const more = view.button('More options').first();
+    await more.click();
+    await over.getByRole('button', { name: 'Leave Room' }).waitFor();
+    await page.goBack();
+    await view.message(PIER).waitFor();
+    await over.getByRole('button', { name: 'Leave Room' }).waitFor({ state: 'detached' });
+    await page.goForward();
+    await view.message('Boxes are upstairs').waitFor();
+    await more.click();
+    await view.choose('Jump to Time');
+    await over.getByText('Jump to Time').waitFor();
+    await page.goBack();
+    await view.message(PIER).waitFor();
+    await over.getByText('Jump to Time').waitFor({ state: 'detached' });
+  });
+
+  check(
+    'where the bar has no room, a button opens the search as a page',
+    { at: '/!guild:example.org/!looms:example.org', phone: true },
+    async (view) => {
+      const { page } = view;
+      await view.message('The warp is set').waitFor();
+      assert.equal(await page.getByTestId('room-header-search').count(), 0);
+      await view.button('Search in this room').tap();
+      const address = () => decodeURIComponent(new URL(page.url()).hash);
+      await eventually(
+        address,
+        '#/!guild:example.org/search?mode=unencrypted&rooms=!looms:example.org',
+        'the search of its space, for this room'
+      );
+      await page.goBack();
+      await view.sees(view.message('The warp is set'));
+    }
+  );
+
+  check(
+    'on a phone the menu leaves nothing for Back once it opened a dialog',
+    { phone: true },
+    async (view) => {
+      const { page, over } = view;
+      await view.link('Harbor Plans').tap();
+      await view.sees(view.message(PIER));
+      await view.button('More options').first().tap();
+      await page.getByRole('button', { name: 'Invite', exact: true }).tap();
+      const field = page.getByRole('combobox', { name: 'Invite to Harbor Plans' });
+      await field.waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Leave Room' }).count(), 0);
+      await page.goBack();
+      await field.waitFor({ state: 'detached' });
+      assert.equal(await over.getByRole('button', { name: 'Leave Room' }).count(), 0);
+      await view.sees(view.message(PIER));
+      // Its own arrow goes to the list, wherever one came from.
+      await view.button('Back').first().tap();
+      await view.sees(view.link('Harbor Plans'));
+    }
+  );
+
   check('messages from a time are jumped to', { at: `/home/${TRAIL}` }, async (view) => {
     const { over } = view;
     await view.message('Trail note 260').waitFor();

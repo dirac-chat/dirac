@@ -170,6 +170,13 @@ export const SCREENS = [
     with: ['callUnderWay'],
   },
   { name: 'room-not-joined', path: '/home/!ponds:example.net/?viaServers=example.net' },
+  {
+    name: 'room-voice-chat',
+    path: '/!field-notes:example.org/!voice:example.org/',
+    widths: DESKTOP,
+    open: press('Chat'),
+  },
+  { name: 'room-topic', path: GENERAL, open: press(/^Where the day starts/) },
   { name: 'room-notifications', path: GENERAL, open: fromRoomMenu('Notifications') },
   { name: 'room-invite', path: GENERAL, open: fromRoomMenu('Invite') },
   { name: 'room-jump-to-time', path: GENERAL, open: fromRoomMenu('Jump to Time') },
@@ -215,6 +222,22 @@ export const SCREENS = [
           await app.press('Type name...', 'textbox');
         }
         await app.type('fin');
+      },
+    },
+  },
+  {
+    name: 'members-none',
+    path: GENERAL,
+    open: async (app) => {
+      await openMembers(app);
+      await app.press('Filter: Joined');
+      await app.press(app.item('Banned'));
+    },
+    states: {
+      'nobody found': async (app) => {
+        if (app.desktop) await app.press('Find a member');
+        else await app.press('Type name...', 'textbox');
+        await app.type('zzz');
       },
     },
   },
