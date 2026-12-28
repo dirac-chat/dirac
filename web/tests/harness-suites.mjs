@@ -103,6 +103,7 @@ const SUITES = {
   'shell-notices': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
   'shell-addresses': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
   'shell-accounts': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
+  start: { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
   // Builds the worker it looks at, and serves it on a page of its own.
   'service-worker': { prefix: 'MAIN_VIEW', html: [] },
   'composer-box': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -144,6 +145,7 @@ const SUITES = {
   hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
   'dialog-letters': { prefix: 'DIALOG_LETTERS', html: ['tests/dialog-letters.html'] },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
+  'preview-strip': { prefix: 'PREVIEW_STRIP', html: ['tests/preview-strip.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
   'settings-navigation': {
     prefix: 'SETTINGS_NAV',

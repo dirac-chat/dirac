@@ -3,7 +3,7 @@
 // of a picture, the page of a document, the place in a text, and what is
 // written in a dialog stay with the focus in them; the frame alone changes.
 import assert from 'node:assert/strict';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, largestGap, mainViewSuite } from './support/mainView.mjs';
 import { fingerOn } from './support/touch.mjs';
 import {
   mediaServer,
@@ -99,7 +99,10 @@ const ofRoom = async (view, name) => {
   await item(view, name);
 };
 
-/** The dialogs with something to write in: how each opens, and its field. */
+/**
+ * The dialogs with something to write in: how each opens, and its field. A box
+ * that `fits` is as high as what is in it.
+ */
 const DIALOGS = {
   'Report Message': {
     open: (view) => ofMessage(view, TIDES, 'Report'),
@@ -126,6 +129,7 @@ const DIALOGS = {
     field: (page) => page.locator('input:focus').or(page.getByPlaceholder('Search').last()),
   },
   'Create poll': {
+    fits: true,
     // In a phone's width, polls are in the sheet of Attach.
     open: async (view, width) => {
       if (width > 750) return press(view, view.button('Poll'));
@@ -135,6 +139,7 @@ const DIALOGS = {
     field: (page) => page.getByPlaceholder('Ask a question…'),
   },
   'Join with Address': {
+    fits: true,
     from: '/home/',
     open: async (view) => {
       await press(view, view.button('Add a room'));
@@ -143,6 +148,7 @@ const DIALOGS = {
     field: (page) => page.getByRole('textbox', { name: 'Address' }),
   },
   'Create Room': {
+    fits: true,
     from: '/home/',
     open: async (view) => {
       await press(view, view.button('Add a room'));
@@ -156,7 +162,7 @@ await mainViewSuite((check) => {
   Object.entries(WINDOWS).forEach(([opened, { first, then, phone }]) => {
     const screen = { viewport: first };
 
-    Object.entries(DIALOGS).forEach(([name, { from = at, open, field }]) =>
+    Object.entries(DIALOGS).forEach(([name, { from = at, open, field, fits }]) =>
       check(`${name}, opened in ${opened}`, { at: from, screen, phone }, async (view) => {
         const { page } = view;
         view.phone = phone;
@@ -179,8 +185,25 @@ await mainViewSuite((check) => {
           const { within, fills } = await frameOf(page);
           assert.ok(within, `${now}: all of it is in the window`);
           if (size === WIDE) assert.ok(!fills, `${now}: a box`);
+          if (size === WIDE && fits) {
+            const gap = await largestGap(written);
+            assert.ok(gap < 60, `${now}: ${gap} px with nothing in them`);
+          }
           const { height: left } = await written.boundingBox();
           assert.ok(left > height - 1, `${now}: ${left} px of ${height}, nothing is squeezed`);
+        }
+        if (fits && !phone) {
+          // In a low window the rest of it can be scrolled to.
+          await resize(view, { width: 1280, height: 360 });
+          assert.ok((await frameOf(page)).within, 'a low window: all of the box is in it');
+          const ends = await written.evaluate((field_) => {
+            const frame = field_.closest('[data-dialog-frame], [data-mobile-fullscreen]');
+            const last = [...frame.querySelectorAll('button, input, textarea, li')].pop();
+            last.scrollIntoView({ block: 'nearest' });
+            return [last.getBoundingClientRect().bottom, frame.getBoundingClientRect().bottom];
+          });
+          assert.ok(ends[0] <= ends[1] + 1, `a low window: ${ends}`);
+          await resize(view, first);
         }
         // Writing goes on where it was.
         await page.keyboard.type('!');

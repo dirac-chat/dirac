@@ -51,6 +51,38 @@ const keepCopies = () => {
   };
 };
 
+/**
+ * The largest gap from top to bottom, in pixels, in which the outermost dialog
+ * frame around `locator` shows no words, field, picture or button.
+ */
+export const largestGap = (locator) =>
+  locator.evaluate((element) => {
+    let frame = element;
+    for (let near = element; near; near = near.parentElement)
+      if (near.matches('[data-dialog-frame], [data-mobile-fullscreen]')) frame = near;
+    const { top, bottom } = frame.getBoundingClientRect();
+    const boxes = [...frame.querySelectorAll('button, input, textarea, svg, img')].map((one) =>
+      one.getBoundingClientRect()
+    );
+    const words = document.createTreeWalker(frame, NodeFilter.SHOW_TEXT);
+    while (words.nextNode()) {
+      if (!words.currentNode.textContent?.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(words.currentNode);
+      boxes.push(...range.getClientRects());
+    }
+    const shown = boxes
+      // The title for screen readers is one pixel high.
+      .filter((one) => one.height > 2 && one.bottom > top && one.top < bottom)
+      .sort((one, other) => one.top - other.top);
+    let [end, gap] = [top, 0];
+    shown.forEach((one) => {
+      gap = Math.max(gap, one.top - end);
+      end = Math.max(end, one.bottom);
+    });
+    return Math.round(Math.max(gap, bottom - end));
+  });
+
 /** Waits until `read` gives a value that `expected` deep-equals. */
 export const eventually = async (read, expected, what = 'in the end') => {
   const until = Date.now() + 15_000;

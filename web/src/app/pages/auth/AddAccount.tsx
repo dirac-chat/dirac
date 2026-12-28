@@ -525,6 +525,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
         // The dialog's pages are entries of the history themselves.
         manageHistory={false}
         boxed={mobileOrTablet() ? undefined : '300'}
+        fits
       >
         {frame}
       </FullScreenView>

@@ -6,7 +6,8 @@
 // on by Continue, and once by itself as the user comes back; with two such
 // steps in a row, coming back from the first page answers nothing of the
 // second step. The frame around the step says where it is in the flow, as
-// registration and password reset show it. Needs no homeserver: the harness plays the questions, the
+// registration and password reset show it, and only its way out, Escape and
+// Back give the question up. Needs no homeserver: the harness plays the questions, the
 // page and the app's native side.
 
 import assert from 'node:assert/strict';
@@ -147,6 +148,51 @@ try {
     await context.close();
   }
 
+  // The password that is typed goes only by a press on the way out: on a
+  // computer, where the question lies over the app, and on a phone, where it is
+  // a page of its own.
+  const phone = {
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 14; SM-S911U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+    viewport: { width: 390, height: 780 },
+  };
+  /** @type {[import('playwright-core').BrowserContextOptions, string[]][]} */
+  const views = [
+    [{}, ['Escape', 'button']],
+    [phone, ['Escape', 'button', 'Back']],
+  ];
+  for (const [options, ways] of views) {
+    for (const way of ways) {
+      const context = await browser.newContext(options);
+      const page = await openHarness(context, '', errors);
+      await ask(page, 'm.login.recaptcha', pageOf(1), 1);
+      await page.getByRole('button', { name: 'Open the Page' }).waitFor();
+      // One step gives way to the next: that is no giving up.
+      await ask(page, 'm.login.password', '', 2, 2, 2);
+      const password = page.locator('input[type=password]');
+      await password.fill('half of it');
+      assert.equal(await page.getByRole('dialog', { name: 'Authentication' }).count(), 1);
+      await page.mouse.click(3, 3);
+      await password.focus();
+      await page.waitForTimeout(200);
+      assert.deepEqual(await answers(page), []);
+      if (way === 'Escape') {
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(200);
+        assert.deepEqual(await answers(page), [], 'the first one only leaves the field');
+        assert.equal(await password.evaluate((el) => document.activeElement === el), false);
+        assert.equal(await password.inputValue(), 'half of it');
+        await page.keyboard.press('Escape');
+      } else if (way === 'Back') await page.goBack();
+      else await page.getByRole('button', { name: 'Exit authentication' }).click();
+      await page.waitForTimeout(200);
+      assert.deepEqual(await answers(page), [
+        { round: 2, stage: 'm.login.password', answer: null },
+      ]);
+      await context.close();
+    }
+  }
+
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
@@ -155,6 +201,7 @@ try {
       openerFailed: true,
       twoPages: true,
       stepShown: true,
+      givenUp: true,
     })
   );
 } finally {

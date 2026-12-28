@@ -1,48 +1,24 @@
-import { useMemo } from 'react';
 import { IPowerLevels, PowerLevelActions, readPowerLevel } from './usePowerLevels';
 
+/** What somebody may do in a room. */
 export type RoomPermissionsAPI = {
-  event: (type: string, userId: string) => boolean;
-  stateEvent: (type: string, userId: string) => boolean;
-  action: (action: PowerLevelActions, userId: string) => boolean;
+  /** Send a message-like event of this type. */
+  event(type: string, userId: string): boolean;
+  /** Send a state event of this type. */
+  stateEvent(type: string, userId: string): boolean;
+  action(action: PowerLevelActions, userId: string): boolean;
 };
 
+/** `creators` are those who stand above every level (`privilegedCreators`). */
 export const getRoomPermissionsAPI = (
   creators: Set<string>,
   powerLevels: IPowerLevels
 ): RoomPermissionsAPI => {
-  const api: RoomPermissionsAPI = {
-    event: (type, userId) => {
-      if (creators.has(userId)) return true;
-      const userPower = readPowerLevel.user(powerLevels, userId);
-      const requiredPL = readPowerLevel.event(powerLevels, type);
-      return userPower >= requiredPL;
-    },
-    stateEvent: (type, userId) => {
-      if (creators.has(userId)) return true;
-      const userPower = readPowerLevel.user(powerLevels, userId);
-      const requiredPL = readPowerLevel.state(powerLevels, type);
-      return userPower >= requiredPL;
-    },
-    action: (action, userId) => {
-      if (creators.has(userId)) return true;
-      const userPower = readPowerLevel.user(powerLevels, userId);
-      const requiredPL = readPowerLevel.action(powerLevels, action);
-      return userPower >= requiredPL;
-    },
+  const reaches = (userId: string, needed: number) =>
+    creators.has(userId) || readPowerLevel.user(powerLevels, userId) >= needed;
+  return {
+    event: (type, userId) => reaches(userId, readPowerLevel.event(powerLevels, type)),
+    stateEvent: (type, userId) => reaches(userId, readPowerLevel.state(powerLevels, type)),
+    action: (action, userId) => reaches(userId, readPowerLevel.action(powerLevels, action)),
   };
-
-  return api;
-};
-
-export const useRoomPermissions = (
-  creators: Set<string>,
-  powerLevels: IPowerLevels
-): RoomPermissionsAPI => {
-  const api: RoomPermissionsAPI = useMemo(
-    () => getRoomPermissionsAPI(creators, powerLevels),
-    [creators, powerLevels]
-  );
-
-  return api;
 };

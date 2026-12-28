@@ -206,6 +206,7 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
         testId={testId}
         phase={phase}
         boxed="300"
+        fits
       >
         {children}
       </PhonePage>

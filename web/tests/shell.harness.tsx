@@ -6,7 +6,8 @@
 //
 // The address after the `#` is the app's own. In the query, `signedOut`
 // starts with nobody signed in, and the password sign-in works for anyone;
-// `start` keeps the app from starting (`Start` below).
+// `start` keeps the app from starting (`Start` below), and `config` is the
+// file it is set up by, in the place of the usual one.
 // What the backend remembers of the account that was open last lies in the
 // page's storage, as the device keeps it over a reload.
 
@@ -16,6 +17,7 @@ import type {
   Notification as Alert,
 } from '../src/backend/protocol.gen';
 import { PROTOCOL_VERSION } from '../src/backend/protocol.gen';
+import type { WebTransportOptions } from '../src/backend/webTransport';
 import { startRealApp } from './support/realApp';
 import { CallControl, CallWorld, callControlOf } from './support/callWorld';
 import { ME, World, controlOf } from './support/world';
@@ -37,12 +39,40 @@ if (new URLSearchParams(window.location.search).has('signedOut')) {
   accounts.remove(...accounts.all().map(({ account }) => account));
 }
 
+/**
+ * How the app finds the browser at its start: `mine` lets it start. Of the
+ * file it is set up by: it cannot be had (`noConfig`), does not come yet
+ * (`lateConfig`), or a page comes in its place (`pageForConfig`). With
+ * `silent` the backend does not answer yet.
+ */
+type Start =
+  | 'mine'
+  | 'taken'
+  | 'unsupported'
+  | 'noConfig'
+  | 'lateConfig'
+  | 'pageForConfig'
+  | 'silent';
+const query = new URLSearchParams(window.location.search);
+let start = (query.get('start') ?? 'mine') as Start;
+/** Those who wait until the start goes another way. */
+const waiting = new Set<() => void>();
+const until = async (ready: () => boolean): Promise<void> => {
+  while (!ready()) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise<void>((resolve) => {
+      waiting.add(resolve);
+    });
+  }
+};
+let listening: WebTransportOptions | undefined;
+let configAsked = 0;
+
 const signedIn = () => accounts.all().filter(({ phase }) => phase !== 'pending');
-backend.handle('app.hello', () => ({
-  protocolVersion: PROTOCOL_VERSION,
-  host: 'web' as const,
-  capabilities: [],
-}));
+backend.handle('app.hello', async () => {
+  await until(() => start !== 'silent');
+  return { protocolVersion: PROTOCOL_VERSION, host: 'web' as const, capabilities: [] };
+});
 backend.handle('app.state', () => ({
   lastActive: localStorage.getItem(LAST_OPEN) ?? undefined,
   sessionsLeft: [],
@@ -107,15 +137,22 @@ backend.handle('notifications.canDeliver', async ({ eventId }) =>
 /** A message the backend tells the page of, as a suite writes it. */
 type Told = Partial<Alert> & Pick<Alert, 'roomId' | 'eventId' | 'text'>;
 
-/** How the app finds the browser at its start: `mine` lets it start. */
-type Start = 'mine' | 'taken' | 'unsupported' | 'noConfig';
-let start = (new URLSearchParams(window.location.search).get('start') ?? 'mine') as Start;
-
 const api = {
   /** How the next try to start goes. */
   start(next: Start) {
     start = next;
+    const woken = [...waiting];
+    waiting.clear();
+    woken.forEach((go) => go());
   },
+  /** How often the app asked for the file it is set up by. */
+  configAsked: () => configAsked,
+  /** Whether the start has got as far as its backend. */
+  asksBackend: () => listening !== undefined,
+  /** The backend waits for another tab, stopped, or was updated by one. */
+  waitsFor: (why: 'call' | 'sends' | 'older') => listening?.onBlocked?.(why),
+  stops: (error: string) => listening?.onFatal?.('worker', error),
+  updated: () => listening?.onUpdated?.(),
   /** The account's homeserver has news: a message its rules notify about. */
   tell(told: Told, account = ME) {
     backend.fixture('notifications', {}, account)?.set({
@@ -173,14 +210,26 @@ window.shell = api;
 
 startRealApp(backend, {
   claim: async () => (start === 'taken' || start === 'unsupported' ? start : 'mine'),
-  config: {
+  started: (options) => {
+    listening = options;
+  },
+  config: JSON.parse(query.get('config') ?? 'null') ?? {
     defaultHomeserver: 0,
     homeserverList: ['example.org'],
     allowCustomHomeservers: false,
   },
 });
 const { fetch } = window;
-window.fetch = (input, init) =>
-  start === 'noConfig' && String(input).endsWith('/config.json')
-    ? Promise.reject(new TypeError('Failed to fetch'))
-    : fetch(input, init);
+window.fetch = async (input, init) => {
+  if (!String(input).endsWith('/config.json')) return fetch(input, init);
+  configAsked += 1;
+  await until(() => start !== 'lateConfig');
+  if (start === 'noConfig') throw new TypeError('Failed to fetch');
+  if (start === 'pageForConfig') {
+    return new Response('<!doctype html><title>Dirac</title>', {
+      status: 404,
+      headers: { 'Content-Type': 'text/html' },
+    });
+  }
+  return fetch(input, init);
+};

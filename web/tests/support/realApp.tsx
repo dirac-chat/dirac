@@ -13,7 +13,7 @@ import '../../src/colors.css';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { configClass, varsClass } from 'folds';
-import type { BackendClaim } from '../../src/backend/webTransport.app';
+import type { BackendClaim, WebTransportOptions } from '../../src/backend/webTransport.app';
 import type { ClientConfig } from '../../src/app/hooks/useClientConfig';
 import { keepSettings } from './keptSettings';
 import { MockBackend, exposeMockBackend } from './mockBackend';
@@ -24,11 +24,13 @@ export type RealAppOptions = {
   config?: ClientConfig;
   /** Fails or holds the start, as a browser that cannot run the backend. */
   claim?: () => Promise<BackendClaim>;
+  /** Given what each start listens to. */
+  started?: (listening: WebTransportOptions) => void;
 };
 
 export const startRealApp = async (
   backend: MockBackend,
-  { config, claim }: RealAppOptions = {}
+  { config, claim, started }: RealAppOptions = {}
 ): Promise<void> => {
   const served: ClientConfig = { ...config, hashRouter: { enabled: true, basename: '/' } };
   const { fetch } = window;
@@ -46,7 +48,7 @@ export const startRealApp = async (
     const ids = listed.map(({ account }) => account);
     keepSettings(backend, [...new Set([backend.account, ...ids])]);
   }
-  playTransport({ connect: () => backend.connect(), claim });
+  playTransport({ connect: () => backend.connect(), claim, started });
   document.body.classList.add(configClass, varsClass);
 
   // Only now: the app may read what the page set up as its modules load.

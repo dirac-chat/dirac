@@ -17,16 +17,23 @@ export type BoxSize = NonNullable<ComponentProps<typeof Modal>['size']> | 'wide'
 
 /**
  * The look of a frame that filled a narrow window as it opened, now that the
- * window can have become wide: `boxed` is the box it is there.
+ * window can have become wide: `boxed` is the box it is there, and `fits` makes
+ * that only as high as what is in it.
  */
-export const useFrameLook = (boxed?: BoxSize) => {
+export const useFrameLook = (boxed?: BoxSize, fits = false) => {
   const narrow = useScreenSizeContext() === ScreenSize.Mobile;
   if (!boxed || narrow) {
     return { size: '500', className: classNames(ModalFullScreen, css.Frame) } as const;
   }
+  const size = boxed === 'wide' ? '500' : boxed;
   return {
-    size: boxed === 'wide' ? '500' : boxed,
-    className: classNames(css.Frame, css.Boxed, boxed === 'wide' && ModalWide),
+    size,
+    className: classNames(
+      css.Frame,
+      css.Boxed,
+      boxed === 'wide' && ModalWide,
+      fits && css.Fits[size]
+    ),
   } as const;
 };
 
@@ -49,6 +56,8 @@ type FullScreenViewProps = {
    * wide (`useFrameAsOpened`).
    */
   boxed?: BoxSize;
+  /** The box is as high as what is in it, as one that was opened in a wide window. */
+  fits?: boolean;
   /** Whether a press beside it closes it, where it is a box. */
   closesBeside?: boolean;
 };
@@ -65,9 +74,10 @@ export function FullScreenView({
   escapeCloses = true,
   startAtFrame,
   boxed,
+  fits,
   closesBeside = false,
 }: FullScreenViewProps) {
-  const look = useFrameLook(boxed);
+  const look = useFrameLook(boxed, fits);
   const focus = useSheetFocus(startAtFrame);
   useModalHistoryClose(scope, requestClose, manageHistory);
 

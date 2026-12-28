@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pasted } from './support/pasted.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
+import { largestGap } from './support/mainView.mjs';
 import { MIKA, OWL, flip, radio, preferencesSuite } from './support/preferencesSuite.mjs';
 import { takeCut } from './support/takeCut.mjs';
 
@@ -556,6 +557,33 @@ check('Devices: verification says how it stands and what to do', async (view) =>
   await done();
 });
 
+check(
+  'Devices: verifying goes on as the window gets wide, in a box as high as it needs',
+  async (view) => {
+    const at = await open(view, {
+      at: 'settings=devices',
+      viewport: { width: 700, height: 900 },
+    });
+    const { page, row, done } = at;
+    await inWorld(page, `world.session({ verified: false, recovery: 'incomplete' })`);
+    await row('verified').getByRole('button', { name: 'Verify this device' }).click();
+    const box = dialog(at, /Recovery Key/).last();
+    await box.waitFor();
+    await box.evaluate((frame) => frame.setAttribute('data-same', ''));
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.waitForTimeout(400);
+    const same = page.locator('[data-same]');
+    assert.equal(await same.isVisible(), true);
+    const { width, height } = await same.boundingBox();
+    assert.ok(width < 1280 && height < 900, `a box of ${width} x ${height}`);
+    assert.ok((await largestGap(same)) < 60, 'no empty space');
+    await page.keyboard.press('Escape');
+    await same.waitFor({ state: 'detached' });
+    await done();
+  },
+  ['wide']
+);
+
 /** The new key shows, and nothing but saving it takes it away. */
 const keepsKey = async (at) => {
   const { page, row } = at;
@@ -1064,6 +1092,127 @@ check('Account: logging out asks first', async (view) => {
   await done();
 });
 
+check('Account: logging out warns of messages that would be lost', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row, done } = at;
+  await row('logOut').getByRole('button', { name: 'Log out' }).click();
+  const leaving = page.getByTestId('logout-dialog');
+  await leaving.getByText('Log out of this account?').waitFor();
+  const verify = leaving.getByText(
+    'Verify your device before logging out to save your encrypted messages.'
+  );
+  const setUp = leaving.getByText(
+    'Set up recovery before logging out to avoid losing access to your encrypted messages.'
+  );
+  assert.equal(await verify.or(setUp).count(), 0);
+  // As it changes, also while the question is there.
+  await inWorld(page, `world.session({ recovery: 'incomplete' })`);
+  await verify.waitFor();
+  await leaving.getByText('Unverified Device', { exact: true }).waitFor();
+  assert.equal(await setUp.count(), 0);
+  await inWorld(page, `world.session({ recovery: 'disabled' })`);
+  await setUp.waitFor();
+  await leaving.getByText('Alert', { exact: true }).waitFor();
+  assert.equal(await verify.count(), 0);
+  assert.equal(await leaving.getByText('Log out of this account?').isVisible(), true);
+  await inWorld(page, `world.session({ recovery: 'enabled' })`);
+  await setUp.waitFor({ state: 'detached' });
+  await done();
+});
+
+check('Account: logging out that fails says why and can be tried again', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row, done } = at;
+  await inWorld(
+    page,
+    `world.backend.handle('accounts.remove', () => new Promise((resolve, reject) => {
+       window.answerRemoval = (why) => why ? reject(new Error(why))
+         : resolve({ sessionEnded: true, neverReached: false });
+     }))`
+  );
+  // Nobody knows whether the account is still there: said in the question's place.
+  await inWorld(page, `world.profile({ deletion: 'notKnown' })`);
+  await row('logOut').getByRole('button', { name: 'Log out' }).click();
+  const leaving = page.getByTestId('logout-dialog');
+  await leaving.getByTestId('deletion-not-known').waitFor();
+  assert.equal(await leaving.getByText('Log out of this account?').count(), 0);
+  const logOut = leaving.getByRole('button', { name: 'Log Out', exact: true });
+  const cancel = leaving.getByRole('button', { name: 'Cancel', exact: true });
+  await logOut.click();
+  await eventually(async () => (await asked(page, 'accounts.remove')).length, 1);
+  assert.deepEqual([await logOut.isDisabled(), await cancel.isDisabled()], [true, true]);
+  await inWorld(page, `window.answerRemoval('the disk is full')`);
+  await leaving.getByText('Couldn’t log out. the disk is full').waitFor();
+  assert.deepEqual([await logOut.isDisabled(), await cancel.isDisabled()], [false, false]);
+  await logOut.click();
+  await eventually(async () => (await asked(page, 'accounts.remove')).length, 2);
+  const [first, second] = await asked(page, 'accounts.remove');
+  assert.deepEqual(first, second);
+  assert.equal(first.reason, 'user');
+  assert.equal(first.deletionAcknowledged, true);
+  await inWorld(page, `window.answerRemoval('the disk is full')`);
+  await leaving.getByText('Couldn’t log out. the disk is full').waitFor();
+  await cancel.click();
+  await leaving.waitFor({ state: 'detached' });
+  await done();
+});
+
+check('Account: two presses log out once, and nothing is pressed after it', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row } = at;
+  await inWorld(
+    page,
+    `world.backend.handle('accounts.remove', () => new Promise((resolve) => {
+       window.answerRemoval = () => resolve({ sessionEnded: true, neverReached: false });
+     }))`
+  );
+  await row('logOut').getByRole('button', { name: 'Log out' }).click();
+  const leaving = page.getByTestId('logout-dialog');
+  const logOut = leaving.getByRole('button', { name: 'Log Out', exact: true });
+  const cancel = leaving.getByRole('button', { name: 'Cancel', exact: true });
+  await logOut.waitFor();
+  assert.deepEqual(await asked(page, 'accounts.remove'), []);
+  await logOut.evaluate((button) => {
+    if (!(button instanceof HTMLButtonElement)) return;
+    button.click();
+    button.click();
+  });
+  await eventually(async () => (await asked(page, 'accounts.remove')).length, 1);
+  await eventually(() => logOut.isDisabled(), true);
+  const [{ reason, signIn, deletionAcknowledged }] = await asked(page, 'accounts.remove');
+  assert.deepEqual([reason, deletionAcknowledged], ['user', undefined]);
+  assert.ok(signIn, 'names the sign-in it asked about');
+  assert.equal(await cancel.isDisabled(), true);
+  await inWorld(page, `window.answerRemoval()`);
+  await leaving.waitFor({ state: 'detached' });
+  assert.equal((await asked(page, 'accounts.remove')).length, 1);
+});
+
+check(
+  'Account: the question before logging out stays as the window gets another width',
+  async (view) => {
+    const at = await open(view, { at: 'settings=account' });
+    const { page, row, done } = at;
+    const first = page.viewportSize();
+    const then = view === 'phone' ? { width: 1200, height: 900 } : { width: 700, height: 900 };
+    await row('logOut').getByRole('button', { name: 'Log out' }).click();
+    const leaving = page.getByTestId('logout-dialog');
+    await leaving.waitFor();
+    await leaving.evaluate((box) => box.setAttribute('data-same', ''));
+    for (const size of [then, first]) {
+      await page.setViewportSize(size);
+      await page.waitForTimeout(600);
+      assert.equal(await page.locator('[data-same]').isVisible(), true, `${size.width} px`);
+      const { x, width } = await leaving.boundingBox();
+      assert.ok(x >= 0 && x + width <= size.width, 'all of it is in the window');
+    }
+    assert.deepEqual(await asked(page, 'accounts.remove'), []);
+    await leaving.getByRole('button', { name: 'Cancel' }).click();
+    await leaving.waitFor({ state: 'detached' });
+    await done();
+  }
+);
+
 check('the menu logs out the account chosen in it', async (view) => {
   const at = await open(view, {
     at: `settings=${view === 'phone' ? 'menu' : 'media'}&settingsAccount=${encodeURIComponent(
@@ -1078,6 +1227,105 @@ check('the menu logs out the account chosen in it', async (view) => {
   await leaving.waitFor({ state: 'detached' });
   assert.equal(await settings.isVisible(), true);
   await done();
+});
+
+for (const from of ['the menu', 'its page']) {
+  check(`the box goes with an account that is not the open one, from ${from}`, async (view) => {
+    const menu = view === 'phone' ? 'menu' : 'media';
+    const at = await open(view, {
+      at: `settings=${from === 'the menu' ? menu : 'account'}&settingsAccount=${encodeURIComponent(
+        OWL
+      )}`,
+    });
+    const { page, settings, row, context } = at;
+    await inWorld(
+      page,
+      `world.backend.handle('accounts.remove', () => new Promise((resolve, reject) => {
+         window.refuseRemoval = () => reject(new Error('the disk is full'));
+         window.answerRemoval = () => {
+           world.backend.fixture('accounts', {}, null).remove(value);
+           resolve({ sessionEnded: true, neverReached: false });
+         };
+       }));`,
+      OWL
+    );
+    const opener =
+      from === 'the menu'
+        ? settings.getByRole('button', { name: /^Log out of / })
+        : row('logOut').getByRole('button', { name: 'Log out' });
+    await opener.click();
+    const leaving = page.getByTestId('logout-dialog');
+    const logOut = leaving.getByRole('button', { name: 'Log Out', exact: true });
+    const cancel = leaving.getByRole('button', { name: 'Cancel', exact: true });
+    await logOut.click();
+    await eventually(async () => (await asked(page, 'accounts.remove')).length, 1);
+    await inWorld(page, `window.refuseRemoval()`);
+    await leaving.getByText('Couldn’t log out. the disk is full').waitFor();
+    await logOut.click();
+    await eventually(async () => (await asked(page, 'accounts.remove')).length, 2);
+    assert.deepEqual([await logOut.isDisabled(), await cancel.isDisabled()], [true, true]);
+    await inWorld(page, `window.answerRemoval()`);
+    await leaving.waitFor({ state: 'detached' });
+    assert.equal(await settings.isVisible(), true);
+    // On touch the focus is left alone.
+    if (view === 'wide') {
+      await eventually(
+        () =>
+          page.evaluate(
+            () => !!document.activeElement?.closest('[data-testid="settings"], [data-dialog-frame]')
+          ),
+        true,
+        'the focus is in the settings'
+      );
+    }
+    await context.close();
+  });
+}
+
+check('the box goes when its account is removed elsewhere', async (view) => {
+  const at = await open(view, {
+    at: `settings=${view === 'phone' ? 'menu' : 'media'}&settingsAccount=${encodeURIComponent(
+      OWL
+    )}`,
+  });
+  const { page, settings, done } = at;
+  await settings.getByRole('button', { name: /^Log out of / }).click();
+  const leaving = page.getByTestId('logout-dialog');
+  await leaving.waitFor();
+  await inWorld(page, `world.backend.fixture('accounts', {}, null).remove(value)`, OWL);
+  await leaving.waitFor({ state: 'detached' });
+  assert.equal(await settings.isVisible(), true);
+  assert.deepEqual(await asked(page, 'accounts.remove'), []);
+  await done();
+});
+
+check('a logout that was left closes no other box when it ends', async (view) => {
+  const at = await open(view, {
+    at: `settings=${view === 'phone' ? 'menu' : 'media'}&settingsAccount=${encodeURIComponent(
+      OWL
+    )}`,
+  });
+  const { page, settings, context } = at;
+  await inWorld(
+    page,
+    `world.backend.handle('accounts.remove', () => new Promise((resolve) => {
+       window.answerRemoval = () => resolve({ sessionEnded: true, neverReached: false });
+     }))`
+  );
+  const opener = settings.getByRole('button', { name: /^Log out of / });
+  await opener.click();
+  const leaving = page.getByTestId('logout-dialog');
+  await leaving.getByRole('button', { name: 'Log Out', exact: true }).click();
+  await eventually(async () => (await asked(page, 'accounts.remove')).length, 1);
+  await page.keyboard.press('Escape');
+  await leaving.waitFor({ state: 'detached' });
+  await opener.click();
+  await leaving.waitFor();
+  await inWorld(page, `window.answerRemoval()`);
+  await page.waitForTimeout(400);
+  assert.equal(await leaving.isVisible(), true);
+  assert.equal((await asked(page, 'accounts.remove')).length, 1);
+  await context.close();
 });
 
 /** Goes to the deletion's window, from the Account page. */

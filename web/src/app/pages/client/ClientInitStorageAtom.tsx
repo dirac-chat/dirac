@@ -1,11 +1,13 @@
 import React, { ReactNode, useMemo } from 'react';
 import { useAccount } from '../../../backend/hooks';
 import { makeCallPreferencesAtom } from '../../state/callPreferences';
-import { makeClosedLobbyCategoriesAtom } from '../../state/closedLobbyCategories';
+import {
+  ClosedLobbyCategoriesProvider,
+  makeClosedLobbyCategoriesAtom,
+} from '../../state/closedLobbyCategories';
 import { makeClosedNavCategoriesAtom } from '../../state/closedNavCategories';
 import { makeHiddenMediaAtom } from '../../state/hiddenMedia';
 import { CallPreferencesProvider } from '../../state/hooks/callPreferences';
-import { ClosedLobbyCategoriesProvider } from '../../state/hooks/closedLobbyCategories';
 import { ClosedNavCategoriesProvider } from '../../state/hooks/closedNavCategories';
 import { HiddenMediaProvider } from '../../state/hooks/hiddenMedia';
 import { HiddenMediaSync } from '../../state/hooks/hiddenMediaSync';

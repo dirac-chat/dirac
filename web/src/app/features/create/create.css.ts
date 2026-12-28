@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 import { faint, hairline } from '../preferences/tints';
+import { Fits } from '../../components/FullScreenView.css';
 import { LINE_DISTANCE } from '../../styles/listMeasure';
 
 /*
@@ -47,6 +48,10 @@ export const Title = style({ fontSize: toRem(18), fontWeight: config.fontWeight.
 
 export const Middle = style({ flex: '1 1 0', minHeight: 0, overflowY: 'auto' });
 globalStyle(`${Frame} ${Middle}`, { flexBasis: 'auto' });
+// The same in a page that a wide window made a box.
+Object.values(Fits).forEach((fits) =>
+  globalStyle(`${fits} ${Box}, ${fits} ${Middle}`, { flexBasis: 'auto' })
+);
 
 // The browser draws a field set with a border and lets it grow past its place.
 export const Fields = style({
