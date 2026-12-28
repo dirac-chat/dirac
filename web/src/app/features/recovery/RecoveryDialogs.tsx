@@ -32,6 +32,7 @@ import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { setOverlayBackHandler } from '../../pages/client/androidBack';
 import { useShownAbove } from '../../state/surfacesAbove';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import {
   Actions,
@@ -181,7 +182,7 @@ function DesktopRecoveryDialog({
  * a full page on the phone.
  */
 export function RecoveryDialog(props: RecoveryDialogProps) {
-  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const asPage = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile);
   const {
     title,
     onClose,
@@ -193,7 +194,7 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
     tone,
   } = props;
   useShownAbove(aboveClient);
-  if (phone) {
+  if (asPage) {
     return (
       <PhonePage
         title={title}
@@ -204,6 +205,7 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
         above={aboveClient}
         testId={testId}
         phase={phase}
+        boxed="300"
       >
         {children}
       </PhonePage>

@@ -10,6 +10,7 @@ import * as problemCss from '../../features/preferences/controls.css';
 import { Reach } from '../../features/space-rooms/page.css';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { MeantPresses } from '../../hooks/useMeantPress';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { DrawerOrModal } from '../drawer/DrawerOrModal';
@@ -34,7 +35,7 @@ export function LeavePrompt({
   if (room) known.current = room;
   const { name, joinRule, isSpace } = known.current ?? {};
   const leaving = useAct();
-  const sheet = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
+  const sheet = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet());
   const what = isSpace ? 'this space' : 'this room';
   const title = `Leave ${name === undefined ? what : nameInWords(name)}?`;
 

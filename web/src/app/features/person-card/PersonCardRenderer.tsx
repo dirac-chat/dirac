@@ -5,6 +5,7 @@ import { Drawer } from '../../components/drawer/Drawer';
 import { DialogErrorBoundary } from '../../components/error-boundary';
 import { ProfileRoomProvider } from '../../components/user-profile/context';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { useMenuInDrawer } from '../../hooks/usePointerInput';
 import { OpenPersonCard, useClosePersonCard, useOpenedPersonCard } from '../../state/personCard';
 import { returnPlace } from '../../utils/dialogFocus';
@@ -17,7 +18,11 @@ import * as css from './card.css';
 /** For how long after a press the card's height is taken to change because of it. */
 const ACT_MS = 400;
 
-const windowSize = () => ({ width: window.innerWidth, height: window.innerHeight });
+/** Not `innerWidth`: on a tablet that turns it is another one for a moment. */
+const windowSize = () => {
+  const { clientWidth: width, clientHeight: height } = document.documentElement;
+  return { width, height };
+};
 
 /** Keeps the card beside what was pressed, and all of it in the window. */
 const usePlace = (opened: OpenPersonCard, frame: RefObject<HTMLDivElement | null>) => {
@@ -106,7 +111,8 @@ function BesideCard({
 
 function OpenedCard({ opened }: { opened: OpenPersonCard }) {
   const close = useClosePersonCard();
-  const sheet = useMenuInDrawer(opened);
+  // What is written on it stays: beside something it keeps to the window itself.
+  const sheet = useFrameAsOpened(useMenuInDrawer(opened));
   const frame = useRef<HTMLDivElement>(null);
   const leaving = useRef(false);
   const nameId = useId();

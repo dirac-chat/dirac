@@ -2,6 +2,7 @@ import React, { ReactNode, useMemo, useState } from 'react';
 import { Avatar, Box, color, config, Icon, Icons, Spinner, Text, toRem } from 'folds';
 import { Search, SearchContent } from '../search';
 import { FullScreenView } from '../../components/FullScreenView';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { PendingShare } from './stageShare';
@@ -269,8 +270,7 @@ export function SharePicker({
   placing,
   error,
 }: SharePickerProps) {
-  const screenSize = useScreenSizeContext();
-  const mobile = screenSize === ScreenSize.Mobile;
+  const asPage = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile);
   const open = useAccount();
   const openSignIn = useSignIn();
   const openClient = useMediaClient();
@@ -376,7 +376,7 @@ export function SharePicker({
     </AccountScope>
   );
 
-  if (!mobile) {
+  if (!asPage) {
     return (
       <AccountScope summary={scope}>
         <Search
@@ -402,6 +402,7 @@ export function SharePicker({
       scope="share-picker"
       requestClose={requestClose}
       manageHistory={false}
+      boxed="400"
     >
       <Box direction="Column" grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
         {content}
