@@ -137,12 +137,13 @@ final class OwnCall {
         case "ownKey": if let key { keys.setOwn(try read(Index.self).index, key) }
         case "useOwnKey":
             keys.useOwn(try read(Index.self).index)
-            log("another own key")
+            log("another own key, number \(try read(Index.self).index)")
         case "peerKey":
             guard let key else { return }
             let of = try read(PeerKey.self)
             for identity in of.identities { keys.setPeer(identity, of.index, key) }
-            log("a key of somebody")
+            let here = media.values.contains { $0.seen(of.identities) != nil }
+            log("a key of somebody\(here ? "" : " who is not here yet"), number \(of.index)")
         case "peers":
             let of = try read(Peers.self)
             peers[of.server] = Set(of.identities)

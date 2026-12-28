@@ -133,6 +133,28 @@ const account = async (registration) => {
   return { user, password };
 };
 
+/**
+ * Follows what a test writes into a file: a word of `acts`, which is done once and the file gone
+ * then, or anything else, which has the media server stand still for as long as the file is there.
+ * It looks at the file once each time: the next word can be there as soon as the last one is gone.
+ *
+ * @param {{ read: () => string | undefined, done: (said: unknown) => void,
+ *   acts: Record<string, () => unknown>, freeze: (still: boolean) => void }} given
+ */
+export const orders = ({ read, done, acts, freeze }) => {
+  let still = false;
+  return () => {
+    const word = read();
+    if (!still && word !== undefined && Object.hasOwn(acts, word)) {
+      done(acts[word]());
+      return;
+    }
+    if ((word !== undefined) === still) return;
+    still = !still;
+    freeze(still);
+  };
+};
+
 const run = async ([folder, separator, ...command]) => {
   const { LIVEKIT_SERVER: livekit, SYNAPSE_PYTHON: python } = process.env;
   if (!folder || separator !== '--' || command.length === 0 || !livekit || !python) {
@@ -189,38 +211,51 @@ const run = async ([folder, separator, ...command]) => {
     start('synapse', python, [...synapse, '-c', join(data, 'calls.yaml')]);
     const serve = () => start('livekit', livekit, ['--config', join(data, 'livekit.yaml')]);
     let media = serve();
-    let still = false;
-    watch = setInterval(() => {
-      if (!still && existsSync(freeze) && readFileSync(freeze, 'utf8') === 'restart') {
-        media.kill('SIGKILL');
-        media = serve();
-        rmSync(freeze);
-      }
-      const word = bad && !still && existsSync(freeze) ? readFileSync(freeze, 'utf8') : '';
-      const harm = {
-        move: () => bad.move(),
-        nowhere: () => {
-          // What LiveKit publishes by itself is told of after all else.
-          bad.hold(6_000, { known: true });
-          return bad.move({ named: false });
-        },
-        rejoin: () => {
-          bad.hold(6_000);
-          return bad.rejoin();
-        },
-        unmute: () => bad.unmute('audio') + bad.unmute('video'),
-        republished: () => bad.republished(),
-      }[word];
-      if (harm) {
-        const many = harm();
+    const harm = bad && {
+      move: () => bad.move(),
+      nowhere: () => {
+        // What LiveKit publishes by itself is told of after all else.
+        bad.hold(6_000, { known: true });
+        return bad.move({ named: false });
+      },
+      rejoin: () => {
+        bad.hold(6_000);
+        return bad.rejoin();
+      },
+      unmute: () => bad.unmute('audio') + bad.unmute('video'),
+      republished: () => bad.republished(),
+    };
+    const told = Object.entries(harm ?? {}).map(([word, act]) => [
+      word,
+      () => {
+        const many = act();
         console.log(`the media server was told: ${word}, ${many}`);
-        writeFileSync(`${freeze}.said`, String(many));
+        return many;
+      },
+    ]);
+    const restart = () => {
+      media.kill('SIGKILL');
+      media = serve();
+    };
+    const follow = orders({
+      read: () => {
+        try {
+          return readFileSync(freeze, 'utf8');
+        } catch {
+          return undefined;
+        }
+      },
+      done: (said) => {
+        if (said !== undefined) writeFileSync(`${freeze}.said`, String(said));
         rmSync(freeze);
-      }
-      if (existsSync(freeze) === still) return;
-      still = !still;
-      media.kill(still ? 'SIGSTOP' : 'SIGCONT');
-    }, 200);
+      },
+      acts: { restart, ...Object.fromEntries(told) },
+      freeze: (still) => {
+        console.log(`the media server ${still ? 'stands still' : 'goes on'}`);
+        media.kill(still ? 'SIGSTOP' : 'SIGCONT');
+      },
+    });
+    watch = setInterval(follow, 200);
     service.listen(SERVICE, '127.0.0.1');
     bad?.server.listen(BAD_MEDIA, '127.0.0.1');
     await answers(`http://127.0.0.1:${HOMESERVER}/_matrix/client/versions`, 'Synapse');

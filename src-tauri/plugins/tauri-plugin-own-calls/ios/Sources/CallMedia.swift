@@ -438,6 +438,16 @@ final class CallMedia: NSObject {
 
     // MARK: - The others
 
+    /// For the log: the numbers of the keys there are under the name the server
+    /// gives whoever sends this. A key under another name, or with another
+    /// number than the frames have, opens nothing.
+    fileprivate func keysHeld(for publication: TrackPublication) -> String {
+        guard let keys else { return "" }
+        let who = room.remoteParticipants.values.first { $0.trackPublications.values.contains { $0 === publication } }
+        guard let identity = who?.identity?.stringValue else { return ", of nobody who is here" }
+        return ", keys held: \(keys.numbers(of: identity))"
+    }
+
     /// What somebody has on, by any of the names; nil while they are not here.
     func seen(_ names: [String]) -> Seen? {
         let who = room.remoteParticipants.values.first {
@@ -701,6 +711,6 @@ private final class Ears: NSObject, RoomDelegate, @unchecked Sendable {
 
     func room(_: Room, trackPublication: TrackPublication, didUpdateE2EEState state: E2EEState) {
         let what = trackPublication.kind == .audio ? "sound" : "picture"
-        tell { $0.state("\(what) of somebody: \(state.toString())") }
+        tell { $0.state("\(what) of somebody: \(state.toString())\($0.keysHeld(for: trackPublication))") }
     }
 }

@@ -15,6 +15,7 @@
 //   CASES                   join, again, screen, devices, hold, away, freeze, restart (default: all these);
 //                           outside, only on the simulator's own Mac: what the system's call screen asks for
 //                           while the app is off the screen;
+//                           look, whether every button is free and clear of the system's edges, both ways round;
 //                           secret, which needs OBSERVER and LIVEKIT, and torn, which needs LINE_PORTS
 //   LINE_PORTS              where the app is sent for its media server, and where that is: between them the
 //                           case `torn` has a slow line that is torn while the call is being set up
@@ -38,6 +39,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
+import { CALL_LAYOUT, layoutFaults } from '../support/callLayout.mjs';
 import { iosApp } from '../support/iosApp.mjs';
 import { closings } from '../support/mediaLog.mjs';
 import { roomToken } from '../support/mediaToken.mjs';
@@ -491,6 +493,30 @@ try {
     note('screen', right, shown);
     await out();
   }
+  if (cases.includes('look')) {
+    await inTwo();
+    const seen = {};
+    for (const way of ['PORTRAIT', 'LANDSCAPE']) {
+      await it.turn(way);
+      await pause(2_500 * SLOW);
+      seen[way] = layoutFaults(await it.js(CALL_LAYOUT));
+      await shot(`look-${process.env.DEVICE ?? 'pad'}-${way.toLowerCase()}`);
+      await press('Call options');
+      await pause(1_000 * SLOW);
+      const open = await it.js(CALL_LAYOUT);
+      seen[`${way}, options`] = open?.menu ? layoutFaults(open) : ['no menu came'];
+      await shot(`look-${process.env.DEVICE ?? 'pad'}-${way.toLowerCase()}-options`);
+      await it.js(
+        `(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown',
+           { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));`
+      );
+      await pause(1_000 * SLOW);
+      if ((await it.js(CALL_LAYOUT))?.menu) seen[`${way}, after it`] = ['the menu stays open'];
+    }
+    await it.turn('PORTRAIT');
+    note('look', Object.values(seen).flat().length === 0, seen);
+    await out();
+  }
   if (cases.includes('devices')) {
     await inTwo();
     // When the page shows that nobody hears the user.
@@ -584,6 +610,8 @@ try {
       await pause(40_000);
       // Where nothing is heard now, iOS stopped the app and not only the page: this says nothing then.
       seen.before = await stillDecoded([first], app, Date.now());
+      // The others are told that the camera is off, and do not only get no picture.
+      seen.atServer = await atServer(users[0].userId);
       seen.muted = await stillDecoded([first], app, outside('mute') + REST);
       const on = outside('unmute');
       await pause(4_000 * SLOW);
@@ -637,6 +665,9 @@ try {
     note(
       'outside',
       seen.before.sound &&
+        !seen.before.picture &&
+        seen.atServer.microphone &&
+        !seen.atServer.camera &&
         !seen.muted.sound &&
         !!seen.unmuted.sound &&
         !seen.held.sound &&

@@ -21,6 +21,8 @@ final class CallKeys {
 
     let provider = BaseKeyProvider(options: options)
     private var own: [Int32: Data] = [:]
+    /// Which numbers there are, by the name each is kept under.
+    private var held: [String: Set<Int32>] = [:]
     /// This device's name at the media server it publishes at. One it only
     /// listens at may call it anything, also somebody else's name.
     private var name: String?
@@ -40,5 +42,8 @@ final class CallKeys {
 
     func setPeer(_ identity: String, _ index: Int32, _ key: Data) {
         provider.setKey(keyData: key, participantId: identity, index: index)
+        held[identity, default: []].insert(index)
     }
+
+    func numbers(of identity: String) -> [Int32] { held[identity, default: []].sorted() }
 }

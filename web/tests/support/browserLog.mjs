@@ -59,6 +59,30 @@ export const widgetSays = (text) => {
   return `${api} ${known}${['answered', 'refused'].includes(how) ? ` ${how}` : ''}`;
 };
 
+/** A key as LiveKit's client gives it to its worker: whose it is and its number, never the key. */
+export const keyGiven = (text) => {
+  const [, whose, number, when] =
+    text.match(/^\[key-given\] (own|other) (\d{1,3}) (now|later)$/) ?? [];
+  if (!whose) return undefined;
+  return `${whose === 'own' ? 'own key' : "another's key"} ${number}${
+    when === 'now' ? ', in use' : ''
+  }`;
+};
+
+/** Runs in every frame: passes on which keys LiveKit's client gives to its worker. */
+const tellKeys = () => {
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function postMessage(message, ...rest) {
+    if (message?.kind === 'setKey') {
+      const { isPublisher, keyIndex = 0, updateCurrentKeyIndex } = message.data ?? {};
+      const when = updateCurrentKeyIndex ? 'now' : 'later';
+      // eslint-disable-next-line no-console
+      console.info(`[key-given] ${isPublisher ? 'own' : 'other'} ${keyIndex} ${when}`);
+    }
+    return post.call(this, message, ...rest);
+  };
+};
+
 /** Runs in every frame: passes on what a widget and its client ask each other, without what for. */
 const tellWidgets = () => {
   window.addEventListener('message', ({ data }) => {
@@ -82,9 +106,10 @@ export const keepBrowserLog = async (page, file, most = 5_000) => {
   };
   const open = new Map();
   await page.addInitScript(tellWidgets);
+  await page.addInitScript(tellKeys);
   page.on('console', (one) => {
-    const widget = widgetSays(one.text());
-    if (widget) write(widget);
+    const known = widgetSays(one.text()) ?? keyGiven(one.text());
+    if (known) write(known);
     else if (one.type() === 'error') write(`error in the console: ${errorsIn(one.text())}`);
   });
   page.on('pageerror', (error) => write(`uncaught: ${errorsIn(`${error.name} ${error.message}`)}`));

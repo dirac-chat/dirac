@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import http from 'node:http';
 import { test } from 'node:test';
-import { errorsIn, where, widgetSays } from '../web/tests/support/browserLog.mjs';
+import { errorsIn, keyGiven, where, widgetSays } from '../web/tests/support/browserLog.mjs';
+import { layoutFaults } from '../web/tests/support/callLayout.mjs';
 import { closings } from '../web/tests/support/mediaLog.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
-import { callService } from './ios-calls-stand.mjs';
+import { callService, orders } from './ios-calls-stand.mjs';
 
 const listen = async (t, server) => {
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
@@ -91,4 +92,66 @@ test("a browser's log has known words alone, whatever the page says", () => {
   assert.equal(
     widgetSays('[widget-says] toWidget notify_capabilities answered'), 'toWidget notify_capabilities answered'
   );
+});
+
+test('the next order can be there as soon as the last one is done, and freezes nothing', () => {
+  const did = [];
+  let file;
+  // The test writes its next word the moment the last one is gone.
+  const next = ['second'];
+  const follow = orders({
+    read: () => file,
+    done: () => { file = next.shift(); },
+    acts: { first: () => did.push('first'), second: () => did.push('second') },
+    freeze: (still) => did.push(still ? 'still' : 'on'),
+  });
+  follow();
+  file = 'first';
+  follow();
+  assert.deepEqual(did, ['first']);
+  follow();
+  follow();
+  assert.deepEqual(did, ['first', 'second']);
+  file = '';
+  follow();
+  follow();
+  // While the server stands still nothing else is done.
+  file = 'first';
+  follow();
+  file = undefined;
+  follow();
+  assert.deepEqual(did, ['first', 'second', 'still', 'on']);
+});
+
+test('of a key only its number is told, and whose it is', () => {
+  assert.equal(keyGiven('[key-given] own 3 now'), 'own key 3, in use');
+  assert.equal(keyGiven('[key-given] other 255 later'), "another's key 255");
+  assert.equal(keyGiven('[key-given] own secret now'), undefined);
+  assert.equal(keyGiven('[key-given] @ada:calls.test 3 now'), undefined);
+  assert.equal(keyGiven('something [key-given] own 3 now'), undefined);
+});
+
+test('a call\'s screen is judged by what can be seen and pressed', () => {
+  const button = (name, x, y, width = 44, height = 44, free = true) => ({ name, box: { x, y, width, height }, free });
+  const screen = (changes = {}) => ({
+    window: { width: 390, height: 844 },
+    kept: { top: 47, right: 0, bottom: 34, left: 0 },
+    wide: 390,
+    stage: { x: 8, y: 100, width: 374, height: 600 },
+    tiles: [{ x: 8, y: 100, width: 374, height: 600 }],
+    menu: null,
+    buttons: ['a', 'b', 'c', 'd', 'End'].map((name, i) => button(name, 20 + i * 60, 740)),
+    ...changes,
+  });
+  const last = (one) => ({ buttons: [...screen().buttons.slice(0, 4), one] });
+  assert.deepEqual(layoutFaults(screen()), []);
+  assert.deepEqual(layoutFaults(null), ['there is no call on the screen']);
+  assert.deepEqual(layoutFaults(screen(last(button('End', 260, 780)))), ['End: under an edge of the system']);
+  assert.deepEqual(layoutFaults(screen(last(button('End', 260, 740, 30)))), ['End: too small']);
+  assert.deepEqual(layoutFaults(screen(last(button('End', 260, 740, 44, 44, false)))), ['End: covered']);
+  assert.deepEqual(layoutFaults(screen(last(button('End', 260, 670)))), ['End: over the people']);
+  assert.deepEqual(layoutFaults(screen(last(button('End', 230, 740)))), ['d: over End']);
+  assert.deepEqual(layoutFaults(screen({ stage: { x: 8, y: 20, width: 374, height: 600 } })), ['the people lie under an edge of the system']);
+  assert.deepEqual(layoutFaults(screen({ wide: 420 })), ['the page goes on sideways']);
+  assert.deepEqual(layoutFaults(screen({ menu: { x: 200, y: 300, width: 240, height: 200 } })), ['the menu goes over an edge']);
 });

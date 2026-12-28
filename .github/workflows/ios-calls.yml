@@ -216,10 +216,13 @@ jobs:
           # Two browsers without the app: what this machine and these servers can do.
           SHOTS="$shots" node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/browsers" -- \
             node web/tests/own-call/peers.mjs || echo 'the browsers alone: failed'
-          udid="$(xcrun simctl list devices available --json | node -e '
-            const { devices } = JSON.parse(require("fs").readFileSync(0));
-            const all = Object.entries(devices).filter(([name]) => name.includes("iOS")).sort().reverse();
-            console.log(all.flatMap(([, each]) => each).find(({ name }) => name.startsWith("iPad Pro 13")).udid);')"
+          simulator() {
+            xcrun simctl list devices available --json | node -e '
+              const { devices } = JSON.parse(require("fs").readFileSync(0));
+              const all = Object.entries(devices).filter(([name]) => name.includes("iOS")).sort().reverse();
+              console.log(all.flatMap(([, each]) => each).find(({ name }) => name.startsWith(process.argv[1])).udid);' "$1"
+          }
+          udid="$(simulator 'iPad Pro 13')"
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid"
           xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
           # What drives the simulator, built before the test's clock runs.
@@ -256,6 +259,15 @@ jobs:
             calls CASES=outside || code=$?
           else
             calls || code=$?
+            if [ "$WITH" = element ]; then
+              # The call's screen, here and on an iPhone.
+              calls CASES=look || code=$?
+              xcrun simctl shutdown "$udid"
+              udid="$(simulator 'iPhone')"
+              xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" > /dev/null
+              xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
+              calls CASES=look DEVICE=phone || code=$?
+            fi
           fi
           tail -5 "$shots/appium.log" | cut -c1-300
           exit "${code:-0}"
