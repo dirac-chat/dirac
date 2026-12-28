@@ -230,6 +230,23 @@ enum Closing {
     Removed,
 }
 
+/// Whether a request that may make a session is out (see `unless_closing`).
+struct Asking(watch::Sender<bool>);
+
+impl Asking {
+    fn new() -> Self {
+        Self(watch::channel(false).0)
+    }
+
+    /// Sends `request`, which is out until it is answered.
+    async fn answered<T>(&self, request: impl std::future::Future<Output = T>) -> T {
+        self.0.send_replace(true);
+        let answer = request.await;
+        self.0.send_replace(false);
+        answer
+    }
+}
+
 impl Closing {
     fn error(self) -> Option<BackendError> {
         match self {
@@ -736,6 +753,9 @@ pub(crate) struct Inner {
     sso_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     /// The sign-in of this slot with a QR code.
     qr: Arc<qr::QrLogins>,
+    /// Held for reading by each sign-in with a QR code (`auth.loginQr`) until
+    /// it is over: a removal waits for them, as one may have made a session.
+    qr_signing_in: tokio::sync::RwLock<()>,
     /// Stops each upload in flight that has a progress name, by name:
     /// `media.upload`, and `timeline.sendAttachment` with `direct`.
     uploads: Mutex<Uploads>,
@@ -1107,6 +1127,7 @@ impl AccountBackend {
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
             qr: Default::default(),
+            qr_signing_in: Default::default(),
             uploads: Default::default(),
             scans: Default::default(),
             edits: Default::default(),
@@ -2191,18 +2212,26 @@ impl Inner {
     }
 
     /// Runs `work` unless the account is shut down or removed first, in
-    /// which case it is dropped where it stands.
+    /// which case it is dropped where it stands. A removal lets a request
+    /// that may make a session come back first (`asking`): dropped, it would
+    /// leave a device on the homeserver that nobody knows of.
     async fn unless_closing<T>(
         &self,
+        asking: &Asking,
         work: impl std::future::Future<Output = Result<T>>,
     ) -> Result<T> {
         let mut closing = self.closing.subscribe();
+        let mut out = asking.0.subscribe();
         let closed = async move {
-            match closing.wait_for(|c| *c != Closing::Open).await {
+            let how = match closing.wait_for(|c| *c != Closing::Open).await {
                 Ok(how) => *how,
                 // The account itself is gone.
                 Err(_) => Closing::ShutDown,
+            };
+            if how == Closing::Removed {
+                let _ = out.wait_for(|out| !*out).await;
             }
+            how
         };
         pin_mut!(work, closed);
         match select(work, closed).await {
