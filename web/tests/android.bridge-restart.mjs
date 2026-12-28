@@ -213,8 +213,12 @@ const results = {};
 
 const board = () => page.getByTestId('upload-board');
 const MANY = 20_000_000;
-/** Where the app may read what is put there for it, on every Android. */
-const PICKS = '/data/local/tmp/dirac-picks';
+/**
+ * Where the app may read what is put there for it, on every Android. Each run
+ * has its own: what one left that was broken off may be another user's.
+ */
+const PICKS = `/data/local/tmp/dirac-picks-${Date.now()}`;
+shell('rm -rf /data/local/tmp/dirac-picks* 2>/dev/null || true');
 /** Attaches files on the phone's disk, as its file picker hands them to the page. */
 const pick = async (files) => {
   shell(`mkdir -p ${PICKS}`);
@@ -336,6 +340,9 @@ for (const fault of FAULTS) {
   await banner().waitFor({ timeout: 90_000 });
   const bannerMs = Date.now() - since;
   await page.screenshot({ path: `${shots}/${fault}-banner.png` }).catch(() => undefined);
+  // That sending fails as well is known 12 s after the first message sent. The
+  // banner may show before that, where the app had heard nothing for a while.
+  if (fault === 'e') await sleep(Math.max(0, since + 20_000 - Date.now()));
   const text = await copyDiagnostics(page);
   writeFileSync(`${shots}/${fault}-diagnostics.json`, text);
   const verdicts = [...String(text).matchAll(/"verdict":\s*"([a-z]+)"/g)].map((m) => m[1]);
