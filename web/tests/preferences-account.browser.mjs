@@ -1129,6 +1129,40 @@ check('Account: logging out that fails says why and can be tried again', async (
   await done();
 });
 
+check('Account: two presses log out once, and nothing is pressed after it', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row } = at;
+  await inWorld(
+    page,
+    `world.backend.handle('accounts.remove', () => new Promise((resolve) => {
+       window.answerRemoval = () => resolve({ sessionEnded: true, neverReached: false });
+     }))`
+  );
+  await row('logOut').getByRole('button', { name: 'Log out' }).click();
+  const leaving = page.getByTestId('logout-dialog');
+  const logOut = leaving.getByRole('button', { name: 'Log Out', exact: true });
+  const cancel = leaving.getByRole('button', { name: 'Cancel', exact: true });
+  await logOut.waitFor();
+  assert.deepEqual(await asked(page, 'accounts.remove'), []);
+  await logOut.evaluate((button) => {
+    if (!(button instanceof HTMLButtonElement)) return;
+    button.click();
+    button.click();
+  });
+  await eventually(async () => (await asked(page, 'accounts.remove')).length, 1);
+  await eventually(() => logOut.isDisabled(), true);
+  const [{ reason, signIn, deletionAcknowledged }] = await asked(page, 'accounts.remove');
+  assert.deepEqual([reason, deletionAcknowledged], ['user', undefined]);
+  assert.ok(signIn, 'names the sign-in it asked about');
+  // The box waits to go with its account.
+  await inWorld(page, `window.answerRemoval()`);
+  await page.waitForTimeout(300);
+  if ((await leaving.count()) > 0) {
+    assert.deepEqual([await logOut.isDisabled(), await cancel.isDisabled()], [true, true]);
+  }
+  assert.equal((await asked(page, 'accounts.remove')).length, 1);
+});
+
 check('the menu logs out the account chosen in it', async (view) => {
   const at = await open(view, {
     at: `settings=${view === 'phone' ? 'menu' : 'media'}&settingsAccount=${encodeURIComponent(

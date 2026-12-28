@@ -1,103 +1,141 @@
-import React, { forwardRef, useCallback } from 'react';
-import { Dialog, Header, config, Box, Text, Button, Spinner, color } from 'folds';
-import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
-import { MeantPresses } from '../hooks/useMeantPress';
-import { InfoCard } from './info-card';
-import { useAppBackend } from './BackendLoader';
-import { useAccount, useSignIn, useStreamItems, useStreamValue } from '../../backend/hooks';
-import { removeAccount } from '../utils/accountRemoval';
+import React, { ReactNode, Ref, useRef } from 'react';
+import { Box, Button, Dialog, Header, Spinner, Text, color, config } from 'folds';
+import {
+  useAccount,
+  useRetainStream,
+  useSignIn,
+  useStreamItems,
+  useStreamValue,
+} from '../../backend/hooks';
+import type { RecoveryState } from '../../backend/protocol.gen';
 import {
   DeletionNotKnown,
   unresolvedDeletion,
 } from '../features/preferences/account/DeletionNotKnown';
+import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
+import { MeantPresses } from '../hooks/useMeantPress';
+import { useEncryptedRooms } from '../hooks/useRooms';
+import { removeAccount } from '../utils/accountRemoval';
+import { reasonOf } from '../utils/reasonOf';
+import { useAppBackend } from './BackendLoader';
+import { InfoCard } from './info-card';
+
+/** What is to be done first, for the messages only this device can read. */
+const FIRST: Partial<Record<RecoveryState, { title: string; description: string }>> = {
+  incomplete: {
+    title: 'Unverified Device',
+    description: 'Verify your device before logging out to save your encrypted messages.',
+  },
+  disabled: {
+    title: 'Alert',
+    description:
+      'Set up recovery before logging out to avoid losing access to your encrypted messages.',
+  },
+};
+
+function KeysAtRisk() {
+  const account = useAccount();
+  useRetainStream('rooms', {}, account);
+  const anyEncrypted = useEncryptedRooms().size > 0;
+  const recovery = useStreamValue('session', {}, account)?.recovery;
+  const first = recovery && FIRST[recovery];
+  return anyEncrypted && first ? <InfoCard variant="Critical" {...first} /> : null;
+}
+
+/** The buttons, and why the last try failed. */
+function Answers({
+  signIn,
+  deletionAcknowledged,
+  onCancel,
+}: {
+  signIn: string | undefined;
+  /** The question says that nobody knows whether the account was deleted. */
+  deletionAcknowledged: boolean;
+  onCancel: () => void;
+}) {
+  const backend = useAppBackend();
+  const account = useAccount();
+  const running = useRef(false);
+  const [leaving, leave] = useAsyncCallback<void, unknown, []>(() =>
+    removeAccount(backend, account, { signIn, deletionAcknowledged }).catch((error: unknown) => {
+      running.current = false;
+      throw error;
+    })
+  );
+  // Once it is done the box only waits to go with its account.
+  const busy = leaving.status === AsyncStatus.Loading || leaving.status === AsyncStatus.Success;
+  const logOut = () => {
+    if (running.current) return;
+    running.current = true;
+    leave();
+  };
+  return (
+    <>
+      {leaving.status === AsyncStatus.Error && (
+        <Text size="T300" role="alert" style={{ color: color.Critical.Main }}>
+          {`Couldn’t log out. ${reasonOf(leaving.error)}`}
+        </Text>
+      )}
+      <Box direction="Column" gap="200">
+        <MeantPresses opens>
+          <Button
+            variant="Critical"
+            disabled={busy}
+            before={busy && <Spinner variant="Critical" fill="Solid" size="200" />}
+            onClick={logOut}
+          >
+            <Text size="B400">Log Out</Text>
+          </Button>
+        </MeantPresses>
+        <Button variant="Secondary" fill="Soft" disabled={busy} onClick={onCancel}>
+          <Text size="B400">Cancel</Text>
+        </Button>
+      </Box>
+    </>
+  );
+}
 
 type LogoutDialogProps = {
   handleClose: () => void;
+  ref?: Ref<HTMLDivElement>;
 };
-export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
-  ({ handleClose }, ref) => {
-    const backend = useAppBackend();
-    const account = useAccount();
-    const signIn = useSignIn();
-    const session = useStreamValue('session', {}, account);
-    const rooms = useStreamItems('rooms', {}, account);
-    const hasEncryptedRoom = rooms.some((room) => room.encrypted);
-    // A deletion of this sign-in that nobody knows the outcome of.
-    const deletion = useStreamItems('accounts', {}, undefined).find(
-      (one) => one.account === account && one.signIn === signIn
-    )?.deletion;
 
-    // Logging out then says that the user was told.
-    const told = unresolvedDeletion(deletion);
-    const [logoutState, logout] = useAsyncCallback<void, Error, []>(
-      useCallback(
-        () => removeAccount(backend, account, { signIn, deletionAcknowledged: told }),
-        [backend, account, signIn, told]
-      )
-    );
+/**
+ * Asks whether to log out the account around it. Whoever shows it closes it on
+ * Escape and on a press beside it; it takes the focus itself, so that an Enter
+ * out of habit answers nothing.
+ */
+export function LogoutDialog({ handleClose, ref }: LogoutDialogProps) {
+  const account = useAccount();
+  const signIn = useSignIn();
+  const deletion = useStreamItems('accounts', {}, undefined).find(
+    (one) => one.account === account && one.signIn === signIn
+  )?.deletion;
+  const notKnown = unresolvedDeletion(deletion);
 
-    const ongoingLogout = logoutState.status === AsyncStatus.Loading;
-
-    // What the account's encrypted messages depend on after this device is
-    // gone: recovery, which this device may not have opened or the account
-    // may not have at all.
-    const recovery = session?.recovery;
-    return (
-      <Dialog variant="Surface" ref={ref} tabIndex={-1} data-testid="logout-dialog">
-        <Header
-          style={{
-            padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
-            borderBottomWidth: config.borderWidth.B300,
-          }}
-          variant="Surface"
-          size="500"
-        >
-          <Box grow="Yes">
-            <Text size="H4">Log Out</Text>
-          </Box>
-        </Header>
-        <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-          {hasEncryptedRoom && recovery === 'incomplete' && (
-            <InfoCard
-              variant="Critical"
-              title="Unverified Device"
-              description="Verify your device before logging out to save your encrypted messages."
-            />
-          )}
-          {hasEncryptedRoom && recovery === 'disabled' && (
-            <InfoCard
-              variant="Critical"
-              title="Alert"
-              description="Set up recovery before logging out to avoid losing access to your encrypted messages."
-            />
-          )}
-          {unresolvedDeletion(deletion) ? (
-            <DeletionNotKnown who={account} page={deletion === 'onProviderPage'} since="working" />
-          ) : (
-            <Text priority="400">Log out of this account?</Text>
-          )}
-          {logoutState.status === AsyncStatus.Error && (
-            <Text style={{ color: color.Critical.Main }} size="T300">
-              Couldn’t log out. {logoutState.error.message}
-            </Text>
-          )}
-          <Box direction="Column" gap="200">
-            <MeantPresses opens>
-              <Button
-                variant="Critical"
-                onClick={() => logout().catch(() => undefined)}
-                disabled={ongoingLogout}
-                before={ongoingLogout && <Spinner variant="Critical" fill="Solid" size="200" />}
-              >
-                <Text size="B400">Log Out</Text>
-              </Button>
-            </MeantPresses>
-            <Button variant="Secondary" fill="Soft" onClick={handleClose} disabled={ongoingLogout}>
-              <Text size="B400">Cancel</Text>
-            </Button>
-          </Box>
-        </Box>
-      </Dialog>
+  let question: ReactNode = <Text priority="400">Log out of this account?</Text>;
+  if (notKnown) {
+    question = (
+      <DeletionNotKnown who={account} page={deletion === 'onProviderPage'} since="working" />
     );
   }
-);
+  return (
+    <Dialog ref={ref} variant="Surface" tabIndex={-1} data-testid="logout-dialog">
+      <Header
+        variant="Surface"
+        size="500"
+        style={{
+          padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
+          borderBottomWidth: config.borderWidth.B300,
+        }}
+      >
+        <Text size="H4">Log Out</Text>
+      </Header>
+      <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
+        <KeysAtRisk />
+        {question}
+        <Answers signIn={signIn} deletionAcknowledged={notKnown} onCancel={handleClose} />
+      </Box>
+    </Dialog>
+  );
+}
