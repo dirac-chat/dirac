@@ -46,6 +46,8 @@ export const PointerSense = style({
           pointerEvents: 'none',
           animation: `${PointerCame} 1ms`,
         },
+        // Not for the rows that pass under it (`markScrolling.ts`).
+        [`[data-scrolling] ${Row}:hover > &::before`]: { content: 'none', animation: 'none' },
       },
     },
   },

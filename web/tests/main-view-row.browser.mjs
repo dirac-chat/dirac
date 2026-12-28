@@ -604,6 +604,58 @@ await mainViewSuite((check) => {
     assert.equal((await redrawn(view)).gone, 0, 'a thread');
   });
 
+  check('rows that scroll by under a resting mouse are drawn once', {}, async (view) => {
+    const { page } = view;
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    await view.pointAt(view.message('Trail note 260'));
+    const { y, height } = await view.message('Trail note 260').boundingBox();
+    const middle = y + height / 2;
+    const bars = view.timeline.locator('[data-item-id] > [data-copy="skip"]');
+    await eventually(() => bars.count(), 1);
+
+    // A machine that is busy can leave a pause between two steps, and the
+    // rows are still then: such a run tells nothing.
+    let run = { more: 0, pause: 0, moved: 0 };
+    await eventually(async () => {
+      run = await page.evaluate(async () => {
+        const timeline = document.querySelector('[data-testid="timeline"]');
+        const drawn = () => timeline.querySelectorAll('[data-item-id] > [data-copy="skip"]').length;
+        const frame = () => new Promise(requestAnimationFrame);
+        timeline.scrollBy(0, -40);
+        const before = drawn();
+        let pause = 0;
+        let then = performance.now();
+        const from = timeline.scrollTop;
+        for (let step = 0; step < 24; step += 1) {
+          timeline.scrollBy(0, -40);
+          await frame();
+          pause = Math.max(pause, performance.now() - then);
+          then = performance.now();
+        }
+        return { more: drawn() - before, pause, moved: from - timeline.scrollTop };
+      });
+      if (run.pause >= 100) await page.waitForTimeout(300);
+      return run.pause < 100;
+    }, true);
+    assert.ok(run.moved > 500, `moved by ${run.moved}`);
+    assert.equal(run.more, 0, 'no row got a bar on the way');
+
+    // The one that stays under the mouse gets its own.
+    await eventually(
+      () =>
+        bars.evaluateAll(
+          (all, y) =>
+            all.some((bar) => {
+              const { top, bottom } = bar.parentElement.getBoundingClientRect();
+              return top <= y && bottom >= y && getComputedStyle(bar).visibility === 'visible';
+            }),
+          middle
+        ),
+      true
+    );
+  });
+
   check('a selection stays while the room goes on', { at }, async (view) => {
     const { page } = view;
     await view.sees(view.message(TIDES));
