@@ -2,7 +2,7 @@
 // mock backend: the rows on the full page and beside a room, what each kind of
 // message shows, the way to it, and the page's field and filters.
 import assert from 'node:assert/strict';
-import { NOW, eventually, mainViewSuite } from './support/mainView.mjs';
+import { NOW, eventually, keepsBusy, mainViewSuite } from './support/mainView.mjs';
 import { message, mxc, picture } from './support/mediaFiles.mjs';
 
 const HARBOR = '!harbor:example.org';
@@ -239,6 +239,7 @@ await mainViewSuite((check) => {
       const text = (await reads(view, 'one')).join(' ');
       assert.match(text, /The pier is wet 👍 3 :wave: 2 :custom: 1$/);
       await rowOf(view, 'one').getByRole('img', { name: 'wave' }).waitFor();
+      assert.equal(await rowOf(view, 'one').getByRole('button').count(), 1, 'only "Open"');
       assert.match((await reads(view, 'two')).join(' '), /A dry pier$/);
     }
   );
@@ -324,6 +325,44 @@ await mainViewSuite((check) => {
       }
     );
   });
+
+  check(
+    'an edit whose message is read slowly takes nobody back who went elsewhere',
+    {
+      at: `/home/${TRAIL}?search=1&mode=unencrypted&term=pier`,
+      world: [...inIndex(HARBOR), ['setFindings', [editOf('$order')]], ['hold', 'event.raw']],
+    },
+    async (view) => {
+      await opens(view, 'edit').click();
+      await eventually(async () => (await view.asked('event.raw')).length, 1);
+      await view.openRoom('Attic');
+      await view.message('Boxes are upstairs').waitFor();
+      const there = address(view);
+      await view.world('release', 'event.raw');
+      await view.page.waitForTimeout(500);
+      assert.equal(address(view), there);
+    }
+  );
+
+  check(
+    'of two results opened one after the other the last is gone to',
+    {
+      at: onPage(),
+      world: [
+        ...inIndex(HARBOR),
+        ['setFindings', [editOf('$order'), found('planks', 'Our pier')]],
+        ['hold', 'event.raw'],
+      ],
+    },
+    async (view) => {
+      await opens(view, 'edit').click();
+      await opens(view, 'planks').click();
+      await eventually(() => address(view).startsWith('/home/#harbor:example.org/$planks'), true);
+      await view.world('release', 'event.raw');
+      await view.page.waitForTimeout(500);
+      assert.ok(address(view).startsWith('/home/#harbor:example.org/$planks'), address(view));
+    }
+  );
 
   check(
     'a result quotes what it answers, and the quote leads there',
@@ -470,6 +509,34 @@ await mainViewSuite((check) => {
   );
 
   check(
+    'with developer tools a long press on Open offers the same, and opens nothing',
+    {
+      ...finds(found('one', 'The pier is wet')),
+      phone: true,
+      settings: { developerTools: true },
+      chromium: 'a finger that stays down',
+    },
+    async (view) => {
+      const { page, context } = view;
+      const open = opens(view, 'one');
+      await open.waitFor();
+      const box = await view.atRest(open);
+      const finger = await context.newCDPSession(page);
+      const touch = (type, touchPoints) =>
+        finger.send('Input.dispatchTouchEvent', { type, touchPoints });
+      await touch('touchStart', [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }]);
+      const item = page.getByRole('button', { name: 'Copy Debug Data' });
+      await item.waitFor();
+      await touch('touchEnd', []);
+      await page.waitForTimeout(400);
+      assert.ok(address(view).startsWith('/home/search/'), address(view));
+      await item.tap();
+      await item.waitFor({ state: 'detached' });
+      await eventually(() => page.evaluate(() => typeof window.copied), 'string');
+    }
+  );
+
+  check(
     'without developer tools a right click on Open offers nothing',
     finds(found('one', 'The pier is wet')),
     async (view) => {
@@ -576,6 +643,39 @@ await mainViewSuite((check) => {
       await page.goBack();
       await page.getByText('Results for "pier"').waitFor();
       assert.equal(await field(view).inputValue(), 'half a wo');
+    }
+  );
+
+  check(
+    'Back before the words sent are searched shows those of the address',
+    { at: onPage(), world: inIndex(HARBOR), before: keepsBusy },
+    async (view) => {
+      const { page } = view;
+      await page.getByText('Results for "pier"').waitFor();
+      const step = (busy) => page.evaluate((now) => window.busy(now), busy);
+      await step(true);
+      await field(view).fill('planks');
+      await field(view).press('Enter');
+      await eventually(() => address(view).includes('term=planks'), true);
+      const drawn = await page.getByText('Results for "planks"').count();
+      await page.evaluate(() => window.history.back());
+      await eventually(() => address(view).includes('term=pier'), true);
+      await step(false);
+      assert.equal(drawn, 0, 'the page had not drawn it');
+      await eventually(() => field(view).inputValue(), 'pier');
+      await page.waitForTimeout(300);
+      assert.equal(await field(view).inputValue(), 'pier');
+    }
+  );
+
+  check(
+    'the page has its title as a heading, and the field its label',
+    { at: '/home/search/', world: inIndex(HARBOR) },
+    async (view) => {
+      await view.page.getByRole('heading', { name: 'Message Search', level: 1 }).waitFor();
+      await view.page.getByRole('textbox', { name: 'Search', exact: true }).waitFor();
+      await view.page.locator('label').getByText('Search', { exact: true }).click();
+      assert.ok(await field(view).evaluate((input) => input === document.activeElement));
     }
   );
 
