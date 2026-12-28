@@ -28,8 +28,7 @@ env:
   ELEMENT_WEB: v1.12.36
   LIVEKIT: v1.13.11
   SYNAPSE: 1.166.0
-  # It needs a simulator of its own version, without which Tauri does not build for one. The
-  # machines with Xcode 27 are few: a job there often gets none within the 15 minutes it may wait.
+  # It needs a simulator of its own version, without which Tauri does not build for one.
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
@@ -125,7 +124,7 @@ jobs:
   calls:
     name: Calls, ${{ matrix.with }}
     needs: [web, app]
-    runs-on: macos-26
+    runs-on: ${{ matrix.runner || 'macos-26' }}
     timeout-minutes: 130
     strategy:
       fail-fast: false
@@ -135,6 +134,14 @@ jobs:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks.
         with: [torn, element, secret, dirac]
+        # How a call recovers cannot be told on a Mac that stands still for seconds, as the regular
+        # ones do under this. Those with Xcode 27 did not, but are few: a job often gets none within
+        # the 15 minutes it may wait.
+        include:
+          - { with: torn, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+          - { with: secret, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode || '26.6' }}.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,7 +225,7 @@ jobs:
           # What drives the simulator, built before the test's clock runs.
           xcodebuild build-for-testing -quiet -scheme WebDriverAgentRunner -destination "id=$udid" \
             -project "$APPIUM_HOME/node_modules/appium-xcuitest-driver/node_modules/appium-webdriveragent/WebDriverAgent.xcodeproj" \
-            -derivedDataPath "$RUNNER_TEMP/wda" IPHONEOS_DEPLOYMENT_TARGET=26.5 \
+            -derivedDataPath "$RUNNER_TEMP/wda" IPHONEOS_DEPLOYMENT_TARGET=${{ matrix.ios || '26.5' }} \
             GCC_TREAT_WARNINGS_AS_ERRORS=0 COMPILER_INDEX_STORE_ENABLE=NO
           "$RUNNER_TEMP/appium/node_modules/.bin/appium" --address 127.0.0.1 --port 4723 --log-level info \
             --log-timestamp --log-no-colors > "$shots/appium.log" 2>&1 &

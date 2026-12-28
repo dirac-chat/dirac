@@ -166,7 +166,7 @@ export function inputs() {
         .filter((path) => existsSync(join(repoRoot, path)))
         .map((path) => gradleLibraries(read(path)))
     ),
-    swift: LIVEKIT_SWIFT.rust.revision,
+    swift: LIVEKIT_SWIFT.rust,
   };
 }
 

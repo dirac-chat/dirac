@@ -276,7 +276,8 @@ final class CallMedia: NSObject {
         for await _ in changes {
             await withdrawing?.value
             guard !closed else { return }
-            await clear()
+            clear()
+            guard !closed else { return }
             if lost { await tellAgain() }
             await microphone()
             await camera()
@@ -419,15 +420,16 @@ final class CallMedia: NSObject {
 
     private func isPublished(_ track: Track?) -> Bool { publication(of: track) != nil }
 
-    /// What LiveKit published anew by itself is not looked after by anybody, and
-    /// a track that was published before records nothing.
-    private func clear() async {
+    /// What LiveKit published anew by itself is not looked after by anybody, a
+    /// track that was published before records nothing, and beside it one of ours
+    /// may not get through to the others. No honest server was seen to bring that
+    /// about; a new connection has only what is ours.
+    private func clear() {
         let there = room.localParticipant.trackPublications.values.compactMap { $0 as? LocalTrackPublication }
         listed.removeAll { one in !there.contains { $0 === one } }
-        for one in there where !listed.contains(where: { $0 === one }) {
-            state("something was published by LiveKit itself")
-            await unpublish(one)
-        }
+        guard there.contains(where: { one in !listed.contains { $0 === one } }) else { return }
+        state("is given up: something was published by LiveKit itself")
+        hears?.lost(server)
     }
 
     private func failed(_ what: String, _ error: Error) {

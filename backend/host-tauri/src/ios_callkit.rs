@@ -395,10 +395,10 @@ fn with_kit(main: MainThreadMarker, act: impl FnOnce(&Kit)) {
 
 /// The system ended the call `number` before it said whether it takes it. If it
 /// never says so, the call is over all the same, and nobody left with an open
-/// microphone.
+/// microphone. An answer can take 4 s on a slow device.
 fn wait_for_an_answer(number: String) {
     tracing::info!("the system ended a call it has not taken yet");
-    let Ok(then) = DispatchTime::try_from(Duration::from_secs(5)) else {
+    let Ok(then) = DispatchTime::try_from(Duration::from_secs(10)) else {
         return;
     };
     let _ = DispatchQueue::main().after(then, move || {

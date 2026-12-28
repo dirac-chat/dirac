@@ -126,6 +126,12 @@ const firstAfter = async (by, of, from) => {
   const first = (what) => (decoded[what] ?? []).find((at) => at > from);
   return { sound: first(`tone:${tone}`), picture: first(`picture:${color}`) };
 };
+/**
+ * What of each side the media server has, once it is known who they are.
+ *
+ * @type {() => Promise<object | undefined>}
+ */
+let whoSends = async () => undefined;
 /** Waits until each of `sides` decoded every other after `from`: ms by direction. */
 const everyoneDecodes = async (sides, from, timeout = 30_000 * SLOW) => {
   const pairs = sides.flatMap((by) => sides.filter((of) => of !== by).map((of) => [by, of]));
@@ -144,7 +150,10 @@ const everyoneDecodes = async (sides, from, timeout = 30_000 * SLOW) => {
     { timeout, interval: 300 }
   ).catch(() => {});
   const all = Object.values(times).flatMap(({ sound, picture }) => [sound, picture]);
-  return { worst: all.every(Boolean) ? Math.max(...all) : Infinity, times };
+  const worst = all.every(Boolean) ? Math.max(...all) : Infinity;
+  // Where somebody is not heard: who sends at all, by the media server's own word.
+  if (worst === Infinity) times.sending = await whoSends().catch(() => undefined);
+  return { worst, times };
 };
 
 /** What of `of` each of `sides` still decodes within `ms` from `after` on. */
@@ -264,6 +273,10 @@ const atServer = async (userId) => {
 let code = 1;
 try {
   const users = await Promise.all(accounts.slice(0, 3).map((each) => device(homeserver, each)));
+  whoSends = async () => ({
+    phone: await atServer(users[0].userId),
+    first: await atServer(users[1].userId),
+  });
   const room = await callRoom(users[0], users.slice(1), { plain: !!process.env.PLAIN });
   await signIn(accounts[0], users[0].userId);
   if ((await it.js('return typeof AudioContext')) !== 'undefined') {
@@ -308,7 +321,11 @@ try {
       const from = await enter();
       const at = await first.join();
       const { worst, times } = await orAgain(await everyoneDecodes(pair, at));
-      note(`join ${run}`, worst < LIMIT, { ...times, pressedBefore: at - from });
+      const good = worst < LIMIT;
+      note(`join ${run}`, good, { ...times, pressedBefore: at - from });
+      if (!good && shots) {
+        await first.page.screenshot({ path: `${shots}/join-${run}-browser.png` }).catch(() => {});
+      }
       await pause(1_500);
       await shot(`join-${run}`);
       await first.leave();
