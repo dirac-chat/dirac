@@ -169,16 +169,20 @@ async fn a_device_whose_keys_are_used_up_makes_new_ones() {
     );
     // Where the count is left out, it is asked for first, once. New keys are
     // made once, or twice where a sync answered before they were there still
-    // has the count from before. The last start replaces the key that was just
-    // taken.
+    // has the count from before.
     assert!(with_all.is_empty());
-    for uploads in [used_up, after_that] {
-        let (questions, made): (Vec<_>, Vec<_>) = uploads
-            .into_iter()
-            .partition(|upload| *upload == (0, false));
-        assert!(questions.len() <= 1, "asked again: {questions:?}");
-        assert!(made.len() <= 2, "keys made again and again: {made:?}");
-    }
+    let (questions, made): (Vec<_>, Vec<_>) = used_up
+        .into_iter()
+        .partition(|upload| *upload == (0, false));
+    assert!(questions.len() <= 1, "asked again: {questions:?}");
+    assert!(made.len() <= 2, "keys made again and again: {made:?}");
+    // The last start replaces the one key that was just taken, by the same
+    // rule: a count that is not up to date must not have all of them made.
+    assert!(after_that.len() <= 2, "again and again: {after_that:?}");
+    assert!(
+        after_that.iter().all(|upload| *upload == (1, false)),
+        "more than the one: {after_that:?}"
+    );
 
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);

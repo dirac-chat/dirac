@@ -9506,7 +9506,11 @@ async fn a_stopped_queue_goes_on_without_sync() {
     // still answered, up to a long poll later: that is the homeserver heard of
     // again, and what follows is counted from then.
     ui.until("both connections to be refused", |_| {
-        (refused.lock().unwrap().len() == 2).then_some(())
+        let refused = refused.lock().unwrap();
+        ["room-list", "encryption"]
+            .iter()
+            .all(|connection| refused.contains(*connection))
+            .then_some(())
     })
     .await;
 
