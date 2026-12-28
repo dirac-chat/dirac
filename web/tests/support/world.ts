@@ -31,6 +31,7 @@ import type {
   RoomStateEvent,
   RoomSummary,
   RoomThread,
+  SearchHit,
   SearchPage,
   Session,
   SpaceNode,
@@ -293,6 +294,8 @@ export class World {
   private verification?: ValueFixture<'verification'>;
 
   private searchIndex?: ValueFixture<'searchIndex'>;
+  /** What the index finds whatever is searched, page by page (`setFindings`). */
+  private findings?: SearchHit[][];
   /** Searches asked while they are held back (`holdSearches`). */
   private heldSearches?: { index: boolean; release: () => void }[];
   /** What each room's messages that changed since the start are told by. */
@@ -1058,10 +1061,19 @@ export class World {
     });
   }
 
-  /** What this device's index finds, in one page. */
-  private async searchIndexed(rooms: string[], words: string): Promise<SearchPage> {
+  /** What this device's index finds: page by page what the suite gave it, else in one page. */
+  private async searchIndexed(
+    rooms: string[],
+    words: string,
+    cursor?: string
+  ): Promise<SearchPage> {
     await this.searchReleased(true);
     const { stamp } = this.searchIndex!.get();
+    if (this.findings) {
+      const page = Number(cursor ?? 0);
+      const next = page + 1 < this.findings.length ? String(page + 1) : undefined;
+      return { results: this.findings[page], next, stamp };
+    }
     return {
       results: this.said(rooms, words).map((event) => ({ event, reactions: [] })),
       stamp,
@@ -1566,7 +1578,15 @@ export class World {
     });
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
-    this.on('search.messages', ({ rooms, terms }) => this.searchIndexed(rooms, terms));
+    this.on('search.messages', ({ rooms, terms, cursor }) =>
+      this.searchIndexed(rooms, terms, cursor)
+    );
+    this.on('search.message', ({ eventId }) => ({
+      hit: this.findings
+        ?.flat()
+        .find(({ event }) => (event as { event_id: string }).event_id === eventId),
+      stamp: this.searchIndex!.get().stamp,
+    }));
     this.on('search.suggest', () => ({ items: [], stamp: { revision: 1, session: 'mock' } }));
     this.on('raw.request', async ({ method, path, body, query }) => {
       if (path === '/_matrix/client/v1/media/preview_url') {
@@ -2417,6 +2437,11 @@ export class World {
     });
   }
 
+  /** From now on the index finds these, page by page, whatever is searched. */
+  setFindings(...pages: SearchHit[][]) {
+    this.findings = pages;
+  }
+
   /** Searches asked from now on are answered only once `releaseSearches` is called. */
   holdSearches() {
     this.heldSearches = [];
@@ -2626,6 +2651,7 @@ export type WorldControl = Pick<
   | 'withholdReaders'
   | 'openIndex'
   | 'indexRooms'
+  | 'setFindings'
   | 'holdSearches'
   | 'releaseSearches'
   | 'releaseIndexSearches'
@@ -2723,6 +2749,7 @@ export const controlOf = (world: World): WorldControl => ({
   withholdReaders: world.withholdReaders.bind(world),
   openIndex: world.openIndex.bind(world),
   indexRooms: world.indexRooms.bind(world),
+  setFindings: world.setFindings.bind(world),
   holdSearches: world.holdSearches.bind(world),
   releaseSearches: world.releaseSearches.bind(world),
   releaseIndexSearches: world.releaseIndexSearches.bind(world),
