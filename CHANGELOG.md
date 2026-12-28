@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.32] - 2026-12-28
+
 ### Fixes
 
 - When you resize the window or turn your tablet, dialogs stay open and keep what you typed. Back closes the dialog and leaves you in the room.
