@@ -1,70 +1,55 @@
 import { registerPackMedia } from '../../utils/media/packMediaRegistry';
-import { PackAddress } from './PackAddress';
+import type { PackAddress } from './PackAddress';
 import { PackImageReader } from './PackImageReader';
-import { PackImagesReader } from './PackImagesReader';
-import { PackMetaReader } from './PackMetaReader';
 import { objectOf } from './packContent';
-import { ImageUsage, PackContent, PackImages } from './types';
+import { EVERY_USAGE, textOf, usagesOf } from './packFields';
+import { ImageUsage, PackContent } from './types';
 
+/** A pack of emoji and stickers. */
 export class ImagePack {
-  public readonly content: PackContent;
+  /** The account for the user's own pack, else its room and state key. */
+  readonly id: string;
 
-  public readonly id: string;
+  /** As it was received. */
+  readonly content: PackContent;
 
-  public readonly deleted: boolean;
+  readonly address: PackAddress | undefined;
 
-  public readonly address: PackAddress | undefined;
+  /** Matrix deletes no state: a deleted pack is one with nothing in it. */
+  readonly deleted: boolean;
 
-  public readonly meta: PackMetaReader;
+  readonly meta: { readonly name: string | undefined; readonly avatar: string | undefined };
 
-  public readonly images: PackImagesReader;
-
-  private emoticonMemo: PackImageReader[] | undefined;
-
-  private stickerMemo: PackImageReader[] | undefined;
+  // Made once: lists on screen are drawn from them.
+  private readonly imagesFor: Record<ImageUsage, PackImageReader[]> = {
+    [ImageUsage.Emoticon]: [],
+    [ImageUsage.Sticker]: [],
+  };
 
   constructor(id: string, content: PackContent, address: PackAddress | undefined) {
     this.id = id;
     this.content = content;
-
     this.address = address;
 
-    this.deleted = content.pack === undefined && content.images === undefined;
+    const { pack, images } = objectOf(content) ?? {};
+    this.deleted = pack === undefined && images === undefined;
+    const said = objectOf(pack);
+    this.meta = { name: textOf(said?.display_name), avatar: textOf(said?.avatar_url) };
 
-    this.meta = new PackMetaReader(objectOf(content.pack) ?? {});
-    this.images = new PackImagesReader((objectOf(content.images) ?? {}) as PackImages);
-    this.images.collection.forEach((image) => registerPackMedia(image.url, image.info));
-    if (this.meta.avatar) registerPackMedia(this.meta.avatar);
-  }
-
-  public getImages(usage: ImageUsage): PackImageReader[] {
-    if (usage === ImageUsage.Emoticon && this.emoticonMemo) {
-      return this.emoticonMemo;
-    }
-    if (usage === ImageUsage.Sticker && this.stickerMemo) {
-      return this.stickerMemo;
-    }
-
-    const images = Array.from(this.images.collection.values()).filter((image) => {
-      const usg = image.usage ?? this.meta.usage;
-      return usg.includes(usage);
+    const usual = usagesOf(said?.usage) ?? EVERY_USAGE;
+    Object.entries(objectOf(images) ?? {}).forEach(([shortcode, entry]) => {
+      const image = PackImageReader.fromPackImage(shortcode, entry);
+      if (!image) return;
+      new Set(image.usage ?? usual).forEach((usage) => this.imagesFor[usage].push(image));
+      // How its picture is loaded must be known before it is drawn.
+      registerPackMedia(image.url, image.info);
     });
-
-    if (usage === ImageUsage.Emoticon) {
-      this.emoticonMemo = images;
-    }
-    if (usage === ImageUsage.Sticker) {
-      this.stickerMemo = images;
-    }
-
-    return images;
+    // Last, as it says nothing of a picture that is one of the images too.
+    if (this.meta.avatar !== undefined) registerPackMedia(this.meta.avatar);
   }
 
-  public getAvatarUrl(usage: ImageUsage): string | undefined {
-    if (this.meta.avatar) return this.meta.avatar;
-    const images = this.getImages(usage);
-    const firstImage = images[0];
-    if (firstImage) return firstImage.url;
-    return undefined;
+  /** The images for `usage` in the order of the pack, each time the same list. */
+  getImages(usage: ImageUsage): PackImageReader[] {
+    return this.imagesFor[usage];
   }
 }

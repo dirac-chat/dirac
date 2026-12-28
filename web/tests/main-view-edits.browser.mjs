@@ -967,4 +967,136 @@ mainViewSuite((check) => {
     await eventually(() => wordsIn(view.composer), 'Dear all');
     assert.deepEqual(await stored(view), []);
   });
+
+  // --- Two accounts in the same room ---------------------------------------
+
+  const WREN = '@wren:example.org';
+  const shared = { at, start: { secondAccount: true } };
+  /** Goes to an account by its picture in the rail, and to Harbor Plans there. */
+  const toAccount = async (view, name, account) => {
+    await view.page
+      .getByTestId('account-home')
+      .and(view.page.getByLabel(`${name}: Home`))
+      .click();
+    await eventually(
+      () => view.page.evaluate(() => document.documentElement.dataset.account),
+      account
+    );
+    await go(view, 'Harbor Plans');
+  };
+  const toWren = (view) => toAccount(view, 'Wren Vale', WREN);
+  const toRobin = (view) => toAccount(view, 'Robin Vale', ME);
+  /** Who saved which words. */
+  const savedBy = async (view) => {
+    const calls = await view.page.evaluate(() => /** @type {any} */ (window).mockBackend.calls());
+    return calls
+      .filter(({ method }) => method === 'timeline.edit')
+      .map(({ account, params }) => [account, params.itemId, params.content.body]);
+  };
+  /** Nothing of an edit shows: no box, no line that offers one, no words. */
+  const nothingOf = async (view, words) => {
+    // One that was kept opens a moment after its room.
+    await view.page.waitForTimeout(500);
+    assert.equal(await editorOf(view).count(), 0);
+    assert.equal(await waits(view).count(), 0);
+    assert.equal(await wordsIn(view.composer), '');
+    assert.equal(await view.page.getByText(words).count(), 0);
+  };
+
+  check('an edit left open stays with the account that began it', shared, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    await toWren(view);
+    await nothingOf(view, 'at two');
+    // The other one edits the same message.
+    await startEdit(view, PIER, ' at nine');
+    await toRobin(view);
+    await editing(view, `${PIER} at two`);
+    assert.deepEqual(await savedBy(view), []);
+    await enter(view);
+    await view.page.keyboard.press('Enter');
+    await eventually(() => savedBy(view), [[ME, '$pier', `${PIER} at two`]]);
+    await editorOf(view).waitFor({ state: 'detached' });
+    await toWren(view);
+    await editing(view, `${PIER} at nine`);
+    await enter(view);
+    await view.page.keyboard.press('Enter');
+    await eventually(
+      () => savedBy(view),
+      [
+        [ME, '$pier', `${PIER} at two`],
+        [WREN, '$pier', `${PIER} at nine`],
+      ]
+    );
+  });
+
+  check('and after a reload with the other account open', shared, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    await toWren(view);
+    await view.page.reload();
+    await opened(view, 'Harbor Plans');
+    await nothingOf(view, 'at two');
+    await toRobin(view);
+    await editing(view, `${PIER} at two`);
+    assert.deepEqual(await savedBy(view), []);
+  });
+
+  check('one saved as the account is left goes out for it, once', shared, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await view.world('hold', 'timeline.edit');
+    await startEdit(view, PIER, ' at two');
+    await view.page.keyboard.press('Enter');
+    await eventually(() => savedBy(view), [[ME, '$pier', `${PIER} at two`]]);
+    await toWren(view);
+    await view.world('release', 'timeline.edit');
+    await view.page.waitForTimeout(500);
+    assert.equal(await editorOf(view).count(), 0);
+    assert.equal(await waits(view).count(), 0);
+    await toRobin(view);
+    // "(edited)" stands behind the words.
+    await view.timeline.getByText(`${PIER} at two`).waitFor();
+    assert.equal(await editorOf(view).count(), 0);
+    assert.equal((await savedBy(view)).length, 1);
+  });
+
+  check('one that fails then waits with the account that began it', shared, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await view.world('hold', 'timeline.edit');
+    await view.world('refuse', 'timeline.edit');
+    await startEdit(view, PIER, ' at two');
+    await view.page.keyboard.press('Enter');
+    await eventually(async () => (await savedBy(view)).length, 1);
+    await toWren(view);
+    await view.world('release', 'timeline.edit');
+    await nothingOf(view, 'at two');
+    await toRobin(view);
+    await editing(view, `${PIER} at two`);
+    assert.equal((await savedBy(view)).length, 1);
+  });
+
+  check(
+    'on a phone too it stays with the account that began it',
+    { ...shared, phone: true },
+    async (view) => {
+      const { page } = view;
+      await opened(view, 'Harbor Plans');
+      await startPhoneEdit(view, ' at two');
+      const change = async (name, account) => {
+        await page.evaluate((hash) => {
+          window.location.hash = hash;
+        }, '/home/');
+        await toAccount(view, name, account);
+      };
+      await change('Wren Vale', WREN);
+      await nothingOf(view, 'at two');
+      assert.equal(await page.getByText('Editing Message').count(), 0);
+      await change('Robin Vale', ME);
+      await page.getByText('Editing Message').waitFor();
+      await eventually(() => wordsIn(view.composer), `${PIER} at two`);
+      await view.composer.tap();
+      await view.button('Send').tap();
+      await eventually(() => savedBy(view), [[ME, '$pier', `${PIER} at two`]]);
+    }
+  );
 });

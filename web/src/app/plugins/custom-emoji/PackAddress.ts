@@ -1,7 +1,8 @@
+/** Where the pack of a room is written. */
 export class PackAddress {
-  public readonly roomId: string;
+  roomId: string;
 
-  public readonly stateKey: string;
+  stateKey: string;
 
   constructor(roomId: string, stateKey: string) {
     this.roomId = roomId;

@@ -1361,6 +1361,7 @@ export class World {
       return null;
     });
     this.on('timeline.cancel', ({ roomId, itemId }) => {
+      if (this.find(roomId, itemId).eventId) return { cancelled: false };
       this.remove(roomId, itemId);
       return { cancelled: true };
     });

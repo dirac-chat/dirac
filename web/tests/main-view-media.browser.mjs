@@ -618,6 +618,38 @@ await mainViewSuite((check) => {
     assert.equal(new Set(tops).size, 1, 'side by side');
   });
 
+  check('a text file has its name above it and its lines numbered', { at }, async (view) => {
+    const { over } = view;
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    const long = `${'A very long name '.repeat(20)}.txt`;
+    const lines = (count) => Array.from({ length: count }, (_, index) => `Tide ${index + 1}`);
+    server.has('few', Buffer.from(lines(9).join('\n')), 'text/plain');
+    server.has('many', Buffer.from(lines(1200).join('\n')), 'text/plain');
+    const file = (name, body) =>
+      message(name, {
+        msgtype: 'm.file',
+        body,
+        url: mxc(name),
+        info: { mimetype: 'text/plain', size: 34 },
+      });
+    await say(view, file('few', 'few.txt'), file('many', long));
+    const text = over.locator('pre');
+    /** The room at the left of the text, in which the numbers stand. */
+    const gutter = () => text.evaluate((one) => parseFloat(getComputedStyle(one).paddingLeft));
+    await rowOf(view, 'few').getByRole('button', { name: 'Open File' }).click();
+    await over.locator('header').getByText('few.txt', { exact: true }).waitFor();
+    const narrow = await gutter();
+    await over.getByRole('button', { name: 'Close', exact: true }).click();
+    await text.waitFor({ state: 'detached' });
+    await rowOf(view, 'many').getByRole('button', { name: 'Open File' }).click();
+    await over.locator('header').getByText(long.trim(), { exact: true }).waitFor();
+    assert.ok((await gutter()) > narrow + 5, 'more room for longer numbers');
+    // Whatever the name, the button beside it stays in the window.
+    await view.sees(over.getByRole('button', { name: 'Copy All', exact: true }));
+    await view.sees(over.getByRole('button', { name: 'Close', exact: true }));
+  });
+
   check('a text file is read in the app', { at }, async (view) => {
     const { over } = view;
     const server = await mediaServer(view.page);
