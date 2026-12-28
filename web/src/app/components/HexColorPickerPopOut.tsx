@@ -1,6 +1,7 @@
-import React, { MouseEventHandler, ReactNode, useState } from 'react';
+import React, { MouseEventHandler, ReactNode, useRef, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { Box, Button, Menu, RectCords, Text, config } from 'folds';
+import { useMenuInDrawer } from '../hooks/usePointerInput';
 import { stopPropagation } from '../utils/keyboard';
 import {
   drawerAwareAllowOutsideClick,
@@ -19,6 +20,14 @@ type HexColorPickerPopOutProps = {
 /** A color picker in a box at the button that opens it. It stays while colors are tried. */
 export function HexColorPickerPopOut({ children, picker, onRemove }: HexColorPickerPopOutProps) {
   const [place, setPlace] = useState<RectCords>();
+  const inSheet = useMenuInDrawer(place);
+  // The box also ends as it turns into a sheet, in a window that gets narrow:
+  // only a press beside it and Escape close it.
+  const left = useRef(false);
+  const leaves = (does: boolean) => {
+    left.current = does;
+    return does;
+  };
   return (
     <PopOut
       anchor={place}
@@ -27,10 +36,12 @@ export function HexColorPickerPopOut({ children, picker, onRemove }: HexColorPic
       content={
         <FocusTrap
           focusTrapOptions={{
-            onDeactivate: () => setPlace(undefined),
-            clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+            onDeactivate: () => {
+              if (inSheet || left.current) setPlace(undefined);
+            },
+            clickOutsideDeactivates: (evt) => leaves(drawerAwareClickOutsideDeactivates(evt)),
             allowOutsideClick: drawerAwareAllowOutsideClick,
-            escapeDeactivates: stopPropagation,
+            escapeDeactivates: (evt) => leaves(stopPropagation(evt)),
           }}
         >
           <Menu
@@ -53,7 +64,10 @@ export function HexColorPickerPopOut({ children, picker, onRemove }: HexColorPic
         </FocusTrap>
       }
     >
-      {children((evt) => setPlace(evt.currentTarget.getBoundingClientRect()), !!place)}
+      {children((evt) => {
+        left.current = false;
+        setPlace(evt.currentTarget.getBoundingClientRect());
+      }, !!place)}
     </PopOut>
   );
 }

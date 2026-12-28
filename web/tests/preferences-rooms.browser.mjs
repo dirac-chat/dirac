@@ -1074,6 +1074,32 @@ check('Roles: a color is chosen in a box of its own', async (view) => {
   await done();
 });
 
+check('Roles: the box of a color stays as the window passes the width of a phone', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'roles') });
+  const { page, settings, done } = at_;
+  const first = page.viewportSize();
+  const then = view === 'phone' ? { width: 1200, height: 900 } : { width: 700, height: 900 };
+  await settings.getByRole('button', { name: 'Name, color and icon of Curator' }).click();
+  const color = settings.getByRole('button', { name: 'Color of Curator', includeHidden: true });
+  const field = page.getByRole('slider', { name: 'Color' });
+  await color.click();
+  await field.waitFor();
+  const { width, height } = await field.boundingBox();
+  await field.click({ position: { x: width * 0.8, y: height * 0.2 } });
+  const chosen = await color.innerText();
+  for (const size of [then, first]) {
+    await page.setViewportSize(size);
+    await page.waitForTimeout(600);
+    assert.equal(await field.isVisible(), true, `${size.width} px`);
+    assert.equal(await color.innerText(), chosen);
+    assert.equal(await color.getAttribute('aria-expanded'), 'true');
+  }
+  await page.keyboard.press('Escape');
+  await field.waitFor({ state: 'detached' });
+  assert.equal(await settings.isVisible(), true);
+  await done();
+});
+
 // Emojis & Stickers.
 
 const PACK = 'im.ponies.room_emotes';
