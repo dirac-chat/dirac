@@ -55,7 +55,7 @@ export const ResultRow = memo(
     onOpen,
   }: ResultRowProps) => {
     const { event, indexed } = item;
-    const { roomId } = debug.room;
+    const { roomId } = debug;
     const userId = event.sender;
     const avatarUrl = profile?.avatar_url;
     const name = senderNameOf(member, { userId, displayName: profile?.displayname }, userId);

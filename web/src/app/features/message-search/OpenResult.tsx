@@ -2,7 +2,7 @@ import React, { MouseEvent, useEffect, useRef, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { Chip, Icon, Icons, Menu, MenuItem, RectCords, Text, config } from 'folds';
 import { useCommand } from '../../../backend/hooks';
-import type { RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
+import type { SearchFilter } from '../../../backend/protocol.gen';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -18,7 +18,8 @@ import type { ResultItem } from './useMessageSearch';
 
 /** What a copy for developers says besides the result itself. */
 export type DebugContext = {
-  room: RoomSummary;
+  roomId: string;
+  roomName: string;
   highlights: string[];
   searchTerm?: string;
   debugFilter?: SearchFilter;
@@ -36,14 +37,14 @@ function CopyDebugData({
 }) {
   const command = useCommand();
   const indexState = useSearchIndexStateRef();
-  const { room, highlights, searchTerm, debugFilter } = context;
+  const { roomId, roomName, highlights, searchTerm, debugFilter } = context;
 
   const copy = async () => {
     onDone();
     const { event } = item;
     const target = resultTarget(event);
     const indexed = await command('search.message', {
-      roomId: room.roomId,
+      roomId,
       eventId: event.event_id,
       debugFilter: item.indexed ? debugFilter : undefined,
     }).then(
@@ -53,8 +54,8 @@ function CopyDebugData({
     copyToClipboard(
       debugCopy(
         {
-          roomId: room.roomId,
-          roomName: room.name,
+          roomId,
+          roomName,
           event,
           item,
           mainEventId: target.eventId,
@@ -68,11 +69,9 @@ function CopyDebugData({
     );
   };
   return (
-    <Menu variant="Surface" style={{ padding: config.space.S100 }}>
-      <MenuItem size="300" radii="300" onClick={copy}>
-        <Text size="T300">Copy Debug Data</Text>
-      </MenuItem>
-    </Menu>
+    <MenuItem size="300" radii="300" onClick={copy}>
+      <Text size="T300">Copy Debug Data</Text>
+    </MenuItem>
   );
 }
 
@@ -95,7 +94,7 @@ export function OpenResult({ item, debug, narrow, label, onOpen }: OpenResultPro
   const command = useCommand();
   const [developerTools] = useSetting('developerTools');
   const [menu, setMenu] = useState<RectCords>();
-  const { roomId } = debug.room;
+  const { roomId } = debug;
   const target = resultTarget(item.event);
 
   const here = useRef(true);
@@ -146,7 +145,9 @@ export function OpenResult({ item, debug, narrow, label, onOpen }: OpenResultPro
             allowOutsideClick: drawerAwareAllowOutsideClick,
           }}
         >
-          <CopyDebugData item={item} context={debug} onDone={closeMenu} />
+          <Menu variant="Surface" style={{ padding: config.space.S100 }}>
+            <CopyDebugData item={item} context={debug} onDone={closeMenu} />
+          </Menu>
         </FocusTrap>
       }
     >

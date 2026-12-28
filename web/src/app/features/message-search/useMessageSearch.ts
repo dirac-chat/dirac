@@ -210,8 +210,8 @@ const readHomeserverPage = async (
         events_after: context?.events_after ?? [],
         profile_info: context?.profile_info ?? {},
       },
-      editId,
-      edited,
+      ...(editId ? { editId } : {}),
+      ...(edited ? { edited } : {}),
     })
   );
   const named = await withStoredProfiles(command, grouped(items));

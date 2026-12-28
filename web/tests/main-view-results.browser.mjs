@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { NOW, eventually, keepsBusy, mainViewSuite } from './support/mainView.mjs';
 import { message, mxc, picture } from './support/mediaFiles.mjs';
+import { fingerOn } from './support/touch.mjs';
 
 const HARBOR = '!harbor:example.org';
 const LEDGER = '!ledger:example.org';
@@ -514,20 +515,33 @@ await mainViewSuite((check) => {
       ...finds(found('one', 'The pier is wet')),
       phone: true,
       settings: { developerTools: true },
-      chromium: 'a finger that stays down',
     },
     async (view) => {
-      const { page, context } = view;
+      const { page } = view;
       const open = opens(view, 'one');
       await open.waitFor();
       const box = await view.atRest(open);
-      const finger = await context.newCDPSession(page);
-      const touch = (type, touchPoints) =>
-        finger.send('Input.dispatchTouchEvent', { type, touchPoints });
-      await touch('touchStart', [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }]);
+      const at = [box.x + box.width / 2, box.y + box.height / 2];
+      const touch = await fingerOn(page);
+      await touch('touchStart', at);
+      // No browser of the tests asks for a menu by itself while a finger stays: a phone's does.
+      const taken = await open.evaluate(
+        (button, [clientX, clientY]) =>
+          !button.dispatchEvent(
+            new PointerEvent('contextmenu', {
+              bubbles: true,
+              cancelable: true,
+              pointerType: 'touch',
+              clientX,
+              clientY,
+            })
+          ),
+        at
+      );
+      assert.ok(taken, "the browser's own menu does not come as well");
       const item = page.getByRole('button', { name: 'Copy Debug Data' });
       await item.waitFor();
-      await touch('touchEnd', []);
+      await touch('touchCancel');
       await page.waitForTimeout(400);
       assert.ok(address(view).startsWith('/home/search/'), address(view));
       await item.tap();

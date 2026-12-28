@@ -103,14 +103,14 @@ export const SearchResultGroup = memo(
     hour24Clock,
     dateFormatString,
   }: SearchResultGroupProps) => {
-    const { roomId } = room;
+    const { roomId, name: roomName } = room;
     const profiles = useMemo(() => profilesOf(items), [items]);
     const { memberOf, shared } = useSenders(roomId, items, profiles);
     const senderLook = useSenderLook(roomId, useRoomDetails(roomId), legacyUsernameColor);
     const look = useMessageLook(room, highlights, profiles);
     const debug = useMemo<DebugContext>(
-      () => ({ room, highlights, searchTerm, debugFilter }),
-      [room, highlights, searchTerm, debugFilter]
+      () => ({ roomId, roomName, highlights, searchTerm, debugFilter }),
+      [roomId, roomName, highlights, searchTerm, debugFilter]
     );
 
     return (
