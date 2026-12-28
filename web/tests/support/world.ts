@@ -2227,12 +2227,12 @@ export class World {
     ];
   }
 
-  /** What the homeserver says of who is there, for each user given. */
   /** Whom the app asks about by name now, beside a room as a whole. */
   presenceAsked(): string[] {
     return this.namedPresence.flatMap(({ users, fixture }) => (fixture.open > 0 ? users : []));
   }
 
+  /** What the homeserver says of who is there, for each user given. */
   setPresence(states: Record<string, PresenceState>, statuses: Record<string, string> = {}) {
     this.presence = Object.entries(states).map(([userId, presence]) => ({
       userId,
