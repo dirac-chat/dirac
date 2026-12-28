@@ -31,6 +31,7 @@ export const devicesAfter = (
     if (what === 'microphone' && on) chosen.sound = true;
     if (what === 'sound' && !on) chosen.microphone = false;
     if (what !== 'sound') refused = without(refused, what);
+    else if (!on) refused = without(refused, 'microphone');
   }
   return {
     held,
@@ -53,6 +54,9 @@ export class OwnControl implements RunningControl {
 
   /** The devices whose refusal the user has read. */
   private readonly dismissed: Set<CapturedDevice>;
+
+  /** How often the user, or the system, asked for each device to be on or off. */
+  private readonly words = { microphone: 0, camera: 0 };
 
   private spotlight = false;
 
@@ -179,14 +183,22 @@ export class OwnControl implements RunningControl {
     await this.choose('camera', !this.devices.camera);
   }
 
-  /** The microphone as it is asked for outside the page; false where it is so already. */
+  /**
+   * The microphone as it is asked for outside the page; false where it is so already. A mute is sent
+   * even then: an unmute may be on its way.
+   */
   setMicrophone(on: boolean): boolean {
-    if (this.snapshot.heard === on) return false;
-    this.choose('microphone', on);
-    return true;
+    const changes = this.snapshot.heard !== on;
+    if (changes || !on) this.choose('microphone', on);
+    return changes;
   }
 
   toggleSound(): void {
+    // Who hears nobody is not heard either, whatever the system still asks the user.
+    if (this.devices.sound) {
+      this.words.microphone += 1;
+      this.refusedBefore = without(this.refusedBefore, 'microphone');
+    }
     this.turn('sound', !this.devices.sound);
   }
 
@@ -200,7 +212,11 @@ export class OwnControl implements RunningControl {
   }
 
   private async choose(device: Device, on: boolean): Promise<void> {
+    this.words[device] += 1;
+    const word = this.words[device];
     if (on) await this.allow(device);
+    // Asked for otherwise while the system asked the user.
+    if (this.words[device] !== word) return;
     this.refusedBefore = without(this.refusedBefore, device);
     this.dismissed.delete(CAPTURED[device]);
     this.turn(device, on);

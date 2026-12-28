@@ -235,6 +235,30 @@ const signIn = async (account, userId) => {
   await it.type('input[name="passwordInput"]', account.password);
   await it.click('button[type="submit"]');
 };
+/**
+ * When the last sound of the microphone went on for each time it was turned off, as the app's own log
+ * has it: how long after the word reached the app, and at what time. Only on the simulator's own Mac.
+ */
+const lastSounds = () => {
+  const data = execFileSync(
+    'xcrun',
+    ['simctl', 'get_app_container', udid, process.env.IOS_TEST_BUNDLE ?? 'chat.dirac.dev', 'data'],
+    { encoding: 'utf8' }
+  ).trim();
+  const log = readFileSync(`${data}/Library/Caches/dirac.log`, 'utf8');
+  return [
+    ...log.matchAll(/microphone off: the last sound went on (-?\d+) ms after the word, at (\d+)/g),
+  ].map(([, after, at]) => ({ after: Number(after), at: Number(at) }));
+};
+/**
+ * For how many ms sound may still go on after the word reached the app, and after the press in the
+ * page, on however slow a machine: the app looks after a second, which is what an open microphone says.
+ */
+const AFTER_WORD = 200;
+const AFTER_PRESS = 800;
+/** Sound ran until the word, and stopped then. */
+const stopped = (after) => after > -1_000 && after < AFTER_WORD;
+
 /** Presses the button that is called `name`, by its label or its text. */
 const press = (name) =>
   eventually(
@@ -243,6 +267,7 @@ const press = (name) =>
         `const one = [...document.querySelectorAll('button')].find((b) =>
            b.getBoundingClientRect().width > 0 && !b.disabled &&
            (b.getAttribute('aria-label') ?? b.innerText.trim()) === arguments[0]);
+         if (one) window.__pressed = Date.now();
          one?.click();
          return !!one;`,
         name
@@ -464,8 +489,24 @@ try {
   }
   if (cases.includes('devices')) {
     await inTwo();
+    // When the page shows that nobody hears the user.
+    await it.js(`window.__shown = undefined;
+      new MutationObserver((_, watch) => {
+        if (!document.querySelector('button[aria-label="Unmute Microphone"]')) return;
+        window.__shown = Date.now();
+        watch.disconnect();
+      }).observe(document.body, { subtree: true, childList: true, attributes: true });`);
+    const before = lastSounds().length;
     await press('Mute Microphone');
+    const pressed = await it.js('return window.__pressed;');
     const muted = await stillDecoded([first], app, Date.now() + REST);
+    const [last] = lastSounds().slice(before);
+    const shownAt = await it.js('return window.__shown;');
+    const sound = last && {
+      afterWord: last.after,
+      afterPress: last.at - pressed,
+      beforeShown: shownAt - last.at,
+    };
     await press('Turn Off Camera');
     const dark = await stillDecoded([first], app, Date.now() + REST);
     const from = Date.now();
@@ -474,8 +515,16 @@ try {
     const back = await everyoneDecodes(pair, from);
     note(
       'devices',
-      !muted.sound && muted.picture && !dark.sound && !dark.picture && back.worst < LIMIT,
-      { muted, dark, back: back.times }
+      !muted.sound &&
+        muted.picture &&
+        !dark.sound &&
+        !dark.picture &&
+        back.worst < LIMIT &&
+        !!sound &&
+        stopped(sound.afterWord) &&
+        sound.afterPress < AFTER_PRESS &&
+        sound.beforeShown >= 0,
+      { muted, sound, dark, back: back.times }
     );
     await out();
   }
@@ -509,7 +558,9 @@ try {
   if (cases.includes('outside')) {
     // Off the screen iOS stops the page of a call that is not the page's: the native part does alone
     // what is asked of it there.
+    const asked = {};
     const outside = (what) => {
+      asked[what] = Date.now();
       execFileSync('xcrun', [
         'simctl',
         'spawn',
@@ -524,6 +575,7 @@ try {
     await it.js(`window.__ran = [Date.now()];
       window.__runs = setInterval(() => window.__ran.push(Date.now()), 500);`);
     const seen = {};
+    const before = lastSounds().length;
     await it.leaveFor(async () => {
       await pause(40_000);
       // Where nothing is heard now, iOS stopped the app and not only the page: this says nothing then.
@@ -536,6 +588,13 @@ try {
       const goesOn = outside('resume');
       await pause(4_000 * SLOW);
       seen.resumed = await firstAfter(first, app, goesOn);
+      // One for the mute and one for the hold; `sinceAsked` has the start of the tool in it.
+      seen.lastSounds = lastSounds()
+        .slice(before)
+        .map(({ after, at }, i) => ({
+          afterWord: after,
+          sinceAsked: at - [asked.mute, asked.hold][i],
+        }));
     });
     // How long the page stood still, for whoever reads this: no part of the verdict.
     const ran = await it.js('clearInterval(window.__runs); return window.__ran;');
@@ -565,6 +624,8 @@ try {
         !!seen.unmuted.sound &&
         !seen.held.sound &&
         !!seen.resumed.sound &&
+        seen.lastSounds.length === 2 &&
+        seen.lastSounds.every(({ afterWord }) => stopped(afterWord)) &&
         back.worst < LIMIT &&
         !!there &&
         !!closed,

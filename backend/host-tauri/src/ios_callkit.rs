@@ -414,10 +414,9 @@ fn request(main: MainThreadMarker, changes: Changes, action: Retained<CXAction>)
                 );
                 // Whatever it goes on showing, nobody is heard who may not know it.
                 if let Changes::Mutes(ours) = &changes
-                    && calls(|calls| calls.not_done(ours))
-                    && let Some(does) = OWN_CALL.get()
+                    && let Some(id) = calls(|calls| calls.not_done(ours))
                 {
-                    does("mute");
+                    tell(&id, Asked::Mute(true));
                 }
                 if let Some(id) = starts {
                     let (hold, goes_on) =

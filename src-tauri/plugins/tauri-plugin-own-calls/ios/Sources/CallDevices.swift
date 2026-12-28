@@ -56,7 +56,10 @@ struct CallDevices: Equatable {
     /// microphone off.
     mutating func chooseSound(_ on: Bool) {
         soundChosen = on
-        if !on { chosen.remove(.microphone) }
+        if !on {
+            chosen.remove(.microphone)
+            refused[.microphone] = nil
+        }
     }
 
     /// The system gave no device. What is off by now was not refused; what the

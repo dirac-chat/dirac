@@ -325,6 +325,13 @@ impl Calls {
         self.open.push((request.to_owned(), id.to_owned()));
     }
 
+    /// Whether the user is muted, by who sends their sound: the media part of a
+    /// call of our own, else the page.
+    fn is_muted(&self, id: &str) -> Option<bool> {
+        let shown = self.all.get(id)?.shown.as_ref()?;
+        Some(self.muted.unwrap_or(shown.muted))
+    }
+
     /// Forgets that request. Gives its call, and whether a later one of the
     /// same call is still open.
     fn settle(&mut self, request: &str) -> Option<(String, bool)> {
@@ -345,7 +352,7 @@ impl Calls {
         muted: bool,
     ) -> Option<(String, Option<Asked>, Option<Act>)> {
         let (id, later) = self.settle(request)?;
-        let sent = self.muted;
+        let truly = self.is_muted(&id);
         let Some(call) = self.all.get_mut(&id).filter(|call| !call.refused) else {
             return Some((id, None, None));
         };
@@ -353,7 +360,6 @@ impl Calls {
             return Some((id, None, None));
         }
         call.muted = muted;
-        let truly = sent.or(call.shown.as_ref().map(|shown| shown.muted));
         // Held, nothing is sent: [`Self::after_hold`] compares the two.
         let (told, act) = match (muted, truly) {
             (true, Some(false)) => (Some(Asked::Mute(true)), None),
@@ -366,11 +372,20 @@ impl Calls {
         Some((id, told, act))
     }
 
-    /// The system refuses that request. Whether the call has to be muted: it
-    /// shows the call, nobody knows how, and nothing later is asked of it.
-    pub fn not_done(&mut self, request: &str) -> bool {
-        self.settle(request)
-            .is_some_and(|(id, later)| !later && self.is_there(&id))
+    /// The system refuses that request. Gives the call if it has to be muted:
+    /// the system shows it, nobody knows how, and nothing later is asked of it.
+    pub fn not_done(&mut self, request: &str) -> Option<String> {
+        let (id, later) = self.settle(request)?;
+        if later || !self.is_there(&id) {
+            return None;
+        }
+        // It shows a mute, as before a refused unmute, or is asked for none again.
+        let call = self.all.get_mut(&id)?;
+        call.muted = true;
+        if let Some(shown) = &mut call.shown {
+            shown.muted = true;
+        }
+        Some(id)
     }
 
     /// Whether the system shows the call, as far as it has said.
@@ -413,6 +428,7 @@ impl Calls {
     /// The system wants `asked` done. Gives what the page is to be told, which
     /// is nothing where the page asked for it.
     pub fn asked(&mut self, id: &str, asked: Asked) -> Option<Asked> {
+        let sent = self.is_muted(id);
         let call = self.all.get_mut(id).filter(|call| !call.refused)?;
         match asked {
             // Who answers it there was shown it.
@@ -428,8 +444,14 @@ impl Calls {
             }
             Asked::Decline | Asked::End => Some(self.end(id)),
             Asked::Mute(muted) => {
-                let news = call.muted != muted;
+                // A mute is always told: an unmute from before may still wait there.
+                let news = muted || call.muted != muted || sent != Some(muted);
                 call.muted = muted;
+                // The page does so and says what came of it. Until then this is
+                // the user's last word, and not what the page said before.
+                if let Some(shown) = &mut call.shown {
+                    shown.muted = muted;
+                }
                 news.then_some(asked)
             }
             Asked::Hold(held) => {
@@ -442,8 +464,8 @@ impl Calls {
 
     /// After a hold: whether the system shows another choice than the user's.
     pub fn after_hold(&mut self, id: &str) -> Option<Act> {
+        let muted = self.is_muted(id)?;
         let call = self.all.get_mut(id).filter(|call| !call.held)?;
-        let muted = call.shown.as_ref()?.muted;
         (call.muted != muted).then(|| {
             call.muted = muted;
             Act::Mute(muted)
@@ -542,7 +564,14 @@ mod tests {
         calls.show("a", "1", shown(false, true));
         // In the page: the system is asked, and performs it.
         assert_eq!(calls.show("a", "1", shown(true, true)), [Act::Mute(true)]);
-        assert_eq!(calls.asked("a", Asked::Mute(true)), None);
+        calls.asks("r", "a");
+        assert_eq!(
+            calls.answered("r", true),
+            Some(("a".to_owned(), None, None))
+        );
+        // Whatever asked for a mute there, it is told: it may take back an
+        // unmute that is on its way.
+        assert_eq!(calls.asked("a", Asked::Mute(true)), Some(Asked::Mute(true)));
         // On the system's screen: the page is told, and says that it is so.
         assert_eq!(
             calls.asked("a", Asked::Mute(false)),
@@ -670,27 +699,37 @@ mod tests {
         assert_eq!(calls.show("a", "4", shown(true, true)), [Act::Mute(true)]);
     }
 
-    /// A call of our own, as the system and the media part have it.
+    /// A call as the system has it, and who sends its sound: the media part of
+    /// one of our own, or the page.
     struct Both {
         calls: Calls,
+        /// The page sends it. What it is told waits until it gets to it.
+        page: bool,
+        waits: std::collections::VecDeque<bool>,
         /// What the system shows, and whether the media part sends no sound.
         shows: bool,
         sends_none: bool,
+        held: bool,
         requests: usize,
         /// Requests on their way to the system.
         open: std::collections::VecDeque<(String, bool)>,
     }
 
     impl Both {
-        fn new(muted: bool) -> Self {
+        fn new(muted: bool, page: bool) -> Self {
             let mut calls = Calls::default();
-            calls.muted(Some(muted));
+            if !page {
+                calls.muted(Some(muted));
+            }
             calls.show("a", "1", shown(muted, true));
             calls.taken("a");
             Both {
                 calls,
+                page,
+                waits: Default::default(),
                 shows: muted,
                 sends_none: muted,
+                held: false,
                 requests: 0,
                 open: Default::default(),
             }
@@ -705,17 +744,43 @@ mod tests {
             }
         }
 
-        /// The media part mutes or not, and says so.
+        /// Whoever sends the sound mutes or not, and says so.
         fn sends(&mut self, muted: bool) {
             self.sends_none = muted;
-            let act = self.calls.muted(Some(muted)).map(|(_, act)| act);
-            self.ask(act);
+            if self.page {
+                let acts = self.calls.show("a", "1", shown(muted, true));
+                acts.into_iter().for_each(|act| self.ask(Some(act)));
+            } else {
+                let act = self.calls.muted(Some(muted)).map(|(_, act)| act);
+                self.ask(act);
+            }
         }
 
         fn told(&mut self, told: Option<Asked>) {
             if let Some(Asked::Mute(muted)) = told {
+                match self.page {
+                    true => self.waits.push_back(muted),
+                    false => self.sends(muted),
+                }
+            }
+        }
+
+        /// The page gets to what it was told.
+        fn wakes(&mut self) {
+            while let Some(muted) = self.waits.pop_front() {
                 self.sends(muted);
             }
+        }
+
+        /// The page says something else of the call, before it gets to that.
+        fn says_else(&mut self) {
+            self.sends(self.sends_none);
+        }
+
+        /// The user presses the button in the app, for which the page runs.
+        fn chooses(&mut self, muted: bool) {
+            self.wakes();
+            self.sends(muted);
         }
 
         /// The system gets to the oldest request.
@@ -724,14 +789,23 @@ mod tests {
                 return;
             };
             if !does {
-                if self.calls.not_done(&request) {
-                    self.sends(true);
+                if self.calls.not_done(&request).is_some() {
+                    self.told(Some(Asked::Mute(true)));
                 }
                 return;
             }
             self.shows = muted;
             let (_, told, act) = self.calls.answered(&request, muted).expect("we asked");
             self.told(told);
+            self.ask(act);
+        }
+
+        /// A phone call holds it, or no more. The media part sends nothing
+        /// meanwhile, and keeps the choice.
+        fn hold(&mut self) {
+            self.held = !self.held;
+            self.calls.asked("a", Asked::Hold(self.held));
+            let act = self.calls.after_hold("a");
             self.ask(act);
         }
 
@@ -750,53 +824,69 @@ mod tests {
         fn go(both: &mut Vec<u8>, left: usize, check: &mut dyn FnMut(&[u8])) {
             check(both);
             if left > 0 {
-                for step in 0..5 {
+                for step in 0..8 {
                     both.push(step);
                     go(both, left - 1, check);
                     both.pop();
                 }
             }
         }
-        for begins in [true, false] {
+        for (begins, page) in [(true, false), (false, false), (true, true), (false, true)] {
             go(&mut Vec::new(), 6, &mut |steps| {
-                let mut both = Both::new(begins);
-                let (mut last, mut presses, mut refusals) = (begins, 0, 0);
+                let which = format!("{begins} {page} {steps:?}");
+                let mut both = Both::new(begins, page);
+                let (mut last, mut presses, mut refusals, mut holds) = (begins, 0, 0, 0);
                 for step in steps {
                     match step {
                         0 | 1 => {
                             last = *step == 0;
-                            both.sends(last);
+                            both.chooses(last);
                         }
                         2 | 3 => {
-                            let sent_none = both.sends_none;
+                            let (sent_none, waits) = (both.sends_none, both.waits.len());
                             refusals += usize::from(*step == 3 && !both.open.is_empty());
                             both.answer(*step == 2);
                             assert!(
                                 both.sends_none || !sent_none,
-                                "{steps:?} unmuted by an answer"
+                                "{which} unmuted by an answer"
                             );
+                            assert!(both.waits.iter().skip(waits).all(|muted| *muted), "{which}");
                         }
-                        _ => {
+                        4 => {
                             presses += 1;
                             both.press();
+                            last = both.shows;
                         }
+                        5 => {
+                            holds += 1;
+                            both.hold();
+                        }
+                        6 => both.wakes(),
+                        _ => both.says_else(),
                     }
                 }
+                if both.held {
+                    both.hold();
+                }
                 for _ in 0..20 {
+                    both.wakes();
                     both.answer(true);
                 }
-                assert!(both.open.is_empty(), "{begins} {steps:?} goes on asking");
+                assert!(
+                    both.open.is_empty() && both.waits.is_empty(),
+                    "{which} goes on asking"
+                );
                 // Where the system refuses to show a mute the user is
                 // silent all the same.
                 assert!(
                     both.shows == both.sends_none || (both.sends_none && refusals > 0),
-                    "{begins} {steps:?} shows another thing than it sends"
+                    "{which} shows another thing than it sends"
                 );
-                if presses == 0 && refusals == 0 {
-                    assert_eq!(both.sends_none, last, "{begins} {steps:?}");
+                if presses + refusals + holds == 0 {
+                    assert_eq!(both.sends_none, last, "{which}");
                 }
-                if presses == 0 && last {
-                    assert!(both.sends_none, "{begins} {steps:?} unmuted");
+                if last {
+                    assert!(both.sends_none, "{which} unmuted");
                 }
             });
         }

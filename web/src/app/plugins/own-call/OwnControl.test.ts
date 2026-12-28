@@ -49,6 +49,71 @@ test('while the call runs the native part is asked, and what it says shows', asy
   assert.equal(one.getSnapshot().microphone, false);
 });
 
+test('a mute from outside is sent also while an unmute is on its way', async () => {
+  const { one, asked } = control();
+  one.started();
+  one.heard({ ...ON, microphone: false, chosen: { ...ON.chosen, microphone: false } });
+  await one.toggleMicrophone();
+  assert.equal(one.setMicrophone(false), false);
+  assert.deepEqual(asked, [
+    { what: 'microphone', on: true },
+    { what: 'microphone', on: false },
+  ]);
+});
+
+/** What is asked after `turnOff`, where the user unmuted before and the system's question is open. */
+const unmutedAndThen = async (turnOff: (one: OwnControl) => void) => {
+  let answer: (() => void) | undefined;
+  const asked: Asked[] = [];
+  const one = new OwnControl(
+    { microphone: false, video: false, sound: true },
+    {},
+    (what) => asked.push(what),
+    () =>
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      })
+  );
+  one.started();
+  one.heard({ ...ON, microphone: false, chosen: { ...ON.chosen, microphone: false } });
+  const unmuted = one.toggleMicrophone();
+  turnOff(one);
+  answer?.();
+  await unmuted;
+  return asked;
+};
+
+test('no microphone goes on that was turned off while the system asked the user', async () => {
+  assert.deepEqual(await unmutedAndThen((one) => one.setMicrophone(false)), [
+    { what: 'microphone', on: false },
+  ]);
+  assert.deepEqual(await unmutedAndThen((one) => one.toggleSound()), [
+    { what: 'sound', on: false },
+  ]);
+  assert.deepEqual(await unmutedAndThen(() => undefined), [{ what: 'microphone', on: true }]);
+});
+
+test('a microphone that was refused stays off in the next try once the user turned it off', () => {
+  const nextTry = (turnOff: (one: OwnControl) => void) => {
+    const begins = { microphone: false, video: false, sound: true };
+    const { one } = control({ refused: { audio: 'blocked' } }, begins);
+    assert.equal(one.mediaChoices().microphone, true);
+    turnOff(one);
+    return one.mediaChoices();
+  };
+  const off = { microphone: false, video: false };
+  assert.deepEqual(
+    nextTry((one) => one.setMicrophone(false)),
+    { ...off, sound: true }
+  );
+  assert.deepEqual(
+    nextTry((one) => one.toggleSound()),
+    { ...off, sound: false }
+  );
+  const refused = { ...ON, microphone: false, refused: { microphone: 'blocked' } } as const;
+  assert.deepEqual(devicesAfter(refused, 'sound', false).refused, {});
+});
+
 test('a call that failed still takes the choice for its next try', async () => {
   const { one, asked } = control();
   one.started();

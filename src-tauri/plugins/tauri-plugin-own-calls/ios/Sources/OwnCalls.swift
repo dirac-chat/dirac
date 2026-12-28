@@ -46,10 +46,11 @@ final class OwnCalls: NSObject {
     }
 
     @objc static func ask(_ json: String) {
+        let press = ProcessInfo.processInfo.systemUptime
         onMain {
             guard let asked = try? JSONDecoder().decode(Asked.self, from: Data(json.utf8)),
                   let call, call.name == asked.call else { return }
-            call.ask(asked)
+            call.silences(since: press) { call.ask(asked) }
         }
     }
 
@@ -61,7 +62,7 @@ final class OwnCalls: NSObject {
         guard Thread.isMainThread else { return false }
         return MainActor.assumeIsolated {
             guard let call, !call.isOver else { return false }
-            call.system(what)
+            call.silences(since: ProcessInfo.processInfo.systemUptime) { call.system(what) }
             return true
         }
     }

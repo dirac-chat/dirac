@@ -16,6 +16,10 @@ final class VoiceGate: NSObject, AudioCustomProcessingDelegate, @unchecked Senda
     /// When the microphone last gave something, be it silence.
     private var last: TimeInterval?
 
+    /// When a piece of it last went on as it was, and not as silence.
+    private var wentOn: TimeInterval?
+    var lastSound: TimeInterval? { lock.withLock { wentOn } }
+
     /// Whether the microphone gave anything in the last seconds.
     func gave(within seconds: TimeInterval) -> Bool {
         guard let last = lock.withLock({ last }) else { return false }
@@ -34,7 +38,7 @@ final class VoiceGate: NSObject, AudioCustomProcessingDelegate, @unchecked Senda
             return self.voice
         }
         voice?.audioProcessingProcess(audioBuffer: audioBuffer)
-        guard !one.isOpen else { return }
+        guard !one.isOpen else { return lock.withLock { wentOn = ProcessInfo.processInfo.systemUptime } }
         for channel in 0 ..< audioBuffer.channels {
             audioBuffer.rawBuffer(forChannel: channel).update(repeating: 0, count: audioBuffer.frames)
         }

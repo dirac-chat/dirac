@@ -228,6 +228,8 @@ do {
     one.refuse(.microphone, .blocked)
     one.hold(false, bySystem: true)
     check("what is not allowed stays off after a hold", !one.on(.microphone))
+    one.chooseSound(false)
+    check("who turns the sound off is not asked for a microphone again", one.refused.isEmpty)
 }
 
 print(failed == 0 ? "ok" : "\(failed) failed")

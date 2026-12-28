@@ -79,6 +79,8 @@ final class OwnCall {
     private var joined = false
     private var due = false
     private var ending = false
+    /// How often the microphone went on.
+    private var opened = 0
     private var over = false
     private var awake = UIBackgroundTaskIdentifier.invalid
     var isOver: Bool { over }
@@ -185,6 +187,25 @@ final class OwnCall {
         one.connect(to.url, to.token)
     }
 
+    /// Does what was asked for at `press`. Where that turns the microphone off,
+    /// the app's log says a second later when the last of its sound went on.
+    func silences(since press: TimeInterval, _ act: () -> Void) {
+        let spoke = devices.on(.microphone)
+        act()
+        guard spoke, !devices.on(.microphone) else { return }
+        let before = opened
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            // On again meanwhile, it lets sound through.
+            guard let self, before == opened else { return }
+            // After somebody spoke this is an alarm: then nothing guards the microphone.
+            guard let last = VoiceGate.shared.lastSound else {
+                return log("microphone off: no sound went through the gate")
+            }
+            let at = Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime + last
+            log("microphone off: the last sound went on \(Int((last - press) * 1000)) ms after the word, at \(Int(at * 1000))")
+        }
+    }
+
     // MARK: - From the page
 
     func ask(_ asked: Asked) {
@@ -254,6 +275,7 @@ final class OwnCall {
         let before = devices
         act(&devices)
         guard devices != before else { return }
+        if devices.on(.microphone), !before.on(.microphone) { opened += 1 }
         applyAll()
         tellMuted()
     }
