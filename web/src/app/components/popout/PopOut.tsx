@@ -1,10 +1,20 @@
-import React, { ComponentProps, useEffect, useLayoutEffect, useState } from 'react';
+import React, {
+  ComponentProps,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import classNames from 'classnames';
 import { PopOut as FoldsPopOut } from 'folds';
 
 import { useMenuInDrawer } from '../../hooks/usePointerInput';
 import { owesFocus, placeIn, trailOf } from '../../utils/dialogFocus';
 import { focusInRow } from '../../utils/focusBack';
 import { MobileActionMenu } from '../mobile-action-menu';
+import { keepInside } from './keptInside';
+import * as css from './popout.css';
 
 type PopOutProps = ComponentProps<typeof FoldsPopOut> & {
   /** Whether it spans a tablet's window where it opens as a sheet (`Drawer`). */
@@ -48,8 +58,35 @@ const useFocusBack = (open: boolean) => {
   }, [open]);
 };
 
-export function PopOut({ anchor, content, children, wideSheet, ...props }: PopOutProps) {
+/**
+ * Keeps what is open beside something all in the window, also when the window
+ * or what is in it changes its size. Folds has found its place before.
+ */
+const useKeptInside = ({ anchor, position, align, offset, alignOffset }: Partial<PopOutProps>) => {
+  const layer = useRef<HTMLDivElement>(null);
+  const keep = useCallback(() => {
+    const box = layer.current?.firstElementChild;
+    if (anchor && box instanceof HTMLElement) keepInside(box, anchor);
+  }, [anchor]);
+  useLayoutEffect(keep, [keep, position, align, offset, alignOffset]);
+  // After Folds has set its own listener, which goes first.
+  useEffect(() => {
+    const box = layer.current?.firstElementChild;
+    if (!box) return undefined;
+    const observer = new ResizeObserver(keep);
+    observer.observe(box);
+    window.addEventListener('resize', keep);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', keep);
+    };
+  }, [keep, position, align, offset, alignOffset]);
+  return layer;
+};
+
+export function PopOut({ anchor, content, children, wideSheet, className, ...props }: PopOutProps) {
   const inDrawer = useMenuInDrawer(anchor);
+  const layer = useKeptInside({ ...props, anchor: inDrawer ? undefined : anchor });
   useFocusBack(!!anchor && !inDrawer);
   const [dismissedAnchor, setDismissedAnchor] = useState<typeof anchor>();
 
@@ -63,7 +100,13 @@ export function PopOut({ anchor, content, children, wideSheet, ...props }: PopOu
   // when a finger opens it after the mouse did.
   return (
     <>
-      <FoldsPopOut anchor={inDrawer ? undefined : anchor} content={content} {...props}>
+      <FoldsPopOut
+        anchor={inDrawer ? undefined : anchor}
+        content={content}
+        {...props}
+        className={classNames(css.Layer, className)}
+        ref={layer}
+      >
         {children}
       </FoldsPopOut>
       {inDrawer && anchor && dismissedAnchor !== anchor && (
