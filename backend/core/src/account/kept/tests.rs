@@ -511,6 +511,60 @@ async fn a_mark_that_had_not_come_back_is_cleared_at_the_next_start() {
     }
 }
 
+/// The user marks the room unread again while the clearing of the mark before
+/// still waits after a start: the new mark shows from then on, also as it
+/// comes back, and is not cleared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mark_set_while_a_kept_clearing_waits_shows() {
+    let set = || SetAccountDataParams {
+        room_id: Some(ROOM.to_owned()),
+        event_type: "m.marked_unread".to_owned(),
+        content: json!({ "unread": true }),
+    };
+    // Whether the room's info had the mark before.
+    for known in [true, false] {
+        let lab = Lab::new(known).await;
+        if !known {
+            lab.active.set_account_data(set()).await.unwrap();
+        }
+        assert_eq!(lab.room().is_marked_unread(), known);
+        lab.away(&["/read_markers", "/m.marked_unread"]);
+        lab.reads().await;
+        eventually("read here", || !lab.marked()).await;
+
+        // The clearing waits for the first sync, which does not come yet.
+        lab.server.out_of_reach.store(true, Ordering::SeqCst);
+        let lab = lab.restart().await;
+        assert!(!lab.listed_marked().await);
+        lab.server.is_back();
+        lab.active.set_account_data(set()).await.unwrap();
+        let stays_marked = async |lab: &Lab| {
+            let mut shown = lab.active.book.changes();
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until {
+                assert!(lab.listed_marked().await, "the mark is gone ({known})");
+                let _ = timeout(shown.recv(), Duration::from_millis(20)).await;
+            }
+        };
+        stays_marked(&lab).await;
+
+        let data = json!([{ "type": "m.marked_unread", "content": { "unread": true } }]);
+        *lab.server.news.lock().unwrap() = Some(json!({
+            "rooms": {},
+            "extensions": { "account_data": { "global": [], "rooms": { ROOM: data } } },
+        }));
+        lab.server.out_of_reach.store(false, Ordering::SeqCst);
+        lab.nothing_left().await;
+        stays_marked(&lab).await;
+        let written = lab.server.taken("/m.marked_unread");
+        assert!(
+            written.iter().all(|(_, body)| body["unread"] == true),
+            "{written:?}"
+        );
+        lab.ends().await;
+    }
+}
+
 /// Another device read further while the app was closed: the kept read is
 /// not written over that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -524,13 +524,16 @@ impl Drop for MarkHere {
                 return;
             }
             // Those before it that the homeserver has are no longer its word.
+            // Nor is a clearing still on its way, once the user marked the
+            // room unread again: it is given up (`MarkToClear::stands`).
             let id = self.id;
             let unread = marks[at].unread;
             // One of the run before that did not come back until now.
             let mut undid = marks[at].undid && unread == flag;
             marks.retain(|mark| {
-                let over = mark.id < id && mark.taken;
-                undid |= over && mark.unread != unread;
+                let given_up = unread && !mark.unread;
+                let over = mark.id < id && (mark.taken || given_up);
+                undid |= over && mark.taken && mark.unread != unread;
                 !over
             });
             let Some(at) = marks.iter().position(|mark| mark.id == id) else {

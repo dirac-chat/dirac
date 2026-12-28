@@ -5042,6 +5042,55 @@ async fn an_unread_mark_shows_at_once_and_goes_back_only_if_refused() {
     assert!(shown(&lab).await);
 }
 
+/// The user marks a room unread again while the clearing of the mark before is
+/// still on its way: the new mark shows, in whichever order the homeserver
+/// takes it, its sync comes and that clearing is given up.
+#[tokio::test]
+async fn a_mark_set_again_outlasts_a_clearing_on_its_way() {
+    const ORDERS: [[&str; 3]; 6] = [
+        ["taken", "sync", "given up"],
+        ["taken", "given up", "sync"],
+        ["sync", "taken", "given up"],
+        ["sync", "given up", "taken"],
+        ["given up", "taken", "sync"],
+        ["given up", "sync", "taken"],
+    ];
+    // Whether the room's info has the mark that is cleared.
+    for known in [true, false] {
+        for order in ORDERS {
+            let mut lab = Lab::new().await;
+            let one = lab.message("$one");
+            lab.sync(vec![one], (0, 0)).await;
+            lab.count().await;
+            let shown = |lab: &Lab| {
+                let counting = lab.book.published(&lab.room_id).expect("counted");
+                super::as_unread(&lab.rules, &lab.room(), &counting).marked_unread
+            };
+            if known {
+                lab.marked(&[true]).await;
+            }
+            let mut clearing = Some(lab.book.cleared_before(&lab.room()));
+            assert!(!shown(&lab));
+            let mut set = lab.book.mark_here(&lab.room(), true);
+            assert!(shown(&lab));
+            for step in order {
+                match step {
+                    "taken" => set.take().unwrap().taken(),
+                    "sync" => lab.marked(&[true]).await,
+                    // Which counts as done.
+                    _ => clearing.take().unwrap().taken(),
+                }
+                lab.count().await;
+                assert!(shown(&lab), "{order:?}, {known}: gone at {step}");
+            }
+            // Nothing is left that would hide another device's word.
+            lab.marked(&[false]).await;
+            lab.count().await;
+            assert!(!shown(&lab), "{order:?}, {known}");
+        }
+    }
+}
+
 /// A mark the homeserver took and whose sync is still to come stays as it
 /// shows when syncs were missed on the way here, and Mark as Read clears it
 /// at once (it showed marked while the read found nothing to clear, and the
