@@ -9,10 +9,10 @@ import LiveKit
 /// Dirac's change to LiveKit (`livekit.patch`), which also has no server unmute
 /// anything. Only what the user has on gets that far (`Gate`).
 ///
-/// When LiveKit joins anew it takes back and publishes again whatever is
-/// published by then, at the same moment as this would. So all is taken back
-/// before that, and there is nothing for it to do. A track that was published
-/// once is not used again: WebRTC records nothing for it any more.
+/// When LiveKit joins anew, all is taken back and published again here, with new
+/// tracks: WebRTC records nothing any more for one that was published once.
+/// LiveKit would do that as well, by itself and with the old ones; that is taken
+/// out of it, too.
 @MainActor
 final class CallMedia: NSObject {
     @MainActor
@@ -58,8 +58,7 @@ final class CallMedia: NSObject {
     private var pictureFront = true
     private var voice: LocalAudioTrack?
     private var picture: LocalVideoTrack?
-    /// What the two were published as. LiveKit can publish the same track once
-    /// more by itself, as something else.
+    /// What the two were published as.
     private var listed: [LocalTrackPublication] = []
     /// How often LiveKit joined anew: what was on its way to be published
     /// before is not used.
@@ -420,10 +419,9 @@ final class CallMedia: NSObject {
 
     private func isPublished(_ track: Track?) -> Bool { publication(of: track) != nil }
 
-    /// What LiveKit published anew by itself is not looked after by anybody, a
-    /// track that was published before records nothing, and beside it one of ours
-    /// may not get through to the others. No honest server was seen to bring that
-    /// about; a new connection has only what is ours.
+    /// LiveKit publishes nothing by itself any more. Should it do so after all,
+    /// nobody looks after that, and beside it one of ours may not get through to
+    /// the others: a new connection has only what is ours.
     private func clear() {
         let there = room.localParticipant.trackPublications.values.compactMap { $0 as? LocalTrackPublication }
         listed.removeAll { one in !there.contains { $0 === one } }
@@ -597,9 +595,8 @@ final class CallMedia: NSObject {
         change.yield()
     }
 
-    /// The server takes this device to another room of its own, and LiveKit
-    /// publishes all again there. No call of ours asks for that: the backend
-    /// connects anew.
+    /// The server takes this device to another room of its own. No call of ours
+    /// asks for that: the backend connects anew.
     fileprivate func movedAway() {
         guard !closed else { return }
         state("was moved by the server")
@@ -622,13 +619,6 @@ final class CallMedia: NSObject {
             hears?.connected(server)
         } else { halfBack.anew() }
         if connection == .disconnected { return hears?.lost(server) ?? () }
-        if connection == .connected, let before = withdrawing {
-            // LiveKit looks for what to publish again at this very moment.
-            withdrawing = Task {
-                await before.value
-                try? await Task.sleep(nanoseconds: 150_000_000)
-            }
-        }
         change.yield()
         hears?.changed()
     }

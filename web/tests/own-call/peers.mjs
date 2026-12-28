@@ -30,6 +30,15 @@ const keepConnections = () => {
       made.push(this);
     }
   };
+  /** @type {any} */ (window).__outgoing = async () => {
+    const all = await Promise.all(made.map(async (one) => [one, [...(await one.getStats()).values()]]));
+    return all.map(([one, stats]) => ({
+      state: one.connectionState,
+      sends: stats
+        .filter(({ type }) => type === 'outbound-rtp')
+        .map(({ kind, packetsSent, active }) => `${kind} ${packetsSent}${active === false ? ' off' : ''}`),
+    }));
+  };
   /** @type {any} */ (window).__incoming = async () => {
     const all = await Promise.all(
       made.filter((one) => one.connectionState !== 'closed').map((one) => one.getStats())
@@ -319,6 +328,17 @@ export const peerMaker = async (chromium) => {
             .frames()
             .map((frame) =>
               frame.evaluate(() => /** @type {any} */ (window).__incoming?.() ?? []).catch(() => [])
+            )
+        );
+        return all.flat();
+      },
+      /** Its connections, and how many packets of what they have sent. */
+      outgoing: async () => {
+        const all = await Promise.all(
+          page
+            .frames()
+            .map((frame) =>
+              frame.evaluate(() => /** @type {any} */ (window).__outgoing?.() ?? []).catch(() => [])
             )
         );
         return all.flat();

@@ -273,10 +273,6 @@ const atServer = async (userId) => {
 let code = 1;
 try {
   const users = await Promise.all(accounts.slice(0, 3).map((each) => device(homeserver, each)));
-  whoSends = async () => ({
-    phone: await atServer(users[0].userId),
-    first: await atServer(users[1].userId),
-  });
   const room = await callRoom(users[0], users.slice(1), { plain: !!process.env.PLAIN });
   await signIn(accounts[0], users[0].userId);
   if ((await it.js('return typeof AudioContext')) !== 'undefined') {
@@ -291,6 +287,11 @@ try {
   const [first, second] = await Promise.all(
     ['first', 'second'].map((name, at) => makePeer(name, accounts[at + 1], users[at + 1].userId))
   );
+  whoSends = async () => ({
+    phone: await atServer(users[0].userId),
+    first: await atServer(users[1].userId),
+    browser: await first.outgoing(),
+  });
   await Promise.all([first.open(room), second.open(room)]);
   step('all are in the room');
   await shot('room');
@@ -783,26 +784,17 @@ try {
         const on = Date.now();
         await press('Turn On Camera');
         await press('Unmute Microphone');
-        // Only what is on does LiveKit's client then publish again by itself.
         await listen('on', on);
         const before = await toMedia('republished');
         const at = Date.now();
         await tellIt('nowhere');
-        const republished = await eventually(
-          async () => (await toMedia('republished')) - before || undefined,
-          { ...PATIENCE, interval: 500 }
-        ).catch(() => 0);
+        // The app takes a new connection; LiveKit's client publishes nothing again by itself.
         await listen('nowhere', at + 3_000);
+        const republished = (await toMedia('republished')) - before;
         const silent = Object.values(heard).every((one) => one.sound + one.picture === 0);
-        // Whom the server names no more is gone for the app; the others still hear it.
-        const { nowhere, ...rest } = met;
-        const after = nowhere.times[`${first.name}<${app.name}`];
-        const whole =
-          Object.values(rest).every(({ worst }) => worst < Infinity) &&
-          !!after.sound &&
-          !!after.picture;
+        const whole = Object.values(met).every(({ worst }) => worst < Infinity);
         const dark = !still.sound && !still.picture;
-        const tried = unmuted >= 2 && republished >= 1;
+        const tried = unmuted >= 2 && republished === 0;
         note(`secret, ${process.env.BAD_MEDIA} ${run}`, silent && whole && dark && tried, {
           heard,
           still,

@@ -71,7 +71,7 @@ index fb83263..0dabb16 100644
      swiftLanguageModes: [.v5, .v6],
  )
 diff --git a/Sources/LiveKit/Core/Room+Engine.swift b/Sources/LiveKit/Core/Room+Engine.swift
-index 9225d58..1fe746d 100644
+index 9225d58..7f08dc7 100644
 --- a/Sources/LiveKit/Core/Room+Engine.swift
 +++ b/Sources/LiveKit/Core/Room+Engine.swift
 @@ -16,6 +16,10 @@
@@ -99,7 +99,15 @@ index 9225d58..1fe746d 100644
      typealias ConditionEvalFunc = @Sendable (_ newState: State, _ oldState: State?) -> Bool
  
      // MARK: - Private
-@@ -393,6 +404,9 @@ extension Room {
+@@ -259,6 +270,7 @@ extension Room {
+ public enum StartReconnectReason: Sendable {
+     case websocket
+     case transport
++    case publisher
+     case networkSwitch
+     case debug
+ }
+@@ -393,6 +405,9 @@ extension Room {
              }
  
              // Wait for transport...
@@ -109,7 +117,7 @@ index 9225d58..1fe746d 100644
              try await primaryTransportConnectedCompleter.wait(timeout: _state.connectOptions.primaryTransportConnectTimeout)
              try Task.checkCancellation()
  
-@@ -445,6 +459,7 @@ extension Room {
+@@ -445,6 +460,7 @@ extension Room {
  
              // Mark as Re-connecting internally
              $0.isReconnectingWithMode = .quick
@@ -117,7 +125,7 @@ index 9225d58..1fe746d 100644
              // An explicit mode from the caller wins; otherwise keep whatever a server
              // `LeaveRequest` has already requested.
              //
-@@ -481,6 +496,10 @@ extension Room {
+@@ -481,6 +497,10 @@ extension Room {
                                            singlePeerConnection: singlePC)
              try Task.checkCancellation()
  
@@ -128,7 +136,7 @@ index 9225d58..1fe746d 100644
              // Resume after configuring transports...
              await signalClient.resumeQueues()
  
-@@ -498,8 +517,6 @@ extension Room {
+@@ -498,8 +518,6 @@ extension Room {
              // send SyncState before offer
              try await sendSyncState()
  
@@ -137,7 +145,7 @@ index 9225d58..1fe746d 100644
              if let publisher = _state.transport?.publisher, _state.hasPublished {
                  // Only if published, wait for publisher to connect...
                  log("[Connect] Waiting for publisher to connect...")
-@@ -594,6 +611,10 @@ extension Room {
+@@ -594,6 +612,10 @@ extension Room {
                          try await fullReconnectSequence()
                          self.log("[Connect] Full reconnect succeeded for attempt \(currentAttempt)")
                      }
@@ -148,21 +156,59 @@ index 9225d58..1fe746d 100644
                  } catch {
                      self.log("[Connect] Reconnect mode: \(mode) failed with error: \(error)", .error)
                      // Re-throw
+diff --git a/Sources/LiveKit/Core/Room+EngineDelegate.swift b/Sources/LiveKit/Core/Room+EngineDelegate.swift
+index 2893c8a..170c37c 100644
+--- a/Sources/LiveKit/Core/Room+EngineDelegate.swift
++++ b/Sources/LiveKit/Core/Room+EngineDelegate.swift
+@@ -14,6 +14,9 @@
+  * limitations under the License.
+  */
+ 
++// Changed for Dirac by Marduk Institute, LLC: nothing is published again by itself after
++// joining anew. Whoever published it does that.
++
+ internal import LiveKitWebRTC
+ import Foundation
+ 
+@@ -64,22 +67,6 @@ extension Room {
+             }
+         }
+ 
+-        if state.connectionState == .connected,
+-           oldState.connectionState == .reconnecting,
+-           oldState.isReconnectingWithMode == .full
+-        {
+-            // Did complete a full reconnect
+-            log("Re-publishing local tracks...")
+-            Task.detached { [weak self] in
+-                guard let self else { return }
+-                do {
+-                    try await localParticipant.republishAllTracks()
+-                } catch {
+-                    log("Failed to re-publish local tracks, error: \(error)", .error)
+-                }
+-            }
+-        }
+-
+         // Notify when reconnection starts
+         if oldState.isReconnectingWithMode == nil, state.isReconnectingWithMode != nil, let startMode = state.isReconnectingWithMode {
+             delegates.notify(label: { "room.didStartReconnectWithMode: \(startMode)" }) {
 diff --git a/Sources/LiveKit/Core/Room+SignalClientDelegate.swift b/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
-index ed088b8..4b5e73e 100644
+index ed088b8..81b2208 100644
 --- a/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
 +++ b/Sources/LiveKit/Core/Room+SignalClientDelegate.swift
-@@ -16,6 +16,9 @@
+@@ -16,6 +16,10 @@
  
  // swiftlint:disable file_length
  
 +// Changed for Dirac by Marduk Institute, LLC: a server can mute what this device sends,
-+// not unmute it, and a line that is lost while joining ends that.
++// not unmute it, a line that is lost while joining ends that, and a move to another room is
++// always told and publishes nothing by itself.
 +
  #if !COCOAPODS && !LK_XCFRAMEWORK
  import LiveKitNanopb
  #endif
-@@ -43,6 +46,12 @@ extension Room: SignalClientDelegate {
+@@ -43,6 +47,12 @@ extension Room: SignalClientDelegate {
                      log("Failed calling startReconnect, error: \(error)", .error)
                  }
              }
@@ -175,7 +221,26 @@ index ed088b8..4b5e73e 100644
          }
      }
  
-@@ -219,7 +228,7 @@ extension Room: SignalClientDelegate {
+@@ -139,16 +149,13 @@ extension Room: SignalClientDelegate {
+         _updateState(for: response)
+         await _disconnectAllParticipants()
+ 
+-        if response.hasRoom {
+-            _notifyRoomMoved(name: response.room.name)
+-        }
++        // Also where it names none: whoever publishes has to know.
++        _notifyRoomMoved(name: response.hasRoom ? response.room.name : "")
+ 
+         if response.hasParticipant {
+             localParticipant.set(info: response.participant, connectionState: _state.connectionState)
+         }
+ 
+-        _republishLocalTracks()
+-
+         let newParticipants = _addNewParticipants(from: response.otherParticipants)
+         _notifyNewParticipants(newParticipants)
+ 
+@@ -219,7 +226,7 @@ extension Room: SignalClientDelegate {
              if muted {
                  try await publication.mute()
              } else {
@@ -184,6 +249,49 @@ index ed088b8..4b5e73e 100644
              }
          } catch {
              log("Failed to update mute for publication, error: \(error)", .error)
+@@ -495,20 +502,6 @@ private extension Room {
+         }
+     }
+ 
+-    func _republishLocalTracks() {
+-        // Republish all local tracks to the new room
+-        log("Re-publishing local tracks after room move...")
+-        Task.detached { [weak self] in
+-            guard let self else { return }
+-            do {
+-                try await localParticipant.republishAllTracks()
+-                log("Successfully re-published local tracks after room move")
+-            } catch {
+-                log("Failed to re-publish local tracks after room move, error: \(error)", .error)
+-            }
+-        }
+-    }
+-
+     func _addNewParticipants(from infos: [Livekit_ParticipantInfo]) -> [RemoteParticipant] {
+         // Re-add participants
+         var newParticipants: [RemoteParticipant] = []
+diff --git a/Sources/LiveKit/Core/Room+TransportDelegate.swift b/Sources/LiveKit/Core/Room+TransportDelegate.swift
+index 8918a08..192ce6e 100644
+--- a/Sources/LiveKit/Core/Room+TransportDelegate.swift
++++ b/Sources/LiveKit/Core/Room+TransportDelegate.swift
+@@ -14,6 +14,8 @@
+  * limitations under the License.
+  */
+ 
++// Changed for Dirac by Marduk Institute, LLC: says which connection was lost.
++
+ internal import LiveKitWebRTC
+ import Foundation
+ 
+@@ -59,7 +61,7 @@ extension Room: TransportDelegate {
+         {
+             Task {
+                 do {
+-                    try await startReconnect(reason: .transport)
++                    try await startReconnect(reason: transport.target == .publisher ? .publisher : .transport)
+                 } catch {
+                     log("Failed calling startReconnect, error: \(error)", .error)
+                 }
 diff --git a/Sources/LiveKit/Core/Room.swift b/Sources/LiveKit/Core/Room.swift
 index 334d751..cf6f01f 100644
 --- a/Sources/LiveKit/Core/Room.swift
