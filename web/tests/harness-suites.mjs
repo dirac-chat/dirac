@@ -17,9 +17,10 @@
 // server's port (default 8099). HARNESS_CONCURRENCY sets how many suites run
 // concurrently (default min(4, CPUs)). HARNESS_SUITE_SECONDS is how long one
 // suite may run before it is stopped and failed (default 300, in Firefox,
-// WebKit and `slow` 900). Exits non-zero
+// WebKit and `slow` 900, or eight times what it usually takes). Exits non-zero
 // when a suite fails.
 
+import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { serveHarnesses } from './support/harnessBuild.mjs';
@@ -225,10 +226,18 @@ const WAITING = {};
 const port = Number(process.env.HARNESS_PORT ?? 8099);
 const named = process.env.HARNESS_BROWSER ?? 'msedge';
 const browser = named === 'slow' ? 'chromium' : named;
-/** How long one suite may run before it is stopped and counted as failed. */
-const deadline = Number(
-  process.env.HARNESS_SUITE_SECONDS ?? (/^(firefox|webkit|slow)$/.test(named) ? 900 : 300)
+const { [/^(firefox|webkit)$/.test(browser) ? browser : 'chromium']: usual } = JSON.parse(
+  await readFile(new URL('harness-times.json', import.meta.url), 'utf8')
 );
+/**
+ * How long one suite may run before it is stopped and counted as failed: also a
+ * long one on a machine under load, where it takes several times as long.
+ */
+const deadlineOf = (name) =>
+  Number(
+    process.env.HARNESS_SUITE_SECONDS ??
+      Math.max(/^(firefox|webkit|slow)$/.test(named) ? 900 : 300, 8 * (usual[name] ?? 0))
+  );
 
 const engines = { chromium, firefox, webkit };
 const launchSharedBrowser = async () => {
@@ -274,7 +283,7 @@ await runSuites(args, {
     Number(process.env.HARNESS_CONCURRENCY ?? Math.min(4, os.availableParallelism()))
   ),
   times: 'harness-times.json',
-  secondsUntilStopped: () => deadline,
+  secondsUntilStopped: deadlineOf,
   start: async (planned) => {
     const [server, shared] = await Promise.all([
       serveHarnesses(web, pagesOf(planned, false), port, pagesOf(planned, true)),
