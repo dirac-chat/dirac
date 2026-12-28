@@ -9,6 +9,7 @@ import { Provider, createStore } from 'jotai';
 import '../src/colors.css';
 import * as dom from '../src/app/utils/dom';
 import * as keyboard from '../src/app/utils/keyboard';
+import { videoStill } from '../src/app/utils/media/filePreview';
 import { checkIndexedDBSupport } from '../src/app/utils/featureCheck';
 import { useAsyncSearch } from '../src/app/hooks/useAsyncSearch';
 import { useAllJoinedRoomsSet } from '../src/app/hooks/useGetRoom';
@@ -191,6 +192,7 @@ const makeVideo = async (of: 'red' | 'nothing' | 'sound' = 'red'): Promise<Blob>
   (await fetch(`/made-videos/${of}.webm`)).blob();
 
 const api = {
+  videoStill,
   dom,
   keyboard,
   checkIndexedDBSupport,

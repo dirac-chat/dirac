@@ -241,7 +241,10 @@ const FRAME_CHECK_MS = 20;
  * was shown and still draws nothing is transparent. The browser does not
  * always say that it showed one: never in a hidden tab.
  */
-const frameReady = async (video: HTMLVideoElement, shown: Promise<void>): Promise<boolean> => {
+export const frameReady = async (
+  video: HTMLVideoElement,
+  shown: Promise<void>
+): Promise<boolean> => {
   // A file with sound alone, or with a picture this browser cannot show.
   if (video.videoWidth === 0) return false;
   let until = performance.now() + FRAME_PATIENCE_MS;
@@ -262,7 +265,7 @@ const frameReady = async (video: HTMLVideoElement, shown: Promise<void>): Promis
  * Has a video in the page, unseen, while `run` needs its picture: WebKit
  * draws none of a video outside of it.
  */
-const inPage = async <T>(video: HTMLVideoElement, run: () => Promise<T>): Promise<T> => {
+export const inPage = async <T>(video: HTMLVideoElement, run: () => Promise<T>): Promise<T> => {
   if (video.isConnected) return run();
   Object.assign(video.style, {
     position: 'fixed',
