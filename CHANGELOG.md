@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.33] - 2026-12-28
+
 ### Fixes
 
 - Scrolling through messages with a mouse is smoother in the Windows app and in Chrome, Edge, and other Chromium-based browsers.
