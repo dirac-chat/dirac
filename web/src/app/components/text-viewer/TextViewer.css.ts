@@ -1,45 +1,35 @@
 import { style } from '@vanilla-extract/css';
 import { DefaultReset, color, config } from 'folds';
 
-export const TextViewer = style([
-  DefaultReset,
-  {
-    height: '100%',
-  },
-]);
+export const Viewer = style([DefaultReset, { height: '100%' }]);
 
-export const TextViewerHeader = style([
-  DefaultReset,
-  {
-    paddingLeft: config.space.S200,
-    paddingRight: config.space.S200,
-    borderBottomWidth: config.borderWidth.B300,
-    flexShrink: 0,
-    gap: config.space.S200,
-  },
-]);
+export const Bar = style({
+  gap: config.space.S200,
+  padding: `0 ${config.space.S200}`,
+  borderBottomWidth: config.borderWidth.B300,
+});
 
-export const TextViewerContent = style([
-  DefaultReset,
-  {
-    backgroundColor: color.Background.Container,
-    color: color.Background.OnContainer,
-    overflow: 'hidden',
-  },
-]);
+/** Takes the room beside the buttons and no more, however long. */
+export const Name = style({ display: 'flex', flexGrow: 1, minWidth: 0 });
 
-export const TextViewerPre = style([
-  DefaultReset,
+export const Copy = style({ flexShrink: 0 });
+
+/** All of the height that the bar leaves. */
+export const Page = style({
+  flex: '1 1 0',
+  minHeight: 0,
+  backgroundColor: color.Background.Container,
+  color: color.Background.OnContainer,
+});
+
+export const Lines = style([
   {
-    // Here too, not only on the code: tabs and the room for numbers follow it.
+    padding: `${config.space.S400} ${config.space.S400} ${config.space.S600}`,
+    // The numbers of the lines stand here, as wide as the viewer says.
+    paddingLeft: `calc(var(--code-gutter) + ${config.space.S400})`,
     fontFamily: 'monospace',
     tabSize: 4,
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-word',
   },
 ]);
-
-/** With room at the left for the numbers of the lines. */
-export const TextViewerNumbered = style({
-  padding: `${config.space.S400} ${config.space.S400} ${config.space.S600} calc(var(--code-gutter) + ${config.space.S400})`,
-});
