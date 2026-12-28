@@ -117,9 +117,10 @@ const NO_PAUSE_MS = 800;
  * Types in the message box, which is empty, as `run` says, with no pause that
  * a person would make: a key goes out whether or not the one before was
  * answered. A slow machine can be late with one all the same. That is a pause,
- * and it is all done once more.
+ * and it is all done once more. Where the page is made to stand still,
+ * Playwright's Firefox makes the keys only as it goes on.
  */
-const withoutPause = async (view, goToBox, run) => {
+const withoutPause = async (view, goToBox, run, standsStill = false) => {
   const { page } = view;
   for (let round = 1; round <= 8; round += 1) {
     await view.world('verify', false);
@@ -131,6 +132,13 @@ const withoutPause = async (view, goToBox, run) => {
     let last;
     let longest = 0;
     const answered = [];
+    // A slow browser can make a key long after it was sent.
+    await page.evaluate(() => {
+      const kept = /** @type {{ keysMadeAt?: number[] }} */ (/** @type {unknown} */ (window));
+      if (!kept.keysMadeAt)
+        window.addEventListener('keydown', (key) => kept.keysMadeAt?.push(key.timeStamp), true);
+      kept.keysMadeAt = [];
+    });
     await run(async (keys) => {
       for (const key of keys) {
         const now = Date.now();
@@ -141,8 +149,10 @@ const withoutPause = async (view, goToBox, run) => {
       }
     });
     await Promise.all(answered);
+    const madeAt = standsStill ? [] : await page.evaluate(() => Reflect.get(window, 'keysMadeAt'));
+    longest = Math.max(longest, ...madeAt.slice(1).map((at, index) => at - madeAt[index]));
     if (longest < NO_PAUSE_MS) return;
-    console.log(`     typed once more, after a pause of ${longest} ms`);
+    console.log(`     typed once more, after a pause of ${Math.round(longest)} ms`);
   }
   throw new Error('This machine is too slow to type without a pause');
 };
@@ -583,28 +593,33 @@ await mainViewSuite((check) => {
           const { page } = view;
           const verification = page.locator('[data-phase="requested"]');
           await view.message(PIER).waitFor();
-          await withoutPause(view, goToBox, async (type) => {
-            await type('Dear');
-            if (!opensAfter) {
-              await view.world('verify', true);
-              await verification.waitFor();
-            }
-            await page.evaluate((opens) => {
-              const standStill = ({ key }) => {
-                if (key !== ' ') return;
-                window.removeEventListener('keyup', standStill);
-                setTimeout(() => {
-                  const until = performance.now() + 1500;
-                  while (performance.now() < until);
-                  if (opens) /** @type {any} */ (window).world.verify(true);
-                }, 30);
-              };
-              window.addEventListener('keyup', standStill);
-            }, opensAfter);
-            await type(' ');
-            await page.waitForTimeout(300);
-            await type('all');
-          });
+          await withoutPause(
+            view,
+            goToBox,
+            async (type) => {
+              await type('Dear');
+              if (!opensAfter) {
+                await view.world('verify', true);
+                await verification.waitFor();
+              }
+              await page.evaluate((opens) => {
+                const standStill = ({ key }) => {
+                  if (key !== ' ') return;
+                  window.removeEventListener('keyup', standStill);
+                  setTimeout(() => {
+                    const until = performance.now() + 1500;
+                    while (performance.now() < until);
+                    if (opens) /** @type {any} */ (window).world.verify(true);
+                  }, 30);
+                };
+                window.addEventListener('keyup', standStill);
+              }, opensAfter);
+              await type(' ');
+              await page.waitForTimeout(300);
+              await type('all');
+            },
+            true
+          );
           await verification.waitFor();
           await eventually(() => view.composer.innerText(), 'Dear all', 'the words');
           await eventually(() => focused(view), ITSELF, 'at the first pause it has the focus');
@@ -618,29 +633,30 @@ await mainViewSuite((check) => {
   check('what was typed before a dialog took the focus is not lost', { at }, async (view) => {
     const { page } = view;
     const verification = page.locator('[data-phase="requested"]');
-    const madeEarlier = (ms) =>
-      page.evaluate((by) => {
+    const now = () => page.evaluate(() => performance.now());
+    const madeAt = (time) =>
+      page.evaluate((made) => {
         const told = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, 'timeStamp');
         if (told) Reflect.deleteProperty(KeyboardEvent.prototype, 'timeStamp');
-        const { get } = Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp');
+        if (made === undefined) return;
         Object.defineProperty(KeyboardEvent.prototype, 'timeStamp', {
           configurable: true,
-          get() {
-            return get.call(this) - by;
-          },
+          get: () => made,
         });
-      }, ms);
+      }, time);
     await view.message(PIER).waitFor();
     await view.composer.click();
     await page.keyboard.type('Dear a');
+    let before = await now();
     await view.world('verify', true);
     await verification.waitFor();
     await eventually(() => focused(view), ITSELF, 'at the pause it has the focus');
-    await madeEarlier(60_000);
+    await madeAt(before);
     await page.keyboard.type('ll of');
-    await madeEarlier(0);
+    await madeAt();
     await eventually(() => view.composer.innerText(), 'Dear all of', 'the late keys');
     await page.keyboard.type(' you');
+    before = await now();
     await eventually(() => view.composer.innerText(), 'Dear all of you', 'and those after them');
     await eventually(() => focused(view), ITSELF, 'at the next pause it has the focus again');
     await page.keyboard.type('x');
@@ -649,11 +665,11 @@ await mainViewSuite((check) => {
     assert.equal(await view.composer.innerText(), 'Dear all of you', 'made for the dialog');
     assert.deepEqual(await view.asked('timeline.send'), []);
     // Escape made then asked for no more than the focus.
-    await madeEarlier(60_000);
+    await madeAt(before);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(300);
     assert.ok(await verification.isVisible(), 'a late Escape does not close it');
-    await madeEarlier(0);
+    await madeAt();
     await view.world('verify', false);
     await verification.waitFor({ state: 'detached' });
     await eventually(() => focused(view), 'the message box');

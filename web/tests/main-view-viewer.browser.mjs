@@ -342,14 +342,18 @@ await mainViewSuite((check) => {
       'Download image',
     ]);
     // In one row, none smaller than it was or over another.
-    const boxes = await Promise.all((await above(view)).map((name) => button(name).boundingBox()));
+    // Measured one after another: once more if the row moved meanwhile.
+    const middle = ({ y, height }) => y + height / 2;
+    let boxes = [];
+    await eventually(async () => {
+      boxes = await Promise.all((await above(view)).map((name) => button(name).boundingBox()));
+      return boxes.every((box) => Math.abs(middle(box) - middle(boxes[0])) < 1.5);
+    }, true);
     boxes.forEach((box, index) => {
       assert.ok(box.width > 33.5 && box.height > 33.5, `${index}: ${box.width} by ${box.height}`);
       const next = boxes[index + 1];
       if (next) assert.ok(box.x + box.width <= next.x + 0.5, `${index} beside the next`);
     });
-    const middle = ({ y, height }) => y + height / 2;
-    boxes.forEach((box) => assert.ok(Math.abs(middle(box) - middle(boxes[0])) < 1.5));
     // Where they do not fit, those for the zoom stand in a row of their own below.
     const { page } = view;
     const wide = page.viewportSize();
