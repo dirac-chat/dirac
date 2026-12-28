@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { NARROW_PAGE } from '../utils/textScale';
 
 const MODAL_HISTORY_TOKEN = '__diracModalHistoryToken';
 const MODAL_HISTORY_DEPTH = '__diracModalHistoryDepth';
@@ -13,7 +14,9 @@ const hasWindowHistory = (): boolean =>
   typeof window !== 'undefined' && typeof window.history?.pushState === 'function';
 
 const shouldUseModalHistory = (): boolean =>
-  hasWindowHistory() && window.matchMedia(MOBILE_MODAL_HISTORY_QUERY).matches;
+  hasWindowHistory() &&
+  (window.matchMedia(MOBILE_MODAL_HISTORY_QUERY).matches ||
+    document.documentElement.classList.contains(NARROW_PAGE));
 
 const createModalHistoryToken = (scope: string): string =>
   `${scope}:${Date.now()}:${Math.random().toString(36).slice(2)}`;

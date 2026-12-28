@@ -12,6 +12,7 @@ import {
   pdf,
   picture,
   pictureContent,
+  recordedFilm,
   rowOf,
   say,
   servePdfReader,
@@ -20,6 +21,8 @@ import {
 const at = '/home/!harbor:example.org';
 const TIDES = 'High tide is at noon';
 const PIER = 'See you at the pier';
+/** The devices, in the settings on a page of their own (`preferences.html`). */
+const DEVICES = '/home/!room:harbor.example?settings=devices';
 const WIDE = { width: 1280, height: 800 };
 const NARROW = { width: 700, height: 800 };
 const UPRIGHT = { width: 390, height: 844 };
@@ -69,6 +72,19 @@ const frameOf = (page) =>
     return { within, fills: width > window.innerWidth - 2 };
   });
 
+/** What of the menus beside something is not in the window. */
+const outside = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('#portalContainer > div > div > *')]
+      .map((one) => one.getBoundingClientRect())
+      .filter(({ width }) => width > 0)
+      .filter(
+        ({ left, top, right, bottom }) =>
+          left < 0 || top < 0 || right > window.innerWidth || bottom > window.innerHeight
+      )
+      .map(({ left, top, right, bottom }) => [left, top, right, bottom])
+  );
+
 /** Presses with the mouse, or with the finger on a phone. */
 const press = ({ phone }, locator) => (phone ? locator.tap() : locator.click());
 /** Presses an item of the menu that is open: a sheet's in a narrow window. */
@@ -83,7 +99,8 @@ const item = async (view, name) => {
   if (view.phone) await page.waitForTimeout(600);
   await press(view, found);
 };
-const ofMessage = async (view, text, name) => {
+/** Opens the menu of a message, which has the item `name`. */
+const openMenu = async (view, text, name) => {
   const message = view.message(text).last();
   if (view.phone) {
     const touch = await fingerOn(view.page);
@@ -92,6 +109,9 @@ const ofMessage = async (view, text, name) => {
     await view.button(name).waitFor();
     await touch('touchEnd');
   } else await message.click({ button: 'right' });
+};
+const ofMessage = async (view, text, name) => {
+  await openMenu(view, text, name);
   await item(view, name);
 };
 const ofRoom = async (view, name) => {
@@ -156,27 +176,111 @@ const DIALOGS = {
     },
     field: (page) => page.locator('[data-create-name]'),
   },
+  'Add Existing': {
+    open: async (view, width) => {
+      if (width <= 750) await press(view, view.button('Back').first());
+      await press(view, view.page.getByRole('button', { name: /^Makers Guild/ }).first());
+      await press(view, view.link('Browse Rooms'));
+      await press(view, view.button('Add to Makers Guild'));
+      await item(view, 'Existing room');
+    },
+    field: (page) => page.getByPlaceholder('Search').last(),
+  },
+  'Share to': {
+    // Only Android hands the app what is shared.
+    onPhone: true,
+    page: {
+      settings: { mediaAutoLoadDecided: true },
+      before: ({ context }) =>
+        context.addInitScript(() => {
+          const shares = [{ text: 'From elsewhere', items: [] }];
+          const answers = {
+            'plugin:sharetarget|pop_share_queue': () => ({ shares: shares.splice(0) }),
+          };
+          Object.assign(window, {
+            __TAURI_INTERNALS__: {
+              invoke: async (command) => answers[command]?.(),
+              transformCallback: () => 1,
+            },
+          });
+        }),
+    },
+    field: (page) => page.getByPlaceholder('Share to room or DM…'),
+  },
+  'Add Account': {
+    page: { file: 'shell' },
+    from: '/home/?addAccount=',
+    field: (page) => page.getByRole('dialog').locator('input[name="usernameInput"]'),
+  },
+  'the recovery key': {
+    page: { file: 'preferences' },
+    from: DEVICES,
+    open: async (view) => {
+      await view.page.evaluate(() =>
+        /** @type {any} */ (window).preferences.world.session({
+          verified: false,
+          recovery: 'incomplete',
+        })
+      );
+      await press(view, view.button('Verify this device'));
+    },
+    field: (page) => page.locator('input[name="keyInput"]'),
+  },
+  'the question for the password': {
+    page: { file: 'preferences' },
+    from: DEVICES,
+    open: async (view) => {
+      await press(view, view.button('Log out Old tablet'));
+      const question = view.page.getByTestId('settings-question');
+      await press(view, question.getByRole('button', { name: 'Log out', exact: true }));
+    },
+    field: (page) => page.getByTestId('log-out-devices').locator('input').first(),
+  },
+  // Nothing is written in these: what has the focus keeps it.
+  'Leave Room': {
+    open: (view) => ofRoom(view, 'Leave Room'),
+    button: (page) =>
+      page.getByTestId('leave-prompt').getByRole('button', { name: 'Cancel', exact: true }),
+  },
+  'Jump to Time': {
+    open: async (view) => {
+      await ofRoom(view, 'Jump to Time');
+      const preset = view.button('Yesterday');
+      await preset.waitFor();
+      if (view.phone) await view.page.waitForTimeout(600);
+      await press(view, preset);
+    },
+    button: (page) => page.locator('button[aria-pressed="true"]').filter({ hasText: 'Yesterday' }),
+  },
 };
 
 await mainViewSuite((check) => {
   Object.entries(WINDOWS).forEach(([opened, { first, then, phone }]) => {
     const screen = { viewport: first };
 
-    Object.entries(DIALOGS).forEach(([name, { from = at, open, field, fits }]) =>
-      check(`${name}, opened in ${opened}`, { at: from, screen, phone }, async (view) => {
+    const here = Object.entries(DIALOGS).filter(([, { onPhone }]) => phone || !onPhone);
+    here.forEach(([name, { page: where, from = at, open, field, button, fits }]) =>
+      check(`${name}, opened in ${opened}`, { ...where, at: from, screen, phone }, async (view) => {
         const { page } = view;
         view.phone = phone;
         if (from === at) await view.message(PIER).waitFor();
-        await open(view, first.width);
-        const written = field(page);
+        await open?.(view, first.width);
+        const written = (field ?? button)(page);
         await written.waitFor();
-        await written.click();
-        await page.keyboard.type('half a word');
-        await page.keyboard.press('ArrowLeft');
-        await page.keyboard.press('ArrowLeft');
+        if (field) {
+          await written.click();
+          await page.keyboard.type('half a word');
+          await page.keyboard.press('ArrowLeft');
+          await page.keyboard.press('ArrowLeft');
+        } else {
+          // A sheet comes up first.
+          await page.waitForTimeout(600);
+          await written.focus();
+        }
         await remember(written);
         const { height } = await written.boundingBox();
-        const as = { there: true, value: 'half a word', caret: 9, focused: true };
+        const words = field ? { value: 'half a word', caret: 9 } : { value: null, caret: null };
+        const as = { there: true, ...words, focused: true };
         assert.deepEqual(await remembered(page), as);
         for (const size of [then, first]) {
           await resize(view, size);
@@ -206,10 +310,104 @@ await mainViewSuite((check) => {
           await resize(view, first);
         }
         // Writing goes on where it was.
+        if (!field) return;
         await page.keyboard.type('!');
         assert.equal((await remembered(page)).value, 'half a wo!rd');
       })
     );
+
+    // On a phone the board stands in the page, in the place of the keyboard.
+    if (!phone)
+      check(`the search of the emoji, opened in ${opened}`, { at, screen }, async (view) => {
+        const { page } = view;
+        await view.message(PIER).waitFor();
+        for (const button of ['Emoji', 'reaction']) {
+          if (button === 'Emoji') await view.button('Emoji').last().click();
+          else {
+            await view.message(TIDES).last().click({ button: 'right' });
+            await item(view, 'Add Reaction');
+          }
+          const search = page.locator('input[placeholder^="Search"]:not([aria-label])').last();
+          await search.waitFor();
+          await search.click();
+          await page.keyboard.type('boa');
+          await remember(search);
+          const as = { there: true, value: 'boa', caret: 3, focused: true };
+          for (const size of [then, first]) {
+            await resize(view, size);
+            assert.deepEqual(await remembered(page), as, `${button}, ${size.width} px`);
+            assert.deepEqual(await outside(page), [], `${button}, ${size.width} px`);
+          }
+          await page.keyboard.type('t');
+          assert.equal((await remembered(page)).value, 'boat');
+          // Escape takes nothing that was typed.
+          await search.fill('');
+          await page.keyboard.press('Escape');
+          await search.waitFor({ state: 'detached' });
+        }
+      });
+
+    check(`menus, opened in ${opened}`, { at, screen, phone }, async (view) => {
+      const { page } = view;
+      view.phone = phone;
+      await view.message(PIER).waitFor();
+      const menus = {
+        Report: () => openMenu(view, TIDES, 'Report'),
+        'Leave Room': () => press(view, view.button('More options').first()),
+      };
+      for (const [name, open] of Object.entries(menus)) {
+        await open();
+        const last = view.button(name).last();
+        await last.waitFor();
+        if (phone) await page.waitForTimeout(600);
+        await remember(last);
+        for (const size of [then, first]) {
+          await resize(view, size);
+          assert.equal((await remembered(page)).there, true, `${name}, ${size.width} px`);
+          assert.deepEqual(await outside(page), [], `${name}, ${size.width} px`);
+        }
+        await page.keyboard.press('Escape');
+        await last.waitFor({ state: 'detached' });
+      }
+    });
+
+    check(`a film that plays, in ${opened}`, { at, screen, phone }, async (view) => {
+      const { page } = view;
+      const server = await mediaServer(page);
+      await view.message(TIDES).waitFor();
+      server.has('short', recordedFilm(), 'video/webm');
+      server.has('still', picture(320, 180));
+      await say(
+        view,
+        message('short', {
+          msgtype: 'm.video',
+          body: 'short.webm',
+          url: mxc('short'),
+          info: {
+            mimetype: 'video/webm',
+            w: 320,
+            h: 180,
+            size: 20_000,
+            duration: 60_000,
+            thumbnail_url: mxc('still'),
+            thumbnail_info: { mimetype: 'image/png', w: 320, h: 180, size: 1000 },
+          },
+        })
+      );
+      await rowOf(view, 'short').getByRole('button', { name: 'Watch', exact: true }).click();
+      const film = rowOf(view, 'short').locator('video');
+      await film.waitFor();
+      await film.evaluate((one) => {
+        one.loop = true;
+        return one.play();
+      });
+      await remember(film);
+      for (const size of [then, first]) {
+        await resize(view, size);
+        assert.equal((await remembered(page)).there, true, `${size.width} px`);
+        assert.equal(await film.evaluate((one) => one.paused), false, `${size.width} px: it plays`);
+      }
+    });
 
     check(
       `a picture looked at closely, opened in ${opened}`,

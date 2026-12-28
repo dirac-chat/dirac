@@ -37,7 +37,10 @@ export const HEADER_BAR_MIN = 680;
 /** Whether the column fits beside the timeline in a room this wide (0: not measured yet). */
 export const sideSearchFits = (roomWidth: number): boolean =>
   roomWidth === 0 || roomWidth >= SIDE_SEARCH_MIN;
-/** The room's width, timeline and side column together, as last measured. */
+/**
+ * The room's width, timeline and side column together, as last measured: in
+ * pixels of the layout, of which a larger text leaves fewer (`useRoomScale`).
+ */
 export const RoomWidthContext = createContext(0);
 export const useRoomWidth = () => useContext(RoomWidthContext);
 

@@ -276,9 +276,14 @@ export function SettingsPage({
     if (top && scroll.current) scroll.current.scrollTop = top;
   }, []);
   // The menu it was chosen from is out of reach under it: a screen reader
-  // goes on from the page's name.
+  // goes on from the page's name. A window that gets narrow later leaves the
+  // focus where it is, as in a field somebody writes in, if it can stay there.
+  const opened = useRef(false);
   useEffect(() => {
-    if (phone) heading.current?.focus({ preventScroll: true });
+    const { activeElement: now, body } = document;
+    const stays = opened.current && !!now && now !== body && !now.closest('[inert]');
+    opened.current = true;
+    if (phone && !stays) heading.current?.focus({ preventScroll: true });
   }, [phone]);
   // What had the focus went with the other page, and so did the dialog that
   // would have given it back: that one is over by then.

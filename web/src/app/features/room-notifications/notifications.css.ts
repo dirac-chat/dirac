@@ -1,4 +1,4 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 
 /** The end of a menu's row that opens another menu: what is set, and the arrow. */
@@ -10,9 +10,15 @@ export const Opens = style({
 });
 
 export const Through = style({ pointerEvents: 'none' });
-export const Reachable = style({ pointerEvents: 'auto' });
-
-export const Side = style({ position: 'relative' });
+const column = { display: 'flex', flexDirection: 'column' } as const;
+/** What an option does stands outside the menu: that scrolls, not the box around both. */
+export const Reachable = style({
+  ...column,
+  pointerEvents: 'auto',
+  selectors: { '&&': { overflow: 'visible' } },
+});
+export const Side = style({ ...column, position: 'relative', minHeight: 0 });
+globalStyle(`${Side} > :first-child`, { minHeight: 0, overflowY: 'auto' });
 
 export const Rows = style({
   display: 'flex',

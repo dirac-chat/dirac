@@ -1,5 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from 'react';
 import { useElementSizeObserver } from './useElementSizeObserver';
+import { NARROW_PAGE, getRoomScale, onRoomScale } from '../utils/textScale';
 import { mobileOrTablet } from '../utils/user-agent';
 
 export const TABLET_BREAKPOINT = 1124;
@@ -17,22 +25,35 @@ export const getScreenSize = (width: number): ScreenSize => {
   return ScreenSize.Mobile;
 };
 
+/** The size of the window by the room it has at the text size in use. */
+const readScreenSize = (): ScreenSize => getScreenSize(document.body.clientWidth / getRoomScale());
+
 export const useScreenSize = (): ScreenSize => {
-  const [size, setSize] = useState<ScreenSize>(getScreenSize(document.body.clientWidth));
+  const [size, setSize] = useState<ScreenSize>(readScreenSize);
+  const read = useCallback(() => setSize(readScreenSize()), []);
 
   useElementSizeObserver(
     useCallback(() => document.body, []),
-    useCallback((width) => setSize(getScreenSize(width)), [])
+    read
   );
+  // Before anything is painted in the new text size.
+  useLayoutEffect(() => {
+    read();
+    return onRoomScale(read);
+  }, [read]);
+  useLayoutEffect(() => {
+    const { classList } = document.documentElement;
+    classList.toggle(NARROW_PAGE, size === ScreenSize.Mobile);
+    return () => classList.remove(NARROW_PAGE);
+  }, [size]);
 
   // The observer tells of a new size only once the page is laid out for the
   // last one: for a frame the messages would be squeezed beside columns that
   // are about to go, and the reading place lost.
   useEffect(() => {
-    const onResize = () => setSize(getScreenSize(document.body.clientWidth));
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+    window.addEventListener('resize', read);
+    return () => window.removeEventListener('resize', read);
+  }, [read]);
 
   return size;
 };
