@@ -28,7 +28,7 @@ function GroupHead({
 }) {
   const mediaUrl = useMediaUrl();
   return (
-    <Header size="300" style={compact ? { minHeight: 0, height: 'auto' } : undefined}>
+    <Header size="300" style={compact ? { minHeight: 0 } : undefined}>
       <Box gap="200" grow="Yes" alignItems="Center" style={{ minWidth: 0 }}>
         <Avatar size="200" radii="300" style={compact ? COMPACT_PICTURE : undefined}>
           <RoomAvatar

@@ -61,12 +61,19 @@ const ANSWERS_SHOWN = 5;
 
 function Poll({ content }: { content: Content }) {
   const poll = readPollStart(content);
+  if (!poll) {
+    return (
+      <Text size="T300" priority="300">
+        Poll
+      </Text>
+    );
+  }
   return (
     <Box direction="Column" gap="100">
       <Text size="T400">
-        <b>{poll?.question || 'Poll'}</b>
+        <b>{poll.question || 'Poll'}</b>
       </Text>
-      {poll?.answers.slice(0, ANSWERS_SHOWN).map(({ text }, place) => (
+      {poll.answers.slice(0, ANSWERS_SHOWN).map(({ text }, place) => (
         // Two answers can be the same in everything but their place.
         // eslint-disable-next-line react/no-array-index-key
         <Text key={place} size="T300" priority="300">
