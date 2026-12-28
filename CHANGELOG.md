@@ -6,6 +6,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixes
 
+- When you resize the window or turn your tablet, dialogs stay open and keep what you typed. Back closes the dialog and leaves you in the room.
+- You also keep your place in a PDF or text file, and an open picture keeps its zoom and position.
+- When you create or edit a poll in a short window, you can now scroll to reach all the options.
+- If you’ve typed in a dialog such as "Join with Address", you can now close it with two presses of Escape. It sometimes took three.
+- You can now start typing a reason as soon as you choose Delete or Report on a message without losing the first few letters.
+- When a request to verify another device appears, the last few letters you typed stay in the message box. Pressing Escape just before the request appears no longer dismisses it.
 - In encrypted rooms, search results now highlight words you put in quotation marks.
 - If you press Open on an edited message in search results and go elsewhere before it loads, Dirac no longer takes you back to that message.
 - If a room becomes encrypted while you’re searching, you can now sort by Oldest without reopening the search.
