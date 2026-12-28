@@ -255,15 +255,23 @@ const born = () =>
 
 /**
  * Runs `launch`, which has the app start over, and `signal`s the first
- * `times` of its new processes as they begin; then runs `after`, at once.
+ * `times` of its new processes as they begin; then runs `after`, at once,
+ * with the last of them in `$last`. All of it is one script on the device,
+ * of root, but for `launch`: root has no picture to share.
  */
-const meetStart = (launch, signal, times, after = ':') => {
-  const said = shell(
-    `last=$(pidof ${pkg}); ${launch} >/dev/null 2>&1; met=0; end=$(($(date +%s) + 60)); ` +
+const meetStart = async (launch, signal, times, after = ':') => {
+  await detach();
+  const said = await asRoot(
+    `last=$(pidof ${pkg}); su shell ${launch} >/dev/null 2>&1; met=0; end=$(($(date +%s) + 60)); ` +
       `while [ $met -lt ${times} ] && [ $(date +%s) -lt $end ]; do now=$(pidof ${pkg}); ` +
       `if [ -n "$now" ] && [ "$now" != "$last" ]; then ` +
-      `run-as ${pkg} kill -${signal} $now && met=$((met + 1)); last=$now; fi; done; ` +
-      `${after} >/dev/null 2>&1; echo "met=$met last=$last"`
+      `kill -${signal} $now && { met=$((met + 1)); last=$now; }; fi; done; ` +
+      `{ ${after}; } >/dev/null 2>&1; echo "met=$met last=$last"`
+  );
+  phone = await until(
+    'the device after adbd restarted',
+    () => devices().catch(() => undefined),
+    30_000
   );
   const [, met, last] = /met=(\d+) last=(\d*)/.exec(said) ?? [];
   assert.equal(Number(met), times, `the new processes: ${said}`);
@@ -292,7 +300,7 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
     );
     const uri = `content://media/external/images/media/${id}`;
     adb('logcat', '-c');
-    meetStart(
+    await meetStart(
       `am start -n ${pkg}/.MainActivity -f 0x10008001 -a android.intent.action.SEND -d ${uri} -t image/png --eu android.intent.extra.STREAM ${uri}`,
       'KILL',
       1
@@ -313,11 +321,13 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
 
   // Slow, but not lost: the new process stands still as it begins.
   adb('logcat', '-c');
-  const slow = meetStart(tapIntent('0x10008000'), 'STOP', 1);
-  await sleep(6000);
-  shell(`run-as ${pkg} kill -CONT ${slow}`);
+  const slow = await meetStart(
+    tapIntent('0x10008000'),
+    'STOP',
+    1,
+    'sleep 6; kill -CONT $last; sleep 5'
+  );
   await until('the slow start', here, 30_000);
-  await sleep(5000);
   assert.equal(pid(), slow, 'the slow start was started over');
   assert.equal(born(), 1, 'more than one process');
   assert.equal(activities().length, 1, 'more than one activity');
@@ -327,13 +337,12 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   console.log('slow start: the only one, with its intent');
 
   // Lost, and the person has gone Home: the app does not come after them.
-  meetStart(
+  await meetStart(
     over,
     'KILL',
     1,
-    'cmd activity start-activity -a android.intent.action.MAIN -c android.intent.category.HOME'
+    'cmd activity start-activity -a android.intent.action.MAIN -c android.intent.category.HOME; sleep 6'
   );
-  await sleep(6000);
   assert.ok(!inFront().startsWith(`${pkg}/`), `after Home: ${inFront()}`);
   shell(`am start -n ${pkg}/.MainActivity`);
   await until('the app, opened again', here, 30_000);
@@ -341,8 +350,7 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   console.log('lost start, then Home: the app stays away until it is opened');
 
   // Lost, and the screen goes off: made again once it is on.
-  meetStart(over, 'KILL', 1, 'input keyevent KEYCODE_SLEEP');
-  await sleep(6000);
+  await meetStart(over, 'KILL', 1, 'input keyevent KEYCODE_SLEEP; sleep 6');
   assert.ok(!here(), 'started behind the dark screen');
   shell('input keyevent KEYCODE_WAKEUP');
   shell('wm dismiss-keyguard');
@@ -352,7 +360,7 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
 
   // Every one is lost: no more are made, and nothing blank stays.
   adb('logcat', '-c');
-  meetStart(over, 'KILL', 4);
+  await meetStart(over, 'KILL', 4);
   await until('the end of the attempts', () => !inFront().startsWith(`${pkg}/`), 30_000);
   await sleep(3000);
   assert.ok(!inFront().startsWith(`${pkg}/`), `after the last attempt: ${inFront()}`);
