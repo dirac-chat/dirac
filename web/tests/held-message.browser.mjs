@@ -161,6 +161,8 @@ try {
     'every message once, in order'
   );
   console.log('The others come in around it, each once, and it stays where it can be read.');
+  // They come a page at a time.
+  for (const n of [50, LINK, TALL]) await row(n).waitFor({ timeout: 2 * SLOW_MS + 20_000 });
   /** What an update's reload notes of two of them, as they are among the others. */
   const among = await page.evaluate(
     (ids) =>
