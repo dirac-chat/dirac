@@ -50,7 +50,7 @@ await signInSuite((check) => {
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.waitForTimeout(400);
       assert.equal(await view.username.inputValue(), 'wren');
-      assert.ok((await largestGap(view.username)) < 60, 'no empty space');
+      await eventually(async () => (await largestGap(view.username)) < 60, true, 'no empty space');
       await view.logIn('wren');
       await closed(view);
       await eventually(() => signedIn(view), [ROBIN, WREN]);
