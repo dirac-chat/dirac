@@ -12,6 +12,7 @@ import {
   TooltipProvider,
   config,
 } from 'folds';
+import { useFrameAsOpened } from '../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { stopPropagation } from '../utils/keyboard';
 import { mobileOrTablet } from '../utils/user-agent';
@@ -81,7 +82,8 @@ export function UIAFlowOverlay({
   children,
   onCancel,
 }: UIAFlowOverlayProps) {
-  const onPage = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
+  const onDevice = mobileOrTablet();
+  const onPage = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile || onDevice);
   // The trap keeps what it was given for the first question, and an Escape is
   // for the one that shows.
   const giveUp = useRef(onCancel);
@@ -95,6 +97,7 @@ export function UIAFlowOverlay({
         label={LABEL}
         requestClose={onCancel}
         escapeCloses={stopPropagation}
+        boxed={onDevice ? undefined : '300'}
       >
         <Box grow="Yes" direction="Column" gap="400">
           <Box className={css.Stage} grow="Yes" direction="Column">

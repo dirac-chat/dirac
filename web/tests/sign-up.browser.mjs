@@ -201,6 +201,38 @@ await signInSuite((check) => {
     }
   );
 
+  for (const [opened, first, then] of [
+    ['a wide window', 1280, 700],
+    ['a narrow window', 700, 1280],
+  ]) {
+    check(
+      `what is typed in a step stays as the window gets another width: ${opened}`,
+      { at, start: asks([[TOKEN]]), screen: { viewport: { width: first, height: 800 } } },
+      async (view) => {
+        const { page } = view;
+        await fill(view, { 'Registration Token': 'weed' });
+        await register(view);
+        await step(view).getByText('Unknown registration token').waitFor();
+        const again = step(view).getByRole('textbox');
+        await again.fill('seed');
+        await again.evaluate((field) => field.setAttribute('data-same', ''));
+        const same = page.locator('[data-same]');
+        for (const width of [then, first]) {
+          await page.setViewportSize({ width, height: 800 });
+          await page.waitForTimeout(400);
+          assert.equal(await same.inputValue(), 'seed', `${width} px`);
+          assert.equal(await same.evaluate((field) => document.activeElement === field), true);
+          const box = await same.boundingBox();
+          assert.ok(box.x >= 0 && box.x + box.width <= width);
+          await view.button('Exit authentication').waitFor();
+        }
+        await page.keyboard.type('ling');
+        await page.keyboard.press('Enter');
+        await view.inside();
+      }
+    );
+  }
+
   check(
     'an address the homeserver does not take can be corrected in its step',
     { at, start: asks([[EMAIL]], { mailRefused: 'Not from this provider.' }) },

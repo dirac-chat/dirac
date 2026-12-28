@@ -1163,6 +1163,31 @@ check('Account: two presses log out once, and nothing is pressed after it', asyn
   assert.equal((await asked(page, 'accounts.remove')).length, 1);
 });
 
+check(
+  'Account: the question before logging out stays as the window gets another width',
+  async (view) => {
+    const at = await open(view, { at: 'settings=account' });
+    const { page, row, done } = at;
+    const first = page.viewportSize();
+    const then = view === 'phone' ? { width: 1200, height: 900 } : { width: 700, height: 900 };
+    await row('logOut').getByRole('button', { name: 'Log out' }).click();
+    const leaving = page.getByTestId('logout-dialog');
+    await leaving.waitFor();
+    await leaving.evaluate((box) => box.setAttribute('data-same', ''));
+    for (const size of [then, first]) {
+      await page.setViewportSize(size);
+      await page.waitForTimeout(600);
+      assert.equal(await page.locator('[data-same]').isVisible(), true, `${size.width} px`);
+      const { x, width } = await leaving.boundingBox();
+      assert.ok(x >= 0 && x + width <= size.width, 'all of it is in the window');
+    }
+    assert.deepEqual(await asked(page, 'accounts.remove'), []);
+    await leaving.getByRole('button', { name: 'Cancel' }).click();
+    await leaving.waitFor({ state: 'detached' });
+    await done();
+  }
+);
+
 check('the menu logs out the account chosen in it', async (view) => {
   const at = await open(view, {
     at: `settings=${view === 'phone' ? 'menu' : 'media'}&settingsAccount=${encodeURIComponent(
