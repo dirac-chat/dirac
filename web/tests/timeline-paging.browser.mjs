@@ -227,6 +227,19 @@ const cases = async (way, given, strict) => {
     await covers('after they joined');
   });
 
+  await test(`rows loaded past the mounted ones join as that end is in view (${way})`, async () => {
+    await reading({ start: 140, end: 200 }, 170);
+    await toEdge('bottom');
+    await rest();
+    assert.deepEqual(what(await asks()), ['newer']);
+    // The same rows are mounted, by the same numbers.
+    await change({ count: 250 }, { start: 140, end: 200 });
+    await rest();
+    const asked = await asks();
+    assert.equal(asked[1]?.what, 'rows');
+    assert.equal(asked[1].range.end, 200 + LIMIT);
+  });
+
   await test(`a quick way up comes to the start, always with rows in view (${way})`, async () => {
     await reading({ start: 140, end: 200 }, 170);
     let most = 0;
