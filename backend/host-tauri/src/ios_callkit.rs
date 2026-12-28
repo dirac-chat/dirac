@@ -12,10 +12,13 @@
 //! CallKit gives a call its sound: it activates the app's audio session once
 //! the call is answered or started, and takes it away for a phone call.
 
-use std::sync::{Mutex, OnceLock};
+use std::{
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
     AnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -324,10 +327,11 @@ fn request(main: MainThreadMarker, starts: Option<&str>, action: Retained<CXActi
                     "the system refused a change of a call"
                 );
                 if let Some(id) = &starts {
-                    let goes_on = calls(|calls| {
-                        calls.refused(id);
-                        calls.shown(id).is_some()
-                    });
+                    let (hold, goes_on) =
+                        calls(|calls| (calls.refused(id), calls.shown(id).is_some()));
+                    if let Some(hold) = hold {
+                        tell(id, hold);
+                    }
                     // Nobody activates the session for it then, unless it was
                     // hung up before the system answered.
                     if goes_on {
@@ -389,6 +393,22 @@ fn with_kit(main: MainThreadMarker, act: impl FnOnce(&Kit)) {
     });
 }
 
+/// The system ended the call `number` before it said whether it takes it. If it
+/// never says so, the call is over all the same, and nobody left with an open
+/// microphone.
+fn wait_for_an_answer(number: String) {
+    tracing::info!("the system ended a call it has not taken yet");
+    let Ok(then) = DispatchTime::try_from(Duration::from_secs(5)) else {
+        return;
+    };
+    let _ = DispatchQueue::main().after(then, move || {
+        if let Some((id, ended)) = calls(|calls| calls.unanswered(&number)) {
+            tracing::warn!("the system never said whether it takes a call");
+            tell(&id, ended);
+        }
+    });
+}
+
 /// The system wants something done with one of its calls.
 fn asked(action: &CXCallAction, what: Asked) {
     // SAFETY: a property of the action CallKit hands over.
@@ -397,6 +417,9 @@ fn asked(action: &CXCallAction, what: Asked) {
         let id = calls.id(&number)?;
         calls.asked(&id, what).map(|what| (id, what))
     });
+    if what == Asked::End && calls(|calls| calls.ended_early(&number)) {
+        wait_for_an_answer(number);
+    }
     if let Some((id, what)) = told {
         tell(&id, what);
         if what == Asked::Hold(false)
@@ -423,7 +446,11 @@ define_class!(
     unsafe impl CXProviderDelegate for Delegate {
         #[unsafe(method(providerDidReset:))]
         fn reset(&self, _provider: &CXProvider) {
-            for (id, what) in calls(Calls::reset) {
+            let over = calls(Calls::reset);
+            calls(|calls| calls.all_ended_early())
+                .into_iter()
+                .for_each(wait_for_an_answer);
+            for (id, what) in over {
                 tell(&id, what);
             }
         }

@@ -211,13 +211,40 @@ impl Calls {
     }
 
     /// The system does not take a call of the page: that goes on without it,
-    /// also where the system has ended it already.
-    pub fn refused(&mut self, id: &str) {
-        if let Some(call) = self.0.get_mut(id) {
-            call.asked_to_start = false;
-            call.refused = true;
-            call.held = false;
+    /// also where the system has ended it already. Gives the end of a hold that
+    /// the page was told of.
+    pub fn refused(&mut self, id: &str) -> Option<Asked> {
+        let call = self.0.get_mut(id)?;
+        call.asked_to_start = false;
+        call.refused = true;
+        std::mem::take(&mut call.held).then_some(Asked::Hold(false))
+    }
+
+    /// Whether the system has ended the call, by its number there, and not yet
+    /// said whether it takes it.
+    pub fn ended_early(&self, number: &str) -> bool {
+        self.0
+            .values()
+            .any(|call| call.number == number && call.asked_to_start && call.ended_early)
+    }
+
+    /// The numbers of all such calls.
+    pub fn all_ended_early(&self) -> Vec<String> {
+        self.0
+            .values()
+            .map(|call| call.number.clone())
+            .filter(|number| self.ended_early(number))
+            .collect()
+    }
+
+    /// The system never said whether it takes the call it ended: then the end
+    /// counts.
+    pub fn unanswered(&mut self, number: &str) -> Option<(String, Asked)> {
+        if !self.ended_early(number) {
+            return None;
         }
+        let id = self.id(number)?;
+        self.taken(&id).map(|ended| (id, ended))
     }
 
     /// The user goes on with a held call from the page.
@@ -454,7 +481,8 @@ mod tests {
         calls.show("a", "1", shown(false, false));
         assert_eq!(calls.asked("a", Asked::End), None, "it may be refused");
         assert_eq!(calls.reset(), []);
-        calls.refused("a");
+        assert_eq!(calls.refused("a"), None);
+        assert_eq!(calls.unanswered("1"), None, "it was refused");
         assert_eq!(calls.show("a", "2", shown(false, true)), [], "the same one");
         assert!(calls.any_shown());
 
@@ -462,6 +490,27 @@ mod tests {
         calls.show("b", "3", shown(false, false));
         assert_eq!(calls.over("b").as_deref(), Some("3"));
         assert_eq!(calls.taken("b"), None);
+    }
+
+    #[test]
+    fn a_call_ended_and_never_answered_for_is_over() {
+        let mut calls = Calls::default();
+        calls.show("a", "1", shown(false, false));
+        assert_eq!(calls.unanswered("1"), None, "it was not ended");
+        calls.asked("a", Asked::End);
+        assert_eq!(calls.all_ended_early(), ["1"]);
+        assert_eq!(calls.unanswered("1"), Some(("a".to_owned(), Asked::End)));
+        assert!(!calls.any_shown());
+        assert_eq!(calls.taken("a"), None, "an answer after all");
+    }
+
+    #[test]
+    fn a_refused_call_is_not_held() {
+        let mut calls = Calls::default();
+        calls.show("a", "1", shown(false, false));
+        assert_eq!(calls.asked("a", Asked::Hold(true)), Some(Asked::Hold(true)));
+        assert_eq!(calls.refused("a"), Some(Asked::Hold(false)));
+        assert_eq!(calls.refused("a"), None);
     }
 
     #[test]
