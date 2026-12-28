@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { mediaServer, mxc, picture } from './support/mediaFiles.mjs';
-import { fingerOn, inChromium } from './support/touch.mjs';
+import { fingerOn, inChromium, touchesIn } from './support/touch.mjs';
 
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -772,6 +772,47 @@ await mainViewSuite((check) => {
       } else assert.deepEqual(await view.beside(), before, 'just lifted');
       const after = ['Member — 1', 'Cleo Marsh', 'Offline — 2', 'Bram Tenfold', 'Dov Ashby'];
       await reads(view, [...top, ...after], 'once it is let go');
+    }
+  );
+
+  check(
+    'a finger whose end the browser never reported holds the list until the next touch',
+    { at, screen: { hasTouch: true } },
+    async (view) => {
+      const { page } = view;
+      const there = { [ROBIN]: 'online', [ADA]: 'online', [CLEO]: 'online', [DOV]: 'offline' };
+      const top = ['5 Members', 'Joined', 'A to Z', ...STAFF];
+      await reads(view, [...top, ...REST]);
+      await view.world('setPresence', { ...there, [BRAM]: 'online' });
+      const offline = ['Offline — 1', 'Dov Ashby'];
+      const before = [...top, 'Member — 2', 'Bram Tenfold', 'Cleo Marsh', ...offline];
+      await reads(view, before);
+      await touchesIn(page);
+      // One finger alone, which comes down on `target`.
+      const comesDown = (target, id) =>
+        target.evaluate((element, finger) => {
+          const { x, y } = element.getBoundingClientRect();
+          const touches = window.touchList([
+            window.makeTouch({ target: element, x: x + 4, y: y + 4, id: finger }),
+          ]);
+          element.dispatchEvent(
+            new TouchEvent('touchstart', {
+              bubbles: true,
+              composed: true,
+              touches,
+              targetTouches: touches,
+              changedTouches: touches,
+            })
+          );
+        }, id);
+      await comesDown(row(view, 'Cleo Marsh'), 1);
+      await view.world('setPresence', { ...there, [BRAM]: 'offline' });
+      await eventually(() => row(view, 'Bram Tenfold').getAttribute('aria-description'), 'Offline');
+      await page.waitForTimeout(1200);
+      assert.deepEqual(await view.beside(), before, 'as if it were still down');
+      await comesDown(page.locator('body'), 2);
+      const after = ['Member — 1', 'Cleo Marsh', 'Offline — 2', 'Bram Tenfold', 'Dov Ashby'];
+      await reads(view, [...top, ...after], 'after the next touch');
     }
   );
 
