@@ -369,6 +369,25 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   await nothingLeft();
   console.log('slow start: the only one, with its intent');
 
+  // Its process never says a word, and Android gives the start up after ten
+  // seconds. By then it may have closed the window behind its own for the
+  // start: the launcher shows then, as for any app, but nothing blank.
+  if (dropped) {
+    await meetStart(over, 'STOP', { after: 'sleep 12; kill -CONT $last' });
+    await until(
+      'the app or the launcher after the start was given up',
+      () => here() || !inFront().startsWith(`${pkg}/`),
+      30_000
+    );
+    const again = here();
+    if (!again) shell(`am start -n ${pkg}/.MainActivity`);
+    await until('the app', here, 30_000);
+    await sessionsIntact(await attach(), users);
+    assert.equal(activities().length, 1, 'more than one activity');
+    await nothingLeft();
+    console.log(`start given up by Android: ${again ? 'made again' : 'the launcher'}`);
+  }
+
   // Lost, and the person has gone Home: the app does not come after them.
   await meetStart(over, 'KILL', {
     after:
