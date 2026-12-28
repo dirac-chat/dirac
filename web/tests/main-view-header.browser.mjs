@@ -64,6 +64,35 @@ await mainViewSuite((check) => {
     await eventually(text, 'Berths first', 'the focus');
   });
 
+  check(
+    'a topic taken away while it is read leaves the focus in the header',
+    { at },
+    async (view) => {
+      const { page, over } = view;
+      const line = view.button('Repairs before the summer season');
+      for (const byKey of [true, false]) {
+        await line.waitFor();
+        if (byKey) {
+          await line.focus();
+          await page.keyboard.press('Enter');
+        } else await line.click();
+        await over.getByRole('dialog').waitFor();
+        await view.world('change', HARBOR, { topic: undefined });
+        await over.getByRole('dialog').waitFor({ state: 'detached' });
+        const more = view.button('More options').first();
+        await eventually(
+          () => more.evaluate((one) => one === document.activeElement),
+          true,
+          'focus'
+        );
+        // Given again, it is a line in the header and no dialog.
+        await view.world('change', HARBOR, { topic: 'Repairs before the summer season' });
+        await line.waitFor();
+        assert.equal(await over.getByRole('dialog').count(), 0);
+      }
+    }
+  );
+
   for (const theme of ['light', 'dark']) {
     check(
       `the header has room for its buttons at every width (${theme})`,
@@ -283,6 +312,39 @@ await mainViewSuite((check) => {
     await over.getByRole('button', { name: 'Leave Room' }).waitFor({ state: 'detached' });
     assert.deepEqual(await view.asked('room.markRead'), [], 'the room is not read for it');
     await eventually(() => more.evaluate((one) => one === document.activeElement), true);
+  });
+
+  check('the menu worked with the mouse takes nothing from who writes', { at }, async (view) => {
+    const { page, over, composer } = view;
+    await view.message(PIER).waitFor();
+    const more = view.button('More options').first();
+    const leave = over.getByRole('button', { name: 'Leave Room' });
+    await composer.click();
+    let written = '';
+    for (const { word, leaves } of [
+      { word: 'one', leaves: () => view.choose('Copy Link') },
+      {
+        word: 'two',
+        leaves: async () => {
+          // It is there to choose while there is something unread.
+          await view.world('unread', HARBOR, { messages: 1 });
+          await view.choose('Mark as Read');
+        },
+      },
+      { word: 'three', leaves: () => page.mouse.click(700, 400) },
+    ]) {
+      await more.click();
+      await leave.waitFor();
+      await leaves();
+      await leave.waitFor({ state: 'detached' });
+      await page.mouse.move(700, 400);
+      // Whatever would take the focus, or open a hint, has had the time to.
+      await page.waitForTimeout(400);
+      assert.equal(await page.getByText('More Options', { exact: true }).count(), 0, 'no hint');
+      await page.keyboard.type(word);
+      written += word;
+      await eventually(() => composer.innerText(), written, 'what is typed is not lost');
+    }
   });
 
   check('names and topics written from the right run their own way', { at }, async (view) => {

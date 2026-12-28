@@ -311,6 +311,7 @@ export class World {
 
   /** Brings each open list of who is there up to date. */
   private readonly presences: (() => void)[] = [];
+  private readonly namedPresence: { users: string[]; fixture: KeyedFixture<'presence'> }[] = [];
 
   /** By room: whom its messages are held for, as their identity was replaced. */
   private readonly replaced = new Map<string, string[]>();
@@ -758,6 +759,7 @@ export class World {
       };
       const fixture = new KeyedFixture<'presence'>(backend, 'userId', read());
       this.presences.push(() => fixture.reset(read()));
+      if (users) this.namedPresence.push({ users, fixture });
       return fixture;
     });
     backend.onStream('readers', ({ roomId, eventId }) => {
@@ -2226,6 +2228,11 @@ export class World {
   }
 
   /** What the homeserver says of who is there, for each user given. */
+  /** Whom the app asks about by name now, beside a room as a whole. */
+  presenceAsked(): string[] {
+    return this.namedPresence.flatMap(({ users, fixture }) => (fixture.open > 0 ? users : []));
+  }
+
   setPresence(states: Record<string, PresenceState>, statuses: Record<string, string> = {}) {
     this.presence = Object.entries(states).map(([userId, presence]) => ({
       userId,
@@ -2595,6 +2602,7 @@ export type WorldControl = Pick<
   | 'setRoomListLoaded'
   | 'setDropped'
   | 'fail'
+  | 'presenceAsked'
   | 'setPresence'
   | 'setAccountData'
   | 'setSpaces'
@@ -2692,6 +2700,7 @@ export const controlOf = (world: World): WorldControl => ({
   setDropped: world.setDropped.bind(world),
   setRoomListLoaded: world.setRoomListLoaded.bind(world),
   fail: world.fail.bind(world),
+  presenceAsked: world.presenceAsked.bind(world),
   setPresence: world.setPresence.bind(world),
   setAccountData: world.setAccountData.bind(world),
   setSpaces: world.setSpaces.bind(world),
