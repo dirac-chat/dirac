@@ -149,7 +149,11 @@ await mainViewSuite((check) => {
       const asked = async () => (await summariesAsked(view)).length;
       await eventually(asked, 4, 'the first tries');
       await view.world('allow', 'raw.request');
-      await returns(view);
+      // Not while the last of them is still on its way.
+      await eventually(async () => {
+        await returns(view);
+        return asked();
+      }, 5);
       await card(view).getByRole('heading', { name: 'Pond Watchers' }).waitFor();
       await card(view).getByText(TOPIC).waitFor();
       await returns(view);
