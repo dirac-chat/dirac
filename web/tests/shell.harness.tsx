@@ -42,8 +42,9 @@ if (new URLSearchParams(window.location.search).has('signedOut')) {
 /**
  * How the app finds the browser at its start: `mine` lets it start. Of the
  * file it is set up by: it cannot be had (`noConfig`), does not come yet
- * (`lateConfig`), or a page comes in its place (`pageForConfig`). With
- * `silent` the backend does not answer yet.
+ * (`lateConfig`), or a page comes in its place (`pageForConfig`), the host's
+ * own error (`errorForConfig`), or nothing the app can use (`emptyConfig`).
+ * With `silent` the backend does not answer yet.
  */
 type Start =
   | 'mine'
@@ -52,6 +53,8 @@ type Start =
   | 'noConfig'
   | 'lateConfig'
   | 'pageForConfig'
+  | 'errorForConfig'
+  | 'emptyConfig'
   | 'silent';
 const query = new URLSearchParams(window.location.search);
 let start = (query.get('start') ?? 'mine') as Start;
@@ -231,5 +234,7 @@ window.fetch = async (input, init) => {
       headers: { 'Content-Type': 'text/html' },
     });
   }
+  if (start === 'errorForConfig') return Response.json({ error: 'busy' }, { status: 503 });
+  if (start === 'emptyConfig') return Response.json(null);
   return fetch(input, init);
 };

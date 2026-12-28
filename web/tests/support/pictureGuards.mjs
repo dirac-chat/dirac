@@ -131,7 +131,7 @@ export const PICTURE_PLACES = {
   'src/app/utils/media/readBanner.ts': [1, 'behind watchBanner'],
   'src/app/utils/media/browserDownload.ts': [1, 'a file that was saved'],
   'src/app/utils/desktop.ts': [1, 'a data address, turned into bytes'],
-  'src/app/components/ClientConfigLoader.tsx': [1, 'no picture: the configuration'],
+  'src/app/utils/clientConfigFile.ts': [1, 'no picture: the configuration'],
   'src/app/components/url-preview/twitterUrl.ts': [1, 'no picture: what a link preview says'],
   'src/app/hooks/mentionScan.ts': [4, 'no picture: a function of its own, for messages'],
   'src/app/host/ways.ts': [1, 'no picture: a command to the app'],
