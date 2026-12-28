@@ -312,7 +312,9 @@ export class SignInWorld {
       throw matrixError('M_USER_DEACTIVATED', 403, 'This account has been deactivated');
     }
     const blank = pending === undefined ? undefined : this.accounts.get(pending);
-    if (blank?.phase !== 'pending') throw backendError('bad_request', 'No blank login');
+    // Removed meanwhile: what the homeserver made is signed out again.
+    if (!blank) throw backendError('cancelled', 'The account is being removed');
+    if (blank.phase !== 'pending') throw backendError('bad_request', 'No blank login');
     const { userId } = person;
     const here = this.accounts.get(userId);
     const resume = this.resumes.get(blank.account);
@@ -337,6 +339,12 @@ export class SignInWorld {
     if (waits) waits.promise.then(started);
     else started();
     return { account: userId, deviceId: summary.deviceId!, switched: false, sessionLeft: false };
+  }
+
+  /** The answer to a sign-in, whose account may be listed before it is there. */
+  private async answered(signedIn: LoggedIn): Promise<LoggedIn> {
+    await this.held.get('answered')?.promise;
+    return signedIn;
   }
 
   private async questions({ server, flows, params, request, password }: Questions) {
@@ -473,12 +481,16 @@ export class SignInWorld {
         account
       )
     );
-    this.on('auth.loginToken', ({ token }, account) => {
+    this.on('auth.loginToken', async ({ token }, account) => {
       const unreached = UNREACHED[token];
       if (unreached) throw backendError(unreached, '');
-      return this.signIn(
-        this.people.find(({ userId }) => userId === `@${token.slice(TOKEN_OF.length)}:example.org`),
-        account
+      return this.answered(
+        this.signIn(
+          this.people.find(
+            ({ userId }) => userId === `@${token.slice(TOKEN_OF.length)}:example.org`
+          ),
+          account
+        )
       );
     });
     this.on('auth.ssoUrl', ({ server, redirectUrl, idpId, action }) => {
@@ -488,12 +500,19 @@ export class SignInWorld {
       return { url: url.toString() };
     });
     this.on('auth.loginSso', (_, account) => this.signIn(this.other, account));
-    this.on('auth.loginQr', (_, account) => this.signIn(this.other, account));
+    const left = new Set<string>();
+    this.on('auth.loginQr', ({ attempt }, account) => {
+      if (left.has(attempt)) throw backendError('cancelled', 'The sign-in was canceled');
+      return this.answered(this.signIn(this.other, account));
+    });
     backend.onStream('auth.qr', (_, account) => {
       if (account === undefined) return undefined;
       return backend.value('auth.qr', {}, null, account);
     });
-    this.on('auth.qrCancel', () => null);
+    this.on('auth.qrCancel', ({ attempt }) => {
+      left.add(attempt);
+      return null;
+    });
     this.on('auth.qrCheckCode', () => null);
     this.on('auth.registerFlows', ({ server }): RegisterFlows => {
       const offered = this.serverOf(server);

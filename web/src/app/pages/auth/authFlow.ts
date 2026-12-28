@@ -58,6 +58,11 @@ export type AuthFlow = {
    * pages, which open the app.
    */
   openAccount?: (signedIn: SignedIn) => void;
+  /**
+   * Gives up what signed in, in Add Account, and has its pages sign in on a
+   * pending account anew. Unset on the sign-in pages.
+   */
+  startOver?: () => void;
 };
 
 /** An address of the app, from a path of its router. */

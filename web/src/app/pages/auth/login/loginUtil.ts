@@ -279,13 +279,16 @@ export const loginWithToken = async (
 /**
  * Signs in with a QR code, shown here or `scanned` from the device that is
  * signed in. `onSlot` is told the pending account it runs on, whose
- * `auth.qr` stream says what there is to do.
+ * `auth.qr` stream says what there is to do. One that goes through although
+ * its window was closed meanwhile (`wanted`) is handed to `giveUp`.
  */
 export const loginWithQr = async (
   backend: AppBackend,
   account: string,
   params: LoginQrParams,
-  onSlot: (slot: string) => void
+  onSlot: (slot: string) => void,
+  wanted: () => boolean,
+  giveUp: (slot: string) => void
 ): Promise<LoggedIn> => {
   try {
     const target = await slotToSendOn(backend, account, params.server);
@@ -296,6 +299,11 @@ export const loginWithQr = async (
       () => backend.client.request('auth.loginQr', params, target),
       signedInBy
     );
+    if (!wanted()) {
+      // One that switched made nothing.
+      if (!result.switched) giveUp(target);
+      throw new CanceledSignIn();
+    }
     return loggedIn(result);
   } catch (error) {
     throw toLoginFailure(error);

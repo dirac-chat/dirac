@@ -21,10 +21,11 @@ export type QrAttempt = {
 /**
  * Runs one sign-in at a time, each under a name of its own, so that what is
  * said or asked about one never touches the next. The view going away ends
- * the one under way.
+ * the one under way. `run` hears from its last argument whether its sign-in is
+ * still the one under way.
  */
 export const useQrAttempt = (
-  run: (attempt: string, scanned: number[] | undefined) => Promise<void>,
+  run: (attempt: string, scanned: number[] | undefined, wanted: () => boolean) => Promise<void>,
   cancel: (attempt: string) => void
 ): QrAttempt => {
   const [attempt, setAttempt] = useState<string>();
@@ -49,20 +50,22 @@ export const useQrAttempt = (
       const name = crypto.randomUUID();
       running.current = name;
       setAttempt(name);
-      latest.current.run(name, scanned).then(
-        () => {
-          if (running.current === name) running.current = undefined;
-        },
-        (reason: unknown) => {
-          if (running.current !== name) return;
-          running.current = undefined;
-          window.clearTimeout(telling.current);
-          telling.current = window.setTimeout(
-            () => setError(reason instanceof Error ? reason.message : 'Something went wrong.'),
-            REASON_WITHIN
-          );
-        }
-      );
+      latest.current
+        .run(name, scanned, () => running.current === name)
+        .then(
+          () => {
+            if (running.current === name) running.current = undefined;
+          },
+          (reason: unknown) => {
+            if (running.current !== name) return;
+            running.current = undefined;
+            window.clearTimeout(telling.current);
+            telling.current = window.setTimeout(
+              () => setError(reason instanceof Error ? reason.message : 'Something went wrong.'),
+              REASON_WITHIN
+            );
+          }
+        );
     },
     [stop]
   );
