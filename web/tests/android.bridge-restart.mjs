@@ -160,7 +160,7 @@ for (const name of names) {
 log('rooms made:', names.join(', '));
 
 shell(`pm clear ${pkg}`);
-shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS || true`);
 const start = async (fresh) => {
   if (!fresh) {
     shell(`am force-stop ${pkg}`);
@@ -213,12 +213,13 @@ const results = {};
 
 const board = () => page.getByTestId('upload-board');
 const MANY = 20_000_000;
-/** Where the app may read what is put there for it. */
-const PICKS = `/sdcard/Android/data/${pkg}/files/picks`;
+/** Where the app may read what is put there for it, on every Android. */
+const PICKS = '/data/local/tmp/dirac-picks';
 /** Attaches files on the phone's disk, as its file picker hands them to the page. */
 const pick = async (files) => {
   shell(`mkdir -p ${PICKS}`);
   for (const [name, bytes] of files) await phone.push(bytes, `${PICKS}/${name}`);
+  shell(`chmod -R a+rX ${PICKS}`);
   const cdp = await page.context().newCDPSession(page);
   const { result } = await cdp.send('Runtime.evaluate', {
     expression: `window.picker = Object.assign(document.createElement('input'), { type: 'file', multiple: true })`,
