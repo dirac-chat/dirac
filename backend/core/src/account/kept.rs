@@ -379,7 +379,7 @@ enum There {
 enum Shown {
     Read(KeptRead, Option<ReadHere>),
     /// None where the room is not known yet, as after its cache was cleared.
-    Clear(OwnedRoomId, Option<(Option<MarkHere>, Option<MarkToClear>)>),
+    Clear(OwnedRoomId, Option<(MarkHere, Option<MarkToClear>)>),
     Pin(KeptPin, Wish),
 }
 
@@ -564,7 +564,7 @@ impl Active {
                 }
                 Act::Clear(room_id) => {
                     let shown = self.client.get_room(&room_id).map(|room| {
-                        let mark = self.book.mark_here(&room, false);
+                        let mark = self.book.cleared_before(&room);
                         (mark, self.book.mark_to_clear(&room))
                     });
                     Shown::Clear(room_id, shown)
@@ -736,13 +736,17 @@ impl Active {
             }
             Shown::Clear(room_id, shown) => {
                 let room = self.joined(&room_id);
-                let (mark, clear) = shown.unwrap_or_else(|| {
-                    let clear = room.as_ref().map(|room| self.book.mark_to_clear(room));
-                    (None, clear.flatten())
-                });
+                let (mark, clear) = match shown {
+                    Some((mark, clear)) => (Some(mark), clear),
+                    None => {
+                        let clear = room.as_ref().map(|room| self.book.mark_to_clear(room));
+                        (None, clear.flatten())
+                    }
+                };
                 let cleared = match (room, &clear) {
-                    // One another device cleared meanwhile needs nothing.
-                    (Some(room), Some(clear)) if room.is_marked_unread() => {
+                    // One another device cleared meanwhile needs nothing. One
+                    // that never came here may be there still.
+                    (Some(room), Some(clear)) if self.book.may_be_marked(&room) => {
                         clear_unread_mark(&room, writes, || clear.stands()).await
                     }
                     _ => Ok(()),
