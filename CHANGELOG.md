@@ -4,6 +4,16 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- If you set the text size above 100% in Appearance, Dirac now shows fewer columns when needed to make room for messages.
+- Menus now fit even in a small window or with large text. You can scroll to reach every option.
+- When you make the window narrower, menus and the emoji board stay open. The emoji search keeps what you typed.
+- In Settings, you can keep typing in the same field after narrowing the window.
+- When confirming your identity, you can now press Escape to cancel at any step. On a phone, if you’ve typed in a field, the first press leaves the field and the second cancels.
+- Screen readers now announce why Dirac couldn’t log you out.
+- A row of link previews under a message no longer jumps to the end when a picture loads. The first preview no longer flickers when a second one appears.
+
 ## [v2.0.0-alpha.32] - 2026-12-28
 
 ### Fixes
