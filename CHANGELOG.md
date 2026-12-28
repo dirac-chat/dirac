@@ -9,6 +9,16 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, Dirac could occasionally open to a blank screen, for example after you changed the system font size. It now recovers on its own.
 - In Safari and the Mac and Linux apps, pressing Back right after opening a notification for another account now takes you back to your previous room even if the message fails to load.
 - In Safari on a Mac and in the Mac and Linux apps, clicking an account's initial now works even if its picture appears mid-click.
+- Browser notifications no longer linger after you read several mentions in a thread or open a message just as its notification appears.
+- On Android 12 and 12L, the startup screen now uses the light or dark theme you chose in Dirac even if your phone uses a different theme. If you chose yours before this update, the fix takes effect the second time you open Dirac.
+
+### Member lists and room headers
+
+- Member search now ranks exact last names ahead of partial matches within each role. Searching for "Marsh" puts "Cleo Marsh" ahead of "Marshall".
+- When the member list is beside the room, hover over the abbreviated member count to see the exact number.
+- On tablets and in windows of similar width, the last row in the member list is no longer cut off.
+- Screen readers can now announce each member’s position in the list, such as "3 of 120".
+- Room names in Arabic and Hebrew now read from right to left at the top of the call chat.
 
 ## [v2.0.0-alpha.30] - 2026-12-27
 

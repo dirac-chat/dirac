@@ -15,7 +15,7 @@ use matrix_sdk::{
 };
 use serde_json::{Value, json};
 
-use super::{Book, Counting, Driver, Hold, ReadHere, Scope, drive};
+use super::{Book, Counting, Driver, Hold, Links, ReadHere, Scope, drive};
 use crate::account::{
     unread::{self, Counts, Rules, Threads, Unknown},
     walks::Walk,
@@ -4570,6 +4570,42 @@ async fn a_notification_is_placed_against_the_receipts_by_the_order_of_events() 
     lab.sync(vec![mine], (0, 0)).await;
     assert!(super::notification_was_read(&room, &timeline_event(behind), None).await);
     assert!(super::notification_was_read(&room, &timeline_event(ahead), None).await);
+}
+
+/// A banner is for no message read here, from the moment it is read: the
+/// receipt comes back later, and the count, which drops at once, does not
+/// change then. A read of one thread leaves the others and the room alone,
+/// and one the homeserver refuses is taken back.
+#[tokio::test]
+async fn a_banner_goes_with_a_read_made_here_before_its_receipt_is_back() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    let asked = lab.reply("$asked", "$root");
+    let again = lab.reply("$again", "$root");
+    let late = lab.reply("$late", "$root");
+    let main = lab.message("$main");
+    let all = [&asked, &again, &late, &main].map(|event| timeline_event(event.clone()));
+    lab.sync(vec![root, asked, again, late, main], (0, 0)).await;
+    lab.count().await;
+    let room = lab.room();
+    let read = async |lab: &Lab| {
+        let mut read = Vec::new();
+        for event in &all {
+            let links = Links::of_event(event);
+            let id = event.event_id().unwrap();
+            read.push(lab.book.banner_was_read(&room, id, Some(&links), 0).await);
+        }
+        read
+    };
+    assert_eq!(read(&lab).await, [false; 4]);
+    let here = lab.read_here(Scope::Thread(event("$root")), "$again").await;
+    assert_eq!(read(&lab).await, [true, true, false, false]);
+    drop(here);
+    assert_eq!(read(&lab).await, [false; 4], "taken back");
+    let here = lab.read_here(Scope::Main, "$main").await;
+    assert_eq!(read(&lab).await, [false, false, false, true]);
+    here.taken();
+    assert_eq!(read(&lab).await, [false, false, false, true]);
 }
 
 /// A pushed event the device does not hold is placed by the homeserver's

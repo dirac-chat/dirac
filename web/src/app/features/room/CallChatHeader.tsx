@@ -1,58 +1,59 @@
 import React from 'react';
-import { Box, Icon, IconButton, Icons, Text, Tooltip, TooltipProvider } from 'folds';
+import { Icon, IconButton, Icons, Text, Tooltip, TooltipProvider } from 'folds';
+import classNames from 'classnames';
 import { useSetAtom } from 'jotai';
-import { RoomSummary } from '../../../backend/protocol.gen';
+import type { RoomSummary } from '../../../backend/protocol.gen';
 import { PageHeader } from '../../components/page';
 import { callChatAtom } from '../../state/callEmbed';
-import { HeaderOverThread } from '../room/ThreadRootHeader.css';
+import { OwnDirection } from '../../styles/Text.css';
+import { roomTitle } from './room-header/RoomNames';
+import { HeaderOverThread } from './ThreadRootHeader.css';
+import * as css from './RoomViewHeader.css';
 
-export function CallChatHeader({
-  room,
-}: {
+type CallChatHeaderProps = {
+  /** Named where the chat covers the call. */
   room?: Pick<RoomSummary, 'roomId' | 'name' | 'canonicalAlias'>;
-}) {
-  const setChat = useSetAtom(callChatAtom);
+};
+
+/** Above the chat of a call, whose room has its own header above the call. */
+export function CallChatHeader({ room }: CallChatHeaderProps) {
+  const setChatOpen = useSetAtom(callChatAtom);
   return (
     <PageHeader className={HeaderOverThread}>
-      <Box grow="Yes" alignItems="Center" gap="200">
-        <Box grow="Yes">
-          <Text
-            size="H5"
-            truncate
-            aria-live={room ? 'polite' : undefined}
-            aria-atomic={room ? true : undefined}
-          >
-            {room ? (
-              <span key={room.roomId}>{room.name || room.canonicalAlias || room.roomId}</span>
-            ) : (
-              'Chat'
-            )}
-          </Text>
-        </Box>
-        <Box shrink="No" alignItems="Center">
-          <TooltipProvider
-            position="Bottom"
-            align="End"
-            offset={4}
-            tooltip={
-              <Tooltip>
-                <Text>Close</Text>
-              </Tooltip>
-            }
-          >
-            {(triggerRef) => (
-              <IconButton
-                ref={triggerRef}
-                variant="Surface"
-                onClick={() => setChat(false)}
-                aria-label="Close chat"
-              >
-                <Icon src={Icons.Cross} />
-              </IconButton>
-            )}
-          </TooltipProvider>
-        </Box>
-      </Box>
+      <div className={css.Apart}>
+        <Text
+          size="H5"
+          dir={room ? 'auto' : undefined}
+          className={classNames(css.Names, room && OwnDirection)}
+          aria-live="polite"
+          aria-atomic
+          truncate
+        >
+          {room ? roomTitle(room) : 'Chat'}
+        </Text>
+        <TooltipProvider
+          position="Bottom"
+          align="End"
+          offset={4}
+          tooltip={
+            <Tooltip>
+              <Text>Close</Text>
+            </Tooltip>
+          }
+        >
+          {(hinted) => (
+            <IconButton
+              ref={hinted}
+              type="button"
+              variant="Surface"
+              aria-label="Close chat"
+              onClick={() => setChatOpen(false)}
+            >
+              <Icon src={Icons.Cross} />
+            </IconButton>
+          )}
+        </TooltipProvider>
+      </div>
     </PageHeader>
   );
 }

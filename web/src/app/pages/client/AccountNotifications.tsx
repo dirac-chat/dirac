@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import AppIcon from '../../../../public/res/android/android-chrome-192x192.png';
-import type { AccountSummary, Notification, RoomSummary } from '../../../backend/protocol.gen';
+import type {
+  AccountSummary,
+  Notification,
+  ReadElsewhere,
+  RoomSummary,
+} from '../../../backend/protocol.gen';
 import {
   AccountProvider,
   useAccount,
@@ -105,8 +110,15 @@ const announce = (
 /** How long a stream that ended waits before it is opened again. */
 const REOPEN_MS = 5_000;
 
-/** Hears every notification the backend sends for the account: none is skipped. */
-const useEveryNotification = (hear: (notification: Notification) => void) => {
+/** What each value of a stream is that carries news, not a state. */
+type News = { notifications: Notification; readElsewhere: ReadElsewhere };
+
+/**
+ * Hears every value the backend sends on a stream of news for the account:
+ * read as a state, all but the last of those that come between two renders
+ * would be lost.
+ */
+const useEveryNews = <S extends keyof News>(stream: S, hear: (news: News[S]) => void) => {
   const backend = useBackend();
   const account = useAccount();
   const signIn = useSignIn();
@@ -115,12 +127,12 @@ const useEveryNotification = (hear: (notification: Notification) => void) => {
     let close: () => void = () => undefined;
     const open = () => {
       close = backend.subscribe(
-        'notifications',
+        stream,
         {},
         account,
         {
-          snapshot: (notification) => {
-            if (notification) hear(notification);
+          snapshot: (news) => {
+            if (news) hear(news as News[S]);
           },
           diff: () => undefined,
           end: () => {
@@ -135,7 +147,7 @@ const useEveryNotification = (hear: (notification: Notification) => void) => {
       clearTimeout(timer);
       close();
     };
-  }, [backend, account, signIn, hear]);
+  }, [backend, account, signIn, stream, hear]);
 };
 
 type NoticesProps = {
@@ -229,12 +241,8 @@ function MessageNotices({ summary, open }: NoticesProps) {
     };
   }, [notices, replica, account, app]);
 
-  useEveryNotification(notices.hear);
-
-  const elsewhere = useStreamValue('readElsewhere', {}, account);
-  useEffect(() => {
-    if (elsewhere) notices.readElsewhere(elsewhere);
-  }, [elsewhere, notices]);
+  useEveryNews('notifications', notices.hear);
+  useEveryNews('readElsewhere', notices.readElsewhere);
 
   useEffect(() => notices.settingsChanged(), [show, content, notices]);
   return null;

@@ -1,1 +1,1 @@
-export * from './RoomTopicViewer';
+export { RoomTopicViewer } from './RoomTopicViewer';
