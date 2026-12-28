@@ -25,6 +25,7 @@ import type {} from './near-viewport.harness';
 import type {} from './own-pack.harness';
 import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';
+import type {} from './preview-strip.harness';
 import type {} from './quick-switcher.harness';
 import type {} from './received-pictures.harness';
 import type {} from './page-parts.harness';

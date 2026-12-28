@@ -48,6 +48,7 @@ import { useKeyDown } from '../../hooks/useKeyDown';
 import { useListFocusIndex } from '../../hooks/useListFocusIndex';
 import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { atomsOwnerKey, boundAtomsOwnerAtom } from '../../state/hooks/useBindAtoms';
@@ -532,9 +533,9 @@ type SearchProps = SearchContentProps & {
 /** The room search over the page: a dialog, on a phone the whole window. */
 export function Search({ maxHeight = 400, history = true, ...content }: SearchProps) {
   const { requestClose } = content;
-  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const asPage = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile);
   useModalHistoryClose('search', requestClose, history);
-  if (phone) {
+  if (asPage) {
     return (
       <FullScreenView
         title="Find Rooms"
@@ -542,6 +543,7 @@ export function Search({ maxHeight = 400, history = true, ...content }: SearchPr
         requestClose={requestClose}
         manageHistory={false}
         escapeCloses={closesOnEscape}
+        boxed="400"
       >
         <SearchContent {...content} />
       </FullScreenView>

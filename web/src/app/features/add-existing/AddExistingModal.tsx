@@ -31,6 +31,7 @@ import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
 import { useRooms } from '../../hooks/useRooms';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { byName, roomAvatarMxc, chatPerson } from '../../state/rooms';
@@ -308,7 +309,7 @@ function Offers({ parentId, space = false, requestClose }: AddExistingProps) {
 export function AddExistingModal(props: AddExistingProps) {
   const { requestClose } = props;
   const titleId = useId();
-  const page = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
+  const page = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet());
   const content = (
     <>
       <Header className={css.Head} variant="Surface" size="500">

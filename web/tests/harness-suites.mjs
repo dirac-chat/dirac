@@ -88,6 +88,7 @@ const SUITES = {
   'main-view-mentions': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-pins': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'frame-width': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'notification-tap': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-replaced': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -149,6 +150,7 @@ const SUITES = {
     development: true,
   },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
+  'preview-strip': { prefix: 'PREVIEW_STRIP', html: ['tests/preview-strip.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
   'settings-navigation': {
     prefix: 'SETTINGS_NAV',

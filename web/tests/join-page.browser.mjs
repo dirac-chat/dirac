@@ -394,7 +394,6 @@ await mainViewSuite((check) => {
       const { page } = view;
       await ask(view);
       const box = page.getByRole('dialog', { name: 'Join with Address' });
-      // None while the box is exchanged for the page.
       const widths = () =>
         box.evaluateAll((all) => all.map((one) => one.getBoundingClientRect().width));
       await eventually(widths, [380]);
@@ -405,9 +404,9 @@ await mainViewSuite((check) => {
       await box.waitFor({ state: 'detached' });
       await ask(view);
       await field(view).fill(POND);
-      // Beside another app it has a phone's width.
+      // Beside another app the window has a phone's width: the box stays one.
       await page.setViewportSize({ width: 500, height: 768 });
-      await eventually(widths, [500]);
+      await eventually(widths, [380]);
       assert.equal(await field(view).inputValue(), POND);
       await page.setViewportSize(tablet.viewport);
       await eventually(widths, [380]);

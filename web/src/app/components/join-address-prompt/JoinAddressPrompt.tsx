@@ -1,4 +1,4 @@
-import React, { ChangeEvent, FormEvent, ReactNode, useId, useRef, useState } from 'react';
+import React, { FormEvent, ReactNode, useId, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -15,6 +15,7 @@ import {
   color,
 } from 'folds';
 import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, isPhoneTouchScreen, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { stopPropagation } from '../../utils/keyboard';
 import { Announced } from '../Announced';
@@ -44,7 +45,7 @@ type FrameProps = { onClose: () => void; children: ReactNode };
 /** On a phone: the whole screen. */
 function AddressPage({ onClose, children }: FrameProps) {
   return (
-    <FullScreenView label={TITLE} scope={SCOPE} requestClose={onClose}>
+    <FullScreenView label={TITLE} scope={SCOPE} requestClose={onClose} boxed="300" fits>
       <PageHeader outlined={false}>
         <Box grow="Yes">
           <Text size="H3" truncate>
@@ -76,8 +77,7 @@ function AddressBox({ onClose, children }: FrameProps) {
       <OverlayCenter>
         <DialogTrap
           focusTrapOptions={{
-            // Closing is the box's own to do: it also goes away when a window
-            // made narrow shows it as a page.
+            // Closing is the box's own to do: it also goes away by itself.
             clickOutsideDeactivates: () => {
               closeRef.current();
               return false;
@@ -112,10 +112,8 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressPromptProps) 
   const fieldId = useId();
   const problemId = useId();
   const [refused, setRefused] = useState(false);
-  // It stays as a window made narrow turns the box into a page.
-  const typedRef = useRef('');
   const narrow = useScreenSizeContext() === ScreenSize.Mobile;
-  const phone = narrow || isPhoneTouchScreen();
+  const phone = useFrameAsOpened(narrow || isPhoneTouchScreen());
   const Frame = phone ? AddressPage : AddressBox;
 
   const open = (evt: FormEvent<HTMLFormElement>) => {
@@ -160,10 +158,6 @@ export function JoinAddressPrompt({ onOpen, onCancel }: JoinAddressPromptProps) 
               autoComplete="off"
               spellCheck={false}
               required
-              defaultValue={typedRef.current}
-              onChange={(evt: ChangeEvent<HTMLInputElement>) => {
-                typedRef.current = evt.target.value;
-              }}
               // On a tablet too, where a dialog leaves its fields alone.
               autoFocus={!phone}
               aria-invalid={refused || undefined}
