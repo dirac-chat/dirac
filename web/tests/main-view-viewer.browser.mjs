@@ -381,6 +381,23 @@ await mainViewSuite((check) => {
     await large.waitFor({ state: 'detached' });
   });
 
+  [
+    [100, 'Download'],
+    [125, 'Download'],
+    [150, 'Download image'],
+  ].forEach(([pageZoom, download]) =>
+    check(
+      `the buttons go by the room there is at the text size: ${pageZoom} %`,
+      { at, settings: { pageZoom }, screen: { viewport: { width: 1100, height: 900 } } },
+      async (view) => {
+        const { button } = await viewerOn(view, { one: [1200, 800] });
+        assert.equal((await above(view)).at(-1), download);
+        const { x, width } = await button(download).boundingBox();
+        assert.ok(x + width <= 1100, 'in the window');
+      }
+    )
+  );
+
   check('Download saves the picture that was sent', { at }, async (view) => {
     const { page } = view;
     const { button } = await viewerOn(view, { one: [1200, 800] });
