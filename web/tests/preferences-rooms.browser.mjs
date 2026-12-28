@@ -1033,6 +1033,47 @@ check('Roles: names, colors and icons, and nothing else of the event', async (vi
   await done();
 });
 
+check('Roles: a color is chosen in a box of its own', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'roles') });
+  const { page, settings, done } = at_;
+  await settings.getByRole('button', { name: 'Name, color and icon of Curator' }).click();
+  const color = settings.getByRole('button', {
+    name: 'Color of Curator',
+    // On a phone the box is a sheet over the settings.
+    includeHidden: true,
+  });
+  const field = page.getByRole('slider', { name: 'Color' });
+  const before = await color.innerText();
+  const closed = async (how) => {
+    await how();
+    await field.waitFor({ state: 'detached' });
+    assert.equal(await settings.isVisible(), true);
+  };
+  await color.click();
+  await field.waitFor();
+  assert.equal(await color.getAttribute('aria-expanded'), 'true');
+  // It stays while one tries colors, and the role takes each at once.
+  const box = await field.boundingBox();
+  await field.click({ position: { x: box.width * 0.8, y: box.height * 0.2 } });
+  await eventually(async () => (await color.innerText()) !== before, true);
+  const first = await color.innerText();
+  assert.match(first, /^#[0-9a-f]{6}$/i);
+  await field.click({ position: { x: box.width * 0.3, y: box.height * 0.7 } });
+  await eventually(async () => (await color.innerText()) !== first, true);
+  assert.equal(await field.isVisible(), true);
+  await closed(() => page.keyboard.press('Escape'));
+  assert.equal(await color.getAttribute('aria-expanded'), 'false');
+  await color.click();
+  await field.waitFor();
+  // Taken away, the color is, and so is the way to take it away.
+  const remove = page.getByRole('button', { name: 'Remove', exact: true });
+  await remove.click();
+  await eventually(() => color.innerText(), 'Choose');
+  await remove.waitFor({ state: 'detached' });
+  await closed(() => page.mouse.click(4, 4));
+  await done();
+});
+
 // Emojis & Stickers.
 
 const PACK = 'im.ponies.room_emotes';
