@@ -244,7 +244,8 @@ impl Calls {
     pub fn taken(&mut self, id: &str) -> Option<Asked> {
         let call = self.all.get_mut(id)?;
         call.unsettled = false;
-        if !call.ended_early {
+        // Refused by then is one the user went on with.
+        if !call.ended_early || call.refused {
             return None;
         }
         Some(self.end(id))
@@ -273,6 +274,22 @@ impl Calls {
         std::mem::take(&mut call.held).then_some(Asked::Hold(false))
     }
 
+    /// Whether the system does not show the call.
+    pub fn is_refused(&self, id: &str) -> bool {
+        self.all.get(id).is_some_and(|call| call.refused)
+    }
+
+    /// The user goes on with a call the system ended and says nothing more of:
+    /// so it was not they who ended it, and it goes on as one that is refused.
+    /// Gives the end of its hold.
+    pub fn goes_on_alone(&mut self, id: &str) -> Option<Asked> {
+        let call = self.all.get(id)?;
+        if !call.unsettled || !call.ended_early || !call.held {
+            return None;
+        }
+        self.refused(id)
+    }
+
     /// Whether the system has ended the call, by its number there, and not yet
     /// said whether it takes it.
     pub fn ended_early(&self, number: &str) -> bool {
@@ -288,6 +305,22 @@ impl Calls {
             .map(|call| call.number.clone())
             .filter(|number| self.ended_early(number))
             .collect()
+    }
+
+    /// The system has not said for a while whether it takes the call it ended.
+    /// It may be slow to refuse it, and the call go on; or the user ended it
+    /// there. Until it is said the call is held, and nobody heard or seen. A
+    /// ring is over.
+    pub fn no_answer_yet(&mut self, number: &str) -> Option<(String, Asked)> {
+        if !self.ended_early(number) {
+            return None;
+        }
+        let id = self.id(number)?;
+        let call = self.all.get_mut(&id)?;
+        if call.shown.is_none() {
+            return self.unanswered(number);
+        }
+        (!std::mem::replace(&mut call.held, true)).then_some((id, Asked::Hold(true)))
     }
 
     /// The system never said whether it takes the call it ended: then the end
@@ -934,6 +967,57 @@ mod tests {
             calls.unanswered("3"),
             Some(("c".to_owned(), Asked::Decline))
         );
+    }
+
+    #[test]
+    fn a_call_waits_silently_for_a_system_that_is_slow_to_refuse_it() {
+        let begun = || {
+            let mut calls = Calls::default();
+            calls.show("a", "1", shown(false, true));
+            assert_eq!(calls.asked("a", Asked::End), None, "it may be refused");
+            let held = Some(("a".to_owned(), Asked::Hold(true)));
+            assert_eq!(calls.no_answer_yet("1"), held);
+            assert_eq!(calls.no_answer_yet("1"), None, "it is told once");
+            calls
+        };
+        // Refused late: the user never ended it.
+        let mut calls = begun();
+        assert_eq!(calls.refused("a"), Some(Asked::Hold(false)));
+        assert!(calls.any_shown());
+        assert_eq!(calls.unanswered("1"), None);
+        // Taken late: then the end was the user's.
+        assert_eq!(begun().taken("a"), Some(Asked::End));
+        // Never a word: nobody is left in a call they ended.
+        let ended = Some(("a".to_owned(), Asked::End));
+        assert_eq!(begun().unanswered("1"), ended);
+
+        // The user goes on with it meanwhile: whatever is said later, it stays.
+        for said in [Calls::taken, Calls::refused] {
+            let mut calls = begun();
+            assert_eq!(calls.goes_on_alone("a"), Some(Asked::Hold(false)));
+            assert!(calls.is_refused("a"));
+            assert_eq!(calls.goes_on_alone("a"), None);
+            assert_eq!(said(&mut calls, "a"), None);
+            assert_eq!(calls.unanswered("1"), None);
+            assert!(calls.any_shown());
+        }
+        // Any other hold is the system's to end.
+        let mut calls = Calls::default();
+        calls.show("a", "1", shown(false, true));
+        calls.taken("a");
+        calls.asked("a", Asked::Hold(true));
+        assert_eq!(calls.goes_on_alone("a"), None);
+
+        // One that was refused in time is not held, and a ring is declined.
+        let mut calls = Calls::default();
+        calls.show("a", "1", shown(false, true));
+        calls.asked("a", Asked::End);
+        assert_eq!(calls.refused("a"), None);
+        assert_eq!(calls.no_answer_yet("1"), None);
+        calls.ring("b", "ada garden", "2");
+        calls.asked("b", Asked::End);
+        let declined = Some(("b".to_owned(), Asked::Decline));
+        assert_eq!(calls.no_answer_yet("2"), declined);
     }
 
     #[test]

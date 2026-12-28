@@ -245,7 +245,10 @@ pub fn show(id: String, shown: Shown) {
 /// The user goes on with a held call from the page.
 pub fn go_on(id: String) {
     on_main(move |main| {
-        if let Some(act) = calls(|calls| calls.go_on(&id)) {
+        if let Some(resumes) = calls(|calls| calls.goes_on_alone(&id)) {
+            tell(&id, resumes);
+            sound_by_ourselves();
+        } else if let Some(act) = calls(|calls| calls.go_on(&id)) {
             perform(main, &id, act);
         }
     });
@@ -419,14 +422,17 @@ fn request(main: MainThreadMarker, changes: Changes, action: Retained<CXAction>)
                     tell(&id, Asked::Mute(true));
                 }
                 if let Some(id) = starts {
-                    let (hold, goes_on) =
-                        calls(|calls| (calls.refused(id), calls.shown(id).is_some()));
+                    let (alone, hold, goes_on) = calls(|calls| {
+                        let alone = calls.is_refused(id);
+                        (alone, calls.refused(id), calls.shown(id).is_some())
+                    });
                     if let Some(hold) = hold {
                         tell(id, hold);
                     }
                     // Nobody activates the session for it then, unless it was
-                    // hung up before the system answered.
-                    if goes_on {
+                    // hung up before the system answered, or the user went on
+                    // with it already.
+                    if goes_on && !alone {
                         sound_by_ourselves();
                     }
                 }
@@ -485,20 +491,36 @@ fn with_kit(main: MainThreadMarker, act: impl FnOnce(&Kit)) {
     });
 }
 
-/// The system ended the call `number` before it said whether it takes it. If it
-/// never says so, the call is over all the same, and nobody left with an open
-/// microphone. An answer can take 4 s on a slow device.
+/// The system ended the call `number` before it said whether it takes it. A
+/// refusal comes right after that. If none does the call is held, so that nobody
+/// is heard or seen who ended it, and after a minute it is over. An answer took
+/// 19 s on a slow machine.
 fn wait_for_an_answer(number: String) {
     tracing::info!("the system ended a call it has not taken yet");
-    let Ok(then) = DispatchTime::try_from(Duration::from_secs(10)) else {
-        return;
-    };
-    let _ = DispatchQueue::main().after(then, move || {
-        if let Some((id, ended)) = calls(|calls| calls.unanswered(&number)) {
-            tracing::warn!("the system never said whether it takes a call");
-            tell(&id, ended);
+    let after = |seconds, act: Box<dyn FnOnce() + Send>| {
+        if let Ok(then) = DispatchTime::try_from(Duration::from_secs(seconds)) {
+            let _ = DispatchQueue::main().after(then, act);
         }
-    });
+    };
+    let late = number.clone();
+    after(
+        2,
+        Box::new(move || {
+            if let Some((id, what)) = calls(|calls| calls.no_answer_yet(&late)) {
+                tracing::warn!("the system does not say whether it takes a call");
+                tell(&id, what);
+            }
+        }),
+    );
+    after(
+        60,
+        Box::new(move || {
+            if let Some((id, ended)) = calls(|calls| calls.unanswered(&number)) {
+                tracing::warn!("the system never said whether it takes a call");
+                tell(&id, ended);
+            }
+        }),
+    );
 }
 
 /// The system mutes one of its calls, or not: because the user wants it there,
