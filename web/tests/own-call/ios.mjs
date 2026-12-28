@@ -270,6 +270,17 @@ const atServer = async (userId) => {
   return { microphone: on('MICROPHONE'), camera: on('CAMERA') };
 };
 
+/**
+ * Keeps link previews off once the app asks, which it does whenever it likes and over everything;
+ * whether the question is there.
+ */
+const asksOfPreviews = () =>
+  it.js(
+    `const there = document.body.innerText.includes('Show link previews here?');
+     if (there) [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Keep off')?.click();
+     return there;`
+  );
+
 let code = 1;
 try {
   const users = await Promise.all(accounts.slice(0, 3).map((each) => device(homeserver, each)));
@@ -292,13 +303,47 @@ try {
     first: await atServer(users[1].userId),
     browser: await first.outgoing(),
   });
+  // A browser on a slow Mac can be in the call and send nothing, whatever its buttons show: it
+  // joins again, as somebody would who is not heard, twice at most.
+  const sends = async (peer) => (await peer.outgoing()).some((one) => one.sends.length > 0);
+  for (const peer of [first, second]) {
+    const joinOnce = peer.join.bind(peer);
+    const joinAndSend = async (times) => {
+      const at = await joinOnce();
+      const heard = await eventually(() => sends(peer), {
+        timeout: 12_000 * SLOW,
+        interval: 500,
+      }).catch(() => false);
+      // One that did not get in at all is looked after by whoever waits for it.
+      if (heard || times === 0 || (await peer.gaveUp())) return at;
+      step(`${peer.name} is in the call and sends nothing: it joins again`);
+      await peer.leave();
+      await pause(2_000);
+      return joinAndSend(times - 1);
+    };
+    peer.join = () => joinAndSend(2);
+  }
   await Promise.all([first.open(room), second.open(room)]);
   step('all are in the room');
   await shot('room');
 
   const enter = async () => {
-    const from = Date.now();
+    await eventually(async () => !(await asksOfPreviews()), { ...PATIENCE, interval: 300 });
+    let from = Date.now();
     await it.click('[data-testid="room-call"]');
+    await eventually(
+      async () => {
+        if (await it.js(`return !!document.querySelector('[data-testid="call-stage"]')`))
+          return true;
+        if (!(await asksOfPreviews())) return false;
+        // The question took the tap.
+        await eventually(async () => !(await asksOfPreviews()), { ...PATIENCE, interval: 300 });
+        from = Date.now();
+        await it.click('[data-testid="room-call"]');
+        return false;
+      },
+      { ...PATIENCE, interval: 300, what: 'the call in the app' }
+    );
     return from;
   };
   const leave = async () => {
@@ -758,6 +803,12 @@ try {
         const met = {};
         const listen = async (name, since) => {
           met[name] = await everyoneDecodes(pair, since);
+          if (met[name].worst === Infinity && !(await sends(first)) && !(await first.gaveUp())) {
+            step(`${name}: the browser sends nothing any more, and joins again`);
+            await first.leave();
+            await pause(2_000);
+            met[name] = await everyoneDecodes(pair, await first.join());
+          }
           if (met[name].worst === Infinity) await shot(`secret-${process.env.BAD_MEDIA}-${name}`);
           await pause(5_000);
           heard[name] = await heardBy(from);

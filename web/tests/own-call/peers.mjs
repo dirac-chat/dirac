@@ -31,12 +31,18 @@ const keepConnections = () => {
     }
   };
   /** @type {any} */ (window).__outgoing = async () => {
-    const all = await Promise.all(made.map(async (one) => [one, [...(await one.getStats()).values()]]));
+    // One that is closed may refuse, and the others still count.
+    const all = await Promise.all(
+      made.map(async (one) => [one, [...(await one.getStats().catch(() => new Map())).values()]])
+    );
     return all.map(([one, stats]) => ({
       state: one.connectionState,
       sends: stats
         .filter(({ type }) => type === 'outbound-rtp')
-        .map(({ kind, packetsSent, active }) => `${kind} ${packetsSent}${active === false ? ' off' : ''}`),
+        .map(
+          ({ kind, packetsSent, active }) =>
+            `${kind} ${packetsSent}${active === false ? ' off' : ''}`
+        ),
     }));
   };
   /** @type {any} */ (window).__incoming = async () => {
@@ -307,7 +313,8 @@ export const peerMaker = async (chromium) => {
     await Peer.prepare(context, userId, camera);
     await context.addInitScript(keepConnections);
     if (sends) await context.addInitScript(sendsPictures, sends);
-    else await context.addInitScript(testSignals, {
+    else
+      await context.addInitScript(testSignals, {
         own: name,
         signals: SIGNALS,
         ...(process.env.SIGNAL_LEVEL && { level: Number(process.env.SIGNAL_LEVEL) }),
@@ -384,6 +391,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await pause(3_000);
   await first.join();
   await pause(6_000);
+  console.log(`first alone in the call sends ${JSON.stringify(await first.outgoing())}`);
   const from = await second.join();
   await pause(8_000);
   let passed = true;
