@@ -2,7 +2,7 @@ import React, { RefObject, useMemo, useState } from 'react';
 import { Box, Button, Text, config } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { useRooms } from '../../hooks/useRooms';
+import { useEncryptedRooms } from '../../hooks/useRooms';
 import { ColumnFilters } from '../room/side-search/ColumnFilters';
 import {
   FiltersButton,
@@ -43,11 +43,9 @@ export function MessageSearch({
   const [params] = useSearchParams();
   const everyRoom = useGlobalRooms();
   const rooms = params.get('global') === 'true' ? everyRoom : ownRooms;
-  const roomStore = useRooms();
-  const [encrypted, open] = useMemo(() => {
-    const isEncrypted = (roomId: string) => roomStore.get(roomId)?.encrypted === true;
-    return [rooms.some(isEncrypted), !rooms.every(isEncrypted)];
-  }, [rooms, roomStore]);
+  const encryptedRooms = useEncryptedRooms();
+  const encrypted = rooms.some((roomId) => encryptedRooms.has(roomId));
+  const open = !rooms.every((roomId) => encryptedRooms.has(roomId));
 
   const term = params.get('term') ?? '';
   const filtered = useMemo(() => anyFilter(readFilters(params)), [params]);
