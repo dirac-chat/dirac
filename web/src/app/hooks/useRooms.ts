@@ -7,7 +7,7 @@ import {
   useStreamValue,
 } from '../../backend/hooks';
 import { RoomSummary } from '../../backend/protocol.gen';
-import { Rooms, roomIdForAlias } from '../state/rooms';
+import { Rooms, encryptedRoomIds, roomIdForAlias } from '../state/rooms';
 
 /**
  * The account's rooms, for looking one up by ID. The object keeps its
@@ -52,6 +52,19 @@ export const useRoomList = (): readonly RoomSummary[] => {
     [replica, account, signIn]
   );
   return useSyncExternalStore(store.subscribe, store.all);
+};
+
+/** The account's rooms that are encrypted. Re-renders, with another set, only when others are. */
+export const useEncryptedRooms = (): ReadonlySet<string> => {
+  const replica = useReplica();
+  const account = useAccount();
+  const signIn = useSignIn();
+  const store = useMemo(
+    () => replica.store('rooms', {}, account, signIn),
+    [replica, account, signIn]
+  );
+  const get = useCallback(() => encryptedRoomIds(store), [store]);
+  return useSyncExternalStore(store.subscribe, get);
 };
 
 /** One room, re-rendering when it changes. */

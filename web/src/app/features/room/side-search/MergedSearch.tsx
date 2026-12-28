@@ -13,7 +13,7 @@ import { hashKey, useInfiniteQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge, Box, Button, Icon, IconButton, Icons, Spinner, Text, config } from 'folds';
 import { useAccount, useReplica, useSignIn, useStreamItem } from '../../../../backend/hooks';
-import { useRooms } from '../../../hooks/useRooms';
+import { useEncryptedRooms, useRooms } from '../../../hooks/useRooms';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useSetting } from '../../../state/preferences';
 import { mDirectAtom } from '../../../state/mDirectList';
@@ -342,13 +342,14 @@ export function MergedSearch({
     () => new Set((indexState?.rooms ?? []).map((room) => room.roomId)),
     [indexState]
   );
+  const nowEncrypted = useEncryptedRooms();
   const encryptedRooms = useMemo(
-    () => searched.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
-    [searched, roomStore]
+    () => searched.filter((roomId) => nowEncrypted.has(roomId)),
+    [searched, nowEncrypted]
   );
   const otherRooms = useMemo(
-    () => searched.filter((roomId) => roomStore.get(roomId)?.encrypted !== true),
-    [searched, roomStore]
+    () => searched.filter((roomId) => !nowEncrypted.has(roomId)),
+    [searched, nowEncrypted]
   );
   const indexUsable = encryptedSearchEnabled && !unavailableReason;
   const searchedEncrypted = useMemo(

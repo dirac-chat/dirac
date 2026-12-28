@@ -84,6 +84,7 @@ const SUITES = {
   'join-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'add-existing': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-search': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-results': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-mentions': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-pins': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
