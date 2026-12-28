@@ -275,6 +275,109 @@ await mainViewSuite((check) => {
     );
   });
 
+  /** The buttons above the picture, from left to right, as they are called. */
+  const above = async (view) => {
+    const header = view.page.locator('header', {
+      has: view.page.getByRole('button', { name: 'Zoom In', exact: true }),
+    });
+    const buttons = await header.getByRole('button').all();
+    return Promise.all(
+      buttons.map(async (one) => (await one.getAttribute('aria-label')) ?? (await one.innerText()))
+    );
+  };
+
+  check('what stands above a picture, and what of it is remembered', { at }, async (view) => {
+    const { page, over } = view;
+    const { inMessage, large, button, shows, zoom } = await viewerOn(view, {
+      one: [1200, 800],
+      two: [900, 600],
+    });
+    await over.locator('header').getByText('one.png', { exact: true }).waitFor();
+    assert.deepEqual(await above(view), [
+      'Close image viewer',
+      'Zoom Out',
+      '100%',
+      'Zoom In',
+      'Hide Gallery',
+      'Show Metadata',
+      'Download',
+    ]);
+    // The percentage goes to twice the size, and from anywhere else back to one.
+    await button('100%').click();
+    await zoom(200);
+    await button('Zoom In').click();
+    await button('220%').click();
+    await zoom(100);
+    await button('Zoom Out').click();
+    await zoom(80);
+    await button('80%').click();
+    await zoom(100);
+    await button('Hide Gallery').click();
+    await button('two.png').waitFor({ state: 'detached' });
+    await button('Show Metadata').click();
+    await over.getByRole('complementary', { name: 'Image metadata' }).waitFor();
+    await button('Zoom In').click();
+    await zoom(120);
+    await page.keyboard.press('Escape');
+    await large.waitFor({ state: 'detached' });
+    await inMessage.click();
+    await shows('one');
+    await zoom(100);
+    assert.deepEqual((await above(view)).slice(4), ['Show Gallery', 'Hide Metadata', 'Download']);
+    await over.getByRole('complementary', { name: 'Image metadata' }).waitFor();
+    assert.equal(await button('two.png').count(), 0);
+  });
+
+  check('on a phone the same buttons are icons with a name', { at, phone: true }, async (view) => {
+    const { button, large, shows, zoom } = await viewerOn(view, {
+      one: [1200, 800],
+      two: [900, 600],
+    });
+    assert.deepEqual(await above(view), [
+      'Close image viewer',
+      'Zoom Out',
+      'Toggle zoom, currently 100%',
+      'Zoom In',
+      'Hide gallery',
+      'Show metadata',
+      'Download image',
+    ]);
+    // In one row, none smaller than it was or over another.
+    const boxes = await Promise.all((await above(view)).map((name) => button(name).boundingBox()));
+    boxes.forEach((box, index) => {
+      assert.ok(box.width > 33.5 && box.height > 33.5, `${index}: ${box.width} by ${box.height}`);
+      const next = boxes[index + 1];
+      if (next) assert.ok(box.x + box.width <= next.x + 0.5, `${index} beside the next`);
+    });
+    const middle = ({ y, height }) => y + height / 2;
+    boxes.forEach((box) => assert.ok(Math.abs(middle(box) - middle(boxes[0])) < 1.5));
+    // Where they do not fit, those for the zoom stand in a row of their own below.
+    const { page } = view;
+    const wide = page.viewportSize();
+    await page.setViewportSize({ width: 300, height: wide.height });
+    const under = async (name) => {
+      const [box, close] = await Promise.all(
+        [name, 'Close image viewer'].map((one) => button(one).boundingBox())
+      );
+      return box.y >= close.y + close.height - 1;
+    };
+    await eventually(() => under('Zoom In'), true);
+    assert.equal(await under('Zoom Out'), true);
+    assert.equal(await under('Download image'), false);
+    await page.setViewportSize(wide);
+    await eventually(() => under('Zoom In'), false);
+    await button('Toggle zoom, currently 100%').tap();
+    await zoom(200);
+    await button('Toggle zoom, currently 200%').tap();
+    await zoom(100);
+    await button('Hide gallery').tap();
+    await button('Show gallery').tap();
+    await button('two.png').tap();
+    await shows('two');
+    await button('Close image viewer').tap();
+    await large.waitFor({ state: 'detached' });
+  });
+
   check('Download saves the picture that was sent', { at }, async (view) => {
     const { page } = view;
     const { button } = await viewerOn(view, { one: [1200, 800] });
