@@ -206,9 +206,16 @@ await mainViewSuite((check) => {
     await view.act(TIDES, 'Delete');
     await page.keyboard.type('Wrong day');
     const reason = over.getByRole('textbox', { name: 'Reason (optional)' });
-    // The first key can come before the dialog is there; none is sent.
-    await eventually(async () => 'Wrong day'.endsWith(await reason.inputValue()), true);
-    await reason.fill('Wrong day');
+    await eventually(() => focused(view), 'field: Reason (optional)');
+    // On a slow page keys come before the dialog is there, and go where the
+    // user was: none is lost, and none is sent.
+    await eventually(async () => {
+      const words = (await view.composer.innerText()) + (await reason.inputValue());
+      return words.replace(/\s/g, '');
+    }, 'Wrongday');
+    // Typed, as an answer before the dialog is drawn counts only from who typed in it.
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('Wrong day');
     // Enter gives the main answer.
     await page.keyboard.press('Enter');
     await view.sees(view.message('This message has been deleted. Wrong day'));
@@ -605,6 +612,52 @@ await mainViewSuite((check) => {
       );
     }
   }
+
+  // A machine under load tells the page of keys long after they were made. To
+  // the page that was a pause, and the dialog has the focus.
+  check('what was typed before a dialog took the focus is not lost', { at }, async (view) => {
+    const { page } = view;
+    const verification = page.locator('[data-phase="requested"]');
+    const madeEarlier = (ms) =>
+      page.evaluate((by) => {
+        const told = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, 'timeStamp');
+        if (told) Reflect.deleteProperty(KeyboardEvent.prototype, 'timeStamp');
+        const { get } = Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp');
+        Object.defineProperty(KeyboardEvent.prototype, 'timeStamp', {
+          configurable: true,
+          get() {
+            return get.call(this) - by;
+          },
+        });
+      }, ms);
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await page.keyboard.type('Dear a');
+    await view.world('verify', true);
+    await verification.waitFor();
+    await eventually(() => focused(view), ITSELF, 'at the pause it has the focus');
+    await madeEarlier(60_000);
+    await page.keyboard.type('ll of');
+    await madeEarlier(0);
+    await eventually(() => view.composer.innerText(), 'Dear all of', 'the late keys');
+    await page.keyboard.type(' you');
+    await eventually(() => view.composer.innerText(), 'Dear all of you', 'and those after them');
+    await eventually(() => focused(view), ITSELF, 'at the next pause it has the focus again');
+    await page.keyboard.type('x');
+    await page.keyboard.press('Enter');
+    assert.ok(await verification.isVisible(), 'no key answers it');
+    assert.equal(await view.composer.innerText(), 'Dear all of you', 'made for the dialog');
+    assert.deepEqual(await view.asked('timeline.send'), []);
+    // Escape made then asked for no more than the focus.
+    await madeEarlier(60_000);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    assert.ok(await verification.isVisible(), 'a late Escape does not close it');
+    await madeEarlier(0);
+    await view.world('verify', false);
+    await verification.waitFor({ state: 'detached' });
+    await eventually(() => focused(view), 'the message box');
+  });
 
   check('a press answers a request to verify also while writing', { at }, async (view) => {
     const { page } = view;

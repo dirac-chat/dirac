@@ -2,12 +2,14 @@ import React, {
   ComponentProps,
   ReactElement,
   Ref,
+  RefObject,
   cloneElement,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { FocusTrap } from 'focus-trap-react';
 import { stopPropagation } from '../utils/keyboard';
 import {
@@ -17,7 +19,9 @@ import {
   focusedBefore,
   inTheMiddleOfWriting,
   letWritingGoOn,
+  onLateKey,
   returnPlace,
+  writesForDialog,
 } from '../utils/dialogFocus';
 
 type FrameProps = { ref?: Ref<HTMLElement> };
@@ -25,8 +29,12 @@ type FrameProps = { ref?: Ref<HTMLElement> };
 export type DialogTrapOptions = NonNullable<ComponentProps<typeof FocusTrap>['focusTrapOptions']>;
 
 /** Whether what the user writes still goes into its field (`letWritingGoOn`). */
-const useWritingGoesOn = (lets: boolean): boolean => {
-  const [goesOn, setGoesOn] = useState(() => lets && inTheMiddleOfWriting());
+const useWritingGoesOn = (lets: boolean, frameRef: RefObject<HTMLElement | null>): boolean => {
+  const [goesOn, setGoesOn] = useState(inTheMiddleOfWriting);
+  // Who asked for the dialog writes into its field, if it has one.
+  useLayoutEffect(() => {
+    if (!lets && frameRef.current && writesForDialog(frameRef.current)) setGoesOn(false);
+  }, [lets, frameRef]);
   useEffect(() => (goesOn ? letWritingGoOn(() => setGoesOn(false)) : undefined), [goesOn]);
   return goesOn;
 };
@@ -73,14 +81,27 @@ export function DialogTrap({
     []
   );
 
-  const writingGoesOn = useWritingGoesOn(letsWritingGoOn);
+  const writingGoesOn = useWritingGoesOn(letsWritingGoOn, frameRef);
+
+  // What was written before the dialog took the focus can be told only now.
+  const [hearsLateKeys, setHearsLateKeys] = useState(false);
+  useEffect(() => {
+    if (hearsLateKeys) return letWritingGoOn(() => setHearsLateKeys(false));
+    const frame = frameRef.current;
+    if (!frame) return undefined;
+    return onLateKey(frame, (field) => {
+      // The trap has to let go before the key acts.
+      flushSync(() => setHearsLateKeys(true));
+      field.focus({ preventScroll: true });
+    });
+  }, [hearsLateKeys]);
 
   const ownReturn = focusTrapOptions?.setReturnFocus;
   const { ref } = (children as ReactElement<FrameProps>).props;
   return (
     <FocusTrap
       active={!writingGoesOn}
-      paused={paused}
+      paused={paused || hearsLateKeys}
       focusTrapOptions={{
         onDeactivate: requestClose,
         clickOutsideDeactivates: true,

@@ -1796,12 +1796,15 @@ export class World {
 
   // --- What a suite changes ---------------------------------------------------
 
+  private verifications = 0;
+
   /** Another device of the account asks to be verified, or no longer does. */
   verify(asks: boolean) {
     this.verification?.set(
       asks
         ? {
-            flowId: 'flow',
+            // Each is one of its own: one that was closed does not come back.
+            flowId: `flow ${(this.verifications += 1)}`,
             incoming: true,
             otherUserId: ME,
             otherDeviceId: 'OTHERDEVICE',
