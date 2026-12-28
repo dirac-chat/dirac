@@ -679,7 +679,7 @@ pub(super) async fn notification_judged(
         return Judged::Unread;
     };
     let links = Links::of_event(event);
-    let Some(by) = read_by(room, event_id, Some(&links), fresh).await else {
+    let Some(by) = read_by(room, event_id, Some(&links), fresh, None).await else {
         return Judged::Read;
     };
     match read_in_cache(room, event_id, &by, 0).await {
@@ -719,7 +719,7 @@ pub(super) async fn notification_id_was_read(
     fresh: Option<&Room>,
     stored_chunks: usize,
 ) -> bool {
-    let Some(by) = read_by(room, event_id, links, fresh).await else {
+    let Some(by) = read_by(room, event_id, links, fresh, None).await else {
         return true;
     };
     read_in_cache(room, event_id, &by, stored_chunks)
@@ -727,13 +727,18 @@ pub(super) async fn notification_id_was_read(
         .unwrap_or(false)
 }
 
-/// What reads the event; None where a receipt or the marker names it.
+/// What reads the event; None where a receipt or the marker names it, or a
+/// read made here (`own`), which counts before its receipt is back.
 async fn read_by<'a>(
     room: &'a Room,
     event_id: &EventId,
     links: Option<&Links>,
     fresh: Option<&Room>,
+    own: Option<&RoomReads>,
 ) -> Option<ReadBy<'a>> {
+    if own.is_some_and(|own| own.messages().any(|id| id == event_id)) {
+        return None;
+    }
     let fresh_marker = match fresh {
         Some(fresh) => fully_read(fresh).await,
         None => None,
@@ -756,6 +761,9 @@ async fn read_by<'a>(
     let mut reads = Reads::load(room, &roots).await;
     if let Some(fresh) = fresh {
         reads.absorb(Reads::load(fresh, &roots).await);
+    }
+    if let Some(own) = own {
+        reads.take_own(own);
     }
     if reads.names(event_id, root.as_deref()) {
         return None;
@@ -2184,6 +2192,25 @@ impl Book {
             }
         }
         verdicts
+    }
+
+    /// [`notification_id_was_read`], as the room's count has it: also by a
+    /// read made here whose receipt is not back yet. The page asks as the
+    /// count drops, which the receipt does not change any more.
+    pub(super) async fn banner_was_read(
+        &self,
+        room: &Room,
+        event_id: &EventId,
+        links: Option<&Links>,
+        stored_chunks: usize,
+    ) -> bool {
+        let own = self.own.of(room.room_id());
+        let Some(by) = read_by(room, event_id, links, None, Some(&own)).await else {
+            return true;
+        };
+        read_in_cache(room, event_id, &by, stored_chunks)
+            .await
+            .unwrap_or(false)
     }
 
     /// The scopes the account read the room in (as in a `Slot`; `roots`: the
