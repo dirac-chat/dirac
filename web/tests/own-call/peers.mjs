@@ -6,6 +6,7 @@
 // loud the browsers' tones are (0.24 of 1 without it), SLOW how many times longer they may take.
 
 import { fileURLToPath } from 'node:url';
+import { keepBrowserLog } from '../support/browserLog.mjs';
 import { ownHosts } from '../support/ownHosts.mjs';
 import { allowCalls, device, goOnUnverified, keepLinkPreviewsOff } from '../support/homeserver.mjs';
 import { ElementPeer } from './element.mjs';
@@ -74,11 +75,15 @@ class DiracPeer {
 
   static async prepare(context, userId, video) {
     const slow = Number(process.env.SLOW ?? 1);
-    // The client gives up a call that is not there after 30 s (`CONNECT_TIMEOUT_MS`).
+    // The client gives up a call that is not there after 30 s (`CONNECT_TIMEOUT_MS`), and one whose
+    // frame has not come up after 15 s (`COME_UP_MS`). The browser's log has how long that took. In
+    // the frame itself 15 s are LiveKit's, for its connections, and stay.
     if (slow > 1) {
       await context.addInitScript((times) => {
         const set = window.setTimeout.bind(window);
-        const patient = (act, ms, ...given) => set(act, ms === 30_000 ? ms * times : ms, ...given);
+        const long = window === window.top ? [15_000, 30_000] : [30_000];
+        const patient = (act, ms, ...given) =>
+          set(act, long.includes(ms) ? ms * times : ms, ...given);
         window.setTimeout = /** @type {any} */ (patient);
       }, slow);
     }
@@ -320,6 +325,10 @@ export const peerMaker = async (chromium) => {
         ...(process.env.SIGNAL_LEVEL && { level: Number(process.env.SIGNAL_LEVEL) }),
       });
     const page = await context.newPage();
+    const { SHOTS: logs } = process.env;
+    const stillOpen = logs
+      ? await keepBrowserLog(page, `${logs}/browser-${name}-${process.pid}.log`)
+      : () => {};
     const peer = new Peer(page, { url: peerUrl, at });
     await peer.signIn(account).catch(async (error) => {
       const { SHOTS: shots } = process.env;
@@ -328,6 +337,8 @@ export const peerMaker = async (chromium) => {
     });
     return Object.assign(peer, {
       name,
+      /** Has its log say which requests have no answer yet. */
+      stillOpen,
       /** What its connections count of each picture that comes in. */
       incoming: async () => {
         const all = await Promise.all(

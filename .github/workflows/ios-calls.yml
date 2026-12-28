@@ -252,6 +252,8 @@ jobs:
             calls BAD_MEDIA=disguised || code=$?
           elif [ "$WITH" = torn ]; then
             calls CASES=torn LINE=1 || code=$?
+            # Off the screen, as the system's call screen would ask for it.
+            calls CASES=outside || code=$?
           else
             calls || code=$?
           fi

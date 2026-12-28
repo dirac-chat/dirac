@@ -27,27 +27,43 @@ func are(_ all: CallDevices, _ microphone: Bool, _ camera: Bool, _ sound: Bool) 
 }
 
 do {
+    var one = devices()
+    one.hold(true, bySystem: false)
+    check("the page says that a phone call holds it", are(one, false, false, false))
+    one.hold(false, bySystem: false)
+    check("and that none does", are(one, true, false, true))
+    one.hold(true, bySystem: true)
+    one.hold(false, bySystem: false)
+    check("an older word of the page ends no hold of the system's", are(one, false, false, false))
+    one.choose(.microphone, false)
+    one.hold(false, bySystem: true)
+    check("muted while held is muted after it", are(one, false, false, true))
+    one.hold(true, bySystem: false)
+    check("nor does it begin one", are(one, false, false, true))
+}
+
+do {
     var one = devices(camera: true)
-    one.held = true
+    one.hold(true, bySystem: true)
     check("a hold turns all off", are(one, false, false, false))
     check("a hold changes no choice", one.chosen(.microphone) && one.chosen(.camera) && one.soundChosen)
-    one.held = false
+    one.hold(false, bySystem: true)
     check("a hold brings back what was chosen", are(one, true, true, true))
 }
 
 do {
     var before = devices(camera: true)
     before.choose(.microphone, false)
-    before.held = true
-    before.held = false
+    before.hold(true, bySystem: true)
+    before.hold(false, bySystem: true)
     check("what is chosen right before a hold counts after it", are(before, false, true, true))
 
     var within = devices()
-    within.held = true
+    within.hold(true, bySystem: true)
     within.choose(.microphone, false)
     within.choose(.camera, true)
     check("nothing turns on in a hold", are(within, false, false, false))
-    within.held = false
+    within.hold(false, bySystem: true)
     check("what is chosen in a hold counts after it", are(within, false, true, true))
 }
 
@@ -55,10 +71,10 @@ do {
     var one = devices(camera: true)
     one.away = true
     check("off the screen the camera alone is off", are(one, true, false, true) && one.chosen(.camera))
-    one.held = true
+    one.hold(true, bySystem: true)
     one.away = false
     check("a hold goes on when the app is back", are(one, false, false, false))
-    one.held = false
+    one.hold(false, bySystem: true)
     check("and then all is as chosen", are(one, true, true, true))
 }
 
@@ -73,8 +89,8 @@ do {
     var one = devices(camera: true)
     one.refuse(.camera, .blocked)
     check("a refusal is told", one.refused == [.camera: .blocked])
-    one.held = true
-    one.held = false
+    one.hold(true, bySystem: true)
+    one.hold(false, bySystem: true)
     check("a refused device stays off", are(one, true, false, true) && !one.chosen(.camera))
     one.choose(.camera, true)
     check("the user's word asks again", one.refused.isEmpty && one.on(.camera))
@@ -206,11 +222,11 @@ do {
 
 do {
     var one = devices()
-    one.held = true
+    one.hold(true, bySystem: true)
     one.refuse(.microphone, .unavailable)
     check("what a hold turned off is not refused", one.refused.isEmpty)
     one.refuse(.microphone, .blocked)
-    one.held = false
+    one.hold(false, bySystem: true)
     check("what is not allowed stays off after a hold", !one.on(.microphone))
 }
 

@@ -130,6 +130,12 @@ pub fn set_up<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         ])
         .js_init_script(PAGE)
         .setup(|_, _| {
+            dirac_host_tauri::ios_callkit::on_own_call(|what| {
+                // SAFETY: `system(_:)` of OwnCalls.swift, on the main thread.
+                media_side().is_some_and(|side| unsafe {
+                    msg_send![side, system: &*NSString::from_str(what)]
+                })
+            });
             dirac_host_tauri::ios_callkit::on_sound(|active| {
                 if let Some(side) = media_side() {
                     // SAFETY: `sound(_:)` of OwnCalls.swift.

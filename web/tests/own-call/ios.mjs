@@ -13,6 +13,8 @@
 //   HEADLESS=1              leaves a simulator without a window as it is
 //   PEER, PEER_URL          who the others are, and where the client is
 //   CASES                   join, again, screen, devices, hold, away, freeze, restart (default: all these);
+//                           outside, only on the simulator's own Mac: what the system's call screen asks for
+//                           while the app is off the screen;
 //                           secret, which needs OBSERVER and LIVEKIT, and torn, which needs LINE_PORTS
 //   LINE_PORTS              where the app is sent for its media server, and where that is: between them the
 //                           case `torn` has a slow line that is torn while the call is being set up
@@ -32,6 +34,7 @@
 //   MEDIA_LOG               the media server's log, for why somebody was let go
 //   SHOTS                   a folder for pictures of the simulator's screen
 
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
@@ -157,7 +160,10 @@ const everyoneDecodes = async (sides, from, timeout = 30_000 * SLOW) => {
   const all = Object.values(times).flatMap(({ sound, picture }) => [sound, picture]);
   const worst = all.every(Boolean) ? Math.max(...all) : Infinity;
   // Where somebody is not heard: who sends at all, by the media server's own word.
-  if (worst === Infinity) times.sending = await whoSends().catch(() => undefined);
+  if (worst === Infinity) {
+    sides.forEach((one) => one.stillOpen?.());
+    times.sending = await whoSends().catch(() => undefined);
+  }
   return { worst, times };
 };
 
@@ -499,6 +505,74 @@ try {
     const back = await everyoneDecodes(pair, Date.now());
     note('away', gone.sound && !gone.picture && back.worst < LIMIT, { gone, back: back.times });
     await out();
+  }
+  if (cases.includes('outside')) {
+    // Off the screen iOS stops the page of a call that is not the page's: the native part does alone
+    // what is asked of it there.
+    const outside = (what) => {
+      execFileSync('xcrun', [
+        'simctl',
+        'spawn',
+        udid,
+        'notifyutil',
+        '-p',
+        `chat.dirac.test.${what}`,
+      ]);
+      return Date.now();
+    };
+    await inTwo();
+    await it.js(`window.__ran = [Date.now()];
+      window.__runs = setInterval(() => window.__ran.push(Date.now()), 500);`);
+    const seen = {};
+    await it.leaveFor(async () => {
+      await pause(40_000);
+      // Where nothing is heard now, iOS stopped the app and not only the page: this says nothing then.
+      seen.before = await stillDecoded([first], app, Date.now());
+      seen.muted = await stillDecoded([first], app, outside('mute') + REST);
+      const on = outside('unmute');
+      await pause(4_000 * SLOW);
+      seen.unmuted = await firstAfter(first, app, on);
+      seen.held = await stillDecoded([first], app, outside('hold') + REST);
+      const goesOn = outside('resume');
+      await pause(4_000 * SLOW);
+      seen.resumed = await firstAfter(first, app, goesOn);
+    });
+    // How long the page stood still, for whoever reads this: no part of the verdict.
+    const ran = await it.js('clearInterval(window.__runs); return window.__ran;');
+    seen.pageStoodStill = Math.max(...ran.map((at, i) => at - (ran[i - 1] ?? at)));
+    const back = await everyoneDecodes(pair, Date.now());
+    // Its end, which the others and the media server hear of while the page stands still.
+    let there;
+    await it.leaveFor(async () => {
+      await pause(20_000);
+      outside('end');
+      there = await eventually(
+        async () => {
+          const { microphone, camera } = await atServer(users[0].userId);
+          return !microphone && !camera;
+        },
+        { timeout: 20_000 * SLOW, interval: 500 }
+      ).catch(() => false);
+    });
+    const closed = await eventually(
+      () => it.js(`return !document.querySelector('[data-testid="call-stage"]')`),
+      PATIENCE
+    ).catch(() => false);
+    note(
+      'outside',
+      seen.before.sound &&
+        !seen.muted.sound &&
+        !!seen.unmuted.sound &&
+        !seen.held.sound &&
+        !!seen.resumed.sound &&
+        back.worst < LIMIT &&
+        !!there &&
+        !!closed,
+      { ...seen, back: back.times, left: !!there, closed: !!closed }
+    );
+    if (!(await first.gaveUp())) await first.leave();
+    if (!closed) await leave();
+    await pause(2_000);
   }
   for (const name of ['freeze', 'restart'].filter((one) => cases.includes(one))) {
     const { FREEZE_FILE: file, FREEZE_SECONDS: seconds = '40' } = process.env;

@@ -10,7 +10,7 @@ use std::{
 
 use dirac_host_tauri::{
     ios_call_sound::{self, Output},
-    ios_callkit::{self, Asked, Over, Shown},
+    ios_callkit::{self, Over, Shown},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -101,16 +101,9 @@ fn ask(page: &Page, call: &str, what: &'static str) {
 
 pub fn set_up() {
     ios_callkit::on_call(|id, asked| {
-        let what = match asked {
-            Asked::End => "end",
-            Asked::Mute(true) => "mute",
-            Asked::Mute(false) => "unmute",
-            Asked::Hold(true) => "hold",
-            Asked::Hold(false) => "resume",
-            // Of a ring, not of a call.
-            Asked::Answer | Asked::Decline => return,
-        };
-        page(|page| ask(page, id, what));
+        if let Some(what) = asked.word() {
+            page(|page| ask(page, id, what));
+        }
     });
     ios_call_sound::on_output(|output| {
         page(|page| tell(&page.outputs, Outputs::from(output)));

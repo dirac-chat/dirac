@@ -19,6 +19,11 @@ void dirac_own_call_react(int64_t call, const char *_Nonnull emoji, const char *
 /// Leaves: `ended` follows.
 void dirac_own_call_hang_up(int64_t call);
 void dirac_own_call_close(int64_t call);
+/// Whether the user is muted: 1 or 0, and less once nobody sends their sound.
+/// The system's call screen shows this.
+void dirac_own_call_muted(int32_t muted);
+/// The call is over, by the user or the others: the system shows it no more.
+void dirac_own_call_over(bool by_user);
 /// Whether an address, in its four or sixteen bytes, is on the public internet.
 bool dirac_own_call_is_public(const uint8_t *_Nonnull address, size_t length);
 

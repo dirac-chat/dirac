@@ -16,7 +16,9 @@ struct CallDevices: Equatable {
     private(set) var soundChosen: Bool
 
     /// Whether a phone call holds the call.
-    var held: Bool
+    private(set) var held: Bool
+    /// The system itself has said so, or that none does.
+    private var heardOfHolds = false
 
     /// Whether the app is off the screen.
     var away: Bool
@@ -25,6 +27,13 @@ struct CallDevices: Equatable {
         soundChosen = sound
         self.held = held
         self.away = away
+    }
+
+    /// A hold, or its end. Once the system has said it itself its word alone
+    /// counts: the page, which iOS stops off the screen, may say an older one.
+    mutating func hold(_ on: Bool, bySystem: Bool) {
+        if bySystem { heardOfHolds = true }
+        if bySystem || !heardOfHolds { held = on }
     }
 
     /// Whether the others hear, or see, the user but for a hold.

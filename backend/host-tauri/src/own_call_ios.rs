@@ -209,6 +209,18 @@ pub extern "C" fn dirac_own_call_close(call: i64) {
     }
 }
 
+/// Whether the user is muted: 1 or 0, and less once nobody sends their sound.
+#[unsafe(no_mangle)]
+pub extern "C" fn dirac_own_call_muted(muted: i32) {
+    crate::ios_callkit::own_call_muted((muted >= 0).then_some(muted > 0));
+}
+
+/// The call is over, by the user or the others. Called on the main thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn dirac_own_call_over(by_user: bool) {
+    crate::ios_callkit::own_call_over(by_user);
+}
+
 /// Whether an address, in its four or sixteen bytes, is on the public
 /// internet, by the rule the backend's own requests follow.
 ///

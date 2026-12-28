@@ -25,6 +25,7 @@ final class TestSignals {
 
     private let voice = Tone()
     private var painter: Timer?
+    private var silence: AVAudioPlayer?
     private let notes = Notes()
     /// LiveKit holds them weakly.
     private var kept: [AnyObject] = []
@@ -33,6 +34,17 @@ final class TestSignals {
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated { TestSignals.shared?.report() }
         }
+        #if targetEnvironment(simulator)
+        // The simulator has no call screen: a test says what the user does there, as
+        // `simctl spawn <device> notifyutil -p chat.dirac.test.mute`.
+        for what in ["mute", "unmute", "hold", "resume", "end"] {
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, name, _, _ in
+                guard let what = (name?.rawValue as String?)?.split(separator: ".").last else { return }
+                let does = MainActor.assumeIsolated { OwnCalls.system(String(what)) }
+                log("the test asks from outside: \(what), \(does)")
+            }, "chat.dirac.test.\(what)" as CFString, nil, .deliverImmediately)
+        }
+        #endif
     }
 
     /// Before any sound: LiveKit then uses no device at all, neither the Mac's
@@ -41,6 +53,24 @@ final class TestSignals {
         VoiceGate.shared.set(voice: voice)
         try? AudioManager.shared.setManualRenderingMode(true)
         log("the test's sound uses \(makesNoSound ? "no" : "a") device")
+    }
+
+    /// A call that uses no device plays nothing, and iOS would stop the app off
+    /// the screen, as it does to no real call. So silence runs meanwhile: zeros.
+    func keepAwake(_ on: Bool) {
+        guard on else { return silence = nil }
+        guard silence == nil else { return }
+        let rate: UInt32 = 8_000
+        var wav = Data()
+        func add<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { wav.append(contentsOf: $0) } }
+        wav.append(contentsOf: "RIFF".utf8); add(36 + rate * 2)
+        wav.append(contentsOf: "WAVEfmt ".utf8); add(UInt32(16)); add(UInt16(1)); add(UInt16(1))
+        add(rate); add(rate * 2); add(UInt16(2)); add(UInt16(16))
+        wav.append(contentsOf: "data".utf8); add(rate * 2)
+        wav.append(Data(count: Int(rate) * 2))
+        silence = try? AVAudioPlayer(data: wav)
+        silence?.numberOfLoops = -1
+        if silence?.play() != true { log("the test's silence does not run") }
     }
 
     /// Without this no sound runs in a test: somebody may sit beside the Mac.

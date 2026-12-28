@@ -12,6 +12,7 @@ import type { RunningCall } from '../call/running';
 import { startsVideo } from '../call/startParams';
 import { blursNow } from './blursNow';
 import { type Asked, type Engine, type EngineState, type Person } from './engine';
+import { givesUpAfter } from './givesUp';
 import { OwnControl } from './OwnControl';
 
 /** How long a reaction shows. */
@@ -190,7 +191,11 @@ export class OwnCall implements RunningCall {
       return;
     }
     gone.signal.addEventListener('abort', stop);
-    this.after('connect', CONNECT_TIMEOUT_MS, () => this.fail('timeout'));
+    givesUpAfter(
+      CONNECT_TIMEOUT_MS,
+      () => this.fail('timeout'),
+      (ms, act) => this.after('connect', ms, act)
+    );
     const { held, begins } = control;
     this.started = true;
     control.started();

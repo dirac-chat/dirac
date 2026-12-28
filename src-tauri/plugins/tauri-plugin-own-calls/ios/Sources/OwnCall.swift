@@ -80,6 +80,8 @@ final class OwnCall {
     private var due = false
     private var ending = false
     private var over = false
+    private var awake = UIBackgroundTaskIdentifier.invalid
+    var isOver: Bool { over }
     private var told = ""
     /// What the system asks the user for right now.
     private var asking: Set<CallDevices.Device> = []
@@ -108,6 +110,7 @@ final class OwnCall {
             else { return }
             MainActor.assumeIsolated { self?.refused(.camera, .unavailable) }
         }
+        tellMuted()
         number = dirac_own_call_start(account, room, begin)
         pictures?.source = self
         // A server may ask for the first pictures before the page has.
@@ -190,7 +193,7 @@ final class OwnCall {
         case "microphone": choose(.microphone, on)
         case "camera": choose(.camera, on)
         case "sound": change { $0.chooseSound(on) }
-        case "hold": change { $0.held = on }
+        case "hold": change { $0.hold(on, bySystem: false) }
         case "flip":
             front.toggle()
             publisher?.setFront(front)
@@ -207,6 +210,20 @@ final class OwnCall {
         case "close": close()
         default: break // `blur` is not there yet.
         }
+    }
+
+    /// What is asked of it outside the app (`OwnCalls.system`).
+    func system(_ what: String) {
+        switch what {
+        case "mute": choose(.microphone, false)
+        case "unmute": choose(.microphone, true)
+        case "hold": change { $0.hold(true, bySystem: true) }
+        case "resume": change { $0.hold(false, bySystem: true) }
+        case "end": return hangUp()
+        default: break
+        }
+        // Also where it did not come to that, as without leave to record.
+        tellMuted()
     }
 
     /// The user's own word. iOS asks them the first time, and the device is off
@@ -236,8 +253,13 @@ final class OwnCall {
     private func change(_ act: (inout CallDevices) -> Void) {
         let before = devices
         act(&devices)
-        if devices != before { applyAll() }
+        guard devices != before else { return }
+        applyAll()
+        tellMuted()
     }
+
+    /// What is sent is what the system shows, and not what the page says.
+    private func tellMuted() { dirac_own_call_muted(devices.chosen(.microphone) ? 0 : 1) }
 
     /// The app left the screen, or is back.
     func setAway(_ away: Bool) { change { $0.away = away } }
@@ -347,13 +369,32 @@ final class OwnCall {
     private func hangUp() {
         guard !ending else { return }
         ending = true
+        stayAwake()
         Array(media.keys).forEach(drop)
         dirac_own_call_hang_up(number)
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.end("hung up", "") }
     }
 
+    /// Without its sound iOS may stop the app off the screen, and the others
+    /// would see the user until the homeserver misses them.
+    private func stayAwake() {
+        awake = UIApplication.shared.beginBackgroundTask(withName: "leave the call") { self.rest() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { self.rest() }
+    }
+
+    private func rest() {
+        guard awake != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(awake)
+        awake = .invalid
+    }
+
     private func end(_ why: String, _ code: String) {
         guard !over else { return }
+        // Who hung up is out of the call, whatever went wrong meanwhile: the page
+        // would try again. Where nobody does, the system's screen has to go too,
+        // also while the page stands still.
+        let code = ending ? "" : code
+        if code.isEmpty { dirac_own_call_over(ending) }
         close()
         tell("ended", ["message": why, "code": code])
     }
@@ -365,6 +406,7 @@ final class OwnCall {
         Array(media.keys).forEach(drop)
         over = true
         if let interruptions { NotificationCenter.default.removeObserver(interruptions) }
+        dirac_own_call_muted(-1)
         dirac_own_call_close(number)
         if pictures?.source === self { pictures?.source = nil }
     }

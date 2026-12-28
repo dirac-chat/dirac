@@ -53,6 +53,19 @@ final class OwnCalls: NSObject {
         }
     }
 
+    /// The user, or a phone call, asked for `what` outside the app: on the
+    /// system's call screen, a headset or the lock screen. Whether there is a
+    /// call of these to do it, on the main thread. The page is not asked: iOS
+    /// stops it off the screen. It hears of the change as of any other.
+    @objc static func system(_ what: String) -> Bool {
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated {
+            guard let call, !call.isOver else { return false }
+            call.system(what)
+            return true
+        }
+    }
+
     /// What the backend tells the call `number`, in order, on any thread.
     @objc static func tell(_ number: Int64, event: String, data: Data, key: Data?) {
         onMain {
@@ -106,6 +119,7 @@ enum CallSound {
     static func active(_ on: Bool) {
         isActive = on
         guard ready, TestSignals.shared?.makesNoSound != false else { return }
+        TestSignals.shared?.keepAwake(on)
         do {
             // Without the user's leave for the microphone the others are still heard: to ask for
             // both would fail for both.
