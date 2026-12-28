@@ -110,5 +110,8 @@ test('the page is listened to on its own origins, in its top frame only', () => 
   assert.match(APPEARANCE, /addDocumentStartJavaScript\(webView, "window\.__diracKeptTheme = \$kept;", origins\)/);
   // The bars' icons follow the page's theme, not the system's.
   assert.match(APPEARANCE, /SystemBarStyle\.auto\(Color\.TRANSPARENT, Color\.TRANSPARENT, isDark\)/);
-  assert.match(APPEARANCE, /setSplashScreenTheme\(theme\)/);
+  // The splash follows a chosen theme from Android 12 on, where it began, also
+  // for a choice made before the app told the system there.
+  assert.match(APPEARANCE, /SDK_INT < Build\.VERSION_CODES\.S\) return[\s\S]*getString\(SPLASH, null\) == chosen\) return[\s\S]*setSplashScreenTheme\(theme\)/);
+  assert.doesNotMatch(APPEARANCE, /TIRAMISU/);
 });
