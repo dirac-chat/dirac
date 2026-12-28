@@ -66,6 +66,8 @@ export const messageNotices = (io: MessageNoticesIO) => {
   /** Told of rooms that the list has not brought yet, or that wait to be joined. */
   const waiting = new Map<string, Notification>();
   let onScreen: OnScreen | undefined;
+  /** Counts what was heard of messages read or lost. */
+  let readings = 0;
   let ring: { at: number; played: Promise<boolean> } | undefined;
   let stopped = false;
 
@@ -125,6 +127,7 @@ export const messageNotices = (io: MessageNoticesIO) => {
     if (!known || io.inFront(roomId) || !(toShow || toPlay)) return true;
 
     const picture = toShow ? await io.picture(known) : undefined;
+    const heard = readings;
     // Asked last: it may have been read while the tabs agreed and the picture came.
     const may = await io.canDeliver(roomId, eventId).catch((): Deliverable => ({}));
     const room = io.room(roomId);
@@ -143,6 +146,8 @@ export const messageNotices = (io: MessageNoticesIO) => {
       onScreen = { roomId, eventId, room, shown, said };
       if (stopped) takeAway();
       else readable(underWay.get(eventId) ?? said);
+      // Read while the browser was showing it.
+      if (heard !== readings || io.room(roomId) !== room) look();
       return true;
     };
     const play = async (): Promise<boolean> => {
@@ -207,6 +212,7 @@ export const messageNotices = (io: MessageNoticesIO) => {
 
     /** What the account read, or lost, on another device. */
     readElsewhere({ roomId, eventId, unreadRooms, through }: ReadElsewhere) {
+      readings += 1;
       if (!onScreen || (roomId && roomId !== onScreen.roomId)) return;
       if (eventId) {
         if (eventId === onScreen.eventId) takeAway();
