@@ -258,6 +258,8 @@ const UNREAD_LOOK_DELAY = 800;
 const OPENING_COUNT_WAIT_MS = 300;
 /** How long a room on screen waits for its count before it is read without. */
 const COUNT_WAIT_MS = 3000;
+/** How long messages after a linked one are waited for that the room is known to have. */
+const NEWER_WAIT_MS = 10_000;
 /** How long a room is on screen before it is read. */
 const OPENING_READ_MS = 600;
 const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
@@ -1953,7 +1955,17 @@ export function RoomTimeline({
   const retryGap = useCallback((gapId: string) => fillGap(gapId, true), [fillGap]);
 
   // Newer events, which only a timeline around an event lacks.
-  const newerSide = useEdgeReached(params, items, -1);
+  // Where the room is known to have a newer one than are here, they are waited
+  // for longer: without them this would be the end of the room, where the live
+  // timeline takes over, and the message of the address would be left for it.
+  const { latest } = room;
+  const newerKnown = useMemo(() => {
+    if (live || !latest || latest.local) return false;
+    return !items.some(
+      (item) => item.kind === 'event' && (item.eventId === latest.eventId || item.ts > latest.ts)
+    );
+  }, [live, latest, items]);
+  const newerSide = useEdgeReached(params, items, -1, newerKnown ? NEWER_WAIT_MS : undefined);
   const { ask: askNewest, isAnswered: isNewestKnown } = newerSide;
   const atEnd = live || newerSide.joined;
   // Whether more rows stand above and below the mounted ones.

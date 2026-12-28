@@ -573,6 +573,35 @@ await mainViewSuite((check) => {
       }
     );
 
+    check(
+      `a linked message stays though those after it come long after the answer${on}`,
+      { screen },
+      async (view) => {
+        const { page } = view;
+        await view.row('Trail Notes').waitFor();
+        const notes = late(60);
+        await view.world('history', TRAIL, notes.slice(0, -1), 1);
+        // The room's list tells of it, whatever the timeline has.
+        await view.world('push', TRAIL, notes[59]);
+        await view.world('knowsAround', 0);
+        await view.world('lateLoaded');
+        await page.evaluate((hash) => {
+          window.location.hash = hash;
+        }, `/home/${TRAIL}/$late-1`);
+        const linked = view.message('Late note 1');
+        await view.sees(linked, 'the linked message');
+        await page.waitForTimeout(2_500);
+        assert.equal(await isLive(view), false, 'the newest messages are still to come');
+        await view.sees(linked, 'before they come');
+        const { y } = await linked.boundingBox();
+        await view.world('bringLoaded', TRAIL);
+        await view.sees(view.message('Late note 2'), 'those after it');
+        await page.waitForTimeout(1_500);
+        await view.sees(linked, 'after they came');
+        assert.ok(Math.abs((await linked.boundingBox()).y - y) < 2, 'it stays where it is');
+      }
+    );
+
     check(`a timeline that crashes after it took over says so${on}`, { screen }, async (view) => {
       await openNearNewest(view, late(60), 57);
       await eventually(() => isLive(view), true, 'the live timeline takes over');
