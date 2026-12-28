@@ -103,6 +103,7 @@ import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
 import { ItemRange, useVirtualPaginator } from '../../hooks/useVirtualPaginator';
+import { markScrolling } from './markScrolling';
 import { timelineJump, watchTimelineScrollInput } from './timelineJump';
 import { RowPlace, TimelinePlace } from './timelinePlace';
 import {
@@ -2025,6 +2026,11 @@ export function RoomTimeline({
       // asks again for what failed to load.
       if (backFailureRef.current || forwardFailureRef.current) checkLoadOlderRef.current();
     });
+  }, [place]);
+
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    return scroll ? markScrolling(scroll) : undefined;
   }, [place]);
 
   // The newest row, and the one that was it before what came last. Of several
