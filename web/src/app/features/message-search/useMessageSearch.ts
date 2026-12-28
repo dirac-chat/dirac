@@ -181,6 +181,13 @@ export const indexFilter = (params: MessageSearchParams): SearchFilter => ({
   ...(typeof params.beforeTs === 'number' ? { before: params.beforeTs } : {}),
 });
 
+/** The words the index looked for, without quotation marks, which it does not take for text. */
+const searchedWords = (term = ''): string[] =>
+  term
+    .split(/\s+/)
+    .map((word) => word.replace(/^["“”„«»]+|["“”„«»]+$/gu, ''))
+    .filter((word) => word.length > 0);
+
 const indexOrder = (order?: string): SearchOrder => {
   if (order === SearchOrderBy.Rank) return 'rank';
   if (order === SearchOrderOldest) return 'oldest';
@@ -397,7 +404,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       signal?.throwIfAborted();
       // Read in another session of the index: what it may show is not known.
       if (!stampHolds(page.stamp, indexState.current)) throw new StaleSearchReply();
-      const highlights = term ? term.split(/\s+/).filter((w) => w.length > 0) : [];
+      const highlights = searchedWords(term);
       const groups = await withStoredProfiles(command, groupLocalResults(page.results));
       signal?.throwIfAborted();
       return {

@@ -433,6 +433,18 @@ await mainViewSuite((check) => {
   );
 
   check(
+    'words in quotation marks are marked without them',
+    {
+      at: onPage('"wet pier" “old”'),
+      world: [...inIndex(HARBOR), ['setFindings', [found('one', 'The old and wet pier')]]],
+    },
+    async (view) => {
+      await rowOf(view, 'one').waitFor();
+      assert.deepEqual(await marked(view, 'one'), ['old', 'wet', 'pier']);
+    }
+  );
+
+  check(
     'with developer tools a right click on Open copies what is known of the result',
     { ...finds(found('one', 'The pier is wet')), settings: { developerTools: true } },
     async (view) => {
