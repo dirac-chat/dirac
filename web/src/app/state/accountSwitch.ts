@@ -418,7 +418,7 @@ export const followForSwitch = (router: FollowedRouter): void => {
  * as `key`. The first entry of a page load has no key of its own
  * (`default`), and no key in the browser's state.
  */
-const isCurrentEntry = (key: string): boolean => {
+export const isCurrentEntry = (key: string): boolean => {
   const state = window.history.state as { key?: unknown } | null;
   return key === 'default' ? !state || state.key === undefined : state?.key === key;
 };
