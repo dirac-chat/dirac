@@ -150,6 +150,28 @@ const cases = async (way, given, strict) => {
     assert.ok((await asks())[0].range.end < 117);
   });
 
+  await test(`with every row far from the view only the nearest stays (${way})`, async () => {
+    // What stands for the rows to come is four views high, the view at its far side.
+    const beyond = async (edge) => {
+      await open({ ...given, ahead: 4 * VIEW, deaf: true }, { start: 40, end: 120 }, 0, strict);
+      await toEdge(edge);
+      await rest();
+      await change({ deaf: false });
+      await forget();
+      await page.evaluate(() => window.paging.check());
+      await rest();
+      return (await asks()).filter((ask) => ask.what === 'rows').map((ask) => ask.range);
+    };
+    const [down, ...further] = await beyond('bottom');
+    assert.equal(down.end, 120 + LIMIT);
+    assert.ok(down.start >= 118 && down.start < 120, `${down.start} is the first to stay`);
+    const [up, ...older] = await beyond('top');
+    assert.equal(up.start, 40 - LIMIT);
+    assert.ok(up.end > 40 && up.end <= 42, `${up.end - 1} is the last to stay`);
+    for (const { start, end } of [...further, ...older])
+      assert.ok(end - start < 90, `${end - start} rows at once`);
+  });
+
   await test(`with little beyond the other end nothing leaves (${way})`, async () => {
     await reading({ start: 40, end: 60 }, 50);
     await putRow(40, 30);

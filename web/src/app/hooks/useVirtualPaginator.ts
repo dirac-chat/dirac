@@ -51,7 +51,8 @@ const isInView = (scroll: HTMLElement, element: HTMLElement): boolean => {
 /**
  * The outermost row to stay at the newer end (`atEnd`) or the older one, as
  * others join at the opposite end. A row without an element does not hold those
- * beyond it, but does not leave either if all that can be seen is near.
+ * beyond it, but does not leave either if all that can be seen is near. With
+ * all of them far, the one next to where the others join stays.
  */
 const outermostToStay = <T extends HTMLElement>(
   { range, getItemElement }: Options<T>,
@@ -61,16 +62,16 @@ const outermostToStay = <T extends HTMLElement>(
   const view = scroll.getBoundingClientRect();
   const far = FAR_VIEWS * view.height;
   const outermost = atEnd ? range.end - 1 : range.start;
-  let leaves = false;
+  let nearestFar: number | undefined;
   for (let index = outermost; index >= range.start && index < range.end; index += atEnd ? -1 : 1) {
     const box = getItemElement(index)?.getBoundingClientRect();
     if (box) {
       const isFar = atEnd ? box.top >= view.bottom + far : box.bottom <= view.top - far;
-      if (!isFar) return leaves ? index : outermost;
-      leaves = true;
+      if (!isFar) return nearestFar === undefined ? outermost : index;
+      nearestFar = index;
     }
   }
-  return outermost;
+  return nearestFar ?? outermost;
 };
 
 /** The mounted row next to where others join, and its place in the view. */

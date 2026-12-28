@@ -16,6 +16,8 @@ type Given = {
   /** Whether something stands for what is still to come at an end. */
   older: boolean;
   newer: boolean;
+  /** The height of that. */
+  ahead: number;
   /** How the view keeps its place: by the helper, by this page, or by nobody. */
   keeps: 'helper' | 'page' | 'nobody';
   /** Laid out from its bottom, as on an iPhone. */
@@ -44,6 +46,7 @@ const START: Given = {
   limit: 20,
   older: true,
   newer: true,
+  ahead: 60,
   keeps: 'helper',
   fromBottom: false,
   deaf: false,
@@ -151,11 +154,11 @@ function List({ now, initial }: { now: Given; initial: Range }) {
     >
       <div>
         {(now.older || range.start > 0) && (
-          <div key="older" ref={observeBackAnchor} data-older style={{ height: 60 }} />
+          <div key="older" ref={observeBackAnchor} data-older style={{ height: now.ahead }} />
         )}
         {rows}
         {(now.newer || range.end < count) && (
-          <div key="newer" ref={observeFrontAnchor} data-newer style={{ height: 60 }} />
+          <div key="newer" ref={observeFrontAnchor} data-newer style={{ height: now.ahead }} />
         )}
       </div>
     </div>
