@@ -33,6 +33,7 @@ export type PhonePageProps = {
   phase?: string;
   /** See `FullScreenView`. */
   boxed?: BoxSize;
+  fits?: boolean;
 };
 
 /**
@@ -52,8 +53,9 @@ export function PhonePage({
   testId,
   phase,
   boxed,
+  fits,
 }: PhonePageProps) {
-  const look = useFrameLook(boxed);
+  const look = useFrameLook(boxed, fits);
   const contentRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLElement | null>(null);
   // Before a field of the page asks for the focus.

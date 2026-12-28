@@ -45,7 +45,7 @@ type FrameProps = { onClose: () => void; children: ReactNode };
 /** On a phone: the whole screen. */
 function AddressPage({ onClose, children }: FrameProps) {
   return (
-    <FullScreenView label={TITLE} scope={SCOPE} requestClose={onClose} boxed="300">
+    <FullScreenView label={TITLE} scope={SCOPE} requestClose={onClose} boxed="300" fits>
       <PageHeader outlined={false}>
         <Box grow="Yes">
           <Text size="H3" truncate>

@@ -75,6 +75,7 @@ function DrawerOrModalContent({
           startAtFrame={startAtFrame}
           escapeCloses={escapeOption ?? stopPropagation}
           boxed={mobileOrTablet() ? undefined : modalSize}
+          fits={modalFlexHeight}
         >
           {children}
         </FullScreenView>

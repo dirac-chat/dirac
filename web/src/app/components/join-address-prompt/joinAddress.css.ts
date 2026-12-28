@@ -10,7 +10,12 @@ export const Body = style({
   padding: `0 ${config.space.S400} ${config.space.S400}`,
 });
 /** A page of its own on a phone: what a keyboard covers can be scrolled to. */
-export const Under = style({ flexGrow: 1, minHeight: 0 });
+export const Under = style({
+  flexGrow: 1,
+  minHeight: 0,
+  display: 'flex',
+  flexDirection: 'column',
+});
 export const PageBody = style([Body, { paddingTop: config.space.S400 }]);
 
 export const Examples = style({

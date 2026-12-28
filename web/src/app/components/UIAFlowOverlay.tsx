@@ -98,6 +98,7 @@ export function UIAFlowOverlay({
         requestClose={onCancel}
         escapeCloses={stopPropagation}
         boxed={onDevice ? undefined : '300'}
+        fits
       >
         <Box grow="Yes" direction="Column" gap="400">
           <Box className={css.Stage} grow="Yes" direction="Column">

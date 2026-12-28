@@ -3,6 +3,7 @@
 // sign-on in the page, in a window of its own and in the system's browser, a
 // QR code, and signing in again once a session has ended.
 import assert from 'node:assert/strict';
+import { largestGap } from './support/mainView.mjs';
 import { PASSWORD, ROBIN, WREN, eventually, refusal, signInSuite } from './support/signIn.mjs';
 
 const ONE = { id: 'one', name: 'Lantern' };
@@ -39,6 +40,23 @@ const later = (page, minutes) =>
   }, minutes * 60_000);
 
 await signInSuite((check) => {
+  check(
+    'adding an account goes on as the window gets wide, in a box as high as it needs',
+    { at: HARBOR, start: withRobin, screen: { viewport: { width: 700, height: 900 } } },
+    async (view) => {
+      const { page } = view;
+      await view.open(adding);
+      await view.username.fill('wren');
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.waitForTimeout(400);
+      assert.equal(await view.username.inputValue(), 'wren');
+      assert.ok((await largestGap(view.username)) < 60, 'no empty space');
+      await view.logIn('wren');
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+    }
+  );
+
   check(
     'a second account is added while the first runs',
     { at: HARBOR, start: withRobin },

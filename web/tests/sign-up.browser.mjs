@@ -4,6 +4,7 @@
 // own), alone and one after another, given up and taken up again at each,
 // refused, late, and with the history and a reload in the middle.
 import assert from 'node:assert/strict';
+import { largestGap } from './support/mainView.mjs';
 import { BEFORE, PASSWORD, eventually, refusal, signInSuite } from './support/signIn.mjs';
 
 const FERN = '@fern:example.org';
@@ -225,6 +226,8 @@ await signInSuite((check) => {
           const box = await same.boundingBox();
           assert.ok(box.x >= 0 && box.x + box.width <= width);
           await view.button('Exit authentication').waitFor();
+          // One that got wide is as high as what is in it.
+          if (first < width) assert.ok((await largestGap(same)) < 60, 'no empty space');
         }
         await page.keyboard.type('ling');
         await page.keyboard.press('Enter');

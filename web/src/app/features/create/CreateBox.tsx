@@ -103,6 +103,7 @@ function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: ()
         variant="Surface"
         escapeCloses={escapeCloses}
         boxed="400"
+        fits
       >
         {form}
       </FullScreenView>

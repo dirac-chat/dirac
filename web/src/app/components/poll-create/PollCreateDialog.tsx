@@ -559,6 +559,7 @@ export function PollCreateDialog({
         requestClose={onClose}
         manageHistory={false}
         boxed="400"
+        fits
       >
         {content}
       </FullScreenView>
