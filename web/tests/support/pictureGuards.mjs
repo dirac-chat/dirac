@@ -34,10 +34,11 @@ export const PICTURE_PLACES = {
   'src/app/hooks/useCachedMediaSrc.ts': [1, 'asks itself'],
   'src/app/hooks/usePictureNameColor.ts': [1, 'asks itself'],
   'src/app/utils/media/avatarNotification.ts': [1, 'asks itself'],
-  'src/app/features/message-search/SearchResultGroup.tsx': [
-    2,
-    'a reaction asks itself; an attachment waits by useRoomMediaAutoLoad',
+  'src/app/features/message-search/ResultMessage.tsx': [
+    1,
+    'attachments: wait by useRoomMediaAutoLoad',
   ],
+  'src/app/features/message-search/ResultReactions.tsx': [1, 'asks itself'],
   'src/app/components/RenderMessageContent.tsx': [2, 'attachments: wait by useRoomMediaAutoLoad'],
   'src/app/components/media/Image.tsx': [1, 'attachments: wait by useRoomMediaAutoLoad'],
   'src/app/components/message/content/ImageContent.tsx': [
