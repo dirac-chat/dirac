@@ -37,6 +37,7 @@ import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { followForSwitch } from '../state/accountSwitch';
 import { type AppBackend, loggedInAccounts, pickActiveAccount } from '../state/backend';
 import { type CreateBoxRequest, createBoxAtom } from '../state/createBox';
+import { changeAddressBetweenSteps } from '../state/historySteps';
 import { followAddress } from '../state/leftRoom';
 import { trimTrailingSlash } from '../utils/common';
 import { listenForChatLogCopies } from '../utils/copyChatLog';
@@ -344,8 +345,9 @@ export const createRouter = (
   router = hashRouter?.enabled
     ? createHashRouter(routes, { basename: hashRouter.basename })
     : createBrowserRouter(routes, { basename: import.meta.env.BASE_URL });
+  type Navigate = Parameters<typeof changeAddressUnderSurfaces>[0];
   router.navigate = changeAddressUnderSurfaces(
-    router.navigate as Parameters<typeof changeAddressUnderSurfaces>[0]
+    changeAddressBetweenSteps(router, router.navigate as Navigate)
   ) as Router['navigate'];
   followAddress(router);
   followForSwitch(router);

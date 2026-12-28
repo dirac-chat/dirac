@@ -234,6 +234,12 @@ await mainViewSuite((define) => {
     await page.goBack();
     await view.sees(view.message('Boxes are upstairs'));
     await view.sees(view.row('Garden Club'));
+    // The history keeps both, whatever a page did to its address meanwhile.
+    await page.goForward();
+    await eventually(() => view.title.innerText(), 'Mill Lane');
+    await view.seesNot(view.link('Attic'));
+    await page.goBack();
+    await view.sees(view.message('Boxes are upstairs'));
   });
 
   check('the notification of an account that is gone goes too', { world: [wren] }, async (view) => {
