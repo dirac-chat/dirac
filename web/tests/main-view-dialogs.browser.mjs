@@ -325,6 +325,44 @@ await mainViewSuite((check) => {
     assert.equal(await settings.count(), 1);
   });
 
+  // A dialog takes its first focus a moment after it opened, which on a slow
+  // page can be after the user has begun.
+  check(
+    'who left the field of a dialog is not put back as it starts late',
+    { at },
+    async (view) => {
+      const { page, over } = view;
+      await view.message(PIER).waitFor();
+      await view.button('Add a room').click();
+      await over.getByRole('button', { name: 'Join with an address', exact: true }).waitFor();
+      await page.evaluate(() => {
+        const held = [];
+        const { setTimeout } = window;
+        window.addEventListener(
+          'focusin',
+          ({ target }) => {
+            if (!(target instanceof HTMLInputElement) || Reflect.has(window, 'startNow')) return;
+            Reflect.set(window, 'startNow', () => held.splice(0).forEach((run) => run()));
+            Reflect.set(window, 'setTimeout', (run, ms, ...given) => {
+              if (ms) return setTimeout(run, ms, ...given);
+              return held.push(() => run(...given));
+            });
+          },
+          true
+        );
+      });
+      await view.choose('Join with an address');
+      await eventually(() => focused(view), 'field: Address');
+      await page.keyboard.type('xyz');
+      await page.keyboard.press('Escape');
+      await eventually(() => focused(view), ITSELF, 'Escape leaves the field');
+      await page.evaluate(() => Reflect.get(window, 'startNow')());
+      assert.equal(await focused(view), ITSELF, 'and it stays left');
+      await page.keyboard.press('Escape');
+      await over.getByText('Join with Address', { exact: true }).waitFor({ state: 'detached' });
+    }
+  );
+
   check('dialogs to join, make and add rooms start at their field', { at }, async (view) => {
     const { page } = view;
     await view.message(PIER).waitFor();

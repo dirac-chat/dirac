@@ -23,6 +23,9 @@ export const DIALOG_START = { 'data-dialog-start': '' } as const;
 const TEXT_FIELDS =
   'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="tel"], input[type="password"], input[type="number"]';
 
+/** The frames that took the focus from something in them, as Escape leaves a field for one. */
+const leftFor = new WeakSet<Element>();
+
 const CONTROLS = 'button, a[href], input, select, img, [role="button"], [role="link"]';
 
 const editable = (element: Element): boolean =>
@@ -90,10 +93,17 @@ const typing = (): boolean => !!lastWrote && lastWrote === document.activeElemen
  * the frame itself, where a key pressed by habit does nothing. On touch only
  * the frame, or a field that took it itself: a field would raise the keyboard.
  * Only the frame too while the user is writing: the dialog opened by itself.
+ * It is asked a moment after the dialog opened, on a slow device a long one:
+ * who has left the field with Escape by then is not put back into it.
  */
 export const dialogStart = (frame: HTMLElement, onlyFrame = false): HTMLElement => {
   const active = document.activeElement;
-  if (active instanceof HTMLElement && active !== frame && frame.contains(active)) return active;
+  if (
+    active instanceof HTMLElement &&
+    frame.contains(active) &&
+    (active !== frame || leftFor.has(frame))
+  )
+    return active;
   if (onlyFrame || touchFocusUi() || typing()) return frame;
   const first = (selector: string) =>
     Array.from(frame.querySelectorAll<HTMLElement>(selector)).find(usable);
@@ -231,6 +241,12 @@ if (typeof document !== 'undefined') {
     'focusin',
     ({ target, relatedTarget }) => {
       if (!(target instanceof HTMLElement)) return;
+      if (
+        target.hasAttribute(DIALOG_FRAME_ATTRIBUTE) &&
+        relatedTarget instanceof Node &&
+        target.contains(relatedTarget)
+      )
+        leftFor.add(target);
       if (pressed) {
         if (relatedTarget instanceof HTMLElement && editable(relatedTarget))
           pressedFrom.set(target, relatedTarget);
