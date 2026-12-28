@@ -24,7 +24,8 @@
 //   backend (no second one, the folder's lock held once), with every
 //   session intact;
 // - `am kill` of the app in the background, and a removed task (a swipe
-//   from Recents, which Android ends the process for), then a cold start.
+//   from Recents, which Android ends the process for, 12 not always), then a
+//   start in a new process.
 //
 // It prints how long a start without a window took, for the number of
 // accounts in DIRAC_TEST_ACCOUNTS, all of which it signs in.
@@ -72,6 +73,7 @@ const pid = () => {
     return '';
   }
 };
+const sdk = Number(shell('getprop ro.build.version.sdk'));
 const sleep = (ms) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -768,17 +770,30 @@ const run = async () => {
   await sessionsIntact(page, users);
   console.log('am kill, then open: sessions intact');
 
-  // A removed task (a swipe from Recents): Android ends the process.
+  // A removed task (a swipe from Recents): Android ends the process, on 12 not
+  // always. One that lives on has had its activity: the app starts over.
   const task = shell('dumpsys activity activities').match(
     new RegExp(`Task\\{\\w+ #(\\d+)[^}]*A=\\d+:${pkg.replaceAll('.', '\\.')}`)
   )?.[1];
   assert.ok(task, 'the task');
   shell(`am stack remove ${task}`);
-  await until('the process to end', () => !pid());
+  const removed = pid();
+  const ended = await until('the process to end', () => !pid(), sdk < 33 ? 10_000 : PATIENCE).catch(
+    (error) => {
+      if (sdk < 33) return false;
+      throw error;
+    }
+  );
+  assert.equal(activities().length, 0, 'the activity outlived its task');
   shell(`am start -n ${pkg}/.MainActivity`);
+  await until('a new process', () => pid() && pid() !== removed);
   page = await attach();
   await sessionsIntact(page, users);
-  console.log('task removed, then open: sessions intact');
+  console.log(
+    `task removed${
+      ended ? '' : ', the process lived on'
+    }, then open: sessions intact in a new process`
+  );
 };
 
 try {
