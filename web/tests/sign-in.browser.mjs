@@ -1189,4 +1189,54 @@ await signInSuite((check) => {
       assert.deepEqual(await view.asked('auth.loginSso'), []);
     }
   );
+
+  check('at a larger text size the page stands as in a smaller window', {}, async (view) => {
+    const { page } = view;
+    const stands = (by) =>
+      page.evaluate(
+        (scale) =>
+          [...document.querySelectorAll('main > *, main h1, main form button[type="submit"]')].map(
+            (one) => {
+              const { left, top, width, height } = one.getBoundingClientRect();
+              return [left, top, width, height].map((px) => Math.round(px / scale));
+            }
+          ),
+        by
+      );
+    const submit = page.locator('main form button[type="submit"]').first();
+    const zoomed = async (pageZoom) => {
+      await page.evaluate((zoom) => {
+        localStorage.setItem('settings', JSON.stringify({ pageZoom: zoom }));
+      }, pageZoom);
+      await page.reload();
+      await submit.waitFor();
+    };
+    // Side by side, side by side in a low window, and one below the other.
+    const windows = [
+      [1500, 1200],
+      [1500, 960],
+      [1050, 1200],
+    ];
+    await submit.waitFor();
+    const usual = [];
+    for (const [width, height] of windows) {
+      await page.setViewportSize({ width: width / 1.5, height: height / 1.5 });
+      await page.waitForTimeout(200);
+      usual.push(await stands(1));
+    }
+    assert.ok(usual[0][0][0] < usual[0][1][0] - 100, 'side by side');
+    assert.ok(usual[2][0][1] < usual[2][1][1] - 40, 'one below the other');
+    await zoomed(150);
+    for (const [index, [width, height]] of windows.entries()) {
+      await page.setViewportSize({ width, height });
+      await eventually(
+        async () =>
+          (
+            await stands(1.5)
+          ).every((box, at) => box.every((px, side) => Math.abs(px - usual[index][at][side]) <= 2)),
+        true,
+        `${width} by ${height}`
+      );
+    }
+  });
 });

@@ -1,14 +1,21 @@
-import { createVar, fallbackVar, globalStyle, style } from '@vanilla-extract/css';
+import { createContainer, createVar, fallbackVar, globalStyle, style } from '@vanilla-extract/css';
 import { color, config, lightTheme, toRem } from 'folds';
 
 const { space } = config;
 
-const COMPACT = '(max-width: 48rem)';
-const LOW = '(max-height: 43.99rem)';
-const WIDE_AND_LOW = `(min-width: 48.01rem) and ${LOW}`;
-
-/** Around everything: the whole window, and what does not fit scrolls. */
+/** The whole window, whose size the arrangement goes by: counted in the text size in use. */
+const windowSize = createContainer();
 export const Window = style({
+  containerType: 'size',
+  containerName: windowSize,
+  width: '100%',
+  height: '100%',
+});
+const COMPACT = `${windowSize} (max-width: 48rem)`;
+const WIDE_AND_LOW = `${windowSize} (min-width: 48.01rem) and (max-height: 43.99rem)`;
+
+/** Around everything; what does not fit scrolls. */
+export const Around = style({
   backgroundColor: color.Background.Container,
   color: color.Background.OnContainer,
 });
@@ -28,7 +35,7 @@ export const Frame = style({
   minHeight: '100%',
   marginInline: 'auto',
   padding: space.S700,
-  '@media': {
+  '@container': {
     [WIDE_AND_LOW]: { paddingBlock: space.S400 },
     [COMPACT]: {
       gridTemplateColumns: 'minmax(0, 1fr)',
@@ -50,7 +57,7 @@ export const Brand = style({
   // A client may have a long name of its own.
   overflowWrap: 'anywhere',
   textAlign: 'center',
-  '@media': {
+  '@container': {
     [COMPACT]: { flexDirection: 'row', gap: space.S100, paddingBottom: toRem(28) },
   },
 });
@@ -60,7 +67,7 @@ export const Mark = style({ display: 'flex', flexShrink: 0 });
 globalStyle(`${Mark} > svg`, {
   width: toRem(88),
   height: toRem(88),
-  '@media': { [COMPACT]: { width: toRem(44), height: toRem(44) } },
+  '@container': { [COMPACT]: { width: toRem(44), height: toRem(44) } },
 });
 
 const line = `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`;
@@ -75,7 +82,7 @@ export const Page = style({
   paddingLeft: toRem(64),
   borderLeft: line,
   selectors: { '&[data-tall]': { minHeight: toRem(576) } },
-  '@media': { [COMPACT]: { paddingLeft: 0, borderLeft: 'none' } },
+  '@container': { [COMPACT]: { paddingLeft: 0, borderLeft: 'none' } },
 });
 
 export const Footer = style({
@@ -89,7 +96,7 @@ export const Footer = style({
   paddingTop: space.S700,
   // Under the middle of the page, whose line and room beside it are not the footer's.
   paddingLeft: `calc(${toRem(64)} + ${config.borderWidth.B300})`,
-  '@media': {
+  '@container': {
     [COMPACT]: { paddingLeft: 0 },
     [WIDE_AND_LOW]: { paddingTop: space.S600 },
   },
