@@ -1,28 +1,25 @@
-import { WritableAtom } from 'jotai';
+import { createContext, useContext } from 'react';
 import { makeLocalStorageSetAtom } from './utils/localStorageSetAtom';
 
-const CLOSED_LOBBY_CATEGORY = 'closedLobbyCategories';
+type FoldAction = { type: 'PUT' | 'DELETE'; categoryId: string };
 
-type ClosedLobbyCategoriesAction =
-  | {
-      type: 'PUT';
-      categoryId: string;
-    }
-  | {
-      type: 'DELETE';
-      categoryId: string;
-    };
+/** Names a part of Browse Rooms. The name is stored: it has to stay as it is. */
+export const makeLobbyCategoryId = (...parts: string[]): string => parts.join('|');
 
-export type ClosedLobbyCategoriesAtom = WritableAtom<
-  Set<string>,
-  [ClosedLobbyCategoriesAction],
-  undefined
->;
-
-export const makeClosedLobbyCategoriesAtom = (userId: string): ClosedLobbyCategoriesAtom =>
-  makeLocalStorageSetAtom<ClosedLobbyCategoriesAction>(
-    `${CLOSED_LOBBY_CATEGORY}${userId}`,
-    (action) => action.categoryId
+/** The parts of Browse Rooms that a user has folded, kept in the browser. */
+export const makeClosedLobbyCategoriesAtom = (userId: string) =>
+  makeLocalStorageSetAtom<FoldAction>(
+    `closedLobbyCategories${userId}`,
+    ({ categoryId }) => categoryId
   );
 
-export const makeLobbyCategoryId = (...args: string[]): string => args.join('|');
+type ClosedLobbyCategoriesAtom = ReturnType<typeof makeClosedLobbyCategoriesAtom>;
+
+const ClosedLobbyCategories = createContext<ClosedLobbyCategoriesAtom | null>(null);
+export const ClosedLobbyCategoriesProvider = ClosedLobbyCategories.Provider;
+
+export const useClosedLobbyCategoriesAtom = (): ClosedLobbyCategoriesAtom => {
+  const closed = useContext(ClosedLobbyCategories);
+  if (!closed) throw new Error('No folded parts of Browse Rooms provided');
+  return closed;
+};

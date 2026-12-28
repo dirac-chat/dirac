@@ -1,7 +1,5 @@
 import { DIALOG_FRAME_ATTRIBUTE } from './dialogFocus';
 
-export * from './keys';
-
 const TEXT_INPUT_TYPES = new Set([
   '',
   'text',
@@ -69,6 +67,47 @@ const typedField = (): TextField | undefined => {
  */
 export const belongsToComposing = (evt: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>): boolean =>
   evt.isComposing || evt.keyCode === 229;
+
+export interface KeyboardEventLike {
+  key: string;
+  which: number;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  preventDefault(): void;
+}
+
+const ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+
+/** Whether it is one of these keys, with no other held. */
+const isAlone = (evt: KeyboardEventLike, keys: readonly string[]): boolean =>
+  keys.includes(evt.key) && !(evt.altKey || evt.ctrlKey || evt.metaKey || evt.shiftKey);
+
+/** For Tab alone: does `callback` and not what the browser does. */
+export const onTabPress = (evt: KeyboardEventLike, callback: () => void): void => {
+  // React's own events tell of composing only by the browser's.
+  const { nativeEvent = evt } = evt as { nativeEvent?: object };
+  const { isComposing = false } = nativeEvent as { isComposing?: boolean };
+  // While a word is composed, Tab chooses among what it can become.
+  if (!isAlone(evt, ['Tab']) || belongsToComposing({ isComposing, keyCode: evt.which })) return;
+  evt.preventDefault();
+  callback();
+};
+
+/** Keeps what lies behind from scrolling with an arrow key. */
+export const preventScrollWithArrowKey = (evt: KeyboardEventLike): void => {
+  if (isAlone(evt, ARROWS)) evt.preventDefault();
+};
+
+/** The handler that lets Enter and Space press what is no button itself. */
+export const onEnterOrSpace =
+  <T>(callback: (evt: T) => void) =>
+  (evt: KeyboardEventLike): void => {
+    if (!isAlone(evt, ['Enter', ' '])) return;
+    evt.preventDefault();
+    callback(evt as T);
+  };
 
 /**
  * For a dialog's or a menu's `escapeDeactivates`: Escape closes it, also
