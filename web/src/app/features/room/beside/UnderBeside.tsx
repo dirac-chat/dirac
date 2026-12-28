@@ -1,4 +1,5 @@
 import React, { ReactNode } from 'react';
+import { useRoomScale } from '../../../hooks/useRoomScale';
 import { useRoomWidth } from '../side-search/sideSearch';
 import * as css from './beside.css';
 
@@ -8,7 +9,7 @@ import * as css from './beside.css';
  * but at the size it has, so that it is there again as it was, unasked.
  */
 export function UnderBeside({ hidden, children }: { hidden: boolean; children: ReactNode }) {
-  const roomWidth = useRoomWidth();
+  const roomWidth = useRoomWidth() * useRoomScale();
   return (
     <div className={hidden ? css.Under : css.Shown} inert={hidden}>
       <div className={hidden ? css.UnderRoom : css.Shown} style={{ width: roomWidth }}>

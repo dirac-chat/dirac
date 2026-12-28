@@ -41,6 +41,7 @@ import { useSearchParamsViaServers } from '../../hooks/router/useSearchParamsVia
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { useRoomScale } from '../../hooks/useRoomScale';
 import { useAccount, useSignIn, useStreamItems, useStreamStatus } from '../../../backend/hooks';
 import { getSpacePath } from '../../pages/pathUtils';
 import { useClosePersonCard } from '../../state/personCard';
@@ -84,7 +85,8 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   // The room's width (timeline and side column): where the search bar goes,
   // and whether the column fits beside the timeline.
   const roomRef = useRef<HTMLDivElement>(null);
-  const [roomWidth, setRoomWidth] = useState(0);
+  const [measuredWidth, setMeasuredWidth] = useState(0);
+  const roomWidth = measuredWidth / useRoomScale();
   const sideSearch = useSideSearch();
   const searchOpen =
     sideSearch.open && screenSize !== ScreenSize.Mobile && sideSearchFits(roomWidth);
@@ -96,7 +98,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   useLayoutEffect(() => {
     const element = roomRef.current;
     if (!element) return undefined;
-    const measure = () => setRoomWidth(element.getBoundingClientRect().width);
+    const measure = () => setMeasuredWidth(element.getBoundingClientRect().width);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);

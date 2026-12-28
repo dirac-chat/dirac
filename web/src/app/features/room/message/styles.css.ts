@@ -1,5 +1,6 @@
 import { globalStyle, keyframes, style } from '@vanilla-extract/css';
 import { DefaultReset, color, config, toRem } from 'folds';
+import { NARROW_PAGE } from '../../../utils/textScale';
 
 /** A device with something that hovers, and room for what shows then. */
 const HOVERS =
@@ -26,7 +27,7 @@ globalStyle(`:root[data-pointer='mouse'] ${Row}`, {
 });
 
 /** The pointer is on the row: seen by the style sheet alone, which draws nothing again. */
-const pointedAt = `${Row}:hover`;
+const pointedAt = `:where(:root:not(.${NARROW_PAGE})) ${Row}:hover`;
 /** The keyboard has its focus in the row; after a click it has not. */
 const keyboardIn = `${Row}[data-keyboard-focus='true']`;
 

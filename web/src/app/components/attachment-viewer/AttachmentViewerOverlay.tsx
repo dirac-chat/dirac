@@ -6,13 +6,13 @@ import { DialogTrap } from '../DialogTrap';
 import { ModalFullScreen, ModalWide } from '../../styles/Modal.css';
 import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { AttachmentViewerOverlayRoot, Whole } from './AttachmentViewerOverlay.css';
 import { FullScreenView } from '../FullScreenView';
 import { LazyFrameWaiting } from '../lazy-part';
 
 // Matches each viewer's own compact-controls breakpoint, so the chrome and the
 // surrounding frame switch to their mobile form together.
-const NARROW_QUERY = '(max-width: 750px)';
 const TOUCH_QUERY = '(hover: none), (pointer: coarse)';
 
 type AttachmentViewerOverlayProps = {
@@ -48,7 +48,7 @@ export function AttachmentViewerOverlay({
   openerHandlesBack = false,
   children,
 }: AttachmentViewerOverlayProps) {
-  const narrow = useMediaQuery(NARROW_QUERY);
+  const narrow = useScreenSizeContext() === ScreenSize.Mobile;
   const touch = useMediaQuery(TOUCH_QUERY);
   const asPage = useFrameAsOpened(narrow || touch, open);
 

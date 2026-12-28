@@ -1,7 +1,8 @@
 import { RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
+import { getRoomScale } from '../../utils/textScale';
 
-/** The least of a room's name that stays beside the button for its members, in pixels. */
+/** The least of a room's name that stays beside the button for its members, in pixels of the layout. */
 const NAME_MIN = 100;
 
 /**
@@ -32,7 +33,7 @@ export const useMembersFit = (
     if (left <= 0) return;
     const beside = shownRef.current ? left : left - button.getBoundingClientRect().width;
     // One that is there goes a little later than it comes: no rounding makes it blink.
-    setFits(beside >= NAME_MIN - (shownRef.current ? 1 : 0));
+    setFits(beside >= NAME_MIN * getRoomScale() - (shownRef.current ? 1 : 0));
   }, [nameRef, buttonsRef]);
 
   useLayoutEffect(() => {

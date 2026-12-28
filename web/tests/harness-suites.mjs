@@ -92,6 +92,7 @@ const SUITES = {
     html: ['tests/main-view.html', 'tests/shell.html', 'tests/preferences.html'],
   },
   'menus-fit': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'text-size': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'notification-tap': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-replaced': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

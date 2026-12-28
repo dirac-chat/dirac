@@ -113,6 +113,7 @@
     "sticker-animation": 3,
     "strict-pictures": 94,
     "strict-pictures-places": 29,
+    "text-size": 30,
     "timeline-touch": 2,
     "top-banner": 3,
     "uia-fallback": 2
@@ -231,6 +232,7 @@
     "sticker-animation": 3,
     "strict-pictures": 240,
     "strict-pictures-places": 75,
+    "text-size": 66,
     "timeline-touch": 3,
     "top-banner": 7,
     "uia-fallback": 4
@@ -349,6 +351,7 @@
     "sticker-animation": 3,
     "strict-pictures": 240,
     "strict-pictures-places": 78,
+    "text-size": 52,
     "timeline-touch": 3,
     "top-banner": 3,
     "uia-fallback": 3

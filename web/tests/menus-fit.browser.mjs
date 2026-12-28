@@ -11,7 +11,7 @@ const ANOTHER = ['addAccount', { account: '@robin:work.example', displayName: 'R
 const WINDOWS = {
   'a low window': { width: 1280, height: 390 },
   'a small window': { width: 860, height: 280 },
-  'large text': { width: 1280, height: 600, zoom: 150 },
+  'large text': { width: 1700, height: 600, zoom: 150 },
 };
 
 const right = { button: 'right' };

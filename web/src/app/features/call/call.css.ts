@@ -9,7 +9,7 @@ export const Foot = style({
 });
 
 /** A call less than 500 pixels wide, without the padding of `Foot`. */
-const NARROW = '(max-width: 467.98px)';
+const NARROW = `(max-width: ${467.98 / 16}rem)`;
 
 /** Around the buttons of a call, and around what is under a list of people. */
 export const Strip = style({ padding: config.space.S300 });
