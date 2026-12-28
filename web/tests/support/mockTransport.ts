@@ -11,6 +11,8 @@ type Player = {
   connect: () => Transport;
   /** Fails or holds the start, as a browser that cannot run the backend. */
   claim?: () => Promise<BackendClaim>;
+  /** Given what each start listens to: that its backend waits, stopped or was updated. */
+  started?: (listening: WebTransportOptions) => void;
 };
 
 let player: Player | undefined;
@@ -30,9 +32,9 @@ export class WebTransport implements Transport {
 
   private readonly link: Transport;
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   constructor(options?: WebTransportOptions) {
     if (!player) throw new Error('This page plays no backend');
+    if (options) player.started?.(options);
     this.link = player.connect();
     this.link.onMessage = (down) => this.onMessage(down);
   }
