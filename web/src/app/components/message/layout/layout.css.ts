@@ -82,7 +82,7 @@ export const AvatarBase = style({
   // No part of what is selected over several messages.
   userSelect: 'none',
   WebkitUserSelect: 'none',
-  transition: 'transform 200ms cubic-bezier(0, 0.8, 0.67, 0.97)',
+  transition: 'transform 150ms ease-out',
   selectors: { '&:hover': { transform: `translateY(${toRem(-2)})` } },
 });
 
