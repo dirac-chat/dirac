@@ -7,7 +7,7 @@ import { ImageUsage, PackContent } from './types';
 
 /** A pack of emoji and stickers. */
 export class ImagePack {
-  /** The account for the user's own pack, else the ID of the event. */
+  /** The account for the user's own pack, else its room and state key. */
   readonly id: string;
 
   /** As it was received. */

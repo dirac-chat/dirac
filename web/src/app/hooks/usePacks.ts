@@ -106,13 +106,9 @@ export const useRelevantPacks = (usage: ImageUsage, roomId?: string): ImagePack[
         if (wanted && !wanted(event.stateKey)) return;
         const content = event.content as PackContent | null;
         if (!content || typeof content !== 'object') return;
-        add(
-          new ImagePack(
-            event.eventId ?? `${id}/${event.stateKey}`,
-            content,
-            new PackAddress(id, event.stateKey)
-          )
-        );
+        // By its place, not its event: what is drawn of it stays when it changes.
+        const address = new PackAddress(id, event.stateKey);
+        add(new ImagePack(`${id}/${event.stateKey}`, content, address));
       });
     };
 
