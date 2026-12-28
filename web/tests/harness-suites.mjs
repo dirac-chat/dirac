@@ -142,6 +142,7 @@ const SUITES = {
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
   'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
+  'dialog-letters': { prefix: 'DIALOG_LETTERS', html: ['tests/dialog-letters.html'] },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
   'settings-navigation': {

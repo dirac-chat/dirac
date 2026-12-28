@@ -2,7 +2,6 @@ import React, {
   ComponentProps,
   ReactElement,
   Ref,
-  RefObject,
   cloneElement,
   useEffect,
   useLayoutEffect,
@@ -21,7 +20,6 @@ import {
   letWritingGoOn,
   onLateKey,
   returnPlace,
-  writesForDialog,
 } from '../utils/dialogFocus';
 
 type FrameProps = { ref?: Ref<HTMLElement> };
@@ -29,12 +27,8 @@ type FrameProps = { ref?: Ref<HTMLElement> };
 export type DialogTrapOptions = NonNullable<ComponentProps<typeof FocusTrap>['focusTrapOptions']>;
 
 /** Whether what the user writes still goes into its field (`letWritingGoOn`). */
-const useWritingGoesOn = (lets: boolean, frameRef: RefObject<HTMLElement | null>): boolean => {
-  const [goesOn, setGoesOn] = useState(inTheMiddleOfWriting);
-  // Who asked for the dialog writes into its field, if it has one.
-  useLayoutEffect(() => {
-    if (!lets && frameRef.current && writesForDialog(frameRef.current)) setGoesOn(false);
-  }, [lets, frameRef]);
+const useWritingGoesOn = (lets: boolean): boolean => {
+  const [goesOn, setGoesOn] = useState(() => lets && inTheMiddleOfWriting());
   useEffect(() => (goesOn ? letWritingGoOn(() => setGoesOn(false)) : undefined), [goesOn]);
   return goesOn;
 };
@@ -81,7 +75,7 @@ export function DialogTrap({
     []
   );
 
-  const writingGoesOn = useWritingGoesOn(letsWritingGoOn, frameRef);
+  const writingGoesOn = useWritingGoesOn(letsWritingGoOn);
 
   // What was written before the dialog took the focus can be told only now.
   const [hearsLateKeys, setHearsLateKeys] = useState(false);

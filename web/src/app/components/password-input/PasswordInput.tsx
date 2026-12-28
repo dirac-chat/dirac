@@ -1,5 +1,6 @@
 import React, { ComponentProps, useState } from 'react';
 import { Icon, IconButton, Icons, Input, config } from 'folds';
+import { SECRET_FIELD } from '../../utils/dialogFocus';
 
 type PasswordInputProps = Omit<ComponentProps<typeof Input>, 'type' | 'size'> & {
   size: '400' | '500';
@@ -20,6 +21,7 @@ export function PasswordInput({ variant, size, after, style, ...props }: Passwor
       autoCorrect="off"
       spellCheck={false}
       {...props}
+      {...SECRET_FIELD}
       type={shown ? 'text' : 'password'}
       size={size}
       variant={variant}

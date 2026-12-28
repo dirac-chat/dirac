@@ -54,13 +54,25 @@ let lastWrote: Element | undefined;
 /** Fields that a press on a control took the focus from, by the control. */
 const pressedFrom = new WeakMap<Element, HTMLElement>();
 let pressed = false;
-/** When the user last pressed something that is no field. */
+/** When the user pressed something that is no field, if that is the last thing pressed. */
 let askedAt = -Infinity;
+/** A dialog that comes later than this after a press is hardly the answer to it. */
+const ANSWERS_MS = 3000;
+
 /**
- * Letters typed while nothing had the focus, as between a menu that closes and
- * the dialog it opens. They go into the field that takes it next.
+ * Whether the user has just pressed something, no field, that a dialog can be
+ * the answer to. On a slow page they write already before it is there.
+ */
+const askedFor = (): boolean => performance.now() - askedAt < ANSWERS_MS;
+
+/**
+ * Letters typed after such a press while nothing had the focus, as between a
+ * menu that closes and the dialog it opens: they are for that dialog's field.
+ * They go nowhere else, and are forgotten as soon as anything else happens.
  */
 let strays: KeyboardEvent[] = [];
+/** When each dialog opened, by its frame. */
+const openedAt = new WeakMap<Element, number>();
 
 const MODIFIERS = ['Shift', 'Control', 'Alt', 'AltGraph', 'Meta'];
 if (typeof document !== 'undefined') {
@@ -77,11 +89,12 @@ if (typeof document !== 'undefined') {
       const writes = !shortcut && event.key !== 'Enter' && !!active && editable(active);
       did(writes ? active : undefined);
       const onControl = !!active?.matches(CONTROLS) && !editable(active);
-      if (shortcut || (onControl && [' ', 'Enter'].includes(event.key))) askedAt = madeAt(event);
-      if (event.key === 'Backspace') strays.pop();
-      else if (shortcut || ['Escape', 'Tab'].includes(event.key)) strays = [];
-      else if (Array.from(event.key).length === 1 && (!active || active === document.body))
-        strays.push(event);
+      const presses = shortcut || (onControl && [' ', 'Enter'].includes(event.key));
+      if (presses) askedAt = madeAt(event);
+      const nowhere = !active || active === document.body;
+      if (!nowhere || presses || !askedFor() || ['Escape', 'Tab'].includes(event.key)) strays = [];
+      else if (event.key === 'Backspace') strays.pop();
+      else if (Array.from(event.key).length === 1) strays.push(event);
     },
     true
   );
@@ -98,13 +111,17 @@ if (typeof document !== 'undefined') {
         target instanceof Element ? target.closest('[contenteditable], input, textarea') : null;
       const inField = !!field && editable(field);
       did(inField ? field : undefined);
-      if (!inField) askedAt = madeAt(event);
+      askedAt = inField ? -Infinity : madeAt(event);
       strays = [];
     },
     true
   );
-  // It came into a field after all.
-  document.addEventListener('beforeinput', () => strays.pop(), true);
+  const forget = () => {
+    strays = [];
+  };
+  document.addEventListener('pointerdown', forget, true);
+  // A field takes what is typed after all.
+  document.addEventListener('beforeinput', forget, true);
   // Both open a dialog, as for the size of a picture.
   document.addEventListener('paste', () => did(), true);
   document.addEventListener('drop', () => did(), true);
@@ -113,23 +130,31 @@ if (typeof document !== 'undefined') {
 /** Whether the user is writing in a field: a dialog that opens now was not asked for (`askedFor`). */
 const typing = (): boolean => !!lastWrote && lastWrote === document.activeElement;
 
-/** A dialog that comes later than this after a press is hardly the answer to it. */
-const ANSWERS_MS = 5000;
-
-/**
- * Whether the user has just pressed something, no field, that a dialog can be
- * the answer to. On a slow page they write already before it is there.
- */
-const askedFor = (): boolean => performance.now() - askedAt < ANSWERS_MS;
-
 const firstField = (frame: HTMLElement): HTMLElement | undefined =>
   Array.from(frame.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(TEXT_FIELDS)).find(
     (field) => usable(field) && !field.readOnly
   );
 
-/** Whether what the user writes as the dialog opens is meant for a field in it. */
-export const writesForDialog = (frame: HTMLElement): boolean =>
-  askedFor() && !touchFocusUi() && !!firstField(frame);
+/** Marks a field for a password or a recovery key, whose letters can be shown. */
+export const SECRET_FIELD = { 'data-secret-field': '' } as const;
+const SECRET = '[type="password"], [data-secret-field]';
+
+/**
+ * Whether `field` is what the dialog `frame` starts at, and the dialog came
+ * after the user's last press. Nothing is written into a secret by the page.
+ */
+const answersWith = (frame: Element, field: HTMLElement): boolean =>
+  askedFor() &&
+  (openedAt.get(frame) ?? -Infinity) >= askedAt &&
+  frame instanceof HTMLElement &&
+  firstField(frame) === field &&
+  !field.matches(SECRET);
+
+/** The field that what the user writes as the dialog opens is meant for. */
+const answeringField = (frame: HTMLElement): HTMLElement | undefined => {
+  const field = firstField(frame);
+  return field && answersWith(frame, field) ? field : undefined;
+};
 
 /**
  * What takes the focus in a dialog that opens: a field that took it already,
@@ -150,7 +175,7 @@ export const dialogStart = (frame: HTMLElement, onlyFrame = false): HTMLElement 
   )
     return active;
   if (onlyFrame || touchFocusUi()) return frame;
-  if (typing()) return (askedFor() && firstField(frame)) || frame;
+  if (typing()) return answeringField(frame) ?? frame;
   const first = (selector: string) =>
     Array.from(frame.querySelectorAll<HTMLElement>(selector)).find(usable);
   return first('[data-dialog-start]') ?? firstField(frame) ?? frame;
@@ -300,6 +325,7 @@ const writingPlace = (frame: HTMLElement | null): HTMLElement | undefined =>
 /** Notes that a dialog is open; the function returned, that it closed. */
 export const dialogOpened = (frame: HTMLElement, before: Element | null): (() => void) => {
   frames.push(frame);
+  if (!openedAt.has(frame)) openedAt.set(frame, performance.now());
   openedFrom(frame, before);
   return () => {
     const index = frames.lastIndexOf(frame);
@@ -327,19 +353,22 @@ if (typeof document !== 'undefined') {
         !taking.contains(relatedTarget)
       )
         tookFrom.set(taking, { field: relatedTarget, at: performance.now() });
-      if (editable(target) && strays.length > 0) {
-        // One that is being told still goes there by itself.
+      if (strays.length > 0 && (taking || editable(target))) {
         const missed = strays
-          .filter((key) => !key.defaultPrevented && !key.eventPhase && madeAt(key) >= askedAt)
+          // One that did something, or is only now being told, is not missing.
+          .filter((key) => !key.defaultPrevented && !key.eventPhase)
           .map(({ key }) => key)
           .join('')
           .trimStart();
         strays = [];
-        // Not while the page is being put together: React would empty the field again.
-        if (missed && askedFor())
+        // Not while the page is being put together: the dialog is not known yet,
+        // and React would empty the field again.
+        if (missed && editable(target))
           queueMicrotask(() => {
-            if (document.activeElement === target)
-              document.execCommand('insertText', false, missed);
+            const frame = target.closest(`[${DIALOG_FRAME_ATTRIBUTE}]`);
+            const field = target as HTMLInputElement;
+            if (!frame || document.activeElement !== field || field.value) return;
+            if (answersWith(frame, field)) document.execCommand('insertText', false, missed);
           });
       }
       if (pressed) {
