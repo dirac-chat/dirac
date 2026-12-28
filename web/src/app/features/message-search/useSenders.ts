@@ -28,8 +28,9 @@ export const useSenders = (
   const senders = useMemo(() => [...new Set(items.map(({ event }) => event.sender))], [items]);
   const memberOf = useMembersOf(roomId, senders);
   const known = useMembersKnown(roomId);
-  // The member list says it of its own. A stranger is compared with everybody
-  // here whose name shows as it is now.
+  // The member list compares its own. A stranger is compared with everybody
+  // here whose name shows as it is now, which can tell of a member too that
+  // their name is not theirs alone.
   const strangers = known && senders.some((userId) => !memberOf(userId));
   const compared = strangers
     ? senders.flatMap((userId) => {
@@ -41,9 +42,6 @@ export const useSenders = (
   const alike = useNamesShared(compared, roomId);
   return {
     memberOf,
-    shared: (userId) => {
-      const member = memberOf(userId);
-      return senderNameShared(member, strangers && !member && alike.has(userId));
-    },
+    shared: (userId) => senderNameShared(memberOf(userId)) || (strangers && alike.has(userId)),
   };
 };

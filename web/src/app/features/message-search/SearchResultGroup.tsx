@@ -50,7 +50,11 @@ function GroupHead({
           {room.name}
         </Text>
       </Box>
-      {action}
+      {action && (
+        <Box shrink="No" alignItems="Center">
+          {action}
+        </Box>
+      )}
     </Header>
   );
 }

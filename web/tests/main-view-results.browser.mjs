@@ -13,6 +13,8 @@ const GUILD = '!guild:example.org';
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
 const CLEO = '@cleo:example.org';
+const FAR = '@far:other.example';
+const LONG_NAME = 'Ledger of the harbor association and all of its many committees and friends';
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
@@ -263,6 +265,51 @@ await mainViewSuite((check) => {
     async (view) => {
       await rowOf(view, 'one').locator(`[data-id-beside="${ADA}"]`).waitFor();
       await rowOf(view, 'two').locator(`[data-id-beside="${BRAM}"]`).waitFor();
+    }
+  );
+
+  check(
+    'a member and a stranger of one name both have their IDs beside it',
+    {
+      at: onPage(),
+      world: [
+        ...inIndex(HARBOR),
+        ['changeMember', HARBOR, ADA, { displayName: 'far' }],
+        ['setFindings', [found('one', 'The pier'), found('two', 'Our pier', { sender: FAR })]],
+      ],
+    },
+    async (view) => {
+      await rowOf(view, 'one').locator(`[data-id-beside="${ADA}"]`).waitFor();
+      await rowOf(view, 'two').locator(`[data-id-beside="${FAR}"]`).waitFor();
+    }
+  );
+
+  check(
+    'on a phone a long room name leaves "Mark as read" its width',
+    {
+      at: '/home/',
+      phone: true,
+      world: [
+        ['change', LEDGER, { name: LONG_NAME }],
+        ['push', LEDGER, message('unread', { msgtype: 'm.text', body: 'The fees are due' })],
+      ],
+    },
+    async (view) => {
+      const { page } = view;
+      await view.world('setNotified', [[{ roomId: LEDGER, id: '$unread' }]]);
+      await page.evaluate(() => {
+        window.location.hash = '#/home/notifications/';
+      });
+      const act = page.getByRole('button', { name: `Mark as read: ${LONG_NAME}` });
+      const { x, width } = await view.atRest(act);
+      const words = await act.getByText('Mark as read').evaluate((text) => {
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        return [range.getClientRects().length, range.getBoundingClientRect().width];
+      });
+      assert.equal(words[0], 1, 'in one line');
+      assert.ok(width > words[1], `${width} for words of ${words[1]}`);
+      assert.ok(x + width <= 390, `within the window: ${x + width}`);
     }
   );
 
@@ -715,6 +762,40 @@ await mainViewSuite((check) => {
       await open.waitFor();
     }
   );
+
+  [
+    { where: 'on the page', at: onPage(), row: 'search-page-controls' },
+    {
+      where: 'beside a room',
+      at: `/home/${TRAIL}?search=1&mode=unencrypted&term=pier`,
+      row: 'side-search-controls',
+    },
+  ].forEach(({ where, at, row }) => {
+    check(
+      `${where} a room that becomes encrypted is searched and ordered as one at once`,
+      { at, world: [['setFindings', [found('one', 'The pier is wet')]]] },
+      async (view) => {
+        const { page, over } = view;
+        const order = page.getByTestId(row).getByRole('button', { name: 'Newest' });
+        const oldest = over.getByRole('button', { name: 'Oldest', exact: true });
+        await order.click();
+        await over.getByRole('button', { name: 'Relevance' }).waitFor();
+        assert.equal(await oldest.count(), 0);
+        await page.keyboard.press('Escape');
+        await over.getByRole('button', { name: 'Relevance' }).waitFor({ state: 'detached' });
+        assert.equal(await searches(view), 0);
+        await view.world('change', HARBOR, { encrypted: true });
+        await order.click();
+        await oldest.waitFor();
+        await over.getByText(/only searches encrypted rooms/).waitFor();
+        await over.getByText(/alternate between encrypted and unencrypted/).waitFor();
+        await page.keyboard.press('Escape');
+        await page.getByText('1 encrypted room is not indexed on this device.').waitFor();
+        await view.world('indexRooms', [HARBOR]);
+        await rowOf(view, 'one').waitFor();
+      }
+    );
+  });
 
   check(
     'the page of a space searches the rooms in it and in its spaces',
