@@ -29,12 +29,14 @@
 //                           that the listener hears, not what keeps it from hearing otherwise
 //   OBSERVER                LiveKit's client for browsers (livekit-client.umd.js), for the case `secret`
 //   LIVEKIT                 the media server's address, key and secret, separated by commas
+//   MEDIA_LOG               the media server's log, for why somebody was let go
 //   SHOTS                   a folder for pictures of the simulator's screen
 
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
 import { iosApp } from '../support/iosApp.mjs';
+import { closings } from '../support/mediaLog.mjs';
 import { roomToken } from '../support/mediaToken.mjs';
 import { decodePng } from '../support/png.mjs';
 import { eventually } from '../support/webdriver.mjs';
@@ -55,6 +57,7 @@ if (!homeserver || accounts.length < 3 || !udid) {
 }
 // A simulator can play what it hears through the Mac's speakers.
 process.env.SIGNAL_LEVEL ??= '0.004';
+const MEMBER = 'org.matrix.msc3401.call.member';
 const cases = (process.env.CASES ?? 'join,again,screen,devices,hold,away,freeze,restart').split(
   ','
 );
@@ -65,6 +68,8 @@ const PATIENCE = { timeout: 60_000 * SLOW };
 const LIMIT = SLOW === 1 ? 8_000 : 30_000 * SLOW;
 /** How long what was just turned off may still arrive. */
 const REST = 1_000 * SLOW;
+/** Why LiveKit's server lets somebody go whose connection it has lost. */
+const LOST = 'PEER_CONNECTION_DISCONNECTED';
 const pause = (ms) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -298,10 +303,35 @@ try {
   const [first, second] = await Promise.all(
     ['first', 'second'].map((name, at) => makePeer(name, accounts[at + 1], users[at + 1].userId))
   );
+  /** Whom the media server let go since `from`, when and why. */
+  const letGo = (from) =>
+    (process.env.MEDIA_LOG ? closings(readFileSync(process.env.MEDIA_LOG, 'utf8')) : [])
+      .filter(({ at }) => at > from)
+      .map(({ at, identity, reason }) => ({
+        at,
+        who: ['phone', 'first', 'second'][
+          users.findIndex(({ userId }) => identity.startsWith(`${userId}:`))
+        ],
+        reason,
+      }));
+  /** Whose membership of the call was written since `from`, when, and whether they are in it by that. */
+  const memberships = async (from) =>
+    (await users[1].latest(room, 100))
+      .filter(({ type, origin_server_ts: at }) => type === MEMBER && at > from)
+      .map(({ sender, content, origin_server_ts: at }) => ({
+        at: at - from,
+        who: ['phone', 'first', 'second'][users.findIndex(({ userId }) => userId === sender)],
+        in: Object.keys(content).length > 0,
+      }))
+      .reverse();
   whoSends = async () => ({
     phone: await atServer(users[0].userId),
     first: await atServer(users[1].userId),
     browser: await first.outgoing(),
+    // By the time of day, as the app's log has it.
+    letGo: letGo(Date.now() - 120_000 * SLOW).map(
+      ({ at, who, reason }) => `${new Date(at).toISOString().slice(11, 23)} ${who} ${reason}`
+    ),
   });
   // A browser on a slow Mac can be in the call and send nothing, whatever its buttons show: it
   // joins again, as somebody would who is not heard, twice at most.
@@ -403,7 +433,8 @@ try {
     return orAgain(await everyoneDecodes(pair, await enter()));
   };
   const out = async () => {
-    await first.leave();
+    // One that gave up has nothing to leave.
+    if (!(await first.gaveUp())) await first.leave();
     await leave();
     await pause(2_000);
   };
@@ -625,19 +656,14 @@ try {
       'camera off': 'Turn Off Camera',
       'camera on': 'Turn On Camera',
     };
-    for (const acts of [
-      'on>mute',
-      'on>camera off',
-      'muted>unmute,camera on',
-      'on>mute,unmute,mute',
-      'on>mute;unmute',
-      'deaf>mute',
-    ]) {
+    /** @type {(acts: string) => Promise<{ passed: boolean, void?: boolean, details: Record<string, unknown> }>} */
+    const pressed = async (acts) => {
       const [begins, then] = acts.split('>');
       const has = { microphone: begins !== 'muted', camera: begins !== 'muted' };
       line.slow(300);
       line.seen.length = 0;
-      await inTwo();
+      const met = await inTwo();
+      if (met.worst === Infinity) return { passed: false, details: { neverMet: met.times } };
       if (begins === 'muted') {
         await press(buttons.mute);
         await press(buttons['camera off']);
@@ -661,7 +687,6 @@ try {
       }
       // Off is off at once, whatever the server knows.
       const still = await stillDecoded([first], app, last + REST);
-      const early = (!has.microphone && still.sound) || (!has.camera && still.picture);
       // As LiveKit's own server has it. What is not published there is off, too.
       let there;
       const agrees = await eventually(
@@ -677,16 +702,76 @@ try {
       await pause(4_000 * SLOW);
       const { sound, picture } = await firstAfter(first, app, at);
       const right = !!sound === has.microphone && !!picture === has.camera;
-      note(`torn, ${acts}`, !early && agrees && right && (begins !== 'deaf' || anew === 1), {
-        has,
-        there,
-        heard: { sound: !!sound, picture: !!picture },
-        still,
-        anew,
-        line: line.seen
-          .filter((one) => one.at > from && !/trickle/.test(one.what))
-          .map((one) => `${one.at - from} ${one.line} ${one.what}`),
-      });
+      // The server needs some 20 s until it lets go whoever it has lost.
+      if (!right) await pause(30_000);
+      // And it stays off.
+      const ever = await firstAfter(first, app, last + REST);
+      const early = (!has.microphone && !!ever.sound) || (!has.camera && !!ever.picture);
+      const gone = letGo(from);
+      const members = right
+        ? undefined
+        : await memberships(from).catch((error) => [{ who: 'not known', error: error.message }]);
+      const decoded = right ? {} : await first.decoded();
+      const lastOf = (what) => {
+        const time = decoded[what]?.findLast((one) => one > from);
+        return time && time - from;
+      };
+      const calm = !early && agrees && (begins !== 'deaf' || anew === 1);
+      return {
+        passed: calm && right,
+        // The browser's own connection is not on the torn line. Where the server says that it was
+        // lost, as on a Mac that stands still, the case says nothing of the app. Any other reason of
+        // the server's may be the app's doing. The app writes its membership only as it comes into the
+        // call: one written meanwhile, whatever it says, means that it had been out.
+        void:
+          calm &&
+          !right &&
+          gone.some(({ who, reason }) => who === 'first' && reason === LOST) &&
+          members.every(({ who }) => who === 'first'),
+        details: {
+          has,
+          there,
+          heard: { sound: !!sound, picture: !!picture },
+          still,
+          early,
+          // From when on the browser had to hear what is on.
+          judged: at - from,
+          anew,
+          gone: gone.map((one) => `${one.at - from} ${one.who} ${one.reason}`),
+          members: members?.map((one) => `${one.at} ${one.who} ${one.error ?? one.in}`),
+          ...(right
+            ? {}
+            : {
+                last: {
+                  sound: lastOf(`tone:${SIGNALS.phone.tone}`),
+                  picture: lastOf(`picture:${SIGNALS.phone.color}`),
+                },
+                sending: await whoSends().catch(() => undefined),
+              }),
+          line: line.seen
+            .filter((one) => one.at > from && !/trickle/.test(one.what))
+            .map((one) => `${one.at - from} ${one.line} ${one.what}`),
+        },
+      };
+    };
+    for (const acts of [
+      'on>mute',
+      'on>camera off',
+      'muted>unmute,camera on',
+      'on>mute,unmute,mute',
+      'on>mute;unmute',
+      'deaf>mute',
+    ]) {
+      let done = await pressed(acts);
+      if (done.void) {
+        // All of it once more, from the start. Where the browser is lost again, that is a failure.
+        step(`void: torn, ${acts}: the browser was lost ${JSON.stringify(done.details)}`);
+        line.slow(0);
+        await out();
+        const { passed, details } = await pressed(acts);
+        done = { passed, void: false, details: { again: true, ...details } };
+      }
+      note(`torn, ${acts}`, done.passed, done.details);
       line.slow(0);
       await out();
     }

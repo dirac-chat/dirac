@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import http from 'node:http';
 import { test } from 'node:test';
+import { closings } from '../web/tests/support/mediaLog.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
 import { callService } from './ios-calls-stand.mjs';
 
@@ -45,4 +46,18 @@ test('the call service gives a token to whom the homeserver knows, and to nobody
   assert.equal(read(jwt.split('.')[1]).sub, '@ada:calls.test:ONE');
   assert.equal((await ask('bad')).status, 403);
   assert.equal((await ask('good', '/get_token')).status, 404);
+});
+
+test('the media server says in its log whom it let go, when and why', () => {
+  const line = (what, data) => `2030-01-02T03:04:05.678Z\tINFO\tlivekit\trtc/participant.go:1\t${what}\t${data}`;
+  const lost = { participant: '@ada:calls.test:ONE', reason: 'PEER_CONNECTION_DISCONNECTED', clientInfo: { sdk: 'JS' } };
+  assert.deepEqual(
+    closings([
+      'starting LiveKit server',
+      line('participant active', JSON.stringify(lost)),
+      line('participant closing', JSON.stringify(lost)),
+      line('participant closing', '{"participant": "@ad'),
+    ].join('\n')),
+    [{ at: Date.UTC(2030, 0, 2, 3, 4, 5, 678), identity: '@ada:calls.test:ONE', reason: 'PEER_CONNECTION_DISCONNECTED' }]
+  );
 });
