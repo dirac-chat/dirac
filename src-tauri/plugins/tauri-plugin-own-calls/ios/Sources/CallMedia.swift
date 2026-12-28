@@ -170,7 +170,8 @@ final class CallMedia: NSObject {
         darken()
         // And the other way round: something came between, and LiveKit does not always tell.
         let dark = picture.map { $0.isMuted || $0.capturer.captureState == .stopped } ?? false
-        if sendsVoice && voice?.isMuted == true || sendsPicture && dark { change.yield() }
+        if isPublished(voice), voice?.isMuted == sendsVoice { change.yield() }
+        if sendsPicture && dark || !sendsPicture && isPublished(picture) && !dark { change.yield() }
         hears?.changed()
         if room.isSignalled != signals {
             signals.toggle()
@@ -196,7 +197,7 @@ final class CallMedia: NSObject {
 
     private func getsOut(_ kind: Gate.Kind, _ on: Bool, _ track: Track?) -> Bool {
         !on || isPublished(track) && track?.isMuted == false && out.contains(kind)
-            && publication(of: track)?.isMutedAtServer == false
+            && publication(of: track)?.isMutedAtServer != true
     }
 
     /// Told as often as it is, the server still has something as off that the user
@@ -212,11 +213,16 @@ final class CallMedia: NSObject {
         let before = stubborn
         for (kind, on, track) in [(Gate.Kind.voice, sendsVoice, voice as Track?), (.picture, sendsPicture, picture)] {
             let mine = publication(of: track)
-            let differs = mine.map { $0.isMuted == on || $0.isMutedAtServer == on } ?? false
+            // As long as it has said nothing of it, there is nothing to correct.
+            let differs = mine?.isMutedAtServer == on
             switch told[kind]?.look(signals: ready, on: on, differs: differs) {
             case .tellAgain where mine != nil:
                 state("tells the server again: \(kind == .voice ? "microphone" : "camera") \(on ? "on" : "off")")
-                Task { try? await mine?.tellServer(muted: !on) }
+                Task { [weak self] in
+                    // The user can have changed it since.
+                    guard let self, on == (kind == .voice ? sendsVoice : sendsPicture) else { return }
+                    try? await mine?.tellServer(muted: !on)
+                }
                 change.yield()
             case .giveUp where hears?.quarrels() == true:
                 state("is given up: the server has something otherwise")
@@ -539,7 +545,7 @@ final class CallMedia: NSObject {
     /// after it let them resume: a new connection is there sooner.
     fileprivate func torn() {
         guard !closed else { return }
-        state("was torn")
+        state("was torn: \(room.reconnectReason.map { "\($0)" } ?? "unknown")")
         resumes = true
         halfBack.anew()
         hears?.changed()

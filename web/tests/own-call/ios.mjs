@@ -627,6 +627,40 @@ try {
       line.slow(0);
       await out();
     }
+    // Off before the first packets are there: the server notes that and tells nobody, which is no
+    // reason to give up a good connection.
+    line.slow(1_500);
+    line.seen.length = 0;
+    await first.join();
+    await enter();
+    const taken = await eventually(
+      () => line.seen.filter(({ what }) => what === '< published')[1],
+      { timeout: 30_000 * SLOW, interval: 20 }
+    );
+    await pause(Math.max(0, taken.at + 1_500 - Date.now()));
+    await press(buttons.mute);
+    await press(buttons['camera off']);
+    const off = Date.now();
+    await pause(16_000);
+    const kept = !line.seen.some(({ at, what }) => at > off && what === 'joins');
+    const quiet = await atServer(users[0].userId);
+    await press(buttons.unmute);
+    await press(buttons['camera on']);
+    const again = await everyoneDecodes([app, first], Date.now(), 20_000 * SLOW);
+    note(
+      'off before the first packets',
+      kept && !quiet.microphone && !quiet.camera && Number.isFinite(again.worst),
+      {
+        kept,
+        quiet,
+        again: again.times,
+        line: line.seen
+          .filter(({ what }) => !/trickle/.test(what))
+          .map((one) => `${one.at - off} ${one.line} ${one.what}`),
+      }
+    );
+    line.slow(0);
+    await out();
     line.close();
   }
   if (cases.includes('secret')) {

@@ -71,20 +71,21 @@ index fb83263..0dabb16 100644
      swiftLanguageModes: [.v5, .v6],
  )
 diff --git a/Sources/LiveKit/Core/Room+Engine.swift b/Sources/LiveKit/Core/Room+Engine.swift
-index 9225d58..c6200bc 100644
+index 9225d58..1fe746d 100644
 --- a/Sources/LiveKit/Core/Room+Engine.swift
 +++ b/Sources/LiveKit/Core/Room+Engine.swift
-@@ -16,6 +16,9 @@
+@@ -16,6 +16,10 @@
  
  // swiftlint:disable file_length
  
 +// Changed for Dirac by Marduk Institute, LLC: a line that is lost while it is taken up
-+// again is not forgotten.
++// again is not forgotten, the server's candidates do not wait for an offer after the one that
++// takes it up, and why that began can be read.
 +
  internal import LiveKitWebRTC
  import Foundation
  
-@@ -27,6 +30,10 @@ import Network
+@@ -27,6 +31,13 @@ import Network
  extension Room {
      // MARK: - Public
  
@@ -92,10 +93,13 @@ index 9225d58..c6200bc 100644
 +    /// not say.
 +    public var isSignalled: Bool { signalClient._state.connectionState == .connected }
 +
++    /// Why the last reconnecting began.
++    public var reconnectReason: StartReconnectReason? { _state.reconnectReason }
++
      typealias ConditionEvalFunc = @Sendable (_ newState: State, _ oldState: State?) -> Bool
  
      // MARK: - Private
-@@ -393,6 +400,9 @@ extension Room {
+@@ -393,6 +404,9 @@ extension Room {
              }
  
              // Wait for transport...
@@ -105,7 +109,35 @@ index 9225d58..c6200bc 100644
              try await primaryTransportConnectedCompleter.wait(timeout: _state.connectOptions.primaryTransportConnectTimeout)
              try Task.checkCancellation()
  
-@@ -594,6 +604,10 @@ extension Room {
+@@ -445,6 +459,7 @@ extension Room {
+ 
+             // Mark as Re-connecting internally
+             $0.isReconnectingWithMode = .quick
++            $0.reconnectReason = reason
+             // An explicit mode from the caller wins; otherwise keep whatever a server
+             // `LeaveRequest` has already requested.
+             //
+@@ -481,6 +496,10 @@ extension Room {
+                                           singlePeerConnection: singlePC)
+             try Task.checkCancellation()
+ 
++            // Before the server's new offer can be taken in, which ends this: marked after it, the
++            // server's candidates would wait for the offer after that.
++            await _state.transport?.setSubscriberRestartingIce()
++
+             // Resume after configuring transports...
+             await signalClient.resumeQueues()
+ 
+@@ -498,8 +517,6 @@ extension Room {
+             // send SyncState before offer
+             try await sendSyncState()
+ 
+-            await _state.transport?.setSubscriberRestartingIce()
+-
+             if let publisher = _state.transport?.publisher, _state.hasPublished {
+                 // Only if published, wait for publisher to connect...
+                 log("[Connect] Waiting for publisher to connect...")
+@@ -594,6 +611,10 @@ extension Room {
                          try await fullReconnectSequence()
                          self.log("[Connect] Full reconnect succeeded for attempt \(currentAttempt)")
                      }
@@ -152,6 +184,27 @@ index ed088b8..4b5e73e 100644
              }
          } catch {
              log("Failed to update mute for publication, error: \(error)", .error)
+diff --git a/Sources/LiveKit/Core/Room.swift b/Sources/LiveKit/Core/Room.swift
+index 334d751..cf6f01f 100644
+--- a/Sources/LiveKit/Core/Room.swift
++++ b/Sources/LiveKit/Core/Room.swift
+@@ -16,6 +16,8 @@
+ 
+ // swiftlint:disable file_length
+ 
++// Changed for Dirac by Marduk Institute, LLC: why the last reconnecting began is kept.
++
+ internal import LiveKitFFI
+ internal import LiveKitWebRTC
+ import Combine
+@@ -192,6 +194,7 @@ public class Room: NSObject, @unchecked Sendable, ObservableObject, Loggable {
+         // preferred reconnect mode which will be used only for next attempt
+         var nextReconnectMode: ReconnectMode?
+         var isReconnectingWithMode: ReconnectMode?
++        var reconnectReason: StartReconnectReason?
+         var connectionState: ConnectionState = .disconnected
+         var reconnectTask: AnyTaskCancellable?
+         var disconnectError: LiveKitError?
 diff --git a/Sources/LiveKit/Core/SignalClient.swift b/Sources/LiveKit/Core/SignalClient.swift
 index e40129e..47016f9 100644
 --- a/Sources/LiveKit/Core/SignalClient.swift
@@ -399,7 +452,7 @@ index 55d9921..e282996 100644
          guard let participantIdentity = participant.identity else { return }
          requestContinuation.yield(.attachRemote(publication, participantIdentity))
 diff --git a/Sources/LiveKit/Participant/LocalParticipant.swift b/Sources/LiveKit/Participant/LocalParticipant.swift
-index ba01bcc..624d8d6 100644
+index ba01bcc..2ba1b99 100644
 --- a/Sources/LiveKit/Participant/LocalParticipant.swift
 +++ b/Sources/LiveKit/Participant/LocalParticipant.swift
 @@ -16,6 +16,9 @@
@@ -416,7 +469,7 @@ index ba01bcc..624d8d6 100644
              let trackSid = Track.Sid(from: trackInfo.sid)
              guard let publication = trackPublications[trackSid] as? LocalTrackPublication else { continue }
  
-+            publication._state.mutate { $0.isMetadataMuted = trackInfo.muted }
++            publication._mutedAtServer.mutate { $0 = trackInfo.muted }
              let localMuted = publication.isMuted
              if localMuted != trackInfo.muted {
                  log("updating server mute state after reconcile, track: \(trackSid), muted: \(localMuted)", .debug)
@@ -449,7 +502,7 @@ index ba01bcc..624d8d6 100644
                      if track is LocalVideoTrack {
                          let publishOptions = (options as? VideoPublishOptions) ?? room._state.roomOptions.defaultVideoPublishOptions
 diff --git a/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift b/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift
-index 4b3d697..63c50c8 100644
+index 4b3d697..a0d7f91 100644
 --- a/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift
 +++ b/Sources/LiveKit/TrackPublications/LocalTrackPublication.swift
 @@ -14,6 +14,9 @@
@@ -462,12 +515,15 @@ index 4b3d697..63c50c8 100644
  import Combine
  import Foundation
  
-@@ -58,6 +61,16 @@ public class LocalTrackPublication: TrackPublication, @unchecked Sendable {
+@@ -58,6 +61,19 @@ public class LocalTrackPublication: TrackPublication, @unchecked Sendable {
          try await track._unmute()
      }
  
-+    /// Whether the server has this muted, as it last said.
-+    public var isMutedAtServer: Bool { _state.isMetadataMuted }
++    /// Whether the server has this muted, as it last said; nil until it has said so. It says
++    /// nothing of a mute that came before the first packets.
++    public var isMutedAtServer: Bool? { _mutedAtServer.copy() }
++
++    let _mutedAtServer = StateSync<Bool?>(nil)
 +
 +    /// Tells the server whether this is muted. What it is told while the line is away is lost, also
 +    /// where the connection is resumed.
