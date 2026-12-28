@@ -333,6 +333,37 @@ check('with several accounts the menu changes whose pages show', async (view) =>
   await done();
 });
 
+check(
+  'an account whose picture comes in the middle of the press is chosen',
+  async (view) => {
+    const { page, settings, address, done } = await open(view, {
+      at: 'settings=menu',
+      before: () => {
+        const decode = HTMLImageElement.prototype.decode;
+        const asked = new Promise((resolve) => {
+          window.addEventListener('portraits', resolve, { once: true });
+        });
+        HTMLImageElement.prototype.decode = async function later() {
+          if (this.src.includes('/portraits/')) await asked;
+          return decode.call(this);
+        };
+      },
+    });
+    const face = settings.getByRole('radio', { name: /nightowl/ });
+    await face.getByText('n', { exact: true }).waitFor();
+    const box = await face.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => window.dispatchEvent(new Event('portraits')));
+    await face.locator('img[data-image-loaded]').waitFor();
+    await page.mouse.up();
+    const at = view === 'phone' ? 'menu' : 'account';
+    await eventually(address, `settings=${at}&settingsAccount=${encodeURIComponent(OWL)}`);
+    await done();
+  },
+  ['wide', 'phone']
+);
+
 check('with one account nothing tells accounts apart', async (view) => {
   const { settings, done } = await open(view, { at: 'settings=menu', query: 'accounts=1' });
   await settings.getByRole('heading', { name: 'App', exact: true }).waitFor();

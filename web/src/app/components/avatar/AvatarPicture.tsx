@@ -41,6 +41,9 @@ export function AvatarPicture({
           backgroundColor: colorMXID((held && person?.userId) || id),
           color: color.Surface.Container,
           textTransform: 'capitalize',
+          // The picture can take its place in the middle of a press, and WebKit
+          // sends no click where the element pressed is gone. What it lies in stays.
+          pointerEvents: 'none',
         }}
       >
         {initialOf ? <Initial name={initialOf.replace(/^@/, '')} /> : renderFallback()}
