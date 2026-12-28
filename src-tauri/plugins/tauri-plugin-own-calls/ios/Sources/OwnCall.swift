@@ -42,6 +42,8 @@ struct Asked: Decodable {
     let person: String?
     let volume: Double?
     let emoji, name: String?
+    /// With the microphone: how many mutes outside the page it knew of.
+    let mutes: Int?
 }
 
 /// A call, from its start to its end: the backend's side and the media side,
@@ -117,6 +119,7 @@ final class OwnCall {
         pictures?.source = self
         // A server may ask for the first pictures before the page has.
         pictures?.follow()
+        changed()
     }
 
     // MARK: - From the backend
@@ -211,9 +214,14 @@ final class OwnCall {
     func ask(_ asked: Asked) {
         let on = asked.on ?? false
         switch asked.what {
-        case "microphone": choose(.microphone, on)
+        case "microphone":
+            guard !on || devices.counts(knowing: asked.mutes) else { return log("an unmute from before a mute") }
+            choose(.microphone, on)
         case "camera": choose(.camera, on)
-        case "sound": change { $0.chooseSound(on) }
+        case "sound":
+            // Also while iOS still asks the user.
+            if !on { asking.remove(.microphone) }
+            change { $0.chooseSound(on) }
         case "hold": change { $0.hold(on, bySystem: false) }
         case "flip":
             front.toggle()
@@ -228,7 +236,10 @@ final class OwnCall {
         case "hand": dirac_own_call_hand(number, on)
         case "react": dirac_own_call_react(number, asked.emoji ?? "", asked.name ?? "")
         case "hangUp": hangUp()
-        case "close": close()
+        case "close":
+            // The page gave this try up: a mute it was not told of yet counts for the next one.
+            tellState()
+            close()
         default: break // `blur` is not there yet.
         }
     }
@@ -236,7 +247,9 @@ final class OwnCall {
     /// What is asked of it outside the app (`OwnCalls.system`).
     func system(_ what: String) {
         switch what {
-        case "mute": choose(.microphone, false)
+        case "mute":
+            asking.remove(.microphone)
+            change { $0.muteOutside() }
         case "unmute": choose(.microphone, true)
         case "hold": change { $0.hold(true, bySystem: true) }
         case "resume": change { $0.hold(false, bySystem: true) }
@@ -319,12 +332,17 @@ final class OwnCall {
                 whole: publisher?.ready == true && !stubborn,
                 out: (nothingOn || publisher?.getsOut == true) && !stubborn
             )
-            let state = state()
-            let text = String(describing: (try? JSONSerialization.data(withJSONObject: state, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) })
-            guard text != told else { return }
-            told = text
-            tell("state", state)
+            tellState()
         }
+    }
+
+    private func tellState() {
+        guard !over else { return }
+        let state = state()
+        let text = String(describing: (try? JSONSerialization.data(withJSONObject: state, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) })
+        guard text != told else { return }
+        told = text
+        tell("state", state)
     }
 
     /// All of the call as it is now (`EngineState` in `engine.ts`).
@@ -338,6 +356,7 @@ final class OwnCall {
             "camera": devices.on(.camera),
             "sound": devices.hears,
             "held": devices.held,
+            "mutes": devices.mutes,
             "front": front,
             "chosen": [
                 "microphone": devices.chosen(.microphone),
@@ -416,7 +435,8 @@ final class OwnCall {
         // would try again. Where nobody does, the system's screen has to go too,
         // also while the page stands still.
         let code = ending ? "" : code
-        if code.isEmpty { dirac_own_call_over(ending) }
+        // For its next try the page has to know of a mute that is not told yet.
+        if code.isEmpty { dirac_own_call_over(ending) } else { tellState() }
         close()
         tell("ended", ["message": why, "code": code])
     }

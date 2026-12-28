@@ -23,6 +23,9 @@ struct CallDevices: Equatable {
     /// Whether the app is off the screen.
     var away: Bool
 
+    /// How often the call was muted outside the page.
+    private(set) var mutes = 0
+
     init(sound: Bool, held: Bool, away: Bool = false) {
         soundChosen = sound
         self.held = held
@@ -51,6 +54,16 @@ struct CallDevices: Equatable {
         if on { chosen.insert(device) } else { chosen.remove(device) }
         if on, device == .microphone { soundChosen = true }
     }
+
+    /// Muted outside the page, which may hear of it late.
+    mutating func muteOutside() {
+        mutes += 1
+        choose(.microphone, false)
+    }
+
+    /// Whether an unmute of the page counts, which knew of so many mutes
+    /// outside it as the user pressed: a later one is the user's last word.
+    func counts(knowing known: Int?) -> Bool { known.map { $0 >= mutes } ?? true }
 
     /// Who hears nobody is not heard either; hearing again leaves the
     /// microphone off.

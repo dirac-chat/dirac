@@ -232,5 +232,16 @@ do {
     check("who turns the sound off is not asked for a microphone again", one.refused.isEmpty)
 }
 
+do {
+    var one = devices()
+    one.muteOutside()
+    check("a mute outside the page turns the microphone off", !one.on(.microphone) && one.mutes == 1)
+    check("an unmute from before it does not count", !one.counts(knowing: 0))
+    check("one that knew of it does", one.counts(knowing: 1) && one.counts(knowing: nil))
+    one.choose(.microphone, true)
+    one.muteOutside()
+    check("the next mute again counts more", !one.counts(knowing: 1))
+}
+
 print(failed == 0 ? "ok" : "\(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -58,6 +58,12 @@ export class OwnControl implements RunningControl {
   /** How often the user, or the system, asked for each device to be on or off. */
   private readonly words = { microphone: 0, camera: 0 };
 
+  /** The mutes outside the page that it knows of: none before the native part has said a word. */
+  private mutes = 0;
+
+  /** The user's mute, until the native part has said that it is so. */
+  private muting = false;
+
   private spotlight = false;
 
   /** The native part has the call: what is asked goes there, and what is so comes from there. */
@@ -123,11 +129,43 @@ export class OwnControl implements RunningControl {
   /** The native part has no call any more: the choice alone shows, and changes. */
   stopped(): void {
     this.runs = false;
+    if (this.muting) this.devices = devicesAfter(this.devices, 'microphone', false);
+    this.muting = false;
+    this.changed();
+  }
+
+  /** A last word on a try that was given up: a mute outside the page still counts. */
+  heardLate({ mutes = 0 }: { mutes?: number }): void {
+    if (this.runs || mutes <= this.mutes) return;
+    this.mutedOutside(mutes);
+    this.devices = devicesAfter(this.devices, 'microphone', false);
+    this.changed();
+  }
+
+  /** What was asked or refused before is over. */
+  private mutedOutside(mutes: number): void {
+    this.mutes = mutes;
+    this.words.microphone += 1;
+    this.refusedBefore = without(this.refusedBefore, 'microphone');
   }
 
   /** The devices as the native part has them. */
-  heard({ microphone, camera, sound, held, chosen, refused }: Devices): void {
+  heard({
+    microphone,
+    camera,
+    sound,
+    held,
+    chosen,
+    refused,
+    mutes = 0,
+  }: Devices & { mutes?: number }): void {
     if (!this.runs) return;
+    if (mutes > this.mutes) this.mutedOutside(mutes);
+    if (!chosen.microphone && !refused.microphone) this.muting = false;
+    // One that was turned on outside the page is not refused any more.
+    DEVICES.filter((device) => chosen[device]).forEach((device) => {
+      this.refusedBefore = without(this.refusedBefore, device);
+    });
     this.devices = { microphone, camera, sound, held, chosen, refused };
     this.changed();
   }
@@ -147,7 +185,7 @@ export class OwnControl implements RunningControl {
     const { chosen } = this.devices;
     const refused = this.allRefused();
     return {
-      microphone: chosen.microphone || refused.microphone !== undefined,
+      microphone: !this.muting && (chosen.microphone || refused.microphone !== undefined),
       video: chosen.camera || refused.camera !== undefined,
       sound: chosen.sound,
     };
@@ -214,17 +252,20 @@ export class OwnControl implements RunningControl {
   private async choose(device: Device, on: boolean): Promise<void> {
     this.words[device] += 1;
     const word = this.words[device];
+    const { mutes } = this;
     if (on) await this.allow(device);
     // Asked for otherwise while the system asked the user.
     if (this.words[device] !== word) return;
     this.refusedBefore = without(this.refusedBefore, device);
     this.dismissed.delete(CAPTURED[device]);
-    this.turn(device, on);
+    this.turn(device, on, mutes);
   }
 
-  private turn(what: Device | 'sound' | 'hold', on: boolean): void {
+  private turn(what: Device | 'sound' | 'hold', on: boolean, mutes = this.mutes): void {
     if (this.runs) {
-      this.send({ what, on });
+      if (what === 'microphone' || (what === 'sound' && !on)) this.muting = !on;
+      if (what === 'microphone' && on) this.send({ what, on, mutes });
+      else this.send({ what, on });
       // A refusal of the try before is gone with the press.
       this.changed();
       return;

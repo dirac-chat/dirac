@@ -101,6 +101,7 @@ fn start(
 
 /// `Asked` of the page's `engine.ts`; what it does not name stays.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn ask(
     call: String,
     what: String,
@@ -109,11 +110,12 @@ fn ask(
     volume: Option<f64>,
     emoji: Option<String>,
     name: Option<String>,
+    mutes: Option<u32>,
 ) {
     let Some(side) = media_side() else { return };
     let asked = serde_json::json!({
         "call": call, "what": what, "on": on, "person": person,
-        "volume": volume, "emoji": emoji, "name": name,
+        "volume": volume, "emoji": emoji, "name": name, "mutes": mutes,
     });
     let asked = NSString::from_str(&asked.to_string());
     // SAFETY: `ask(_:)` of OwnCalls.swift.

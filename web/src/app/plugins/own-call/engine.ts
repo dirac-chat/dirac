@@ -51,6 +51,8 @@ export type EngineState = Devices & {
    * others can still be heard. One that does not say so knows of none.
    */
   keptBack?: boolean;
+  /** How often it was muted outside the page, where the page is not asked for that. */
+  mutes?: number;
   /** The front camera, rather than the back one. */
   front: boolean;
   /** Everybody, whoever came first at the front. */
@@ -80,7 +82,9 @@ export type EngineStart = {
 };
 
 export type Asked =
-  | { what: Device | 'sound' | 'hold' | 'hand' | 'blur'; on: boolean }
+  | { what: 'camera' | 'sound' | 'hold' | 'hand' | 'blur'; on: boolean }
+  /** An unmute counts only if the page knew of every mute outside it as the user pressed. */
+  | { what: 'microphone'; on: boolean; mutes?: number }
   /** How somebody is heard here. */
   | { what: 'hear'; person: string; on: boolean; volume: number }
   | { what: 'react'; emoji: string; name: string }

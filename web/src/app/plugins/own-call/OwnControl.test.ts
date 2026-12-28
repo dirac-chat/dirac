@@ -56,7 +56,7 @@ test('a mute from outside is sent also while an unmute is on its way', async () 
   await one.toggleMicrophone();
   assert.equal(one.setMicrophone(false), false);
   assert.deepEqual(asked, [
-    { what: 'microphone', on: true },
+    { what: 'microphone', on: true, mutes: 0 },
     { what: 'microphone', on: false },
   ]);
 });
@@ -90,7 +90,46 @@ test('no microphone goes on that was turned off while the system asked the user'
   assert.deepEqual(await unmutedAndThen((one) => one.toggleSound()), [
     { what: 'sound', on: false },
   ]);
-  assert.deepEqual(await unmutedAndThen(() => undefined), [{ what: 'microphone', on: true }]);
+  assert.deepEqual(await unmutedAndThen(() => undefined), [
+    { what: 'microphone', on: true, mutes: 0 },
+  ]);
+});
+
+const MUTED: Devices = {
+  ...ON,
+  microphone: false,
+  chosen: { ...ON.chosen, microphone: false },
+};
+
+test('an unmute says which mutes outside the page it knew, and is dropped for a later one', async () => {
+  const { one, asked } = control();
+  one.started();
+  one.heard({ ...MUTED, mutes: 1 });
+  await one.toggleMicrophone();
+  assert.deepEqual(asked, [{ what: 'microphone', on: true, mutes: 1 }]);
+  assert.deepEqual(await unmutedAndThen((other) => other.heard({ ...MUTED, mutes: 1 })), []);
+});
+
+test('an unmute before the first word of the native part knows of no mute', async () => {
+  const { one, asked } = control({}, { microphone: false, video: false, sound: true });
+  one.started();
+  await one.toggleMicrophone();
+  assert.deepEqual(asked, [{ what: 'microphone', on: true, mutes: 0 }]);
+});
+
+test('a mute or an unmute outside the page ends the refusal of the try before', () => {
+  const heardOf = (state: Devices & { mutes?: number }) => {
+    const { one } = control(
+      { refused: { audio: 'blocked' } },
+      { microphone: false, video: false, sound: true }
+    );
+    one.started();
+    one.heard(state);
+    return [one.mediaChoices().microphone, one.refusals()];
+  };
+  assert.deepEqual(heardOf({ ...MUTED, mutes: 0 }), [true, { audio: 'blocked' }]);
+  assert.deepEqual(heardOf({ ...MUTED, mutes: 1 }), [false, {}]);
+  assert.deepEqual(heardOf(ON), [true, {}]);
 });
 
 test('a microphone that was refused stays off in the next try once the user turned it off', () => {
@@ -112,6 +151,43 @@ test('a microphone that was refused stays off in the next try once the user turn
   );
   const refused = { ...ON, microphone: false, refused: { microphone: 'blocked' } } as const;
   assert.deepEqual(devicesAfter(refused, 'sound', false).refused, {});
+});
+
+test('a mute counts for the next try though this one ended before it was heard of', async () => {
+  const running = () => {
+    const { one } = control();
+    one.started();
+    one.heard({ ...ON, mutes: 0 });
+    return one;
+  };
+  const muted = running();
+  await muted.toggleMicrophone();
+  assert.equal(muted.mediaChoices().microphone, false, 'cut off');
+  muted.heard({ ...ON, mutes: 0 });
+  assert.equal(muted.mediaChoices().microphone, false, 'a word from before the mute');
+  muted.stopped();
+  assert.equal(muted.mediaChoices().microphone, false, 'given up');
+  assert.equal(muted.getSnapshot().heard, false);
+  const refused = running();
+  await refused.toggleMicrophone();
+  refused.heard({ ...MUTED, refused: { microphone: 'unavailable' } });
+  assert.equal(refused.mediaChoices().microphone, false, 'refused before the mute came');
+  const deaf = running();
+  deaf.toggleSound();
+  deaf.stopped();
+  assert.equal(deaf.mediaChoices().microphone, false);
+  const outside = running();
+  outside.stopped();
+  outside.heardLate({ mutes: 0 });
+  assert.equal(outside.mediaChoices().microphone, true);
+  outside.heardLate({ mutes: 1 });
+  assert.equal(outside.mediaChoices().microphone, false);
+  const again = running();
+  await again.toggleMicrophone();
+  again.heard(MUTED);
+  await again.toggleMicrophone();
+  again.heard(ON);
+  assert.equal(again.mediaChoices().microphone, true);
 });
 
 test('a call that failed still takes the choice for its next try', async () => {

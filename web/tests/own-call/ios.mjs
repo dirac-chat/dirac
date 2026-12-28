@@ -235,21 +235,25 @@ const signIn = async (account, userId) => {
   await it.type('input[name="passwordInput"]', account.password);
   await it.click('button[type="submit"]');
 };
-/**
- * When the last sound of the microphone went on for each time it was turned off, as the app's own log
- * has it: how long after the word reached the app, and at what time. Only on the simulator's own Mac.
- */
-const lastSounds = () => {
+/** The app's own log, only on the simulator's own Mac. */
+const appLog = () => {
   const data = execFileSync(
     'xcrun',
     ['simctl', 'get_app_container', udid, process.env.IOS_TEST_BUNDLE ?? 'chat.dirac.dev', 'data'],
     { encoding: 'utf8' }
   ).trim();
-  const log = readFileSync(`${data}/Library/Caches/dirac.log`, 'utf8');
-  return [
-    ...log.matchAll(/microphone off: the last sound went on (-?\d+) ms after the word, at (\d+)/g),
-  ].map(([, after, at]) => ({ after: Number(after), at: Number(at) }));
+  return readFileSync(`${data}/Library/Caches/dirac.log`, 'utf8');
 };
+/**
+ * When the last sound of the microphone went on for each time it was turned off: how long after the
+ * word reached the app, and at what time.
+ */
+const lastSounds = () =>
+  [
+    ...appLog().matchAll(
+      /microphone off: the last sound went on (-?\d+) ms after the word, at (\d+)/g
+    ),
+  ].map(([, after, at]) => ({ after: Number(after), at: Number(at) }));
 /**
  * For how many ms sound may still go on after the word reached the app, and after the press in the
  * page, on however slow a machine: the app looks after a second, which is what an open microphone says.
@@ -600,6 +604,19 @@ try {
     const ran = await it.js('clearInterval(window.__runs); return window.__ran;');
     seen.pageStoodStill = Math.max(...ran.map((at, i) => at - (ran[i - 1] ?? at)));
     const back = await everyoneDecodes(pair, Date.now());
+    // An unmute from before the mute, as a page that stood still sends it late; then the button's own.
+    outside('mute');
+    await pause(REST);
+    const late = Date.now();
+    await it.js(`window.__TAURI_INTERNALS__.invoke('plugin:own-calls|ask',
+      { call: window.__call, what: 'microphone', on: true, mutes: 1 })`);
+    seen.lateUnmute = await stillDecoded([first], app, late);
+    // Not only silent: the word came, and was refused.
+    seen.lateRefused = appLog().includes('an unmute from before a mute');
+    const button = Date.now();
+    await press('Unmute Microphone');
+    await pause(4_000 * SLOW);
+    seen.button = await firstAfter(first, app, button);
     // Its end, which the others and the media server hear of while the page stands still.
     let there;
     await it.leaveFor(async () => {
@@ -624,6 +641,9 @@ try {
         !!seen.unmuted.sound &&
         !seen.held.sound &&
         !!seen.resumed.sound &&
+        !seen.lateUnmute.sound &&
+        seen.lateRefused &&
+        !!seen.button.sound &&
         seen.lastSounds.length === 2 &&
         seen.lastSounds.every(({ afterWord }) => stopped(afterWord)) &&
         back.worst < LIMIT &&

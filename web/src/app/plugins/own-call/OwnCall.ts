@@ -219,7 +219,11 @@ export class OwnCall implements RunningCall {
   }
 
   private heard(state: EngineState) {
-    if (this.gone.signal.aborted || this.error) return;
+    if (this.gone.signal.aborted) return;
+    if (this.error) {
+      this.control.heardLate(state);
+      return;
+    }
     this.control.heard(state);
     const { people, reconnecting, keptBack = false } = state;
     const other = people.find(({ own }) => !own);
