@@ -648,6 +648,8 @@ const run = async () => {
     // Held on HTTP first, as before the system took the certificate: what
     // the browser keeps there goes along once it moves.
     await holdHttps(secure);
+    // The window went to the room since, which closed its settings.
+    await openDesktopSettings();
     await secure.goto(await pressOpenInBrowser());
     await secure.waitForURL(`${base}/#/**`, PATIENCE);
     await secure.locator(`[data-room-id="${roomId}"]`).waitFor(PATIENCE);
@@ -699,6 +701,7 @@ const run = async () => {
   // certificates it goes by, is made after the app's certificate was, and it
   // takes it at once all the same.
   if (firefoxPath) {
+    await openDesktopSettings();
     const firefox = await openFirefox(firefoxPath, await pressOpenInBrowser());
     await eventually(
       async () => (await firefox.urls()).some((url) => /^https:.*#\/./.test(url)) || undefined,
