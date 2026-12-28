@@ -183,7 +183,8 @@ function Board({ host = 'plain', stays, tabs, ownsClosing, tab: shownTab, ...pro
       onEmojiSelect={tell('onEmojiSelect')}
       onCustomEmojiSelect={tell('onCustomEmojiSelect')}
       onStickerSelect={(mxc, shortcode, label, image?: PackImageReader) => {
-        told.push(['onStickerSelect', mxc, shortcode, label, image?.content]);
+        const chosen = image && { url: image.url, body: image.body };
+        told.push(['onStickerSelect', mxc, shortcode, label, chosen]);
         return !!ownsClosing;
       }}
       onTabChange={

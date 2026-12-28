@@ -3,12 +3,11 @@ import { useAtomValue } from 'jotai';
 import {
   useAccount,
   useSignIn,
-  useStreamItems,
   useStreamItemsByKey,
   useStreamItemsOfMany,
   useReplica,
 } from '../../backend/hooks';
-import { RoomStateEvent, RoomSummary } from '../../backend/protocol.gen';
+import { RoomSummary } from '../../backend/protocol.gen';
 import {
   EmoteRoomsContent,
   ImagePack,
@@ -133,27 +132,4 @@ export const usePackNames = (packs: ImagePack[]): (string | null)[] => {
     if (meta.name) return meta.name;
     return address ? names.get(address.roomId) ?? null : 'Your Own Pack';
   });
-};
-
-const packOfState = (
-  roomId: string,
-  event: Pick<RoomStateEvent, 'stateKey' | 'eventId' | 'content'>
-): ImagePack | undefined => {
-  const content = event.content as PackContent | null;
-  if (!content || typeof content !== 'object') return undefined;
-  return new ImagePack(
-    event.eventId ?? `${roomId}/${event.stateKey}`,
-    content,
-    new PackAddress(roomId, event.stateKey)
-  );
-};
-
-/** Every pack of a room, the deleted ones included. */
-export const useRoomPacks = (roomId: string): ImagePack[] => {
-  const params = useMemo(() => ({ roomId, type: ROOM_PACK }), [roomId]);
-  const states = useStreamItems('roomState', params, useAccount());
-  return useMemo(
-    () => states.flatMap((event) => packOfState(roomId, event) ?? []),
-    [roomId, states]
-  );
 };

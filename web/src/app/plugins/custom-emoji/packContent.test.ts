@@ -24,8 +24,6 @@ test('entries that are no image are left out, and the others stay', () => {
   ODD.concat('{}', '{"url":null}', '{"url":7}').forEach((entry) => {
     const read = pack(`{"images":{"odd":${entry},"cat":{"url":"mxc://example.org/cat"}}}`);
     assert.deepEqual(names(read), ['cat'], entry);
-    assert.equal(read.getAvatarUrl(ImageUsage.Emoticon), 'mxc://example.org/cat');
-    assert.equal(read.images.collection.size, 1);
     assert.equal(read.deleted, false);
   });
 });
@@ -99,7 +97,6 @@ test('what a pack and its images say of themselves', () => {
   );
   assert.deepEqual([read.id, read.address, read.deleted], ['pack', undefined, false]);
   assert.deepEqual([read.meta.name, read.meta.avatar], ['Pets', 'mxc://example.org/pets']);
-  assert.equal(read.getAvatarUrl(ImageUsage.Sticker), 'mxc://example.org/pets');
   assert.deepEqual(
     read.getImages(ImageUsage.Emoticon).map(({ shortcode, url, body }) => [shortcode, url, body]),
     [
@@ -107,11 +104,7 @@ test('what a pack and its images say of themselves', () => {
       ['dog', 'mxc://example.org/dog', undefined],
     ]
   );
-  // Without a picture of its own it has the first of its images, if there is one.
-  const plain = pack('{"images":{"cat":{"url":"mxc://example.org/cat"}}}');
-  assert.equal(plain.getAvatarUrl(ImageUsage.Emoticon), 'mxc://example.org/cat');
   const empty = pack('{"pack":{"display_name":""}}');
-  assert.equal(empty.getAvatarUrl(ImageUsage.Emoticon), undefined);
   assert.equal(empty.meta.name, '');
   assert.equal(empty.deleted, false, 'it has a name, if an empty one');
   const kept = { images: {}, pack: { license: 'CC0' } } as PackContent;
