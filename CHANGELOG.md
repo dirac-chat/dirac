@@ -4,6 +4,18 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- In encrypted rooms, search results now highlight words you put in quotation marks.
+- If you press Open on an edited message in search results and go elsewhere before it loads, Dirac no longer takes you back to that message.
+- If a room becomes encrypted while you’re searching, you can now sort by Oldest without reopening the search.
+- Screen readers now announce "Message Search" as a heading and "Search" as the name of the search field.
+- If you press Retry and then delete the message while it’s still sending, Dirac no longer shows "Failed to resend the message".
+- On Android, videos you attached or shared to Dirac sometimes had a black preview. The preview now shows a frame from the video.
+- In the picture and PDF viewers, Zoom In now takes you all the way to 500%, even from 490%.
+- In the picture viewer on a computer, screen readers now announce "Toggle zoom" along with the current percentage.
+- If a room’s emoji pack changes while the emoji board is open, the other emoji in the pack stay in place.
+
 ## [v2.0.0-alpha.31] - 2026-12-28
 
 ### Fixes
