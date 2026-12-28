@@ -270,7 +270,8 @@ const madeStarts = () =>
  */
 const meetStart = async (launch, signal, { after = ':', all = false } = {}) => {
   await detach();
-  const over = all ? `[ -z "$(pidof ${pkg}:restart)" ]` : 'true';
+  const gone = `[ -z "$(pidof ${pkg}:restart)" ]`;
+  const over = all ? `${gone} && sleep 0.2 && ${gone}` : 'true';
   const said = await asRoot(
     `last=$(pidof ${pkg}); su shell ${launch} >/dev/null 2>&1; met=0; end=$(($(date +%s) + 90)); ` +
       `while [ $(date +%s) -lt $end ]; do now=$(pidof ${pkg}); ` +
@@ -293,6 +294,13 @@ const meetStart = async (launch, signal, { after = ':', all = false } = {}) => {
 const lostStarts = async ({ users, tapIntent, opened }) => {
   const over = `am start -n ${pkg}/.MainActivity -f 0x10008000`;
   const here = () => inFront() === `${pkg}/.MainActivity`;
+  // Left under the app, it would come up once that goes.
+  const nothingLeft = () =>
+    until(
+      'the window of the restart to go',
+      () => !shell('dumpsys activity activities').includes(`${pkg}/chat.dirac.backend.Restart`),
+      10_000
+    );
 
   // Android 12 starts a process it lost again by itself; 15 mostly drops the
   // activity with it.
@@ -328,6 +336,7 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
     assert.equal(born(), 2, 'processes, the lost one included');
     dropped = /removed with pending start/.test(adb('logcat', '-d'));
     assert.equal(madeStarts(), dropped ? 2 : 1, 'starts the app made');
+    await nothingLeft();
     console.log('lost start: made again, the share there once');
   } finally {
     shell(`rm -f ${sharedPath}`);
@@ -346,6 +355,7 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   const page = await attach();
   await opened(page);
   await sessionsIntact(page, users);
+  await nothingLeft();
   console.log('slow start: the only one, with its intent');
 
   // Lost, and the person has gone Home: the app does not come after them.
@@ -359,6 +369,7 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   shell(`am start -n ${pkg}/.MainActivity`);
   await until('the app, opened again', here, 30_000);
   await sessionsIntact(await attach(), users);
+  await nothingLeft();
   console.log('lost start, then Home: the app stays away until it is opened');
 
   // Lost, and the screen goes off: made again once it is on.
@@ -369,6 +380,7 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   shell('wm dismiss-keyguard');
   await until('the app after the screen was on again', here, 30_000);
   await sessionsIntact(await attach(), users);
+  await nothingLeft();
   console.log('lost start, screen off: made again once it is on');
 
   // Every one is lost: no more are made, and nothing blank stays.
@@ -385,6 +397,7 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   shell(`am start -n ${pkg}/.MainActivity`);
   await until('the app, opened again', here, 30_000);
   await sessionsIntact(await attach(), users);
+  await nothingLeft();
   console.log('every start lost: four, then the launcher, and the app opens again');
 };
 

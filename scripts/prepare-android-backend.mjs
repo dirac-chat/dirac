@@ -346,6 +346,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.view.ViewTreeObserver
@@ -469,13 +470,22 @@ class Restart : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     front = true
-    awaitCover()
+    // Left over under an app that has gone from the screen since.
+    if (starts > 0 && arrived()) finish() else awaitCover()
   }
 
   override fun onPause() {
     front = false
     looper.removeCallbacks(again)
     super.onPause()
+  }
+
+  // Covered, or left: over, as noHistory has it, but Android does not always
+  // see to that around a dark screen. Only a start lost before the screen
+  // went dark waits for it to be on again.
+  override fun onStop() {
+    super.onStop()
+    if (starts > 0 && (getSystemService(PowerManager::class.java).isInteractive || arrived())) finish()
   }
 
   // Off the main thread, which keeps this window answering while it waits.
@@ -532,20 +542,25 @@ class Restart : ComponentActivity() {
   private fun startAgain() {
     if (!front || isFinishing) return
     waits += 1
-    if (waits >= STARTS) {
-      finish()
-      return
-    }
-    // Side by side with other windows this one stays in front with the
-    // app's beside it: that start arrived.
-    if (appInFront()) awaitCover() else startNext()
+    // Side by side with other windows the app does not cover this one.
+    if (arrived() || waits >= STARTS) finish() else startNext()
   }
 
-  private fun appInFront(): Boolean =
-    getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty().any {
-      it.processName == packageName &&
-        it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+  // Whether Android has the started activity. One it dropped has left at most
+  // its task behind, which is empty.
+  private fun arrived(): Boolean {
+    @Suppress("DEPRECATION")
+    val component = intent.getParcelableExtra<Intent>(NEXT)?.component
+    return getSystemService(ActivityManager::class.java).appTasks.any {
+      try {
+        val task = it.taskInfo
+        task != null && task.numActivities > 0 && task.baseActivity == component
+      } catch (_: IllegalArgumentException) {
+        // The task went meanwhile.
+        false
+      }
     }
+  }
 
   override fun onDestroy() {
     super.onDestroy()
