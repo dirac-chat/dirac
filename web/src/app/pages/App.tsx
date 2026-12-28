@@ -25,12 +25,8 @@ import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
 import { forgetGoneAccounts } from '../state/goneAccounts';
 import { linkSettings } from '../state/preferences/link';
 import { queryClient } from '../state/queryClient';
-import {
-  BackendLoadError,
-  ConfigConfigError,
-  ConfigConfigLoading,
-  StartWaitNotice,
-} from './ConfigConfig';
+import { BackendLoadError, ConfigConfigLoading, StartWaitNotice } from './ConfigConfig';
+import { ConfigConfigError } from './ConfigProblem';
 import { FeatureCheck } from './FeatureCheck';
 import { createRouter } from './Router';
 import { captureSsoReturn } from './auth/ssoReturn';
