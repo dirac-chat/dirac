@@ -266,10 +266,13 @@ const madeStarts = () =>
  * gone; then runs `after`, at once, with the last of them in `$last`. All of
  * it is one script on the device, of root, but for `launch`: root has no
  * picture to share. Android may take its ten seconds to notice that a process
- * ended before it had said a word.
+ * ended before it had said a word. A process killed as Android hands it the
+ * activity leaves Android with an activity it goes on waiting for: that is no
+ * lost start, and it is tried again.
  */
-const meetStart = async (launch, signal, { after = ':', all = false } = {}) => {
+const meetStart = async (launch, signal, { after = ':', all = false } = {}, tries = 4) => {
   await detach();
+  adb('logcat', '-c');
   const gone = `[ -z "$(pidof ${pkg}:restart)" ]`;
   const over = all ? `${gone} && sleep 0.2 && ${gone}` : 'true';
   const said = await asRoot(
@@ -287,6 +290,16 @@ const meetStart = async (launch, signal, { after = ':', all = false } = {}) => {
   );
   const [, met, last] = /met=(\d+) last=(\d*)/.exec(said) ?? [];
   assert.ok(Number(met) > 0, `the new process: ${said}`);
+  if (/Killing \d+:\S+ \(adj -?\d+\): error during init/.test(adb('logcat', '-d'))) {
+    assert.ok(tries > 1, 'every process was killed too late');
+    console.log('killed too late: again');
+    shell(`am force-stop ${pkg}`);
+    await until('the app stopped', () => !pid());
+    shell('input keyevent KEYCODE_WAKEUP');
+    shell(`am start -n ${pkg}/.MainActivity`);
+    await showsClient(await attach());
+    return meetStart(launch, signal, { after, all }, tries - 1);
+  }
   return last;
 };
 
@@ -321,7 +334,6 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
         )?.[1]
     );
     const uri = `content://media/external/images/media/${id}`;
-    adb('logcat', '-c');
     await meetStart(
       `am start -n ${pkg}/.MainActivity -f 0x10008001 -a android.intent.action.SEND -d ${uri} -t image/png --eu android.intent.extra.STREAM ${uri}`,
       'KILL'
@@ -344,7 +356,6 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   }
 
   // Slow, but not lost: the new process stands still as it begins.
-  adb('logcat', '-c');
   const slow = await meetStart(tapIntent('0x10008000'), 'STOP', {
     after: 'sleep 6; kill -CONT $last; sleep 5',
   });
@@ -359,7 +370,6 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   console.log('slow start: the only one, with its intent');
 
   // Lost, and the person has gone Home: the app does not come after them.
-  adb('logcat', '-c');
   await meetStart(over, 'KILL', {
     after:
       'cmd activity start-activity -a android.intent.action.MAIN -c android.intent.category.HOME; sleep 12',
@@ -373,7 +383,6 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
   console.log('lost start, then Home: the app stays away until it is opened');
 
   // Lost, and the screen goes off: made again once it is on.
-  adb('logcat', '-c');
   await meetStart(over, 'KILL', { after: 'input keyevent KEYCODE_SLEEP; sleep 12' });
   assert.equal(madeStarts(), 1, 'starts the app made behind the dark screen');
   shell('input keyevent KEYCODE_WAKEUP');
@@ -388,7 +397,6 @@ const lostStarts = async ({ users, tapIntent, opened }) => {
     console.log('every start lost: not here, Android makes them again itself');
     return;
   }
-  adb('logcat', '-c');
   await meetStart(over, 'KILL', { all: true });
   await until('the end of the attempts', () => !inFront().startsWith(`${pkg}/`), 30_000);
   await sleep(3000);
