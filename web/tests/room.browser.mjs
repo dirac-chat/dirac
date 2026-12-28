@@ -1671,11 +1671,16 @@ const run = async (page) => {
   }
 
   // An empty routing lookup must fail in both menus, even if a clipboard
-  // write has already been opened while waiting for the result.
+  // write has already been opened while waiting for the result. The room is
+  // opened anew, as servers once found for it are kept while it shows.
+  await page.locator(`[data-room-id="${vault}"]`).getByText('Vault', { exact: true }).click();
+  await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
   await page.evaluate(() => {
     window.emptyVia = true;
     window.copies = [];
   });
+  await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();
+  await message('yes, all green').waitFor(PATIENCE);
   // The bar itself, after what is announced of it.
   const failure = page.getByText('Could not copy the link to the room.').last();
   const dismissFailure = async () => {
