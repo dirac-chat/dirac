@@ -1,4 +1,3 @@
-/* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ParseResult } from '@character-foundry/character-foundry/loader';
@@ -7,7 +6,6 @@ import {
   Box,
   Checkbox,
   Chip,
-  Header,
   Icon,
   IconButton,
   Icons,
@@ -17,6 +15,9 @@ import {
   type IconSrc,
 } from 'folds';
 import * as css from './ImageViewer.css';
+import * as frame from './viewerFrame.css';
+import { ViewerBar } from './ViewerBar';
+import { ViewerPicture } from './ViewerPicture';
 import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
 import type { Pan } from '../../hooks/usePan';
@@ -1231,13 +1232,6 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       return () => window.removeEventListener('keydown', handleKeyDown);
     }, [canNavigatePrev, canNavigateNext, navigationBusy, onNavigatePrev, onNavigateNext]);
 
-    const handleImageMouseDown: React.MouseEventHandler<HTMLImageElement> = (e) => {
-      onMouseDown(e);
-    };
-    const handleImageDoubleClick: React.MouseEventHandler<HTMLImageElement> = () => {
-      setZoom((z) => (z === 1 ? 2 : 1));
-    };
-
     /** From where the middle of the picture is as long as it is not moved. */
     const fromMiddle = (point: TouchPoint): TouchPoint => {
       const box = mainContentRef.current?.getBoundingClientRect();
@@ -1538,198 +1532,27 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
     return (
       <Box
-        className={classNames(css.ImageViewer, className)}
+        className={classNames(frame.ImageViewer, className)}
         direction="Column"
         {...props}
         ref={ref}
       >
-        <Header
-          className={classNames(
-            css.ImageViewerHeader,
-            compactControls && css.ImageViewerHeaderCompact
-          )}
-          size={compactControls ? '600' : '400'}
-        >
-          {compactControls ? (
-            <>
-              {/* The sides share the room beside the zoom controls but never
-                  take less than their own buttons: at phone width the right
-                  side's three would otherwise slide over the zoom controls. */}
-              <Box
-                grow="Yes"
-                basis="No"
-                alignItems="Center"
-                gap="200"
-                style={{ minWidth: 'max-content' }}
-              >
-                <IconButton
-                  size="400"
-                  radii="300"
-                  onClick={requestClose}
-                  aria-label="Close image viewer"
-                >
-                  {/* size 400 matches the room timeline header's mobile back
-                      arrow (same glyph, same scale) so the two read as one. */}
-                  <Icon size="400" src={Icons.ArrowLeft} />
-                </IconButton>
-              </Box>
-              <Box
-                shrink="No"
-                alignItems="Center"
-                gap="200"
-                className={css.ImageViewerZoomControls}
-              >
-                <IconButton
-                  variant={zoom < 1 ? 'Success' : 'SurfaceVariant'}
-                  outlined={zoom < 1}
-                  size="400"
-                  radii="Pill"
-                  onClick={zoomOut}
-                  aria-label="Zoom Out"
-                >
-                  <Icon size="100" src={Icons.Minus} />
-                </IconButton>
-                <IconButton
-                  variant="SurfaceVariant"
-                  size="400"
-                  radii="Pill"
-                  onClick={() => setZoom(zoom === 1 ? 2 : 1)}
-                  aria-label={`Toggle zoom, currently ${Math.round(zoom * 100)}%`}
-                  title={`${Math.round(zoom * 100)}%`}
-                >
-                  <Icon size="100" src={Icons.Search} />
-                </IconButton>
-                <IconButton
-                  variant={zoom > 1 ? 'Success' : 'SurfaceVariant'}
-                  outlined={zoom > 1}
-                  size="400"
-                  radii="Pill"
-                  onClick={zoomIn}
-                  aria-label="Zoom In"
-                >
-                  <Icon size="100" src={Icons.Plus} />
-                </IconButton>
-              </Box>
-              <Box
-                grow="Yes"
-                basis="No"
-                alignItems="Center"
-                justifyContent="End"
-                gap="200"
-                style={{ minWidth: 'max-content' }}
-              >
-                <IconButton
-                  variant={showThumbnailGallery ? 'Secondary' : 'SurfaceVariant'}
-                  outlined={showThumbnailGallery}
-                  size="400"
-                  radii="300"
-                  onClick={() => setShowThumbnailGallery((value) => !value)}
-                  aria-label={showThumbnailGallery ? 'Hide gallery' : 'Show gallery'}
-                  title={showThumbnailGallery ? 'Hide gallery' : 'Show gallery'}
-                >
-                  <Icon size="100" src={showThumbnailGallery ? Icons.EyeBlind : Icons.Photo} />
-                </IconButton>
-                <IconButton
-                  variant={showMetadataPanel ? 'Secondary' : 'SurfaceVariant'}
-                  outlined={showMetadataPanel}
-                  size="400"
-                  radii="300"
-                  onClick={() => setShowMetadataPanel((value) => !value)}
-                  aria-label={showMetadataPanel ? 'Hide metadata' : 'Show metadata'}
-                  title={showMetadataPanel ? 'Hide metadata' : 'Show metadata'}
-                >
-                  <Icon size="100" src={Icons.Info} />
-                </IconButton>
-                <IconButton
-                  variant="Primary"
-                  size="400"
-                  radii="300"
-                  onClick={handleDownload}
-                  aria-label="Download image"
-                  aria-disabled={!src}
-                  disabled={!src}
-                >
-                  <Icon size="100" src={Icons.Download} />
-                </IconButton>
-              </Box>
-            </>
-          ) : (
-            <>
-              <Box grow="Yes" alignItems="Center" gap="200">
-                <IconButton
-                  size="300"
-                  radii="300"
-                  onClick={requestClose}
-                  aria-label="Close image viewer"
-                >
-                  <Icon size="50" src={Icons.ArrowLeft} />
-                </IconButton>
-                <Text size="T300" truncate>
-                  {alt}
-                </Text>
-              </Box>
-              <Box shrink="No" alignItems="Center" gap="200">
-                <IconButton
-                  variant={zoom < 1 ? 'Success' : 'SurfaceVariant'}
-                  outlined={zoom < 1}
-                  size="300"
-                  radii="Pill"
-                  onClick={zoomOut}
-                  aria-label="Zoom Out"
-                >
-                  <Icon size="50" src={Icons.Minus} />
-                </IconButton>
-                <Chip
-                  variant="SurfaceVariant"
-                  radii="Pill"
-                  onClick={() => setZoom(zoom === 1 ? 2 : 1)}
-                >
-                  <Text size="B300">{Math.round(zoom * 100)}%</Text>
-                </Chip>
-                <IconButton
-                  variant={zoom > 1 ? 'Success' : 'SurfaceVariant'}
-                  outlined={zoom > 1}
-                  size="300"
-                  radii="Pill"
-                  onClick={zoomIn}
-                  aria-label="Zoom In"
-                >
-                  <Icon size="50" src={Icons.Plus} />
-                </IconButton>
-                <Chip
-                  variant={showThumbnailGallery ? 'Secondary' : 'SurfaceVariant'}
-                  outlined={showThumbnailGallery}
-                  radii="300"
-                  onClick={() => setShowThumbnailGallery((value) => !value)}
-                  before={
-                    <Icon size="50" src={showThumbnailGallery ? Icons.EyeBlind : Icons.Eye} />
-                  }
-                >
-                  <Text size="B300">{showThumbnailGallery ? 'Hide Gallery' : 'Show Gallery'}</Text>
-                </Chip>
-                <Chip
-                  variant={showMetadataPanel ? 'Secondary' : 'SurfaceVariant'}
-                  outlined={showMetadataPanel}
-                  radii="300"
-                  onClick={() => setShowMetadataPanel((value) => !value)}
-                  before={<Icon size="50" src={Icons.Info} />}
-                >
-                  <Text size="B300">{showMetadataPanel ? 'Hide Metadata' : 'Show Metadata'}</Text>
-                </Chip>
-                <Chip
-                  variant="Primary"
-                  onClick={handleDownload}
-                  radii="300"
-                  before={<Icon size="50" src={Icons.Download} />}
-                  aria-disabled={!src}
-                >
-                  <Text size="B300">Download</Text>
-                </Chip>
-              </Box>
-            </>
-          )}
-        </Header>
-        <Box grow="Yes" className={css.ImageViewerContent}>
+        <ViewerBar
+          alt={alt}
+          compact={compactControls}
+          requestClose={requestClose}
+          zoom={zoom}
+          onZoomIn={zoomIn}
+          onZoomOut={zoomOut}
+          onZoomToggle={() => setZoom(zoom === 1 ? 2 : 1)}
+          galleryShown={showThumbnailGallery}
+          onGalleryToggle={() => setShowThumbnailGallery((value) => !value)}
+          infoShown={showMetadataPanel}
+          onInfoToggle={() => setShowMetadataPanel((value) => !value)}
+          canDownload={!!src}
+          onDownload={handleDownload}
+        />
+        <Box grow="Yes" className={frame.ImageViewerContent}>
           <Box
             ref={mainContentRef}
             className={css.ImageViewerMain}
@@ -1765,25 +1588,20 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               </button>
             )}
             {src && !broken && (
-              <img
-                className={classNames(
-                  css.ImageViewerImg,
-                  currentSpoilered && css.ImageViewerImgSpoiler
-                )}
-                style={{
-                  cursor,
-                  transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
-                  // Begun anew with each movement of the hand, a transition
-                  // stays behind it, and WebKit shows the picture now where it
-                  // was, now where it goes.
-                  transition: touched || hurried || cursor === 'grabbing' ? 'none' : undefined,
-                }}
+              <ViewerPicture
                 src={src}
                 alt={alt}
-                draggable={false}
-                onError={() => setBrokenSrc(src)}
-                onMouseDown={currentSpoilered ? undefined : handleImageMouseDown}
-                onDoubleClick={currentSpoilered ? undefined : handleImageDoubleClick}
+                zoom={zoom}
+                pan={pan}
+                cursor={cursor}
+                covered={currentSpoilered}
+                // Begun anew with each movement of the hand, a transition
+                // stays behind it, and WebKit shows the picture now where it
+                // was, now where it goes.
+                atOnce={touched || hurried || cursor === 'grabbing'}
+                onBroken={() => setBrokenSrc(src)}
+                onMouseDown={onMouseDown}
+                onDoubleClick={() => setZoom((z) => (z === 1 ? 2 : 1))}
               />
             )}
             {src && !broken && currentSpoilered && (

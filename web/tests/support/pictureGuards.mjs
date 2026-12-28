@@ -88,9 +88,10 @@ export const PICTURE_PLACES = {
   'src/app/components/banner/BannerBox.tsx': [1, 'asked: changing the banner'],
   'src/app/components/emoji-board/EmojiBoard.tsx': [1, 'asked: opened to choose a picture'],
   'src/app/components/image-viewer/ImageViewer.tsx': [
-    3,
+    2,
     'a picture that was opened, and those beside it that may load',
   ],
+  'src/app/components/image-viewer/ViewerPicture.tsx': [1, 'a picture that was opened'],
   'src/app/components/message/content/FileContent.tsx': [2, 'a file that was pressed'],
   'src/app/components/message/content/usePicture.ts': [
     2,
