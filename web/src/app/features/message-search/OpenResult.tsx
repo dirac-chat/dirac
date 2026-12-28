@@ -11,7 +11,7 @@ import { PopOut } from '../../components/popout';
 import { useSetting } from '../../state/preferences';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
-import { resultTarget, threadOf } from './resultTarget';
+import { OpenMessage, resultTarget, threadOf } from './resultTarget';
 import { debugCopy, heldHit, useSearchIndexStateRef } from './searchIndex';
 import { withCursor } from './searchPlace';
 import type { ResultItem } from './useMessageSearch';
@@ -86,7 +86,7 @@ type OpenResultProps = {
   /** Beside a room, where there is no room for the word. */
   narrow: boolean;
   label?: string;
-  onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
+  onOpen: OpenMessage;
 };
 
 /** The way from a result to its message in the room, in its thread if it has one. */
@@ -108,7 +108,7 @@ export function OpenResult({ item, debug, narrow, label, onOpen }: OpenResultPro
   const open = async () => {
     opened += 1;
     if (!target.ofEdit) {
-      onOpen(roomId, target.eventId, target.threadRootId);
+      onOpen(roomId, target.eventId, target.threadRootId, true);
       return;
     }
     // Only the message itself says what thread it is in. Whoever goes
@@ -120,7 +120,7 @@ export function OpenResult({ item, debug, narrow, label, onOpen }: OpenResultPro
       () => undefined
     );
     if (here.current && mine === opened && from === placeNow()) {
-      onOpen(roomId, target.eventId, thread);
+      onOpen(roomId, target.eventId, thread, true);
     }
   };
   const openMenu = (evt: MouseEvent) => {

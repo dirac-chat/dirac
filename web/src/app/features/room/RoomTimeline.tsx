@@ -1044,6 +1044,8 @@ type RoomTimelineProps = {
    * ones, or, without an event, for the live timeline again.
    */
   onJump: (eventId?: string, follow?: TimelineLiveHandoff) => void;
+  /** Told as soon as the event that the address names is here, before it is painted. */
+  onLinkedRead?: (item: EventItem) => void;
   liveHandoff?: TimelineLiveHandoff;
   /** Opens the thread that starts at an event. */
   onOpenThread: (eventId: string) => void;
@@ -1073,6 +1075,7 @@ export function RoomTimeline({
   visit,
   eventId,
   onJump,
+  onLinkedRead,
   liveHandoff,
   onOpenThread,
   roomInputRef,
@@ -3674,6 +3677,13 @@ export function RoomTimeline({
     deletedUntoldRef.current = true;
     onEdit(undefined);
   }, [editId, items, onEdit, onEditedItem, pushNotice]);
+
+  useLayoutEffect(() => {
+    // Not after the user has scrolled on.
+    if (!onLinkedRead || !eventId || routeJump.target() !== eventId) return;
+    const linked = findItem((item) => item.eventId === eventId);
+    if (linked) onLinkedRead(linked);
+  }, [onLinkedRead, eventId, items, findItem, routeJump]);
 
   // If the live page cannot reach the address, ask for a focused timeline.
   useEffect(() => {

@@ -7,6 +7,7 @@ import { flushSync } from 'react-dom';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
 import { DownloadToasts } from './DownloadToasts';
+import { asksIntoThread, threadRootOf } from './intoThread';
 import { NoticeToasts } from './NoticeToasts';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { RoomTimeline, RoomTimelineHandle, TimelineLiveHandoff } from './RoomTimeline';
@@ -148,6 +149,7 @@ export function RoomView({
   const canMessage = permissions.event('m.room.message');
   const hasMessageBox = !room.tombstoned && (!details || canMessage);
 
+  const { key: locationKey, pathname: path, state: opening } = useLocation();
   // The timeline shows the newest messages, or the surroundings of an event
   // that the newest messages do not reach back to.
   const { navigateRoom } = useRoomNavigate();
@@ -247,6 +249,22 @@ export function RoomView({
       }
     },
     [threadRootId, aroundEventId, eventId, openThread, handleJump]
+  );
+  // Once for each opening: a thread that starts later leaves the view where it is.
+  const readForRef = useRef<string>(undefined);
+  const handleLinkedRead = useCallback(
+    (item: EventItem) => {
+      if (readForRef.current === locationKey) return;
+      readForRef.current = locationKey;
+      const root = threadRootOf(item);
+      if (!root) return;
+      // Before the room is painted, but not while it is still being drawn.
+      queueMicrotask(() => {
+        if (readForRef.current !== locationKey) return;
+        navigateRoom(roomId, item.eventId ?? undefined, { replace: true }, root);
+      });
+    },
+    [locationKey, navigateRoom, roomId]
   );
   // Back from a thread is the room at the message the thread starts at, in
   // place of the thread in the history, as in v1.9.3.
@@ -351,7 +369,6 @@ export function RoomView({
 
   // While another room is chosen and not drawn yet, this one takes nothing.
   const rooms = useRooms();
-  const { key: locationKey, pathname: path } = useLocation();
   useLayoutEffect(() => {
     const element = roomViewRef.current;
     if (!showsChat || !element || !account) return undefined;
@@ -439,6 +456,11 @@ export function RoomView({
                           visit={visit}
                           eventId={liveHandoff ? undefined : eventId}
                           onJump={handleJump}
+                          onLinkedRead={
+                            eventId && !threadRootId && asksIntoThread(opening)
+                              ? handleLinkedRead
+                              : undefined
+                          }
                           liveHandoff={liveHandoff}
                           onOpenThread={openThread}
                           roomInputRef={roomInputRef}

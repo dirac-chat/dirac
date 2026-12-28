@@ -326,8 +326,29 @@ await mainViewSuite((check) => {
     body,
     'm.relates_to': { rel_type: 'm.thread', event_id: '$planks' },
   });
+  /** What a room says of a message that starts a thread; the index does not. */
+  const starts = (roomId, id) => [
+    'patch',
+    roomId,
+    id,
+    { threadSummary: { count: 2, latest: { t: 'unavailable' } } },
+  ];
   [
     { what: 'a message', hit: found('order', 'The pier'), leads: '$order' },
+    {
+      what: 'one that starts a thread, as its room alone knows',
+      hit: found('planks', 'The pier'),
+      world: [starts(HARBOR, '$planks')],
+      leads: '$planks',
+      thread: '$planks',
+    },
+    {
+      what: 'an edit of one that starts a thread',
+      hit: editOf('$planks'),
+      world: [starts(HARBOR, '$planks')],
+      leads: '$planks',
+      thread: '$planks',
+    },
     {
       what: 'one in a thread',
       hit: found('order', inThread('The pier')),
@@ -373,6 +394,66 @@ await mainViewSuite((check) => {
       }
     );
   });
+
+  [`/home/search/?term=note`, `/home/${TRAIL}?search=1&mode=encrypted&term=note`].forEach((at) =>
+    check(
+      `an old message that starts a thread opens there, without the room before it: ${at}`,
+      {
+        at,
+        world: [
+          ...inIndex(TRAIL),
+          ['setFindings', [found('note-7', 'Trail note 7', { room: TRAIL })]],
+          starts(TRAIL, '$note-7'),
+        ],
+      },
+      async (view) => {
+        const { page } = view;
+        // Asked of every encrypted room that is opened.
+        if (at.includes('search=1')) await view.button('Keep off').click();
+        await page.evaluate(() => {
+          window.roomShown = 0;
+          const look = () => {
+            const words = document.querySelector('[data-testid="timeline"]')?.innerText ?? '';
+            const threaded = new URLSearchParams(location.hash.split('?')[1]).has('thread');
+            if (/Trail note 8\b/.test(words) && !threaded) window.roomShown += 1;
+            requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        });
+        const button = page.locator('[data-event-id="$note-7"]').getByRole('button', {
+          name: 'Open',
+          exact: true,
+        });
+        await button.click();
+        await eventually(
+          () => new URL(page.url().replace('#', '')).searchParams.get('thread'),
+          '$note-7'
+        );
+        await view.message('Trail note 7').waitFor();
+        await page.waitForTimeout(300);
+        assert.equal(await view.message('Trail note 8').count(), 0);
+        assert.equal(await page.evaluate(() => window.roomShown), 0, 'frames of the room');
+        // Nothing was asked for it but the room's own reading.
+        assert.deepEqual(await view.asked('event.raw'), []);
+        await page.goBack();
+        await button.waitFor();
+        assert.ok(!address(view).includes('thread='));
+      }
+    )
+  );
+
+  check(
+    'a message opened stays in the room when a thread starts at it later',
+    { at: onPage(), world: [...inIndex(HARBOR), ['setFindings', [found('planks', 'The pier')]]] },
+    async (view) => {
+      await opens(view, 'planks').click();
+      await view.message('Two berths need planks').waitFor();
+      await view.world(...starts(HARBOR, '$planks'));
+      await view.page.locator('[data-thread-root="$planks"]').waitFor();
+      await view.page.waitForTimeout(300);
+      assert.ok(!address(view).includes('thread='), address(view));
+    }
+  );
 
   check(
     'an edit whose message is read slowly takes nobody back who went elsewhere',

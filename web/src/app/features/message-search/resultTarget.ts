@@ -23,6 +23,17 @@ export const threadOf = (event: Told): string | undefined => {
   return asRecord(event.unsigned?.['m.relations'])?.['m.thread'] ? event.event_id : undefined;
 };
 
+/**
+ * Opens a message in its room, or in its thread where that is known. `asItSays`:
+ * in the thread that the message itself tells of once the room has read it.
+ */
+export type OpenMessage = (
+  roomId: string,
+  eventId: string,
+  threadRootId?: string,
+  asItSays?: boolean
+) => void;
+
 export type ResultTarget = {
   /** The message itself, also where an edit of it was found. */
   eventId: string;
