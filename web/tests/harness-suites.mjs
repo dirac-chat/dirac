@@ -143,6 +143,7 @@ const SUITES = {
   'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
+  'preview-strip': { prefix: 'PREVIEW_STRIP', html: ['tests/preview-strip.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
   'settings-navigation': {
     prefix: 'SETTINGS_NAV',
