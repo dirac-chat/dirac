@@ -1,4 +1,4 @@
-import React, { ReactNode, Ref, useRef } from 'react';
+import React, { ReactNode, Ref, useEffect, useRef } from 'react';
 import { Box, Button, Dialog, Header, Spinner, Text, color, config } from 'folds';
 import {
   useAccount,
@@ -12,6 +12,7 @@ import {
   DeletionNotKnown,
   unresolvedDeletion,
 } from '../features/preferences/account/DeletionNotKnown';
+import { useAlive } from '../hooks/useAlive';
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
 import { MeantPresses } from '../hooks/useMeantPress';
 import { useEncryptedRooms } from '../hooks/useRooms';
@@ -46,15 +47,16 @@ function KeysAtRisk() {
 function Answers({
   signIn,
   deletionAcknowledged,
-  onCancel,
+  onClose,
 }: {
   signIn: string | undefined;
   /** The question says that nobody knows whether the account was deleted. */
   deletionAcknowledged: boolean;
-  onCancel: () => void;
+  onClose: () => void;
 }) {
   const backend = useAppBackend();
   const account = useAccount();
+  const alive = useAlive();
   const running = useRef(false);
   const [leaving, leave] = useAsyncCallback<void, unknown, []>(() =>
     removeAccount(backend, account, { signIn, deletionAcknowledged }).catch((error: unknown) => {
@@ -62,12 +64,17 @@ function Answers({
       throw error;
     })
   );
-  // Once it is done the box only waits to go with its account.
+  // Nothing is left to press once it is done.
   const busy = leaving.status === AsyncStatus.Loading || leaving.status === AsyncStatus.Success;
   const logOut = () => {
     if (running.current) return;
     running.current = true;
-    leave();
+    leave().then(
+      // What shows the box can outlast the account. One that was left meanwhile
+      // closes nothing: another can be open in its place.
+      () => alive() && onClose(),
+      () => undefined
+    );
   };
   return (
     <>
@@ -87,7 +94,7 @@ function Answers({
             <Text size="B400">Log Out</Text>
           </Button>
         </MeantPresses>
-        <Button variant="Secondary" fill="Soft" disabled={busy} onClick={onCancel}>
+        <Button variant="Secondary" fill="Soft" disabled={busy} onClick={onClose}>
           <Text size="B400">Cancel</Text>
         </Button>
       </Box>
@@ -96,6 +103,7 @@ function Answers({
 }
 
 type LogoutDialogProps = {
+  /** The user cancels, or the account is logged out. */
   handleClose: () => void;
   ref?: Ref<HTMLDivElement>;
 };
@@ -108,9 +116,17 @@ type LogoutDialogProps = {
 export function LogoutDialog({ handleClose, ref }: LogoutDialogProps) {
   const account = useAccount();
   const signIn = useSignIn();
-  const deletion = useStreamItems('accounts', {}, undefined).find(
+  const listed = useStreamItems('accounts', {}, undefined).find(
     (one) => one.account === account && one.signIn === signIn
-  )?.deletion;
+  );
+  const deletion = listed?.deletion;
+  // Also gone by another window's doing: there is nothing left to ask.
+  const wasListed = useRef(false);
+  const isListed = !!listed;
+  useEffect(() => {
+    if (!isListed && wasListed.current) handleClose();
+    wasListed.current = isListed;
+  }, [isListed, handleClose]);
   const notKnown = unresolvedDeletion(deletion);
 
   let question: ReactNode = <Text priority="400">Log out of this account?</Text>;
@@ -134,7 +150,7 @@ export function LogoutDialog({ handleClose, ref }: LogoutDialogProps) {
       <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
         <KeysAtRisk />
         {question}
-        <Answers signIn={signIn} deletionAcknowledged={notKnown} onCancel={handleClose} />
+        <Answers signIn={signIn} deletionAcknowledged={notKnown} onClose={handleClose} />
       </Box>
     </Dialog>
   );

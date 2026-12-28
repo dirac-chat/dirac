@@ -250,6 +250,7 @@ export function SettingsPage({
   name,
   whose,
   back,
+  standsIn = false,
   onMenu,
   onClose,
   children,
@@ -258,6 +259,8 @@ export function SettingsPage({
   whose?: ReactNode;
   /** The page whose link led here. */
   back?: { name: string; go: () => void };
+  /** It came by itself, in the place of the page of an account that is gone. */
+  standsIn?: boolean;
   onMenu: () => void;
   onClose: () => void;
   children: ReactNode;
@@ -277,6 +280,16 @@ export function SettingsPage({
   useEffect(() => {
     if (phone) heading.current?.focus({ preventScroll: true });
   }, [phone]);
+  // What had the focus went with the other page, and so did the dialog that
+  // would have given it back: that one is over by then.
+  useEffect(() => {
+    if (!standsIn) return undefined;
+    const timer = window.setTimeout(() => {
+      if (document.activeElement !== document.body) return;
+      heading.current?.focus({ preventScroll: true });
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [standsIn]);
 
   return (
     <Page className={rows.Fill}>
