@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
+import { BackendError } from '../../../../backend/client';
 import { useCommand } from '../../../../backend/hooks';
 import type { EventItem, Focus } from '../../../../backend/protocol.gen';
 import { usePushNotice } from '../../../hooks/useNotice';
@@ -58,7 +59,15 @@ export const useSendActs = ({ roomId, focus, showHidden, item }: InTimeline) => 
 
   const retry = () => {
     if (!canResend(latest.current)) return;
-    ask('retry', () => command('timeline.retry', place), 'Failed to resend the message');
+    ask(
+      'retry',
+      () =>
+        command('timeline.retry', place).catch((error) => {
+          // Called back meanwhile: it is gone, as was asked for.
+          if (!(error instanceof BackendError && error.code === 'not_found')) throw error;
+        }),
+      'Failed to resend the message'
+    );
   };
   const cancel = () => {
     if (!unsentState(latest.current) && !failedState(latest.current)) return;
