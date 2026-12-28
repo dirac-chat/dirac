@@ -1,16 +1,19 @@
 import React, { ReactNode, Suspense } from 'react';
+import classNames from 'classnames';
 import { Modal, Overlay, OverlayBackdrop } from 'folds';
 import { OverlayCenter } from '../OverlayCenter';
 import { DialogTrap } from '../DialogTrap';
-import { ModalWide } from '../../styles/Modal.css';
+import { ModalFullScreen, ModalWide } from '../../styles/Modal.css';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import { AttachmentViewerOverlayRoot } from './AttachmentViewerOverlay.css';
+import { AttachmentViewerOverlayRoot, Whole } from './AttachmentViewerOverlay.css';
 import { FullScreenView } from '../FullScreenView';
 import { LazyFrameWaiting } from '../lazy-part';
 
 // Matches each viewer's own compact-controls breakpoint, so the chrome and the
 // surrounding frame switch to their mobile form together.
-const ATTACHMENT_VIEWER_FULLSCREEN_QUERY = '(max-width: 750px), (hover: none), (pointer: coarse)';
+const NARROW_QUERY = '(max-width: 750px)';
+const TOUCH_QUERY = '(hover: none), (pointer: coarse)';
 
 type AttachmentViewerOverlayProps = {
   open: boolean;
@@ -32,6 +35,9 @@ type AttachmentViewerOverlayProps = {
  * via the in-viewer close control or the Android back button (wired up by each
  * viewer through useModalHistoryClose).
  *
+ * In a window made wider or narrower while it is open only its look changes: the
+ * picture keeps its zoom, the document its page (`useFrameAsOpened`).
+ *
  * The frame shows at once, before a viewer's code has loaded, and Escape or a
  * click outside closes it while it waits. Full screen, where neither exists, it
  * has a close control while it waits and handles Back (`LazyFrameWaiting`).
@@ -42,9 +48,11 @@ export function AttachmentViewerOverlay({
   openerHandlesBack = false,
   children,
 }: AttachmentViewerOverlayProps) {
-  const fullScreen = useMediaQuery(ATTACHMENT_VIEWER_FULLSCREEN_QUERY);
+  const narrow = useMediaQuery(NARROW_QUERY);
+  const touch = useMediaQuery(TOUCH_QUERY);
+  const asPage = useFrameAsOpened(narrow || touch, open);
 
-  if (fullScreen) {
+  if (asPage) {
     return open ? (
       <FullScreenView
         scope="attachment-viewer"
@@ -53,6 +61,8 @@ export function AttachmentViewerOverlay({
         requestClose={requestClose}
         manageHistory={false}
         startAtFrame
+        boxed={touch ? undefined : 'wide'}
+        closesBeside={!narrow && !touch}
       >
         <Suspense
           fallback={
@@ -71,17 +81,9 @@ export function AttachmentViewerOverlay({
   return (
     <Overlay open={open} backdrop={<OverlayBackdrop />} className={AttachmentViewerOverlayRoot}>
       <OverlayCenter>
-        <DialogTrap
-          requestClose={requestClose}
-          startAtFrame
-          focusTrapOptions={{
-            // No "outside" exists when the viewer fills the viewport, and we
-            // don't want an edge tap to count as one on touch devices.
-            clickOutsideDeactivates: !fullScreen,
-          }}
-        >
+        <DialogTrap requestClose={requestClose} startAtFrame>
           <Modal
-            className={ModalWide}
+            className={narrow ? classNames(ModalFullScreen, Whole) : ModalWide}
             size="500"
             onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
           >

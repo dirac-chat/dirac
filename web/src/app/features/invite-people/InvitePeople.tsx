@@ -11,6 +11,7 @@ import { useAlive } from '../../hooks/useAlive';
 import { nameWithId, useMembers } from '../../hooks/useMembers';
 import { useNamesShared } from '../../hooks/useNamesShared';
 import { useRoomSummary } from '../../hooks/useRooms';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSendInvite } from '../../state/hooks/historyShare';
 import { touchFocusUi } from '../../utils/touchFocusGuard';
@@ -76,6 +77,7 @@ export function InvitePeople({
   requestClose: () => void;
 }) {
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const asPage = useFrameAsOpened(phone);
   const command = useCommand();
   const sendInvite = useSendInvite();
   const alive = useAlive();
@@ -232,7 +234,7 @@ export function InvitePeople({
     </form>
   );
 
-  if (!phone) {
+  if (!asPage) {
     return (
       // With someone picked, a press beside it does not close it.
       <BoxWindow
@@ -254,6 +256,7 @@ export function InvitePeople({
       requestClose={requestClose}
       variant="Surface"
       escapeCloses={escapeCloses}
+      boxed="400"
     >
       {content}
     </FullScreenView>

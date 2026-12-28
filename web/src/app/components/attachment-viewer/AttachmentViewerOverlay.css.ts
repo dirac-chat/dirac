@@ -8,3 +8,6 @@ import { style } from '@vanilla-extract/css';
 export const AttachmentViewerOverlayRoot = style({
   zIndex: '10000 !important',
 });
+
+/** The frame in a window that got narrow since it opened: all of it. */
+export const Whole = style({ selectors: { '&&': { border: 0 } } });

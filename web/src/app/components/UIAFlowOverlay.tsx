@@ -15,6 +15,7 @@ import {
 import { DialogTrap } from './DialogTrap';
 import { stopPropagation } from '../utils/keyboard';
 import { FullScreenView } from './FullScreenView';
+import { useFrameAsOpened } from '../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { mobileOrTablet } from '../utils/user-agent';
 import * as css from './UIAFlowOverlay.css';
@@ -31,7 +32,7 @@ export function UIAFlowOverlay({
   children,
   onCancel,
 }: UIAFlowOverlayProps) {
-  const mobile = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
+  const mobile = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet());
   const content = (
     <Box
       style={{ height: '100%' }}
