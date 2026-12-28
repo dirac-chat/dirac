@@ -1,11 +1,11 @@
 import React from 'react';
-import classNames from 'classnames';
-import { Box, Chip, Header, Icon, IconButton, Icons, Text } from 'folds';
-import * as frame from './viewerFrame.css';
+import { Chip, Header, Icon, IconButton, IconSrc, Icons, Text } from 'folds';
+import * as css from './viewerFrame.css';
 
-export type ViewerBarProps = {
+type ViewerBarProps = {
+  /** What the picture is called. */
   alt: string;
-  /** On a phone or for a finger: icons alone, and larger. */
+  /** Icons alone, for fingers and narrow windows. */
   compact: boolean;
   requestClose: () => void;
   zoom: number;
@@ -20,10 +20,46 @@ export type ViewerBarProps = {
   onDownload: () => void;
 };
 
-/** What stands above a picture: its name, and the buttons for it. */
-export function ViewerBar({
+/** A button is lit while what it does is in effect. */
+const lit = (on: boolean, variant: 'Success' | 'Secondary') =>
+  ({ variant: on ? variant : 'SurfaceVariant', outlined: on } as const);
+
+const percent = (zoom: number) => `${Math.round(zoom * 100)}%`;
+const toggleName = (zoom: number) => `Toggle zoom, currently ${percent(zoom)}`;
+
+type ZoomStepProps = { way: 'In' | 'Out'; zoom: number; compact: boolean; onClick: () => void };
+
+function ZoomStep({ way, zoom, compact, onClick }: ZoomStepProps) {
+  return (
+    <IconButton
+      {...lit(way === 'In' ? zoom > 1 : zoom < 1, 'Success')}
+      size={compact ? '400' : '300'}
+      radii="Pill"
+      onClick={onClick}
+      aria-label={`Zoom ${way}`}
+    >
+      <Icon size={compact ? '100' : '50'} src={way === 'In' ? Icons.Plus : Icons.Minus} />
+    </IconButton>
+  );
+}
+
+type SwitchProps = { what: string; on: boolean; icon: IconSrc; onClick: () => void };
+
+function WideSwitch({ what, on, icon, onClick }: SwitchProps) {
+  return (
+    <Chip
+      {...lit(on, 'Secondary')}
+      radii="300"
+      onClick={onClick}
+      before={<Icon size="50" src={icon} />}
+    >
+      <Text size="B300">{`${on ? 'Hide' : 'Show'} ${what}`}</Text>
+    </Chip>
+  );
+}
+
+function WideBar({
   alt,
-  compact,
   requestClose,
   zoom,
   onZoomIn,
@@ -36,178 +72,124 @@ export function ViewerBar({
   canDownload,
   onDownload,
 }: ViewerBarProps) {
+  const step = { zoom, compact: false };
   return (
-    <Header
-      className={classNames(frame.ImageViewerHeader, compact && frame.ImageViewerHeaderCompact)}
-      size={compact ? '600' : '400'}
-    >
-      {compact ? (
-        <>
-          {/* The sides share the room beside the zoom controls but never
-              take less than their own buttons: at phone width the right
-              side's three would otherwise slide over the zoom controls. */}
-          <Box
-            grow="Yes"
-            basis="No"
-            alignItems="Center"
-            gap="200"
-            style={{ minWidth: 'max-content' }}
-          >
-            <IconButton
-              size="400"
-              radii="300"
-              onClick={requestClose}
-              aria-label="Close image viewer"
-            >
-              {/* size 400 matches the room timeline header's mobile back
-                  arrow (same glyph, same scale) so the two read as one. */}
-              <Icon size="400" src={Icons.ArrowLeft} />
-            </IconButton>
-          </Box>
-          <Box shrink="No" alignItems="Center" gap="200" className={frame.ImageViewerZoomControls}>
-            <IconButton
-              variant={zoom < 1 ? 'Success' : 'SurfaceVariant'}
-              outlined={zoom < 1}
-              size="400"
-              radii="Pill"
-              onClick={onZoomOut}
-              aria-label="Zoom Out"
-            >
-              <Icon size="100" src={Icons.Minus} />
-            </IconButton>
-            <IconButton
-              variant="SurfaceVariant"
-              size="400"
-              radii="Pill"
-              onClick={onZoomToggle}
-              aria-label={`Toggle zoom, currently ${Math.round(zoom * 100)}%`}
-              title={`${Math.round(zoom * 100)}%`}
-            >
-              <Icon size="100" src={Icons.Search} />
-            </IconButton>
-            <IconButton
-              variant={zoom > 1 ? 'Success' : 'SurfaceVariant'}
-              outlined={zoom > 1}
-              size="400"
-              radii="Pill"
-              onClick={onZoomIn}
-              aria-label="Zoom In"
-            >
-              <Icon size="100" src={Icons.Plus} />
-            </IconButton>
-          </Box>
-          <Box
-            grow="Yes"
-            basis="No"
-            alignItems="Center"
-            justifyContent="End"
-            gap="200"
-            style={{ minWidth: 'max-content' }}
-          >
-            <IconButton
-              variant={galleryShown ? 'Secondary' : 'SurfaceVariant'}
-              outlined={galleryShown}
-              size="400"
-              radii="300"
-              onClick={onGalleryToggle}
-              aria-label={galleryShown ? 'Hide gallery' : 'Show gallery'}
-              title={galleryShown ? 'Hide gallery' : 'Show gallery'}
-            >
-              <Icon size="100" src={galleryShown ? Icons.EyeBlind : Icons.Photo} />
-            </IconButton>
-            <IconButton
-              variant={infoShown ? 'Secondary' : 'SurfaceVariant'}
-              outlined={infoShown}
-              size="400"
-              radii="300"
-              onClick={onInfoToggle}
-              aria-label={infoShown ? 'Hide metadata' : 'Show metadata'}
-              title={infoShown ? 'Hide metadata' : 'Show metadata'}
-            >
-              <Icon size="100" src={Icons.Info} />
-            </IconButton>
-            <IconButton
-              variant="Primary"
-              size="400"
-              radii="300"
-              onClick={onDownload}
-              aria-label="Download image"
-              aria-disabled={!canDownload}
-              disabled={!canDownload}
-            >
-              <Icon size="100" src={Icons.Download} />
-            </IconButton>
-          </Box>
-        </>
-      ) : (
-        <>
-          <Box grow="Yes" alignItems="Center" gap="200">
-            <IconButton
-              size="300"
-              radii="300"
-              onClick={requestClose}
-              aria-label="Close image viewer"
-            >
-              <Icon size="50" src={Icons.ArrowLeft} />
-            </IconButton>
-            <Text size="T300" truncate>
-              {alt}
-            </Text>
-          </Box>
-          <Box shrink="No" alignItems="Center" gap="200">
-            <IconButton
-              variant={zoom < 1 ? 'Success' : 'SurfaceVariant'}
-              outlined={zoom < 1}
-              size="300"
-              radii="Pill"
-              onClick={onZoomOut}
-              aria-label="Zoom Out"
-            >
-              <Icon size="50" src={Icons.Minus} />
-            </IconButton>
-            <Chip variant="SurfaceVariant" radii="Pill" onClick={onZoomToggle}>
-              <Text size="B300">{Math.round(zoom * 100)}%</Text>
-            </Chip>
-            <IconButton
-              variant={zoom > 1 ? 'Success' : 'SurfaceVariant'}
-              outlined={zoom > 1}
-              size="300"
-              radii="Pill"
-              onClick={onZoomIn}
-              aria-label="Zoom In"
-            >
-              <Icon size="50" src={Icons.Plus} />
-            </IconButton>
-            <Chip
-              variant={galleryShown ? 'Secondary' : 'SurfaceVariant'}
-              outlined={galleryShown}
-              radii="300"
-              onClick={onGalleryToggle}
-              before={<Icon size="50" src={galleryShown ? Icons.EyeBlind : Icons.Eye} />}
-            >
-              <Text size="B300">{galleryShown ? 'Hide Gallery' : 'Show Gallery'}</Text>
-            </Chip>
-            <Chip
-              variant={infoShown ? 'Secondary' : 'SurfaceVariant'}
-              outlined={infoShown}
-              radii="300"
-              onClick={onInfoToggle}
-              before={<Icon size="50" src={Icons.Info} />}
-            >
-              <Text size="B300">{infoShown ? 'Hide Metadata' : 'Show Metadata'}</Text>
-            </Chip>
-            <Chip
-              variant="Primary"
-              onClick={onDownload}
-              radii="300"
-              before={<Icon size="50" src={Icons.Download} />}
-              aria-disabled={!canDownload}
-            >
-              <Text size="B300">Download</Text>
-            </Chip>
-          </Box>
-        </>
-      )}
+    <Header className={css.WideBar} size="400">
+      <IconButton size="300" radii="300" onClick={requestClose} aria-label="Close image viewer">
+        <Icon size="50" src={Icons.ArrowLeft} />
+      </IconButton>
+      <div className={css.Name}>
+        <Text size="T300" truncate>
+          {alt}
+        </Text>
+      </div>
+      <ZoomStep way="Out" {...step} onClick={onZoomOut} />
+      <Chip
+        variant="SurfaceVariant"
+        radii="Pill"
+        onClick={onZoomToggle}
+        aria-label={toggleName(zoom)}
+      >
+        <Text size="B300">{percent(zoom)}</Text>
+      </Chip>
+      <ZoomStep way="In" {...step} onClick={onZoomIn} />
+      <WideSwitch
+        what="Gallery"
+        on={galleryShown}
+        icon={galleryShown ? Icons.EyeBlind : Icons.Eye}
+        onClick={onGalleryToggle}
+      />
+      <WideSwitch what="Metadata" on={infoShown} icon={Icons.Info} onClick={onInfoToggle} />
+      <Chip
+        variant="Primary"
+        radii="300"
+        onClick={onDownload}
+        aria-disabled={!canDownload}
+        before={<Icon size="50" src={Icons.Download} />}
+      >
+        <Text size="B300">Download</Text>
+      </Chip>
     </Header>
   );
+}
+
+function CompactSwitch({ what, on, icon, onClick }: SwitchProps) {
+  const name = `${on ? 'Hide' : 'Show'} ${what}`;
+  return (
+    <IconButton
+      {...lit(on, 'Secondary')}
+      size="400"
+      radii="300"
+      onClick={onClick}
+      aria-label={name}
+      title={name}
+    >
+      <Icon size="100" src={icon} />
+    </IconButton>
+  );
+}
+
+function CompactBar({
+  requestClose,
+  zoom,
+  onZoomIn,
+  onZoomOut,
+  onZoomToggle,
+  galleryShown,
+  onGalleryToggle,
+  infoShown,
+  onInfoToggle,
+  canDownload,
+  onDownload,
+}: ViewerBarProps) {
+  const step = { zoom, compact: true };
+  return (
+    <Header className={css.CompactBar} size="600">
+      <div className={css.StartGroup}>
+        <IconButton size="400" radii="300" onClick={requestClose} aria-label="Close image viewer">
+          <Icon size="400" src={Icons.ArrowLeft} />
+        </IconButton>
+      </div>
+      <div className={css.ZoomGroup}>
+        <ZoomStep way="Out" {...step} onClick={onZoomOut} />
+        <IconButton
+          variant="SurfaceVariant"
+          size="400"
+          radii="Pill"
+          onClick={onZoomToggle}
+          aria-label={toggleName(zoom)}
+          title={percent(zoom)}
+        >
+          <Icon size="100" src={Icons.Search} />
+        </IconButton>
+        <ZoomStep way="In" {...step} onClick={onZoomIn} />
+      </div>
+      <div className={css.EndGroup}>
+        <CompactSwitch
+          what="gallery"
+          on={galleryShown}
+          icon={galleryShown ? Icons.EyeBlind : Icons.Photo}
+          onClick={onGalleryToggle}
+        />
+        <CompactSwitch what="metadata" on={infoShown} icon={Icons.Info} onClick={onInfoToggle} />
+        <IconButton
+          variant="Primary"
+          size="400"
+          radii="300"
+          onClick={onDownload}
+          disabled={!canDownload}
+          aria-disabled={!canDownload}
+          aria-label="Download image"
+        >
+          <Icon size="100" src={Icons.Download} />
+        </IconButton>
+      </div>
+    </Header>
+  );
+}
+
+/** What can be done with the picture, above it. */
+export function ViewerBar(props: ViewerBarProps) {
+  const { compact } = props;
+  return compact ? <CompactBar {...props} /> : <WideBar {...props} />;
 }

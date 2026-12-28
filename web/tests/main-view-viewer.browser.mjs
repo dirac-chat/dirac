@@ -97,8 +97,7 @@ const viewerOn = async (view, pictures, first = Object.keys(pictures)[0]) => {
     shows,
     zoom: (percent) =>
       over
-        .getByText(`${percent}%`, { exact: true })
-        .or(over.getByLabel(`Toggle zoom, currently ${percent}%`))
+        .getByRole('button', { name: `Toggle zoom, currently ${percent}%`, exact: true })
         .waitFor(),
   };
 };
@@ -296,21 +295,21 @@ await mainViewSuite((check) => {
     assert.deepEqual(await above(view), [
       'Close image viewer',
       'Zoom Out',
-      '100%',
+      'Toggle zoom, currently 100%',
       'Zoom In',
       'Hide Gallery',
       'Show Metadata',
       'Download',
     ]);
     // The percentage goes to twice the size, and from anywhere else back to one.
-    await button('100%').click();
+    await over.locator('header').getByText('100%', { exact: true }).click();
     await zoom(200);
     await button('Zoom In').click();
-    await button('220%').click();
+    await button('Toggle zoom, currently 220%').click();
     await zoom(100);
     await button('Zoom Out').click();
     await zoom(80);
-    await button('80%').click();
+    await button('Toggle zoom, currently 80%').click();
     await zoom(100);
     await button('Hide Gallery').click();
     await button('two.png').waitFor({ state: 'detached' });
@@ -525,7 +524,7 @@ await mainViewSuite((check) => {
 
   check('a pinch on a touchpad goes about the pointer', { at }, async (view) => {
     const { page } = view;
-    const { large, settled, now, zoom } = await viewerOn(view, { one: [1200, 800] });
+    const { large, button, settled, now, zoom } = await viewerOn(view, { one: [1200, 800] });
     const [x, y, width] = await settled();
     const pointer = [x + 120, y - 60];
     const about = (times) => [x - 120 * (times - 1), y + 60 * (times - 1), width * times];
@@ -539,6 +538,11 @@ await mainViewSuite((check) => {
     // The next pinch goes on from there, up to five times, and back.
     await tellPinch(large, 'gesturestart', 1, pointer);
     await tellPinch(large, 'gesturechange', 9, pointer);
+    await zoom(500);
+    // A step from just below that ends there.
+    await tellPinch(large, 'gesturechange', 4.9 / 1.7, pointer);
+    await zoom(490);
+    await button('Zoom In').click();
     await zoom(500);
     await tellPinch(large, 'gesturechange', 1 / 1.7, pointer);
     await tellPinch(large, 'gestureend', 1 / 1.7, pointer);

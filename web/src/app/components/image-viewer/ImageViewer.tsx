@@ -1531,12 +1531,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     useNonPassiveWheel(galleryScrollRef, handleGalleryWheel, galleryVisible);
 
     return (
-      <Box
-        className={classNames(frame.ImageViewer, className)}
-        direction="Column"
-        {...props}
-        ref={ref}
-      >
+      <Box className={classNames(frame.Viewer, className)} direction="Column" {...props} ref={ref}>
         <ViewerBar
           alt={alt}
           compact={compactControls}
@@ -1552,7 +1547,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
           canDownload={!!src}
           onDownload={handleDownload}
         />
-        <Box grow="Yes" className={frame.ImageViewerContent}>
+        <Box grow="Yes" className={frame.BelowBar}>
           <Box
             ref={mainContentRef}
             className={css.ImageViewerMain}

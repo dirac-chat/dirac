@@ -1,31 +1,30 @@
-/* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
 import React, { CSSProperties, MouseEventHandler } from 'react';
 import classNames from 'classnames';
 import type { Pan } from '../../hooks/usePan';
 import { ImageViewerImgSpoiler } from './ImageViewer.css';
-import * as frame from './viewerFrame.css';
+import * as css from './viewerFrame.css';
 
-export type ViewerPictureProps = {
+type ViewerPictureProps = {
   src: string;
   alt: string;
   zoom: number;
   pan: Pan;
   cursor: CSSProperties['cursor'];
-  /** It waits to be revealed: blurred, and not to be moved. */
+  /** Covered until it is asked for: it can be neither moved nor looked at closer. */
   covered: boolean;
-  /** Follows the hand without a transition. */
+  /** It follows a hand, and does not glide there. */
   atOnce: boolean;
   onBroken: () => void;
   onMouseDown: MouseEventHandler<HTMLElement>;
   onDoubleClick: () => void;
 };
 
-/** The picture that is looked at, as large and where the hand has put it. */
+/** The picture itself. What moves it reckons in its own pixels, from its middle. */
 export function ViewerPicture({
   src,
   alt,
   zoom,
-  pan,
+  pan: { translateX, translateY },
   cursor,
   covered,
   atOnce,
@@ -35,11 +34,10 @@ export function ViewerPicture({
 }: ViewerPictureProps) {
   return (
     <img
-      className={classNames(frame.ImageViewerImg, covered && ImageViewerImgSpoiler)}
+      className={classNames(css.Picture, atOnce && css.AtOnce, covered && ImageViewerImgSpoiler)}
       style={{
         cursor,
-        transform: `scale(${zoom}) translate(${pan.translateX}px, ${pan.translateY}px)`,
-        transition: atOnce ? 'none' : undefined,
+        transform: `scale(${zoom}) translate(${translateX}px, ${translateY}px)`,
       }}
       src={src}
       alt={alt}
