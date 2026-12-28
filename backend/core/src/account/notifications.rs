@@ -41,7 +41,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::{
     Active,
     elsewhere::Elsewhere,
-    ledger::{Evidence, ServerRow, held_notification_was_read, notification_id_was_read},
+    ledger::{Evidence, ServerRow, held_notification_was_read},
     matching::{self, Me},
     notification_text::message_text,
     placement::Links,
@@ -1809,10 +1809,11 @@ impl Active {
             }
         }
         let links = event.as_ref().map(Links::of_event);
-        let unread =
-            !notification_id_was_read(&room, &event_id, links.as_ref(), None, DELIVERY_READ_CHUNKS)
-                .await
-                && room.state() == RoomState::Joined;
+        let unread = !self
+            .book
+            .banner_was_read(&room, &event_id, links.as_ref(), DELIVERY_READ_CHUNKS)
+            .await
+            && room.state() == RoomState::Joined;
         unread.then_some(deliverable)
     }
 

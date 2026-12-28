@@ -139,6 +139,10 @@ const api = {
     read.add(eventId);
     backend.fixture('readElsewhere', {}, account)?.set({ roomId, eventId, seq: 1 });
   },
+  /** A thread is read: its messages go one by one, all in the same moment. */
+  goneTogether(roomId: string, eventIds: string[], account = ME) {
+    eventIds.forEach((eventId) => this.gone(roomId, eventId, account));
+  },
   /** Its sender's mentions were blocked since: it goes as an ordinary message. */
   blocked(eventId: string, ordinarySound: boolean) {
     quieter.set(eventId, { ordinarySound });

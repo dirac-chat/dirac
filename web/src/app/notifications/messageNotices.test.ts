@@ -141,6 +141,37 @@ test('a room that is not listed yet is told of once it is', async () => {
   assert.equal(log.length, 2);
 });
 
+/** One whose message is read, as `read` hears it, while the browser is showing it. */
+const readAsShown = async (read: (all: ReturnType<typeof played>) => void) => {
+  let closed = false;
+  const all = played({
+    show: async () => {
+      all.state.may = null;
+      read(all);
+      return {
+        close: () => {
+          closed = true;
+        },
+      };
+    },
+  });
+  all.notices.hear(message('one'));
+  await settled();
+  return closed;
+};
+
+test('a message read here while the browser shows it goes again', async () => {
+  const closed = await readAsShown(({ state }) => Object.assign(state, { room: room() }));
+  assert.equal(closed, true);
+});
+
+test('a message read elsewhere while the browser shows it goes again', async () => {
+  const closed = await readAsShown(({ notices }) =>
+    notices.readElsewhere({ roomId: ROOM, eventId: 'one', seq: 6 })
+  );
+  assert.equal(closed, true);
+});
+
 test('read elsewhere counts for what came before it alone', async () => {
   const { notices, log } = played();
   notices.hear(message('one', { seq: 5 }));
