@@ -334,6 +334,10 @@ fn request(main: MainThreadMarker, starts: Option<&str>, action: Retained<CXActi
                         sound_by_ourselves();
                     }
                 }
+            } else if let Some(id) = &starts
+                && let Some(ended) = calls(|calls| calls.taken(id))
+            {
+                tell(id, ended);
             }
         });
         // SAFETY: an own action, and a block that takes what CallKit gives it.

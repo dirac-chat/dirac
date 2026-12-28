@@ -34,6 +34,7 @@ pub mod android;
 #[cfg(desktop)]
 pub mod browser;
 #[cfg(any(target_os = "ios", test))]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod call_screen;
 #[cfg(desktop)]
 mod conditions;

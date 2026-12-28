@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Gathers the licenses of what the apps ship besides the web client's own npm
 // packages, into web/licenses/gathered.json: the Rust crates of the backend
-// for the web and of the desktop and Android apps, Element Call and the
-// packages in it, the Android libraries Gradle adds, fonts and sounds. The web
+// for the web and of the desktop, Android and iOS apps, Element Call and the
+// packages in it, the Android libraries Gradle adds, the crates in LiveKit's
+// Swift package, fonts and sounds. The web
 // client's build adds its npm packages (web/licenses/plugin.mjs) and writes
 // the list that /licenses.html shows.
 //
@@ -36,7 +37,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   evaluate,
@@ -51,7 +52,7 @@ import {
   unpack,
   webAddress,
 } from '../web/licenses/packages.mjs';
-import { ANDROID_LICENSES, PARTS, STANDARD_TEXTS } from './license-parts.mjs';
+import { ANDROID_LICENSES, LIVEKIT_SWIFT, PARTS, STANDARD_TEXTS } from './license-parts.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (path) => readFileSync(join(repoRoot, path), 'utf8');
@@ -86,6 +87,12 @@ const BUILDS = [
       'i686-linux-android',
       'x86_64-linux-android',
     ],
+  },
+  {
+    app: 'ios',
+    directory: 'src-tauri',
+    packages: ['dirac'],
+    targets: ['aarch64-apple-ios'],
   },
 ];
 
@@ -159,6 +166,7 @@ export function inputs() {
         .filter((path) => existsSync(join(repoRoot, path)))
         .map((path) => gradleLibraries(read(path)))
     ),
+    swift: LIVEKIT_SWIFT.rust.revision,
   };
 }
 
@@ -187,7 +195,10 @@ const texts = new Map();
 function textAt(url) {
   const ask = async () => {
     const answer = await download(url);
-    const text = answer && tidy(await answer.text());
+    const sent = answer && (await answer.text());
+    // Google's repositories answer in Base64.
+    const plain = url.endsWith('?format=TEXT') ? Buffer.from(sent ?? '', 'base64').toString() : sent;
+    const text = plain && tidy(plain);
     // GitHub answers for a symbolic link with the path it points to.
     return /^\.{1,2}\/[\w./-]+$/.test(text ?? '') ? textAt(new URL(text, url).href) : text;
   };
@@ -274,13 +285,17 @@ const standardText = (id) => textAt(STANDARD_TEXTS[id]);
 
 // Crates
 
-const cargo = (directory, args) =>
-  execFileSync('cargo', args, {
-    cwd: join(repoRoot, directory),
+// In a folder of its own a project can name another toolchain, which would be
+// installed for this: what is not Dirac's is read with Dirac's.
+const cargo = (directory, [command, ...args]) => {
+  const manifest = ['--manifest-path', resolve(repoRoot, directory, 'Cargo.toml')];
+  return execFileSync('cargo', [command, ...manifest, ...args], {
+    cwd: isAbsolute(directory) ? repoRoot : join(repoRoot, directory),
     encoding: 'utf8',
     maxBuffer: 1 << 28,
     stdio: ['ignore', 'pipe', 'inherit'],
   });
+};
 
 /** The `name version` of the crates that `cargo tree` prints. */
 const crateNames = (tree) =>
@@ -288,10 +303,16 @@ const crateNames = (tree) =>
     [...tree.matchAll(/^([\w-]+) v(\S+)/gm)].map(([, name, version]) => `${name} ${version}`)
   );
 
+/** Where a crate is found: on GitHub, where its texts are looked for too, else its crates.io page. */
+export function crateAddress(name, repository) {
+  const address = webAddress(repository);
+  return address?.startsWith('https://github.com/') ? address : `https://crates.io/crates/${name}`;
+}
+
 /** The crates built into each app, as `name version`, with the apps they are in. */
-function shippedCrates() {
+function shippedCrates(builds = BUILDS) {
   const found = new Map();
-  for (const { app, directory, packages, targets } of BUILDS) {
+  for (const { app, directory, packages, targets, features } of builds) {
     for (const target of targets) {
       const tree = (edges) =>
         crateNames(
@@ -299,6 +320,7 @@ function shippedCrates() {
             'tree',
             '--locked',
             ...packages.flatMap((name) => ['--package', name]),
+            ...(features ? ['--no-default-features', '--features', features.join(',')] : []),
             ...['--target', target, '--edges', edges, '--prefix', 'none', '--format', '{p}'],
           ])
         );
@@ -326,10 +348,10 @@ function localTexts(directory) {
   return [];
 }
 
-async function crates(known = () => undefined) {
-  const shipped = shippedCrates();
+async function crates(known = () => undefined, builds = BUILDS, kind = 'crate') {
+  const shipped = shippedCrates(builds);
   const manifests = new Map();
-  for (const directory of new Set(BUILDS.map((build) => build.directory))) {
+  for (const directory of new Set(builds.map((build) => build.directory))) {
     const metadata = JSON.parse(cargo(directory, ['metadata', '--locked', '--format-version', '1']));
     for (const manifest of metadata.packages) {
       manifests.set(`${manifest.name} ${manifest.version}`, manifest);
@@ -342,13 +364,13 @@ async function crates(known = () => undefined) {
     const directory = dirname(path);
     const inSdk = directory.startsWith(join(repoRoot, 'backend/sdk') + sep);
     const entry = {
-      kind: 'crate',
+      kind,
       name,
       version,
       license: listedLicense(license),
       source: inSdk
         ? 'https://github.com/dirac-chat/matrix-rust-sdk'
-        : (webAddress(repository) ?? `https://crates.io/crates/${name}`),
+        : crateAddress(name, repository),
       in: [...apps],
       texts: source ? readTexts(directory, NOT_BUILT[name]) : localTexts(directory),
     };
@@ -366,6 +388,36 @@ async function crates(known = () => undefined) {
   });
 }
 
+/**
+ * The crates in the Rust library of LiveKit's Swift package, which comes as a
+ * binary: read from what it is built from.
+ */
+async function swiftCrates() {
+  const { url, revision, package: name, features } = LIVEKIT_SWIFT.rust;
+  const folder = mkdtempSync(join(tmpdir(), 'dirac-licenses-'));
+  const git = (...args) => execFileSync('git', ['-C', folder, ...args], { stdio: 'inherit' });
+  try {
+    git('init', '--quiet');
+    git('fetch', '--quiet', '--depth', '1', url, revision);
+    git('checkout', '--quiet', 'FETCH_HEAD');
+    return await crates(
+      undefined,
+      [
+        {
+          app: 'ios',
+          directory: folder,
+          packages: [name],
+          features,
+          targets: ['aarch64-apple-ios'],
+        },
+      ],
+      'swift'
+    );
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 /** Rust's standard library, which is in everything compiled with it. */
 const rustLibrary = async (channel) => ({
   kind: 'crate',
@@ -373,7 +425,7 @@ const rustLibrary = async (channel) => ({
   version: channel,
   license: 'MIT OR Apache-2.0',
   source: 'https://github.com/rust-lang/rust',
-  in: ['web', 'desktop', 'android'],
+  in: ['web', 'desktop', 'android', 'ios'],
   texts: await repositoryTexts('https://github.com/rust-lang/rust', [`${channel}.0`]),
 });
 
@@ -635,16 +687,31 @@ function assemble({ from, partial, packages, npm }) {
   };
 }
 
+/** The crates of the Android app, some of which bring libraries for Gradle. */
+export const androidCrates = (entries) =>
+  entries
+    .filter(
+      ({ kind, name, in: apps }) =>
+        kind === 'crate' && name !== 'Rust standard library' && apps.includes('android')
+    )
+    .map(({ name, version }) => `${name} ${version}`)
+    .sort()
+    .join('\n');
+
 async function gather(report) {
   const old = committed();
   const from = inputs();
   const same = (...names) =>
     old && names.every((name) => JSON.stringify(old.inputs[name]) === JSON.stringify(from[name]));
   const rust = await crates();
+  const swift = same('swift')
+    ? unpack(old).filter(({ kind }) => kind === 'swift')
+    : await swiftCrates();
   const call = await elementCall();
   let partial = ['android'];
   let android;
-  if (!report && same('android', 'crates', 'tauriCli') && old.partial.length === 0) {
+  const sameCrates = old && androidCrates(unpack(old)) === androidCrates(rust);
+  if (!report && same('android', 'tauriCli') && sameCrates && old.partial.length === 0) {
     // Gradle's own answer, which still holds.
     android = unpack(old).filter(({ kind }) => kind === 'android');
     partial = [];
@@ -659,7 +726,14 @@ async function gather(report) {
   return assemble({
     from,
     partial,
-    packages: [...rust, await rustLibrary(from.rust), ...call, ...android, ...(await parts())],
+    packages: [
+      ...rust,
+      await rustLibrary(from.rust),
+      ...call,
+      ...android,
+      ...swift,
+      ...(await parts()),
+    ],
     npm: await npmTexts(),
   });
 }

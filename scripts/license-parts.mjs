@@ -8,6 +8,9 @@
 const spdx = (id) =>
   `https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/${id}.txt`;
 
+const raw = (repository, revision, path) =>
+  `https://raw.githubusercontent.com/${repository}/${revision}/${path}`;
+
 /** The full text of a license that names no copyright holder, by its SPDX identifier. */
 export const STANDARD_TEXTS = Object.fromEntries(
   [
@@ -24,6 +27,96 @@ export const STANDARD_TEXTS = Object.fromEntries(
     'Unlicense',
   ].map((id) => [id, spdx(id)])
 );
+
+/**
+ * LiveKit's Swift package and what it brings, for Dirac's own calls on iOS, at
+ * the versions that scripts/prepare-ios.mjs and Package.resolved name; the
+ * tests say when one of them is another. `rust` is what its Rust library is
+ * built from: the commit behind that version, and the features of the platform
+ * `swift` in its Cargo.toml.
+ */
+export const LIVEKIT_SWIFT = {
+  version: '2.21.0',
+  revision: 'd7fa66c27009e15b04ccec7807fbd928a2e473ff',
+  webrtc: { version: '150.7871.10', revision: '0aeab84526aa1ab982ecf67378a3b4ef967b8fbe' },
+  ffi: { version: '0.13.4', revision: 'e26f5ea129b7dd6f63e6887e845494a24cb1cd32' },
+  rust: {
+    url: 'https://github.com/livekit/rust-sdks',
+    revision: '88705b15086ecbe2c26ee91ede6203f974a0fc62',
+    package: 'livekit-ffi',
+    features: ['core-modules'],
+  },
+};
+const inLiveKit = (path) => raw('livekit/client-sdk-swift', LIVEKIT_SWIFT.revision, path);
+const inWebRtc = (path) =>
+  raw('webrtc-sdk/webrtc', '02b23792db1a0b33902ef2a9fa6707c9b01e5966', path);
+const inChromium = (path) => raw('chromium/chromium', '150.0.7871.10', `third_party/${path}`);
+
+/** The libraries that are compiled into WebRTC, at the versions its DEPS file names. */
+const inWebRtcToo = [
+  ['Abseil', 'Apache-2.0', 'https://github.com/abseil/abseil-cpp', inChromium('abseil-cpp/LICENSE')],
+  [
+    'BoringSSL',
+    'Apache-2.0',
+    'https://boringssl.googlesource.com/boringssl',
+    raw('google/boringssl', 'f91f1447397c6719f9774dfb8e67329378e1f3d3', 'LICENSE'),
+  ],
+  [
+    'CRC32C',
+    'BSD-3-Clause',
+    'https://github.com/google/crc32c',
+    raw('google/crc32c', 'd3d60ac6e0f16780bcfcc825385e1d338801a558', 'LICENSE'),
+  ],
+  [
+    'dav1d',
+    'BSD-2-Clause',
+    'https://code.videolan.org/videolan/dav1d',
+    raw('videolan/dav1d', '1718ff9aded99f0a89f5c7940d6afb8948301e33', 'COPYING'),
+  ],
+  [
+    'libaom',
+    'BSD-2-Clause',
+    'https://aomedia.googlesource.com/aom',
+    'https://aomedia.googlesource.com/aom/+/c213343c8d32bcae729fe09fcba16e1f371cb23b/LICENSE?format=TEXT',
+    'https://aomedia.googlesource.com/aom/+/c213343c8d32bcae729fe09fcba16e1f371cb23b/PATENTS?format=TEXT',
+  ],
+  [
+    'libc++ and libc++abi',
+    'Apache-2.0 WITH LLVM-exception',
+    'https://github.com/llvm/llvm-project',
+    raw('llvm/llvm-project', 'llvmorg-21.1.0', 'libcxx/LICENSE.TXT'),
+    raw('llvm/llvm-project', 'llvmorg-21.1.0', 'libcxxabi/LICENSE.TXT'),
+  ],
+  [
+    'libsrtp',
+    'BSD-3-Clause',
+    'https://github.com/cisco/libsrtp',
+    'https://chromium.googlesource.com/chromium/deps/libsrtp.git/+/cd5d177bf1fde755ddb4c7f0d9ff7693f8b49e5e/LICENSE?format=TEXT',
+  ],
+  [
+    'libvpx',
+    'BSD-3-Clause',
+    'https://chromium.googlesource.com/webm/libvpx',
+    raw('webmproject/libvpx', '31af37b1bd2774d11a932c1cd9a3849328375f64', 'LICENSE'),
+    raw('webmproject/libvpx', '31af37b1bd2774d11a932c1cd9a3849328375f64', 'PATENTS'),
+  ],
+  [
+    'libyuv',
+    'BSD-3-Clause',
+    'https://chromium.googlesource.com/libyuv/libyuv',
+    'https://chromium.googlesource.com/libyuv/libyuv.git/+/de63bd90f4396313f864ad58b65279e7894451a9/LICENSE?format=TEXT',
+  ],
+  ['Opus', 'BSD-3-Clause', 'https://github.com/xiph/opus', inChromium('opus/src/COPYING')],
+  ['PFFFT', 'BSD-3-Clause', 'https://bitbucket.org/jpommier/pffft', inChromium('pffft/LICENSE')],
+  ['RNNoise', 'BSD-3-Clause', 'https://github.com/xiph/rnnoise', inChromium('rnnoise/COPYING')],
+].map(([name, license, source, ...texts]) => ({
+  kind: 'code',
+  name: `${name} (in WebRTC)`,
+  license,
+  source,
+  in: ['android', 'ios'],
+  texts,
+}));
 
 export const PARTS = [
   {
@@ -96,6 +189,60 @@ export const PARTS = [
     in: ['android'],
     texts: ['The model MediaPipe Selfie Segmentation is by Google.', spdx('Apache-2.0')],
   },
+  {
+    // Built from its source with src-tauri/plugins/tauri-plugin-own-calls/ios/livekit.patch.
+    kind: 'code',
+    name: 'LiveKit Swift SDK',
+    version: LIVEKIT_SWIFT.version,
+    license: 'Apache-2.0',
+    source: 'https://github.com/livekit/client-sdk-swift',
+    in: ['ios'],
+    texts: [
+      'Changed for Dirac by Marduk Institute, LLC; each changed file says how.',
+      inLiveKit('NOTICE'),
+      inLiveKit('LICENSE'),
+    ],
+  },
+  {
+    kind: 'code',
+    name: 'react-native-webrtc (what the LiveKit Swift SDK takes from it)',
+    license: 'MIT',
+    source: 'https://github.com/react-native-webrtc/react-native-webrtc',
+    in: ['ios'],
+    texts: [
+      inLiveKit('Sources/LiveKit/Broadcast/NOTICE'),
+      raw('react-native-webrtc/react-native-webrtc', '124.0.4', 'LICENSE'),
+    ],
+  },
+  {
+    kind: 'code',
+    name: 'Nanopb (in the LiveKit Swift SDK)',
+    license: 'Zlib',
+    source: 'https://github.com/nanopb/nanopb',
+    in: ['ios'],
+    texts: [inLiveKit('Sources/CLiveKitProto/LICENSE-nanopb.txt')],
+  },
+  {
+    kind: 'code',
+    name: 'WebRTC, as LiveKit builds it for Apple systems',
+    version: LIVEKIT_SWIFT.webrtc.version,
+    license: 'BSD-3-Clause AND MIT',
+    source: 'https://github.com/livekit/webrtc-xcframework',
+    in: ['ios'],
+    texts: [
+      inWebRtc('LICENSE'),
+      inWebRtc('PATENTS'),
+      raw('livekit/webrtc-xcframework', LIVEKIT_SWIFT.webrtc.revision, 'LICENSE'),
+      ...[
+        'modules/third_party/fft/LICENSE',
+        'modules/third_party/g711/LICENSE',
+        'modules/third_party/g722/LICENSE',
+        'common_audio/third_party/ooura/LICENSE',
+        'common_audio/third_party/spl_sqrt_floor/LICENSE',
+      ].map(inWebRtc),
+    ],
+  },
+  ...inWebRtcToo,
   {
     // Compiled into the npm package wasm-webp, which does not name its license.
     kind: 'code',

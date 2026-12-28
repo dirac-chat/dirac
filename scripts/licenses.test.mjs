@@ -17,9 +17,18 @@ import {
   newestLibraries,
   report,
   reportedLibraries,
+  androidCrates,
+  crateAddress,
   withText,
 } from './licenses.mjs';
-import { ANDROID_LICENSES, OWN_FILES, PARTS, STANDARD_TEXTS } from './license-parts.mjs';
+import {
+  ANDROID_LICENSES,
+  LIVEKIT_SWIFT,
+  OWN_FILES,
+  PARTS,
+  STANDARD_TEXTS,
+} from './license-parts.mjs';
+import { LIVEKIT } from './prepare-ios.mjs';
 import {
   evaluate,
   fits,
@@ -91,6 +100,9 @@ test('the committed list is whole, and every license in it fits', () => {
     '@element-hq/element-call-embedded',
     'livekit-client',
     'com.google.firebase:firebase-messaging',
+    'LiveKit Swift SDK',
+    'livekit-ffi',
+    'libvpx (in WebRTC)',
     'Cinny',
   ]) {
     assert.ok(
@@ -99,6 +111,38 @@ test('the committed list is whole, and every license in it fits', () => {
     );
   }
   assert.ok(!packages.some(({ name }) => /^dirac(-|$)/.test(name)), "not Dirac's own crates");
+});
+
+test("LiveKit's Swift package is listed as it is built into the iOS app", () => {
+  assert.equal(LIVEKIT_SWIFT.revision, LIVEKIT.revision);
+  const { pins } = JSON.parse(
+    read('src-tauri/plugins/tauri-plugin-own-calls/ios/Package.resolved')
+  );
+  const pinned = ({ version, revision }) => ({ version, revision });
+  assert.deepEqual(
+    Object.fromEntries(pins.map(({ identity, state }) => [identity, pinned(state)])),
+    {
+      'livekit-ffi-xcframework': LIVEKIT_SWIFT.ffi,
+      'webrtc-xcframework': LIVEKIT_SWIFT.webrtc,
+    }
+  );
+  const library = unpack(committed).find(({ name }) => name === 'livekit-ffi');
+  assert.equal(library.version, LIVEKIT_SWIFT.ffi.version, 'the source of that library');
+});
+
+test('a crate is linked on GitHub, else by its crates.io page', () => {
+  const page = 'https://crates.io/crates/a';
+  assert.equal(crateAddress('a', 'git+https://github.com/b/a.git'), 'https://github.com/b/a');
+  assert.equal(crateAddress('a', 'https://git.example.org/b/a'), page);
+  assert.equal(crateAddress('a', undefined), page);
+});
+
+test("the Android app's crates say whether Gradle's answer still holds", () => {
+  const crate = (name, version, apps) => ({ kind: 'crate', name, version, in: apps });
+  const before = [crate('a', '1.0.0', ['android']), crate('b', '1.0.0', ['ios'])];
+  const other = [crate('c', '2.0.0', ['ios']), crate('a', '1.0.0', ['ios', 'android'])];
+  assert.equal(androidCrates(before), androidCrates(other));
+  assert.notEqual(androidCrates(before), androidCrates([crate('a', '1.0.1', ['android'])]));
 });
 
 test("every font, sound and picture of the web client is named, or Dirac's own", () => {

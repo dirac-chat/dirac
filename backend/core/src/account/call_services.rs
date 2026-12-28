@@ -576,7 +576,7 @@ mod tests {
             "https://127.0.0.1",
             "https://2130706433",
             "https://10.0.0.1",
-            "https://192.0.2.1:8443",
+            "https://192.168.50.1:8443",
             "https://100.64.0.1",
             "https://169.254.169.254/latest",
             "https://[::1]",
@@ -593,14 +593,14 @@ mod tests {
 
     #[test]
     fn the_own_homeservers_service_may_be_on_the_users_network() {
-        let offered = ["https://192.0.2.5:8090/".to_owned()];
-        let own = Service::of("https://192.0.2.5:8090", &offered).unwrap();
+        let offered = ["https://192.168.50.5:8090/".to_owned()];
+        let own = Service::of("https://192.168.50.5:8090", &offered).unwrap();
         assert!(own.own);
         // Only that one, not its neighbors.
         for beside in [
-            "https://192.0.2.5:8091",
-            "https://192.0.2.5:8090/other",
-            "https://192.0.2.6:8090",
+            "https://192.168.50.5:8091",
+            "https://192.168.50.5:8090/other",
+            "https://192.168.50.6:8090",
         ] {
             assert!(Service::of(beside, &offered).is_none(), "{beside}");
         }
@@ -608,7 +608,7 @@ mod tests {
         for (open, may) in [
             ("http://127.0.0.1:8090", true),
             ("http://localhost:8090", true),
-            ("http://192.0.2.5:8090", false),
+            ("http://192.168.50.5:8090", false),
             ("http://call.example.org", false),
         ] {
             let offered = [open.to_owned()];

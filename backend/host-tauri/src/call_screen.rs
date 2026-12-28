@@ -91,6 +91,10 @@ struct Call {
     /// What the system knows it by.
     number: String,
     place: String,
+    /// The system was asked to start it, and has not said whether it does.
+    asked_to_start: bool,
+    /// The system ended it before that.
+    ended_early: bool,
     /// The system does not show it: nothing it says is about this call.
     refused: bool,
     /// It began as a ring, which is connected for the system once answered.
@@ -121,6 +125,8 @@ impl Calls {
         let call = Call {
             number: number.to_owned(),
             place: place.to_owned(),
+            asked_to_start: !ringing,
+            ended_early: false,
             refused: false,
             incoming: ringing,
             ringing,
@@ -194,9 +200,21 @@ impl Calls {
         acts
     }
 
-    /// The system does not take a call of the page: that goes on without it.
+    /// The system takes a call of the page. Gives its end where that came first.
+    pub fn taken(&mut self, id: &str) -> Option<Asked> {
+        let call = self.0.get_mut(id)?;
+        call.asked_to_start = false;
+        call.ended_early.then(|| {
+            self.0.remove(id);
+            Asked::End
+        })
+    }
+
+    /// The system does not take a call of the page: that goes on without it,
+    /// also where the system has ended it already.
     pub fn refused(&mut self, id: &str) {
         if let Some(call) = self.0.get_mut(id) {
+            call.asked_to_start = false;
             call.refused = true;
             call.held = false;
         }
@@ -220,6 +238,12 @@ impl Calls {
         let call = self.0.get_mut(id).filter(|call| !call.refused)?;
         match asked {
             Asked::Answer => std::mem::take(&mut call.ringing).then_some(asked),
+            // Nobody can have ended there what is not shown there yet: iOS ends
+            // some calls just before it says that it refuses them.
+            Asked::Decline | Asked::End if call.asked_to_start => {
+                call.ended_early = true;
+                None
+            }
             Asked::Decline | Asked::End => {
                 let ringing = call.ringing;
                 self.0.remove(id);
@@ -260,7 +284,10 @@ impl Calls {
     /// The system ends all it knows of.
     pub fn reset(&mut self) -> Vec<(String, Asked)> {
         self.0
-            .extract_if(|_, call| !call.refused)
+            .extract_if(|_, call| {
+                call.ended_early |= call.asked_to_start;
+                !call.refused && !call.asked_to_start
+            })
             .map(|(id, call)| match call.ringing {
                 true => (id, Asked::Decline),
                 false => (id, Asked::End),
@@ -422,10 +449,40 @@ mod tests {
     }
 
     #[test]
+    fn a_call_ended_before_it_is_refused_goes_on() {
+        let mut calls = Calls::default();
+        calls.show("a", "1", shown(false, false));
+        assert_eq!(calls.asked("a", Asked::End), None, "it may be refused");
+        assert_eq!(calls.reset(), []);
+        calls.refused("a");
+        assert_eq!(calls.show("a", "2", shown(false, true)), [], "the same one");
+        assert!(calls.any_shown());
+
+        // The user hangs up before the system has said anything.
+        calls.show("b", "3", shown(false, false));
+        assert_eq!(calls.over("b").as_deref(), Some("3"));
+        assert_eq!(calls.taken("b"), None);
+    }
+
+    #[test]
+    fn a_call_ended_before_it_is_taken_is_over_then() {
+        let mut calls = Calls::default();
+        calls.show("a", "1", shown(false, false));
+        assert_eq!(calls.asked("a", Asked::End), None);
+        assert_eq!(calls.taken("a"), Some(Asked::End));
+        assert!(!calls.any_shown());
+
+        calls.show("b", "2", shown(false, false));
+        assert_eq!(calls.taken("b"), None);
+        assert_eq!(calls.asked("b", Asked::End), Some(Asked::End));
+    }
+
+    #[test]
     fn a_reset_ends_everything() {
         let mut calls = Calls::default();
         calls.ring("a", "ada garden", "1");
         calls.show("b", "2", shown(false, true));
+        calls.taken("b");
         let mut over = calls.reset();
         over.sort_by(|one, other| one.0.cmp(&other.0));
         assert_eq!(
