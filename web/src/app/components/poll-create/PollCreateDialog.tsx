@@ -31,6 +31,7 @@ import { DialogTrap } from '../DialogTrap';
 import { SettingsHeaderClose } from '../SettingsHeaderClose';
 import { Page, PageHeader } from '../page/Page';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { Announced } from '../Announced';
 import { FullScreenView } from '../FullScreenView';
@@ -351,7 +352,7 @@ export function PollCreateDialog({
   };
 
   const sectionLabelStyle: React.CSSProperties = { marginBottom: config.space.S100 };
-  const fullScreen = useScreenSizeContext() === ScreenSize.Mobile;
+  const asPage = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile);
 
   const content = (
     <Page>
@@ -374,10 +375,10 @@ export function PollCreateDialog({
           flexDirection: 'column',
           minHeight: 0,
           overflowY: 'auto',
-          ...(fullScreen ? { flex: '1 1 0' } : { maxHeight: shownHeight(60) }),
+          ...(asPage ? { flex: '1 1 0' } : { maxHeight: shownHeight(60) }),
         }}
       >
-        <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
+        <Box shrink="No" direction="Column" gap="400" style={{ padding: config.space.S400 }}>
           <Box direction="Column">
             <Text id={`${labelId}question`} size="L400" style={sectionLabelStyle}>
               Question
@@ -549,7 +550,7 @@ export function PollCreateDialog({
       </Box>
     </Page>
   );
-  if (fullScreen) {
+  if (asPage) {
     return (
       <FullScreenView
         scope="poll"
@@ -557,6 +558,7 @@ export function PollCreateDialog({
         label={editing ? 'Edit poll' : 'Create poll'}
         requestClose={onClose}
         manageHistory={false}
+        boxed="400"
       >
         {content}
       </FullScreenView>

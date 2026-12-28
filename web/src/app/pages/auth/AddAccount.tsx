@@ -22,6 +22,7 @@ import { FullScreenView } from '../../components/FullScreenView';
 import { useClientConfig } from '../../hooks/useClientConfig';
 import { AuthServerProvider, ServerPendingProvider } from '../../hooks/useAuthServer';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { SwitchOutcome, useSwitchAccount } from '../../hooks/useSwitchAccount';
 import { getLastActivePath } from '../lastActivePath';
@@ -162,7 +163,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   const navigationType = useNavigationType();
   const switchTo = useSwitchAccount();
   const screenSize = useScreenSizeContext();
-  const fullScreen = screenSize === ScreenSize.Mobile || mobileOrTablet();
+  const fullScreen = useFrameAsOpened(screenSize === ScreenSize.Mobile || mobileOrTablet());
   const [failure, setFailure] = useState<string | undefined>(() => {
     const carried = carriedFailure;
     carriedFailure = undefined;
@@ -523,6 +524,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
         requestClose={cancel}
         // The dialog's pages are entries of the history themselves.
         manageHistory={false}
+        boxed={mobileOrTablet() ? undefined : '300'}
       >
         {frame}
       </FullScreenView>
