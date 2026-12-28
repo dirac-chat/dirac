@@ -66,6 +66,64 @@ test("an image's info keeps the fields that are of the kind expected", () => {
   assert.equal(packImageInfo(good), good, 'nothing to leave out: the same object');
 });
 
+test('an image is what it says, else what its pack says, else both', () => {
+  const read = pack(
+    `{"images":{
+      "own":{"url":"mxc://example.org/1","usage":["sticker"]},
+      "pack":{"url":"mxc://example.org/2"},
+      "both":{"url":"mxc://example.org/3","usage":["sticker","emoticon","avatar"]},
+      "unknown":{"url":"mxc://example.org/4","usage":["avatar"]},
+      "none":{"url":"mxc://example.org/5","usage":[]}
+    },"pack":{"usage":["emoticon"]}}`
+  );
+  assert.deepEqual(names(read), ['pack', 'both', 'unknown', 'none']);
+  assert.deepEqual(names(read, ImageUsage.Sticker), ['own', 'both']);
+  // Lists that are drawn from it are not made anew.
+  [ImageUsage.Emoticon, ImageUsage.Sticker].forEach((usage) =>
+    assert.equal(read.getImages(usage), read.getImages(usage))
+  );
+  ['[]', '["avatar"]'].forEach((usage) => {
+    const open = pack(
+      `{"images":{"cat":{"url":"mxc://example.org/cat"}},"pack":{"usage":${usage}}}`
+    );
+    assert.deepEqual(names(open), ['cat'], usage);
+    assert.deepEqual(names(open, ImageUsage.Sticker), ['cat'], usage);
+  });
+});
+
+test('what a pack and its images say of themselves', () => {
+  const read = pack(
+    `{"images":{"cat":{"url":"mxc://example.org/cat","body":"A cat"},
+      "dog":{"url":"mxc://example.org/dog","body":7}},
+      "pack":{"display_name":"Pets","avatar_url":"mxc://example.org/pets"}}`
+  );
+  assert.deepEqual([read.id, read.address, read.deleted], ['pack', undefined, false]);
+  assert.deepEqual([read.meta.name, read.meta.avatar], ['Pets', 'mxc://example.org/pets']);
+  assert.equal(read.getAvatarUrl(ImageUsage.Sticker), 'mxc://example.org/pets');
+  assert.deepEqual(
+    read.getImages(ImageUsage.Emoticon).map(({ shortcode, url, body }) => [shortcode, url, body]),
+    [
+      ['cat', 'mxc://example.org/cat', 'A cat'],
+      ['dog', 'mxc://example.org/dog', undefined],
+    ]
+  );
+  // Without a picture of its own it has the first of its images, if there is one.
+  const plain = pack('{"images":{"cat":{"url":"mxc://example.org/cat"}}}');
+  assert.equal(plain.getAvatarUrl(ImageUsage.Emoticon), 'mxc://example.org/cat');
+  const empty = pack('{"pack":{"display_name":""}}');
+  assert.equal(empty.getAvatarUrl(ImageUsage.Emoticon), undefined);
+  assert.equal(empty.meta.name, '');
+  assert.equal(empty.deleted, false, 'it has a name, if an empty one');
+  const kept = { images: {}, pack: { license: 'CC0' } } as PackContent;
+  const address = new PackAddress('!room:example.org', 'pets');
+  const inRoom = new ImagePack('$event', kept, address);
+  assert.equal(inRoom.content, kept, 'the content as it came, unknown fields too');
+  assert.deepEqual(
+    [inRoom.address?.roomId, inRoom.address?.stateKey],
+    ['!room:example.org', 'pets']
+  );
+});
+
 test('an image may have any name', () => {
   const content = received<PackContent>(
     `{"images":{"__proto__":{"url":"mxc://example.org/one"},"constructor":{"url":"mxc://example.org/two"}}}`
