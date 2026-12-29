@@ -1748,19 +1748,24 @@ impl AppBackend {
 
     /// Makes an account the one the app opens to. Decided under the
     /// registry's lock: an account removed, or being removed, meanwhile is
-    /// refused.
+    /// refused. From then on it is an account the user has opened, in
+    /// whichever window: the attempt that signed it in cannot take it back.
     pub async fn set_active(&self, account: &str) -> Result<()> {
         self.commit_seeing(|registry, seen| {
             let listed =
                 registry
                     .accounts
-                    .iter()
+                    .iter_mut()
                     .find(|e| match account.strip_prefix("pending:") {
                         Some(slot) => e.slot == slot,
                         None => e.user_id.as_deref() == Some(account),
                     });
             match listed {
-                Some(entry) if !entry.removed() && !seen.removing.contains(&entry.slot) => {}
+                Some(entry) if !entry.removed() && !seen.removing.contains(&entry.slot) => {
+                    if entry.user_id.is_some() {
+                        entry.attempt_token = None;
+                    }
+                }
                 _ => return Err(BackendError::not_found("no such account")),
             }
             registry.last_active = Some(account.to_owned());
@@ -2956,6 +2961,21 @@ mod tests {
         assert_eq!(error.code, ErrorCode::Conflict);
         abandoned.account = "@new:example.org".to_owned();
         app.begin_removal(&mine, &abandoned).await.expect("its own");
+        // One that was opened meanwhile, in another window for example, is
+        // the user's: it stays, also once another account is opened.
+        let opened = app.begin_login(Some("token".to_owned())).await.unwrap();
+        app.claim(&opened, "@opened:example.org", "c")
+            .await
+            .unwrap();
+        app.set_active("@opened:example.org").await.unwrap();
+        app.set_active("@me:example.org").await.unwrap();
+        abandoned.account = pending_key(&opened);
+        let error = app
+            .begin_removal(&opened, &abandoned)
+            .await
+            .expect_err("opened");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(app.slot_of("@opened:example.org"), Some(opened));
         // A blank login goes for anyone, as it holds nothing.
         let blank = app.begin_login(None).await.unwrap();
         app.begin_removal(&blank, &asking(&pending_key(&blank), RemoveReason::User))

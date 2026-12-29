@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AccountSummary } from '../../../backend/protocol.gen';
+import { BackendError } from '../../../backend/client';
 import type { AppBackend } from '../../state/backend';
 import {
   AddAccountAttempt,
@@ -24,6 +25,8 @@ const stored = new Map<string, string>();
     setItem: (key: string, value: string) => stored.set(key, value),
     removeItem: (key: string) => stored.delete(key),
   },
+  // As it is when a test runs: one may play the clock.
+  setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
 };
 
 type Summary = Partial<AccountSummary> & { account: string; slot: string };
@@ -39,6 +42,8 @@ const fakeBackend = () => {
   const tokenOf = (account: string) =>
     tokens.get(account) ?? tokens.get(`pending:${accounts.get(account)?.slot ?? ''}`);
   const sent: [string, unknown, string | undefined][] = [];
+  /** Why the next removals fail, in turn. */
+  const failing: BackendError['code'][] = [];
   const backend = {
     accounts: {
       get: (account: string) => accounts.get(account) as AccountSummary | undefined,
@@ -55,6 +60,8 @@ const fakeBackend = () => {
           return { account: key };
         }
         if (method === 'accounts.remove') {
+          const code = failing.shift();
+          if (code) throw new BackendError({ code, message: 'not removed' });
           // As the backend: a pending key names its slot, whatever it holds.
           const { account: removed } = params as { account: string };
           const slot = removed.startsWith('pending:')
@@ -99,7 +106,7 @@ const fakeBackend = () => {
         };
         return { account, reason, token: !!attempt && tokenOf(account) === attempt };
       });
-  return { backend, signIn, signedInBefore, removals, accounts };
+  return { backend, signIn, signedInBefore, removals, failing, accounts };
 };
 
 type Result = { account: string; deviceId: string; switched: boolean };
@@ -126,9 +133,15 @@ const settled = () =>
     setTimeout(resolve, 0);
   });
 
+/** Lets everything go on that waits for no timer, also with the clock played. */
+const turns = () =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
 test('a canceled attempt with a login on its way is removed at once, and once', async () => {
   stored.clear();
-  const { backend, signIn, removals, accounts } = fakeBackend();
+  const { backend, removals, accounts } = fakeBackend();
   const attempt = new AddAccountAttempt(backend);
   const key = await attempt.slot();
   assert.ok(isClaimed(key));
@@ -367,6 +380,129 @@ test('no claim, whatever it says, signs out a session it did not record as its o
   assert.deepEqual(removals(), []);
   assert.ok(accounts.has('@me:example.org'));
   assert.ok(accounts.has('@late:example.org'));
+});
+
+test('a canceled attempt whose account was opened elsewhere leaves it, and asks once', async (t) => {
+  stored.clear();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { backend, signIn, removals, failing, accounts } = fakeBackend();
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  const { login, answer } = heldLogin(backend, key);
+  signIn(key, '@new:example.org', 'MADE');
+  answer({ account: '@new:example.org', deviceId: 'MADE', switched: false });
+  await login;
+  failing.push('conflict');
+  attempt.cancel();
+  await turns();
+  assert.equal(isClaimed(key), false);
+  settleClaims(backend);
+  t.mock.timers.tick(60 * 60_000);
+  await turns();
+  assert.equal(removals().length, 1);
+  assert.ok(accounts.has('@new:example.org'));
+});
+
+test('a removal that failed is tried again, less and less often, until it goes', async (t) => {
+  for (const signedIn of [true, false]) {
+    stored.clear();
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const { backend, signIn, removals, failing, accounts } = fakeBackend();
+    const attempt = new AddAccountAttempt(backend);
+    const key = await attempt.slot();
+    if (signedIn) {
+      const { login, answer } = heldLogin(backend, key);
+      signIn(key, '@new:example.org', 'MADE');
+      answer({ account: '@new:example.org', deviceId: 'MADE', switched: false });
+      await login;
+    }
+    failing.push('network', 'internal');
+    attempt.cancel();
+    await turns();
+    assert.ok(isClaimed(key));
+    // The list changing meanwhile asks no sooner.
+    settleClaims(backend);
+    t.mock.timers.tick(1_999);
+    await turns();
+    assert.equal(removals().length, 1);
+    t.mock.timers.tick(1);
+    await turns();
+    assert.equal(removals().length, 2);
+    t.mock.timers.tick(3_999);
+    await turns();
+    assert.equal(removals().length, 2);
+    t.mock.timers.tick(1);
+    await turns();
+    assert.equal(removals().length, 3);
+    assert.ok(removals().every(({ token }) => token));
+    assert.equal(accounts.size, 0);
+    assert.equal(isClaimed(key), false);
+    t.mock.timers.tick(60 * 60_000);
+    await turns();
+    assert.equal(removals().length, 3);
+    t.mock.timers.reset();
+  }
+});
+
+test('a removal that stopped part way is finished, also after a reload', async (t) => {
+  for (const reloaded of [false, true]) {
+    stored.clear();
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const { backend, signIn, removals, failing, accounts } = fakeBackend();
+    const attempt = new AddAccountAttempt(backend);
+    const key = await attempt.slot();
+    const made = { userId: '@new:example.org', deviceId: 'MADE' };
+    const stop = () => {
+      signIn(key, made.userId, made.deviceId);
+      Object.assign(accounts.get(made.userId)!, {
+        phase: 'failed',
+        deviceId: undefined,
+        cleaning: { removing: true, running: false, deleted: false },
+      });
+    };
+    if (reloaded) {
+      // What the tab before this one left.
+      const claims = JSON.parse(stored.get('dirac.addAccountClaims') ?? '{}');
+      Object.assign(claims[key], { state: 'canceled', made });
+      stored.set('dirac.addAccountClaims', JSON.stringify(claims));
+      stop();
+    } else {
+      const { login, answer } = heldLogin(backend, key);
+      answer({ account: made.userId, deviceId: made.deviceId, switched: false });
+      await login;
+      failing.push('internal');
+      attempt.cancel();
+      await turns();
+      stop();
+    }
+    settleClaims(backend);
+    t.mock.timers.tick(10_000);
+    await turns();
+    assert.equal(removals().length, reloaded ? 1 : 2);
+    assert.equal(accounts.size, 0);
+    assert.equal(isClaimed(key), false);
+    t.mock.timers.reset();
+  }
+});
+
+test('what an attempt left whose tab went before the answer goes by its token', async (t) => {
+  stored.clear();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { backend, signIn, removals, accounts } = fakeBackend();
+  const key = await new AddAccountAttempt(backend).slot();
+  // Another tab canceled it, and says nothing of what it made.
+  const claims = JSON.parse(stored.get('dirac.addAccountClaims') ?? '{}');
+  claims[key].state = 'canceled';
+  stored.set('dirac.addAccountClaims', JSON.stringify(claims));
+  signIn(key, '@late:example.org', 'LATE');
+  settleClaims(backend);
+  await turns();
+  assert.deepEqual(removals(), [], 'that tab may still do it');
+  t.mock.timers.tick(10_000);
+  await turns();
+  assert.deepEqual(removals(), [{ account: key, reason: 'abandonedLogin', token: true }]);
+  assert.equal(accounts.size, 0);
+  assert.equal(isClaimed(key), false);
 });
 
 test('the claim of an attempt just begun stays while the list does not name its slot yet', async () => {

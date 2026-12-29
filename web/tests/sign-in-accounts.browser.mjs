@@ -345,6 +345,51 @@ await signInSuite((check) => {
   );
 
   check(
+    'an account that was opened in another tab stays with Cancel',
+    { at: HARBOR, start: { ...withRobin, servers: { 'example.org': { sso: [ONE] } } } },
+    async (view) => {
+      await title(view).waitFor();
+      await view.open(adding);
+      await view.play('hold', 'answered');
+      await pick(await signOnWindow(view), 'Wren');
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+      // As the backend answers for one that is not the attempt's any more.
+      await view.play('refuse', 'accounts.remove', { code: 'conflict', message: 'Not removed.' });
+      await view.button('Cancel').click();
+      await closed(view);
+      await view.play('release', 'answered');
+      await view.play('allow', 'accounts.remove');
+      // Longer than a removal that failed waits to be tried again.
+      await view.page.waitForTimeout(3_000);
+      assert.deepEqual(await signedIn(view), [ROBIN, WREN]);
+      assert.equal((await view.asked('accounts.remove')).length, 1);
+      assert.equal(await view.at(), HARBOR);
+    }
+  );
+
+  check(
+    'an account that Cancel could not remove goes once it can',
+    { at: HARBOR, start: { ...withRobin, servers: { 'example.org': { sso: [ONE] } } } },
+    async (view) => {
+      await title(view).waitFor();
+      await view.open(adding);
+      await view.play('hold', 'answered');
+      await pick(await signOnWindow(view), 'Wren');
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+      await view.play('refuse', 'accounts.remove', { code: 'internal', message: 'Not removed.' });
+      await view.button('Cancel').click();
+      await closed(view);
+      await eventually(async () => (await view.asked('accounts.remove')).length, 1);
+      await view.play('release', 'answered');
+      assert.deepEqual(await signedIn(view), [ROBIN, WREN]);
+      assert.deepEqual(await view.alerts(), []);
+      await view.play('allow', 'accounts.remove');
+      await eventually(() => signedIn(view), [ROBIN]);
+      assert.equal(await view.at(), HARBOR);
+    }
+  );
+
+  check(
     'Cancel counts until the dialog is gone',
     {
       at: HARBOR,

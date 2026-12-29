@@ -1,4 +1,5 @@
 import type { AccountSummary, ResumeLogin } from '../../../backend/protocol.gen';
+import { BackendError } from '../../../backend/client';
 import type { AppBackend } from '../../state/backend';
 import { isLoggedIn } from '../../state/backend';
 import { CanceledSignIn } from './canceledSignIn';
@@ -29,7 +30,9 @@ export { CanceledSignIn };
  * while that very session is what its slot holds. Never an account by its
  * key, never "whatever is signed in there": an account that was signed in
  * before the attempt, or that the attempt switched to because it was
- * signed in already, is never touched.
+ * signed in already, is never touched. Nor is one that was opened since, in
+ * any window: the backend refuses that. What could not be removed, as with
+ * the connection lost, keeps its claim and is tried again.
  *
  * The sign-in pages keep their blank login here too, for the token it was
  * begun with. A sign-in they send takes it as an attempt does, and is given
@@ -55,8 +58,11 @@ type Claim = {
 };
 type Claims = Record<string, Claim>;
 
-/** How long a canceled attempt's blank slot is left before it is removed: past every wait for a sign-in (a sign-on in the system's browser waits five minutes). */
-const CANCELED_PATIENCE_MS = 6 * 60_000;
+/** How long after an attempt was canceled any tab removes what is left of it; the tab it was canceled in does at once. */
+const CANCELED_PATIENCE_MS = 10_000;
+/** The first wait before a removal that failed is tried again, twice as long each time, and the longest. */
+const AGAIN_MS = 2_000;
+const AGAIN_AT_MOST_MS = 5 * 60_000;
 /** How long the account list may take to name a login that was just begun. */
 export const LISTING_PATIENCE_MS = 10_000;
 /** How long an open attempt's claim is kept when its tab went away without a word. */
@@ -120,8 +126,11 @@ const idleWaiters = new Set<{ key: string; goOn: () => void }>();
 /** Pending keys this tab is removing. */
 const ending = new Set<string>();
 
-/** Pending keys this tab removed: nothing is left to end there. */
+/** Pending keys this tab removed, or may not: nothing is left to end there. */
 const removedHere = new Set<string>();
+
+/** Pending keys whose removal failed in this tab, and how often. */
+const failures = new Map<string, number>();
 
 /** What ends the page sign-ins that were given up, for as long as it runs. */
 const endings = new Set<Promise<void>>();
@@ -133,7 +142,9 @@ const newToken = (): string => crypto.getRandomValues(new Uint32Array(4)).join('
 
 /**
  * Removes what the attempt on `key` left there, as an abandoned login of it:
- * the backend does so only for the attempt's own token. Says whether it went.
+ * the backend does so only for the attempt's own token, and for no account
+ * that was opened. Says whether that is settled: false if it is to be tried
+ * again.
  */
 const quietly = (backend: AppBackend, key: string): Promise<boolean> =>
   backend.client
@@ -144,7 +155,8 @@ const quietly = (backend: AppBackend, key: string): Promise<boolean> =>
     })
     .then(
       () => true,
-      () => false
+      (error: unknown) =>
+        error instanceof BackendError && (error.code === 'not_found' || error.code === 'conflict')
     );
 
 /**
@@ -160,6 +172,15 @@ const isMade = (summary: AccountSummary, made: MadeSession | undefined): boolean
   summary.account === made.userId;
 
 /**
+ * Whether a removal of `summary`, on the slot of the attempt on `key`, stopped
+ * part way. The account does not say any more which session it was: the
+ * backend tells by the attempt's token whether it may be finished.
+ */
+const removalStopped = (key: string, summary: AccountSummary): boolean =>
+  failures.has(key) ||
+  (!!readClaims()[key]?.token && !!summary.cleaning?.removing && !summary.cleaning.running);
+
+/**
  * Ends what a canceled attempt left on `key`: the session its own sign-in
  * made, if that is what the slot holds (which signs its device out on the
  * homeserver), or the blank slot. Any other session on the slot stays.
@@ -173,18 +194,20 @@ const endCanceled = async (backend: AppBackend, key: string): Promise<void> => {
   if (!removedHere.has(key)) {
     const slot = key.slice('pending:'.length);
     const summary = backend.accounts.all().find((each) => each.slot === slot);
-    const made = readClaims()[key]?.made ?? madeHere.get(key);
+    const { made = madeHere.get(key), token } = readClaims()[key] ?? {};
     // Another session than its own. A slot the list does not name is asked
     // for all the same: the list follows the backend, and may be between the
     // blank login and the account it became.
-    if (summary && isLoggedIn(summary) && !isMade(summary, made)) {
+    if (summary && isLoggedIn(summary) && !isMade(summary, made) && !removalStopped(key, summary)) {
       // On an attempt's own slot, only its sign-in that is still to be
       // answered can have made it. On one of the pages', the answer tells.
       if (sent() && isPageSlot(key)) return;
       // The session the attempt made is still starting, and does not say
       // which it is yet: the claim stays, with it, for `settleClaims`.
       if (!sent() && made && summary.phase !== 'ready') return;
-      if (!sent()) {
+      // Not known to have made one, as when its tab went before the answer:
+      // the backend tells by the token.
+      if (!sent() && (made || !token)) {
         madeHere.delete(key);
         writeClaim(key, undefined);
         return;
@@ -194,7 +217,14 @@ const endCanceled = async (backend: AppBackend, key: string): Promise<void> => {
     // By the slot's key, whatever key the account has by now.
     const removed = await quietly(backend, key);
     ending.delete(key);
-    if (removed) removedHere.add(key);
+    if (!removed) {
+      failures.set(key, (failures.get(key) ?? 0) + 1);
+      // eslint-disable-next-line no-use-before-define, @typescript-eslint/no-use-before-define
+      settleLater(backend, key);
+      return;
+    }
+    failures.delete(key);
+    removedHere.add(key);
   }
   // Its own end comes here again.
   if (sent()) return;
@@ -434,9 +464,27 @@ export const runOnSlot = <T>(
   return Promise.race([running, replaced]);
 };
 
+/** Pending keys that are looked at again once their timer ends. */
+const again = new Set<string>();
+
+/** Looks again at what the canceled attempt on `key` left, once that is due. */
+const settleLater = (backend: AppBackend, key: string): void => {
+  if (again.has(key)) return;
+  const failed = failures.get(key);
+  const wait =
+    failed === undefined
+      ? (readClaims()[key]?.at ?? 0) + CANCELED_PATIENCE_MS - Date.now()
+      : Math.min(AGAIN_MS * 2 ** (failed - 1), AGAIN_AT_MOST_MS);
+  again.add(key);
+  window.setTimeout(() => {
+    again.delete(key);
+    if (isCanceled(key)) endCanceled(backend, key).catch(() => undefined);
+  }, Math.max(wait, 0));
+};
+
 /**
  * Ends what canceled attempts left, in any tab: a session one of them
- * recorded as its own, the blank slot of one long past, the claims of
+ * recorded as its own, or made without a word, a blank slot, the claims of
  * slots gone. A slot holding any other session is left as it is.
  */
 export const settleClaims = (backend: AppBackend): void => {
@@ -446,7 +494,7 @@ export const settleClaims = (backend: AppBackend): void => {
     const summary = backend.accounts.all().find((each) => each.slot === slot);
     if (!summary) {
       // One just begun may not be listed yet.
-      const mayCome = claim.page || claim.state === 'open';
+      const mayCome = claim.page || claim.state === 'open' || failures.has(key);
       if (!mayCome || now - claim.at > LISTING_PATIENCE_MS) writeClaim(key, undefined);
       return;
     }
@@ -459,10 +507,12 @@ export const settleClaims = (backend: AppBackend): void => {
       if (now - claim.at > OPEN_PATIENCE_MS) writeClaim(key, undefined);
       return;
     }
-    if ((inFlight.get(key) ?? 0) > 0) return;
+    if ((inFlight.get(key) ?? 0) > 0 || failures.has(key)) return;
     if (isLoggedIn(summary)) {
       if (isMade(summary, claim.made)) {
         endCanceled(backend, key).catch(() => undefined);
+      } else if (claim.token && (!claim.made || removalStopped(key, summary))) {
+        settleLater(backend, key);
       } else if (summary.phase === 'ready') {
         // A session the attempt cannot tell for its own: it stays, and so
         // does nothing of the claim.
@@ -470,9 +520,7 @@ export const settleClaims = (backend: AppBackend): void => {
       }
       return;
     }
-    if (now - claim.at > CANCELED_PATIENCE_MS) {
-      endCanceled(backend, key).catch(() => undefined);
-    }
+    settleLater(backend, key);
   });
 };
 
