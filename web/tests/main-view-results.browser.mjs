@@ -113,6 +113,10 @@ await mainViewSuite((check) => {
         [HARBOR, 'Harbor Plans', 1],
       ]);
       const text = async (id) => (await reads(view, id)).join(' ');
+      // The names come with the rooms' members, a moment after the results.
+      await rowOf(view, 'one').getByText('Ada Quill').waitFor();
+      await rowOf(view, 'two').getByText('Bram Tenfold').waitFor();
+      await rowOf(view, 'three').getByText('Ada Quill').waitFor();
       assert.match(await text('one'), /Ada Quill 02:55 PM Open The pier is wet$/);
       assert.match(await text('two'), /Bram Tenfold Yesterday 03:00 PM Open A longer pier$/);
       assert.match(await text('three'), /Ada Quill .*12.* 03:00 PM Open Pier fees$/);
