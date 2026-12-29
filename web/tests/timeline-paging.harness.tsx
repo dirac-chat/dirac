@@ -26,6 +26,8 @@ type Given = {
   deaf: boolean;
   /** Rows of no height known: they are not there to be found. */
   missing: number[];
+  /** No row draws anything. */
+  undrawn: boolean;
   /** Another name, other callbacks. */
   listener: string;
 };
@@ -51,6 +53,7 @@ const START: Given = {
   fromBottom: false,
   deaf: false,
   missing: [],
+  undrawn: false,
   listener: 'one',
 };
 
@@ -59,6 +62,8 @@ const heightOf = (row: number) => 24 + (((row % 7) + 7) % 7) * 9;
 
 const asks: Ask[] = [];
 const place = { late: false, unsure: false };
+/** How often the element of a row was asked for. */
+const lookups = { count: 0 };
 let given = START;
 let setPart: ((range: Range) => void) | undefined;
 let look: (() => void) | undefined;
@@ -94,6 +99,7 @@ function List({ now, initial }: { now: Given; initial: Range }) {
     restoresScroll: keeps === 'helper',
     getScrollElement: useCallback(() => scrollRef.current, []),
     getItemElement: useCallback((index: number) => {
+      lookups.count += 1;
       const row = nowRef.current.first + index;
       return nowRef.current.missing.includes(row) ? undefined : rowElement(row);
     }, []),
@@ -132,7 +138,8 @@ function List({ now, initial }: { now: Given; initial: Range }) {
   });
 
   const rows = [];
-  for (let index = range.start; index < Math.min(range.end, count); index += 1) {
+  const drawn = now.undrawn ? 0 : Math.min(range.end, count);
+  for (let index = range.start; index < drawn; index += 1) {
     const row = first + index;
     rows.push(
       <div key={row} data-row={row} style={{ height: heightOf(row), flexShrink: 0 }}>
@@ -184,6 +191,7 @@ const api = {
   VIEW,
   asks,
   place,
+  lookups,
   heightOf,
   scroller,
   stands,

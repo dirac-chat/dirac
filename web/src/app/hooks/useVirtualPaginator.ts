@@ -49,6 +49,20 @@ const isInView = (scroll: HTMLElement, element: HTMLElement): boolean => {
 };
 
 /**
+ * How far what the list holds reaches beyond the view, at its end or its start.
+ * Measured, and not taken from the scroll position: that counts from the bottom
+ * in some lists, and rows can be out of its reach.
+ */
+const reachBeyond = (scroll: HTMLElement, view: DOMRect, atEnd: boolean): number =>
+  Math.max(
+    0,
+    ...Array.from(scroll.children, (child) => {
+      const box = child.getBoundingClientRect();
+      return atEnd ? box.bottom - view.bottom : view.top - box.top;
+    })
+  );
+
+/**
  * The outermost row to stay at the newer end (`atEnd`) or the older one, as
  * others join at the opposite end. A row without an element does not hold those
  * beyond it, but does not leave either if all that can be seen is near. With
@@ -62,6 +76,8 @@ const outermostToStay = <T extends HTMLElement>(
   const view = scroll.getBoundingClientRect();
   const far = FAR_VIEWS * view.height;
   const outermost = atEnd ? range.end - 1 : range.start;
+  // No row can be far: none has to be looked for, however many are mounted.
+  if (reachBeyond(scroll, view, atEnd) <= far) return outermost;
   let nearestFar: number | undefined;
   for (let index = outermost; index >= range.start && index < range.end; index += atEnd ? -1 : 1) {
     const box = getItemElement(index)?.getBoundingClientRect();

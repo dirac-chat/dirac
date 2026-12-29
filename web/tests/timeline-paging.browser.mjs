@@ -172,6 +172,31 @@ const cases = async (way, given, strict) => {
       assert.ok(end - start < 90, `${end - start} rows at once`);
   });
 
+  await test(`rows that draw nothing are not looked up one by one (${way})`, async () => {
+    // The helper has to find a row to keep the place by.
+    if (given.keeps === 'helper') return;
+    const looked = async (count, range, ends) => {
+      const list = { ...given, ...ends, count, undrawn: true, deaf: true };
+      await open(list, range, 0, strict);
+      await rest();
+      await forget();
+      return page.evaluate(() => {
+        const { lookups, check, asks: asked } = window.paging;
+        lookups.count = 0;
+        check();
+        return { lookups: lookups.count, asked: asked.map((ask) => ask.range) };
+      });
+    };
+    for (const mounted of [200, 2000]) {
+      const all = mounted + 1000;
+      const up = await looked(all, { start: 1000, end: all }, { newer: false });
+      assert.deepEqual(up.asked, [{ start: 1000 - LIMIT, end: all }]);
+      const down = await looked(all, { start: 0, end: mounted }, { older: false });
+      assert.deepEqual(down.asked, [{ start: 0, end: mounted + LIMIT }]);
+      assert.ok(up.lookups + down.lookups < 5, `${up.lookups} and ${down.lookups} of ${mounted}`);
+    }
+  });
+
   await test(`with little beyond the other end nothing leaves (${way})`, async () => {
     await reading({ start: 40, end: 60 }, 50);
     await putRow(40, 30);
