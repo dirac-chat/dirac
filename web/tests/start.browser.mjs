@@ -69,7 +69,9 @@ await mainViewSuite((check) => {
   Object.entries({
     'the network is gone': 'noConfig',
     'a page comes in its place': 'pageForConfig',
-  }).forEach(([what, start]) =>
+    'its host has an error': 'errorForConfig',
+    'it is empty': 'emptyConfig',
+  }).forEach(([what, start]) => {
     check(
       `what it is set up by does not come: ${what}`,
       { ...from(start), ...watchSignIn },
@@ -77,10 +79,10 @@ await mainViewSuite((check) => {
         const { page } = view;
         await view.sees(page.getByText(FAILED));
         await view.sees(brand(view).getByText('Dirac', { exact: true }));
+        if (start === 'errorForConfig') await view.sees(page.getByText('503', { exact: true }));
         assert.equal(await loading(view).count(), 0);
         // Asked again it is still not there, and can be asked for once more.
         await view.button('Retry').click();
-        await eventually(() => shell(page, 'configAsked'), 2);
         await view.sees(page.getByText(FAILED));
         await view.sees(view.button('Continue'));
         await shell(page, 'start', 'lateConfig');
@@ -88,25 +90,72 @@ await mainViewSuite((check) => {
         await view.sees(loading(view));
         await shell(page, 'start', 'mine');
         await opens(view);
+        const asked = await shell(page, 'configAsked');
+        await page.waitForTimeout(1_500);
+        assert.equal(await shell(page, 'configAsked'), asked);
+        assert.equal(new URL(page.url()).hash, `#${at}`);
+      }
+    );
+  });
+
+  check(
+    'it asks again by itself, and goes on once the file is there',
+    { ...from('noConfig'), ...watchSignIn },
+    async (view) => {
+      const { page } = view;
+      await view.sees(page.getByText(FAILED));
+      await page.evaluate(() => {
+        [...document.querySelectorAll('button')].forEach((button) => {
+          button.setAttribute('data-kept', '');
+        });
+      });
+      const kept = page.locator('button[data-kept]');
+      const since = Date.now();
+      // At once, after 1 s and after 3 s, with the page as it is.
+      await eventually(() => shell(page, 'configAsked'), 4);
+      assert.ok(Date.now() - since > 2_500, 'the pauses are too short');
+      assert.equal(await kept.count(), 2);
+      assert.equal(await loading(view).count(), 0);
+      // The next pause is 10 s; the network says that it is back.
+      await shell(page, 'start', 'mine');
+      const back = Date.now();
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await opens(view);
+      assert.ok(Date.now() - back < 8_000, 'it waited for its pause');
+      assert.equal(await shell(page, 'configAsked'), 5);
+    }
+  );
+
+  // Without the file the addresses stay of the kind the page was opened with.
+  Object.entries({
+    'after the #': [undefined, 'hash'],
+    'in the path': [at, 'path'],
+    'nowhere yet': ['/', 'hash'],
+  }).forEach(([where, [opened, kind]]) =>
+    check(
+      `without it one can go on, with the place ${where}`,
+      { ...from('noConfig'), ...watchSignIn },
+      async (view) => {
+        const { page } = view;
+        await view.sees(page.getByText(FAILED));
+        if (opened) await page.evaluate((to) => window.history.replaceState(null, '', to), opened);
+        await view.button('Continue').click();
+        await view.sees(view.link('Harbor Plans'));
+        assert.equal(await page.title(), 'Dirac');
+        if (opened === '/') await view.link('Harbor Plans').click();
+        await view.sees(view.message(PIER));
+        assert.equal(await sawSignIn(view), null);
+        const { pathname, hash } = new URL(page.url());
+        const place = decodeURIComponent(kind === 'hash' ? hash.slice(1) : pathname);
+        assert.match(place, /^\/home\/[!#]harbor:example\.org/);
+        if (kind === 'path') assert.equal(hash, '');
+        // The file is not asked for any more.
+        const asked = await shell(page, 'configAsked');
+        await page.waitForTimeout(1_500);
+        assert.equal(await shell(page, 'configAsked'), asked);
       }
     )
   );
-
-  check('without it one can go on', { ...from('noConfig'), ...watchSignIn }, async (view) => {
-    const { page } = view;
-    await view.sees(page.getByText(FAILED));
-    // Without the file its addresses are paths, as a host serves them.
-    await page.evaluate(() => window.history.replaceState(null, '', '/'));
-    await view.button('Continue').click();
-    await view.sees(view.link('Harbor Plans'));
-    assert.equal(await page.title(), 'Dirac');
-    assert.equal(await sawSignIn(view), null);
-    await view.link('Harbor Plans').click();
-    await view.sees(view.message(PIER));
-    const { pathname, hash } = new URL(page.url());
-    assert.match(decodeURIComponent(pathname), /^\/home\/[!#]harbor:example\.org/);
-    assert.equal(hash, '');
-  });
 
   const named = { ...from('silent', { displayName: 'Harbor Chat' }) };
   check('the app has the name it is given', named, async (view) => {

@@ -5,45 +5,46 @@ export type HashRouterConfig = {
   basename?: string;
 };
 
+/** What `config.json` may say. Its hosts write these names: `web/README.md`. */
 export type ClientConfig = {
   displayName?: string;
+  /** A place in `homeserverList`, from 0. */
   defaultHomeserver?: number;
   homeserverList?: string[];
   allowCustomHomeservers?: boolean;
-
   featuredCommunities?: {
     openAsDefault?: boolean;
     spaces?: string[];
     rooms?: string[];
     servers?: string[];
   };
-
   hashRouter?: HashRouterConfig;
 };
 
-const ClientConfigContext = createContext<ClientConfig | null>(null);
+const Configuration = createContext<ClientConfig | null>(null);
 
-export const ClientConfigProvider = ClientConfigContext.Provider;
+export const ClientConfigProvider = Configuration.Provider;
 
-export function useOptionalClientConfig(): ClientConfig | null {
-  return useContext(ClientConfigContext);
-}
+/** The configuration, or null on the pages shown before there is one. */
+export const useOptionalClientConfig = (): ClientConfig | null => useContext(Configuration);
 
-export function useClientConfig(): ClientConfig {
-  const config = useContext(ClientConfigContext);
-  if (!config) throw new Error('Client config are not provided!');
+export const useClientConfig = (): ClientConfig => {
+  const config = useOptionalClientConfig();
+  if (!config) throw new Error('The client configuration is not loaded');
   return config;
-}
+};
 
-export const clientDisplayName = (clientConfig: ClientConfig): string =>
-  clientConfig.displayName ?? 'Dirac';
+export const clientDisplayName = (config: ClientConfig | null): string =>
+  config?.displayName || 'Dirac';
 
-export const clientDefaultServer = (clientConfig: ClientConfig): string =>
-  clientConfig.homeserverList?.[clientConfig.defaultHomeserver ?? 0] ?? 'matrix.org';
+/** The homeserver the sign-in begins with. */
+export const clientDefaultServer = ({ homeserverList, defaultHomeserver }: ClientConfig): string =>
+  homeserverList?.[defaultHomeserver ?? 0] ?? 'matrix.org';
 
-/** Whether the app offers the server by its name, however either is written: capitals tell none apart. */
-export const clientListedServer = ({ homeserverList }: ClientConfig, server: string): boolean =>
-  homeserverList?.some((listed) => listed.toLowerCase() === server.toLowerCase()) === true;
+export const clientListedServer = ({ homeserverList }: ClientConfig, server: string): boolean => {
+  const wanted = server.toLowerCase();
+  return homeserverList?.some((listed) => listed.toLowerCase() === wanted) ?? false;
+};
 
-export const clientAllowedServer = (clientConfig: ClientConfig, server: string): boolean =>
-  clientConfig.allowCustomHomeservers === true || clientListedServer(clientConfig, server);
+export const clientAllowedServer = (config: ClientConfig, server: string): boolean =>
+  config.allowCustomHomeservers === true || clientListedServer(config, server);
