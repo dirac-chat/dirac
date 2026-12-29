@@ -343,6 +343,82 @@ await signInSuite((check) => {
   );
 
   check(
+    'an account that is listed before its sign-in is answered goes with Cancel',
+    { at: HARBOR, start: { ...withRobin, servers: { 'example.org': { sso: [ONE] } } } },
+    async (view) => {
+      await title(view).waitFor();
+      await view.open(adding);
+      await view.play('hold', 'answered');
+      await pick(await signOnWindow(view), 'Wren');
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+      await view.button('Cancel').click();
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN]);
+      await view.play('release', 'answered');
+      await view.page.waitForTimeout(200);
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+      assert.equal(await view.at(), HARBOR);
+      assert.equal((await view.asked('accounts.remove')).length, 1);
+    }
+  );
+
+  check(
+    'Cancel counts until the dialog is gone',
+    {
+      at: HARBOR,
+      start: withRobin,
+      before: () => {
+        // Pressed as the browser is about to go back over the dialog.
+        const go = window.history.go.bind(window.history);
+        window.history.go = (by) => {
+          document
+            .querySelector('[data-testid="add-account-dialog"] [aria-label="Cancel"]')
+            .click();
+          go(by);
+        };
+      },
+    },
+    async (view) => {
+      await title(view).waitFor();
+      await view.link('Add Account').click();
+      await dialog(view).waitFor();
+      await view.logIn('wren');
+      await closed(view);
+      await eventually(async () => (await view.asked('accounts.remove')).length, 1);
+      await eventually(() => signedIn(view), [ROBIN]);
+      await view.page.waitForTimeout(200);
+      assert.equal(await view.at(), HARBOR);
+      assert.deepEqual(await signedIn(view), [ROBIN]);
+    }
+  );
+
+  check(
+    'a QR code whose window is closed as it signs in signs nobody in, and the form goes on',
+    {
+      at: HARBOR,
+      start: { ...withRobin, servers: { 'example.org': { qrLogin: { show: true } } } },
+    },
+    async (view) => {
+      const window = view.page.getByTestId('qr-sign-in');
+      await title(view).waitFor();
+      await view.open(adding);
+      await view.play('hold', 'answered');
+      await view.play('signOnAs', WREN);
+      await view.button('Sign In with QR Code').click();
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+      await window.getByRole('button', { name: 'Close', exact: true }).click();
+      await window.waitFor({ state: 'detached' });
+      await view.play('release', 'answered');
+      await eventually(async () => (await view.asked('accounts.remove')).length, 1);
+      await eventually(() => signedIn(view), [ROBIN]);
+      await dialog(view).waitFor();
+      await view.logIn('wren');
+      await closed(view);
+      await eventually(() => signedIn(view), [ROBIN, WREN]);
+    }
+  );
+
+  check(
     'the pages of the dialog, and Back from each',
     { at: HARBOR, start: withRobin },
     async (view) => {

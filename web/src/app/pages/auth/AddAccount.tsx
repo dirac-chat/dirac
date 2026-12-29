@@ -197,6 +197,9 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
     ended.add(current.id);
   }, []);
   const opening = useRef(false);
+  // The dialog is going, and the account that signed in not opened yet: Cancel
+  // still counts.
+  const leaving = useRef(false);
   // The account that signed in and is about to be opened.
   const openingFor = useRef<string | undefined>(undefined);
   /** Whether a sign-in is on its way: sent, or answered with its account still starting. */
@@ -310,10 +313,14 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   }, [navigate, stillShown]);
 
   const cancel = useCallback(() => {
-    if (opening.current) return;
+    if (opening.current) {
+      // Not from the focus trap that lets go as the dialog unmounts.
+      if (leaving.current && stillShown()) giveUp();
+      return;
+    }
     giveUp();
     leave();
-  }, [giveUp, leave]);
+  }, [giveUp, leave, stillShown]);
 
   // The attempt belongs to the sign-in it was started from: signed out (in
   // any tab), it takes the attempt and the dialog with it.
@@ -379,17 +386,29 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
         // Given up while the account started: signed out again by that.
         if (givenUp()) return;
         opening.current = true;
-        mine.finish(switched);
         ended.add(mine.id);
         const shown = pickActiveAccount(backend.accounts.all(), backend.lastActive)?.account;
         if (switched && account === shown) {
+          mine.finish(switched);
           leave();
           tellAlreadySignedIn({ account, sessionLeft, stayed: true });
           return;
         }
         // The account's Home follows the page under the dialog, where the
         // dialog's own pages were.
+        leaving.current = !recovery;
         const where = await backOverDialog();
+        // The dialog goes before the account is waited for: no Cancel is left
+        // that would come too late.
+        if (where === 'first') {
+          latest.current.navigate(withoutAddAccount(latestLocation.current), {
+            replace: true,
+            flushSync: true,
+          });
+        }
+        leaving.current = false;
+        if (givenUp()) return;
+        mine.finish(switched);
         const outcome = await latest.current
           .switchTo(account, restored ? { kind: 'path', path: restored } : { kind: 'home' }, {
             replace: where === 'first',
@@ -422,6 +441,10 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
     [backend, leave]
   );
 
+  const startOver = useCallback(() => {
+    if (!attempt.current?.canceled) renew();
+  }, [renew]);
+
   const pendingSlot = useCallback(
     () => (attempt.current ?? new AddAccountAttempt(backend)).slot(),
     [backend]
@@ -439,10 +462,11 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
       pendingSlot,
       inDialog: true,
       openAccount,
+      startOver,
     }),
     // A new attempt is a new flow: the pages start again on its slot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [location, openAccount, pendingSlot, generation]
+    [location, openAccount, startOver, pendingSlot, generation]
   );
 
   if (stale) return null;

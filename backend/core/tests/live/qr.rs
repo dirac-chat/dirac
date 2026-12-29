@@ -212,6 +212,7 @@ async fn offered(account: usize, new_shows: bool) -> Option<(String, TestAccount
     };
     let accounts: Vec<TestAccount> = serde_json::from_str(&accounts).unwrap();
     assert!(accounts.len() >= 8, "these tests need eight accounts");
+    let homeserver = reachable(homeserver).await;
     let device = new_device(&homeserver, "qr-offered")
         .await
         .expect("the homeserver offers signing in with a QR code");
@@ -222,6 +223,47 @@ async fn offered(account: usize, new_shows: bool) -> Option<(String, TestAccount
         return None;
     }
     Some((homeserver, accounts[account].clone()))
+}
+
+/// The homeserver, or what stands in front of it here where it names itself
+/// by an address that this machine does not reach (a test homeserver under a
+/// name of its own): everything it says of the sign-in is then under the
+/// address it is reached at.
+async fn reachable(homeserver: String) -> String {
+    let answer = reqwest::Client::new()
+        .get(format!(
+            "{}/_matrix/client/v1/auth_metadata",
+            homeserver.trim_end_matches('/')
+        ))
+        .send()
+        .await
+        .expect("the homeserver answers")
+        .text()
+        .await
+        .unwrap();
+    let metadata: Value =
+        serde_json::from_str(&answer).expect("what it says of its OAuth 2.0 server");
+    let endpoint = url::Url::parse(metadata["token_endpoint"].as_str().unwrap()).unwrap();
+    let host = endpoint.host_str().unwrap().to_owned();
+    if tokio::net::lookup_host((host.as_str(), 443)).await.is_ok() {
+        return homeserver;
+    }
+    let named = endpoint.origin().ascii_serialization();
+    let address = Arc::new(std::sync::OnceLock::<String>::new());
+    let front = Proxy::start(&homeserver, {
+        let address = address.clone();
+        move |seen| {
+            let names_itself = seen.path.ends_with("/auth_metadata")
+                || (seen.method == "POST" && seen.path.ends_with("/oauth2/device"));
+            if names_itself {
+                return Verdict::Edit(Box::new(through(address.get().unwrap().clone(), &named)));
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+    address.set(front.url.clone()).unwrap();
+    front.url.clone()
 }
 
 /// A device that is signed in to the account, verified and with recovery,

@@ -53,7 +53,7 @@ use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Active, Claim, Cleanup, CleanupOp, Closing, Ends, Inner, Phase, notifications,
+    Active, Asking, Claim, Cleanup, CleanupOp, Closing, Ends, Inner, Phase, notifications,
     timeline::Timelines,
     uia::{EmailPurpose, Refusal, Uia},
     unread, verification,
@@ -220,6 +220,10 @@ fn for_action(url: String, action: Option<SsoAction>) -> Result<String> {
 pub(super) fn at_once() -> RequestConfig {
     RequestConfig::default().disable_retry()
 }
+
+/// How long a removal waits for a sign-in with a QR code to end: the word to
+/// the other device, and the end of a session it has already.
+const QR_END_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Requests that carry a password or a login token: as `at_once`, and never
 /// sent a second time. A token refresh does not replay them, and in a
@@ -3008,23 +3012,28 @@ impl Inner {
         let uia = Uia::new(asker, probe.homeserver()).email(probe.clone(), EmailPurpose::Register);
         // The user may take their time over the homeserver's questions; a
         // shutdown or a removal does not wait for them.
+        let asking = Asking::new(&probe);
         let response = self
-            .unless_closing(uia.run(|auth| {
-                let mut request = register::v3::Request::new();
-                request.username = Some(username.clone());
-                request.password = Some(password.clone());
-                request.initial_device_display_name = Some(device_name.clone());
-                // No refresh token: see `login`.
-                request.auth = auth;
-                let probe = probe.clone();
-                async move {
-                    probe
-                        .send(request)
-                        .with_request_config(with_secret())
-                        .await
-                        .map_err(Refusal::from_http)
-                }
-            }))
+            .unless_closing(
+                &asking,
+                uia.run(|auth| {
+                    let mut request = register::v3::Request::new();
+                    request.username = Some(username.clone());
+                    request.password = Some(password.clone());
+                    request.initial_device_display_name = Some(device_name.clone());
+                    // No refresh token: see `login`.
+                    request.auth = auth;
+                    let probe = probe.clone();
+                    let asking = &asking;
+                    async move {
+                        let sent = probe.send(request).with_request_config(with_secret());
+                        asking
+                            .answered(sent.into_future())
+                            .await
+                            .map_err(Refusal::from_http)
+                    }
+                }),
+            )
             .await?;
         let (Some(access_token), Some(device_id)) = (response.access_token, response.device_id)
         else {
@@ -3175,6 +3184,7 @@ impl Inner {
             }
         }
         let _browser = Browser(self.host.clone());
+        let mut closing = self.closing.subscribe();
         let (token, arrival) = tokio::select! {
             arrived = tokio::time::timeout(PATIENCE, loopback.token()) => match arrived {
                 Ok(arrived) => arrived?,
@@ -3187,6 +3197,10 @@ impl Inner {
             },
             _ = given_up => {
                 return Err(BackendError::new(ErrorCode::Cancelled, "another sign-on started"));
+            }
+            // Given up: whoever comes back from the browser signs in nowhere.
+            how = async { closing.wait_for(|how| *how != Closing::Open).await.map(|how| *how) } => {
+                return Err(how.ok().and_then(Closing::error).unwrap_or_else(shut_down));
             }
         };
         let logged_in = self
@@ -3233,12 +3247,15 @@ impl Inner {
         // gateway that gives up during an outage, a connection cut, the app
         // stopped while waiting) leaves the device with nothing the
         // homeserver takes. Sessions signed in before still renew.
+        let asking = Asking::new(&discovered.probe);
         let response = self
-            .unless_closing(async {
-                discovered
+            .unless_closing(&asking, async {
+                let sent = discovered
                     .probe
                     .send(request)
-                    .with_request_config(with_secret())
+                    .with_request_config(with_secret());
+                asking
+                    .answered(sent.into_future())
                     .await
                     .context("logging in")
             })
@@ -3342,6 +3359,15 @@ impl Inner {
             session_left: false,
             recovery: None,
         };
+        // Removed while the homeserver made it: the session is ended, and
+        // nothing of it starts or is listed.
+        let removed = Some(*self.closing.borrow()).filter(|how| *how == Closing::Removed);
+        if let Some(error) = removed.and_then(Closing::error) {
+            if let Some(keys) = keys {
+                keys.pending.abandon().await;
+            }
+            return Err(self.refuse_session(homeserver, session, error).await.0);
+        }
         // The sign-in: its ID names the claim, the stores and the session
         // record, so that nothing done for it below can touch what another
         // sign-in of the slot made or makes.
@@ -5094,6 +5120,14 @@ impl Inner {
         // that login would run on a slot about to vanish: the slot's user is
         // not given up, and no login starts on it.
         self.close(Closing::Removed);
+        // One with a QR code hears of it at once. A session it has already
+        // is ended before what the slot stored goes.
+        if matrix_sdk::timeout::timeout(self.qr_signing_in.write(), QR_END_PATIENCE)
+            .await
+            .is_err()
+        {
+            tracing::warn!("a sign-in with a QR code did not end in time");
+        }
         let _turn = self.lifecycle.lock().await;
         let wiped = async {
             let recorded = super::stored_cleanup(self.host.as_ref(), &self.slot)
@@ -6052,6 +6086,264 @@ pub(super) mod tests {
         );
         drop(active);
         account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A homeserver that makes a session for a login and a registration, and
+    /// answers either only once it is let go, with what it was asked for.
+    async fn slow_homeserver() -> (
+        String,
+        fake::Log,
+        Arc<std::sync::atomic::AtomicBool>,
+        HeldLogouts,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let held = Arc::new(AtomicBool::new(true));
+        let holds = held.clone();
+        let made = |held: &AtomicBool| {
+            while held.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let session = json!({
+                "user_id": "@me:example.org",
+                "access_token": "token",
+                "device_id": "DEVICE",
+            });
+            (200, session)
+        };
+        let (url, log) = fake::homeserver_logged(move |received| {
+            fake::basics(received).unwrap_or_else(|| {
+                match (received.method.as_str(), received.path.as_str()) {
+                    ("POST", "/_matrix/client/v3/login") => made(&holds),
+                    ("POST", "/_matrix/client/v3/register") if received.body["auth"].is_null() => (
+                        401,
+                        json!({ "flows": [{ "stages": ["m.login.dummy"] }], "session": "s" }),
+                    ),
+                    ("POST", "/_matrix/client/v3/register") => made(&holds),
+                    ("POST", "/_matrix/client/v3/logout") => (200, json!({})),
+                    _ => (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })),
+                }
+            })
+        })
+        .await;
+        give_patience(&url, WAIT);
+        (url, log, held.clone(), HeldLogouts(held))
+    }
+
+    async fn asked_for(log: &fake::Log, what: &str, times: usize) {
+        tokio::time::timeout(WAIT, async {
+            while log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|one| one.contains(what))
+                .count()
+                < times
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {what}: {:?}", log.lock().unwrap()));
+    }
+
+    /// Given up while the homeserver makes its device: the answer is waited
+    /// for, the device signed out, and no account comes of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_signs_out_what_a_login_under_way_made() {
+        let (homeserver, log, held, _held) = slow_homeserver().await;
+        let (account, claims, dir) = test_account(&homeserver).await;
+        let logging_in = tokio::spawn({
+            let (inner, params) = (account.inner.clone(), password(&homeserver));
+            async move { inner.login_password(params).await }
+        });
+        asked_for(&log, "POST /_matrix/client/v3/login", 1).await;
+        let removing = tokio::spawn({
+            let account = account.clone();
+            async move { account.wipe().await }
+        });
+        account
+            .inner
+            .closing
+            .subscribe()
+            .wait_for(|how| *how == Closing::Removed)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!logging_in.is_finished(), "its answer is still to come");
+        held.store(false, std::sync::atomic::Ordering::SeqCst);
+        let error = tokio::time::timeout(WAIT, logging_in)
+            .await
+            .expect("the login ends")
+            .unwrap()
+            .expect_err("given up");
+        assert_eq!(error.code, ErrorCode::Cancelled, "{error:?}");
+        tokio::time::timeout(WAIT, removing)
+            .await
+            .expect("the removal ends")
+            .unwrap()
+            .expect("removed");
+        asked_for(&log, "POST /_matrix/client/v3/logout", 1).await;
+        assert!(!claims.asked().iter().any(|one| one.starts_with("claim")));
+        let host = &account.inner.host;
+        assert_eq!(host.load("session/slot").await.unwrap(), None);
+        assert!(!has_unended(host.as_ref(), "slot").await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same for a registration whose last step is out; one that waits
+    /// for the user is given up at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_signs_out_what_a_registration_under_way_made() {
+        for answers in [true, false] {
+            let (homeserver, log, held, _held) = slow_homeserver().await;
+            let (account, _claims, dir) = test_account(&homeserver).await;
+            let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+            let conn = Connection::new(Arc::new(move |down| {
+                let _ = sent.send(down);
+            }));
+            let registering = tokio::spawn({
+                let (inner, conn) = (account.inner.clone(), conn.clone());
+                let params = RegisterParams {
+                    server: homeserver.clone(),
+                    username: "me".to_owned(),
+                    password: "a password".to_owned(),
+                    device_name: None,
+                };
+                async move { inner.register(params, &Asker::new(conn, 1)).await }
+            });
+            let Some(Down::Ask { id, .. }) = received.recv().await else {
+                panic!("expected a question");
+            };
+            if answers {
+                conn.answer(id, json!({ "stage": "m.login.dummy" }));
+                asked_for(&log, "POST /_matrix/client/v3/register", 2).await;
+            }
+            let removing = tokio::spawn({
+                let account = account.clone();
+                async move { account.wipe().await }
+            });
+            if answers {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                assert!(!registering.is_finished(), "its answer is still to come");
+                held.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            let ended = tokio::time::timeout(WAIT, registering).await;
+            let error = ended.expect("it ends").unwrap().expect_err("given up");
+            assert_eq!(error.code, ErrorCode::Cancelled, "{error:?}");
+            let removed = tokio::time::timeout(WAIT, removing).await;
+            removed.expect("it ends").unwrap().expect("removed");
+            let logouts = |one: &&String| one.contains("POST /_matrix/client/v3/logout");
+            assert_eq!(
+                log.lock().unwrap().iter().filter(logouts).count(),
+                usize::from(answers)
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// What the homeserver has not seen yet, as it refuses requests for a
+    /// while, is not sent after the user gave it up: neither a login nor a
+    /// registration, which would make the account and take its name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_keeps_back_what_waits_to_be_sent() {
+        for registers in [false, true] {
+            let (homeserver, log) = fake::homeserver_logged(|received| {
+                fake::basics(received).unwrap_or_else(|| {
+                    let refused = json!({
+                        "errcode": "M_UNKNOWN",
+                        "error": "Not now",
+                        "retry_after_ms": 20_000,
+                    });
+                    (503, refused)
+                })
+            })
+            .await;
+            let (account, _claims, dir) = test_account(&homeserver).await;
+            let refused = account.inner.login_password(password(&homeserver)).await;
+            refused.expect_err("the homeserver refuses it");
+            let waiting = tokio::spawn({
+                let (inner, server) = (account.inner.clone(), homeserver.clone());
+                async move {
+                    if !registers {
+                        return inner.login_password(password(&server)).await.map(|_| ());
+                    }
+                    let params = RegisterParams {
+                        server,
+                        username: "me".to_owned(),
+                        password: "a password".to_owned(),
+                        device_name: None,
+                    };
+                    let conn = Connection::new(Arc::new(|_| {}));
+                    let registered = inner.register(params, &Asker::new(conn, 1)).await;
+                    registered.map(|_| ())
+                }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!waiting.is_finished(), "it waits to be sent");
+            let removed = tokio::time::timeout(std::time::Duration::from_secs(10), account.wipe());
+            removed.await.expect("at once").expect("removed");
+            let error = waiting.await.unwrap().expect_err("given up");
+            assert_eq!(error.code, ErrorCode::Cancelled, "{error:?}");
+            let sent = |what: &str| {
+                let log = log.lock().unwrap();
+                log.iter().filter(|one| one.contains(what)).count()
+            };
+            assert_eq!(sent("POST /_matrix/client/v3/login"), 1);
+            assert_eq!(sent("POST /_matrix/client/v3/register"), 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A shutdown waits for no answer of the homeserver.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shutdown_cuts_a_login_under_way_off() {
+        let (homeserver, log, _, _held) = slow_homeserver().await;
+        let (account, _claims, dir) = test_account(&homeserver).await;
+        let logging_in = tokio::spawn({
+            let (inner, params) = (account.inner.clone(), password(&homeserver));
+            async move { inner.login_password(params).await }
+        });
+        asked_for(&log, "POST /_matrix/client/v3/login", 1).await;
+        account.shutdown().await;
+        let ended = tokio::time::timeout(WAIT, logging_in).await;
+        ended.expect("it ends").unwrap().expect_err("cut off");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Single sign-on given up while the system's browser is out: whoever
+    /// comes back from it signs in nowhere.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_ends_the_wait_for_the_browser() {
+        let homeserver = counting_homeserver().await;
+        let dir = std::env::temp_dir().join(format!("dirac-browser-{}", random_id()));
+        let host = DirHost::new(&dir, "Dirac test").with_opener(Arc::new(|_| Ok(())));
+        let (account, _claims) = account_on(&homeserver.url, Arc::new(host)).await;
+        let signing_on = tokio::spawn({
+            let inner = account.inner.clone();
+            let params = LoginSsoParams {
+                server: homeserver.url.clone(),
+                idp_id: None,
+                action: None,
+                device_name: None,
+            };
+            async move { inner.login_sso(params).await }
+        });
+        tokio::time::timeout(WAIT, async {
+            while account.inner.sso_waiting.lock().unwrap().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the browser is out");
+        account.wipe().await.expect("removed");
+        let ended = tokio::time::timeout(WAIT, signing_on).await;
+        let error = ended.expect("it ends").unwrap().expect_err("given up");
+        assert_eq!(error.code, ErrorCode::Cancelled, "{error:?}");
+        assert_eq!(
+            homeserver.logins.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

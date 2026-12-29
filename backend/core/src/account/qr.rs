@@ -883,6 +883,7 @@ impl Inner {
         asker: &Asker,
     ) -> Result<LoggedIn> {
         let attempt = self.qr.start(params.attempt.clone());
+        let _signing_in = self.qr_signing_in.read().await;
         // Whoever ends the account ends the sign-in, and the other device
         // hears of it.
         let mut closing = self.closing.subscribe();

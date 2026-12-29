@@ -10,6 +10,8 @@ import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { AuthWaiting } from '../AuthWaiting';
+import { giveUpPageSignIn } from '../addAccountAttempt';
+import { useAuthFlow } from '../authFlow';
 import { useHandOver } from '../leftLogin';
 import { useSignInUnderWay } from '../signInUnderWay';
 import { LoginTokenError } from './TokenLogin';
@@ -25,20 +27,23 @@ type QrLoginDialogProps = {
 function QrLoginDialog({ support, canScan, onDone, onClose }: QrLoginDialogProps) {
   const backend = useAppBackend();
   const { account, server } = useServerInfo();
+  const { startOver } = useAuthFlow();
   const deviceName = useDeviceDisplayName();
   // The pending account it runs on: the page's, unless another tab used that.
   const [slot, setSlot] = useState(account);
   const stream = useStreamValue('auth.qr', {}, slot);
   const { attempt, error, start, stop } = useQrAttempt(
     useCallback(
-      async (name, scanned) => {
+      async (name, scanned, wanted) => {
         try {
           onDone(
             await loginWithQr(
               backend,
               account,
               { server, attempt: name, scanned, deviceName },
-              setSlot
+              setSlot,
+              wanted,
+              startOver ?? ((taken) => giveUpPageSignIn(backend, taken))
             )
           );
         } catch (failure) {
@@ -47,7 +52,7 @@ function QrLoginDialog({ support, canScan, onDone, onClose }: QrLoginDialogProps
           );
         }
       },
-      [backend, account, server, deviceName, onDone]
+      [backend, account, server, deviceName, onDone, startOver]
     ),
     useCallback(
       (name) => {
