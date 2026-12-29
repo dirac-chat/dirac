@@ -64,6 +64,8 @@ const PATIENCE = 90_000;
 const adb = (...args) =>
   execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
+    // The system log runs to many megabytes.
+    maxBuffer: 256 * 1024 * 1024,
   }).toString();
 const shell = (command) => adb('shell', command).trim();
 const pid = () => {
@@ -515,6 +517,25 @@ const run = async () => {
     shell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${sharedPath}`);
   }
 
+  // Opened again before Restart's window is there: on Android 10 and 11 that
+  // goes to the activity that is replaced, which stays until Restart covers
+  // it. The app is there afterwards, once. Not on later ones, where that
+  // activity is gone by then: an emulator takes only so many restarts.
+  if (Number(shell('getprop ro.build.version.sdk')) < 31) {
+    const before = pid();
+    shell(
+      `am start -n ${pkg}/.MainActivity -f 0x10008000 & sleep 0.1; am start -n ${pkg}/.MainActivity; wait`
+    );
+    await until('a new process', () => pid() && pid() !== before);
+    page = await attach();
+    await sessionsIntact(page, users);
+    // The old process, had it stayed in front, would have ended itself by now.
+    await sleep(5000);
+    assert.equal(activities().length, 1, 'opened again while it starts over: not there once');
+    await sessionsIntact(page, users);
+    console.log('opened again while it starts over: there once');
+  }
+
   // While it is being ended, the old process keeps answering Android: a
   // push arriving then (here the start a push makes, from the shell) is
   // handled at once, not left to time out, which Android punishes with "not
@@ -779,7 +800,8 @@ const run = async () => {
   shell(`am stack remove ${task}`);
   const removed = pid();
   const ended = await until('the process to end', () => !pid(), 10_000).catch(() => false);
-  assert.equal(activities().length, 0, 'the activity outlived its task');
+  // Android clears it away a moment after its process has ended.
+  await until('the activity to go with its task', () => activities().length === 0, 10_000);
   shell(`am start -n ${pkg}/.MainActivity`);
   await until('a new process', () => pid() && pid() !== removed);
   page = await attach();

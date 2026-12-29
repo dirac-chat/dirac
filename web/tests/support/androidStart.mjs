@@ -187,12 +187,17 @@ const decode = (file) => {
 
 const luminance = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
+/** How much of its brightest part a pixel's darkest one lacks where it is no gray. */
+const COLORED = 0.2;
+
 /**
  * Light, dark and launcher pixels of a frame, against the launcher's last
  * frame, and how many of all are black. With `coming`, the theme of a window
  * that Android fades in over the launcher, a pixel of the other theme that
  * the launcher explains (what it had there, or on the way from that to
- * `coming`) counts as the launcher's.
+ * `coming`) counts as the launcher's. So does a colored one: the app's windows
+ * are gray in either theme, and where one slides, Android's wallpaper shows
+ * without the icons that hid some of it in the launcher's frame.
  */
 const judge = (frame, launcher, coming) => {
   let light = 0;
@@ -209,13 +214,15 @@ const judge = (frame, launcher, coming) => {
       Math.abs(b - launcher.rgb[at + 2]);
     const bright = luminance(r, g, b);
     const behind = () => luminance(launcher.rgb[at], launcher.rgb[at + 1], launcher.rgb[at + 2]);
+    const most = Math.max(r, g, b);
+    const colored = most - Math.min(r, g, b) > most * COLORED;
     if (difference < 10) same += 1;
     else if (bright >= 128) {
-      if (coming === 'dark' && bright < behind() + 6) same += 1;
+      if (coming === 'dark' && (colored || bright < behind() + 6)) same += 1;
       else light += 1;
-    } else if (coming === 'light' && bright > behind() - 6) same += 1;
+    } else if (coming === 'light' && (colored || bright > behind() - 6)) same += 1;
     else dark += 1;
-    if (Math.max(r, g, b) < BLACK) black += 1;
+    if (most < BLACK) black += 1;
   }
   return { light, dark, undrawn: same, black };
 };

@@ -307,6 +307,8 @@ import chat.dirac.notifications.DiracNotifications
 class MainActivity : TauriActivity() {
   private val capturePermissions = CapturePermissions(this)
   private var webView: WebView? = null
+  // It has given its intent to Restart, and goes once that covers it.
+  private var passing = false
   private var insetsScript: ScriptHandler? = null
   private var insetsJs: String? = null
   private val insetOrigins = setOf("http://tauri.localhost", "https://tauri.localhost", DIRAC_DEV_ORIGIN)
@@ -333,8 +335,13 @@ class MainActivity : TauriActivity() {
     // its intent to a new one: nothing of it runs here. Without the state
     // Tauri would give it the window an activity before it had.
     if (Restart.leaving) {
+      if (Restart.STAYS_UNTIL_COVERED) {
+        passing = true
+        // Its window's colors, should Android show it.
+        Appearance.start(this)
+      }
       super.onCreate(null)
-      finish()
+      if (!passing) finish()
       return
     }
     Appearance.start(this)
@@ -358,7 +365,22 @@ class MainActivity : TauriActivity() {
     insetsJs?.let { webView.evaluateJavascript(it, null) }
   }
 
+  // Restart covers it now.
+  override fun onStop() {
+    super.onStop()
+    if (passing) finish()
+  }
+
   override fun onNewIntent(intent: Intent) {
+    // Opened again before Restart covered it, it is over Restart, which
+    // Android may have finished by now: over once more. Nothing of the
+    // intent stays in this process, as in onCreate.
+    if (passing) {
+      super.onNewIntent(Intent())
+      this.intent = intent
+      Restart.over(this)
+      return
+    }
     // Android can deliver the tap to a restored task before Tauri loads its plugins.
     DiracNotifications.offerTap(intent)
     super.onNewIntent(intent)

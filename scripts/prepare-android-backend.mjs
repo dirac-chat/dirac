@@ -313,7 +313,7 @@ private object Activities : Application.ActivityLifecycleCallbacks {
   }
 
   override fun onActivityResumed(activity: Activity) {
-    if (!ours(activity)) return
+    if (!ours(activity) || Restart.leaving) return
     resumed += 1
     if (resumed == 1) DiracBackend.onScreen(true)
   }
@@ -343,6 +343,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.ClipData
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -389,18 +390,26 @@ class Restart : ComponentActivity() {
     private const val AGAIN_MS = 1000L
 
     // Set once the process is being ended (\`over\`): an activity of the
-    // app created in it after that finishes at once (MainActivity).
+    // app created in it after that does nothing and finishes (MainActivity).
     @Volatile
     var leaving = false
       private set
 
+    // Whether an activity that gave its intent to Restart stays until
+    // Restart covers it. Android 10 and 11 take the picture they show for a
+    // starting activity away with that activity: the screen was at times
+    // black for a moment, or showed the launcher, until there was one for
+    // Restart. Later ones do so whether it stays or not.
+    val STAYS_UNTIL_COVERED = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+
     // Called in the old process before \`activity\` runs anything. The
-    // activity is left with an empty intent and finishes at once
-    // (\`leaving\`); Restart carries its intent to the new process. Its
-    // renewals are closed on a thread of their own, which leaves a file for
-    // Restart once they are, and ends the process itself if Restart has not
-    // a few seconds later. Nothing waits on the main thread: the process
-    // keeps answering Android (a push, a broadcast) until it is ended.
+    // activity is left with an empty intent and finishes at once, or once
+    // Restart covers it (\`leaving\`); Restart carries its intent to the new
+    // process. Its renewals are closed on a thread of their own, which leaves
+    // a file for Restart once they are, and ends the process itself if
+    // Restart has not a few seconds later. Nothing waits on the main thread:
+    // the process keeps answering Android (a push, a broadcast) until it is
+    // ended.
     // Another activity created meanwhile starts over the same way.
     fun over(activity: Activity) {
       val ready = File(activity.cacheDir, "restart-ready-" + Process.myPid())
@@ -485,8 +494,10 @@ class Restart : ComponentActivity() {
   // went dark waits for it to be on again.
   override fun onStop() {
     super.onStop()
-    if (starts > 0 && (getSystemService(PowerManager::class.java).isInteractive || arrived())) finish()
+    if (starts > 0 && (screenOn() || arrived())) finish()
   }
+
+  private fun screenOn() = getSystemService(PowerManager::class.java).isInteractive
 
   // Off the main thread, which keeps this window answering while it waits.
   private fun restart() {
@@ -541,6 +552,13 @@ class Restart : ComponentActivity() {
 
   private fun startAgain() {
     if (!front || isFinishing) return
+    // Android can take longer than this wait to pause the window once the
+    // screen goes off. Nothing starts behind a dark screen: it looks again,
+    // here or once the window is resumed, until the screen is on.
+    if (!screenOn()) {
+      looper.postDelayed(again, AGAIN_MS)
+      return
+    }
     waits += 1
     // Side by side with other windows the app does not cover this one.
     if (arrived() || waits >= STARTS) finish() else startNext()

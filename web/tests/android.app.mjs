@@ -185,6 +185,8 @@ const serial = process.env.ANDROID_SERIAL;
 const adb = (...args) =>
   execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
+    // The system log runs to many megabytes.
+    maxBuffer: 256 * 1024 * 1024,
   }).toString();
 
 // The https step (README): the backend reaches a homeserver over TLS at two
