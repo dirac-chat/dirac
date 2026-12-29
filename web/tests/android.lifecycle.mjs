@@ -800,7 +800,8 @@ const run = async () => {
   shell(`am stack remove ${task}`);
   const removed = pid();
   const ended = await until('the process to end', () => !pid(), 10_000).catch(() => false);
-  assert.equal(activities().length, 0, 'the activity outlived its task');
+  // Android clears it away a moment after its process has ended.
+  await until('the activity to go with its task', () => activities().length === 0, 10_000);
   shell(`am start -n ${pkg}/.MainActivity`);
   await until('a new process', () => pid() && pid() !== removed);
   page = await attach();
