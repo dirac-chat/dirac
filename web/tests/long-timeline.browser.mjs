@@ -8,7 +8,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
-import { device, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
+import {
+  device,
+  eventually,
+  goOnUnverified,
+  keepLinkPreviewsOff,
+  png,
+  signInsToAsk,
+} from './support/homeserver.mjs';
 
 const [candidate, baseline] = process.argv.slice(2);
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -87,11 +94,19 @@ const run = async (browserName, name, origin) => {
     );
     const page = context.pages()[0] ?? (await context.newPage());
     await keepLinkPreviewsOff(page);
+    await goOnUnverified(page);
     await page.goto(`${origin}/#/login/${encodeURIComponent(homeserver)}/`);
     await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
     await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
     await page.getByRole('button', { name: /^(Login|Sign In)$/ }).click();
     await page.getByText(ROOM_NAME, { exact: true }).first().click(PATIENCE);
+    // The second build signs in a further device, which is asked to verify
+    // itself: once, but maybe seconds later, over the timeline. The wheel would
+    // turn in that dialog then. That is over first.
+    await eventually(async () => {
+      await page.locator('body').click({ trial: true, timeout: 10_000 });
+      return Object.keys(await signInsToAsk(page)).length === 0;
+    }, PATIENCE);
 
     const markScroller = (eventId) =>
       page.locator(`[data-message-id="${eventId}"]`).evaluate(
