@@ -66,6 +66,24 @@ test('pages are slowed down only for harness suites of a commit that can', () =>
   assert.throws(() => planned({ browsers: 'slow', kind: 'live' }), /no slow browser/);
 });
 
+test('on a Mac each browser has one job, of harness suites only', () => {
+  const { jobs } = planned({ system: 'macos', browsers: 'all', names: 'middle short', repeat: '5' });
+  assert.deepEqual(jobs.map(({ browser, part, parts }) => [browser, part, parts]), [
+    ['chromium', 1, 1],
+    ['firefox', 1, 1],
+    ['webkit', 1, 1],
+  ]);
+  assert.throws(() => planned({ system: 'macos', kind: 'live' }), /only the harness suites/);
+  assert.throws(() => planned({ system: 'macos', browsers: 'slow' }), /no slow browser/);
+  assert.throws(() => planned({ system: 'macos', names: 'long', repeat: '4' }), /too much for one run/);
+  assert.throws(() => planned({ system: 'windows' }), /Not a system/);
+  // Unless asked for, a run is as it was.
+  assert.deepEqual(planned({ system: 'linux', browsers: 'all' }), planned({ browsers: 'all' }));
+  assert.match(workflow, /^      system:\n.*\n        type: choice\n        options: \[linux, macos\]\n        default: linux$/m);
+  assert.match(workflow, /^    runs-on: macos-15$/m);
+  assert.match(workflow, /^      group: suites-machine-mac$/m);
+});
+
 test('what cannot run is refused before any job starts', () => {
   assert.throws(() => planned({ kind: 'other' }), /Not a kind/);
   assert.throws(() => planned({ browsers: 'msedge' }), /Not a browser/);
@@ -158,7 +176,7 @@ test('the workflow starts by hand only, reads only, and has no secret', () => {
   assert.match(workflow, /^permissions:\n  contents: read\n\n/m);
   assert.doesNotMatch(workflow, /secrets\.|: write|environment:|cache: npm|actions\/cache/);
   // One run of a ref and browser at a time, and twelve machines for the jobs of all runs.
-  assert.equal([...workflow.matchAll(/^ *concurrency:\n(?: *#.*\n)* +group: .+\n +queue: max$/gm)].length, 4);
+  assert.equal([...workflow.matchAll(/^ *concurrency:\n(?: *#.*\n)* +group: .+\n +queue: max$/gm)].length, 5);
   assert.equal([...workflow.matchAll(/^      group: suites-machine-\$\{\{ matrix\.machine \}\}$/gm)].length, 2);
   assert.doesNotMatch(workflow, /^ +max-parallel:/m);
   assert.match(workflow, /^          retention-days: 3$/m);

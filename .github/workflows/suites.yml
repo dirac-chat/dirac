@@ -7,7 +7,8 @@ name: Suites
 # in each job (web/tests/live-suites.mjs). They are shared out over up to twelve
 # jobs in Playwright's own container. All runs together have twelve such jobs at
 # once, so that Checks and Release always find a machine; the others wait for their
-# turn.
+# turn. The harness suites can also run on a Mac, where the app takes its paths for
+# Safari: one job for each browser, and one such job at a time in all runs.
 
 on:
   workflow_dispatch:
@@ -26,6 +27,11 @@ on:
         type: choice
         options: [chromium, firefox, webkit, slow, all]
         default: chromium
+      system:
+        description: System; macos has the harness suites only, in one job for each browser, without slow
+        type: choice
+        options: [linux, macos]
+        default: linux
       suites:
         description: Only these suites (names separated by spaces); empty for all
         default: ''
@@ -33,14 +39,14 @@ on:
         description: How often each suite runs
         default: '1'
 
-run-name: Suites of ${{ inputs.ref }} in ${{ inputs.browsers }} (${{ inputs.kind }})
+run-name: Suites of ${{ inputs.ref }} in ${{ inputs.browsers }} (${{ inputs.kind }}${{ inputs.system == 'macos' && ', macOS' || '' }})
 
 permissions:
   contents: read
 
 concurrency:
   # One run of a ref in a browser at a time; the next one waits.
-  group: suites-${{ inputs.kind }}-${{ inputs.ref }}-${{ inputs.browsers }}
+  group: suites-${{ inputs.kind }}-${{ inputs.ref }}-${{ inputs.browsers }}${{ inputs.system == 'macos' && '-macos' || '' }}
   queue: max
 
 jobs:
@@ -86,6 +92,7 @@ jobs:
           COMMIT: ${{ steps.commit.outputs.commit }}
           SUITES_KIND: ${{ inputs.kind }}
           SUITES_BROWSERS: ${{ inputs.browsers }}
+          SUITES_SYSTEM: ${{ inputs.system }}
           SUITES_NAMES: ${{ inputs.suites }}
           SUITES_REPEAT: ${{ inputs.repeat }}
         run: node scripts/suites.mjs plan "$COMMIT" | tee -a "$GITHUB_OUTPUT"
@@ -93,7 +100,7 @@ jobs:
   suites:
     name: ${{ matrix.browser }} ${{ matrix.part }}/${{ matrix.parts }}
     needs: plan
-    if: inputs.kind == 'harness'
+    if: inputs.kind == 'harness' && inputs.system != 'macos'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -129,6 +136,57 @@ jobs:
         env:
           # Firefox starts only in a home folder of the user it runs as.
           HOME: /root
+          HARNESS_BROWSER: ${{ matrix.browser }}
+          HARNESS_CONCURRENCY: '2'
+          PART: ${{ matrix.part }}/${{ matrix.parts }}
+          REPEAT: ${{ inputs.repeat }}
+          SUITES: ${{ needs.plan.outputs.suites }}
+        run: node tests/harness-suites.mjs --part "$PART" --repeat "$REPEAT" --again --results tmp/suites -- "$SUITES"
+      - name: Keep the logs and pictures of failed suites
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suites-${{ matrix.browser }}-${{ matrix.part }}
+          path: web/tmp/suites
+          retention-days: 3
+          overwrite: true
+
+  mac:
+    name: macOS ${{ matrix.browser }}
+    needs: plan
+    if: inputs.kind == 'harness' && inputs.system == 'macos'
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    concurrency:
+      # One Mac for all runs of this workflow together.
+      group: suites-machine-mac
+      queue: max
+    defaults:
+      run:
+        shell: bash
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          # A cache saved here could be read by the builds of master.
+          package-manager-cache: false
+      - name: Install dependencies and the browser
+        env:
+          HARNESS_BROWSER: ${{ matrix.browser }}
+        run: |
+          npm ci
+          node node_modules/playwright-core/cli.js install "$HARNESS_BROWSER"
+      - name: Suites
+        timeout-minutes: 50
+        env:
           HARNESS_BROWSER: ${{ matrix.browser }}
           HARNESS_CONCURRENCY: '2'
           PART: ${{ matrix.part }}/${{ matrix.parts }}
@@ -244,7 +302,7 @@ jobs:
 
   summary:
     name: Summary
-    needs: [plan, suites, live]
+    needs: [plan, suites, mac, live]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
