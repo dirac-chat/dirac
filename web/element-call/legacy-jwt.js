@@ -1,6 +1,6 @@
 // Dirac's own script in Element Call's frame, loaded before Element Call's
 // module starts (web/element-call/inject.mjs puts it in the copied
-// index.html). It has two parts.
+// index.html). It has three parts.
 //
 // The first keeps the page to its place: Element Call runs in the frame the
 // app makes for a call and nowhere else. Opened as a page of its own it
@@ -43,6 +43,10 @@
 // support/legacyJwt.mjs, and support/legacyFrame.mjs with its steps in the
 // desktop and Android suites). The file itself, inject.mjs, frame-html.mjs
 // and the frame check in scripts/check-web-dist.mjs stay for the first part.
+//
+// The third is for Firefox alone, where whoever came to a call could stay
+// silent or unseen; `diracFirefoxSlots` below says why and when it can go.
+// In every other browser it touches nothing.
 (function diracCallFrame() {
   'use strict';
 
@@ -263,5 +267,88 @@
       if (!found) return nativeFetch.call(window, request);
       return protectedFetch(request, found);
     });
+  };
+})();
+
+// Firefox: whoever comes to a call is heard and seen.
+//
+// LiveKit's server keeps the slots (media sections) of people who left, as
+// `a=inactive`, and gives them to whoever comes next. It sends the first
+// packets at once, before Firefox has the answer that announces them, and
+// they do not name their slot. When one slot of that kind is left in use,
+// Firefox takes the packets for that one's by their format alone, and turns
+// it to the new sender and back. If that meets the setup of the right slot,
+// the right one gets nothing for as long as the person stays.
+//
+// So a slot this page would receive on and the server has no use for now is
+// given to Firefox as open but empty: `a=sendonly`, and `a=msid:-`, no
+// stream (without that line Firefox makes one up and tells the page of it).
+// There is never one slot alone then, and Firefox waits for the answer. The
+// person's stream goes with them, as it does with `a=inactive`.
+// The answer is changed here only, on its way into Firefox: the server is
+// told nothing else. An offer of the server, as older ones make, is left as
+// it is, since what Firefox answers to it goes back.
+//
+// It can go once Firefox no longer gives a slot with a source of its own the
+// packets of another by their format (MediaPipelineFilter; it did not from
+// 125 to 137, bugs 1874471 and 1949282), or once every LiveKit server in use
+// spares Firefox the used slots, as it does Safari. `call-slots` in
+// web/tests tells: it fails in Firefox without this.
+(function diracFirefoxSlots() {
+  'use strict';
+
+  if (!window.frameElement) return;
+  // Only Gecko, Firefox's engine, has this property, whatever name the
+  // browser goes by.
+  if (!('mozInnerScreenX' in window)) return;
+  var connection = window.RTCPeerConnection && window.RTCPeerConnection.prototype;
+  if (!connection || typeof connection.setRemoteDescription !== 'function') return;
+  var nativeSet = connection.setRemoteDescription;
+
+  // `sdp` in its media sections, after what comes before the first.
+  function sections(sdp) {
+    return sdp.split(/^(?=m=)/m);
+  }
+
+  function midOf(section) {
+    var found = /^a=mid:(\S+)/m.exec(section);
+    return found && found[1];
+  }
+
+  // `answer` with the slots of `offer` that only receive open but empty.
+  function withOpenSlots(answer, offer) {
+    var receiving = sections(offer)
+      .filter(function (section) {
+        return /^m=(audio|video) /.test(section) && /^a=recvonly\r?$/m.test(section);
+      })
+      .map(midOf);
+    return sections(answer)
+      .map(function (section) {
+        // Port 0: the section is refused, not unused.
+        if (!/^m=(audio|video) [1-9]/.test(section)) return section;
+        var mid = midOf(section);
+        if (mid === null || receiving.indexOf(mid) < 0) return section;
+        // One that names a stream or a source is somebody's still.
+        if (/^a=(msid|ssrc):/m.test(section)) return section;
+        return section.replace(/^a=inactive(\r?)$/m, 'a=sendonly$1\na=msid:-$1');
+      })
+      .join('');
+  }
+
+  connection.setRemoteDescription = function setRemoteDescription(description) {
+    var offer = this.localDescription;
+    if (
+      !description ||
+      description.type !== 'answer' ||
+      typeof description.sdp !== 'string' ||
+      !offer
+    ) {
+      return nativeSet.apply(this, arguments);
+    }
+    var sdp = withOpenSlots(description.sdp, offer.sdp);
+    if (sdp === description.sdp) return nativeSet.apply(this, arguments);
+    var given = Array.prototype.slice.call(arguments);
+    given[0] = { type: 'answer', sdp: sdp };
+    return nativeSet.apply(this, given);
   };
 })();
