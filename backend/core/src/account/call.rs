@@ -720,9 +720,15 @@ impl Active {
         let mut bridge = Bridge::new(&params.widget_id, room.room_id().as_str());
         loop {
             let look = bridge.next_look(now_ms());
-            let out = tokio::select! {
+            let mut out = tokio::select! {
                 message = handle.recv() => match message {
-                    Some(message) => self.passes(&room, &scope, &mut bridge, message).await,
+                    Some(message) => {
+                        // What waits from before a leave goes first: this may
+                        // already answer what was asked after it.
+                        let leaves = scope.lock().unwrap().leaves();
+                        bridge.leaves_seen(leaves, &mut Vec::new());
+                        self.passes(&room, &scope, &mut bridge, message).await
+                    }
                     None => return Err(BackendError::internal("the call's widget driver stopped")),
                 },
                 // Answers made here, final.
@@ -750,6 +756,9 @@ impl Active {
                     "the account is no longer in the call's room",
                 ));
             }
+            // A leave asked for meanwhile, whose answer may come late or never.
+            let leaves = scope.lock().unwrap().leaves();
+            bridge.leaves_seen(leaves, &mut out);
             self.learn_callers(&room, bridge.lacking());
             for out in out {
                 match out {
@@ -857,7 +866,11 @@ impl Active {
                     let _ = answers.send(answer(request, error_response(TOO_MANY)));
                 }
             }
-            _ => {
+            (action, _) => {
+                if let Some(action) = &action {
+                    let id = message.get("requestId").and_then(Value::as_str);
+                    scope.lock().unwrap().asked(action, id.unwrap_or_default());
+                }
                 if !driver.send(message.to_string()) {
                     return Err(BackendError::not_found("the call is over"));
                 }
@@ -943,6 +956,11 @@ impl Active {
         } else {
             None
         };
+        if call_bridge::answers_key_send(&parsed) {
+            let id = parsed.get("requestId").and_then(Value::as_str);
+            let of_use = scope.lock().unwrap().key_answered(id.unwrap_or_default());
+            return bridge.key_answered(parsed, of_use, roster.as_ref(), now_ms());
+        }
         bridge.driver_said(parsed, roster.as_ref(), now_ms())
     }
 

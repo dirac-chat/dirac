@@ -307,6 +307,22 @@ const run = async (sessions) => {
   const membership = async (who) =>
     (await memberships(who)).filter((each) => !each.state_key.includes(OTHER_DEVICE));
 
+  // An encrypted one, whose call is left and joined again.
+  const rejoinId = await caller.createRoom({
+    name: 'Revolving door',
+    preset: 'private_chat',
+    invite: [callee.userId],
+    initial_state: [
+      {
+        type: 'm.room.encryption',
+        state_key: '',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    ],
+  });
+  await allowCalls(caller, rejoinId);
+  await callee.join(rejoinId);
+
   // A direct chat, for the ringing below. Both are in it before they sign
   // in: Continuwuity does not tell a running client about a join made
   // elsewhere, so the app would keep it as an invite.
@@ -948,6 +964,53 @@ const run = async (sessions) => {
   await hangUp(caller, one.page, staleDmId);
   await hangUp(callee, two.page, staleDmId);
   results.ring = 'decline, answer (encrypted, heard both ways)';
+
+  // Whoever leaves a call in an encrypted room and joins it again hears the
+  // others and is heard and seen by them, each time: with the keys made since,
+  // as nobody has those from before.
+  const comeIn = async (who, page) => {
+    await callButton(page).click(PATIENCE);
+    await eventually(async () => (await dmMembership(who, rejoinId)).length === 1, PATIENCE);
+  };
+  const bothThere = async () => {
+    await callBar(one.page, 2).waitFor(PATIENCE);
+    await callBar(two.page, 2).waitFor(PATIENCE);
+    await hearEachOther([one.page, two.page]);
+    await eventually(
+      async () =>
+        (
+          await Promise.all([one.page, two.page].map(callMedia))
+        ).every(({ playingVideos }) => playingVideos >= 2),
+      PATIENCE
+    );
+  };
+  await Promise.all(
+    [one.page, two.page].map((page) =>
+      page.evaluate((id) => {
+        window.location.hash = `#/home/${encodeURIComponent(id)}/`;
+      }, rejoinId)
+    )
+  );
+  await comeIn(caller, one.page);
+  await comeIn(callee, two.page);
+  await bothThere();
+  const turns = [
+    [callee, two.page],
+    [callee, two.page],
+    [caller, one.page],
+    [callee, two.page],
+  ];
+  for (const [who, page] of turns) {
+    await hangUp(who, page, rejoinId);
+    await page
+      .locator('iframe[title="Call Embed"]')
+      .waitFor({ state: 'detached', timeout: 30_000 });
+    await comeIn(who, page);
+    await bothThere();
+  }
+  await hangUp(caller, one.page, rejoinId);
+  await hangUp(callee, two.page, rejoinId);
+  results.rejoin = `${turns.length} times, encrypted, heard and seen both ways each time`;
   await one.page.evaluate((id) => {
     window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
   }, dmId);

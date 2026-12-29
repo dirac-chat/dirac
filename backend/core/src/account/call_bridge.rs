@@ -159,6 +159,8 @@ pub(crate) struct Bridge {
     listed_at: Option<u64>,
     /// When the bridge looks again.
     look_at: Option<u64>,
+    /// How often the widget had asked to leave the call when last seen.
+    leaves: u64,
 }
 
 /// The actions of the driver's notifications to the widget: nothing waits
@@ -197,6 +199,13 @@ pub(crate) fn needs_roster(message: &Value) -> bool {
     }
 }
 
+/// Whether a message of the driver answers a request to send a key.
+pub(crate) fn answers_key_send(message: &Value) -> bool {
+    message.get("api").and_then(Value::as_str) == Some("fromWidget")
+        && message.get("action").and_then(Value::as_str) == Some("send_to_device")
+        && message.get("response").is_some()
+}
+
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
@@ -216,6 +225,7 @@ impl Bridge {
             lacking: BTreeSet::new(),
             listed_at: None,
             look_at: None,
+            leaves: 0,
         }
     }
 
@@ -254,6 +264,36 @@ impl Bridge {
             key.not_before = now;
         }
         self.step(roster, now)
+    }
+
+    /// Takes in how often the widget asked to leave the call so far
+    /// (`Scope::leaves`), before a message of the driver is taken in and after
+    /// it: after another leave no key that waits goes out any more, nor one
+    /// that is due in `out`.
+    pub(crate) fn leaves_seen(&mut self, leaves: u64, out: &mut Vec<Out>) {
+        if leaves == self.leaves {
+            return;
+        }
+        self.leaves = leaves;
+        self.outgoing.clear();
+        out.retain(|out| matches!(out, Out::Widget(_)));
+    }
+
+    /// Takes in the driver's answer to a request to send a key. One of the
+    /// widget's is only told to it where the key is not `of_use` any more, as
+    /// the call was left since.
+    pub(crate) fn key_answered(
+        &mut self,
+        answer: Value,
+        of_use: bool,
+        roster: Option<&Roster>,
+        now: u64,
+    ) -> Vec<Out> {
+        let made_here = text(&answer, "/requestId").is_some_and(|id| self.asked.contains(id));
+        if !of_use && !made_here {
+            return vec![Out::Widget(answer.to_string())];
+        }
+        self.driver_said(answer, roster, now)
     }
 
     /// Takes in a message of the driver, with the roster as read for it
@@ -657,7 +697,7 @@ fn earlier(content: &Value, than: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::membership::own_key;
+    use crate::account::{call_scope::Scope, membership::own_key};
 
     const ROOM: &str = "!call:example.org";
     const WIDGET: &str = "widget";
@@ -1146,6 +1186,144 @@ mod tests {
         assert!(bridge.wants_tick());
         let sends = driver(&bridge.step(Some(&bob_in), t + RETRY_AFTER_MS[0]));
         assert_eq!(sends.len(), 1);
+    }
+
+    /// An answer comes as late as the line is slow, and counts like any
+    /// other: what did not arrive is sent again, what did is not, and the
+    /// answer to a send made here lets the next one go.
+    #[test]
+    fn a_late_answer_counts_like_any_other() {
+        let t = now();
+        let bob_in = bob_in(t);
+        let left_out = || json!({ "omitted": { BOB: [BOB_DEVICE] } });
+        for (response, again) in [(refused(), true), (left_out(), true), (json!({}), false)] {
+            let mut bridge = Bridge::new(WIDGET, ROOM);
+            let late = t + 25_000;
+            let mut out = bridge.driver_said(answered(key(0), response), Some(&bob_in), late);
+            out.extend(bridge.step(Some(&bob_in), late + RETRY_AFTER_MS[0]));
+            assert_eq!(sent(&out), if again { vec![json!(0)] } else { vec![] });
+            assert_eq!(bridge.wants_tick(), again);
+            let Some(send) = driver(&out).pop() else {
+                continue;
+            };
+            // It is under way for as long as it takes, and no other beside it.
+            for at in (4_000..40_000).step_by(TICK_MS as usize) {
+                assert!(driver(&bridge.step(Some(&bob_in), late + at)).is_empty());
+            }
+            bridge.driver_said(answered(send, json!({})), Some(&bob_in), late + 40_000);
+            assert!(driver(&bridge.step(Some(&bob_in), late + 60_000)).is_empty());
+            assert!(!bridge.wants_tick());
+        }
+    }
+
+    /// Once the call was left no key waits any more, whether it did as the
+    /// widget left or its send ends only after that, even after the widget
+    /// came back. The keys it makes then are sent again like any.
+    #[test]
+    fn a_key_from_before_the_call_was_left_is_not_sent_again() {
+        let t = now();
+        let bob_in = bob_in(t);
+        let mut bridge = Bridge::new(WIDGET, ROOM);
+        let failed = |id: &str, index: u64| {
+            let mut answer = answered(key(index), refused());
+            answer["requestId"] = json!(id);
+            answer
+        };
+        // One waits, and one that waited is under way.
+        bridge.key_answered(failed("a", 0), true, Some(&bob_in), t);
+        let mut under_way = bridge.step(Some(&bob_in), t + 2_000);
+        assert_eq!(sent(&under_way), [0]);
+        let send = driver(&under_way).remove(0);
+
+        bridge.leaves_seen(1, &mut under_way);
+        assert!(
+            driver(&under_way).is_empty(),
+            "one that was due does not go"
+        );
+        assert!(!bridge.wants_tick());
+        let out = bridge.key_answered(answered(send, refused()), false, Some(&bob_in), t + 3_000);
+        assert!(
+            out.is_empty(),
+            "the answer to a send made here is not the widget's"
+        );
+        // Of the widget's own that ends now, the widget alone hears.
+        let out = bridge.key_answered(failed("b", 1), false, Some(&bob_in), t + 4_000);
+        assert_eq!(widget(&out).len(), 1);
+        assert!(!bridge.wants_tick());
+        assert!(driver(&bridge.step(Some(&bob_in), t + 60_000)).is_empty());
+
+        bridge.key_answered(failed("c", 2), true, Some(&bob_in), t + 61_000);
+        assert_eq!(sent(&bridge.step(Some(&bob_in), t + 70_000)), [2]);
+    }
+
+    /// The widget leaves and comes back, and the answers to both are lost: the
+    /// first the bridge hears after that is that a key did not go out. One
+    /// made since is sent again, one from before is not.
+    #[test]
+    fn a_leave_nobody_heard_of_takes_only_the_keys_from_before_it() {
+        let t = now();
+        let bob_in = bob_in(t);
+        let ask = |scope: &mut Scope, request: &Value| {
+            let action = call_scope::read(request, WIDGET).unwrap();
+            scope.asked(&action, text(request, "/requestId").unwrap());
+        };
+        let key_send = |id: &str, index: u64| {
+            let mut request = key(index);
+            request["requestId"] = json!(id);
+            request
+        };
+        let member = |content: Value| {
+            json!({
+                "api": "fromWidget", "widgetId": WIDGET, "requestId": "member",
+                "action": "send_event",
+                "data": { "type": MEMBERSHIP, "state_key": bob_key(), "content": content },
+            })
+        };
+        // As the call takes in an answer of the driver.
+        let hear = |scope: &mut Scope, bridge: &mut Bridge, answer: Value, at: u64| {
+            bridge.leaves_seen(scope.leaves(), &mut Vec::new());
+            let of_use = scope.key_answered(text(&answer, "/requestId").unwrap());
+            let mut out = bridge.key_answered(answer, of_use, Some(&bob_in), at);
+            bridge.leaves_seen(scope.leaves(), &mut out);
+            out
+        };
+        for (first, again) in [("since", vec![json!(1)]), ("before", vec![])] {
+            let (mut scope, mut bridge) = (Scope::default(), Bridge::new(WIDGET, ROOM));
+            // One waits already as the widget leaves.
+            ask(&mut scope, &key_send("waits", 5));
+            let waits = answered(key_send("waits", 5), refused());
+            hear(&mut scope, &mut bridge, waits, t);
+            assert!(bridge.wants_tick());
+
+            ask(&mut scope, &key_send("before", 0));
+            ask(&mut scope, &member(json!({})));
+            ask(&mut scope, &member(json!({ "application": "m.call" })));
+            ask(&mut scope, &key_send("since", 1));
+            let index = u64::from(first == "since");
+            let answer = answered(key_send(first, index), refused());
+            let out = hear(&mut scope, &mut bridge, answer, t + 1_000);
+            assert_eq!(widget(&out).len(), 1, "the widget hears of it");
+            assert_eq!(sent(&bridge.step(Some(&bob_in), t + 30_000)), again);
+        }
+    }
+
+    /// Two keys made one after the other, the first of which fails late: it
+    /// never takes the place of the second. Where that has arrived already,
+    /// the first still goes: each is kept by its index, and what was locked
+    /// with it may still be on its way.
+    #[test]
+    fn a_key_that_fails_late_takes_no_newer_ones_place() {
+        let t = now();
+        let bob_in = bob_in(t);
+        let mut waiting = Bridge::new(WIDGET, ROOM);
+        waiting.driver_said(answered(key(1), refused()), Some(&bob_in), t);
+        waiting.driver_said(answered(key(0), refused()), Some(&bob_in), t + 1_000);
+        assert_eq!(sent(&waiting.step(Some(&bob_in), t + 30_000)), [1]);
+
+        let mut arrived = Bridge::new(WIDGET, ROOM);
+        arrived.driver_said(answered(key(1), json!({})), Some(&bob_in), t);
+        arrived.driver_said(answered(key(0), refused()), Some(&bob_in), t + 1_000);
+        assert_eq!(sent(&arrived.step(Some(&bob_in), t + 30_000)), [0]);
     }
 
     /// A send that failed as a whole leaves a key for each device it named,
