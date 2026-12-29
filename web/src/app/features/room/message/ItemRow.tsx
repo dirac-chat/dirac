@@ -14,6 +14,7 @@ import { as } from 'folds';
 import { MessageBase } from '../../../components/message';
 import { isInteractivePressTarget, useLongPress } from '../../../hooks/useLongPress';
 import { getMouseEventCords } from '../../../utils/dom';
+import { dropPressSelection, userHasSelection } from '../../../utils/pressSelection';
 import { doubleClickReplies } from './doubleClickReply';
 import { ItemRights, MenuKind, mayReply } from './menuOffers';
 import { RowBar } from './RowBar';
@@ -25,16 +26,14 @@ import * as css from './styles.css';
 /** How long after a touch the bar is not brought by what the browser makes of it for a mouse. */
 const TOUCHED_MS = 800;
 
-/** Whether text is selected: its own menu, the browser's, is wanted then. */
-const hasSelection = (): boolean => window.getSelection()?.isCollapsed === false;
-
 /** Whether a right click asks for the app's menu, and not for the browser's. */
 export const asksForMenu = (evt: MouseEvent<HTMLElement>): boolean =>
   !evt.altKey &&
   // React tells a row of the events in what it opened, too.
   evt.currentTarget.contains(evt.target as Node) &&
   !isInteractivePressTarget(evt.target) &&
-  !hasSelection();
+  // Selected text has a menu of its own, the browser's.
+  !userHasSelection();
 
 export type ItemRowProps = {
   place: InTimeline;
@@ -98,6 +97,7 @@ export const ItemRow = as<
   );
   const openAtPointer = (evt: MouseEvent<HTMLElement>) => {
     evt.preventDefault();
+    dropPressSelection();
     open('menu', getMouseEventCords(evt.nativeEvent), 'point');
   };
 

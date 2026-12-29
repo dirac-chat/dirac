@@ -99,7 +99,7 @@ const lookUpLooms = async (view) => {
     { roomId: CRAFTS, children: [child(LOOMS)] },
   ]);
   await view.world('holdRoom', CRAFTS);
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await over.getByRole('textbox').fill('Looms');
   await eventually(async () => (await view.offered())[0]?.startsWith('Looms'), true);
   await page.keyboard.press('Enter');
@@ -241,7 +241,7 @@ mainViewSuite((check) => {
       assert.equal(await search.inputValue(), '');
 
       // The room before is gone when the dialog closes, or as good as.
-      await page.keyboard.press('Control+k');
+      await page.keyboard.press('ControlOrMeta+k');
       await view.over.getByRole('textbox').fill('Trail');
       await eventually(async () => (await view.offered())[0]?.startsWith('Trail Notes'), true);
       await page.keyboard.press('Enter');

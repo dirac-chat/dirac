@@ -31,7 +31,7 @@ class Finder {
   }
 
   async open() {
-    await this.page.keyboard.press('Control+k');
+    await this.page.keyboard.press('ControlOrMeta+k');
     await this.box.waitFor();
     await eventually(() => this.focused(), true, 'the search has the focus');
   }
@@ -392,7 +392,7 @@ await mainViewSuite((define) => {
     const nothingFocused = () => page.evaluate(() => document.activeElement === document.body);
     await find.open();
     await find.finds('trail', ['Trail Notes']);
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('ControlOrMeta+k');
     await find.closed();
     // It starts empty again.
     await find.open();
@@ -415,7 +415,7 @@ await mainViewSuite((define) => {
     const { page, over } = view;
     await view.button('Add a room').click();
     await over.getByRole('button', { name: 'Join with an address' }).waitFor();
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('ControlOrMeta+k');
     await page.waitForTimeout(100);
     assert.equal(await find.box.count(), 0);
     await page.keyboard.press('Escape');

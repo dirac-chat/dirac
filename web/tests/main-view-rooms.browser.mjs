@@ -385,7 +385,7 @@ await mainViewSuite((check) => {
     await page.keyboard.press('Escape');
     await search.waitFor({ state: 'detached' });
 
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('ControlOrMeta+k');
     await search.fill('not');
     await eventually(() => view.offered(), ['Notices', 'Trail Notes'], 'what was found');
     await page.keyboard.press('ArrowDown');

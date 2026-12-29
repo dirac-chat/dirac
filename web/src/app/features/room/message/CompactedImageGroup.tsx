@@ -10,6 +10,7 @@ import { UrlPreviewHolder } from '../../../components/url-preview';
 import { useLongPress } from '../../../hooks/useLongPress';
 import { MediaShownForProvider } from '../../../hooks/useMediaShownFor';
 import { getMouseEventCords } from '../../../utils/dom';
+import { dropPressSelection } from '../../../utils/pressSelection';
 import { droppedPlace } from '../../../utils/droppedSends';
 import { asksForMenu } from './ItemRow';
 import type { ItemRights } from './menuOffers';
@@ -112,6 +113,7 @@ function PictureTile({
         evt.stopPropagation();
         if (!asksForMenu(evt)) return;
         evt.preventDefault();
+        dropPressSelection();
         open('menu', getMouseEventCords(evt.nativeEvent), 'point');
       }}
     >

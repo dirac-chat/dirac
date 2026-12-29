@@ -484,7 +484,7 @@ await mainViewSuite((check) => {
     });
     await view.world('setSpaces', ['!guild:example.org', '!crafts:example.org'].map(inSpace));
     await view.world('holdRoom', ATTIC);
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('ControlOrMeta+k');
     const box = page.getByPlaceholder('Search rooms, direct chats and spaces by name');
     await box.fill('attic');
     await page.locator(`button[data-room-id="${ATTIC}"]`).waitFor();

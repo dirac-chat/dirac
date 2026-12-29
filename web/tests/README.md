@@ -46,7 +46,7 @@ gh workflow run suites.yml -f ref=my-branch -f browsers=webkit -f system=macos -
 ```
 
 - Its Summary job names every suite that failed, that passed only at the second try, or that did not run to its end, and prints the seconds each took, in the form of those files: put them there when the parts have become uneven. The logs and pictures are in the run's artifacts for three days.
-- With `system=macos` the harness suites run on a Mac instead, one job for each browser and one such job at a time. In WebKit the app takes its paths for Safari on a Mac there; it is Playwright's WebKit all the same, and the wheel turns as the test says, without a trackpad's momentum.
+- With `system=macos` the harness suites run on a Mac instead, one job for each browser and one such job at a time. In WebKit the app takes its paths for Safari on a Mac there; it is Playwright's WebKit all the same, and the wheel turns as the test says, without a trackpad's momentum. As in Safari, Tab goes past buttons in WebKit there: a suite that goes to one with the keyboard presses `TAB` of `support/mainView.mjs`.
 - A live run builds the backend and the web client once for all its jobs; each job has a Synapse of its own.
 - All runs together have twelve jobs at once; the others wait. A second run of the same ref and browser waits for the first.
 
