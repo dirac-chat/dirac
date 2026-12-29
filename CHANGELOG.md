@@ -4,6 +4,15 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- You no longer lose your place in older messages when you resize the window, open or close a side panel, or turn your phone or tablet.
+- If a search result or link points to the wrong thread, Back now returns you to where you started. If you switch rooms while the message loads, you stay in the room you chose.
+- On a Mac, a right-click, Control-click, or two-finger tap on the text of a message now opens Dirac’s message menu. If you select text first, you still get the usual menu with Copy.
+- If you join a room or sign in while a call is in progress, you can now see and join the call even on a new device. For larger calls, the room list may show too few participants until you open the call.
+- On Android 10, Dirac’s restart screen now stays visible until the app reopens. Previously, the display could briefly go black or show your home screen.
+- On Android, if Dirac’s restart is interrupted, the app now waits until the screen is on before trying again.
+
 ## [v2.0.0-alpha.35] - 2026-12-29
 
 ### Fixes
